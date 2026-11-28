@@ -112,13 +112,13 @@ WITH
     ),
     current_user_summary AS (
         SELECT service_name, route,
-            arrayStringConcat(groupArrayIf(concat(user_hash, '=', toString(round(queries, 1))), position_in_route <= 3), ', ') AS users,
+            arrayStringConcat(groupArrayIf(concat(user_hash, '=', toString(queries)), position_in_route <= 3), ', ') AS users,
             count() AS group_count, sumIf(queries, user_hash = 'unattributed') AS unattributed_queries
         FROM current_users GROUP BY service_name, route
     ),
     current_action_summary AS (
         SELECT service_name, route,
-            arrayStringConcat(groupArrayIf(concat(rpc_action, '=', toString(round(queries, 1))), position_in_route <= 5), ', ') AS actions,
+            arrayStringConcat(groupArrayIf(concat(rpc_action, '=', toString(queries)), position_in_route <= 5), ', ') AS actions,
             count() AS group_count, sumIf(queries, rpc_action = 'unattributed') AS unattributed_queries
         FROM current_actions GROUP BY service_name, route
     ),
@@ -165,10 +165,10 @@ SELECT
     ) AS row_value,
     concat(service_name, ' ', route, ' | UTC hour=', toString(toTimeZone(evaluated_hour, 'UTC')),
         ' | observed queries=', toString(observed_queries), ' unknown weights=', toString(unknown_weight_queries),
-        ' | weighted known queries=', if(current_service_observed AND isFinite(current_queries), toString(current_queries), 'unknown'), ' median=', if(covered_hours > 0, toString(round(median_queries, 1)), 'unavailable'),
-        ' threshold=', toString(round(threshold_queries, 1)),
-        '; estimated JSON bytes=', if(current_service_observed AND isFinite(current_bytes), toString(round(current_bytes, 0)), 'unknown'), ' median=', if(byte_covered_hours > 0, toString(round(median_bytes, 0)), 'unavailable'),
-        ' threshold=', toString(round(threshold_bytes, 0)), '; missing bytes=', ifNull(toString(missing_byte_queries), 'unknown'), '/', if(isFinite(current_queries), toString(current_queries), 'unknown'),
+        ' | weighted known queries=', if(current_service_observed AND isFinite(current_queries), toString(current_queries), 'unknown'), ' median=', if(covered_hours > 0 AND isFinite(median_queries), toString(median_queries), 'unavailable'),
+        ' threshold=', if(isFinite(threshold_queries), toString(threshold_queries), 'unavailable'),
+        '; estimated JSON bytes=', if(current_service_observed AND unknown_weight_queries = 0 AND isFinite(current_bytes), toString(round(current_bytes, 0)), 'unknown'), ' median=', if(byte_covered_hours > 0, toString(round(median_bytes, 0)), 'unavailable'),
+        ' threshold=', toString(round(threshold_bytes, 0)), '; known-weight queries without bytes=', ifNull(toString(missing_byte_queries), 'unknown'), '/', if(isFinite(current_queries), toString(current_queries), 'unknown'),
         ' | history queries=', toString(covered_hours), '/168h bytes=', toString(byte_covered_hours), '/168h',
         ' | users top3/', toString(user_groups), ': ', multiIf(NOT isFinite(current_queries), 'unknown', user_breakdown = '', 'no observed query', user_breakdown),
         ' | RPC actions top5/', toString(action_groups), ': ', multiIf(NOT isFinite(current_queries), 'unknown', action_breakdown = '', 'no observed query', action_breakdown),
@@ -179,7 +179,7 @@ SELECT
             isNull(row_value), ' INSUFFICIENT BASELINE OR BYTE COVERAGE', ''),
         ' | route-local warmup; known weights only; bytes require 95% weighted coverage; not provider egress') AS row_source,
     route, current_queries, current_bytes, median_queries, median_bytes, threshold_queries, threshold_bytes,
-    covered_hours, byte_covered_hours, current_service_observed, missing_byte_queries, current_byte_coverage, evaluated_hour AS hour_start
+    covered_hours, byte_covered_hours, current_service_observed, missing_byte_queries, current_byte_coverage
 FROM metrics
     )
 SELECT
@@ -190,5 +190,5 @@ SELECT
     countIf(row_value = 1) AS breaching_sources,
     countIf(isNotNull(row_value)) AS evaluated_sources,
     countIf(isNull(row_value)) AS unknown_sources,
-    any(hour_start) AS hour_start
+    evaluated_hour AS hour_start
 FROM (SELECT * FROM per_source ORDER BY row_value DESC, if(isFinite(current_bytes), current_bytes, 0) DESC, if(isFinite(current_queries), current_queries, 0) DESC)
