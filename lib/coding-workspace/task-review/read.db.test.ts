@@ -1297,6 +1297,30 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       let files: NativeFile[] = [], routes = new Map<string, unknown>(), mode = 'complete'
       let barrier: (() => Promise<void>) | undefined, activeSessionId: string | undefined
       let bodyStarted: (() => void) | undefined, bodyClosed: (() => void) | undefined
+      type RouteOwner = { started: boolean; settled: boolean; finished: Promise<void>; finish: () => void }
+      const requestOwners = new Map<string, RouteOwner>(), runningOwners = new Set<RouteOwner>()
+      const controllers = new Set<AbortController>()
+      async function bounded<T>(pending: Promise<T>, milliseconds: number, message: string): Promise<T> {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          return await Promise.race([pending, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(message)), milliseconds); timer.unref()
+          })])
+        } finally { if (timer) clearTimeout(timer) }
+      }
+      async function drainOwners() {
+        await bounded(Promise.all([...runningOwners].map(owner => owner.finished)), 3000, 'Actual review route owners did not settle')
+        assert.equal(runningOwners.size, 0)
+      }
+      function stallProviderBody() {
+        let start!: () => void, close!: () => void
+        const observation = { startedAt: 0, closedAt: 0, starts: 0, closes: 0,
+          started: new Promise<void>(resolve => { start = resolve }), closed: new Promise<void>(resolve => { close = resolve }) }
+        bodyStarted = () => { observation.startedAt = performance.now(); observation.starts++; start() }
+        bodyClosed = () => { observation.closedAt = performance.now(); observation.closes++; close() }
+        mode = 'body-stall'
+        return observation
+      }
       let responseBytes = 0, responseCount = 0
       const reply = (value: unknown, status = 200) => {
         const body = JSON.stringify(value)
@@ -1329,8 +1353,10 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
             base: { sha: selected.base, repo: { id: selected.repositoryId, full_name: fullName } } })
           if (url.pathname === prefix + '/pulls/' + selected.number + '/files') {
             if (mode === 'body-stall') {
+              const started = bodyStarted, closed = bodyClosed
+              response.once('close', () => closed?.())
               response.writeHead(200, { 'content-type': 'application/json' }); response.write('[')
-              response.once('close', () => bodyClosed?.()); bodyStarted?.(); return true
+              started?.(); return true
             }
             if (mode === 'upstream') return reply({ message: 'Synthetic provider failure' }, 503)
             const value = structuredClone(files)
@@ -1353,10 +1379,13 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       nt.mock.method(globalThis, 'fetch', upstream.routeFetch(realFetch))
       const errors: unknown[] = []
       const server = createServer(async (incoming, outgoing) => {
-        const controller = new AbortController()
+        const controller = new AbortController(), owner = requestOwners.get(String(incoming.headers['x-mikka-fixture-request-id']))
+        controllers.add(controller)
+        if (owner) { owner.started = true; runningOwners.add(owner) }
         incoming.once('aborted', () => controller.abort())
         outgoing.once('close', () => { if (!outgoing.writableEnded) controller.abort() })
         try {
+          assert.ok(owner, 'every HTTP request has its own tracked route owner')
           const path = new URL(incoming.url!, 'http://127.0.0.1:3199'), match = /^\/api\/tasks\/([^/]+)\/review\/reviewed$/.exec(path.pathname)
           assert.ok(match)
           const headers = new Headers(), chunks: Buffer[] = []
@@ -1370,15 +1399,25 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
           assert.equal(response.headers.get('cache-control'), 'private, no-store')
           if (!outgoing.destroyed) { outgoing.writeHead(response.status, Object.fromEntries(response.headers)); outgoing.end(await response.text()) }
         } catch (error) {
-          if (!controller.signal.aborted) errors.push(error)
+          if (!controller.signal.aborted || error instanceof assert.AssertionError) errors.push(error)
           if (!outgoing.destroyed) { outgoing.writeHead(500); outgoing.end() }
+        } finally {
+          controllers.delete(controller)
+          if (owner) { owner.settled = true; runningOwners.delete(owner); owner.finish() }
         }
       })
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
       nt.after(async () => {
+        const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+        for (const controller of controllers) controller.abort()
         server.closeAllConnections()
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-        await upstream.close(); assert.deepEqual(errors, [])
+        try {
+          await drainOwners()
+          await bounded(closed, 2000, 'Review HTTP server did not close')
+          assert.equal(requestOwners.size, 0, 'all wire requests finished their owner before cleanup')
+          assert.equal(controllers.size, 0)
+        } finally { await upstream.close() }
+        assert.deepEqual(errors, [])
       })
       const address = server.address(); assert.ok(address && typeof address !== 'string')
       async function wire(f: Fixture, method: 'GET' | 'POST', value: Record<string, unknown> | URLSearchParams,
@@ -1390,12 +1429,23 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         const target = new URL(`/api/tasks/${f.taskId}/review/reviewed`, 'http://127.0.0.1:' + address.port)
         if (method === 'GET') for (const [key, entry] of value instanceof URLSearchParams ? value : Object.entries(value))
           target.searchParams.append(key, String(entry))
+        const requestId = randomUUID(); let finish!: () => void
+        const owner: RouteOwner = { started: false, settled: false,
+          finished: new Promise<void>(resolve => { finish = resolve }), finish: () => finish() }
+        requestOwners.set(requestId, owner)
         try {
           const response = await realFetch(target, { method, signal: options.signal,
-            headers: { authorization: 'Bearer ' + token, 'x-mikka-workspace-id': f.where.id, 'content-type': 'application/json',
+            headers: { authorization: 'Bearer ' + token, 'x-mikka-workspace-id': f.where.id, 'content-type': 'application/json', 'x-mikka-fixture-request-id': requestId,
               ...(options.origin ? { origin: options.origin } : {}) }, ...(method === 'POST' ? { body: JSON.stringify(value) } : {}) })
           return { status: response.status, body: await response.json() }
         } finally {
+          // Keep authentication valid until the real route has finished: deleting
+          // the session early must not conceal a write that outlives client abort.
+          if (owner.started) {
+            await bounded(owner.finished, 3000, 'Actual review route owner outlived its HTTP request')
+            assert.equal(owner.settled, true)
+          }
+          requestOwners.delete(requestId)
           activeSessionId = undefined
           if (!options.token) await pool.query('DELETE FROM "session" WHERE id=$1', [sessionId])
         }
@@ -1646,32 +1696,59 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         assert.ok([401, 403, 404].includes(response.status)); assert.deepEqual(await state(f), before)
       })
 
-      await nt.test('cancelling the real HTTP request cancels a stalled provider body and cannot commit later', async () => {
+      await nt.test('cancelling the real HTTP request cancels a stalled provider body and cannot commit later', async st => {
         const { f, value } = await ready(), before = await state(f), controller = new AbortController()
-        const started = new Promise<void>(resolve => { bodyStarted = resolve }), closed = new Promise<void>(resolve => { bodyClosed = resolve })
-        mode = 'body-stall'
+        const observation = stallProviderBody()
+        const pending = wire(f, 'POST', value, { signal: controller.signal }).then(
+          response => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
         try {
-          const pending = wire(f, 'POST', value, { signal: controller.signal })
-          await started; controller.abort()
-          await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError')
-          await Promise.race([closed, new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error('Provider body was not cancelled')), 2000); timer.unref() })])
+          await bounded(observation.started, 3000, 'Provider body stall was not reached'); controller.abort()
+          const outcome = await bounded(pending, 4000, 'Aborted HTTP request and its owner did not finish')
+          if (outcome.ok) assert.fail('The real client request must reject on abort')
+          assert.ok(outcome.error instanceof Error); assert.equal(outcome.error.name, 'AbortError')
+          await bounded(observation.closed, 2000, 'Provider body was not cancelled')
+          await drainOwners()
+          assert.equal(observation.starts, 1); assert.equal(observation.closes, 1)
+          assert.equal(requestOwners.size, 0)
           assert.deepEqual(await state(f), before)
           assert.equal((await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
             AND state='idle in transaction'`)).rowCount, 0)
-        } finally { mode = 'complete'; bodyStarted = undefined; bodyClosed = undefined }
+          st.diagnostic(JSON.stringify({ providerBodyStarted: true, providerBodyClosed: true,
+            providerBodyElapsedMs: observation.closedAt - observation.startedAt, activeRouteOwners: runningOwners.size, lateWrite: false }))
+        } finally {
+          controller.abort()
+          try { await bounded(pending, 4000, 'Aborted request cleanup did not finish') }
+          finally { mode = 'complete'; bodyStarted = undefined; bodyClosed = undefined }
+        }
       })
 
-      await nt.test('the real provider body timeout refuses the write and leaves no transaction or late receipt', async () => {
-        const { f, value } = await ready(), before = await state(f), began = Date.now()
-        mode = 'body-stall'
+      await nt.test('the real provider body timeout refuses the write and leaves no transaction or late receipt', async st => {
+        const { f, value } = await ready(), before = await state(f), began = performance.now(), controller = new AbortController()
+        const observation = stallProviderBody()
+        const pending = wire(f, 'POST', value, { signal: controller.signal }).then(
+          response => ({ ok: true as const, response }), (error: unknown) => ({ ok: false as const, error }))
         try {
-          const response = await wire(f, 'POST', value)
-          assert.equal(response.status, 502); assert.equal(response.body.error, 'workspace_review_github_unavailable')
-          assert.ok(Date.now() - began < 27_000, 'provider body is bounded by the real caller/client deadline')
+          await bounded(observation.started, 3000, 'Provider body stall was not reached')
+          const outcome = await bounded(pending, 26_000, 'The real provider timeout did not finish')
+          if (!outcome.ok) throw outcome.error
+          assert.equal(outcome.response.status, 502); assert.equal(outcome.response.body.error, 'workspace_review_github_unavailable')
+          await bounded(observation.closed, 2000, 'Timed-out provider body was not cancelled')
+          await drainOwners()
+          const heldFor = observation.closedAt - observation.startedAt
+          assert.equal(observation.starts, 1); assert.equal(observation.closes, 1)
+          assert.ok(heldFor >= 14_000 && heldFor < 20_000, 'the observed open body waits for the real 15s client timeout, not an early refusal or outer 25s deadline')
+          assert.ok(performance.now() - began < 27_000, 'the actual route settles inside its caller deadline')
+          assert.equal(requestOwners.size, 0)
           assert.deepEqual(await state(f), before)
           assert.equal((await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
             AND state='idle in transaction'`)).rowCount, 0)
-        } finally { mode = 'complete' }
+          st.diagnostic(JSON.stringify({ providerBodyStarted: true, providerBodyClosed: true,
+            providerBodyElapsedMs: heldFor, requestElapsedMs: performance.now() - began, activeRouteOwners: runningOwners.size, lateWrite: false }))
+        } finally {
+          controller.abort()
+          try { await bounded(pending, 4000, 'Timed-out request cleanup did not finish') }
+          finally { mode = 'complete'; bodyStarted = undefined; bodyClosed = undefined }
+        }
       })
     })
   } finally {
