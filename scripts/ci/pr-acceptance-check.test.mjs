@@ -82,3 +82,93 @@ test('evidence must identify runtime, scripted model, fixture and tested revisio
 test('section parsing retains report fences and nested headings', () => {
   assert.deepEqual(acceptanceSection('## Acceptance\n### Device\n```text\n3/3 passed\n```\n## Review\nignored'), ['### Device\n```text\n3/3 passed\n```'])
 })
+
+const serviceEvidence = `${evidence.replace('Runtime: device', 'Runtime: service')}
+Environment: isolated Linux in the existing Docker Medium, with loopback PG17
+Entry points: Worker — cloudflare/api/ingress/services.mjs over real loopback HTTP
+Boundaries: real Worker handler and transport; external provider fixture; live provider acceptance remains pending.
+Evidence: [Version-bound runtime report](https://github.com/example/project/issues/1#issuecomment-2)
+`
+
+test('accepts service declarations for actual API, Worker and CLI entry points', async t => {
+  for (const entry of [
+    'API — app/api/tasks/route.ts through BetterAuth, HTTP and PG17',
+    'API — app/api/tasks/route.ts through in-process Request/Response, real BetterAuth and PG17; socket transport untested',
+    'Worker — cloudflare/api/ingress/services.mjs through workerd and HTTP',
+    'CLI: scripts/self-hosted-start.mjs through its application process',
+  ]) await t.test(entry, () => {
+    const body = serviceEvidence.replace(/^Entry points:.*$/m, `Entry points: ${entry}`)
+    assert.equal(inspectAcceptance({ body }).status, 'pass')
+  })
+})
+
+test('service declarations require concrete environment, entry points and boundaries', async t => {
+  for (const [field, code] of [
+    ['Environment', 'acceptance.service-environment-missing'],
+    ['Entry points', 'acceptance.service-entry-points-missing'],
+    ['Boundaries', 'acceptance.service-boundaries-missing'],
+  ]) for (const value of ['', 'TBD', '<fill in>']) await t.test(`${field}: ${value || '(empty)'}`, () => {
+    const body = serviceEvidence.replace(new RegExp(`^${field}:.*$`, 'm'), `${field}: ${value}`)
+    assert(inspectAcceptance({ body }).errors.includes(code))
+  })
+})
+
+test('service entry points name the application surface, not a unit or fake runtime', async t => {
+  for (const entry of ['unit tests', 'fake HTTP', 'API', 'API —', 'API — pending', 'Worker: <path>', 'CLI TBD']) {
+    await t.test(entry, () => {
+      const body = serviceEvidence.replace(/^Entry points:.*$/m, `Entry points: ${entry}`)
+      assert(inspectAcceptance({ body }).errors.includes('acceptance.service-entry-points-missing'))
+    })
+  }
+  assert(inspectAcceptance({ body: serviceEvidence.replace('Runtime: service', 'Runtime: service-adapter') }).errors.includes('acceptance.runtime-missing'))
+})
+
+test('service runtime needs a report link even when item counts or screenshots are present', async t => {
+  for (const replacement of ['', 'Evidence: pending', screenshot]) await t.test(replacement || 'counts only', () => {
+    const body = serviceEvidence.replace(/^Evidence:.*$/m, replacement)
+    assert(inspectAcceptance({ body }).errors.includes('acceptance.service-report-missing'))
+  })
+  assert.equal(inspectAcceptance({ body: serviceEvidence.replace(/^Items:.*$/m, '') }).status, 'pass')
+})
+
+test('an image inside Evidence is not a service runtime report', async t => {
+  for (const image of [
+    '![Only screenshot](https://example.test/screenshot.png)',
+    '![Only screenshot](https://github.com/user-attachments/assets/example-capture)',
+    '<img src="https://example.test/screenshot.png">',
+    '[Only screenshot](https://example.test/screenshot.png)',
+    'https://example.test/screenshot.webp?download=1',
+  ]) await t.test(image, () => {
+    const body = serviceEvidence.replace(/^Evidence:.*$/m, `Evidence: ${image}`)
+    assert(inspectAcceptance({ body }).errors.includes('acceptance.service-report-missing'))
+    const withReport = body.replace(`Evidence: ${image}`, `Evidence: ${image} [Runtime report](https://example.test/reports/runtime)`)
+    assert.equal(inspectAcceptance({ body: withReport }).status, 'pass')
+    const legacy = body.replace('Runtime: service', 'Runtime: device').replace(/^Items:.*$/m, '')
+    assert.equal(inspectAcceptance({ body: legacy }).status, 'pass')
+  })
+})
+
+test('service fields in examples or comments do not satisfy declaration requirements', () => {
+  const body = serviceEvidence.replace(/^Environment:.*$/m, line => `<!-- ${line} -->`)
+    .replace(/^Boundaries:.*$/m, line => `\`\`\`text\n${line}\n\`\`\``)
+  const errors = inspectAcceptance({ body }).errors
+  assert(errors.includes('acceptance.service-environment-missing'))
+  assert(errors.includes('acceptance.service-boundaries-missing'))
+})
+
+test('service evidence keeps the scripted model, exact revision, fixtures and UI requirements', () => {
+  for (const [before, after, code] of [
+    ['Model: scripted (fake LiteLLM)', 'Model: live', 'acceptance.scripted-model-missing'],
+    ['Commit: 679022e02d24c445bcf23235e1e68ff757830d84', 'Commit: 679022e', 'acceptance.commit-missing'],
+    ['Fixtures: tool-then-text.jsonl', 'Fixtures: pending', 'acceptance.fixture-missing'],
+  ]) assert(inspectAcceptance({ body: serviceEvidence.replace(before, after) }).errors.includes(code))
+  const files = ['app/tasks/page.tsx']
+  assert(inspectAcceptance({ body: serviceEvidence, files }).errors.includes('acceptance.screenshot-missing'))
+  assert.equal(inspectAcceptance({ body: `${serviceEvidence}\n${screenshot}`, files }).status, 'pass')
+})
+
+test('legacy runtime declarations do not acquire service-only fields', () => {
+  for (const runtime of ['E2B', 'device', 'both', '设备', '都有']) {
+    assert.equal(inspectAcceptance({ body: evidence.replace('Runtime: device', `Runtime: ${runtime}`) }).status, 'pass')
+  }
+})
