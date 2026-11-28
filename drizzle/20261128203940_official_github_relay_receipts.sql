@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3506 Create an empty encrypted relay receipt table and indexes; no historical backfill or existing-row changes.
 -- target: MIKKA_DATABASE_URL
 
 -- #3417 reader first. The webhook route does not produce these rows yet.
