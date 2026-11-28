@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+revision="$(git rev-parse --verify HEAD)"
+context="$(mktemp -d)"
+trap 'rm -rf "$context"' EXIT
+git archive "$revision" | tar -x -C "$context"
+
+# Use committed public inputs only. Local overlays, credentials, and working
+# directories never enter the builder context.
+docker buildx build --platform linux/amd64 --load \
+  -f "$context/scripts/engineering-template/mikka.dockerfile" \
+  --build-arg "SOURCE_SHA=$revision" \
+  -t "mikka-engineering:$revision" "$context"
+docker image inspect "mikka-engineering:$revision" --format '{{.Id}}'
