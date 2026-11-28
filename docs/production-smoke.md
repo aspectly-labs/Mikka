@@ -49,6 +49,20 @@ A failed job requires investigation: authentication, configuration, dispatch,
 execution or cleanup can fail. A pass proves this account's selected cloud
 path worked at that time, not every provider, model or tenant.
 
+When a sample fails during subscription selection, `subscriptionSelectionFailure`
+adds one fixed diagnostic to the existing `profile_selection` failure code:
+
+| Value | Observation after the existing harness, model, subscription and valid connection-ID filter |
+| --- | --- |
+| `missing` | No matching candidate remains. |
+| `ambiguous` | More than one candidate remains, including when only one belongs to the current owner. |
+| `owner_mismatch` | One candidate remains and its credential owner differs from the current owner. |
+
+The report contains no candidate list, connection IDs or owner identity in this
+diagnostic. Other failure phases and successful selections omit it. The original
+selection guard, failure codes and cleanup still apply; the diagnostic does not
+authorize another source or establish a completed cloud run.
+
 The ops monitor skips dispatch-success assessment when its run denominator is
 zero. A green canary alongside zero real runs distinguishes a working tested
 path with no demand from an untested idle path. Canary runs themselves enter
