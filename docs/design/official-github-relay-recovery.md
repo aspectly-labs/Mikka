@@ -82,8 +82,10 @@ sealed body/signature envelope. Terminal rows do not contain that envelope.
   an explicit retryable outcome until the payload's expiry.
 - The processor retains the original eight-second HTTP budget and bounded
   per-receipt backoff. A pass has one shared processing deadline, at most 35
-  seconds, and a four-row cap. Pool checkout, SQL, HTTP body cancellation and
-  the final next-due read consume that same deadline. Each SQL transaction is
+  seconds, and a four-row cap. Pool checkout, SQL and HTTP body cancellation
+  consume that same deadline. The hourly branch's final next-due read shares
+  it too; the due-timer runner instead makes a separate two-second next-due
+  read after its processing pass. Each SQL transaction is
   also capped at two seconds using the existing transaction owner, a real
   PostgreSQL cancellation request, and local lock/statement timeouts. A late
   pool connection is discarded before it can start a query. One failing HTTP
