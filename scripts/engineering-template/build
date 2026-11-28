@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+revision="$(git rev-parse --verify HEAD)"
+context="$(mktemp -d)"
+trap 'rm -rf "$context"' EXIT
+git archive "$revision" | tar -x -C "$context"
+
+# Use committed public inputs only. Local overlays, credentials, and working
+# directories never enter the builder context.
+case "${1:-}" in
+  "")
+    output=(--load -t "mikka-engineering:$revision")
+    ;;
+  --push)
+    : "${2:?Supply an approved registry repository}"
+    output=(--push -t "$2:$revision")
+    ;;
+  *)
+    echo 'Usage: scripts/engineering-template/build [--push REGISTRY/REPOSITORY]' >&2
+    exit 2
+    ;;
+esac
+build_ca=()
+if [[ -n "${MIKKA_BUILD_CA_FILE:-}" ]]; then
+  build_ca=(--secret "id=build_ca,src=$MIKKA_BUILD_CA_FILE")
+fi
+docker buildx build "${build_ca[@]}" --platform linux/amd64 "${output[@]}" \
+  -f "$context/scripts/engineering-template/mikka.yaml" \
+  --build-arg "SOURCE_SHA=$revision" "$context"
+if [[ -z "${1:-}" ]]; then
+  docker image inspect "mikka-engineering:$revision" --format '{{.Id}}'
+fi
