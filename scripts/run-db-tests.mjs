@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isE2eTarget, E2E_DB_RULE } from '../tests/helpers/e2e-target.mjs'
 
 export const REQUIRED_SUITES = [
+  { marker: 'lib/github/official-relay-store.ts', file: 'tests/official-github-relay.db.test.ts', script: 'test:github-connections-db' },
   { marker: 'lib/slack/installation-store.ts', file: 'tests/slack-installation.db.test.ts', script: 'test:slack-installation-db' },
   { marker: 'lib/coding-workspace/review-authority.ts', file: 'lib/coding-workspace/review-authority.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'lib/coding-workspace/review-sessions.ts', file: 'lib/coding-workspace/review-team-scope.db.test.ts', script: 'test:coding-workspace-db' },

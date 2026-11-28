@@ -10,11 +10,16 @@ mock.module(new URL('../../../../lib/suggestions/reconcile.ts', import.meta.url)
 const sweepResult = () => ({ enabled: true, scopes: 2, observed: 3, failed: 0, deferred: 0 })
 const sweep = mock.fn(async (_options: { deadline: number }) => sweepResult())
 mock.module(new URL('../../../../lib/factory/monitor-cron.ts', import.meta.url).href, { namedExports: { runFactoryMonitorCron: sweep } })
+const relayResult = () => ({ enabled: true, claimed: 0, delivered: 0, failed: 0, deferred: 0, expired: 0, purged: 0 })
+const relay = mock.fn(async (_options: { deadline: number }) => relayResult())
+mock.module(new URL('../../../../lib/github/official-relay-recovery.ts', import.meta.url).href, { namedExports: { reconcileOfficialGitHubRelays: relay } })
 let GET: typeof import('./route')['GET']
 before(async () => { ({ GET } = await import('./route')) })
 beforeEach(() => {
   reconcile.mock.mockImplementation(async () => result())
   reconcile.mock.resetCalls()
+  relay.mock.mockImplementation(async () => relayResult())
+  relay.mock.resetCalls()
   sweep.mock.mockImplementation(async () => sweepResult())
   sweep.mock.resetCalls()
 })
@@ -29,6 +34,7 @@ test('missing cron configuration returns 503 without accessing GitHub', async ()
   assert.equal(response.status, 503)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal(reconcile.mock.callCount(), 0)
+  assert.equal(relay.mock.callCount(), 0, 'no relay access without the cron bearer')
   assert.equal(sweep.mock.callCount(), 0, 'no Factory read or write without the bearer')
 })
 
@@ -40,6 +46,7 @@ test('an invalid bearer returns 401 without accessing GitHub', async () => {
   assert.equal(response.status, 401)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal(reconcile.mock.callCount(), 0)
+  assert.equal(relay.mock.callCount(), 0, 'no relay access without the cron bearer')
   assert.equal(sweep.mock.callCount(), 0, 'no Factory read or write without the bearer')
 })
 
@@ -51,7 +58,7 @@ test('an authorized call preserves all nested counts and gives reconciliation a 
   const response = await GET(request())
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
-  assert.deepEqual(await response.json(), { ...result(), factoryMonitor: sweepResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok' } })
+  assert.deepEqual(await response.json(), { ...result(), factoryMonitor: sweepResult(), officialGitHubRelay: relayResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok', officialGitHubRelay: 'ok' } })
   assert.equal(reconcile.mock.callCount(), 1)
   const deadline = reconcile.mock.calls[0].arguments[0].deadline
   assert.ok(deadline >= started + 40_000 && deadline <= Date.now() + 40_000)
@@ -64,7 +71,7 @@ test('an unconfigured GitHub backfill reports 503 with the complete result', asy
   reconcile.mock.mockImplementation(async () => summary)
   const response = await GET(request())
   assert.equal(response.status, 503)
-  assert.deepEqual(await response.json(), { ...summary, factoryMonitor: sweepResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok' } })
+  assert.deepEqual(await response.json(), { ...summary, factoryMonitor: sweepResult(), officialGitHubRelay: relayResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok', officialGitHubRelay: 'ok' } })
 })
 
 test('GitHub errors and caught source failures report 502 with the complete result', async () => {
@@ -77,7 +84,7 @@ test('GitHub errors and caught source failures report 502 with the complete resu
     reconcile.mock.mockImplementation(async () => summary)
     const response = await GET(request())
     assert.equal(response.status, 502, source)
-    assert.deepEqual(await response.json(), { ...summary, factoryMonitor: sweepResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok' } })
+    assert.deepEqual(await response.json(), { ...summary, factoryMonitor: sweepResult(), officialGitHubRelay: relayResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok', officialGitHubRelay: 'ok' } })
   }
 })
 
@@ -113,6 +120,7 @@ test('a missing Authorization header returns 401 without any read or write', asy
   assert.equal(response.status, 401)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal(reconcile.mock.callCount(), 0)
+  assert.equal(relay.mock.callCount(), 0, 'no relay access without the cron bearer')
   assert.equal(sweep.mock.callCount(), 0)
 })
 
@@ -123,14 +131,14 @@ test('suggestions still finish when the sweep throws, and the reverse; each fail
   let response = await GET(request())
   assert.equal(response.status, 502)
   assert.equal(reconcile.mock.callCount(), 1)
-  assert.deepEqual(await response.json(), { ...result(), factoryMonitor: { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 }, outcome: { suggestions: 'ok', factoryMonitor: 'failed' } })
+  assert.deepEqual(await response.json(), { ...result(), factoryMonitor: { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 }, officialGitHubRelay: relayResult(), outcome: { suggestions: 'ok', factoryMonitor: 'failed', officialGitHubRelay: 'ok' } })
   sweep.mock.mockImplementation(async () => sweepResult())
   reconcile.mock.mockImplementation(async () => { throw new Error('token=reconcile-secret') })
   sweep.mock.resetCalls()
   response = await GET(request())
   assert.equal(response.status, 502)
   assert.equal(sweep.mock.callCount(), 1, 'the sweep still runs when the backfill throws')
-  assert.deepEqual(await response.json(), { factoryMonitor: sweepResult(), outcome: { suggestions: 'failed', factoryMonitor: 'ok' } })
+  assert.deepEqual(await response.json(), { factoryMonitor: sweepResult(), officialGitHubRelay: relayResult(), outcome: { suggestions: 'failed', factoryMonitor: 'ok', officialGitHubRelay: 'ok' } })
   const logged = JSON.stringify(errors.mock.calls.map(c => c.arguments))
   assert.ok(logged.includes('factory monitor sweep failed') && logged.includes('suggestions reconcile failed'))
   assert.ok(!logged.includes('secret'), 'no error message is logged')
@@ -142,7 +150,7 @@ test('a failing Factory monitor scope or a thrown sweep reports 502 and keeps th
   sweep.mock.mockImplementation(async () => ({ ...sweepResult(), failed: 1 }))
   let response = await GET(request())
   assert.equal(response.status, 502)
-  assert.deepEqual(await response.json(), { ...result(), factoryMonitor: { ...sweepResult(), failed: 1 }, outcome: { suggestions: 'ok', factoryMonitor: 'ok' } })
+  assert.deepEqual(await response.json(), { ...result(), factoryMonitor: { ...sweepResult(), failed: 1 }, officialGitHubRelay: relayResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok', officialGitHubRelay: 'ok' } })
   const errors = mock.method(console, 'error', () => {})
   sweep.mock.mockImplementation(async () => { throw new Error('password=hunter2 leaked?') })
   response = await GET(request())
@@ -157,4 +165,38 @@ test('a disabled Factory sweep leaves the status to the backfill', async () => {
   sweep.mock.mockImplementation(async () => ({ enabled: false, scopes: 0, observed: 0, failed: 0, deferred: 0 }))
   const response = await GET(request())
   assert.equal(response.status, 200)
+})
+
+
+test('relay recovery is independent of both older branches and preserves their failures', async () => {
+  process.env.CRON_SECRET = secret
+  const logged = mock.method(console, 'error', () => {})
+  try {
+    reconcile.mock.mockImplementation(async () => { throw new Error('source-only-old-secret') })
+    sweep.mock.mockImplementation(async () => { throw new Error('source-only-sweep-secret') })
+    const response = await GET(request())
+    assert.equal(response.status, 502)
+    assert.equal(relay.mock.callCount(), 1)
+    const result = await response.json()
+    assert.deepEqual(result.officialGitHubRelay, relayResult())
+    assert.deepEqual(result.outcome, { suggestions: 'failed', factoryMonitor: 'failed', officialGitHubRelay: 'ok' })
+    assert.equal(JSON.stringify(logged.mock.calls).includes('source-only'), false)
+  } finally { logged.mock.restore() }
+})
+
+test('a failed relay does not suppress backfill or Factory work and exports no raw cause', async () => {
+  process.env.CRON_SECRET = secret
+  relay.mock.mockImplementation(async () => { throw new Error('source-only-relay-secret') })
+  const logged = mock.method(console, 'error', () => {})
+  try {
+    const response = await GET(request())
+    assert.equal(response.status, 502)
+    assert.equal(reconcile.mock.callCount(), 1); assert.equal(sweep.mock.callCount(), 1)
+    const body = await response.json()
+    assert.deepEqual(body.factoryMonitor, sweepResult())
+    assert.equal(body.officialGitHubRelay.failed, 1)
+    assert.deepEqual(body.outcome, { suggestions: 'ok', factoryMonitor: 'ok', officialGitHubRelay: 'failed' })
+    assert.equal(JSON.stringify(body).includes('source-only'), false)
+    assert.equal(JSON.stringify(logged.mock.calls).includes('source-only'), false)
+  } finally { logged.mock.restore() }
 })
