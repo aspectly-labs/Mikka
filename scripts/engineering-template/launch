@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'Usage: scripts/engineering-template/launch NAME [TTL]'
+}
+
+if [[ "${1:-}" == --help ]]; then
+  usage
+  exit 0
+fi
+if [[ $# -lt 1 || $# -gt 2 || ! "${1:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$ || "$1" == default ]]; then
+  usage >&2
+  exit 2
+fi
+
+template=tmpl_001m8j0gkd0rh2q4vc8xhnnbpzq
+args=(--cloud create --name "$1" --template "$template" --on-timeout stop)
+if [[ $# -eq 2 ]]; then
+  args+=(--ttl "$2")
+fi
+exec sbx "${args[@]}"

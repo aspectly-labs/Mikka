@@ -7,6 +7,31 @@ system package versions, and the verified capture-tool digests in
 The build checks the paired FFmpeg and FFprobe assets against Mikka's existing
 capture manifest, including the upstream README and LICENSE.
 
+## Start a new engineering Medium
+
+Reuse a released Medium when available. To create a new one from this project's
+published template, sign in to the authorized Docker account and run:
+
+```bash
+scripts/engineering-template/launch my-engineering-task
+scripts/engineering-template/launch my-short-check 5m
+```
+
+The launcher selects `mikka-engineering-d59fc45b7` by its immutable template ID
+and inherits 4 CPUs and 8 GiB. Without a TTL argument it uses Docker's default
+duration and requests stop on timeout. Stop the sandbox when work finishes
+and confirm its state with `sbx --cloud ls`.
+
+When creating a sandbox manually, pass
+`--template tmpl_001m8j0gkd0rh2q4vc8xhnnbpzq` or select that template in the
+Docker Cloud console. The launcher applies only to new sandboxes it creates.
+
+The template is published and two independent Mediums started from it.
+Offline installs, PostgreSQL/API checks, and builds passed in local Docker
+containers. Full in-guest validation from the Cloud template remains open.
+See [the release evidence](https://github.com/aspectly-labs/Mikka/pull/3507)
+and [the acceptance issue](https://github.com/aspectly-labs/Mikka/issues/3505).
+
 ## Build and verify locally
 
 ```bash
