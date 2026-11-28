@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cache=/opt/mikka/engineering
+store="$cache/store"
+
+identity() {
+  node -p 'JSON.stringify([process.platform, process.arch, process.versions.node, process.versions.modules])'
+  cat /etc/os-release
+  pnpm --version
+  sha256sum package.json pnpm-lock.yaml pnpm-workspace.yaml patches/*.patch
+}
+
+prepare_electron() {
+  # Electron 45 resolves its binary lazily. This uses Electron's own checksums
+  # and primes the same archive cache the fresh checkout will read.
+  node --input-type=commonjs -e '
+    const { accessSync, constants } = require("node:fs")
+    const electron = require(require.resolve("electron", { paths: ["./apps/desktop"] }))
+    accessSync(electron, constants.X_OK)
+  '
+}
+
+health() {
+  node --version
+  pnpm --version
+  postgres --version
+  ffmpeg -version | sed -n '1p'
+  ffprobe -version | sed -n '1p'
+  chromium --version
+  git --version
+  cc --version | sed -n '1p'
+  df -h .
+  du -sh "$store"
+  cat "$cache/source" "$cache/dependencies"
+}
+
+case "${1:-}" in
+  warm)
+    [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]]
+    echo "$2" > "$cache/source"
+    identity > "$cache/dependencies"
+    time pnpm install --frozen-lockfile --store-dir "$store"
+    prepare_electron
+    dpkg-query -W > "$cache/system-packages"
+    sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" > "$cache/capture-assets"
+    ;;
+  install)
+    diff -u "$cache/dependencies" <(identity) || {
+      echo 'Dependency inputs changed. Build the template again or use a separate online store.' >&2
+      exit 1
+    }
+    time pnpm install --offline --frozen-lockfile --store-dir "$store"
+    package_ffmpeg="$(node -p "require('ffmpeg-static')")"
+    cmp "$package_ffmpeg" "$(command -v ffmpeg)"
+    capture_dir="$(dirname "$(readlink -f "$(command -v ffmpeg)")")"
+    cmp "$package_ffmpeg.README" "$capture_dir/README"
+    cmp "$package_ffmpeg.LICENSE" "$capture_dir/LICENSE"
+    prepare_electron
+    ;;
+  health)
+    health
+    sha256sum --check "$cache/capture-assets"
+    ;;
+  verify)
+    health
+    [[ "$(id -u)" != 0 ]]
+    scratch="$(mktemp -d)"
+    trap 'pg_ctl -D "$scratch/data" -m fast -w stop >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT
+    mkdir "$scratch/socket"
+    initdb -D "$scratch/data" --auth-local=trust --auth-host=trust --no-locale --encoding=UTF8 >/dev/null
+    pg_ctl -D "$scratch/data" -l "$scratch/postgres.log" -o "-h 127.0.0.1 -p 55432 -k $scratch/socket" -w start
+    createdb -h "$scratch/socket" -p 55432 mikka_e2e
+    psql -h "$scratch/socket" -p 55432 -d mikka_e2e -v ON_ERROR_STOP=1 -c 'SELECT version(), current_database();'
+    export E2E_DATABASE_URL="postgresql://$(id -un)@127.0.0.1:55432/mikka_e2e"
+    export MIKKA_DATABASE_URL="$E2E_DATABASE_URL" DATABASE_URL="$E2E_DATABASE_URL"
+    export BETTER_AUTH_URL=http://127.0.0.1:3100
+    export BETTER_AUTH_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+    time pnpm test:e2e:setup
+    time pnpm test:pat-api-db
+    time pnpm build
+    time pnpm check
+    pg_ctl -D "$scratch/data" -m fast -w stop
+    ;;
+  *)
+    echo 'Usage: mikka-template {install|health|verify}' >&2
+    exit 2
+    ;;
+esac

@@ -10,8 +10,8 @@ import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 
 /** How long a deleted thread can be restored. After that it stays hidden and restore answers runNotFound. */
 export const THREAD_RESTORE_DAYS = 30
-export const THREAD_TAG_MAX = 10
-export const THREAD_TAG_LENGTH = 32
+export const THREAD_TAG_MAX = 20
+export const THREAD_TAG_LENGTH = 60
 
 type Actor = { ownerId: string; workspaceId: string; runId: string }
 
