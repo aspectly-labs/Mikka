@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { createServer } from 'node:http'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,7 @@ import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
 import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../../tests/support/drop-test-database'
+import { startGitHubAccessHttp } from '../../../tests/fakes/github-access-http.mjs'
 import type { ReviewActor } from '../diff/authority'
 import type { ExternalDiffProvider } from '../diff/service'
 import type { GitHubPullSummary, ObservedPullState } from '../diff/github-state'
@@ -48,7 +50,8 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
   const directory = await mkdtemp(join(tmpdir(), 'mikka-task-review-db-'))
   const environment = { MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(), ORVILO_DATABASE_URL: target.toString(),
     E2E_DATABASE_URL: target.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
-    BETTER_AUTH_URL: 'http://127.0.0.1:3199', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') }
+    BETTER_AUTH_URL: 'http://127.0.0.1:3199', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex'),
+    GITHUB_CLIENT_ID: 'fixture-client', GITHUB_CLIENT_SECRET: 'fixture-client-secret', GITHUB_APP_ID: '4840908' }
   const previous = Object.fromEntries(Object.keys(environment).map(name => [name, process.env[name]]))
   Object.assign(process.env, environment)
   let appPool: Pool | undefined, workspacePool: Pool | undefined
@@ -872,6 +875,200 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       assert.ok(pending.context)
       await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [f.where.id, member.id])
       await assert.rejects(() => render<File>(pending, f.viewer), code('workspace_not_found'))
+    })
+
+    await t.test('native check reads keep real HTTP, authentication and PostgreSQL authority without archive evidence', async nt => {
+      const { saveGitHubConnection } = await import('../../github/connection')
+      const { GET: checksHttp } = await import('../../../app/api/tasks/[taskId]/review/checks/route')
+      const { createRequestScope, runRequestScope } = await import('../../../apps/api/src/context')
+      const { sealSecret, userSecretAad } = await import('../../secrets/crypto')
+      const { freezeAttachedReviewChecks } = await import('./checks')
+      const { reviewMasks } = await import('../diff/batch-store')
+      const realFetch = globalThis.fetch, repositoryId = '61393725', fullName = 'mikka-fixtures/task-review'
+      const tokens = new Map<string, { userId: string; githubAccountId: string }>()
+      async function connect(person: User) {
+        const token = 'native-check-fixture-' + randomUUID(), githubAccountId = person.id === owner.id ? '2000' : '2001'
+        tokens.set(token, { userId: person.id, githubAccountId })
+        await saveGitHubConnection(person.id, { githubAccountId, githubLogin: 'native-check-fixture' },
+          { access_token: token, expires_in: 3600 })
+      }
+      await connect(owner); await connect(member)
+      let selected: { head: string; base: string; number: number } | undefined
+      let afterChecks: (() => Promise<void>) | undefined, activeSessionId: string | undefined
+      let mode: 'complete' | 'upstream' | 'incomplete' = 'complete', name = 'Build', excerpt = 'Compiler refused the source.'
+      let logUrl = `https://github.com/${fullName}/runs/91`
+      const githubHttp = await startGitHubAccessHttp({
+        getUser: req => {
+          const token = tokens.get(String(req.headers.authorization).replace(/^Bearer /, ''))
+          return token ? { id: token.githubAccountId, login: 'native-check-fixture' } : null
+        },
+        getRepositories: () => [{ id: Number(repositoryId), full_name: fullName, private: true }],
+        onRequest: async (url, req) => {
+          if (!selected) return
+          const root = '/repos/' + fullName, commit = root + '/commits/' + selected.head
+          if (req.method === 'GET' && url.pathname === root + '/pulls/' + selected.number)
+            return Response.json({ number: selected.number, html_url: `https://github.com/${fullName}/pull/${selected.number}`,
+              state: 'open', merged: false, changed_files: 1, head: { sha: selected.head },
+              base: { sha: selected.base, repo: { id: repositoryId, full_name: fullName } } })
+          if (req.method === 'GET' && url.pathname === commit + '/check-suites') return Response.json({ total_count: 1 })
+          if (req.method === 'GET' && url.pathname === commit + '/check-runs') {
+            if (mode === 'upstream') return Response.json({ message: 'Synthetic provider failure' }, { status: 503 })
+            return Response.json({ total_count: mode === 'incomplete' ? 2 : 1, check_runs: [{
+              id: 91, head_sha: selected.head, name, status: 'completed', conclusion: 'failure',
+              completed_at: '2026-11-28T12:00:00Z', html_url: logUrl,
+              output: { title: 'Build failed', summary: excerpt, text: null },
+            }] })
+          }
+          if (req.method === 'GET' && url.pathname === commit + '/status') {
+            const response = Response.json({ sha: selected.head,
+              repository: { id: repositoryId, full_name: fullName }, total_count: 0, statuses: [] })
+            const change = afterChecks; afterChecks = undefined; await change?.()
+            return response
+          }
+        },
+      })
+      nt.mock.method(globalThis, 'fetch', githubHttp.routeFetch(realFetch))
+      const errors: unknown[] = []
+      const server = createServer(async (incoming, outgoing) => {
+        try {
+          const path = new URL(incoming.url!, 'http://127.0.0.1:3199'), match = /^\/api\/tasks\/([^/]+)\/review\/checks$/.exec(path.pathname)
+          assert.ok(match)
+          const headers = new Headers()
+          for (const [key, value] of Object.entries(incoming.headers)) if (value !== undefined)
+            headers.set(key, Array.isArray(value) ? value.join(',') : value)
+          const request = new Request(path, { headers })
+          const response = await runRequestScope(createRequestScope(request), () => checksHttp(request,
+            { params: Promise.resolve({ taskId: match[1]! }) }))
+          assert.equal(response.headers.get('cache-control'), 'private, no-store')
+          outgoing.writeHead(response.status, Object.fromEntries(response.headers)); outgoing.end(await response.text())
+        } catch (error) { errors.push(error); outgoing.writeHead(500); outgoing.end() }
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      nt.after(async () => {
+        server.closeAllConnections()
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+        await githubHttp.close(); assert.deepEqual(errors, [])
+      })
+      const address = server.address(); assert.ok(address && typeof address !== 'string')
+      async function read(f: Fixture, query: Record<string, string> | URLSearchParams, person = member) {
+        const sessionId = randomUUID(), token = randomUUID()
+        await pool.query('INSERT INTO "session"(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'1 hour\',now(),now())',
+          [sessionId, token, person.id])
+        activeSessionId = sessionId
+        const target = new URL(`/api/tasks/${f.taskId}/review/checks`, 'http://127.0.0.1:' + address.port)
+        for (const [key, value] of new URLSearchParams(query)) target.searchParams.append(key, value)
+        try {
+          const response = await realFetch(target, { headers: { authorization: 'Bearer ' + token, 'x-mikka-workspace-id': f.where.id } })
+          return { status: response.status, body: await response.json() }
+        } finally {
+          activeSessionId = undefined
+          await pool.query('DELETE FROM "session" WHERE id=$1', [sessionId])
+        }
+      }
+      async function current() {
+        const f = await fixture(); await associatePull(f, 7)
+        selected = { head: 'c'.repeat(40), base: f.baseSha, number: 7 }
+        const nativeRef = { runId: f.runId, repoId: f.repoId, repositoryId, number: selected.number, baseSha: selected.base, headSha: selected.head }
+        return { f, nativeRef, query: { nativeRef: JSON.stringify(nativeRef) } }
+      }
+      async function secret(person: User, value: string) {
+        const row = { id: randomUUID(), userId: person.id, name: 'NATIVE_CHECK_' + randomUUID().replaceAll('-', ''), kind: 'secret' }
+        const sealed = sealSecret(value, userSecretAad(row))
+        await pool.query('INSERT INTO user_secrets(id,"userId",name,kind,ciphertext,iv,"keyVersion") VALUES($1,$2,$3,$4,$5,$6,$7)',
+          [row.id, row.userId, row.name, row.kind, sealed.ciphertext, sealed.iv, sealed.keyVersion])
+        return row.id
+      }
+      await nt.test('a current teammate can read complete checks without creating or locating a PR snapshot', async () => {
+        const { f, nativeRef, query } = await current()
+        const response = await read(f, query)
+        assert.equal(response.status, 200)
+        assert.deepEqual(response.body.nativeRef, nativeRef); assert.equal(response.body.readOnly, true)
+        assert.equal(response.body.state, 'complete'); assert.equal(response.body.counts.failed, 1)
+        assert.equal(response.body.checks[0].nativeId, '91'); assert.equal(response.body.checks[0].status, 'failed')
+        assert.equal((await pool.query('SELECT 1 FROM coding_workspace_snapshots WHERE "runId"=$1', [f.runId])).rowCount, 0)
+        assert.equal((await pool.query('SELECT 1 FROM coding_workspace_check_observations WHERE "workspaceId"=$1', [f.where.id])).rowCount, 0)
+        const token = githubHttp.requests.filter(request => request.pathname.endsWith('/check-runs')).at(-1)?.headers.authorization
+        assert.equal(tokens.get(String(token).replace(/^Bearer /, ''))?.userId, member.id)
+        assert.match(response.body.checks[0].id, /^github-native-check:/)
+        const snapshot = await checkpoint(f), scope = await resolveReviewScope(pool, pool, f.viewer, f.runId, f.repoId)
+        await assert.rejects(() => freezeAttachedReviewChecks(pool, f.viewer, scope, snapshot,
+          [response.body.checks[0].id], []), code('workspace_invalid_request'))
+        const ownerResponse = await read(f, query, owner)
+        assert.equal(ownerResponse.status, 200)
+        assert.equal(ownerResponse.body.fingerprint, response.body.fingerprint)
+      })
+
+      await nt.test('native query contracts reject malformed, mixed, duplicate and unknown fields before provider I/O', async () => {
+        const { f, query } = await current(), count = githubHttp.requests.length
+        const values = [{ nativeRef: '{' }, { nativeRef: 'x'.repeat(2049) }, { ...query, snapshotId: randomUUID(), sourceVersion: 'a'.repeat(64) },
+          { ...query, unknown: 'true' }, new URLSearchParams([['nativeRef', query.nativeRef], ['nativeRef', query.nativeRef]])]
+        for (const value of values) assert.equal((await read(f, value)).status, 400)
+        assert.equal(githubHttp.requests.length, count)
+      })
+
+      await nt.test('native locators never substitute another Run, repository, PR, HEAD or base', async () => {
+        const { f, nativeRef, query } = await current()
+        for (const [change, status] of [[{ runId: randomUUID() }, 409], [{ repoId: randomUUID() }, 409],
+          [{ number: 8 }, 409], [{ headSha: 'd'.repeat(40) }, 409], [{ baseSha: 'e'.repeat(40) }, 409], [{ repositoryId: '99' }, 403]] as const) {
+          const response = await read(f, { nativeRef: JSON.stringify({ ...nativeRef, ...change }) })
+          assert.equal(response.status, status); assert.equal(response.body.checks, undefined)
+        }
+        assert.equal((await read(f, query, outsider)).status, 404)
+      })
+
+      for (const provider of ['upstream', 'incomplete'] as const) await nt.test(`native ${provider} failure cannot return empty success`, async () => {
+        const { f, query } = await current(); mode = provider
+        try {
+          const response = await read(f, query)
+          assert.equal(response.status, 502); assert.equal(response.body.checks, undefined)
+        } finally { mode = 'complete' }
+      })
+
+      for (const changed of ['head', 'base', 'association', 'current-run', 'membership', 'session', 'task-owner', 'credential', 'mask-policy'] as const)
+        await nt.test(`native HTTP checks reject ${changed} changes while GitHub is being read`, async () => {
+          const { f, query } = await current(); let secretId: string | undefined
+          afterChecks = async () => {
+            if (changed === 'head') selected!.head = 'd'.repeat(40)
+            if (changed === 'base') selected!.base = 'e'.repeat(40)
+            if (changed === 'association') await associatePull(f, 8)
+            if (changed === 'current-run') await extraRun(f, owner, 60)
+            if (changed === 'membership') await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [f.where.id, member.id])
+            if (changed === 'session') await pool.query('UPDATE "session" SET "expiresAt"=now()-interval \'1 minute\' WHERE id=$1', [activeSessionId])
+            if (changed === 'task-owner') await pool.query('UPDATE issues SET "userId"=$2 WHERE id=$1', [f.taskId, member.id])
+            if (changed === 'credential') await pool.query('DELETE FROM github_connections WHERE "userId"=$1', [member.id])
+            if (changed === 'mask-policy') secretId = await secret(member, 'late-native-mask-' + randomUUID())
+          }
+          try {
+            const response = await read(f, query)
+            assert.equal(response.status, changed === 'session' ? 401 : changed === 'credential' ? 403
+              : ['membership', 'task-owner', 'mask-policy'].includes(changed) ? 404 : 409)
+            assert.equal(response.body.checks, undefined); assert.equal(typeof response.body.error, 'string')
+          } finally {
+            afterChecks = undefined
+            if (secretId) await pool.query('DELETE FROM user_secrets WHERE id=$1', [secretId])
+            if (changed === 'credential') await connect(member)
+          }
+        })
+
+      await nt.test('real encrypted owner and viewer secrets are masked before truncation and foreign log links are omitted', async () => {
+        const { f, query } = await current(), ownerValue = 'native-owner-secret-' + randomUUID(), viewerValue = 'native-viewer-secret-' + randomUUID()
+        const ids = [await secret(owner, ownerValue), await secret(member, viewerValue)]
+        name = 'Build ' + ownerValue; excerpt = viewerValue + '\n' + 'x'.repeat(2200) + ownerValue
+        logUrl = 'https://untrusted.invalid/run/91'
+        try {
+          const response = await read(f, query)
+          assert.equal(response.status, 200)
+          const encoded = JSON.stringify(response.body), check = response.body.checks[0]
+          assert.equal(encoded.includes(ownerValue), false); assert.equal(encoded.includes(viewerValue), false)
+          assert.equal(check.logExcerpt.length, 2000); assert.equal(check.logTruncated, true); assert.equal(check.logUrl, undefined)
+          const scope = await resolveReviewScope(pool, pool, f.viewer, f.runId, f.repoId), masks = await reviewMasks(f.viewer, scope)
+          assert.ok(masks.every(mask => mask.sourcePolicy))
+          assert.equal((await pool.query('SELECT 1 FROM coding_workspace_check_observations WHERE "workspaceId"=$1', [f.where.id])).rowCount, 0)
+        } finally {
+          await pool.query('DELETE FROM user_secrets WHERE id=ANY($1::uuid[])', [ids])
+          name = 'Build'; excerpt = 'Compiler refused the source.'; logUrl = `https://github.com/${fullName}/runs/91`
+        }
+      })
     })
   } finally {
     mock.restoreAll()

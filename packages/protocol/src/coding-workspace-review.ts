@@ -185,6 +185,11 @@ export type ReviewBatchReceipt = z.infer<typeof reviewBatchReceipt>
  * must travel with a draft; a Task id, path or HEAD alone is not a version. */
 export const taskReviewRef = z.strictObject({ snapshotId: z.uuid(), sourceVersion: digest })
 export type TaskReviewRef = z.infer<typeof taskReviewRef>
+/** A current PR check locator is read-only and does not require a diff archive
+ * or a merge candidate. The server rechecks its Task/Run and native source. */
+export const taskReviewNativeChecksRef = z.strictObject({ runId: z.uuid(), repoId: z.uuid(), repositoryId: githubId,
+  number: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), baseSha: sha, headSha: sha })
+export type TaskReviewNativeChecksRef = z.infer<typeof taskReviewNativeChecksRef>
 /** A native merge intent freezes the observed PR and its host publication.
  * These are locators, not authority: the server rechecks the Task, Factory
  * candidate, repository grant and live head/base before the existing merge. */

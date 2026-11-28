@@ -2,11 +2,13 @@
 // response to lib/code-review/contract.ts and maps a 403 with a known reason to a typed denial; anything else
 // that is not the expected shape throws ReviewRequestError.
 import { z } from 'zod'
-import type { TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
-import { count, reason, summarySchema, fileReadSchema, readSchema, checksSchema, checkObservationSchema, sameReviewReference } from './read-contract'
+import { taskReviewNativeChecksRef, type TaskReviewNativeChecksRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
+import { count, reason, summarySchema, fileReadSchema, readSchema, checksSchema, checkObservationSchema, nativeChecksSchema,
+  sameNativeChecksReference, sameReviewReference } from './read-contract'
 import { withBasePath } from '@/lib/base-path'
 import {
   type MergeResult,
+  type NativeReviewChecks,
   type ReviewCheck,
   type ReviewDenial,
   type ReviewFileRead,
@@ -128,6 +130,18 @@ export async function getReviewChecks(taskId: string, reference?: TaskReviewRef)
   const observation = parse(checkObservationSchema, reply)
   requireReference(reference, observation.reviewRef, reply)
   return observation.checks
+}
+
+/** Current PR checks are read-only. The returned ids cannot attach archived
+ * evidence to a message and this adapter never silently refetches another HEAD. */
+export async function getNativeReviewChecks(taskId: string, reference: TaskReviewNativeChecksRef): Promise<NativeReviewChecks> {
+  const locator = taskReviewNativeChecksRef.safeParse(reference)
+  if (!locator.success) throw new ReviewRequestError(400, { error: 'workspace_invalid_request' })
+  const reply = await request(query(REVIEW_ENDPOINTS.checks(taskId), { nativeRef: JSON.stringify(locator.data) }))
+  if (reply.status !== 200) throw new ReviewRequestError(reply.status, reply.body)
+  const observation = parse(nativeChecksSchema, reply)
+  if (!sameNativeChecksReference(locator.data, observation.nativeRef)) throw new ReviewRequestError(reply.status, reply.body)
+  return observation
 }
 
 /** 发给 Agent. Local comment ids stay on this device; the server gets path, line, side and body. */
