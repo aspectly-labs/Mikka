@@ -103,6 +103,7 @@ describe('slash-commands protocol contract', () => {
 
     const eve = normalizeEveCommands([{ name: 'daily-brief', description: 'Summarize inbox' }])
     expect(eve.map(c => c.name)).toEqual([...EVE_AVAILABLE_COMMANDS.map(c => c.name), 'daily-brief'])
+    expect(eve.find(c => c.name === 'memory')).toMatchObject({ _meta: { source: 'eve' } })
   })
 
   it('merges host and runtime commands with host winning duplicates, ranks matches, and groups into 4 sections', () => {
