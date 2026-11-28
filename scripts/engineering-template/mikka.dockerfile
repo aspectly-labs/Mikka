@@ -24,7 +24,7 @@ RUN --mount=type=bind,source=.,target=/inputs \
     --mount=type=secret,id=build_ca,mode=0444 \
     if [ -r /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi \
     && install -d /opt/mikka/runtime/capture-tools \
-    && node /inputs/packages/daemon/scripts/install-capture-tools.mjs \
+    && node --use-env-proxy /inputs/packages/daemon/scripts/install-capture-tools.mjs \
     && ln -s /opt/mikka/runtime/capture-tools/*/ffmpeg /usr/local/bin/ffmpeg \
     && ln -s /opt/mikka/runtime/capture-tools/*/ffprobe /usr/local/bin/ffprobe \
     && scratch="$(mktemp -d)" \
