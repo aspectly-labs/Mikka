@@ -451,4 +451,47 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     expect([...steeredTexts, ...startedTexts].some(t => t?.startsWith("/deploy-check"))).toBe(false)
     expect(resumedEvents.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
   })
+
+  it("CodexAdapter active session.send awaits delayed skills/list and preserves canonical skill casing (#3333)", async () => {
+    const canonicalMap = new Map([["deploy-check", "Deploy-Check"]])
+    expect(rewriteCodexSkillSlash("/deploy-check prod", { name: "deploy-check", args: "prod" }, canonicalMap)).toBe("$Deploy-Check prod")
+    expect(rewriteCodexSkillSlash("/DEPLOY-CHECK", { name: "DEPLOY-CHECK" }, new Map([["deploy-check", "deploy-check"]]))).toBe("$deploy-check")
+
+    const binary = resolve(import.meta.dirname, "fakes/fake-codex-commands.mjs")
+    chmodSync(binary, 0o755)
+    const stateDir = tempDir("mikka-codex-skill-race-")
+    const logFile = join(stateDir, "codex-skill-race-rpc.jsonl")
+    const cwd = await makeRepo()
+    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+
+    const session = await adapter.start({
+      runId: "codex-skill-race-1",
+      cwd,
+      prompt: "KEEP_OPEN",
+      env: {
+        ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }),
+        FAKE_CODEX_LOG_FILE: logFile,
+        FAKE_CODEX_SKILLS_DELAY_MS: "150",
+      },
+      log: createLogger({ level: "silent" }),
+      toolApproval: new ToolApprovalGate("codex-skill-race-1", { isLive: () => true }),
+    })
+    const events: AgentEvent[] = []
+    const done = (async () => {
+      for await (const event of session.events()) events.push(event)
+    })()
+
+    // Send immediately without waiting for data-available-commands to arrive first.
+    await session.send("/DEPLOY-CHECK staging", { slashCommand: { name: "DEPLOY-CHECK", args: "staging" } })
+    await done
+
+    const calls = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map(line => JSON.parse(line) as { method: string; params?: { input?: { text?: string }[] } })
+    const steeredTexts = calls.filter(c => c.method === "turn/steer").map(c => c.params?.input?.[0]?.text)
+    expect(steeredTexts).toContain("$deploy-check staging")
+    expect(steeredTexts.some(t => t?.startsWith("/DEPLOY-CHECK") || t?.startsWith("$DEPLOY-CHECK"))).toBe(false)
+    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
+  })
 })
