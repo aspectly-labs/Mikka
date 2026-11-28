@@ -3314,9 +3314,10 @@
       "template": "/api/tasks/[taskId]/review/reviewed",
       "source": "app/api/tasks/[taskId]/review/reviewed/route.ts",
       "methods": [
+        "GET",
         "POST"
       ],
-      "sourceHash": "ba6378e5d919692c36ec5829fe5aab5475205c0234fdbf8dbc97a9d003005034"
+      "sourceHash": "693c6f37a1998edb38b8a6e5bd4111c1f3b028cb48080aec822c547a0f134680"
     },
     {
       "path": "/mikka/api/tasks/[taskId]/review/send",

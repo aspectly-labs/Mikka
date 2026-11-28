@@ -38,6 +38,20 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   if (!parsed.success) throw unavailable()
   return parsed.data
 }
+function checkBudget(budget: RequestBudget) {
+  try { remainingRequestBudget(budget) } catch (cause) { throw new WorkspaceReviewError('workspace_review_github_unavailable', { cause }) }
+}
+async function tree(grant: GitHubPullGrant, commit: string) {
+  const value = parse(commitSchema, (await grant.client.get(`${grant.path}/git/commits/${commit}`, 512 * 1024)).value)
+  if (value.sha !== commit) throw unavailable()
+  return parseGitHubTree((await grant.client.get(`${grant.path}/git/trees/${value.tree.sha}?recursive=1`, 7 * 1024 * 1024)).value, value.tree.sha)
+}
+function nativeFiles(value: unknown, page: number): { file: GitHubNativeFile; patch: string | null }[] {
+  const files = parse(z.array(nativeSchema).max(100), value)
+  return files.map(file => ({ file: { path: file.filename, previousPath: file.previous_filename ?? null,
+    status: file.status, sha: file.sha, additions: file.additions, deletions: file.deletions,
+    patchSha256: file.patch === undefined ? null : diffDigest(file.patch), page }, patch: file.patch ?? null }))
+}
 export async function readGitHubPull(grant: GitHubPullGrant, number: number): Promise<Pull> {
   const value = parse(pullSchema, (await grant.client.get(`${grant.path}/pulls/${number}`, 512 * 1024)).value)
   if (value.number !== number || value.base.repo.id !== grant.repositoryId
@@ -101,17 +115,51 @@ export async function associatedGitHubPull(database: Pick<Pool, 'query'>, scope:
     producerRunId: candidate.runId, sha: candidate.sha! } }
 }
 
+/** Complete immutable PR evidence, without an archive or a write credential.
+ * The caller supplies its verified viewer grant and rechecks the original
+ * host association under its final authority lease. PR base tip and actual
+ * diff merge-base remain distinct throughout this proof. */
+export async function readGitHubPullManifest(grant: GitHubPullGrant, repoId: string, associated: Association,
+  budget: RequestBudget, expected?: { headSha: string; baseSha: string }) {
+  checkBudget(budget)
+  const current = await readGitHubPull(grant, associated.number), headSha = current.head.sha
+  if ((associated.factory && associated.factory.sha !== headSha)
+    || (expected && (headSha !== expected.headSha || current.base.sha !== expected.baseSha))) throw outdated()
+  if (current.changed_files > 3000) throw new CodingWorkspaceError('workspace_limit_exceeded')
+  const comparison = parse(z.object({ base_commit: z.object({ sha }), merge_base_commit: z.object({ sha }) }),
+    (await grant.client.get(`${grant.path}/compare/${current.base.sha}...${headSha}?per_page=1`, 4 * 1024 * 1024)).value)
+  if (comparison.base_commit.sha !== current.base.sha) throw unavailable()
+  const baseSha = comparison.merge_base_commit.sha, pages = Math.max(1, Math.ceil(current.changed_files / 100))
+  const files: GitHubNativeFile[] = []
+  for (let page = 1; page <= pages; page++) {
+    const result = await grant.client.get(`${grant.path}/pulls/${associated.number}/files?per_page=100&page=${page}`)
+    const entries = nativeFiles(result.value, page)
+    if (entries.length !== Math.min(100, current.changed_files - (page - 1) * 100)
+      || result.next !== (page < pages)) throw unavailable()
+    files.push(...entries.map(entry => entry.file))
+  }
+  const [before, after] = await together([tree(grant, baseSha), tree(grant, headSha)])
+  const manifest = buildGitHubManifest({ repoId, repositoryId: grant.repositoryId, baseSha, headSha,
+    before: before!, after: after!, nativeFiles: files })
+  const last = await readGitHubPull(grant, associated.number)
+  if (last.head.sha !== headSha || last.base.sha !== current.base.sha || last.changed_files !== current.changed_files) throw outdated()
+  checkBudget(budget)
+  const sourceAccess: DiffSourceAccess = { kind: 'github', repositoryId: grant.repositoryId, pullRequestNumber: associated.number,
+    pullRequestBaseSha: current.base.sha, manifestComplete: true }
+  return { revision: manifestRevision('pull_request', baseSha, headSha, null, manifest, sourceAccess), files: manifest, sourceAccess,
+    pullRequest: { number: associated.number, url: `https://github.com/${grant.fullName}/pull/${associated.number}`,
+      headSha, baseSha: current.base.sha, state: current.merged ? 'merged' as const : current.state },
+    ...(associated.factory ? { factory: associated.factory } : {}) }
+}
+
 /** Each HTTP request creates its own provider bound to the actual viewer.
  * The Run owner is used only for immutable publication lookup, never tokens. */
 export function githubDiffProvider(database: Pool, userId: string, signal?: AbortSignal): ExternalDiffProvider {
   const budget: RequestBudget = { deadline: Date.now() + 30_000, signal }
-  const checkBudget = () => {
-    try { remainingRequestBudget(budget) } catch (cause) { throw new WorkspaceReviewError('workspace_review_github_unavailable', { cause }) }
-  }
   const credentials = new Map<string, Promise<{ client: GitHubDiffClient; repositoryId: string; path: string; fullName: string }>>()
   const observations = new Map<string, { stale: boolean }>()
   const access = (scope: ReviewScope) => {
-    checkBudget()
+    checkBudget(budget)
     const key = scope.identity.repositoryKey
     let pending = credentials.get(key)
     if (!pending) {
@@ -138,17 +186,6 @@ export function githubDiffProvider(database: Pool, userId: string, signal?: Abor
   type Access = Awaited<ReturnType<typeof access>>
   async function pull(grant: Access, number: number): Promise<Pull> {
     return readGitHubPull(grant, number)
-  }
-  async function tree(grant: Access, commit: string) {
-    const value = parse(commitSchema, (await grant.client.get(`${grant.path}/git/commits/${commit}`, 512 * 1024)).value)
-    if (value.sha !== commit) throw unavailable()
-    return parseGitHubTree((await grant.client.get(`${grant.path}/git/trees/${value.tree.sha}?recursive=1`, 7 * 1024 * 1024)).value, value.tree.sha)
-  }
-  function nativeFiles(value: unknown, page: number): { file: GitHubNativeFile; patch: string | null }[] {
-    const files = parse(z.array(nativeSchema).max(100), value)
-    return files.map(file => ({ file: { path: file.filename, previousPath: file.previous_filename ?? null,
-      status: file.status, sha: file.sha, additions: file.additions, deletions: file.deletions,
-      patchSha256: file.patch === undefined ? null : diffDigest(file.patch), page }, patch: file.patch ?? null }))
   }
   async function blob(grant: Access, object: string | null, size: number | null | undefined): Promise<Buffer | null> {
     if (object === null) return null
@@ -179,44 +216,20 @@ export function githubDiffProvider(database: Pool, userId: string, signal?: Abor
     async pullSummary(scope, number) { return readGitHubPullSummary(await access(scope), number) },
     async capture(scope, selection) {
       const grant = await access(scope)
-      let baseSha: string, headSha: string, sourceAccess: DiffSourceAccess, associated: Association | undefined, current: Pull | undefined
-      const files: GitHubNativeFile[] = []
-      if (selection.source === 'commit') {
-        baseSha = selection.baseSha; headSha = selection.headSha
-        sourceAccess = { kind: 'github', repositoryId: grant.repositoryId, manifestComplete: true }
-      } else {
-        associated = await associatedGitHubPull(database, scope)
-        current = await pull(grant, associated.number)
-        if (associated.factory && associated.factory.sha !== current.head.sha) throw outdated()
-        if (current.changed_files > 3000) throw new CodingWorkspaceError('workspace_limit_exceeded')
-        headSha = current.head.sha
-        const comparison = parse(z.object({ base_commit: z.object({ sha }), merge_base_commit: z.object({ sha }) }),
-          (await grant.client.get(`${grant.path}/compare/${current.base.sha}...${headSha}?per_page=1`, 4 * 1024 * 1024)).value)
-        if (comparison.base_commit.sha !== current.base.sha) throw unavailable()
-        baseSha = comparison.merge_base_commit.sha
-        const pages = Math.max(1, Math.ceil(current.changed_files / 100))
-        for (let page = 1; page <= pages; page++) {
-          const result = await grant.client.get(`${grant.path}/pulls/${associated.number}/files?per_page=100&page=${page}`)
-          const entries = nativeFiles(result.value, page)
-          if (entries.length !== Math.min(100, current.changed_files - (page - 1) * 100)
-            || result.next !== (page < pages)) throw unavailable()
-          files.push(...entries.map(entry => entry.file))
-        }
-        sourceAccess = { kind: 'github', repositoryId: grant.repositoryId, pullRequestNumber: associated.number,
-          pullRequestBaseSha: current.base.sha, manifestComplete: true }
+      if (selection.source === 'pull_request') {
+        const associated = await associatedGitHubPull(database, scope)
+        const captured = await readGitHubPullManifest(grant, scope.identity.repoId, associated, budget)
+        if (!isDeepStrictEqual(await associatedGitHubPull(database, scope), associated)) throw outdated()
+        checkBudget(budget)
+        return captured
       }
+      const { baseSha, headSha } = selection
+      const sourceAccess: DiffSourceAccess = { kind: 'github', repositoryId: grant.repositoryId, manifestComplete: true }
       const [before, after] = await together([tree(grant, baseSha), tree(grant, headSha)])
       const manifest = buildGitHubManifest({ repoId: scope.identity.repoId, repositoryId: grant.repositoryId, baseSha, headSha,
-        before: before!, after: after!, ...(current ? { nativeFiles: files } : {}) })
-      if (current && associated) {
-        const last = await pull(grant, associated.number)
-        if (last.head.sha !== headSha || last.base.sha !== current.base.sha || last.changed_files !== current.changed_files
-          || !isDeepStrictEqual(await associatedGitHubPull(database, scope), associated)) throw outdated()
-      }
-      checkBudget()
-      return { revision: manifestRevision(selection.source, baseSha, headSha, null, manifest, sourceAccess), files: manifest, sourceAccess,
-        ...(current && associated ? { pullRequest: { number: associated.number, url: `https://github.com/${grant.fullName}/pull/${associated.number}`,
-          headSha, baseSha: current.base.sha, state: current.merged ? 'merged' as const : current.state }, ...(associated.factory ? { factory: associated.factory } : {}) } : {}) }
+        before: before!, after: after! })
+      checkBudget(budget)
+      return { revision: manifestRevision(selection.source, baseSha, headSha, null, manifest, sourceAccess), files: manifest, sourceAccess }
     },
     async file(scope, snapshot, file, mask) {
       const grant = await access(scope)
@@ -243,7 +256,7 @@ export function githubDiffProvider(database: Pool, userId: string, signal?: Abor
         const current = await pull(grant, snapshot.pullRequest.number)
         if (current.head.sha !== snapshot.revision.headSha || current.base.sha !== snapshot.pullRequest.baseSha) throw outdated()
       }
-      checkBudget()
+      checkBudget(budget)
       const input = { snapshotId: snapshot.id, sourceVersion: snapshot.revision.version, file, before: before!, after: after! }
       return snapshot.pullRequest ? buildGitHubFilePatch({ ...input, nativePatch }, mask) : buildDiffFilePatch(input, mask)
     },

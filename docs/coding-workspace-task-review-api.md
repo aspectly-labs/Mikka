@@ -47,7 +47,9 @@ checks, pagination and retry. Never silently re-anchor comments after refresh.
 | `GET /file` | `snapshotId`, `sourceVersion`, `path`, optional comments `cursor` | `{reviewRef, file, comments, nextCommentsCursor?}` |
 | `GET /checks` | `snapshotId`, `sourceVersion` | Complete native observation, or explicit `not_applicable` |
 | `GET /checks` | `nativeRef` (JSON-encoded `summary.nativeChecksRef`), optional `workspaceId` | Read-only complete current PR checks without a snapshot |
+| `GET /reviewed` | JSON-encoded `nativeRef` and `paths`, optional `workspaceId` | Verified file versions, `boardRevision` and the current viewer's marks |
 | `POST /reviewed` | `reviewRef`, `expectedRevision`, `idempotencyKey`, `files: [{path,fileVersion,reviewed}]` | Original board mutation receipt and `reviewRef` |
+| `POST /reviewed` | `nativeRef`, `expectedRevision`, `idempotencyKey`, `files: [{path,fileVersion,reviewed}]` | Original board mutation receipt and `nativeRef`, without a snapshot |
 
 The file cursor is opaque and carries its exact reference and unread filter.
 Do not combine a cursor with a commit filter. A commit filter requires a
@@ -92,6 +94,58 @@ Mobile task list/detail reads use `review: null` when no summary exists.
 Citations keep their existing shape by omitting `review` in that case; readers
 should treat an absent property and null as no summary. The source-selection
 hint stays private and never authorizes a source or an action.
+
+## Native PR Reviewed marks
+
+For a PR without a diff archive, use the same six-field source locator as
+`summary.nativeChecksRef`: `runId`, `repoId`, immutable GitHub `repositoryId`,
+PR `number`, `baseSha` and `headSha`. It is independent of merge permission.
+The locator is untrusted input; the server checks the current Task source,
+publication/Factory association and the viewer's own GitHub connection.
+
+Call `GET /reviewed` with `nativeRef=JSON.stringify(reference)` and
+`paths=JSON.stringify(paths)`. Submit 1–100 distinct visible paths. Unknown,
+mixed, duplicate and oversized query fields fail. The response is:
+
+```ts
+type NativeReviewedRead = {
+  nativeRef: NativeChecksRef
+  boardRevision: number
+  files: Array<{ path: string; fileVersion: string; reviewed: boolean }>
+}
+```
+
+Submit those exact file versions to `POST /reviewed` with `nativeRef`,
+`expectedRevision: boardRevision`, an `idempotencyKey`, and the selected
+`files: [{path,fileVersion,reviewed}]`. A request must contain exactly one of
+`nativeRef` and `reviewRef`. The native response echoes `nativeRef` with the
+existing `requestId`, `action`, `revision` and `changed` receipt fields.
+Legacy input, responses and receipt fingerprints remain unchanged.
+
+Both native operations read one bounded complete PR manifest for the whole
+selected set. The proof reconciles every native file with both complete
+immutable Git trees, including rename, mode and blob identity. The locator's
+`baseSha` is the PR target tip; the file-version calculation uses the verified
+diff merge-base and HEAD. A changed locator is refused; a changed HEAD, diff
+base or file material yields a different file version. A target-tip advance
+with identical diff material may preserve the mark after a fresh read.
+Fast file-list responses alone do not authorize Reviewed writes.
+
+Provider reads share one 25-second budget and caller cancellation, outside
+the final database transaction. The transaction rechecks current source,
+session/PAT, membership, viewer credential and both secret policies, then
+compares the board revision and writes the current viewer's marks and receipt.
+It does not make GitHub HEAD and PostgreSQL atomic: source changes after the
+last native read cannot turn a mark for an old file version into a new one.
+
+The original request-ID namespace spans both forms. Same-key changes conflict;
+an exact completed request replays its original receipt under the original
+Run's current local ACL, even after a new Run/HEAD or GitHub disconnection.
+Replays do not update marks, their timestamps or the board revision. An undo
+removes only the submitted file version. No snapshot, check observation,
+feedback batch, operation ledger or GitHub mutation is created by this path.
+This backend contract does not switch existing clients or migrate native
+comments, send, attachments or historical evidence.
 
 ## Checks and current PR state
 
