@@ -140,10 +140,19 @@ and account APIs.
 
 | Scope | Probe or execution | Required observation |
 | --- | --- | --- |
+| Service | The affected application API over real HTTP, Worker in workerd over HTTP, or application CLI process in isolated Linux | Exact source, command, exit status, actual entry points, responses and required durable readback; name real application owners, external fixtures and untested scope in the linked report |
 | Device | Local-loop with the real daemon and scripted LiteLLM | Device/run IDs, daemon claim and terminal state, persisted chunks/messages, expected tool or artifact, and a readback from the owning API/DB; repository changes also require the bare-origin commit and publication projection |
 | E2B | Select the application's E2B path with the official SDK directed at the HTTP fake | E2B path selected rather than device fallback; create/connect/process response, real application run/session persistence, resulting chunks or artifact, cancellation/failure readback when affected |
 | Readiness | `GET /api/version`; local `POST http://127.0.0.1:3191/refresh` after account/Bot creation; `/observations` on that fixture | Serving source/version, completed setup, or recorded fake API calls; these are setup/protocol probes, not completed execution |
 | PR admission | `node scripts/ci/pr-acceptance-github.mjs --repo alexj11324/Mikka --pr <number>` | Current PR head, declared mode, deterministic errors; a publish rehearsal separately reads back the GitHub status and label |
+
+For service acceptance, keep the affected product handler/process, authorization
+and required persistence real; substitute only the declared external boundaries.
+Record `Runtime: service`, `Environment:`, `Entry points:` and `Boundaries:` as
+specified in [PROCESS.md](PROCESS.md#publish-the-declaration). Docker or another
+execution host does not establish device or E2B coverage. Unit tests and pure
+CI-tool checks are not service acceptance; a tooling-only PR can use the
+reasoned `Not needed` declaration with its own regression evidence.
 
 The E2B SDK fixture test alone is a protocol test. Label a full E2B runtime
 check `uncertain` until the application's selected E2B owner and persisted
