@@ -283,6 +283,20 @@ groups like a route.
   bounded workflow/step names remain in `mikka.workflow` and `mikka.step`.
   The exporter normalizes these after the SDK has populated its attributes,
   and the correlated Logs use the same names.
+- In the configured `continuous` mode, a delivery's `workflow.route.flow`
+  span can belong to a different trace from `workflow.execute`: the SDK restores
+  the durable run carrier as the execution's parent and links back to the
+  delivery's exact trace ID and span ID. Follow that pair before interpreting
+  a delivery-only trace's self time or concluding that execution spans are
+  missing. The SDK's `linked` mode instead keeps execution under the delivery
+  and links to the run origin; retaining its label does not change the mode.
+  The exporter preserves only `continuous` or `linked` for
+  `workflow.trace.mode`, and actual booleans for `workflow.trace.propagated`
+  (the SDK received a carrier) and `workflow.route.handler_cached` (this
+  invocation reused an existing handler). A missing value remains unknown;
+  `false` remains false. These fields do not establish CPU time, database time
+  or a container cold start. Arbitrary Workflow attributes, inputs, queue
+  payloads and link attributes remain excluded.
 - Job names are fixed strings, never ids or user data.
 - Coordinator, dispatch, run, Factory and computer jobs are critical paths.
   Unrelated root jobs use the ordinary rate; child jobs retain their ancestry.
