@@ -57,6 +57,13 @@ function hasImage(section) {
     /https?:\/\/[^\s)<>]+\.(?:png|jpe?g|webp|gif)(?=[\s)<>?]|$)/i.test(visible)
 }
 
+function hasServiceReport(evidence) {
+  const text = evidence
+    .replace(/!\[[^\]]*\]\(\s*https?:\/\/[^\s)]+(?:\s+["'][^"']*["'])?\s*\)/gi, '')
+    .replace(/<img\b[^>]*>/gi, '')
+  return (text.match(/https?:\/\/[^\s)>]+/gi) ?? []).some(url => !hasImage(url))
+}
+
 /** Validate declared evidence, not whether that evidence proves the change.
  * Independent checker review owns the latter. No network or model is used. */
 export function inspectAcceptance({ body, files = [], draft = false } = {}) {
@@ -101,7 +108,7 @@ export function inspectAcceptance({ body, files = [], draft = false } = {}) {
       const entry = field(section, 'Entry points').match(/^(?:API|Worker|CLI)(?=$|[\s:—–-])(.*)$/i)
       if (!entry || !meaningful(entry[1].trim().replace(/^[:—–-]\s*/, ''))) errors.push('acceptance.service-entry-points-missing')
       if (!meaningful(field(section, 'Boundaries'))) errors.push('acceptance.service-boundaries-missing')
-      if (!/https?:\/\/[^\s)>]+/i.test(evidence)) errors.push('acceptance.service-report-missing')
+      if (!hasServiceReport(evidence)) errors.push('acceptance.service-report-missing')
     }
   }
   if (mode !== 'not-needed' && uiFiles.length && !hasImage(section)) errors.push('acceptance.screenshot-missing')

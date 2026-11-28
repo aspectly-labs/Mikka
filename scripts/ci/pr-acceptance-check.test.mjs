@@ -93,6 +93,7 @@ Evidence: [Version-bound runtime report](https://github.com/example/project/issu
 test('accepts service declarations for actual API, Worker and CLI entry points', async t => {
   for (const entry of [
     'API — app/api/tasks/route.ts through BetterAuth, HTTP and PG17',
+    'API — app/api/tasks/route.ts through in-process Request/Response, real BetterAuth and PG17; socket transport untested',
     'Worker — cloudflare/api/ingress/services.mjs through workerd and HTTP',
     'CLI: scripts/self-hosted-start.mjs through its application process',
   ]) await t.test(entry, () => {
@@ -128,6 +129,23 @@ test('service runtime needs a report link even when item counts or screenshots a
     assert(inspectAcceptance({ body }).errors.includes('acceptance.service-report-missing'))
   })
   assert.equal(inspectAcceptance({ body: serviceEvidence.replace(/^Items:.*$/m, '') }).status, 'pass')
+})
+
+test('an image inside Evidence is not a service runtime report', async t => {
+  for (const image of [
+    '![Only screenshot](https://example.test/screenshot.png)',
+    '![Only screenshot](https://github.com/user-attachments/assets/example-capture)',
+    '<img src="https://example.test/screenshot.png">',
+    '[Only screenshot](https://example.test/screenshot.png)',
+    'https://example.test/screenshot.webp?download=1',
+  ]) await t.test(image, () => {
+    const body = serviceEvidence.replace(/^Evidence:.*$/m, `Evidence: ${image}`)
+    assert(inspectAcceptance({ body }).errors.includes('acceptance.service-report-missing'))
+    const withReport = body.replace(`Evidence: ${image}`, `Evidence: ${image} [Runtime report](https://example.test/reports/runtime)`)
+    assert.equal(inspectAcceptance({ body: withReport }).status, 'pass')
+    const legacy = body.replace('Runtime: service', 'Runtime: device').replace(/^Items:.*$/m, '')
+    assert.equal(inspectAcceptance({ body: legacy }).status, 'pass')
+  })
 })
 
 test('service fields in examples or comments do not satisfy declaration requirements', () => {

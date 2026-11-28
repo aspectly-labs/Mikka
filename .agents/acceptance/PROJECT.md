@@ -140,7 +140,7 @@ and account APIs.
 
 | Scope | Probe or execution | Required observation |
 | --- | --- | --- |
-| Service | The affected application API over real HTTP, Worker in workerd over HTTP, or application CLI process in isolated Linux | Exact source, command, exit status, actual entry points, responses and required durable readback; name real application owners, external fixtures and untested scope in the linked report |
+| Service | The affected application API route through its Request/Response handler or HTTP listener, Worker in workerd over HTTP, or application CLI process in isolated Linux | Exact source, command, exit status, execution mode, actual entry points, responses and required durable readback; name real application owners, external fixtures and untested scope in the linked report |
 | Device | Local-loop with the real daemon and scripted LiteLLM | Device/run IDs, daemon claim and terminal state, persisted chunks/messages, expected tool or artifact, and a readback from the owning API/DB; repository changes also require the bare-origin commit and publication projection |
 | E2B | Select the application's E2B path with the official SDK directed at the HTTP fake | E2B path selected rather than device fallback; create/connect/process response, real application run/session persistence, resulting chunks or artifact, cancellation/failure readback when affected |
 | Readiness | `GET /api/version`; local `POST http://127.0.0.1:3191/refresh` after account/Bot creation; `/observations` on that fixture | Serving source/version, completed setup, or recorded fake API calls; these are setup/protocol probes, not completed execution |
@@ -148,6 +148,12 @@ and account APIs.
 
 For service acceptance, keep the affected product handler/process, authorization
 and required persistence real; substitute only the declared external boundaries.
+An in-process Request/Response call with real route, authentication and database
+owners proves that integration; it does not prove listener, socket or transport
+behavior. Record that limit explicitly. A change to the transport requires the
+actual HTTP listener or runtime wire path in the accepted plan. Pure unit tests
+that replace the route, authorization or required persistence do not establish
+that application integration.
 Record `Runtime: service`, `Environment:`, `Entry points:` and `Boundaries:` as
 specified in [PROCESS.md](PROCESS.md#publish-the-declaration). Docker or another
 execution host does not establish device or E2B coverage. Unit tests and pure
