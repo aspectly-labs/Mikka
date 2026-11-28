@@ -94,5 +94,16 @@ lines.on("line", line => {
     send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } })
     return
   }
+  if (method === "turn/steer") {
+    const prompt = params?.input?.[0]?.text ?? ""
+    const turnId = params?.expectedTurnId ?? `turn-${turn}`
+    send({ id, result: {} })
+    send({
+      method: "item/completed",
+      params: { threadId, turnId, item: { type: "agentMessage", id: `msg-steer-${++turn}`, text: `Codex steered: ${prompt}` } },
+    })
+    send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } })
+    return
+  }
   send({ id, error: { code: -32601, message: `Method not found: ${method}` } })
 })
