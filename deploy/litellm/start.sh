@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 
+MIKKA_LITELLM_CATALOG_URL="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target"])' "$(dirname "$0")/catalogue.json")"
+export MIKKA_LITELLM_CATALOG_URL
+
 VERCEL_AI_GATEWAY_API_BASE="${VERCEL_AI_GATEWAY_API_BASE:-https://ai-gateway.vercel.sh/v1}"
 VERCEL_AI_GATEWAY_API_BASE="${VERCEL_AI_GATEWAY_API_BASE%/}"
 export VERCEL_AI_GATEWAY_API_BASE

@@ -14,6 +14,23 @@ Source: `deploy/litellm/config.yaml`.
 | `mikka-native-responses/openai/gpt-6-luna` | `openai/openai/gpt-6-luna` |
 <!-- /generated:hosted-models -->
 
+## Managed model catalogue
+
+The API reads model availability and pricing through the private LiteLLM
+`GET /v1/mikka/catalog` route. A request authenticated with the current master
+Bearer credential reads the configured metadata upstream in the Worker, so
+this read does not wait for the inference container to start. Other credentials
+and requests retain LiteLLM's existing authorization and routing.
+
+`deploy/litellm/catalogue.json` supplies the same target to the Worker and the
+container's pass-through configuration. The metadata request carries only an
+Accept header; caller credentials, cookies and query parameters are not sent
+upstream. Redirects and unsuccessful or non-JSON responses return a bounded,
+empty error. The five-second read budget includes the response body, and caller
+cancellation cancels that body. Successful JSON streams keep their data and
+pricing fields; the API's existing catalogue filtering, cache, fallback,
+eligibility and billing rules remain in force.
+
 ## Bot web access
 
 Eve exposes Web Search and Web Fetch through the Bot's configured tool permissions. Web Fetch and search admission share the account's public web rate limit. Scheduled reads keep their explicit tool allowlist, and Factory roles keep their own toolsets.

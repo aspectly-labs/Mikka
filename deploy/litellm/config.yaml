@@ -83,7 +83,7 @@ general_settings:
       auth: true
       timeout: 290
     - path: /v1/mikka/catalog
-      target: https://ai-gateway.vercel.sh/v1/models
+      target: os.environ/MIKKA_LITELLM_CATALOG_URL
       methods: ["GET"]
       forward_headers: false
       auth: true

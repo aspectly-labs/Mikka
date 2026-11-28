@@ -3,6 +3,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers'
 import { Container, getContainer } from '@cloudflare/containers'
 export { ContainerProxy } from '@cloudflare/containers'
 import { converterCompatibilityRequest, converterRequest } from './request.mjs'
+import { catalogueRequest } from './catalogue.mjs'
 import { subscriptionChatHost, subscriptionChatRequest, subscriptionChatUrl } from './subscription-chat.mjs'
 
 export class LiteLlm extends Container {
@@ -42,6 +43,10 @@ export default class LiteLlmService extends WorkerEntrypoint {
   async fetch(request) {
     const forwarded = converterRequest(request)
     if (!forwarded) return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } })
+    if (forwarded.method === 'GET' && new URL(forwarded.url).pathname === '/v1/mikka/catalog') {
+      const catalogue = catalogueRequest(forwarded, this.env.LITELLM_MASTER_KEY)
+      if (catalogue) return catalogue
+    }
     // One shared instance: every request is independent.
     return getContainer(this.env.LITELLM_CONTAINER, 'shared').fetch(await converterCompatibilityRequest(forwarded))
   }
