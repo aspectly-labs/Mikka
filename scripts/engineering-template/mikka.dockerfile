@@ -30,7 +30,7 @@ RUN --mount=type=bind,source=.,target=/inputs \
     && scratch="$(mktemp -d)" \
     && cp -a /inputs/. "$scratch/" \
     && chown -R agent:agent "$scratch" \
-    && runuser -u agent -- sh -c 'cd "$1" && mikka-template warm "$2"' sh "$scratch" "$SOURCE_SHA" \
+    && runuser -u agent -- env ELECTRON_GET_USE_PROXY=1 sh -c 'cd "$1" && mikka-template warm "$2"' sh "$scratch" "$SOURCE_SHA" \
     && rm -rf "$scratch" /home/agent/.local /home/agent/.npm
 USER agent
 WORKDIR /home/agent/workspace
