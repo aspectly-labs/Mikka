@@ -393,7 +393,7 @@ their existing delivery environment.
 
 ## 9. Parallel work and stalls
 
-- Independent work runs in parallel, with subagents.
+- Independent work runs in parallel, with subagents and independent execution capacity: plan separate build/static, isolated database/runtime and other remediation lanes where dependencies permit. Reuse multiple released Medium Docker Cloud Sandboxes rather than serializing independent work on one busy machine. Follow the [cross-repo allocation, isolation, exact-source and cleanup standard](engineering/HANDBOOK.md#local-first-development-discipline). Record resource or quota blockers and continue unaffected work.
 - A step that makes no progress for 5 minutes is stopped: change the approach,
   or move it to the background with a timeout.
 - When the cause is unknown, and before any fix, read the tool's official
