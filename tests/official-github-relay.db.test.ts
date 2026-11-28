@@ -87,9 +87,63 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     assert.equal(await recordOfficialGitHubRelay(pool, delivery(), { ...env, MIKKA_EDITION: 'community' }), null)
     await pool.query(`CREATE FUNCTION relay_fixture_reject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture_commit_refused'; END $$;
       CREATE CONSTRAINT TRIGGER relay_fixture_reject AFTER INSERT ON official_github_relay_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION relay_fixture_reject()`)
-    try { await assert.rejects(recordOfficialGitHubRelay(pool, delivery(), env), /fixture_commit_refused/) }
+    try { await assert.rejects(recordOfficialGitHubRelay(pool, delivery(), env), /writeCommitUnconfirmed/) }
     finally { await pool.query('DROP TRIGGER relay_fixture_reject ON official_github_relay_receipts; DROP FUNCTION relay_fixture_reject()') }
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM official_github_relay_receipts')).rows[0].n, 0)
+    assert.equal(seen.length, 0)
+  })
+
+  test('the receipt deadline releases a late real pool checkout without sending a late write', async () => {
+    const waiting = new Pool({ connectionString: target, max: 1 })
+    const held = await waiting.connect()
+    const started = Date.now()
+    const pending = recordOfficialGitHubRelay(waiting, delivery('pool-deadline'), env, { deadline: started + 150 })
+      .then(() => 'fulfilled', () => 'rejected')
+    try {
+      const result = await Promise.race([pending, new Promise<string>(resolve => setTimeout(() => resolve('still-waiting'), 800))])
+      assert.equal(result, 'rejected', 'the deadline must bound an actual exhausted pool')
+    } finally {
+      held.release()
+      await pending
+      await waiting.end()
+    }
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM official_github_relay_receipts')).rows[0].n, 0,
+      'a connection returned after cancellation must not begin or commit the receipt')
+    assert.equal(seen.length, 0)
+  })
+
+  test('the completion deadline cancels a real blocked PostgreSQL statement before its lock is released', async () => {
+    await recordOfficialGitHubRelay(pool, delivery('finish-deadline'), env)
+    const row = await claimOfficialGitHubRelay(pool, 'preview'); assert.ok(row)
+    const locker = await pool.connect()
+    const waiting = new Pool({ connectionString: target, max: 1, application_name: 'relay-completion-deadline-fixture' })
+    let pending: Promise<string> | undefined
+    try {
+      await locker.query('BEGIN')
+      await locker.query('SELECT id FROM official_github_relay_receipts WHERE id=$1 FOR UPDATE', [row.id])
+      pending = finishOfficialGitHubRelay(waiting, row, null, { deadline: Date.now() + 300 })
+        .then(() => 'fulfilled', () => 'rejected')
+      let blocked = false
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const { rows: [state] } = await pool.query<{ blocked: boolean }>(`SELECT EXISTS(
+          SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'
+          AND cardinality(pg_blocking_pids(pid))>0) AS blocked`, ['relay-completion-deadline-fixture'])
+        if (state.blocked) { blocked = true; break }
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert.equal(blocked, true, 'the original database query must actually be waiting on our row lock')
+      const result = await Promise.race([pending, new Promise<string>(resolve => setTimeout(() => resolve('still-waiting'), 900))])
+      assert.equal(result, 'rejected', 'the caller deadline must cancel the blocked statement, not await the old two-second lock timeout')
+      const { rows: [state] } = await pool.query<{ active: number }>(`SELECT count(*)::int AS active FROM pg_stat_activity
+        WHERE application_name=$1 AND state='active'`, ['relay-completion-deadline-fixture'])
+      assert.equal(state.active, 0, 'the server query must stop before the held row is unlocked')
+    } finally {
+      await locker.query('ROLLBACK'); locker.release()
+      await pending
+      await waiting.end()
+    }
+    const saved = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts WHERE id=$1', [row.id])).rows[0]
+    assert.equal(saved.state, 'pending'); assert.ok(saved.ciphertext); assert.equal(saved.lease_token, row.leaseToken)
     assert.equal(seen.length, 0)
   })
 
@@ -195,7 +249,8 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     await Promise.race([disconnected, new Promise((_, reject) => setTimeout(() => reject(new Error('fixture socket did not close')), 2_000))])
     assert.equal(result.failed, 1); assert.equal(result.delivered, 0); assert.ok(Date.now() - begin < 2_500)
     const row = (await pool.query('SELECT state,ciphertext,lease_token,last_outcome FROM official_github_relay_receipts')).rows[0]
-    assert.equal(row.state, 'pending'); assert.ok(row.ciphertext); assert.equal(row.lease_token, null); assert.equal(row.last_outcome, 'network')
+    assert.equal(row.state, 'pending'); assert.ok(row.ciphertext); assert.ok(row.lease_token); assert.equal(row.last_outcome, null)
+    assert.equal(result.deferred, 1, 'no completion or reschedule may be written after the caller deadline')
   })
 
   test('a native process killed after COMMIT but before any arm leaves work a fresh processor can deliver', async () => {
@@ -271,7 +326,8 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     assert.ok(Date.now() - started < 2_000)
     complete(); await new Promise(resolve => setImmediate(resolve))
     const row = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
-    assert.equal(row.state, 'pending'); assert.ok(row.ciphertext); assert.equal(row.lease_token, null)
+    assert.equal(row.state, 'pending'); assert.ok(row.ciphertext); assert.ok(row.lease_token)
+    assert.equal(result.deferred, 1)
   })
 
   test('expiry and terminal housekeeping each stop at one hundred rows without touching another deployment stage', async () => {
@@ -332,6 +388,22 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
         { token: 'due-timer:official-github-relay', payload: {} }, { kind: 'official-github-relay' },
       ]).flat(), 'only the fixed kind and empty wake payload cross the Workflow boundary')
       assert.equal(JSON.stringify(errors.mock.calls).includes('fixture-old'), false)
+      let releaseHint!: () => void
+      const heldHint = new Promise<void>(resolve => { releaseHint = resolve })
+      wakeTransport.resume = async () => { await heldHint }
+      const pendingResponse = originalFetch(`${origin}/api/cron/suggestions-reconcile`, {
+        headers: { authorization: 'Bearer fixture-relay-cron-secret' },
+      })
+      try {
+        const response = await Promise.race([pendingResponse, new Promise<null>(resolve => setTimeout(() => resolve(null), 800))])
+        assert.ok(response, 'a non-settling optional Workflow hint must not delay the actual HTTP response')
+        assert.equal(response.status, 502, 'the two original branch failures remain visible')
+        assert.equal((await response.json()).officialGitHubRelay.claimed, 0)
+      } finally {
+        releaseHint()
+        const finalResponse = await pendingResponse
+        if (!finalResponse.bodyUsed) await finalResponse.body?.cancel()
+      }
     } finally {
       fetchMock.mock.restore(); errors.mock.restore()
       dueTimerTransport.start = transport.start; dueTimerTransport.holder = transport.holder; wakeTransport.resume = transport.resume

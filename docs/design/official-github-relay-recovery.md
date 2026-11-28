@@ -81,9 +81,21 @@ sealed body/signature envelope. Terminal rows do not contain that envelope.
   after configuration drift. A temporarily invalid configuration or key leaves
   an explicit retryable outcome until the payload's expiry.
 - The processor retains the original eight-second HTTP budget and bounded
-  per-receipt backoff. A pass has both a deadline and a row cap. One failing
+  per-receipt backoff. A pass has one shared processing deadline, at most 35
+  seconds, and a four-row cap. Pool checkout, SQL, HTTP body cancellation and
+  the final next-due read consume that same deadline. Each SQL transaction is
+  also capped at two seconds using the existing transaction owner, a real
+  PostgreSQL cancellation request, and local lock/statement timeouts. A late
+  pool connection is discarded before it can start a query. One failing HTTP
   receipt cannot stop later due rows. Database errors fail that pass; they do
   not turn an uncommitted or unfinished delivery into success.
+- Cancellation keeps the existing connection cleanup semantics: PostgreSQL
+  cancellation can add up to one second; a non-cancellation SQL error can wait
+  up to two seconds for rollback. These are cleanup bounds outside the
+  processing deadline, within the relay branch's existing 40-second caller
+  budget. No new completion transaction starts after the shared deadline. A
+  COMMIT whose result is lost stays unconfirmed and the connection is discarded;
+  the caller must not infer rollback. An unfinished lease remains reclaimable.
 - A remote acceptance followed by a lost local completion is replayed with the
   same delivery identity and bytes. The private receiver's existing idempotency
   remains authoritative. This is at-least-once transport, not an exactly-once
@@ -102,6 +114,14 @@ branch. A failed GitHub redelivery or Factory monitor branch cannot suppress it,
 and relay failure cannot hide the other branches' real results. The same
 processor owns both the durable timer and hourly fallback.
 
+After processing and its bounded next-due read, the optional fixed-kind arm hint
+uses the existing request `afterJob` queue. Waiting for that hint is capped at
+one second after the response; it cannot hold the HTTP response open. The
+existing Workflow SDK may finish a hint after that wait ends, but the callback
+has only the fixed kind: it cannot complete a receipt, re-sign a payload or
+select another target. Losing that callback is still covered by the durable
+receipt and the existing hourly reader, not by the in-memory callback itself.
+
 | Boundary | Recovery owner |
 | --- | --- |
 | Commit succeeds; process stops before arm | The existing hourly branch finds the due row and arms the existing timer. |
@@ -114,8 +134,8 @@ processor owns both the durable timer and hourly fallback.
 
 The hourly branch is an existing slow recovery mechanism, not a new polling
 loop. A new producer cannot be enabled merely because these source paths exist.
-The observed 20:00 UTC natural hourly call still failed on the previously
-deployed version; a healthy, version-bound release and recovery observation are
+The observed 21:00 UTC natural hourly call still failed on the previously
+deployed `7f23` version; a healthy, version-bound release and recovery observation are
 required before B and the separately held private ACK change can proceed.
 
 ## 6. Authority and privacy
@@ -162,6 +182,10 @@ stay real. No live GitHub, real recipient, model call or new resource is used.
 Required cases cover commit-before-ACK and rollback-before-ACK, exact versus
 altered replay, process loss before arm, lease loss, late completion fencing,
 current App/stage/target refusal, ciphertext tampering, expiry and housekeeping.
+Deadline regressions use an exhausted real pool, a blocked real PostgreSQL row
+lock and an actual authenticated HTTP request with an unsettled Workflow hint.
+They verify no late database write, server-side cancellation before unlocking,
+and a response before the hint is released.
 The two hourly directions are tested independently: one failed existing branch
 must not skip relay work, and relay failure must not erase another result.
 Existing due-timer owner tests cover lost token, earlier due time, duplicate
