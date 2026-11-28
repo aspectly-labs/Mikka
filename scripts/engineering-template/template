@@ -40,6 +40,13 @@ case "${1:-}" in
       exit 1
     }
     time pnpm install --offline --frozen-lockfile --store-dir "$store"
+    package_ffmpeg="$(node -p "require('ffmpeg-static')")"
+    cmp "$package_ffmpeg" "$(command -v ffmpeg)"
+    capture_dir="$(dirname "$(readlink -f "$(command -v ffmpeg)")")"
+    cmp "$package_ffmpeg.README" "$capture_dir/README"
+    cmp "$package_ffmpeg.LICENSE" "$capture_dir/LICENSE"
+    electron="$(node -p "require(require.resolve('electron', { paths: ['./apps/desktop'] }))")"
+    [[ -x "$electron" ]]
     ;;
   health)
     health
@@ -57,10 +64,13 @@ case "${1:-}" in
     psql -h "$scratch/socket" -p 55432 -d mikka_e2e -v ON_ERROR_STOP=1 -c 'SELECT version(), current_database();'
     export E2E_DATABASE_URL="postgresql://$(id -un)@127.0.0.1:55432/mikka_e2e"
     export MIKKA_DATABASE_URL="$E2E_DATABASE_URL" DATABASE_URL="$E2E_DATABASE_URL"
+    export BETTER_AUTH_URL=http://127.0.0.1:3100
+    export BETTER_AUTH_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
     time pnpm test:e2e:setup
     time pnpm test:pat-api-db
     time pnpm build
     time pnpm check
+    pg_ctl -D "$scratch/data" -m fast -w stop
     ;;
   *)
     echo 'Usage: mikka-template {install|health|verify}' >&2
