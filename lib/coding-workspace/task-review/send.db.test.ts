@@ -438,6 +438,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       await oneMessage(f, result, input)
       const saved = await f.rows()
       assert.equal(saved.comments.length, 1); assert.equal(saved.batches.length, 1); assert.equal(saved.plans.length, 1)
+      assert.equal(saved.batches[0]!.sourceEvidence, null, 'non-PR source compatibility is unchanged')
       assert.equal(saved.plans[0]!.response.agent.batchId, result.body.agent.batchId)
       assert.equal(saved.plans[0]!.response.github, undefined); assert.equal(saved.operations.length, 0)
       assert.deepEqual(saved.batches[0]!.input.commentIds, [saved.comments[0]!.id])
@@ -528,6 +529,14 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         const plan = saved.plans[0]!.response, agent = saved.batches.find(row => row.destination === 'agent')!, native = saved.batches.find(row => row.destination === 'github')!
         assert.equal(agent.id, plan.agent.batchId); assert.equal(native.id, plan.github!.batchId)
         assert.equal(agent.state, 'prepared'); assert.equal(native.state, 'delivering')
+        for (const batch of [agent, native]) {
+          const evidence = (await pool.query('SELECT "sourceEvidence" FROM coding_workspace_review_batches WHERE id=$1', [batch.id])).rows[0]!.sourceEvidence
+          assert.ok(evidence, 'both actual child prepare writes retain evidence before the first native effect')
+          assert.equal(evidence.snapshotId, f.snapshot.id); assert.equal(evidence.sourceVersion, f.snapshot.revision.version)
+          assert.equal(evidence.destination, batch.destination); assert.equal(evidence.fingerprint, batch.fingerprint)
+          assert.equal(evidence.github.repositoryId, repositoryId); assert.equal(evidence.github.number, pullNumber)
+          assert.equal(evidence.anchors.length, 1); assert.equal(evidence.anchors[0].commentId, saved.comments[0]!.id)
+        }
         assert.deepEqual(agent.input.commentIds, native.input.commentIds)
         assert.equal(agent.input.agent!.note, input.note)
         assert.ok(native.input.native?.write.kind === 'github_review')

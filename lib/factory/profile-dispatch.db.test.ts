@@ -1823,7 +1823,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
   // Review feedback joins these same production dispatchers. The only effect
   // boundary remains factoryAutomaticRuntime.enqueue above; no fixture returns
   // a successful fake dispatcher or starts a cloud machine.
-  const [{ deliverAgentReview }, { reviewBatchFollowUp }, { prepareCheckpointReview, retainCheckpointReview },
+  const [{ deliverAgentReview }, { appendReviewBatchToRun, reviewBatchFollowUp }, { prepareCheckpointReview, retainCheckpointReview },
     { ensureReviewScope, captureDiffSnapshot, diffFile }, { withReviewTransaction }, { mutateReview },
     { manifestRevision }, { diffFileVersion }, { secretMaskerFor }, { factoryEventId }] = await Promise.all([
     import('../coding-workspace/diff/agent-delivery'), import('../coding-workspace/diff/feedback-brief'),
@@ -2016,6 +2016,42 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_comments WHERE "boardId"=$1 AND draft', [f.scope.boardId])).rowCount, 0)
     return { child, batch, messageId }
   }
+
+  await t.test('present invalid source evidence cannot enter the real worker prompt or native follow-up', async t => {
+    const f = await feedbackFixture(), delivered = await deliverFeedback(f)
+    assert.equal(delivered.state, 'accepted'); assert.ok(delivered.delivery?.runId)
+    const { child, batch } = await assertCompleteFeedback(f, delivered.delivery.runId)
+    assert.equal(batch.sourceEvidence, null, 'the original checkpoint path remains compatible')
+    const task = (await pool.query('SELECT * FROM factory_tasks WHERE id=$1', [f.task.id])).rows[0]
+    const { frozenReviewBatch } = await import('../coding-workspace/diff/batch-store')
+    for (const state of ['prepared', 'accepted'] as const) await t.test(state, async () => {
+      const id = randomUUID(), input = frozenReviewBatch.parse({ ...batch.input,
+        agent: { ...batch.input.agent, text: batch.input.agent.text + '\nINVALID_PROOF_' + state } })
+      assert.equal(input.agent!.factory!.taskId, task.id)
+      assert.equal(input.agent!.factory!.sourceEventId, task.sourceEventId)
+      assert.notEqual(input.agent!.factory!.attemptId, task.attemptId)
+      const fingerprint = createHash('sha256').update(JSON.stringify([batch.snapshotId, 'agent', input])).digest('hex')
+      await pool.query(`INSERT INTO coding_workspace_review_batches
+        (id,"boardId","snapshotId","userId",fingerprint,destination,state,input,receipt,"sourceEvidence")
+        VALUES($1,$2,$3,$4,$5,'agent',$6,$7,$8,$9)`, [id, batch.boardId, batch.snapshotId, batch.userId, fingerprint,
+        state, input, state === 'accepted' ? { ...batch.receipt, batchId: id } : null, { version: 99 }])
+      try {
+        const reference = { batchId: id, fingerprint, sourceRunId: f.runId }
+        if (state === 'prepared') {
+          const tx = await pool.connect()
+          try {
+            await tx.query('BEGIN')
+            await assert.rejects(() => appendReviewBatchToRun(tx, task, child.id, { batchId: id, fingerprint }),
+              (error: unknown) => error instanceof Error && 'code' in error && error.code === 'workspace_review_conflict')
+            const saved = (await tx.query('SELECT prompt,"agentDefinition" FROM agent_runs WHERE id=$1', [child.id])).rows[0]
+            assert.equal(saved.prompt, child.prompt); assert.deepEqual(saved.agentDefinition, child.agentDefinition)
+          } finally { await tx.query('ROLLBACK'); tx.release() }
+        } else await assert.rejects(() => reviewBatchFollowUp(pool, { ...child,
+          agentDefinition: { ...child.agentDefinition, workspaceReview: reference } }),
+        (error: unknown) => error instanceof Error && 'code' in error && error.code === 'workspace_review_conflict')
+      } finally { await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [id]) }
+    })
+  })
 
   await t.test('Review repairs the exact Factory candidate once in the same epoch and keeps the complete native follow-up', async () => {
     const f = await feedbackFixture(), beforeHandoffs = handoffs.length
