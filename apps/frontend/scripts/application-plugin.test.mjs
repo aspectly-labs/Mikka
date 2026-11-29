@@ -123,6 +123,8 @@ test('the application is the checkout\'s core/renderer, every file of it is requ
     'core/renderer/web/platform.tsx': 'export const platform = "web-platform"',
     'core/renderer/auth-form.tsx': 'export const AuthForm = "desktop-auth-form"',
     'core/components/auth-form.tsx': 'export const AuthForm = "web-auth-form"',
+    'features/auth/auth-form.tsx': 'export const AuthForm = "web-4layer-auth-form"',
+    'shared/client-runtime/script.tsx': 'export const Script = "web-script"',
   })
   t.after(fixture.cleanup)
   const overlay = fixture.overlay()
@@ -139,6 +141,10 @@ test('the application is the checkout\'s core/renderer, every file of it is requ
   const platform = 'export { platform } from "mikka:platform"; export { AuthForm } from "@hosted/core/components/auth-form"'
   assert.match((await compile(platform, 'web', [], overlay)).code, /web-platform[\s\S]*web-auth-form|web-auth-form[\s\S]*web-platform/)
   assert.match((await compile(platform, 'desktop', [], overlay)).code, /desktop-platform[\s\S]*desktop-auth-form|desktop-auth-form[\s\S]*desktop-platform/)
+  const layeredPlatform = 'export { platform } from "mikka:platform"; export { AuthForm } from "@hosted/features/auth/auth-form"'
+  assert.match((await compile(layeredPlatform, 'web', [], overlay)).code, /web-platform[\s\S]*web-4layer-auth-form|web-4layer-auth-form[\s\S]*web-platform/)
+  assert.match((await compile(layeredPlatform, 'desktop', [], overlay)).code, /desktop-platform[\s\S]*desktop-auth-form|desktop-auth-form[\s\S]*desktop-platform/)
+  await assert.rejects(compile('export { Script } from "@hosted/shared/client-runtime/script"', 'desktop', [], overlay), /FRONTEND_DESKTOP_REMOTE_SCRIPT_FORBIDDEN/)
   for (const target of ['web', 'desktop']) await assert.rejects(compile('import "@ui-slot/workspace-entry"', target, [], overlay), /UI_SLOT_RETIRED: @ui-slot\/workspace-entry/)
 
   for (const path of Object.values(OVERLAY_APPLICATION)) {

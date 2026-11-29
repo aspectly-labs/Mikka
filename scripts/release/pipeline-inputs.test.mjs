@@ -873,14 +873,14 @@ test('a held-back automatic promotion writes a step summary with the reason and 
 // Authenticated archive boundary, with independent run and actual Deploy-step clocks.
 // The older-created run executes last, as a rerun may after a later-created rollback.
 function history({ target = 'staging', enqueue = 'equal', laterStep = {}, laterSummary = {}, missingArchive = false,
-  missingRunStart = false, reverseListing = false, bootstrap = false } = {}) {
+  missingRunStart = false, reverseListing = false, bootstrap = false, laterAttempt = 2 } = {}) {
   const source = 'a'.repeat(40)
   const repo = { id: 1427517699, full_name: 'alexj11324/Mikka', fork: false, private: false }
   const common = { path: '.github/workflows/cloudflare-app-deploy.yml', status: 'completed', conclusion: 'success',
     head_sha: source, head_branch: 'main', actor: { id: 183887963 }, triggering_actor: { id: 183887963 },
     repository: repo, head_repository: repo }
   const earlier = { ...common, id: 203, run_attempt: 1, event: 'workflow_dispatch', run_started_at: '2026-11-28T14:14:47Z' }
-  const later = { ...common, id: 202, run_attempt: 2, event: 'workflow_run', run_started_at:
+  const later = { ...common, id: 202, run_attempt: laterAttempt, event: 'workflow_run', run_started_at:
     missingRunStart ? undefined : enqueue === 'inverted' ? '2026-11-28T14:14:40Z' : earlier.run_started_at }
   const origin = runId => ({ runId, runAttempt: '1', artifactId: '401' })
   const prefix = target === 'production' ? 'deploy-production' : 'deploy-pipeline'
@@ -949,6 +949,12 @@ for (const target of ['staging', 'production']) {
       { started_at: undefined }, { completed_at: undefined }, { started_at: null }, { completed_at: 'invalid' },
       { started_at: 0 }, { completed_at: '2026-11-28T14:22:00Z' },
     ]) await assert.rejects(history({ target, laterStep }).read(), /pipeline_deployment_interval_required/)
+  })
+
+  test(`${target}: a Deploy step that never started (cancelled job) neither blocks nor sets the baseline`, async () => {
+    const f = history({ target, laterAttempt: 1, laterStep: { status: 'pending', conclusion: null, started_at: null, completed_at: null } })
+    const prior = await f.read()
+    assert.equal(prior.run.id, f.earlier.id)
   })
 
   test(`${target}: equal or overlapping Deploy intervals cannot be ordered by the run clock`, async () => {

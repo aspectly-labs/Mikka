@@ -74,7 +74,9 @@ export async function applyPointsEvent(tx: Transaction, type: string, object: Re
   }
   if (charge.currency !== 'usd') throw new Error('Unexpected points refund currency')
   let page = charge.refunds ?? refundList.parse(await get(`refunds?charge=${charge.id}&limit=100`))
-  for (;;) {
+  const cursors = new Set<string>()
+  // Incomplete provider traversal must release the purchase lock via rollback.
+  for (let pageNumber = 1; ; pageNumber++) {
     for (const snapshot of page.data) {
       const item = snapshot.status === 'pending' || snapshot.status === 'requires_action' ? refund.parse(await get(`refunds/${snapshot.id}`)) : snapshot
       if (item.status === 'failed' || item.status === 'canceled') continue
@@ -97,6 +99,8 @@ export async function applyPointsEvent(tx: Transaction, type: string, object: Re
     if (!page.has_more) break
     const cursor = page.data.at(-1)?.id
     if (!cursor) throw new Error('Stripe refund pagination is empty')
+    if (cursors.has(cursor) || pageNumber >= 20) throw new Error('billing_refund_pagination_incomplete')
+    cursors.add(cursor)
     page = refundList.parse(await get(`refunds?charge=${charge.id}&limit=100&starting_after=${cursor}`))
   }
 }
