@@ -200,12 +200,21 @@ old module owners (backend was Codex's).
    Changes that depend on each other land in order, each green on `main` by
    itself (expand–contract, a flag, or stacked PRs under rule 4). Every merge
    uses a normal merge commit: no squash, rebase, force push or direct main push.
-   A PR enters the merge queue only through its owner's explicit intent.
-   Before the recorded Mergify cutover, turn on GitHub auto-merge to merge
-   when green. After cutover, request the Mergify queue with
-   `@mergifyio queue`; see the [queue owner guide](ci/merge-queue.md) for
-   prerequisites, candidate checks, withdrawal, and rollback. While review
-   findings are open, keep the PR a draft; nothing enqueues a Ready PR on its own.
+   **A PR reaches `main` only through the Mergify merge queue**
+   ([2026-11-29-1700](design/decisions/2026-11-29-1700-merge-only-via-mergify-queue.md)):
+   to merge, the owner comments `@Mergifyio queue` on the PR, which is its
+   explicit merge intent. Never merge with the merge button, the merge API,
+   `gh pr merge`, GitHub auto-merge or an agent's merge tool. This applies to
+   people, Claude, Codex, GPT, Antigravity and Devin agents and bots alike.
+   A break-glass merge outside the queue needs Alex's direct approval recorded
+   in the PR before it merges. GitHub branch protection cannot enforce this
+   here, so [`merge-via-queue.yml`](../.github/workflows/merge-via-queue.yml)
+   fails every `main` push whose commit is not the merge commit of a PR that
+   `mergify[bot]` merged, naming the PR and who merged it (an approved
+   break-glass merge stays red there; the approval in the PR explains it).
+   See the [queue owner guide](ci/merge-queue.md) for candidate checks,
+   withdrawal and pausing. While review findings are open, keep the PR a draft;
+   nothing enqueues a Ready PR on its own.
    Each issue retains its owner and acceptance criteria. A UI change merges only after the owner has reviewed its
    screenshots and attached them to the PR.
    A change to auth, signup, privilege or credentials says so in the PR.

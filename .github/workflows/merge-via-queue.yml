@@ -1,0 +1,32 @@
+name: Merged via Mergify queue
+
+# A PR reaches main only through the Mergify merge queue (docs/dev-workflow.md § 5).
+# Branch protection cannot enforce it, so every push to main checks that each pushed
+# first-parent commit is the merge commit of a PR merged by mergify[bot]; anything else
+# (merge button, merge API, `gh pr merge`, an agent's merge tool, a direct push) fails here
+# with the PR and who merged it.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  merged-by-queue:
+    name: Merged via Mergify queue
+    if: github.repository_id == '1427517699'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/merge-via-queue.mjs
+          sparse-checkout-cone-mode: false
+      - name: Check who merged each pushed commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: node scripts/ci/merge-via-queue.mjs --before "$PUSH_BEFORE" --after "$PUSH_AFTER"
