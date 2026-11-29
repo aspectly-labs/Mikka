@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { WORKSPACE_ERROR_CODES, type WorkspaceErrorCode } from './coding-workspace-errors'
 import { WORKSPACE_MAX_FILE_BYTES, WORKSPACE_MAX_RESPONSE_BYTES, visibleWorkspacePath, workspacePath, runWorktreeIdentity, sourceRevision, type RunWorktreeIdentity } from './coding-workspace-common'
 import { workspaceDiffReadRequest, workspaceDiffReadResult, workspaceDiffBlobProof } from './coding-workspace-review'
 import {
@@ -10,6 +11,7 @@ import {
   workspaceGitUndoRequest, workspaceGitUndoResult,
 } from './coding-workspace-git'
 export * from './coding-workspace-common'
+export { WORKSPACE_ERROR_CODES, type WorkspaceErrorCode } from './coding-workspace-errors'
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 
@@ -67,12 +69,6 @@ export function workspaceRequestPathsAllowed(request: WorkspaceReadRequest): boo
     : visibleWorkspacePath(request.selection.path)
 }
 
-export const WORKSPACE_ERROR_CODES = [
-  'workspace_not_found', 'workspace_machine_unavailable', 'workspace_checkout_unavailable',
-  'workspace_path_unavailable', 'workspace_version_conflict', 'workspace_limit_exceeded',
-  'workspace_request_expired', 'workspace_unsupported', 'workspace_invalid_request',
-] as const
-export type WorkspaceErrorCode = typeof WORKSPACE_ERROR_CODES[number]
 export const workspaceFailure = z.strictObject({ ok: z.literal(false), code: z.enum(WORKSPACE_ERROR_CODES) })
 export type WorkspaceFailure = z.infer<typeof workspaceFailure>
 
