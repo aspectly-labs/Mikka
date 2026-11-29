@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { channel } from 'node:diagnostics_channel'
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import { resolve } from 'node:path'
 import { finished } from 'node:stream/promises'
@@ -26,7 +26,7 @@ const distribution = values => ({ n: values.length, p50Ms: percentile(values, .5
 const safeCode = error => typeof error?.code === 'string' && /^[A-Z_]{3,70}$/.test(error.code) ? error.code
   : error?.name === 'AssertionError' ? 'ASSERTION_FAILED' : 'REQUEST_FAILED'
 
-test('compiled ordinary APIs retain tenant isolation under finite capacity steps', { skip: !enabled, timeout: 900_000 }, async () => {
+test('compiled ordinary APIs retain tenant isolation under finite capacity steps', { skip: !enabled, timeout: 900_000 }, async t => {
   assertMvpEnvironment()
   assert.ok(['smoke', 'steps'].includes(profile), 'CAPACITY_PROFILE_INVALID')
   const environment = await loadEnvironment()
@@ -41,18 +41,24 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
   const requestLog = createWriteStream(requestsFile, { flags: 'wx', mode: 0o600 })
   const resourceLog = createWriteStream(resourceFile, { flags: 'wx', mode: 0o600 })
   let logFailure = false
-  requestLog.on('error', () => { logFailure = true })
-  resourceLog.on('error', () => { logFailure = true })
+  const logFailed = () => { logFailure = true; if (phaseState) phaseState.stop = true }
+  requestLog.on('error', logFailed)
+  resourceLog.on('error', logFailed)
   const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL, max: 3, connectionTimeoutMillis: 5000, statement_timeout: 15_000, application_name: 'g11-acceptance' })
   const report = { version: 1, source: environment.deploymentSha, profile, runId, startedAt: new Date().toISOString(),
     buildTarget: build.target, cpuCount: availableParallelism(), databaseTopology: 'one isolated PostgreSQL 17 server, existing separate application/workspace pools',
     scope: 'ordinary compiled API only; same-Medium generator overhead included; no production capacity extrapolation',
     population: 'all scheduled capacity calls, including failures; authentication/setup and permission probes separately recorded',
+    diagnosticBoundary: 'request-create to headers/body-complete are observed client boundaries; body completion may include the post-header lease check and backpressure, not lease-free service time',
     percentiles: 'empirical nearest-rank with sample count, not a long-term SLO estimate',
     limits: { ordinaryReadP95Ms: 200, ordinaryWriteP95Ms: 500, ordinaryTenantOfferedRps: 2 },
     permissionChecks: [], phases: [], violations: [], resourcesRetained: true, passed: false }
   const attempts = [], context = new AsyncLocalStorage(), wires = new WeakMap()
-  let scope, timer, sampling, currentPhase = 'prepare', activeHttp = 0, peakHttp = 0, failure
+  let scope, timer, sampling, currentPhase = 'prepare', activeHttp = 0, peakHttp = 0, failure, phaseState
+  let tenants, loadStarted = false, requestBoundReached = false, workloadAttempts = 0, appIdentity
+  const violate = code => { if (!report.violations.includes(code)) report.violations.push(code) }
+  const requestSignal = milliseconds => AbortSignal.any([t.signal, AbortSignal.timeout(milliseconds), ...(context.getStore()?.admission ? [context.getStore().admission.signal] : [])])
+  t.signal.addEventListener('abort', () => { if (phaseState) phaseState.stop = true }, { once: true })
   const subscriptions = []
   const subscribe = (name, callback) => { const c = channel(name); c.subscribe(callback); subscriptions.push(() => c.unsubscribe(callback)) }
   subscribe('undici:request:create', ({ request }) => {
@@ -63,31 +69,52 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     activeHttp++; peakHttp = Math.max(peakHttp, activeHttp)
     wires.set(request, attempt)
   })
-  subscribe('undici:request:headers', ({ request, response }) => { const a = wires.get(request); if (a) a.httpStatus = response.statusCode })
-  const wireFinished = ({ request }) => {
+  subscribe('undici:request:headers', ({ request, response }) => {
+    const a = wires.get(request)
+    if (a) { a.httpStatus = response.statusCode; a.headersAt = performance.now() }
+  })
+  subscribe('undici:client:sendHeaders', ({ request }) => {
+    const a = wires.get(request)
+    if (!a) return
+    a.sentAt = performance.now()
+    clearTimeout(a.admissionTimer)
+  })
+  const wireFinished = (request, endKind) => {
     const a = wires.get(request)
     if (!a || a.httpFinished !== undefined) return
-    a.httpFinished = performance.now(); activeHttp--
+    a.httpFinished = performance.now(); a.endKind = endKind; activeHttp--
   }
-  subscribe('undici:request:trailers', wireFinished)
-  subscribe('undici:request:error', wireFinished)
+  subscribe('undici:request:trailers', ({ request }) => wireFinished(request, 'body-complete'))
+  subscribe('undici:request:error', ({ request }) => wireFinished(request, 'transport-error'))
   async function resources() {
     const rows = await pool.query(`SELECT state,wait_event_type,count(*)::int AS connections FROM pg_stat_activity
       WHERE datname=current_database() GROUP BY state,wait_event_type ORDER BY state,wait_event_type`)
     const db = (await pool.query('SELECT numbackends,deadlocks,conflicts,temp_bytes FROM pg_stat_database WHERE datname=current_database()')).rows[0]
     let app = null
     const pid = process.env.MIKKA_API_CAPACITY_APP_PID
+    assert.ok(profile !== 'steps' || (pid && /^\d+$/.test(pid) && Number(pid) > 1 && Number(pid) !== process.pid), 'APP_RESOURCE_PID_REQUIRED')
     if (pid && /^\d+$/.test(pid)) {
       const status = await readFile(`/proc/${pid}/status`, 'utf8')
       const rawStat = await readFile(`/proc/${pid}/stat`, 'utf8')
       const stat = rawStat.slice(rawStat.lastIndexOf(')') + 2).split(' ')
       app = { rssKiB: Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1]), cpuTicks: Number(stat[11]) + Number(stat[12]) }
+      assert.ok(Number.isFinite(app.rssKiB) && app.rssKiB > 0 && Number.isFinite(app.cpuTicks) && app.cpuTicks >= 0, 'APP_RESOURCE_OBSERVATION_INVALID')
+      if (!appIdentity) {
+        const command = (await readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0')
+        assert.ok(command.some(arg => arg === 'scripts/start-app.mjs' || arg === resolve('scripts/start-app.mjs')), 'APP_RESOURCE_PID_NOT_COMPILED_ENTRY')
+        assert.equal(await realpath(`/proc/${pid}/cwd`), await realpath(process.cwd()), 'APP_RESOURCE_PID_FOREIGN_ROOT')
+        assert.equal(Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]), process.getuid(), 'APP_RESOURCE_PID_FOREIGN_OWNER')
+        appIdentity = { pid: Number(pid), startTimeTicks: stat[19] }
+        report.appIdentity = appIdentity
+      }
+      assert.equal(stat[19], appIdentity.startTimeTicks, 'APP_RESOURCE_PID_REUSED')
     }
     resourceLog.write(JSON.stringify({ at: new Date().toISOString(), phase: currentPhase, activeHttp, app,
       generator: { rssBytes: process.memoryUsage().rss, cpuMicros: process.cpuUsage() }, database: db, connections: rows.rows }) + '\n')
   }
   async function rpc(account, action, ...args) {
-    const response = await account.request('/api/rpc', { method: 'POST', signal: AbortSignal.timeout(15_000),
+    t.signal.throwIfAborted()
+    const response = await account.request('/api/rpc', { method: 'POST', signal: requestSignal(15_000),
       headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' },
       body: JSON.stringify({ version: DESKTOP_RPC_VERSION, action, args: encode(args) }) })
     assert.equal(response.status, 200, 'RPC_HTTP_STATUS')
@@ -97,7 +124,8 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     return decode(envelope.result)
   }
   async function json(account, path, expected = 200) {
-    const response = await account.request(path, { signal: AbortSignal.timeout(15_000) })
+    t.signal.throwIfAborted()
+    const response = await account.request(path, { signal: requestSignal(15_000) })
     assert.equal(response.status, expected, 'REST_HTTP_STATUS')
     return response.json()
   }
@@ -155,21 +183,46 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
       tenant.issues[slot % tenant.issues.length] = result.issue
     }
   }
-  async function measured(tenant, slot, index, scheduledAt) {
+  async function measured(tenant, slot, index, scheduledAt, admissionDeadline) {
     const attempt = { sequence: attempts.length + 1, phase: currentPhase, tenant: tenant.label, op: operations[index % operations.length],
       started: performance.now(), scheduledAt, httpRequests: 0, success: false }
     attempts.push(attempt)
-    assert.ok(attempt.sequence <= 200_000, 'CAPACITY_REQUEST_BOUND_REACHED')
-    await context.run(attempt, async () => {
-      try { await operation(tenant, slot, index); attempt.success = true } catch (error) { attempt.error = safeCode(error) }
-    })
+    try {
+      t.signal.throwIfAborted()
+      if (admissionDeadline !== undefined) {
+        attempt.admission = new AbortController()
+        const remaining = admissionDeadline - performance.now()
+        if (remaining <= 0) {
+          attempt.admissionExpired = true
+          throw new Error('GENERATOR_ADMISSION_WINDOW_MISSED')
+        }
+        attempt.admissionTimer = setTimeout(() => { attempt.admissionExpired = true; attempt.admission.abort() }, remaining)
+      }
+      if (currentPhase !== 'ordinary-recovery' && (requestBoundReached || ++workloadAttempts > 200_000)) {
+        requestBoundReached = true
+        attempt.error = 'CAPACITY_REQUEST_BOUND_REACHED'
+        if (phaseState) phaseState.stop = true
+      } else await context.run(attempt, async () => {
+        await operation(tenant, slot, index); attempt.success = true
+      })
+    } catch (error) { attempt.error = t.signal.aborted ? 'CAPACITY_CANCELLED' : attempt.admissionExpired ? 'GENERATOR_ADMISSION_WINDOW_MISSED' : safeCode(error) }
+    finally { clearTimeout(attempt.admissionTimer) }
     const ended = performance.now()
     if (attempt.httpRequests !== 1 || attempt.httpFinished === undefined) { attempt.success = false; attempt.error ??= 'HTTP_BOUNDARY_INCOMPLETE' }
+    if (admissionDeadline !== undefined && attempt.sentAt >= admissionDeadline) { attempt.success = false; attempt.error = 'GENERATOR_WIRE_START_LATE' }
+    if (attempt.success && (attempt.sentAt === undefined || attempt.headersAt === undefined || attempt.endKind !== 'body-complete')) { attempt.success = false; attempt.error = 'HTTP_BOUNDARY_INCOMPLETE' }
     const record = { sequence: attempt.sequence, phase: attempt.phase, tenant: attempt.tenant, op: attempt.op, success: attempt.success, error: attempt.error,
       httpStatus: attempt.httpStatus ?? null, httpRequests: attempt.httpRequests, totalMs: ended - attempt.started,
-      scheduleDelayMs: attempt.started - scheduledAt, httpMs: attempt.httpFinished === undefined ? null : attempt.httpFinished - attempt.httpStarted,
-      beforeHttpMs: attempt.httpStarted === undefined ? null : attempt.httpStarted - attempt.started,
-      afterHttpMs: attempt.httpFinished === undefined ? null : ended - attempt.httpFinished }
+      wireStarted: attempt.sentAt !== undefined, endKind: attempt.endKind ?? null,
+      scheduleDelayMs: attempt.started - scheduledAt,
+      wireStartDelayMs: attempt.sentAt === undefined ? null : attempt.sentAt - scheduledAt,
+      wireTtfbMs: attempt.sentAt === undefined || attempt.headersAt === undefined ? null : attempt.headersAt - attempt.sentAt,
+      requestCreateToHeadersMs: attempt.headersAt === undefined ? null : attempt.headersAt - attempt.httpStarted,
+      requestCreateToEndMs: attempt.httpFinished === undefined ? null : attempt.httpFinished - attempt.httpStarted,
+      requestCreateToBodyCompleteMs: attempt.endKind !== 'body-complete' ? null : attempt.httpFinished - attempt.httpStarted,
+      headersToBodyCompleteMs: attempt.headersAt === undefined || attempt.endKind !== 'body-complete' ? null : attempt.httpFinished - attempt.headersAt,
+      beforeRequestCreateMs: attempt.httpStarted === undefined ? null : attempt.httpStarted - attempt.started,
+      afterBodyCompleteMs: attempt.httpFinished === undefined ? null : ended - attempt.httpFinished }
     Object.assign(attempt, record)
     requestLog.write(JSON.stringify(record) + '\n')
     return record
@@ -177,84 +230,130 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
   async function phase(name, tenants, concurrency, seconds) {
     currentPhase = name; peakHttp = 0
     const begin = performance.now(), deadline = begin + seconds * 1000, offset = attempts.length
-    let failed = false, scheduledB = 0
+    const state = { stop: t.signal.aborted || (name !== 'ordinary-recovery' && report.violations.length > 0) }; phaseState = state
+    let scheduledB = 0
     const jobs = Array.from({ length: concurrency }, (_, slot) => (async () => {
-      for (let index = slot % 5; performance.now() < deadline && !failed; index++) {
+      for (let index = slot % 5; performance.now() < deadline && !state.stop; index++) {
         const result = await measured(tenants[0], slot, index, performance.now())
-        if (!result.success) failed = true
+        if (!result.success || logFailure) state.stop = true
       }
     })())
     jobs.push((async () => {
       const pending = new Set()
-      for (let i = 0; begin + i * 500 < deadline && !failed; i++) {
-        const due = begin + i * 500
-        if (due > performance.now()) await delay(due - performance.now())
-        if (failed) break
-        scheduledB++
-        const work = measured(tenants[1], i % tenants[1].issues.length, i, due).then(result => { if (!result.success) failed = true }).finally(() => pending.delete(work))
-        pending.add(work)
-        if (pending.size >= 20) { failed = true; report.violations.push(`${name}:ordinary_generator_backlog`) }
+      try {
+        let writeIndex = 0
+        for (let i = 0; begin + i * 500 < deadline && !state.stop; i++) {
+          const due = begin + i * 500
+          if (due > performance.now()) await delay(due - performance.now(), undefined, { signal: t.signal })
+          if (state.stop) break
+          if (performance.now() >= Math.min(deadline, due + 500)) {
+            state.stop = true; violate(`${name}:ordinary_schedule_window_missed`); break
+          }
+          scheduledB++
+          // A writing slot advances on writes, not on all five operations.
+          // All 20 rows participate before a write revisits the first row.
+          const slot = (operations[i % 5] === 'save' ? writeIndex++ : i) % tenants[1].issues.length
+          const work = measured(tenants[1], slot, i, due, Math.min(deadline, due + 500)).then(result => { if (!result.success || logFailure) state.stop = true })
+            .catch(() => { state.stop = true; violate(`${name}:ordinary_executor_failed`) }).finally(() => pending.delete(work))
+          pending.add(work)
+          if (pending.size >= 20) { state.stop = true; violate(`${name}:ordinary_generator_backlog`) }
+        }
+      } finally {
+        await Promise.allSettled(pending)
       }
-      await Promise.all(pending)
     })())
-    await Promise.all(jobs)
+    const settled = await Promise.allSettled(jobs)
+    if (settled.some(result => result.status === 'rejected')) { state.stop = true; violate(`${name}:executor_failed`) }
+    if (sampling) await sampling
     const records = attempts.slice(offset), elapsed = performance.now() - begin
-    const summary = { name, concurrencyA: concurrency, durationMs: elapsed, scheduledB, peakHttp, attempts: records.length,
-      failed: records.filter(r => !r.success).length, groups: [] }
-    for (const tenant of ['A', 'B']) for (const kind of ['read', 'write']) {
-      const selected = records.filter(r => r.tenant === tenant && (r.op === 'save' ? 'write' : 'read') === kind)
+    const ordinary = records.filter(record => record.tenant === 'B')
+    const summary = { name, concurrencyA: concurrency, targetDurationMs: seconds * 1000, durationMs: elapsed, scheduledB,
+      ordinary: { planned: seconds * 2, started: ordinary.length, wireStarted: ordinary.filter(r => r.wireStarted).length,
+        bodyCompleted: ordinary.filter(r => r.endKind === 'body-complete').length, settled: ordinary.length,
+        cancelledBeforeStart: seconds * 2 - scheduledB, cancelledAfterStart: ordinary.filter(r => ['GENERATOR_ADMISSION_WINDOW_MISSED', 'GENERATOR_WIRE_START_LATE', 'CAPACITY_CANCELLED'].includes(r.error)).length },
+      peakHttp, attempts: records.length,
+      failed: records.filter(r => !r.success).length, stoppedEarly: state.stop, groups: [], passed: true }
+    for (const tenant of ['A', 'B']) for (const op of ['workspace', 'search', 'detail', 'save']) {
+      const selected = records.filter(r => r.tenant === tenant && r.op === op)
       const successes = selected.filter(r => r.success)
-      summary.groups.push({ tenant, kind, attempted: selected.length, succeeded: successes.length, failures: selected.length - successes.length,
-        successfulRps: successes.length / (elapsed / 1000), http: distribution(successes.map(r => r.httpMs)), guarded: distribution(successes.map(r => r.totalMs)),
-        beforeHttp: distribution(selected.map(r => r.beforeHttpMs).filter(n => n !== null)), scheduling: distribution(selected.map(r => r.scheduleDelayMs)) })
+      const allHttp = distribution(selected.map(r => r.requestCreateToBodyCompleteMs).filter(n => typeof n === 'number'))
+      const successfulHttp = distribution(successes.map(r => r.requestCreateToBodyCompleteMs))
+      summary.groups.push({ tenant, op, attempted: selected.length, succeeded: successes.length, failures: selected.length - successes.length,
+        completedRps: selected.length / (elapsed / 1000), successfulRps: successes.length / (elapsed / 1000), diagnosticBodyCompleteAll: allHttp, diagnosticBodyCompleteSuccessOnly: successfulHttp,
+        diagnosticTtfbAll: distribution(selected.map(r => r.requestCreateToHeadersMs).filter(n => typeof n === 'number')),
+        diagnosticTtfbSuccessOnly: distribution(successes.map(r => r.requestCreateToHeadersMs)),
+        wireTtfbAll: distribution(selected.map(r => r.wireTtfbMs).filter(n => typeof n === 'number')),
+        transportEndAll: distribution(selected.map(r => r.requestCreateToEndMs).filter(n => typeof n === 'number')),
+        guardedAll: distribution(selected.map(r => r.totalMs)), guardedSuccessOnly: distribution(successes.map(r => r.totalMs)),
+        beforeRequestCreate: distribution(selected.map(r => r.beforeRequestCreateMs).filter(n => n !== null)), scheduling: distribution(selected.map(r => r.scheduleDelayMs)),
+        wireScheduling: distribution(selected.map(r => r.wireStartDelayMs).filter(n => typeof n === 'number')) })
+      const budget = op === 'save' ? 500 : 200
+      if (allHttp.n && (allHttp.p95Ms > budget || successfulHttp.p95Ms > budget)) violate(`${name}:${tenant}:${op}:p95_budget`)
     }
+    if (summary.failed) violate(`${name}:request_failed`)
+    if (scheduledB !== seconds * 2) violate(`${name}:ordinary_offered_rate_incomplete`)
+    if (logFailure) violate(`${name}:evidence_write_failed`)
+    summary.passed = !state.stop && !report.violations.some(code => code.startsWith(`${name}:`))
     report.phases.push(summary)
-    console.log(`G11_PHASE ${JSON.stringify({ name, attempts: summary.attempts, failed: summary.failed, peakHttp, durationMs: elapsed })}`)
-    assert.equal(summary.failed, 0, 'CAPACITY_PHASE_REQUEST_FAILED')
-    assert.equal(scheduledB, seconds * 2, 'ORDINARY_TENANT_OFFERED_RATE_INCOMPLETE')
+    console.log(`G11_PHASE ${JSON.stringify({ name, attempts: summary.attempts, failed: summary.failed, passed: summary.passed, peakHttp, durationMs: elapsed })}`)
+    phaseState = undefined
+    return summary.passed
   }
   try {
     scope = await acquireTestAccounts({ environment, database: pool, runId, workerId: 'ordinary-api-capacity', requestId: randomUUID(), ttlMs: 300_000 })
-    const tenants = [await setupTenant('A', scope.owner, profile === 'smoke' ? 2 : 100), await setupTenant('B', scope.peer, profile === 'smoke' ? 2 : 20)]
+    tenants = [await setupTenant('A', scope.owner, profile === 'smoke' ? 2 : 100), await setupTenant('B', scope.peer, profile === 'smoke' ? 2 : 20)]
     assert.notEqual(tenants[0].workspace, tenants[1].workspace, 'TENANTS_MUST_BE_DISJOINT')
     report.dataset = { tasksA: tenants[0].issues.length, tasksB: tenants[1].issues.length, bodyBytesApprox: 1000, writeSlotsShareRows: false }
     await permissions('before', tenants)
-    const anonymous = await fetch(`${environment.origin}/mikka/api/workspace`, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
+    const anonymous = await fetch(`${environment.origin}/mikka/api/workspace`, { redirect: 'error', signal: requestSignal(15_000) })
     assert.equal(anonymous.status, 401, 'ANONYMOUS_WORKSPACE_NOT_REFUSED'); await anonymous.body?.cancel()
     report.permissionChecks.push({ phase: 'before', kind: 'anonymous-workspace', status: 401 })
     await resources()
-    timer = setInterval(() => { if (!sampling) sampling = resources().catch(() => { report.violations.push('RESOURCE_OBSERVATION_FAILED') }).finally(() => { sampling = undefined }) }, 5000)
+    timer = setInterval(() => { if (!sampling) sampling = resources().catch(() => {
+      violate(`${currentPhase}:resource_observation_failed`)
+      if (phaseState) phaseState.stop = true
+    }).finally(() => { sampling = undefined }) }, 5000)
     timer.unref()
+    loadStarted = true
     if (profile === 'smoke') await phase('smoke', tenants, 1, 5)
     else {
-      await phase('warmup', tenants, 3, 30)
-      await phase('ordinary-baseline', tenants, 0, 60)
+      let canAdvance = await phase('warmup', tenants, 3, 30)
+      if (canAdvance && !report.violations.length) canAdvance = await phase('ordinary-baseline', tenants, 0, 60)
       for (const concurrency of [10, 50, 100]) {
-        await phase(`step-${concurrency}`, tenants, concurrency, 60)
-        await permissions(`after-${concurrency}`, tenants)
+        if (!canAdvance || report.violations.length || t.signal.aborted) break
+        canAdvance = await phase(`step-${concurrency}`, tenants, concurrency, 60)
+        try { await permissions(`after-${concurrency}`, tenants) }
+        catch (error) { failure ??= error; violate(`after-${concurrency}:permission_failed`); canAdvance = false }
       }
-      await phase('sustained-100', tenants, 100, 120)
-      await phase('ordinary-recovery', tenants, 0, 60)
+      if (canAdvance && !report.violations.length) await phase('sustained-100', tenants, 100, 120)
     }
-    await permissions('after', tenants)
-    for (const tenant of tenants) {
-      const stored = await pool.query('SELECT id,revision FROM issues WHERE "userId"=$1 AND "workspaceId"=$2 AND id=ANY($3::uuid[])', [tenant.account.userId, tenant.workspace, tenant.issues.map(i => i.id)])
-      assert.equal(stored.rowCount, tenant.issues.length, 'FINAL_TASK_COUNT_MISMATCH')
-      assert.ok(stored.rows.every(row => tenant.issues.some(i => i.id === row.id && i.revision === row.revision)), 'ACKNOWLEDGED_REVISION_NOT_DURABLE')
-    }
-    const external = await fetch(`${MVP_SERVICES}/observations`, { signal: AbortSignal.timeout(5000) })
+    const external = await fetch(`${MVP_SERVICES}/observations`, { signal: requestSignal(5000) })
     assert.equal(external.status, 200, 'FAKE_OBSERVATIONS_UNAVAILABLE')
     const observed = await external.json()
     assert.equal(observed.observations.length, 0, 'ORDINARY_API_TRIGGERED_PROVIDER_CALL')
     assert.equal(observed.errors.length, 0, 'FAKE_EXTERNAL_SERVICE_FAILED')
     report.fakeProviderCalls = 0
-    if (profile === 'steps') for (const p of report.phases.filter(p => p.name !== 'warmup')) for (const g of p.groups) {
-      if (g.tenant === 'B' && g.http.n && g.http.p95Ms > (g.kind === 'read' ? 200 : 500)) report.violations.push(`${p.name}:ordinary_${g.kind}_p95_budget`)
-    }
-    assert.equal(report.violations.length, 0, 'CAPACITY_ACCEPTANCE_VIOLATIONS')
     report.passed = true
   } catch (error) { failure = error; report.failure = safeCode(error) }
   finally {
+    // A red phase stops escalation, never the checks needed to explain its
+    // effect. Every phase joined all in-flight work before this recovery.
+    if (tenants?.length === 2) {
+      if (loadStarted && profile === 'steps' && !t.signal.aborted) {
+        try { await phase('ordinary-recovery', tenants, 0, 60) }
+        catch (error) { failure ??= error; violate('ordinary-recovery:failed') }
+      }
+      try { await permissions('after', tenants) }
+      catch (error) { failure ??= error; violate('after:permission_failed') }
+      try {
+        for (const tenant of tenants) {
+          const stored = await pool.query('SELECT id,revision FROM issues WHERE "userId"=$1 AND "workspaceId"=$2 AND id=ANY($3::uuid[])', [tenant.account.userId, tenant.workspace, tenant.issues.map(i => i.id)])
+          assert.equal(stored.rowCount, tenant.issues.length, 'FINAL_TASK_COUNT_MISMATCH')
+          assert.ok(stored.rows.every(row => tenant.issues.some(i => i.id === row.id && i.revision === row.revision)), 'PERSISTENCE_OR_UNKNOWN_WRITE_MISMATCH')
+        }
+        report.finalPersistence = 'exact-acknowledged-revisions'
+      } catch (error) { failure ??= error; violate('after:persistence_failed') }
+    }
     clearInterval(timer)
     if (sampling) await sampling
     try { await resources() } catch { report.violations.push('FINAL_RESOURCE_OBSERVATION_FAILED') }
