@@ -50,14 +50,21 @@ async function output(t) {
 }
 
 test('restores actual archive bytes and reports reused UI source separately from tested main', async t => {
-  const directory = await output(t)
-  const result = await restoreNightlyUi(archive(), directory)
-  assert.equal(result.source, source)
-  assert.equal(result.webSource, webSource)
-  assert.equal(result.reused, true)
-  assert.equal(result.overlay, overlay)
-  assert.match(await readFile(join(directory, 'index.html'), 'utf8'), /dpl=bbbbbbb-101-1/)
-  assert.equal(JSON.parse(await readFile(join(directory, 'renderer-manifest.json'), 'utf8')).target, 'web')
+  for (const input of [
+    '.hosted-ui/slots/synthetic-fixture.tsx',
+    '.hosted-ui/routes/workspace-entry.tsx',
+    '.hosted-ui/features/tasks/task-detail.tsx',
+    '.hosted-ui/shared/hooks/use-feature-availability.ts',
+  ]) {
+    const directory = await output(t)
+    const result = await restoreNightlyUi(archive([], { inputs: [input] }), directory)
+    assert.equal(result.source, source, input)
+    assert.equal(result.webSource, webSource, input)
+    assert.equal(result.reused, true, input)
+    assert.equal(result.overlay, overlay, input)
+    assert.match(await readFile(join(directory, 'index.html'), 'utf8'), /dpl=bbbbbbb-101-1/, input)
+    assert.equal(JSON.parse(await readFile(join(directory, 'renderer-manifest.json'), 'utf8')).target, 'web', input)
+  }
 })
 
 test('unsafe paths, links and duplicate tar members never replace an existing renderer', async t => {
@@ -79,6 +86,8 @@ test('nonofficial renderers, source files, mismatched member digests and changed
   const directory = await output(t)
   for (const packet of [
     archive([], { inputs: ['components/slots/synthetic.tsx'] }),
+    archive([], { inputs: ['routes/workspace-entry.tsx'] }),
+    archive([], { inputs: ['features/tasks/task-detail.tsx'] }),
     archive([], { target: 'desktop' }),
     archive([{ name: 'site/component.tsx', content: 'synthetic raw source' }]),
     archive([], {}, { version: 1, target: 'web', rendererBuild: 'f'.repeat(64), usedActions: ['tasks.read'], modules: { tasks: ['read'] } }),

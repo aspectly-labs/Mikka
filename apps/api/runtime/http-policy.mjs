@@ -9,7 +9,7 @@ export const baseSecurityHeaders = {
   'referrer-policy': 'strict-origin-when-cross-origin',
   'strict-transport-security': 'max-age=63072000',
   'x-frame-options': 'SAMEORIGIN',
-  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'permissions-policy': 'camera=(), microphone=(self), geolocation=()',
 }
 
 function decodedPath(pathname) { try { return decodeURIComponent(pathname) } catch { return null } }

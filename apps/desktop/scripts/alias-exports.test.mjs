@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { desktopAliases } from '../../frontend/scripts/application-plugin.mjs'
+import { followLayerShim, officialCheckout } from '../../../scripts/official-ui-tree.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
 const renderer = join(repository, 'apps/desktop/src/renderer')
@@ -31,7 +32,12 @@ const WEB_ONLY = new Map([
 ])
 
 // A web module that moved to the private UI layer (decision 2026-11-22-2205) is read there when it is checked out.
-const webFile = specifier => ['', '.hosted-ui/web/'].flatMap(root => ['.ts', '.tsx', '/index.ts', '/index.tsx'].map(ext => join(repository, root + specifier.slice(2) + ext))).find(existsSync)
+const webFile = specifier => {
+  const rel = specifier.slice(2)
+  const roots = [repository, ...(officialCheckout ? [join(officialCheckout, 'shared'), join(officialCheckout, 'web')] : [])]
+  const found = roots.flatMap(root => ['.ts', '.tsx', '/index.ts', '/index.tsx'].map(ext => join(root, rel + ext))).find(existsSync)
+  return found ? followLayerShim(found) : undefined
+}
 const movedToHostedLayer = specifier => specifier.startsWith('@/hooks/') || specifier.startsWith('@/components/')
 
 test('each desktop alias exports every value name of the web module it replaces', () => {

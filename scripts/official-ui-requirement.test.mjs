@@ -137,6 +137,13 @@ test('official-ui-tree follows pure core/ re-export shims into ui/, shared/, fea
     writeFileSync(sharedTarget, `import { Link } from '${hosted}/shared/client-runtime/localized-navigation'\nimport { Check } from '${hosted}/ui/icons'\nexport const SWRDefaults = () => null\n`)
     assert.equal(followLayerShim(mikkaShim, fixture), sharedTarget)
 
+    mkdirSync(join(fixture, 'slots'), { recursive: true })
+    const slotShim = join(fixture, 'slots/workspace-entry.tsx')
+    const slotTarget = join(fixture, 'routes/workspace-entry.tsx')
+    writeFileSync(slotShim, `'use client'\nexport * from '${hosted}/routes/workspace-entry'\n`)
+    writeFileSync(slotTarget, 'export function Workspace() { return null }\n')
+    assert.equal(followLayerShim(slotShim, fixture), slotTarget)
+
     const tree = new URL('./official-ui-tree.mjs', import.meta.url).href
     const script = `
       import assert from 'node:assert/strict'

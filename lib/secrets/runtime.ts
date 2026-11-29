@@ -71,19 +71,6 @@ export async function taskSecretSnapshot(workspaceId: string | null, repository:
   return snapshotOf(await taskSecretMetadata(workspaceId, repository, ownerId, query, names, workspaceSecretIds, threadRunId))
 }
 
-/** Workspace-scoped secrets and env vars, decrypted. Repository-scoped rows are not included. */
-export async function loadWorkspaceRuntimeSecrets(workspaceId: string, env: Env = runtimeEnv()): Promise<RuntimeSecret[]> {
-  const rows = await guardSecretsDb(() => db.select().from(workspaceSecrets).where(and(eq(workspaceSecrets.workspaceId, workspaceId), eq(workspaceSecrets.scopeType, 'workspace'))))
-  return rows.map(row => {
-    try { return { id: row.id, name: row.name, kind: row.kind, value: openSecret(row, secretAad(row), env), delivery: effectiveSecretDelivery(row.delivery), revision: secretRevision(row) } } catch (error) {
-      if (error instanceof SecretsKeyMissingError) throw Object.assign(new E2BKeyError('e2b_unavailable', 'secrets key missing'), { cause: error })
-      console.error(`workspace secret ${row.id} failed to decrypt`)
-      // error-cause: the raw crypto error is never surfaced past the seal boundary
-      throw new E2BKeyError('e2b_unavailable', 'workspace secret unavailable')
-    }
-  })
-}
-
 /**
  * Defense in depth at the injection point (#436 reserves the names at create time). A reserved name that
  * still reaches injection (a row from before the rule, or a name added to the list later) is skipped and
@@ -186,11 +173,6 @@ async function partitionTaskSecrets(workspaceId: string | null, secrets: Runtime
   return { env: injected, secretNames: direct.filter(secret => secret.kind === 'secret' && Object.hasOwn(injected, secret.name)).map(secret => secret.name), snapshot: snapshotOf(secrets),
     protectedSecrets: protectedSecrets.filter(secret => effectiveSecretDelivery(secret.delivery).mode === 'protected' && secret.delivery?.mode === 'protected' && secret.delivery.http),
     unavailable: protectedSecrets.filter(secret => secret.delivery?.mode !== 'protected' || !secret.delivery.http).map(secret => secret.name) }
-}
-
-/** Task env (NAME -> value) only; see taskSecretInjection. */
-export async function taskSecretEnv(workspaceId: string, repository: string | null, env: Env = runtimeEnv(), skipped?: { actorId: string; audit: SecretAuditHook }): Promise<Record<string, string>> {
-  return (await taskSecretInjection(workspaceId, repository, env, skipped)).env
 }
 
 type EnvironmentSecretConfiguration = { variables: Record<string, string>; secretIds: string[] }
@@ -316,10 +298,6 @@ export async function runSecretMasker(runId: string, env: Env = runtimeEnv()): P
   return secretMaskerFor({ workspaceId: await runWorkspaceId(runId), ownerId: run?.userId ?? null }, env)
 }
 
-/** maskDeep(value) with the workspace's masker. */
-export async function maskForWorkspace<T>(workspaceId: string | null | undefined, value: T, env: Env = runtimeEnv()): Promise<T> {
-  return maskDeep(value, await workspaceSecretMasker(workspaceId, env))
-}
 /** maskDeep(value) with the run's masker. */
 export async function maskForRun<T>(runId: string, value: T, env: Env = runtimeEnv()): Promise<T> {
   return maskDeep(value, await runSecretMasker(runId, env))

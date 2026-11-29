@@ -511,9 +511,11 @@ test(scenario, { timeout: 90_000 }, async t => {
     await pool.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,'browser-owner','Browser fixture','browser-owner@byos-fixture.invalid','admin','active')`, [workspaceId])
     const hostedUiDir = resolve(root, process.env.MIKKA_UI_OVERLAY_DIR?.trim() || '.hosted-ui')
     const hostedUiConfig = resolve(hostedUiDir, 'tsconfig.json')
-    const subscriptionSettingsImport = existsSync(resolve(hostedUiDir, 'shared/subscription-settings.tsx'))
-      ? '@hosted/shared/subscription-settings'
-      : '@hosted/web/components/settings/subscription-settings'
+    const subscriptionSettingsImport = [
+      ['shared/subscription-settings.tsx', '@hosted/shared/subscription-settings'],
+      ['features/settings/subscription-settings.tsx', '@hosted/features/settings/subscription-settings'],
+      ['web/components/settings/subscription-settings.tsx', '@hosted/web/components/settings/subscription-settings'],
+    ].find(([rel]) => existsSync(resolve(hostedUiDir, rel)))?.[1] ?? '@hosted/web/components/settings/subscription-settings'
     // Actual Settings component in Chromium, synthetic session/provider only.
     const require = createRequire(import.meta.url)
     const esbuild = require(require.resolve('esbuild', { paths: [require.resolve('tsx')] }))

@@ -1,0 +1,109 @@
+name: Composer production acceptance (#3333)
+# Version-pinned production acceptance for #3333 using the existing shared smoke
+# account via Infisical OIDC. Zero live model calls, zero valid audio uploads,
+# zero spawned runs, full state restoration, and closed secret-free evidence.
+on:
+  workflow_dispatch:
+    inputs:
+      application_sha:
+        description: Exact application build SHA served by live /mikka/api/version
+        required: true
+        type: string
+      overlay_sha:
+        description: Exact hosted-UI overlaySha served by live /mikka/api/version
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    if: >-
+      (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    concurrency:
+      group: production-smoke-owner-acceptance
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/pnpm-install
+        with:
+          ffmpeg-github-token: ${{ github.token }}
+
+      - name: Run offline composer acceptance guards before credentials
+        run: |
+          node --import tsx --test scripts/acceptance/composer-production.test.mjs
+          node --test scripts/acceptance/shared-account-queue.test.mjs scripts/ci/apt-mirrors.test.mjs scripts/ci/workflow-noise.test.mjs
+
+      - name: Prepare Ubuntu package mirrors
+        run: sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
+
+      - name: Install locked Chromium before loading production credentials
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Attest open #3333 and exact 4-field live production version before credentials
+        run: node --import tsx scripts/acceptance/composer-production.mjs --attest
+        env:
+          APPLICATION_SHA: ${{ inputs.application_sha }}
+          OVERLAY_SHA: ${{ inputs.overlay_sha }}
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Read the existing smoke owner email only
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac
+          oidc-audience: mikka-infisical
+          project-id: 89850d6a-f020-4936-863e-df77380dfe40
+          env-slug: prod
+          secret-path: /
+          secret-name: SMOKE_OWNER_EMAIL
+          recursive: false
+          include-imports: false
+
+      - name: Read the existing smoke owner password only
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac
+          oidc-audience: mikka-infisical
+          project-id: 89850d6a-f020-4936-863e-df77380dfe40
+          env-slug: prod
+          secret-path: /
+          secret-name: SMOKE_OWNER_PASSWORD
+          recursive: false
+          include-imports: false
+
+      - name: Execute version-bound #3333 production acceptance (P1-P9)
+        timeout-minutes: 10
+        run: node --import tsx scripts/acceptance/composer-production.mjs --run
+        env:
+          APPLICATION_SHA: ${{ inputs.application_sha }}
+          OVERLAY_SHA: ${{ inputs.overlay_sha }}
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Retain only closed, secret-audited acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: composer-production-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            production-composer-report/attestation.json
+            production-composer-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14
