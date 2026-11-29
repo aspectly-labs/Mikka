@@ -1421,13 +1421,14 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         assert.deepEqual(errors, [])
       })
       const address = server.address(); assert.ok(address && typeof address !== 'string')
+      const port = address.port
       async function wire(f: Fixture, method: 'GET' | 'POST', value: Record<string, unknown> | URLSearchParams,
         options: { person?: User; token?: string; signal?: AbortSignal; origin?: string } = {}) {
         const person = options.person ?? member, sessionId = randomUUID(), token = options.token ?? randomUUID()
         if (!options.token) await pool.query(`INSERT INTO "session"(id,token,"userId","expiresAt","createdAt","updatedAt")
           VALUES($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, token, person.id])
         activeSessionId = sessionId
-        const target = new URL(`/api/tasks/${f.taskId}/review/reviewed`, 'http://127.0.0.1:' + address.port)
+        const target = new URL(`/api/tasks/${f.taskId}/review/reviewed`, 'http://127.0.0.1:' + port)
         if (method === 'GET') for (const [key, entry] of value instanceof URLSearchParams ? value : Object.entries(value))
           target.searchParams.append(key, String(entry))
         const requestId = randomUUID(); let finish!: () => void
