@@ -135,12 +135,26 @@ export const organizationAuditExports = pgTable('mikka_organization_audit_export
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [index('mikka_org_audit_exports_org_expiry_idx').on(table.organizationId, table.expiresAt)])
 
-/** Revocation side effects are retried after the workspace transaction commits. */
+export interface MemberSeatRequest {
+  id: string
+  accountWorkspaceId: string
+  subscriptionId: string
+  itemId: string
+  priceId: string
+  billingRevision: number
+  previousSeats: number
+  seats: number
+  prorationBehavior: 'always_invoice' | 'create_prorations'
+  startedAt: number
+}
+
+/** Revocation side effects and their billing convergence share one durable intent. */
 export const governanceMemberOutbox = pgTable('mikka_governance_member_outbox', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspaceId').notNull(),
   userId: text('userId').notNull(),
   operation: text('operation').$type<'suspend' | 'restore'>().notNull(),
+  seatRequest: jsonb('seatRequest').$type<MemberSeatRequest>(),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   deliveredAt: timestamp('deliveredAt', { withTimezone: true }),
 }, table => [index('mikka_governance_member_outbox_pending_idx').on(table.deliveredAt, table.createdAt)])

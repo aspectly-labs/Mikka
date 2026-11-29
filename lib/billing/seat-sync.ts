@@ -1,9 +1,11 @@
 import 'server-only'
+import { randomUUID } from 'node:crypto'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { db } from '@/lib/db'
+import { db, withDatabaseTransaction } from '@/lib/db'
+import { inDatabaseTransaction } from '@/lib/db/request-scope'
 import { workspaceBilling } from '@/lib/db/schema'
-import { organizationBillingAccounts, organizationMembers, organizations, organizationWorkspaces } from '@/lib/db/governance-schema'
+import { governanceMemberOutbox, organizationBillingAccounts, organizationMembers, organizations, organizationWorkspaces, type MemberSeatRequest } from '@/lib/db/governance-schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { workspaceDb, workspaceTransactionKey } from '@/lib/workspace-db'
 import { recordAudit } from '@/lib/audit/write'
@@ -29,6 +31,15 @@ const liveSubscriptionSchema = z.object({
     data: z.array(subscriptionItemSchema),
   }).loose(),
 }).loose()
+const seatRequestSchema = z.object({
+  id: z.uuid(), accountWorkspaceId: z.uuid(), subscriptionId: stripeId, itemId: stripeId, priceId: stripeId,
+  billingRevision: z.number().int().nonnegative(), previousSeats: z.number().int().nonnegative(),
+  seats: z.number().int().min(1), prorationBehavior: z.enum(['always_invoice', 'create_prorations']),
+  startedAt: z.number().int().positive(),
+}).strict()
+// Stripe may prune an idempotency key after 24 hours. An older uncertain write
+// stays pending for reconciliation; it must never become a fresh charged POST.
+const SEAT_REQUEST_RETRY_MS = 23 * 60 * 60 * 1000
 
 export interface BillingAccountSeatCount {
   readonly scope: 'organization' | 'workspace'
@@ -86,6 +97,8 @@ export type SeatSyncResult =
 export interface SyncSeatsOptions {
   env?: EnvMap
   fetchImpl?: typeof fetch
+  /** Existing lifecycle intent; its provider request commits before HTTP. */
+  memberOutboxId?: string
 }
 
 export interface SyncOrganizationSeatsOptions extends SyncSeatsOptions {
@@ -93,21 +106,41 @@ export interface SyncOrganizationSeatsOptions extends SyncSeatsOptions {
   affectedWorkspaceIds?: readonly string[]
 }
 
-/** Per-account in-process queue so overlapping seat changes serialize without holding DB locks across Stripe I/O. */
-const inFlightByAccount = new Map<string, Promise<unknown>>()
+async function billingSubscription(workspaceId: string) {
+  const [billing] = await db.select({
+    stripeSubscriptionId: workspaceBilling.stripeSubscriptionId, stripePriceId: workspaceBilling.stripePriceId,
+    billingModel: workspaceBilling.billingModel, billingRevision: workspaceBilling.billingRevision,
+    status: workspaceBilling.status, seats: workspaceBilling.seats,
+  }).from(workspaceBilling).where(eq(workspaceBilling.workspaceId, workspaceId)).limit(1)
+  return billing
+}
 
-async function serializeAccountSync<T>(accountWorkspaceId: string, work: () => Promise<T>): Promise<T> {
-  const prior = inFlightByAccount.get(accountWorkspaceId) ?? Promise.resolve()
-  const run = prior.catch(() => undefined).then(work)
-  const settled = run.then(() => undefined, () => undefined)
-  inFlightByAccount.set(accountWorkspaceId, settled)
-  try {
-    return await run
-  } finally {
-    if (inFlightByAccount.get(accountWorkspaceId) === settled) {
-      inFlightByAccount.delete(accountWorkspaceId)
-    }
-  }
+/** No provider call: cleanup-only memberships can retain their atomic ACK. */
+export async function hasActiveResourceSubscription(workspaceId: string) {
+  const billing = await billingSubscription(workspaceId)
+  return Boolean(billing?.stripeSubscriptionId && billing.stripePriceId
+    && billing.billingModel === RESOURCE_BILLING_VERSION && billing.status === 'active')
+}
+
+async function deliverSeatRequest(request: MemberSeatRequest, options: SyncSeatsOptions) {
+  const config = stripeConfig(options.env ?? runtimeEnv())
+  if (!config || !configuredResourcePriceIds(config).includes(request.priceId)) throw new Error('billing_seat_request_unconfigured')
+  if (Date.now() - request.startedAt >= SEAT_REQUEST_RETRY_MS) throw new Error('billing_seat_request_requires_reconciliation')
+  const response = z.object({ id: stripeId, quantity: z.number().int().min(1) }).loose().parse(await stripePost<unknown>(
+    config, `subscription_items/${encodeURIComponent(request.itemId)}`,
+    { quantity: request.seats, proration_behavior: request.prorationBehavior }, options.fetchImpl ?? fetch,
+    `member-seat:${request.id}`,
+  ))
+  if (response.id !== request.itemId || response.quantity !== request.seats) throw new Error('billing_seat_request_response_mismatch')
+  return persistSeatsFenced({ billingAccountWorkspaceId: request.accountWorkspaceId,
+    subscriptionId: request.subscriptionId, priceId: request.priceId, expectedRevision: request.billingRevision,
+    previousSeats: request.previousSeats, seats: request.seats, prorationBehavior: request.prorationBehavior })
+}
+
+async function clearSeatRequest(outboxId: string, requestId: string) {
+  await workspaceDb.update(governanceMemberOutbox).set({ seatRequest: null }).where(and(
+    eq(governanceMemberOutbox.id, outboxId), sql`${governanceMemberOutbox.seatRequest}->>'id' = ${requestId}`,
+  ))
 }
 
 async function persistSeatsFenced(input: {
@@ -150,40 +183,46 @@ async function runSeatSync(
   options: SyncSeatsOptions,
 ): Promise<SeatSyncResult> {
   const config = stripeConfig(options.env ?? runtimeEnv())
-  if (!config) return { synced: false, reason: 'unconfigured' }
-  const allowedPriceIds = configuredResourcePriceIds(config)
-  if (!allowedPriceIds.length) return { synced: false, reason: 'unconfigured_price' }
+  const allowedPriceIds = config ? configuredResourcePriceIds(config) : []
   const fetchImpl = options.fetchImpl ?? fetch
 
   let lastResult: SeatSyncResult | null = null
   for (let pass = 0; pass < 3; pass++) {
-    const [billing] = await db
-      .select({
-        stripeSubscriptionId: workspaceBilling.stripeSubscriptionId,
-        stripePriceId: workspaceBilling.stripePriceId,
-        billingModel: workspaceBilling.billingModel,
-        billingRevision: workspaceBilling.billingRevision,
-        status: workspaceBilling.status,
-        seats: workspaceBilling.seats,
-      })
-      .from(workspaceBilling)
-      .where(eq(workspaceBilling.workspaceId, billingAccountWorkspaceId))
-      .limit(1)
+    const billing = await billingSubscription(billingAccountWorkspaceId)
+    const [pending] = await workspaceDb.select({ id: governanceMemberOutbox.id, request: governanceMemberOutbox.seatRequest })
+      .from(governanceMemberOutbox).where(and(isNull(governanceMemberOutbox.deliveredAt),
+        sql`${governanceMemberOutbox.seatRequest}->>'accountWorkspaceId' = ${billingAccountWorkspaceId}`))
+      .orderBy(governanceMemberOutbox.createdAt, governanceMemberOutbox.id).limit(1)
+    if (pending) {
+      const request = seatRequestSchema.parse(pending.request)
+      if (billing?.stripeSubscriptionId !== request.subscriptionId || billing.stripePriceId !== request.priceId
+        || billing.status !== 'active' || billing.billingModel !== RESOURCE_BILLING_VERSION) {
+        throw new Error('billing_seat_request_scope_changed')
+      }
+      // Even if a GET currently matches, an old request may still be in flight.
+      // Replay its exact frozen request/key before allowing a different quantity.
+      const persisted = await deliverSeatRequest(request, options)
+      await clearSeatRequest(pending.id, request.id)
+      if (persisted) lastResult = { synced: true, previousSeats: request.previousSeats,
+        seats: request.seats, prorationBehavior: request.prorationBehavior }
+      continue
+    }
 
     if (!billing?.stripeSubscriptionId || billing.billingModel !== RESOURCE_BILLING_VERSION || !billing.stripePriceId) {
-      return lastResult ?? { synced: false, reason: 'not_resource_subscription' }
+      return { synced: false, reason: 'not_resource_subscription' }
     }
     if (billing.status !== 'active') {
-      return lastResult ?? { synced: false, reason: 'inactive_subscription' }
+      return { synced: false, reason: 'inactive_subscription' }
     }
+    if (!config) return { synced: false, reason: 'unconfigured' }
     if (!allowedPriceIds.includes(billing.stripePriceId)) {
-      return lastResult ?? { synced: false, reason: 'unconfigured_price' }
+      return { synced: false, reason: 'unconfigured_price' }
     }
 
     const desired = await activeSeatCountForBillingAccount(billingAccountWorkspaceId)
     const rawSub = await stripeGet<unknown>(config, `subscriptions/${encodeURIComponent(billing.stripeSubscriptionId)}`, fetchImpl)
     const parsedSub = liveSubscriptionSchema.safeParse(rawSub)
-    if (!parsedSub.success) return lastResult ?? { synced: false, reason: 'invalid_subscription' }
+    if (!parsedSub.success) return { synced: false, reason: 'invalid_subscription' }
     const sub = parsedSub.data
     if (
       sub.id !== billing.stripeSubscriptionId
@@ -192,12 +231,12 @@ async function runSeatSync(
       || sub.metadata.billingModel !== RESOURCE_BILLING_VERSION
       || sub.items.data.length !== 1
     ) {
-      return lastResult ?? { synced: false, reason: 'invalid_subscription' }
+      return { synced: false, reason: 'invalid_subscription' }
     }
 
     const item = sub.items.data[0]
     if (!allowedPriceIds.includes(item.price.id) || item.price.id !== billing.stripePriceId) {
-      return lastResult ?? { synced: false, reason: 'unconfigured_price' }
+      return { synced: false, reason: 'unconfigured_price' }
     }
     const rawPrice = await stripeGet<unknown>(config, `prices/${encodeURIComponent(item.price.id)}`, fetchImpl)
     const approved = resourcePrice(rawPrice, item.price.id, { requireActive: false })
@@ -208,7 +247,7 @@ async function runSeatSync(
     const currentSeats = item.quantity ?? 1
     if (currentSeats === desired.seats) {
       if (billing.seats !== desired.seats) {
-        await persistSeatsFenced({
+        const persisted = await persistSeatsFenced({
           billingAccountWorkspaceId,
           subscriptionId: sub.id,
           priceId: item.price.id,
@@ -217,27 +256,25 @@ async function runSeatSync(
           seats: desired.seats,
           prorationBehavior: null,
         })
+        if (!persisted) continue
       }
       return lastResult ?? { synced: false, reason: 'unchanged', seats: desired.seats }
     }
 
     const prorationBehavior = desired.seats > currentSeats ? 'always_invoice' : 'create_prorations'
-    await stripePost<unknown>(
-      config,
-      `subscription_items/${encodeURIComponent(item.id)}`,
-      { quantity: desired.seats, proration_behavior: prorationBehavior },
-      fetchImpl,
-    )
-
-    await persistSeatsFenced({
-      billingAccountWorkspaceId,
-      subscriptionId: sub.id,
-      priceId: item.price.id,
-      expectedRevision: billing.billingRevision,
-      previousSeats: currentSeats,
-      seats: desired.seats,
-      prorationBehavior,
-    })
+    const request: MemberSeatRequest = { id: randomUUID(), accountWorkspaceId: billingAccountWorkspaceId,
+      subscriptionId: sub.id, itemId: item.id, priceId: item.price.id, billingRevision: billing.billingRevision,
+      previousSeats: currentSeats, seats: desired.seats, prorationBehavior, startedAt: Date.now() }
+    if (options.memberOutboxId) {
+      const saved = await workspaceDb.update(governanceMemberOutbox).set({ seatRequest: request }).where(and(
+        eq(governanceMemberOutbox.id, options.memberOutboxId), isNull(governanceMemberOutbox.deliveredAt),
+        isNull(governanceMemberOutbox.seatRequest),
+      )).returning({ id: governanceMemberOutbox.id })
+      if (!saved.length) throw new Error('billing_seat_request_intent_changed')
+    }
+    const persisted = await deliverSeatRequest(request, options)
+    if (options.memberOutboxId) await clearSeatRequest(options.memberOutboxId, request.id)
+    if (!persisted) continue
 
     lastResult = { synced: true, previousSeats: currentSeats, seats: desired.seats, prorationBehavior }
     // Re-read canonical seat count after Stripe I/O so concurrent membership commits converge immediately.
@@ -245,7 +282,7 @@ async function runSeatSync(
     if (latest.seats === desired.seats) return lastResult
   }
 
-  return lastResult ?? { synced: false, reason: 'unchanged' }
+  throw new Error('billing_seat_sync_not_converged')
 }
 
 /**
@@ -265,10 +302,17 @@ export async function syncPerSeatSubscriptionQuantity(
   billingAccountWorkspaceId: string,
   options: SyncSeatsOptions = {},
 ): Promise<SeatSyncResult> {
-  if (workspaceTransactionKey() !== null) {
+  if (workspaceTransactionKey() !== null || inDatabaseTransaction()) {
     throw new Error('billing_seat_sync_inside_transaction')
   }
-  return serializeAccountSync(billingAccountWorkspaceId, () => runSeatSync(billingAccountWorkspaceId, options))
+  // A transaction lock works through transaction-pooling proxies and releases
+  // on process loss. It owns no Workspace locks and reuses this APP connection
+  // for billing reads/writes rather than exhausting the pool with nested leases.
+  return db.transaction(async tx => {
+    const lock = await tx.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${`billing-seat-sync:${billingAccountWorkspaceId}`},0)) as acquired`)
+    if (!lock.rows[0]?.acquired) throw new Error('billing_seat_sync_busy')
+    return withDatabaseTransaction(tx, () => runSeatSync(billingAccountWorkspaceId, options))
+  })
 }
 
 /**

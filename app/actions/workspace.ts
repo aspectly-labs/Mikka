@@ -213,8 +213,6 @@ async function updateWorkspaceMemberBody(input: { workspaceId: string; userId: s
     // §8.3: a suspended member's share and bots leave with them; reactivation brings their bots back.
     if (previous !== status) {
       await drainMemberLifecycleOutbox(input.workspaceId, input.userId)
-      const { syncPerSeatSubscriptionForWorkspace } = await import('@/lib/billing/seat-sync')
-      await syncPerSeatSubscriptionForWorkspace(input.workspaceId)
     }
   })
 }

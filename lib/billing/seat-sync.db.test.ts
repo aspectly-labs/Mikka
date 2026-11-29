@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { createServer } from 'node:http'
+import { promisify } from 'node:util'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
 import { dbUrl, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 
-type StripeRequestRecord = { method: string; path: string; body: URLSearchParams | null }
+type StripeRequestRecord = { method: string; path: string; body: URLSearchParams | null; idempotencyKey: string | null }
 
 const PRICE_PRO = 'price_res_pro_multi'
 const PRICE_TEAM = 'price_res_team_multi'
@@ -92,7 +96,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
       const path = url.pathname.replace(/^\/v1\//, '')
       const method = (init?.method ?? 'GET').toUpperCase()
       const body = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null
-      requests.push({ method, path, body })
+      requests.push({ method, path, body, idempotencyKey: new Headers(init?.headers).get('idempotency-key') })
 
       if (method === 'GET' && path.startsWith('prices/')) {
         const priceId = decodeURIComponent(path.slice('prices/'.length))
@@ -203,6 +207,52 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     }) as unknown as typeof fetch
 
     return { fetchImpl, requests, subscriptions, sessions }
+  }
+
+  // Separate processes share only durable PG state and the HTTP provider.
+  const launchSeatProcess = (phase: 'remove' | 'recover' | 'suspend' | 'restore', origin: string, workspaceId: string, ownerId: string, memberId: string) => {
+    const child = `
+      import assert from 'node:assert/strict'
+      const [phase, origin, workspaceId, ownerId, memberId] = process.argv.slice(1)
+      const transport = globalThis.fetch
+      globalThis.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input))
+        assert.equal(url.origin, 'https://api.stripe.com', 'Only the Stripe fixture may receive HTTP')
+        return transport(new URL(url.pathname + url.search, origin), init)
+      }
+      const { pool } = await import('./lib/db/index.ts')
+      const { workspacePool } = await import('./lib/workspace-db.ts')
+      try {
+        if (phase === 'remove') {
+          const { removeMember } = await import('./lib/workspace-admin/members.ts')
+          assert.equal((await removeMember(ownerId, workspaceId, memberId)).removed, true)
+        } else if (phase === 'suspend' || phase === 'restore') {
+          const { workspaceDb } = await import('./lib/workspace-db.ts')
+          const { requireWorkspace } = await import('./lib/workspace-access.ts')
+          const { updateHumanMembership } = await import('./lib/governance/member-admission.ts')
+          const { drainMemberLifecycleOutbox } = await import('./lib/governance/member-outbox.ts')
+          await workspaceDb.transaction(async tx => {
+            await requireWorkspace(tx, workspaceId, ownerId, true)
+            await updateHumanMembership(tx, { workspaceId, userId: memberId, role: 'member', status: phase === 'suspend' ? 'suspended' : 'active' })
+          })
+          await drainMemberLifecycleOutbox(workspaceId, memberId)
+        } else {
+          const { maintainEnterpriseGovernance } = await import('./lib/enterprise/maintenance.ts')
+          await maintainEnterpriseGovernance()
+        }
+        console.log('seat-recovery-pid:' + process.pid)
+      } finally { await Promise.all([pool.end(), workspacePool.end()]) }
+    `
+    return promisify(execFile)(process.execPath, [
+        '--import', './tests/support/server-only.mjs', '--import', 'tsx', '--input-type=module',
+        '--eval', child, phase, origin, workspaceId, ownerId, memberId,
+      ], {
+        cwd: process.cwd(), timeout: 60_000, maxBuffer: 1 << 20,
+        env: { PATH: process.env.PATH, NODE_ENV: 'test', ...TEST_ENV,
+          E2E_DATABASE_URL: dbUrl, MIKKA_DATABASE_URL: dbUrl, DATABASE_URL: dbUrl,
+          REQUIRE_DB: '1', MIKKA_LOCAL_TEST_ACCOUNTS: '1',
+          BETTER_AUTH_SECRET: 'synthetic-seat-recovery-secret-00000000000000', WORKSPACE_SECRETS_KEY: '5'.repeat(64) },
+      })
   }
 
   // 1) Multi-plan Checkout + Webhook (Pro per_workspace, Enterprise per_seat, reject unconfigured/non-string price)
@@ -477,5 +527,209 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.equal(removed.removed, true)
     await assert.doesNotReject(() => syncPerSeatSubscriptionForWorkspace(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl }))
     assert.equal((await activeSeatCountForBillingAccount(ws.id)).seats, 1)
+  })
+
+  await t.test('seat request migration preserves pending lifecycle rows when upgrading the preceding schema', async () => {
+    const client = await fixture.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(`CREATE TEMP TABLE mikka_governance_member_outbox (
+        id uuid PRIMARY KEY, "workspaceId" uuid NOT NULL, "userId" text NOT NULL,
+        operation text NOT NULL CHECK(operation IN ('suspend','restore')),
+        "createdAt" timestamptz NOT NULL DEFAULT now(), "deliveredAt" timestamptz) ON COMMIT DROP`)
+      const id = randomUUID(), workspaceId = randomUUID()
+      await client.query('INSERT INTO mikka_governance_member_outbox(id,"workspaceId","userId",operation) VALUES($1,$2,$3,$4)', [id, workspaceId, 'migration-fixture', 'suspend'])
+      await client.query(await readFile(new URL('../../drizzle/20261129032233_member_outbox_seat_request.sql', import.meta.url), 'utf8'))
+      assert.deepEqual((await client.query('SELECT id,"workspaceId","userId",operation,"deliveredAt","seatRequest" FROM mikka_governance_member_outbox')).rows,
+        [{ id, workspaceId, userId: 'migration-fixture', operation: 'suspend', deliveredAt: null, seatRequest: null }])
+    } finally { await client.query('ROLLBACK'); client.release() }
+  })
+
+  await t.test('seat sync recovers committed member removal after Stripe outage and process restart', async t => {
+    const ownerId = await seedUser(fixture, 'seat-recovery-owner')
+    const memberId = await seedUser(fixture, 'seat-recovery-member')
+    const ws = await seedWorkspace(fixture, ownerId, [
+      { userId: ownerId, role: 'admin' }, { userId: memberId, role: 'member' },
+    ])
+    const suffix = randomUUID().replaceAll('-', '')
+    const subId = `sub_recovery_${suffix}`, itemId = `si_recovery_${suffix}`
+    const fault = { failItemUpdate: true }
+    const stripe = makeMockStripe(fault)
+    stripe.subscriptions.set(subId, {
+      id: subId, customer: `cus_recovery_${suffix}`, status: 'active', workspaceId: ws.id,
+      priceId: PRICE_TEAM, itemId, quantity: 2,
+    })
+    let serverError: unknown
+    // Reuse the owner fixture through a real loopback HTTP listener. Product
+    // membership, cleanup, Stripe client, maintenance and both PG stores stay real.
+    const server = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.from(chunk))
+        const result = await stripe.fetchImpl(`https://api.stripe.com${request.url}`, {
+          method: request.method, headers: { 'idempotency-key': String(request.headers['idempotency-key'] ?? '') },
+          ...(chunks.length ? { body: Buffer.concat(chunks).toString() } : {}),
+        })
+        response.writeHead(result.status, Object.fromEntries(result.headers))
+        response.end(await result.text())
+      })().catch(error => { serverError = error; response.writeHead(500).end() })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+      assert.ifError(serverError)
+    })
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const origin = `http://127.0.0.1:${address.port}`
+    const stripeHttp = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      assert.equal(url.origin, 'https://api.stripe.com')
+      return fetch(new URL(url.pathname + url.search, origin), init)
+    }) as typeof fetch
+    await applyStripeEvent(
+      { id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } },
+      { env: TEST_ENV, fetchImpl: stripeHttp },
+    )
+
+    const runPhase = async (phase: 'remove' | 'recover') => {
+      const result = await launchSeatProcess(phase, origin, ws.id, ownerId, memberId)
+      const pid = /seat-recovery-pid:(\d+)/.exec(result.stdout)?.[1]
+      assert.ok(pid, result.stdout + result.stderr)
+      t.diagnostic(`${phase} process ${pid} exited 0`)
+      return pid
+    }
+    const billingSeats = async () => (await fixture.query<{ seats: number }>(
+      'SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats
+    const removedPid = await runPhase('remove')
+    assert.equal((await activeSeatCountForBillingAccount(ws.id)).seats, 1)
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [ws.id, memberId])).rowCount, 0)
+    const { workspaceDb } = await import('@/lib/workspace-db')
+    const { requireWorkspace } = await import('@/lib/workspace-access')
+    await assert.rejects(() => workspaceDb.transaction(tx => requireWorkspace(tx, ws.id, memberId)), { code: 'workspaceAccessDenied' })
+    const outbox = await fixture.query<{ delivered: boolean }>(
+      'SELECT "deliveredAt" IS NOT NULL AS delivered FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "userId"=$2', [ws.id, memberId])
+    assert.ok(outbox.rows.length > 0)
+    t.diagnostic(`lifecycle delivered after failure: ${JSON.stringify(outbox.rows.map(row => row.delivered))}`)
+    assert.equal(stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`).length, 1)
+    assert.deepEqual({ provider: stripe.subscriptions.get(subId)!.quantity, billing: await billingSeats() }, { provider: 2, billing: 2 })
+
+    fault.failItemUpdate = false
+    assert.notEqual(await runPhase('recover'), removedPid)
+    const recovered = { provider: stripe.subscriptions.get(subId)!.quantity, billing: await billingSeats() }
+    t.diagnostic(`after recovery: ${JSON.stringify(recovered)}`)
+    // Positive control: the recovered provider and actual sync path work; only
+    // the production recovery entry must locate and retain the failed intent.
+    await syncPerSeatSubscriptionForWorkspace(ws.id, { env: TEST_ENV, fetchImpl: stripeHttp })
+    assert.deepEqual({ provider: stripe.subscriptions.get(subId)!.quantity, billing: await billingSeats() }, { provider: 1, billing: 1 })
+    assert.deepEqual(recovered, { provider: 1, billing: 1 }, 'maintenance must recover the committed seat reduction after process restart')
+  })
+
+  await t.test('a killed sender, changed membership and concurrent recovery finish the original provider request before a new proration', { timeout: 120_000 }, async t => {
+    const ownerId = await seedUser(fixture, 'seat-unknown-owner'), memberId = await seedUser(fixture, 'seat-unknown-member')
+    const ws = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: memberId, role: 'member' }])
+    const suffix = randomUUID().replaceAll('-', ''), subId = `sub_unknown_${suffix}`, itemId = `si_unknown_${suffix}`
+    const stripe = makeMockStripe()
+    stripe.subscriptions.set(subId, { id: subId, customer: `cus_unknown_${suffix}`, status: 'active',
+      workspaceId: ws.id, priceId: PRICE_TEAM, itemId, quantity: 2 })
+    const firstReceived = Promise.withResolvers<void>(), finishFirst = Promise.withResolvers<void>(), firstApplied = Promise.withResolvers<void>()
+    const replayReceived = Promise.withResolvers<void>(), finishReplay = Promise.withResolvers<void>()
+    const pending = new Map<string, string>(), completed = new Map<string, { body: string; result: string }>()
+    const effects: Array<{ key: string; quantity: number; proration: string | null }> = []
+    const received: Array<{ key: string; body: string }> = []
+    let first = true, holdReplay = false, serverError: unknown
+    // The HTTP fixture models Stripe's existing idempotency contract: one
+    // in-flight request per key, exact-body replay, then a saved response.
+    const server = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.from(chunk))
+        const body = Buffer.concat(chunks).toString(), key = String(request.headers['idempotency-key'] ?? '')
+        if (request.method === 'POST' && request.url === `/v1/subscription_items/${itemId}`) {
+          received.push({ key, body })
+          const prior = completed.get(key)
+          if (prior) {
+            assert.equal(body, prior.body, 'a retry must retain the exact provider parameters')
+            response.writeHead(200, { 'content-type': 'application/json' }).end(prior.result)
+            return
+          }
+          if (pending.has(key)) {
+            assert.equal(body, pending.get(key))
+            if (holdReplay) { replayReceived.resolve(); await finishReplay.promise }
+            response.writeHead(409, { 'content-type': 'application/json' }).end('{"error":"idempotency_key_in_use"}')
+            return
+          }
+          pending.set(key, body)
+          if (first) { first = false; firstReceived.resolve(); await finishFirst.promise }
+          const result = await stripe.fetchImpl(`https://api.stripe.com${request.url}`, { method: request.method,
+            headers: { 'idempotency-key': key }, body })
+          const text = await result.text(), parameters = new URLSearchParams(body)
+          completed.set(key, { body, result: text }); pending.delete(key)
+          effects.push({ key, quantity: Number(parameters.get('quantity')), proration: parameters.get('proration_behavior') })
+          response.writeHead(result.status, { 'content-type': 'application/json' }).end(text)
+          firstApplied.resolve()
+          return
+        }
+        const result = await stripe.fetchImpl(`https://api.stripe.com${request.url}`, { method: request.method, ...(body ? { body } : {}) })
+        response.writeHead(result.status, Object.fromEntries(result.headers)).end(await result.text())
+      })().catch(error => { serverError = error; response.writeHead(500).end() })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(async () => {
+      finishFirst.resolve(); finishReplay.resolve(); server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      assert.ifError(serverError)
+    })
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const origin = `http://127.0.0.1:${address.port}`
+    const stripeHttp = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input)); assert.equal(url.origin, 'https://api.stripe.com')
+      return fetch(new URL(url.pathname + url.search, origin), init)
+    }) as typeof fetch
+    await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created',
+      data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env: TEST_ENV, fetchImpl: stripeHttp })
+    const rows = () => fixture.query<{ id: string; deliveredAt: Date | null; seatRequest: { id: string; seats: number } | null }>(
+      'SELECT id,"deliveredAt","seatRequest" FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "userId"=$2 ORDER BY "createdAt",id', [ws.id, memberId])
+    const state = async () => ({ provider: stripe.subscriptions.get(subId)!.quantity,
+      billing: (await fixture.query<{ seats: number }>('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats })
+    const sender = launchSeatProcess('suspend', origin, ws.id, ownerId, memberId)
+    const stopped = sender.then(() => assert.fail('sender must terminate before receiving its HTTP response'), error => error)
+    t.after(() => { sender.child.kill('SIGKILL') })
+    await firstReceived.promise
+    sender.child.kill('SIGKILL')
+    assert.equal((await stopped).signal, 'SIGKILL')
+    const committed = (await rows()).rows
+    assert.equal(committed.length, 1)
+    assert.equal(committed[0].deliveredAt, null)
+    assert.equal(committed[0].seatRequest?.seats, 1, 'request data committed independently before the sender died')
+    assert.equal(received[0].key, `member-seat:${committed[0].seatRequest?.id}`)
+    assert.deepEqual(await state(), { provider: 2, billing: 2 })
+
+    // This legitimate member write must finish while the original provider
+    // request is still running: no Workspace row lock spans HTTP.
+    await launchSeatProcess('restore', origin, ws.id, ownerId, memberId)
+    assert.equal((await activeSeatCountForBillingAccount(ws.id)).seats, 2)
+    assert.equal((await rows()).rows.filter(row => row.deliveredAt === null).length, 2)
+    holdReplay = true
+    const recovery = launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
+    await replayReceived.promise
+    const beforeCompeting = received.length
+    await launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
+    assert.equal(received.length, beforeCompeting, 'another process cannot call Stripe through the held account transaction')
+    finishReplay.resolve(); await recovery; holdReplay = false
+    assert.equal(effects.length, 0)
+    assert.ok(received.every(request => request.key === received[0].key && request.body === received[0].body))
+
+    finishFirst.resolve(); await firstApplied.promise
+    assert.deepEqual(await state(), { provider: 1, billing: 2 }, 'the old request may complete after its process is gone')
+    await launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
+    assert.deepEqual(await state(), { provider: 2, billing: 2 })
+    assert.deepEqual(effects.map(effect => [effect.quantity, effect.proration]), [[1, 'create_prorations'], [2, 'always_invoice']])
+    assert.notEqual(effects[0].key, effects[1].key)
+    assert.ok((await rows()).rows.every(row => row.deliveredAt !== null && row.seatRequest === null))
+    await Promise.all([launchSeatProcess('recover', origin, ws.id, ownerId, memberId), launchSeatProcess('recover', origin, ws.id, ownerId, memberId)])
+    assert.equal(effects.length, 2, 'duplicate maintenance must not invoice or credit the same change again')
   })
 })
