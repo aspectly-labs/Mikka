@@ -262,7 +262,7 @@ export async function stageContext(directory, files, sourceDirectory = root) {
   return directory
 }
 
-async function bundle(directory, configPath, filename, env) {
+export async function bundle(directory, configPath, filename, env) {
   const configuration = resolve(root, configPath)
   const config = await readJson(configuration)
   const target = join(directory, 'bundle-' + basename(filename, '.mjs'))
@@ -276,6 +276,10 @@ async function bundle(directory, configPath, filename, env) {
   await mkdir(dirname(join(directory, filename)), { recursive: true })
   await cp(emitted, join(directory, filename))
   await rm(configFile); await rm(target, { recursive: true })
+}
+
+export async function writeServiceReceipt(directory, receipt) {
+  await writeFile(join(directory, 'service-receipt.json'), JSON.stringify(receipt) + '\n')
 }
 
 async function build(service, planFile, directory) {
@@ -382,7 +386,7 @@ async function build(service, planFile, directory) {
     receipt.localImageId = command('docker', ['image', 'inspect', tag, '--format', '{{.Id}}'], { env, stage: 'SERVICE_IMAGE_ID', encoding: 'utf8' }).trim()
     assert.match(receipt.localImageId, /^sha256:[a-f0-9]{64}$/)
   }
-  await writeFile(join(directory, 'service-receipt.json'), JSON.stringify(receipt) + '\n')
+  await writeServiceReceipt(directory, receipt)
 }
 
 async function publish(directory) {
