@@ -42,7 +42,7 @@ lines.on("line", line => {
     return send({ id, result: { thread: { id: tid, ...(path ? { path } : {}) }, model: "gpt-5.3-codex" } })
   }
   if (method === "skills/list") {
-    return send({
+    const reply = () => send({
       id,
       result: {
         data: [
@@ -56,6 +56,10 @@ lines.on("line", line => {
         ],
       },
     })
+    const delayMs = Number(process.env.FAKE_CODEX_SKILLS_DELAY_MS ?? "0")
+    if (delayMs > 0) setTimeout(reply, delayMs)
+    else reply()
+    return
   }
   if (method === "thread/compact/start") {
     const turnId = `compact-turn-${++turn}`

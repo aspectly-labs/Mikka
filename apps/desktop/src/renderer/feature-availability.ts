@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { useTranslations } from '@/lib/intl/i18n-client'
-import { featureAvailability, gatedFeatureEnabled, gatedFeatures, killSwitches, upcomingFeatures, type GatedFeature, type UpcomingFeature } from '@/lib/feature-flags'
+import { featureAvailability, gatedFeatureEnabled, gatedFeatures, killSwitches, releaseFlagEnabled, upcomingFeatures, type GatedFeature, type ReleaseFlag, type UpcomingFeature } from '@/lib/feature-flags'
 import { getClientConfiguration, subscribeClientConfiguration } from './client-configuration'
 
 function useFeatures() {
@@ -15,6 +15,10 @@ export function useFeatureAvailability(feature: UpcomingFeature) {
 
 export function useGatedFeature(feature: GatedFeature) {
   return gatedFeatureEnabled(useFeatures().flags[gatedFeatures[feature].key])
+}
+
+export function useReleaseFlag(key: ReleaseFlag) {
+  return releaseFlagEnabled(key, useFeatures().flags[key])
 }
 
 export function useCloudComputer() { return useFeatures().cloudComputer }

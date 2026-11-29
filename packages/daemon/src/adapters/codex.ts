@@ -391,15 +391,18 @@ function extractCodexSkills(response: SkillsListResponse): { name: string; descr
 export function rewriteCodexSkillSlash(
   message: string,
   slash: { name: string; args?: string } | undefined,
-  discoveredSkills: ReadonlySet<string>,
+  discoveredSkills: ReadonlyMap<string, string> | ReadonlySet<string>,
 ): string {
   if (!slash) return message
   const cleaned = normalizeCommandName(slash.name)
   const key = cleaned.toLowerCase()
   if (!key || key === "compact" || key === "review" || key === "init") return message
-  if (!discoveredSkills.has(key)) return message
+  const canonical = discoveredSkills instanceof Map
+    ? discoveredSkills.get(key)
+    : discoveredSkills.has(key) ? cleaned : undefined
+  if (!canonical) return message
   const args = slash.args?.trim()
-  return args ? `$${cleaned} ${args}` : `$${cleaned}`
+  return args ? `$${canonical} ${args}` : `$${canonical}`
 }
 
 /**
@@ -1055,7 +1058,16 @@ export class CodexAdapter implements AgentAdapter {
     const ready = <T,>(step: Promise<T>, label: string) =>
       untilReady(child, step, `codex ${label}`)
     let startupPhase: 'initialize' | 'oauth_login' | 'thread_start' | 'turn_start' = 'initialize'
-    const discoveredSkills = new Set<string>()
+    const discoveredSkills = new Map<string, string>()
+    let skillsDiscovery: Promise<void> = Promise.resolve()
+    const waitForSkillsDiscovery = async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([skillsDiscovery, new Promise<void>(resolve => { timer = setTimeout(resolve, 1_500) })])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
     try {
       const traceAttributes = { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }
       const initialized = adopted?.initialized ?? await daemonTracer.span("daemon.adapter.cli_init", traceAttributes, () => ready(
@@ -1149,12 +1161,15 @@ export class CodexAdapter implements AgentAdapter {
         id: "available-commands",
         data: { harness: "codex", commands: normalizeCodexCommands() },
       })
-      const skillsDiscovery = rpc
+      skillsDiscovery = rpc
         .sendRequest<SkillsListResponse>("skills/list", { cwds: [ctx.worktree] })
         .then(res => {
           if (ending || !res) return
           const skills = extractCodexSkills(res)
-          for (const skill of skills) discoveredSkills.add(normalizeCommandName(skill.name).toLowerCase())
+          for (const skill of skills) {
+            const canonical = normalizeCommandName(skill.name)
+            if (canonical) discoveredSkills.set(canonical.toLowerCase(), canonical)
+          }
           if (skills.length) {
             queue.chunk({
               type: "data-available-commands",
@@ -1176,12 +1191,7 @@ export class CodexAdapter implements AgentAdapter {
         else if (cmd === "review") await ready(startReview(followUpControl.args), "review/start")
         else if (cmd === "init") await ready(startTurn(CODEX_INIT_PROMPT), "turn/start")
         else {
-          let timer: ReturnType<typeof setTimeout> | undefined
-          try {
-            await Promise.race([skillsDiscovery, new Promise<void>(resolve => { timer = setTimeout(resolve, 1_500) })])
-          } finally {
-            if (timer !== undefined) clearTimeout(timer)
-          }
+          await waitForSkillsDiscovery()
           await ready(startTurn(rewriteCodexSkillSlash(firstMessage, followUpControl, discoveredSkills)), "turn/start")
         }
       } else {
@@ -1226,6 +1236,8 @@ export class CodexAdapter implements AgentAdapter {
             await startTurn(CODEX_INIT_PROMPT)
             return
           }
+          await waitForSkillsDiscovery()
+          if (ending) throw new Error("The Codex session already ended")
           message = rewriteCodexSkillSlash(message, sendOpts.slashCommand, discoveredSkills)
         }
         if (activeTurn) {
