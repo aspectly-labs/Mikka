@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { stripePaginationHttp } from './support/stripe-pagination-http'
 
 test('Stripe purchased points ledger', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -113,6 +114,125 @@ test('Stripe purchased points ledger', { skip: !dbUrl }, async t => {
     }
     assert.equal((await rows(purchase.payment_intent)).reduce((sum, row) => sum + row.points, 0), 750)
   })
+
+  for (const embedded of [true, false]) {
+    for (const fault of ['repeated', 'cycle', 'unending', 'empty'] as const) {
+      await t.test(`refund pagination ${fault} with ${embedded ? 'embedded' : 'fetched'} first page rolls back and retries once`, async tt => {
+        const purchase = session(), foreignPurchase = session()
+        const foreign = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+        foreignPurchase.metadata.workspaceId = foreign.id
+        await applyStripeEvent(event('checkout.session.completed', purchase), options)
+        await applyStripeEvent(event('checkout.session.completed', foreignPurchase), options)
+        const items = Array.from({ length: 24 }, () => refund(1))
+        const object: Record<string, unknown> = charge(purchase, [items[0]])
+        if (embedded) object.refunds = { data: [items[0]], has_more: true }
+        else delete object.refunds
+        const delivery = event('charge.refunded', object)
+        const before = await rows(purchase.payment_intent), foreignBefore = await rows(foreignPurchase.payment_intent)
+        const billingState = async () => {
+          const [billingRows, entitlements] = await Promise.all([
+            pool.query('select * from workspace_billing where "workspaceId"=any($1::uuid[]) order by "workspaceId"', [[workspace.id, foreign.id]]),
+            pool.query('select * from mikka_workspace_entitlements where "workspaceId"=any($1::uuid[]) order by "workspaceId"', [[workspace.id, foreign.id]]),
+          ])
+          return { billing: billingRows.rows, workspaceEntitlements: entitlements.rows }
+        }
+        const billingBefore = await billingState()
+        let listGets = 0, breakerHit = false, recovering = false, lockWasHeld = false
+        const probePurchaseLock = async (held: boolean) => {
+          const client = await pool.connect()
+          try {
+            await client.query('begin')
+            const query = () => client.query('select id from workspace_credit_grants where id=$1 for update nowait', [before[0].id])
+            if (held) await assert.rejects(query(), (error: unknown) => (error as { code?: string }).code === '55P03')
+            else assert.equal((await query()).rowCount, 1)
+          } finally { await client.query('rollback'); client.release() }
+        }
+        const fixture = await stripePaginationHttp(env.STRIPE_SECRET_KEY, async url => {
+          assert.equal(url.pathname, '/v1/refunds')
+          assert.equal(url.searchParams.get('charge'), object.id)
+          assert.equal(url.searchParams.get('limit'), '100')
+          listGets++
+          if (!recovering && listGets === 1) {
+            await probePurchaseLock(true)
+            lockWasHeld = true
+          }
+          // Independent emergency exit for the unfixed implementation, never a product pass.
+          if (listGets > 22) { breakerHit = true; return Response.json({ error: 'fixture_safety_breaker' }, { status: 503 }) }
+          const pageNumber = listGets + (embedded ? 1 : 0)
+          if (recovering) return Response.json({ data: [items[pageNumber - 1]], has_more: pageNumber < 2 })
+          const data = fault === 'empty' && pageNumber > 1 ? []
+            : [items[fault === 'repeated' ? 0 : fault === 'cycle' ? (pageNumber - 1) % 2 : pageNumber - 1]]
+          return Response.json({ data, has_more: true })
+        })
+        tt.after(() => fixture.close())
+        const result = await applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }).then(() => null, (error: Error) => error)
+        fixture.assertHealthy()
+        const after = await rows(purchase.payment_intent), foreignAfter = await rows(foreignPurchase.payment_intent)
+        assert.deepEqual(after, before)
+        assert.deepEqual(foreignAfter, foreignBefore)
+        assert.deepEqual(await billingState(), billingBefore)
+        assert.equal((await pool.query('select id from stripe_webhook_events where id=$1', [delivery.id])).rowCount, 0)
+        assert.equal((await pool.query('select id from billing_refund_receipts where "sourceEventId"=$1', [delivery.id])).rowCount, 0)
+        assert.equal((await pool.query('select "eventId" from billing_entitlement_outbox where "eventId"=$1', [delivery.id])).rowCount, 0)
+        await probePurchaseLock(false)
+        tt.diagnostic(JSON.stringify({ event: delivery.id, paymentIntent: purchase.payment_intent, workspace: workspace.id,
+          embedded, fault, error: result?.message, listGets, breakerHit, lockWasHeld, lockReleased: true,
+          before, after, foreignBefore, foreignAfter, billingBefore, billingAfter: await billingState(), requests: fixture.requests }))
+        assert.equal(lockWasHeld, true)
+        assert.ok(result instanceof Error)
+        assert.equal(result.message, fault === 'empty' ? 'Stripe refund pagination is empty' : 'billing_refund_pagination_incomplete')
+        assert.equal(breakerHit, false)
+        const expectedPages = fault === 'repeated' || fault === 'empty' ? 2 : fault === 'cycle' ? 3 : 20
+        assert.equal(listGets, expectedPages - (embedded ? 1 : 0))
+        recovering = true
+        listGets = 0
+        const restored = await Promise.all([
+          applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }),
+          applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }),
+        ])
+        assert.deepEqual(restored.sort(), [false, true])
+        assert.equal(await applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }), false)
+        assert.equal(listGets, embedded ? 1 : 2)
+        const settled = await rows(purchase.payment_intent)
+        assert.equal(settled.length, 3)
+        assert.equal(settled.reduce((sum, row) => sum + row.points, 0), 998)
+        assert.equal(settled.filter(row => row.reason === 'refund').every(row => row.parentGrantId === before[0].id), true)
+        assert.equal((await pool.query('select id from stripe_webhook_events where id=$1', [delivery.id])).rowCount, 1)
+        assert.deepEqual(await rows(foreignPurchase.payment_intent), foreignBefore)
+        fixture.assertHealthy()
+        tt.diagnostic(JSON.stringify({ event: delivery.id, recovered: restored, recoveryListGets: listGets, settled }))
+      })
+    }
+
+    await t.test(`refund pagination accepts terminal page twenty with ${embedded ? 'embedded' : 'fetched'} first page`, async tt => {
+      const purchase = session(), items = Array.from({ length: 20 }, () => refund(1))
+      await applyStripeEvent(event('checkout.session.completed', purchase), options)
+      const object: Record<string, unknown> = charge(purchase, [items[0]])
+      if (embedded) object.refunds = { data: [items[0]], has_more: true }
+      else delete object.refunds
+      let listGets = 0, detailGets = 0
+      const fixture = await stripePaginationHttp(env.STRIPE_SECRET_KEY, url => {
+        if (url.pathname === `/v1/refunds/${items[19].id}`) { detailGets++; return Response.json(items[19]) }
+        assert.equal(url.pathname, '/v1/refunds')
+        const pageNumber = ++listGets + (embedded ? 1 : 0)
+        assert.ok(pageNumber <= 20)
+        assert.equal(url.searchParams.get('starting_after'), pageNumber === 1 ? null : items[pageNumber - 2].id)
+        // A legitimate duplicate on the terminal page remains idempotent.
+        return Response.json({ data: pageNumber === 20 ? [items[0], { ...items[19], status: 'pending' }] : [items[pageNumber - 1]], has_more: pageNumber < 20 })
+      })
+      tt.after(() => fixture.close())
+      const delivery = event('charge.refunded', object)
+      assert.equal(await applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }), true)
+      assert.equal(await applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }), false)
+      fixture.assertHealthy()
+      assert.equal(listGets, embedded ? 19 : 20)
+      assert.equal(detailGets, 1)
+      const settled = await rows(purchase.payment_intent)
+      assert.equal(settled.length, 21)
+      assert.equal(settled.reduce((sum, row) => sum + row.points, 0), 980)
+      tt.diagnostic(JSON.stringify({ event: delivery.id, embedded, listGets, detailGets, refunds: settled.length - 1, balance: 980, requests: fixture.requests }))
+    })
+  }
 
   await t.test('replayed pending refund reads current Stripe state before applying the debit', async () => {
     const purchase = session(), pending = { ...refund(100), status: 'pending' }

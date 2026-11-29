@@ -13,7 +13,7 @@ database, and the real daemon when the affected flow uses one. Tests and
 acceptance use scripted models or sanitized recordings at the LiteLLM
 boundary. No real model call or Neon branch is part of this procedure.
 
-Use API/CLI acceptance for behavior. UI evidence comes from a local production
+Use API/Worker/CLI acceptance for behavior. UI evidence comes from a local production
 build of the official public/private pair. Public-only builds prove compilation,
 not the official appearance. CI, packaged clients, serving production, and
 external provider installation remain distinct evidence scopes.
@@ -36,7 +36,7 @@ Issue / PR:
 Public source SHA / private UI SHA if applicable:
 Runner / checker:
 Affected user action or contract:
-Required scope: API / CLI / UI / device / E2B / production-only exception
+Required scope: API / Worker / CLI / UI / device / E2B / production-only exception
 Existing evidence proposed for reuse:
 Known gaps and external constraints:
 ```
@@ -45,7 +45,7 @@ Give every check an explicit contract:
 
 | ID | Operation | Expected observation | Runtime | requiredEvidence |
 | --- | --- | --- | --- | --- |
-| A1 | Perform the changed API/CLI operation | Name the durable result and readback | device, E2B, or neither with reason | Exact command, exit status, request/run IDs, persisted readback |
+| A1 | Perform the changed API/Worker/CLI operation | Name the durable result and readback | device, E2B, or service with the actual entry point | Exact command, exit status, request/run IDs, persisted readback |
 | A2 | Exercise the relevant refusal or failure | Name the rejected operation and preserved state | Same affected runtime | Refusal response and independent unchanged-state observation |
 | A3 | Capture the changed official screen | Name the scenario, state, and viewport | Official local production build | Public/private SHAs, scenario, screenshot link |
 
@@ -123,13 +123,23 @@ The [PR template](../../.github/pull_request_template.md) defines the three
 declarations: evidence, a reasoned `Not needed`, or `Production only` with the
 external limitation, owner, and internal account alias. A pure docs or CI-tool
 change can name why no product runtime was involved and link its own proof;
-do not call a Node checker run a device or E2B runtime acceptance.
+do not call a Node checker run a device, E2B, or service runtime acceptance.
 
 For an evidence declaration, name the runtime, state that the model is
 scripted, record the full tested commit, name the fixtures, and link the report
 or include local-loop item IDs and passed/total counts. UI changes include a
 screenshot image link unless a reasoned exemption applies. A `Production only`
 declaration is a planned external check, not a production pass.
+
+Use `Runtime: service` for isolated application API, Worker, or CLI acceptance
+that does not exercise a device or E2B workflow. Add `Environment:` for the
+execution host and local services, `Entry points:` beginning with API, Worker,
+or CLI and naming the real application paths, and `Boundaries:` identifying
+real owners, substituted external providers, and untested scope. `Evidence:`
+must link the version-bound runtime report; item counts or screenshots alone
+do not establish this scope. The checker verifies the actual execution and
+coverage. The parser only checks declaration completeness, without fetching
+or authenticating the report. Existing model, UI, and authorization rules apply.
 
 [`pr-acceptance`](../../scripts/ci/pr-acceptance-check.mjs) checks the declaration
 deterministically. It does not replace independent evidence review. Keep CI

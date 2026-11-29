@@ -1023,7 +1023,12 @@ export async function getThreadCommands(input: { issueId: string | null; runId: 
 export async function getThreadMachineOptions(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
-  const { DEFAULT_MACHINE_SIZE, selectableMachineSizeOptions, isMachineSize } = await import('@/lib/cloud-computer/machine-pricing')
+  const [{ DEFAULT_MACHINE_SIZE, filterMachineSizeOptionsByPlan, selectableMachineSizeOptions, isMachineSize }, { taskMachinePlanLimit }] = await Promise.all([
+    import('@/lib/cloud-computer/machine-pricing'),
+    import('@/lib/cloud-computer/task-provider-admission'),
+  ])
+  const planLimit = row.workspaceId ? await taskMachinePlanLimit(row.workspaceId) : undefined
+  const options = filterMachineSizeOptionsByPlan(selectableMachineSizeOptions(), planLimit)
   const chain = await readRunChain(pool, user.id, row.id)
   const rootId = chain?.rootRunId ?? row.id
   const latestId = chain?.latestRunId ?? row.id
@@ -1034,22 +1039,32 @@ export async function getThreadMachineOptions(input: { issueId: string | null; r
   const latestPref = rows.find(r => r.id === latestId)?.preferred
   const rootPref = rows.find(r => r.id === rootId)?.preferred
   const chosen = latestPref ?? rootPref
-  const current = chosen && isMachineSize(chosen) ? chosen : DEFAULT_MACHINE_SIZE
+  const preferred = chosen && isMachineSize(chosen) ? chosen : DEFAULT_MACHINE_SIZE
+  const current = options.length > 0 && !options.some(option => option.id === preferred)
+    ? options[options.length - 1]!.id
+    : preferred
   return {
     current,
-    options: selectableMachineSizeOptions(),
+    options,
   }
 }
 
 /** Set the preferred machine size for this thread's next run via `/machine` (#3333). */
 export async function setThreadMachineSize(input: { issueId: string | null; runId: string; machineSize: string }) {
-  const { SELECTABLE_MACHINE_SIZES } = await import('@/lib/cloud-computer/machine-pricing')
+  const { SELECTABLE_MACHINE_SIZES, filterMachineSizeOptionsByPlan, selectableMachineSizeOptions } = await import('@/lib/cloud-computer/machine-pricing')
   if (!(SELECTABLE_MACHINE_SIZES as readonly string[]).includes(input.machineSize)) {
     throw new ActionFailureError('validationGeneric')
   }
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   await assertHumanWritableThread(user.id, row)
+  if (row.workspaceId) {
+    const { taskMachinePlanLimit } = await import('@/lib/cloud-computer/task-provider-admission')
+    const allowed = filterMachineSizeOptionsByPlan(selectableMachineSizeOptions(), await taskMachinePlanLimit(row.workspaceId))
+    if (!allowed.some(option => option.id === input.machineSize)) {
+      throw new ActionFailureError('validationGeneric')
+    }
+  }
   const chain = await readRunChain(pool, user.id, row.id)
   const rootId = chain?.rootRunId ?? row.id
   const latestId = chain?.latestRunId ?? row.id
@@ -1217,7 +1232,7 @@ export async function getThreadName(runId: string): Promise<string | null> {
   const reader = await getWorkspaceReader()
   const parsed = z.uuid().safeParse(runId)
   if (!parsed.success) return null
-  const source = (await citationSources(reader, [`[[run:${parsed.data}]]`]))[parsed.data]
+  const source = (await citationSources(reader, [`[[run:${parsed.data}]]`], [], { includeReview: false }))[parsed.data]
   if (source?.kind !== 'run' || !source.issue) return null
   const key = source.issue.identifier ?? (source.issue.number === null ? null : `#${source.issue.number}`)
   return key ? `${key} ${source.issue.title}` : source.issue.title

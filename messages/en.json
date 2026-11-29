@@ -12195,6 +12195,7 @@
     "folderClear": "Remove folder",
     "machineTitle": "Machine size",
     "machineNextRun": "Applies to next run",
+    "machineUnavailable": "Unavailable on this plan",
     "formatBold": "Bold",
     "formatItalic": "Italic",
     "formatCode": "Inline code",
@@ -12233,6 +12234,7 @@
       "review": "Review code changes",
       "init": "Update AGENTS.md",
       "schedules": "Manage automations",
+      "memory": "Inspect or update memory",
       "subagents": "View subagents",
       "web-search": "Search the web",
       "dispatch": "Dispatch task"

@@ -3,7 +3,7 @@ import { join, resolve } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { ClaudeAdapter, claudeChunks } from "../src/adapters/claude"
-import { CodexAdapter, codexItemChunks } from "../src/adapters/codex"
+import { CodexAdapter, codexItemChunks, rewriteCodexSkillSlash } from "../src/adapters/codex"
 import { NoSandbox } from "../src/agents/sandbox"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import type { AgentEvent } from "../src/adapters/types"
@@ -380,5 +380,118 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
 
     expect(reviewEvents.some(e => e.type === "chunk" && e.chunk.type === "data-system-event" && e.chunk.data.kind === "local_command_output")).toBe(true)
     expect(reviewEvents.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
+  })
+
+  it("CodexAdapter rewrites discovered skills/list /<skill> invocations to $<skill> on active send and resumed continuation (#3333)", async () => {
+    const known = new Set(["deploy-check"])
+    expect(rewriteCodexSkillSlash("/deploy-check staging", { name: "deploy-check", args: "staging" }, known)).toBe("$deploy-check staging")
+    expect(rewriteCodexSkillSlash("/deploy-check", { name: "deploy-check" }, known)).toBe("$deploy-check")
+    expect(rewriteCodexSkillSlash("/unknown foo", { name: "unknown", args: "foo" }, known)).toBe("/unknown foo")
+    expect(rewriteCodexSkillSlash("/review src", { name: "review", args: "src" }, new Set(["review"]))).toBe("/review src")
+
+    const binary = resolve(import.meta.dirname, "fakes/fake-codex-commands.mjs")
+    chmodSync(binary, 0o755)
+    const stateDir = tempDir("mikka-codex-skill-rewrite-")
+    const logFile = join(stateDir, "codex-skill-rpc.jsonl")
+    const cwd = await makeRepo()
+    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+
+    const session = await adapter.start({
+      runId: "codex-skill-run-1",
+      cwd,
+      prompt: "KEEP_OPEN",
+      env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
+      log: createLogger({ level: "silent" }),
+      toolApproval: new ToolApprovalGate("codex-skill-run-1", { isLive: () => true }),
+    })
+    const events: AgentEvent[] = []
+    const done = (async () => {
+      for await (const event of session.events()) events.push(event)
+    })()
+
+    const deadline = Date.now() + 8_000
+    while (
+      Date.now() < deadline &&
+      !events.some(
+        e => e.type === "chunk" && e.chunk.type === "data-available-commands" && e.chunk.data.commands.some(c => c.name === "deploy-check"),
+      )
+    ) {
+      await new Promise(r => setTimeout(r, 25))
+    }
+
+    await session.send("/deploy-check staging", { slashCommand: { name: "deploy-check", args: "staging" } })
+    await done
+
+    // Resumed continuation with followUpControl: { kind: 'slash', name: 'deploy-check', args: 'prod' }
+    const resumed = await adapter.start({
+      runId: "codex-skill-run-2",
+      cwd,
+      prompt: "Full brief",
+      continueSession: {
+        sessionId: session.sessionId,
+        runId: "codex-skill-run-1",
+        message: "/deploy-check prod",
+        followUpControl: { kind: "slash", name: "deploy-check", args: "prod" },
+      },
+      env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
+      log: createLogger({ level: "silent" }),
+      toolApproval: new ToolApprovalGate("codex-skill-run-2", { isLive: () => true }),
+    })
+    const resumedEvents: AgentEvent[] = []
+    for await (const event of resumed.events()) resumedEvents.push(event)
+
+    const calls = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map(line => JSON.parse(line) as { method: string; params?: { input?: { text?: string }[] } })
+    const steeredTexts = calls.filter(c => c.method === "turn/steer").map(c => c.params?.input?.[0]?.text)
+    const startedTexts = calls.filter(c => c.method === "turn/start").map(c => c.params?.input?.[0]?.text)
+    expect(steeredTexts).toContain("$deploy-check staging")
+    expect(startedTexts).toContain("$deploy-check prod")
+    expect([...steeredTexts, ...startedTexts].some(t => t?.startsWith("/deploy-check"))).toBe(false)
+    expect(resumedEvents.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
+  })
+
+  it("CodexAdapter active session.send awaits delayed skills/list and preserves canonical skill casing (#3333)", async () => {
+    const canonicalMap = new Map([["deploy-check", "Deploy-Check"]])
+    expect(rewriteCodexSkillSlash("/deploy-check prod", { name: "deploy-check", args: "prod" }, canonicalMap)).toBe("$Deploy-Check prod")
+    expect(rewriteCodexSkillSlash("/DEPLOY-CHECK", { name: "DEPLOY-CHECK" }, new Map([["deploy-check", "deploy-check"]]))).toBe("$deploy-check")
+
+    const binary = resolve(import.meta.dirname, "fakes/fake-codex-commands.mjs")
+    chmodSync(binary, 0o755)
+    const stateDir = tempDir("mikka-codex-skill-race-")
+    const logFile = join(stateDir, "codex-skill-race-rpc.jsonl")
+    const cwd = await makeRepo()
+    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+
+    const session = await adapter.start({
+      runId: "codex-skill-race-1",
+      cwd,
+      prompt: "KEEP_OPEN",
+      env: {
+        ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }),
+        FAKE_CODEX_LOG_FILE: logFile,
+        FAKE_CODEX_SKILLS_DELAY_MS: "150",
+      },
+      log: createLogger({ level: "silent" }),
+      toolApproval: new ToolApprovalGate("codex-skill-race-1", { isLive: () => true }),
+    })
+    const events: AgentEvent[] = []
+    const done = (async () => {
+      for await (const event of session.events()) events.push(event)
+    })()
+
+    // Send immediately without waiting for data-available-commands to arrive first.
+    await session.send("/DEPLOY-CHECK staging", { slashCommand: { name: "DEPLOY-CHECK", args: "staging" } })
+    await done
+
+    const calls = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map(line => JSON.parse(line) as { method: string; params?: { input?: { text?: string }[] } })
+    const steeredTexts = calls.filter(c => c.method === "turn/steer").map(c => c.params?.input?.[0]?.text)
+    expect(steeredTexts).toContain("$deploy-check staging")
+    expect(steeredTexts.some(t => t?.startsWith("/DEPLOY-CHECK") || t?.startsWith("$DEPLOY-CHECK"))).toBe(false)
+    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
   })
 })

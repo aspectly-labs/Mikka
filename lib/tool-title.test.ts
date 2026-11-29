@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { resolveOfficialUiFile } from '../scripts/official-ui-tree.mjs'
 import { toolTitle } from './tool-title'
 
 // Alex, 2026-11-22: a tool row names its tool in English, in title form, whatever the UI language; never the raw
@@ -43,7 +44,11 @@ test('no locale translates tool names: the Bot chat and threads share the Englis
     assert.equal(messages.Coordinator.activity.tools, undefined, `${locale} has no Coordinator.activity.tools`)
   }
   // The UI lives in the private layer now (decision 2026-11-22-2205); without it there is no renderer to check.
-  const file = [new URL('../.hosted-ui/web/components/coordinator/reply-activity.tsx', import.meta.url), new URL('../components/coordinator/reply-activity.tsx', import.meta.url)].find(url => existsSync(url))
+  const file = resolveOfficialUiFile([
+    'shared/chat/reply-activity.tsx',
+    'features/coordinator/reply-activity.tsx',
+    'web/components/coordinator/reply-activity.tsx',
+  ]) ?? [new URL('../components/coordinator/reply-activity.tsx', import.meta.url)].find(url => existsSync(url))
   if (!file) return
   const source = readFileSync(file, 'utf8')
   assert.doesNotMatch(source, /`tools\.\$\{/, 'reply-activity does not look tool names up in the messages')

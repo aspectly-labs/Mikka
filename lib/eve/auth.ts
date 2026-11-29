@@ -4,6 +4,8 @@ import { eveScopeSchema, scopeAuth, assertEveScope, type EveScope } from './scop
 import { maxRemainingMs, signInternalEveAuthorization } from './host-authorization.mjs'
 import { DEFAULT_LOCAL_APP_ORIGIN } from '../env/hosts'
 import { readEnv } from '../env/server'
+import { ActionFailureError } from '../action-error'
+import { WorkspaceError } from '../workspace-error'
 
 function hostKey() {
   const key = readEnv('BETTER_AUTH_SECRET')
@@ -53,7 +55,13 @@ type EveScopeExpectation = { expectedOwnerId?: string; expectedWorkspaceId?: str
 export async function authenticateEveRequest(request: Request, readExpectation?: () => Promise<EveScopeExpectation | null>): Promise<EveAuthResult | null> {
   const internal = internalEveRequestScope(request)
   if (internal) {
-    const scope = await assertEveScope(internal)
+    let scope: EveScope
+    try { scope = await assertEveScope(internal) }
+    catch (error) {
+      if ((error instanceof ActionFailureError || error instanceof WorkspaceError) && error.code === 'workspaceAccessDenied') return null
+      if (error instanceof Error && error.message === 'botNotFound') return null
+      throw error
+    }
     const expected = await readExpectation?.()
     if (expected === null || (expected?.expectedOwnerId && expected.expectedOwnerId !== scope.ownerId) ||
         (expected?.expectedWorkspaceId && expected.expectedWorkspaceId !== scope.workspaceId)) return null

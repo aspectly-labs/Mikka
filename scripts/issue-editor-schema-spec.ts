@@ -8,9 +8,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const overlay = resolve(root, process.env.MIKKA_UI_OVERLAY_DIR || '.hosted-ui')
-const schemaEntry = resolve(overlay, 'web/components/workspace/issue-editor-schema.ts')
-if (!existsSync(schemaEntry)) {
-  throw new Error(`Missing issue editor schema overlay at ${schemaEntry}; check out .hosted-ui or set MIKKA_UI_OVERLAY_DIR.`)
+const schemaCandidates = [
+  'shared/issue-editor-schema.ts',
+  'features/tasks/issue-editor-schema.ts',
+  'web/components/workspace/issue-editor-schema.ts',
+].map(candidate => resolve(overlay, candidate))
+const schemaEntry = schemaCandidates.find(candidate => existsSync(candidate))
+if (!schemaEntry) {
+  throw new Error(`Missing issue editor schema overlay under ${overlay} (tried ${schemaCandidates.join(', ')}); check out .hosted-ui or set MIKKA_UI_OVERLAY_DIR.`)
 }
 const snapshotEntry = fileURLToPath(new URL('../lib/issue-editor-schema-snapshot.ts', import.meta.url))
 const serialized = execFileSync(

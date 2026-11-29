@@ -37,12 +37,20 @@
 <!-- Choose one declaration and replace every placeholder. Evidence correctness
 is reviewed independently; the deterministic check validates this declaration.
 
-Runtime: E2B / device / both
+Runtime: E2B / device / both / service
 Model: scripted (LiteLLM boundary; no real model calls)
 Commit: full tested SHA
 Fixtures: replay or scripted scenario names
 Items: local-loop item numbers and passed/total count
 Evidence: report link and, for UI files, a screenshot image link
+
+For service, also declare the actual isolated API/Worker/CLI acceptance:
+Environment: execution environment and relevant local services
+Entry points: API, Worker, or CLI — actual application paths exercised
+Boundaries: real application owners, substituted external providers, untested scope
+Service requires a runtime report URL in Evidence; counts or screenshots alone
+are insufficient. A Docker host is not a device/E2B runtime. Unit tests or a
+pure Node checker do not establish service acceptance.
 
 OR
 Not needed: concrete reason, such as docs only or a behavior-preserving refactor

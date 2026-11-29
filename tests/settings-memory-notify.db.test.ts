@@ -18,6 +18,7 @@ const allUsers = [userA, userB, outsider, unverifiedUser]
 const workspaceA = randomUUID()
 const workspaceB = randomUUID()
 const foreignWorkspace = randomUUID()
+const memoryBot = randomUUID()
 const homes = new Map<string, string>()
 
 let currentUser: { id: string; email: string; name: string } | null = null
@@ -123,6 +124,7 @@ before(async () => {
   ] as const) {
     await workspacePool.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,$4,\'active\')', [ws, person, `${person}@example.invalid`, role])
   }
+  await pool.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,$4)', [memoryBot, userA, workspaceA, 'Synthetic memory bot'])
 })
 
 after(async () => {
@@ -289,7 +291,7 @@ dbTest('memoryAutoApprove governs extracted facts while self-added facts stay ap
   assert.equal(memView.autoApprove, false)
   assert.deepEqual(memView.facts.map(f => f.subject), ['Always run tests first'])
   assert.deepEqual(memView.pending.map(f => f.subject), ['Uses ripgrep'])
-  assert.doesNotMatch(await profile.profilePromptSection(userA, []), /Uses ripgrep/)
+  assert.doesNotMatch(await memory.memoryForBotPrompt(userA, memoryBot, true), /Uses ripgrep/)
 
   // 2. Enable memoryAutoApprove=true for userA (userB remains default false).
   await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ memoryAutoApprove: true })))
@@ -322,7 +324,7 @@ dbTest('memoryAutoApprove governs extracted facts while self-added facts stay ap
   assert.equal(approvedSubjects.includes('Package manager: yarn'), false, 'slot-contradicting fact must not auto-approve')
   assert.ok(pendingSubjects.includes('Package manager: yarn'), 'slot-contradicting fact stays pending for review')
 
-  const promptText = await profile.profilePromptSection(userA, [])
+  const promptText = await memory.memoryForBotPrompt(userA, memoryBot, true)
   assert.match(promptText, /Uses fd-find/)
   assert.match(promptText, /Package manager: pnpm/)
   assert.doesNotMatch(promptText, /Package manager: yarn/)

@@ -9,11 +9,19 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { serverDocumentKind } from '../../../lib/server-pages.ts'
 import { cn } from '../../../lib/utils.ts'
+import { resolveOfficialUiFile } from '../../../scripts/official-ui-tree.mjs'
 import { needsOfficialUi, officialUi } from './application-test-build.mjs'
 
 const require = createRequire(import.meta.url)
-// The invitation cards are the official UI's (core/components/workspace in its checkout); without one these tests skip.
-const source = officialUi.dir ? await readFile(`${officialUi.dir}/core/components/workspace/invitation-card.tsx`, 'utf8') : ''
+// The invitation cards are the official UI's (features/auth or legacy core/components/workspace); without one these tests skip.
+const invitationCardFile = officialUi.dir
+  ? resolveOfficialUiFile([
+      'features/auth/invitation-card.tsx',
+      'features/workspace/invitation-card.tsx',
+      'core/components/workspace/invitation-card.tsx',
+    ], officialUi.dir)
+  : null
+const source = invitationCardFile ? await readFile(invitationCardFile, 'utf8') : ''
 const { code } = await transform(source, { loader: 'tsx', format: 'cjs', jsx: 'automatic' })
 const loadCard = runInThisContext('(function (require, module) {' + code + '\n})')
 
@@ -47,27 +55,45 @@ for (const locale of ['en', 'zh-CN']) {
       let admitted = false
       const acceptWorkspace = t.mock.fn(async () => admitted ? { ok: true, data: { workspaceId } } : { ok: false, error: 'Declined' })
       const go = t.mock.method(window.location, 'assign', () => {})
+      const iconsMock = { LoaderCircle: () => null, Users: () => null }
+      const spinnerMock = { Spinner: () => null }
+      const authCardMock = {
+        AuthCard: ({ title, description, children }) => createElement('section', null, createElement('h1', null, title), description && createElement('p', { role: 'status' }, description), children),
+      }
+      const accountLineMock = { AccountLine: ({ email }) => createElement('p', { 'data-slot': 'account-line' }, email) }
+      const cardMock = { Card: plain, CardContent: plain, CardFooter: plain, CardHeader: plain, CardTitle: plain }
+      const buttonMock = { Button: props => createElement('button', props), buttonVariants: () => '' }
+      const alertMock = { Alert: plain, AlertDescription: plain }
+      const linkMock = { Link: props => createElement('a', props) }
+      const orgMock = { organizationApi: { acceptInvitation: accept }, useOrganizationErrorText: () => String }
       const boundary = {
-        '@hosted/core/components/icons': { LoaderCircle: () => null, Users: () => null },
-        '@hosted/core/components/ui/spinner': { Spinner: () => null },
+        '@hosted/core/components/icons': iconsMock,
+        '@hosted/ui/icons': iconsMock,
+        '@hosted/core/components/ui/spinner': spinnerMock,
+        '@hosted/ui/spinner': spinnerMock,
         '@/lib/intl/i18n-client': {
           useTranslations: namespace => {
             const dict = namespace.split('.').reduce((partDict, part) => partDict[part], messages)
             return Object.assign(key => dict[key], { has: key => Object.hasOwn(dict, key) })
           },
         },
-        '@hosted/core/components/blocks/auth-19/components/auth-card': {
-          AuthCard: ({ title, description, children }) => createElement('section', null, createElement('h1', null, title), description && createElement('p', { role: 'status' }, description), children),
-        },
-        '@hosted/core/components/auth/account-line': { AccountLine: ({ email }) => createElement('p', { 'data-slot': 'account-line' }, email) },
-        '@hosted/core/components/ui/card': { Card: plain, CardContent: plain, CardFooter: plain, CardHeader: plain, CardTitle: plain },
-        '@hosted/core/components/ui/button': { Button: props => createElement('button', props), buttonVariants: () => '' },
-        '@hosted/core/components/ui/alert': { Alert: plain, AlertDescription: plain },
-        '@hosted/core/lib/client-runtime/localized-navigation': { Link: props => createElement('a', props) },
+        '@hosted/core/components/blocks/auth-19/components/auth-card': authCardMock,
+        '@hosted/shared/auth/auth-card': authCardMock,
+        '@hosted/core/components/auth/account-line': accountLineMock,
+        '@hosted/features/auth/account-line': accountLineMock,
+        '@hosted/core/components/ui/card': cardMock,
+        '@hosted/ui/card': cardMock,
+        '@hosted/core/components/ui/button': buttonMock,
+        '@hosted/ui/button': buttonMock,
+        '@hosted/core/components/ui/alert': alertMock,
+        '@hosted/ui/alert': alertMock,
+        '@hosted/core/lib/client-runtime/localized-navigation': linkMock,
+        '@hosted/shared/client-runtime/localized-navigation': linkMock,
         '@/lib/server-pages': { serverDocumentKind },
         '@/lib/utils': { cn },
         '@/lib/use-action-error': { useActionError: () => String },
-        '@hosted/core/hooks/settings/use-organization': { organizationApi: { acceptInvitation: accept }, useOrganizationErrorText: () => String },
+        '@hosted/core/hooks/settings/use-organization': orgMock,
+        '@hosted/shared/hooks/use-organization': orgMock,
         '@/app/actions/workspace': { acceptWorkspaceInvitation: acceptWorkspace }, '@/lib/auth-client': {},
         '@/lib/base-path': { withBasePath: path => '/mikka' + path },
       }

@@ -332,6 +332,61 @@ test('automatic, manual staging and production candidate selection require migra
   assert.equal(valid.calls.length, 4)
 })
 
+test('original candidate ZIP runtime declarations are checked before private inputs or further selection', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-runtime-candidate-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const env = { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id), GITHUB_REPOSITORY_OWNER_ID: '183887963',
+    GITHUB_REF: 'refs/heads/main', GITHUB_ACTOR_ID: '183887963', GITHUB_EVENT_NAME: 'workflow_run',
+    GITHUB_EVENT_PATH: join(directory, 'event.json'), RUNNER_TEMP: directory,
+    GITHUB_RUN_ID: '201', GITHUB_RUN_ATTEMPT: '1', INPUT_STAGE_ARTIFACT: '401', INPUT_OPERATIONS_SOURCE: 'f'.repeat(40) }
+  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify(event(run())))
+  const manifest = manifestFixture(), service = manifest.services.litellm
+  service.workerRuntime = { version: 1, service: 'litellm', sourceCommit: service.sourceCommit,
+    workerArtifact: { name: 'worker', ...service.artifacts.worker },
+    compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }
+  service.digest = serviceDigest(service)
+  const candidateApi = candidate => {
+    const calls = []
+    const bytes = execFileSync('python3', ['-c',
+      'import io,sys,zipfile\nb=io.BytesIO()\nwith zipfile.ZipFile(b,"w") as z: z.writestr("release-manifest.json",sys.argv[1])\nsys.stdout.buffer.write(b.getvalue())', JSON.stringify(candidate)])
+    const artifact = { id: 301, name: 'release-manifest-101-2', expired: false, size_in_bytes: bytes.length,
+      digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+      workflow_run: { id: 101, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } }
+    const api = async path => {
+      calls.push(path)
+      if (path.endsWith('/runs/101') || path.endsWith('/runs/101/attempts/2')) return run()
+      if (path.includes('/runs/101/artifacts?')) return { total_count: 1, artifacts: [artifact] }
+      if (path.endsWith('/artifacts/301/zip')) return bytes
+      if (path.endsWith('/git/ref/heads/main')) return { object: { sha: 'd'.repeat(40) } }
+      assert.fail('Runtime candidate reached unexpected request: ' + path)
+    }
+    return { api, calls }
+  }
+  for (const mutate of [
+    value => { value.services.litellm.workerRuntime = null },
+    value => { value.services.litellm.workerRuntime.version = 2 },
+    value => { value.services.litellm.workerRuntime.extra = true },
+    value => { value.services.litellm.workerRuntime.sourceCommit = 'e'.repeat(40) },
+    value => { value.services.litellm.workerRuntime.workerArtifact.digest = 'sha256:' + 'e'.repeat(64) },
+    value => { value.services.api.workerRuntime = structuredClone(service.workerRuntime) },
+  ]) {
+    const candidate = structuredClone(manifest); mutate(candidate)
+    for (const select of [
+      api => selectPipeline({ env, api }),
+      api => selectPipeline({ env: { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', MIKKA_DEPLOYMENT_PHASE: 'pipeline-stage', INPUT_RELEASE_RUN: '101' }, api }),
+      api => selectPromotion({ env, api }),
+    ]) {
+      const { api, calls } = candidateApi(candidate)
+      await assert.rejects(select(api), /Worker runtime/)
+      assert.equal(calls.length, 3)
+      assert.equal(calls.some(path => path.includes('mikka-cloud')), false)
+    }
+  }
+  const valid = candidateApi(manifest)
+  assert.equal((await selectPipeline({ env, api: valid.api })).status, 'superseded')
+  assert.equal(valid.calls.length, 4)
+})
+
 // An automatic promotion: the merge-triggered run 201 promotes its own staging result of release run 101.
 async function automaticPromotion(t, change = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-promotion-history-'))
@@ -873,14 +928,14 @@ test('a held-back automatic promotion writes a step summary with the reason and 
 // Authenticated archive boundary, with independent run and actual Deploy-step clocks.
 // The older-created run executes last, as a rerun may after a later-created rollback.
 function history({ target = 'staging', enqueue = 'equal', laterStep = {}, laterSummary = {}, missingArchive = false,
-  missingRunStart = false, reverseListing = false, bootstrap = false } = {}) {
+  missingRunStart = false, reverseListing = false, bootstrap = false, laterAttempt = 2 } = {}) {
   const source = 'a'.repeat(40)
   const repo = { id: 1427517699, full_name: 'alexj11324/Mikka', fork: false, private: false }
   const common = { path: '.github/workflows/cloudflare-app-deploy.yml', status: 'completed', conclusion: 'success',
     head_sha: source, head_branch: 'main', actor: { id: 183887963 }, triggering_actor: { id: 183887963 },
     repository: repo, head_repository: repo }
   const earlier = { ...common, id: 203, run_attempt: 1, event: 'workflow_dispatch', run_started_at: '2026-11-28T14:14:47Z' }
-  const later = { ...common, id: 202, run_attempt: 2, event: 'workflow_run', run_started_at:
+  const later = { ...common, id: 202, run_attempt: laterAttempt, event: 'workflow_run', run_started_at:
     missingRunStart ? undefined : enqueue === 'inverted' ? '2026-11-28T14:14:40Z' : earlier.run_started_at }
   const origin = runId => ({ runId, runAttempt: '1', artifactId: '401' })
   const prefix = target === 'production' ? 'deploy-production' : 'deploy-pipeline'
@@ -949,6 +1004,12 @@ for (const target of ['staging', 'production']) {
       { started_at: undefined }, { completed_at: undefined }, { started_at: null }, { completed_at: 'invalid' },
       { started_at: 0 }, { completed_at: '2026-11-28T14:22:00Z' },
     ]) await assert.rejects(history({ target, laterStep }).read(), /pipeline_deployment_interval_required/)
+  })
+
+  test(`${target}: a Deploy step that never started (cancelled job) neither blocks nor sets the baseline`, async () => {
+    const f = history({ target, laterAttempt: 1, laterStep: { status: 'pending', conclusion: null, started_at: null, completed_at: null } })
+    const prior = await f.read()
+    assert.equal(prior.run.id, f.earlier.id)
   })
 
   test(`${target}: equal or overlapping Deploy intervals cannot be ordered by the run clock`, async () => {

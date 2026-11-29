@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { assertInputCoverage, buildContexts, readBuildInputs, releaseManifest, serviceDigest, serviceNames, validateHistoricalReleaseManifest, validateReleaseManifest } from './service-builds.mjs'
+import { assertInputCoverage, buildContexts, readBuildInputs, releaseManifest, serviceDigest, serviceNames, validateHistoricalReleaseManifest, validateReleaseManifest, validateServiceManifest } from './service-builds.mjs'
 import { buildMigrationContext, migrationRoots, readLockfile, validateHistoricalMigrations } from './migration-inputs.mjs'
 import { planServiceRelease } from './service-diff.mjs'
 
@@ -167,6 +167,12 @@ function publications(context) {
     overlayCommit: ['api', 'web'].includes(name) ? context.overlayCommit : null, build,
     artifacts: { worker: { digest: digest('3'), path: 'workers/' + name + '.mjs' } },
     ...(context.services[name].kind === 'container' ? { image: 'registry.cloudflare.com/' + 'c'.repeat(32) + '/mikka-' + name + '@' + digest('4'), imageDigest: digest('4'), localImageId: digest('5') } : {}) }]))
+}
+
+function workerRuntime(service) {
+  return { version: 1, service: 'litellm', sourceCommit: service.sourceCommit,
+    workerArtifact: { name: 'worker', path: service.artifacts.worker.path, digest: service.artifacts.worker.digest },
+    compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }
 }
 
 test('an unrelated commit and repeat runs retain every context, while a LiteLLM edit changes only LiteLLM', async t => {
@@ -485,6 +491,124 @@ test('worker bytes participate in deployment identity even when a container imag
   const after = { ...before, artifacts: { worker: { digest: digest('3'), path: 'worker.mjs' } } }
   assert.notEqual(serviceDigest(before), serviceDigest(after))
   assert.equal(serviceDigest(before), serviceDigest({ ...before, sourceCommit: secondSource, reused: true, build: { ...build, runId: '999' } }))
+  // Captured from the pre-runtime identity; historical receipts keep these exact bytes.
+  assert.equal(serviceDigest(before), 'sha256:912f7a9878230d787ab2d84e271159c502bc8c0b5195548577642ca20cbca293')
+  assert.equal(serviceDigest({ artifacts: before.artifacts }), 'sha256:5ee6f9a16462bb5001cf9e5abdd86078f3630e0c7e4b0eb223d6a5cec5af9bc5')
+})
+
+test('a LiteLLM Worker runtime declaration has a canonical v2 identity without changing its input', () => {
+  const initial = plan(), published = publications(initial), service = published.litellm
+  service.workerRuntime = workerRuntime(service)
+  const original = structuredClone(service)
+  const expected = 'sha256:735d5063c537bd6fc66e4373ef6c1a743a4c54dd25a36e9a312740a0fcc624b2'
+  assert.equal(serviceDigest(service), expected)
+  assert.deepEqual(service, original)
+  const reordered = structuredClone(service)
+  reordered.workerRuntime = Object.fromEntries(Object.entries(reordered.workerRuntime).reverse())
+  reordered.workerRuntime.workerArtifact = Object.fromEntries(Object.entries(reordered.workerRuntime.workerArtifact).reverse())
+  assert.equal(serviceDigest(reordered), expected)
+  assert.equal(serviceDigest({ ...service, reused: true, build: { ...build, runId: '999', artifactId: '999' } }), expected)
+  for (const mutate of [
+    value => { value.workerRuntime.compatibilityDate = '2026-11-02' },
+    value => { value.workerRuntime.compatibilityFlags = [] },
+    value => { value.workerRuntime.compatibilityFlags = ['enable_request_signal', 'nodejs_compat'] },
+    value => { value.sourceCommit = secondSource; value.workerRuntime.sourceCommit = secondSource },
+    value => { value.artifacts.worker.digest = digest('8'); value.workerRuntime.workerArtifact.digest = digest('8') },
+  ]) {
+    const changed = structuredClone(service); mutate(changed)
+    assert.notEqual(serviceDigest(changed), expected)
+  }
+  const leapDay = structuredClone(service)
+  leapDay.workerRuntime.compatibilityDate = '2028-02-29'
+  assert.match(serviceDigest(leapDay), /^sha256:[a-f0-9]{64}$/)
+  const first = releaseManifest(initial, published), before = JSON.stringify(first)
+  const next = releaseManifest({ ...initial, sourceCommit: secondSource }, {}, first)
+  assert.equal(next.sourceCommit, secondSource)
+  assert.equal(next.services.litellm.sourceCommit, firstSource)
+  assert.equal(next.services.litellm.digest, expected)
+  assert.deepEqual(next.services.litellm.workerRuntime, service.workerRuntime)
+  assert.deepEqual(next.services.litellm.build, build)
+  assert.equal(validateHistoricalReleaseManifest(first), first)
+  assert.equal(JSON.stringify(first), before)
+  const relabeled = structuredClone(next)
+  relabeled.services.litellm.workerRuntime.sourceCommit = secondSource
+  assert.throws(() => validateReleaseManifest(relabeled), /Worker runtime/)
+})
+
+test('a present Worker runtime must have the complete supported shape and original artifact identity', async t => {
+  const service = releaseManifest(plan(), publications(plan())).services.litellm
+  service.workerRuntime = workerRuntime(service)
+  service.digest = serviceDigest(service)
+  const cases = [
+    ['null', value => { value.workerRuntime = null }],
+    ['undefined', value => { value.workerRuntime = undefined }],
+    ['array', value => { value.workerRuntime = [] }],
+    ['string', value => { value.workerRuntime = 'runtime' }],
+    ['unknown version', value => { value.workerRuntime.version = 2 }],
+    ['string version', value => { value.workerRuntime.version = '1' }],
+    ['missing field', value => { delete value.workerRuntime.compatibilityFlags }],
+    ['extra field', value => { value.workerRuntime.extra = 'unexpected' }],
+    ['wrong service', value => { value.workerRuntime.service = 'api' }],
+    ['wrong original receipt service', value => { value.service = 'api' }],
+    ['wrong source', value => { value.workerRuntime.sourceCommit = secondSource }],
+    ['invalid source', value => { value.workerRuntime.sourceCommit = 'main' }],
+    ['null artifact', value => { value.workerRuntime.workerArtifact = null }],
+    ['artifact array', value => { value.workerRuntime.workerArtifact = [] }],
+    ['artifact extra field', value => { value.workerRuntime.workerArtifact.extra = true }],
+    ['artifact missing field', value => { delete value.workerRuntime.workerArtifact.digest }],
+    ['wrong artifact name', value => { value.workerRuntime.workerArtifact.name = 'routes' }],
+    ['wrong artifact path', value => { value.workerRuntime.workerArtifact.path = 'workers/api-ingress.mjs' }],
+    ['wrong artifact digest', value => { value.workerRuntime.workerArtifact.digest = digest('8') }],
+    ['renamed artifact on both sides', value => { value.artifacts.worker.path = value.workerRuntime.workerArtifact.path = 'other.mjs' }],
+    ['missing artifact', value => { delete value.artifacts.worker }],
+    ['date type', value => { value.workerRuntime.compatibilityDate = 20261101 }],
+    ['short date', value => { value.workerRuntime.compatibilityDate = '2026-11-1' }],
+    ['impossible date', value => { value.workerRuntime.compatibilityDate = '2026-02-29' }],
+    ['invalid month', value => { value.workerRuntime.compatibilityDate = '2026-13-01' }],
+    ['date with time', value => { value.workerRuntime.compatibilityDate = '2026-11-01T00:00:00Z' }],
+    ['flags type', value => { value.workerRuntime.compatibilityFlags = 'nodejs_compat' }],
+    ['null flags', value => { value.workerRuntime.compatibilityFlags = null }],
+    ['non-string flag', value => { value.workerRuntime.compatibilityFlags = [1] }],
+    ['empty flag', value => { value.workerRuntime.compatibilityFlags = [''] }],
+    ['uppercase flag', value => { value.workerRuntime.compatibilityFlags = ['Nodejs_compat'] }],
+    ['punctuation flag', value => { value.workerRuntime.compatibilityFlags = ['nodejs-compat'] }],
+    ['duplicate flag', value => { value.workerRuntime.compatibilityFlags.push('nodejs_compat') }],
+    ['unsorted flags', value => { value.workerRuntime.compatibilityFlags.push('enable_request_signal') }],
+    ['long flag', value => { value.workerRuntime.compatibilityFlags = ['a'.repeat(97)] }],
+    ['too many flags', value => { value.workerRuntime.compatibilityFlags = Array.from({ length: 65 }, (_, i) => 'flag_' + String(i).padStart(2, '0')) }],
+  ]
+  for (const [label, mutate] of cases) await t.test(label, () => {
+    const altered = structuredClone(service); mutate(altered)
+    assert.throws(() => serviceDigest(altered), /Worker runtime/)
+    assert.throws(() => validateServiceManifest('litellm', altered), /Worker runtime/)
+  })
+})
+
+test('unsupported services and corrupt historical runtime declarations cannot use the legacy path', () => {
+  const initial = releaseManifest(plan(), publications(plan())), original = JSON.stringify(initial)
+  for (const name of serviceNames.filter(name => name !== 'litellm')) {
+    const altered = structuredClone(initial)
+    altered.services[name].workerRuntime = workerRuntime(altered.services.litellm)
+    assert.throws(() => validateReleaseManifest(altered), /Worker runtime/)
+    assert.throws(() => validateHistoricalReleaseManifest(altered), /Worker runtime/)
+  }
+  for (const value of [null, undefined, { version: 2 }]) {
+    const altered = structuredClone(initial)
+    altered.services.litellm.workerRuntime = value
+    assert.throws(() => validateHistoricalReleaseManifest(altered), /Worker runtime/)
+  }
+  assert.equal(validateHistoricalReleaseManifest(initial), initial)
+  assert.equal(JSON.stringify(initial), original)
+})
+
+test('invalid Worker runtime fields do not appear in diagnostic messages', () => {
+  const service = publications(plan()).litellm, canary = 'runtime-unknown-field-secret-canary'
+  service.workerRuntime = { ...workerRuntime(service), [canary]: canary }
+  assert.throws(() => serviceDigest(service), error => {
+    assert.match(error.message, /Worker runtime/)
+    assert.equal(error.stack.includes(canary), false)
+    return true
+  })
 })
 
 test('a manifest rejects mutable image references, traversal, and forged artifact digests', () => {
