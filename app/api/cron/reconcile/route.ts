@@ -16,7 +16,7 @@ const headers = { 'cache-control': 'no-store' }
  * them picked up (a start lost between COMMIT and its wake, a timer that
  * failed). Worst case, such work runs 15 minutes after its due time. An idle
  * call costs two statements: one on the main database, one on the workspace
- * database for the audit outbox.
+ * database for audit receipts and due member work.
  */
 const handleGET = defineRoute(
   { auth: 'cron-secret', origin: 'any', workspace: 'none' },

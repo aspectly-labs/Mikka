@@ -88,7 +88,7 @@ test('billing recovery visits an unattempted account before failed accounts whos
     // member group here would spend two of the 50 selection slots per account.
     assert.deepEqual((await fixture.query(`SELECT "seatObservation", "deliveredAt" IS NOT NULL AS delivered
       FROM billing_entitlement_outbox WHERE "eventId"=$1`, [eventId])).rows,
-    [{ seatObservation: { priceId: 'price_seat_fairness', quantity: 2 }, delivered: true }])
+    [{ seatObservation: { priceId: env.STRIPE_TEAM_RESOURCE_PRICE_ID, quantity: 2 }, delivered: true }])
     assert.equal((await fixture.query(`SELECT count(*)::int AS active FROM mikka_workspace_members
       WHERE "workspaceId"=$1 AND status='active'`, [ws.id])).rows[0].active, 1)
     assert.deepEqual((await fixture.query(`SELECT operation,"billingAccountWorkspaceId",
