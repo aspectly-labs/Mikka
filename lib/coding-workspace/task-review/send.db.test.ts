@@ -800,24 +800,34 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         assert.equal(saved.operations.length, 0); assert.equal(saved.messages.length, 0); assert.equal(f.posts().length, 0)
       })
 
-    for (const change of ['mask-policy', 'current-run'] as const)
+    for (const change of ['mask-policy', 'source-secret-stop', 'current-run'] as const)
       await t.test(`native Agent rechecks ${change} after the real worktree witness without undoing GitHub acceptance`, async t => {
         const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
         let changed = false
         f.source.afterRead = async () => {
-          changed = true
-          if (change === 'mask-policy') {
+          if (change !== 'current-run') {
             const { createWorkspaceSecret } = await import('../../secrets/store')
-            await createWorkspaceSecret(f.owner.id, f.workspaceId, { name: 'NATIVE_REVIEW_POLICY', kind: 'secret',
-              value: 'synthetic-policy-' + randomUUID(), scope: { type: 'repository', repository: fullName },
+            const before = (await secretMaskerFor({ workspaceId: f.workspaceId, ownerId: f.owner.id })).sourcePolicy
+            // All workspace Secrets change the retained-source mask. An unrelated
+            // repository isolates that change from the separate live Run stop.
+            const repository = change === 'mask-policy' ? 'mikka-fixtures/unrelated-mask-policy' : fullName
+            const secret = await createWorkspaceSecret(f.owner.id, f.workspaceId, { name: 'NATIVE_REVIEW_POLICY', kind: 'secret',
+              value: 'synthetic-policy-' + randomUUID(), scope: { type: 'repository', repository },
               delivery: { mode: 'direct', exposeToAgent: true } })
+            assert.equal(secret.scopeRef, repository)
+            assert.notEqual((await secretMaskerFor({ workspaceId: f.workspaceId, ownerId: f.owner.id })).sourcePolicy, before)
+            const { rows: [run] } = await pool.query<{ status: string; stopped: boolean }>(
+              'SELECT status,"stopRequestedAt" IS NOT NULL AS stopped FROM agent_runs WHERE id=$1', [f.runId])
+            assert.deepEqual(run, { status: 'running', stopped: change === 'source-secret-stop' })
           } else await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId",status,prompt,kind,"agentDefinition")
             SELECT $2,"userId","issueId","botId","agentId","deviceId","deviceRepoId",'succeeded','New explicit Task thread','implement',"agentDefinition"
             FROM agent_runs WHERE id=$1`, [f.runId, randomUUID()])
+          changed = true
         }
         const result = await f.send(input), saved = await f.rows()
         assert.equal(changed, true); assert.equal(result.body.state, 'partial'); assert.equal(result.body.github!.state, 'accepted')
-        assert.equal(result.body.agent.state, 'rejected'); assert.equal(result.body.agent.reason, change === 'mask-policy' ? 'authorization_changed' : 'source_changed')
+        assert.equal(result.body.agent.state, 'rejected')
+        assert.equal(result.body.agent.reason, change === 'mask-policy' ? 'authorization_changed' : change === 'source-secret-stop' ? 'target_unavailable' : 'source_changed')
         assert.equal(saved.messages.length, 0); assert.equal(saved.children.length, change === 'current-run' ? 1 : 0)
         assert.equal(f.posts().length, 1)
       })
