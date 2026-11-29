@@ -271,34 +271,13 @@ current Factory/ordinary continuation path.
 | 202 | `pending` | At least one result is not yet known; preserve the exact request |
 | 409 | `partial` | GitHub accepted, Agent refused; both durable receipts are returned |
 | 409 | `blocked` / `rejected` | The action cannot proceed; inspect the returned receipts/error |
-| 403 | Durable child state, including `rejected`, `blocked` or `partial` | `github_permission` takes precedence for HTTP status; preserve the actual child outcome. Owner refusals can return only `error` and `reason` |
+| 403 | When a batch exists, `rejected` / `blocked` | `github_permission`; owner/session refusals can return only `error` and `reason` |
 
 An exact retry uses the original key and payload. The same key with a changed
 payload is rejected. Equivalent reordered submissions join the existing
 accepted/uncertain plan. An unknown GitHub write is reconciled only with a
 complete positive native receipt, never another POST. The display message and
 accepted delivery share the original queue transaction.
-
-The public `sendToAgent(taskId, submission, previousReceipt?)` adapter requires
-the draft's frozen `reviewRef` and original key. It removes only client comment
-IDs before validating the wire submission with the server's existing protocol.
-It never fetches a replacement reference, changes a key, or retries a POST.
-Every durable result retains the full parent and Agent/GitHub receipts;
-`kind: 'sent'` alone also exposes the confirmed message and attempt. A durable
-permission refusal returns `kind: 'denied'` with its complete `receipt`, while
-a bare authority refusal has no receipt. Unknown or contradictory responses
-throw `ReviewRequestError`.
-
-`previousReceipt` is an optional, already validated receipt retained by the
-caller for the same Task and frozen submission. Its reference is checked before
-the request; the response must preserve its parent and child batch IDs and
-whether a GitHub child exists. This parameter is not sent to the server and is
-not a compare-and-swap precondition or proof of task, key, or payload ownership.
-The first valid response establishes opaque server IDs: semantic deduplication
-may reuse earlier IDs even for a different key. Board revisions and optional
-error details can change on replay, so the adapter does not compare entire
-responses or infer ordered delivery transitions from concurrently arriving
-responses.
 
 ## Approve and merge
 
