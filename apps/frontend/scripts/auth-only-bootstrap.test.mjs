@@ -73,7 +73,7 @@ const compiled = needsOfficialUi ? null : await build({
       if (resolve(dirname(args.importer), args.path) === resolve(renderer, 'rpc') && args.importer !== resolve(web, 'rpc.ts')) return { path: resolve(web, 'rpc.ts') }
     })
     const workspaceLoaders = new Set([resolve(official, 'workspace-loader.ts'), resolve(officialUi.dir, 'routes/workspace-loader.ts')])
-    builder.onResolve({ filter: /^@hosted\/slots\/workspace-entry$/ }, args => workspaceLoaders.has(args.importer) ? { path: 'workspace', namespace: 'auth-fixture' } : undefined)
+    builder.onResolve({ filter: /^(?:@hosted\/(?:slots|routes|features\/workspace)\/workspace-entry|\.\/workspace-entry)$/ }, args => workspaceLoaders.has(args.importer) ? { path: 'workspace', namespace: 'auth-fixture' } : undefined)
     builder.onResolve({ filter: /^(?:\.\/offline|@hosted\/routes\/offline)$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'offline', namespace: 'auth-fixture' } : undefined)
     builder.onResolve({ filter: /^(?:\.\/deep-link-routes|@hosted\/routes\/deep-link-routes)$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'deep-links', namespace: 'auth-fixture' } : undefined)
     builder.onResolve({ filter: /^@hosted\// }, args => builder.resolve(`./${args.path.slice('@hosted/'.length)}`, { resolveDir: officialUi.dir, kind: args.kind, importer: args.importer }))

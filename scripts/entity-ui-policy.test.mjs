@@ -64,6 +64,9 @@ test('Inbox, Factory question and composer have one registered web hook owner', 
     assert.equal(diagnostics[0]?.rule, 'entity/shared-hook-owner', file)
   }
   assert.deepEqual(auditEntityDetail('hooks/use-inbox-count.ts', 'export function useInboxCount() {}'), [])
+  assert.deepEqual(auditEntityDetail('shared/hooks/use-inbox-count.ts', 'export function useInboxCount() {}'), [])
+  assert.deepEqual(auditEntityDetail('shared/hooks/use-factory-questions.ts', 'export function useFactoryQuestions() {}'), [])
+  assert.deepEqual(auditEntityDetail('shared/hooks/use-chat-composer.ts', 'export function useChatComposer() {}'), [])
   // Native screens may have platform-specific state adapters, not a second web owner.
   assert.deepEqual(auditEntityDetail('apps/mobile/features/inbox/use-count.ts', 'export function useInboxCount() {}'), [])
   for (const [file, name] of [
