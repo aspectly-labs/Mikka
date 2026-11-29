@@ -256,5 +256,7 @@ test('signed membership RPC and the protected maintenance HTTP route recover dur
     assert.equal(quiet.status, 200); await quiet.body?.cancel()
     assert.equal(writes.length, before + 1)
     assert.equal((await pending()).rowCount, 0)
+    assert.deepEqual((await fixture.query('SELECT "seatObservation" FROM billing_entitlement_outbox WHERE "eventId"=$1', [eventId])).rows,
+      [{ seatObservation: { priceId: 'price_seat_http', quantity: 1 } }], 'provider recovery cannot rewrite the immutable receipt observation')
   })
 })
