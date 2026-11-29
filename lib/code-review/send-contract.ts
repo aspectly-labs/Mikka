@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { WORKSPACE_ERROR_CODES } from '@mikka/protocol/coding-workspace'
+import { WORKSPACE_ERROR_CODES } from '@mikka/protocol/coding-workspace-common'
 import { reviewBatchReceipt, taskReviewRef, WORKSPACE_REVIEW_ERROR_CODES } from '@mikka/protocol/coding-workspace-review'
 import type { ReviewSendReceipt } from './contract'
 
