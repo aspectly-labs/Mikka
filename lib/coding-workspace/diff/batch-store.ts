@@ -27,7 +27,7 @@ export const frozenReviewBatch = z.strictObject({
 }).refine(value => Boolean(value.native) !== Boolean(value.agent))
 export type FrozenReviewBatch = z.infer<typeof frozenReviewBatch>
 /** Stored native feedback has no synthetic snapshot or mutable board comment.
- * This reader contract does not admit a native prepare or provider effect. */
+ * Parsing retained data never grants authority for a prepare or effect. */
 export const nativeReviewBatch = z.strictObject({ version: z.literal(2), sourceVersion: digest, runId: z.uuid(), repoId: z.uuid(),
   source: nativeBatchSource, commentIds: z.array(z.uuid()).max(50),
   native: z.strictObject({ githubAccountId: frozenReviewBatch.shape.native.unwrap().shape.githubAccountId,
