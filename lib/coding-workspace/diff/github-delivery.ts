@@ -2,7 +2,7 @@ import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { githubReviewMutation, WorkspaceReviewError, type DiffSnapshot, type GitHubReviewMutation, type ReviewBatchReceipt } from '@mikka/protocol/coding-workspace-review'
+import { githubReviewMutation, WorkspaceReviewError, type GitHubReviewMutation, type ReviewBatchReceipt } from '@mikka/protocol/coding-workspace-review'
 import { createOperationLedger, OperationError, type OperationIntent, type OperationRecord } from '../../operations/ledger'
 import { resolveReviewScope, withReviewTransaction, type ReviewActor, type ReviewScope } from './authority'
 import { readDiffSnapshot } from './store'
@@ -10,13 +10,18 @@ import type { DiffDependencies } from './service'
 import { diffDigest } from './patch'
 import { associatedGitHubPull } from './github'
 import { GitHubWriteRejection } from './github-api'
-import { nativeReviewUserGrant, publishNativeGitHubReview, reconcileNativeGitHubReview, type NativeReviewReceipt } from './github-write'
+import { nativeReviewUserGrant, publishNativeGitHubReview, reconcileNativeGitHubReview,
+  type GitHubReviewSource, type NativeReviewGrant, type NativeReviewReceipt } from './github-write'
 import { assertBatchMaskPolicy, assertBatchSafe, batchReceipt, freezeReviewComments, insertReviewBatch, lockReviewBoard,
-  maskedReviewText, priorReviewBatch, readReviewBatch, reviewMasks, settleReviewBatch } from './batch-store'
+  maskedReviewText, priorReviewBatch, readReviewBatch, requireLegacyReviewBatch, requireNativeReviewBatch, reviewMasks, settleReviewBatch,
+  type ReviewBatchRow } from './batch-store'
+import { assertNativeFeedbackAnchors, readNativeFeedbackSource } from './native-feedback-source'
 
-async function assertAssociation(deps: Pick<DiffDependencies, 'database'>, scope: ReviewScope, snapshot: DiffSnapshot) {
+async function assertAssociation(deps: Pick<DiffDependencies, 'database'>, scope: ReviewScope, snapshot: GitHubReviewSource) {
   const current = await associatedGitHubPull(deps.database, scope)
-  if (current.number !== snapshot.pullRequest?.number || !isDeepStrictEqual(current.factory, snapshot.factory))
+  const number = 'version' in snapshot ? snapshot.source.reference.number : snapshot.pullRequest?.number
+  const factory = 'version' in snapshot ? snapshot.source.factory : snapshot.factory
+  if (current.number !== number || !isDeepStrictEqual(current.factory, factory))
     throw new WorkspaceReviewError('workspace_snapshot_outdated')
 }
 
@@ -62,7 +67,40 @@ export async function deliverGitHubReview(deps: DiffDependencies, actor: ReviewA
   const grant = await nativeReviewUserGrant(actor.userId, scope.identity.repositoryKey, snapshot.sourceAccess.repositoryId,
     { deadline: requestDeadline, signal })
   const prepared = await prepare(deps, actor, runId, repoId, snapshotId, input, grant.githubAccountId, signal)
+  requireLegacyReviewBatch(prepared)
   if (prepared.input.native?.githubAccountId !== grant.githubAccountId) throw new WorkspaceReviewError('workspace_review_github_forbidden')
+  return deliverPreparedGitHubReview(deps, actor, scope, snapshot, prepared, grant, requestDeadline, signal, guard)
+}
+
+export async function deliverNativeGitHubReview(deps: DiffDependencies, actor: ReviewActor, runId: string, repoId: string,
+  batchId: string, signal?: AbortSignal, guard?: ReviewDeliveryGuard): Promise<ReviewBatchReceipt> {
+  if (actor.credential.kind !== 'session') throw new WorkspaceReviewError('workspace_review_unavailable')
+  const scope = await resolveReviewScope(deps.database, deps.membership, actor, runId, repoId)
+  if (scope.identity.ownerId !== actor.userId) throw new WorkspaceReviewError('workspace_review_unavailable')
+  const row = await readReviewBatch(deps.database, actor, scope, batchId)
+  requireNativeReviewBatch(row)
+  if (row.destination !== 'github' || !row.input.native) throw new WorkspaceReviewError('workspace_review_unavailable')
+  await assertAssociation(deps, scope, row.input)
+  const requestDeadline = Date.now() + 30_000
+  // A claimed/uncertain write can only reconcile its original frozen source.
+  // Current-head proof belongs exclusively to a still-prepared new effect.
+  const proof = row.state === 'prepared' ? await readNativeFeedbackSource(deps, actor, scope, row.input.source.reference,
+    row.input.sourceVersion, row.input.native.write.comments.map(comment => comment.anchor.path), [],
+    { deadline: requestDeadline, signal }) : undefined
+  const grant = proof?.grant ?? await nativeReviewUserGrant(actor.userId, scope.identity.repositoryKey, row.input.source.reference.repositoryId,
+    { deadline: requestDeadline, signal })
+  if (row.input.native.githubAccountId !== grant.githubAccountId) throw new WorkspaceReviewError('workspace_review_github_forbidden')
+  return deliverPreparedGitHubReview(deps, actor, scope, row.input, row, grant, requestDeadline, signal, guard, proof)
+}
+
+async function deliverPreparedGitHubReview(deps: DiffDependencies, actor: ReviewActor, scope: ReviewScope,
+  snapshot: GitHubReviewSource, prepared: ReviewBatchRow, grant: NativeReviewGrant, requestDeadline: number,
+  signal?: AbortSignal, guard?: ReviewDeliveryGuard, proof?: Awaited<ReturnType<typeof readNativeFeedbackSource>>): Promise<ReviewBatchReceipt> {
+  const { runId, repoId } = scope.identity
+  const nativeSource = 'version' in snapshot
+  const factory = nativeSource ? snapshot.source.factory : snapshot.factory
+  const number = nativeSource ? snapshot.source.reference.number : snapshot.pullRequest!.number
+  const sourceVersion = nativeSource ? snapshot.sourceVersion : snapshot.revision.version
 
   // Authentication/refresh preceded this lease. Bound the entire effect phase
   // below the 20s idle transaction limit, and abort its transport with the lease.
@@ -72,9 +110,9 @@ export async function deliverGitHubReview(deps: DiffDependencies, actor: ReviewA
     // exact producer's receipt fixed through the provider effect and outcome.
     await authority.query(`SELECT "runId" FROM run_publications WHERE "runId"=ANY($1::uuid[])
       AND "userId"=$2 AND "issueId"=$3 AND "remoteKey"=$4 FOR SHARE`,
-    [[runId, ...(snapshot.factory ? [snapshot.factory.producerRunId] : [])], fresh.identity.ownerId, fresh.taskId, fresh.identity.repositoryKey])
-    if (snapshot.factory) await authority.query('SELECT id FROM factory_candidates WHERE id=$1 AND "taskId"=$2 FOR SHARE',
-      [snapshot.factory.candidateId, snapshot.factory.taskId])
+    [[runId, ...(factory ? [factory.producerRunId] : [])], fresh.identity.ownerId, fresh.taskId, fresh.identity.repositoryKey])
+    if (factory) await authority.query('SELECT id FROM factory_candidates WHERE id=$1 AND "taskId"=$2 FOR SHARE',
+      [factory.candidateId, factory.taskId])
     if (!grant.verifyCredential) throw new WorkspaceReviewError('workspace_review_github_forbidden')
     await grant.verifyCredential(authority)
     const combined = AbortSignal.any([effectSignal, lease.signal])
@@ -82,13 +120,20 @@ export async function deliverGitHubReview(deps: DiffDependencies, actor: ReviewA
     grant.client.budget.deadline = Math.min(grant.client.budget.deadline, Date.now() + 18_000)
     await assertAssociation({ database: authority as unknown as DiffDependencies['database'] }, fresh, snapshot)
     const row = await readReviewBatch(authority, actor, fresh, prepared.id)
-    if (row.snapshotId !== snapshot.id || row.input.sourceVersion !== snapshot.revision.version || !row.input.native
+    if (nativeSource) {
+      requireNativeReviewBatch(row)
+      if (!isDeepStrictEqual(row.input.source, snapshot.source)) throw new WorkspaceReviewError('workspace_review_conflict')
+    } else {
+      requireLegacyReviewBatch(row)
+      if (row.snapshotId !== snapshot.id) throw new WorkspaceReviewError('workspace_review_conflict')
+    }
+    if (row.input.sourceVersion !== sourceVersion || !row.input.native
       || row.input.native.githubAccountId !== grant.githubAccountId) throw new WorkspaceReviewError('workspace_review_conflict')
     if (row.state === 'accepted' || row.state === 'rejected') return batchReceipt(authority, fresh, row)
     const native = row.input.native
     const intent: OperationIntent = { operationId: row.id, ownerId: actor.userId, workspaceId: actor.workspaceId,
       provider: 'github', accountId: grant.githubAccountId, action: native.write.kind,
-      target: `repository:${grant.repositoryId}/pull:${snapshot.pullRequest!.number}`, approvalId: row.id,
+      target: `repository:${grant.repositoryId}/pull:${number}`, approvalId: row.id,
       proposalDigest: row.fingerprint, payloadDigest: row.fingerprint }
     const key = { operationId: row.id, ownerId: actor.userId, workspaceId: actor.workspaceId }
     let accepted: NativeReviewReceipt | undefined
@@ -98,14 +143,21 @@ export async function deliverGitHubReview(deps: DiffDependencies, actor: ReviewA
       await client.query('SELECT mikka_account_assert_writable($1)', [actor.userId])
       await lockReviewBoard(client, fresh)
       const current = await readReviewBatch(client, actor, fresh, row.id)
+      if (nativeSource) requireNativeReviewBatch(current)
+      else requireLegacyReviewBatch(current)
       if (current.fingerprint !== row.fingerprint || !isDeepStrictEqual(current.input, row.input)) throw new WorkspaceReviewError('workspace_review_conflict')
       if (phase === 'invoke' || phase === 'claim') {
         await guard?.check(authority, fresh)
         const masks = await reviewMasks(actor, fresh)
         assertBatchSafe(row.input, masks)
         // Revalidate the retained full-source proof policy for every anchor.
-        await freezeReviewComments(client, actor, fresh, snapshot,
+        if (nativeSource && row.input.version === 2) {
+          if (!proof) throw new WorkspaceReviewError('workspace_review_delivery_uncertain')
+          assertNativeFeedbackAnchors(row.input, proof)
+          await assertBatchMaskPolicy(actor, fresh, proof.masks)
+        } else if (!nativeSource) await freezeReviewComments(client, actor, fresh, snapshot,
           native.write.kind === 'github_review' ? native.write.comments.map(item => item.id) : [], masks)
+        else throw new WorkspaceReviewError('workspace_review_conflict')
         await assertBatchMaskPolicy(actor, fresh, masks)
       }
       if (phase === 'claim') {
@@ -175,7 +227,7 @@ export async function deliverGitHubReview(deps: DiffDependencies, actor: ReviewA
     return batchReceipt(authority, fresh, await readReviewBatch(authority, actor, fresh, row.id))
   }, { signal: effectSignal, beforeRunLock: async client => {
     await guard?.lock(client)
-    if (snapshot.factory) await client.query('SELECT id FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR SHARE',
-      [snapshot.factory.taskId, snapshot.identity.ownerId])
+    if (factory) await client.query('SELECT id FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR SHARE',
+      [factory.taskId, scope.identity.ownerId])
   } })
 }

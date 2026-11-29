@@ -37,6 +37,12 @@ docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
       exit 1
     fi
 
+    # The baked public workspace: its install is complete for its own lockfile, offline.
+    test "$PNPM_HOME" = "/opt/mikka-ci/pnpm"
+    test -f /opt/mikka-ci/deps.json && test -d /opt/mikka-ci/Mikka/node_modules/.pnpm
+    (cd /opt/mikka-ci/Mikka && test "$(git rev-parse HEAD)" = "$(node -p "require(\"/opt/mikka-ci/deps.json\").sha")" \
+      && pnpm install --frozen-lockfile --ignore-scripts --offline --reporter=silent)
+
     probe="/tmp/playwright-ci-probe-$$"
     printf "ok\n" > "$probe"
     rm -f "$probe"

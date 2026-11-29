@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { afterEach, test, type TestContext } from 'node:test'
 import { taskReviewSubmission, type ReviewBatchReceipt } from '@mikka/protocol/coding-workspace-review'
 import { REVIEW_ENDPOINTS, ReviewRequestError, sendToAgent } from './client'
-import type { ReviewSendReceipt, ReviewSubmission } from './contract'
+import type { NativeReviewSendReceipt, NativeReviewSubmission, ReviewSendReceipt, ReviewSubmission } from './contract'
 
 const taskId = '6f1c8a52-1b0e-4c3a-9d2f-0a1b2c3d4e5f'
 const realFetch = globalThis.fetch
@@ -12,13 +12,25 @@ afterEach(() => { globalThis.fetch = realFetch })
 const submission = (): ReviewSubmission => ({ reviewRef: { snapshotId: randomUUID(), sourceVersion: 'a'.repeat(64) },
   comments: [{ id: 'local-only', path: 'alpha.ts', line: 22, side: 'new', body: '保留这个边界。' }],
   note: '  Preserve the original feedback.  ', attachedChecks: ['check-unit'], idempotencyKey: randomUUID() })
-function batch(input: ReviewSubmission, destination: ReviewBatchReceipt['destination'], state: ReviewBatchReceipt['state']): ReviewBatchReceipt {
+function batch(input: ReviewSubmission | NativeReviewSubmission, destination: ReviewBatchReceipt['destination'], state: ReviewBatchReceipt['state']): ReviewBatchReceipt {
   const messageId = randomUUID()
-  return { batchId: randomUUID(), destination, state, sourceVersion: input.reviewRef.sourceVersion, revision: 7,
+  const headSha = 'nativeRef' in input ? input.nativeRef.headSha : 'b'.repeat(40)
+  return { batchId: randomUUID(), destination, state, sourceVersion: 'nativeRef' in input ? input.sourceVersion : input.reviewRef.sourceVersion, revision: 7,
     delivery: state !== 'accepted' ? null : destination === 'agent'
-      ? { kind: 'run_message', id: messageId, messageId, runId: randomUUID() }
+      ? { kind: 'run_message', id: messageId, messageId, runId: randomUUID(), ...('nativeRef' in input ? { headSha } : {}) }
       : { kind: 'github_review', id: '9007199254741001', url: 'https://github.com/fixture/review/pull/7#pullrequestreview-9007199254741001',
-        headSha: 'b'.repeat(40), commitSha: 'b'.repeat(40) } }
+        headSha, commitSha: headSha } }
+}
+
+const nativeSubmission = (): NativeReviewSubmission => {
+  const { reviewRef: _legacy, ...fields } = submission()
+  return { ...fields, nativeRef: { runId: randomUUID(), repoId: randomUUID(), repositoryId: '9007199254741001',
+    number: 7, baseSha: 'c'.repeat(40), headSha: 'b'.repeat(40) }, sourceVersion: 'a'.repeat(64), attachedChecks: [] }
+}
+function nativeSent(input: NativeReviewSubmission): NativeReviewSendReceipt & { state: 'sent' } {
+  const agent = batch(input, 'agent', 'accepted')
+  return { submissionId: randomUUID(), nativeRef: input.nativeRef, sourceVersion: input.sourceVersion,
+    state: 'sent', agent, github: batch(input, 'github', 'accepted'), messageId: agent.delivery!.messageId!, attempt: 1 }
 }
 function sent(input: ReviewSubmission): ReviewSendReceipt & { state: 'sent' } {
   const agent = batch(input, 'agent', 'accepted')
@@ -61,6 +73,41 @@ test('feedback transmits the frozen reference and key, removes only local IDs an
   assert.deepEqual(peer.calls, [0, 1].map(() => ({ url: REVIEW_ENDPOINTS.send(taskId), method: 'POST', body: payload })))
   assert.deepEqual(taskReviewSubmission.parse(peer.calls[0]!.body), payload)
   assert.deepEqual(input, original)
+})
+
+test('native feedback transmits its frozen PR and manifest without a snapshot, preserving canonical receipts on an explicit new-key replay', async t => {
+  const input = nativeSubmission(), receipt = nativeSent(input), original = structuredClone(input), peer = await http(t, 200, receipt)
+  const first = await sendToAgent(taskId, input)
+  assert.deepEqual(first, { kind: 'sent', messageId: receipt.messageId, attempt: receipt.attempt, receipt })
+  const replay = { ...input, idempotencyKey: randomUUID() }
+  assert.deepEqual(await sendToAgent(taskId, replay, receipt), first)
+  assert.deepEqual(input, original); assert.equal(peer.calls.length, 2)
+  for (const [index, request] of peer.calls.entries()) {
+    const sent = index === 0 ? input : replay
+    assert.deepEqual(request.body, { ...sent, comments: sent.comments.map(({ id: _local, ...comment }) => comment) })
+    assert.equal(Object.hasOwn(request.body as object, 'reviewRef'), false)
+  }
+})
+
+test('native feedback rejects mixed source families and transplanted provider or child receipts without retry', async t => {
+  const input = nativeSubmission(), receipt = nativeSent(input), peer = await http(t, 200, receipt)
+  await assert.rejects(sendToAgent(taskId, { ...input, reviewRef: submission().reviewRef }))
+  await assert.rejects(sendToAgent(taskId, input, { ...receipt, nativeRef: { ...input.nativeRef, repoId: randomUUID() } }), TypeError)
+  assert.equal(peer.calls.length, 0)
+  for (const body of [
+    { ...receipt, nativeRef: { ...input.nativeRef, runId: randomUUID() } },
+    { ...receipt, nativeRef: { ...input.nativeRef, repositoryId: '2' } },
+    { ...receipt, nativeRef: { ...input.nativeRef, baseSha: 'd'.repeat(40) } },
+    { ...receipt, sourceVersion: 'e'.repeat(64) },
+    { ...receipt, github: null },
+    { ...receipt, agent: { ...receipt.agent, delivery: { ...receipt.agent.delivery!, headSha: 'd'.repeat(40) } } },
+    { ...receipt, reviewRef: submission().reviewRef },
+  ]) {
+    const before: number = peer.calls.length
+    peer.answer(200, body)
+    await assert.rejects(sendToAgent(taskId, input), ReviewRequestError)
+    assert.equal(peer.calls.length, before + 1)
+  }
 })
 
 test('pending, partial, blocked and rejected outcomes retain both child states without a synthetic message or retry', async t => {

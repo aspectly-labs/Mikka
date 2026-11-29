@@ -17,6 +17,7 @@ import { projectTaskReviewSummary, reviewReference, taskReviewDiff, taskReviewFi
 import { latestTaskReviewChecks } from './checks'
 import { retainTaskPullState } from './pull-state'
 import type { GitHubPullSummary } from '../diff/github-state'
+import { readNativeTaskHistory } from './history'
 
 export type { TaskReviewSummary, TaskSummaryChecks, TaskSummaryFacts } from './projection'
 
@@ -76,6 +77,7 @@ async function sentCounts(tx: Pick<PoolClient, 'query'>, scope: ReviewScope, sna
 }
 
 export async function readTaskReview(input: TaskReviewHttpInput): Promise<TaskReviewHttpResult> {
+  if (input.input.history !== undefined) return readNativeTaskHistory(input)
   const { deps, actor, taskId, request } = input, query = pageQuery.parse(input.input)
   if (Boolean(query.snapshotId) !== Boolean(query.sourceVersion)) throw new CodingWorkspaceError('workspace_invalid_request')
   const after = query.cursor ? decode(pageCursor, query.cursor) : undefined

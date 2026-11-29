@@ -262,7 +262,7 @@ export async function stageContext(directory, files, sourceDirectory = root) {
   return directory
 }
 
-async function bundle(directory, configPath, filename, env) {
+export async function bundle(directory, configPath, filename, env) {
   const configuration = resolve(root, configPath)
   const config = await readJson(configuration)
   const target = join(directory, 'bundle-' + basename(filename, '.mjs'))
@@ -276,6 +276,28 @@ async function bundle(directory, configPath, filename, env) {
   await mkdir(dirname(join(directory, filename)), { recursive: true })
   await cp(emitted, join(directory, filename))
   await rm(configFile); await rm(target, { recursive: true })
+  return { compatibility_date: config.compatibility_date, compatibility_flags: config.compatibility_flags }
+}
+
+/** New builds bind their declaration before image publication. Cache reuse never calls this writer. */
+export async function writeServiceReceipt(directory, receipt, runtimeConfig) {
+  let built = receipt
+  if (receipt.service === 'litellm') {
+    assert.equal(receipt.reused, false, 'Only a new LiteLLM build may emit a runtime declaration')
+    assert.ok(runtimeConfig !== null && typeof runtimeConfig === 'object' && !Array.isArray(runtimeConfig),
+      'The built LiteLLM runtime config is required')
+    const flags = runtimeConfig.compatibility_flags === undefined ? [] : runtimeConfig.compatibility_flags
+    assert.ok(Array.isArray(flags), 'The built LiteLLM runtime flags must be an array')
+    const workerRuntime = { version: 1, service: 'litellm', sourceCommit: receipt.sourceCommit,
+      workerArtifact: { name: 'worker', path: receipt.artifacts?.worker?.path, digest: receipt.artifacts?.worker?.digest },
+      compatibilityDate: runtimeConfig.compatibility_date, compatibilityFlags: [...flags].sort() }
+    built = { ...receipt, workerRuntime }
+    // Reuse the closed reader contract now; the final digest includes the published image later.
+    serviceDigest(built)
+    assert.equal(hash(await readFile(join(directory, workerRuntime.workerArtifact.path))), workerRuntime.workerArtifact.digest,
+      'The built LiteLLM Worker bytes differ from the receipt')
+  } else assert.equal(runtimeConfig, undefined, 'Worker runtime is unsupported for this service')
+  await writeFile(join(directory, 'service-receipt.json'), JSON.stringify(built) + '\n')
 }
 
 async function build(service, planFile, directory) {
@@ -294,6 +316,7 @@ async function build(service, planFile, directory) {
   const run = (bin, args, stage) => command(bin, args, { env, stage })
   const tag = 'mikka-' + service + ':' + input.contextDigest.slice(7)
   const artifacts = {}
+  let workerRuntimeConfig
   const artifact = async (name, path) => { artifacts[name] = { path, digest: hash(await readFile(join(directory, path))) } }
   if (service === 'api' || service === 'web') {
     run('node', ['scripts/build-subscription-worker.mjs'], 'SUBSCRIPTION_WORKER')
@@ -353,7 +376,7 @@ async function build(service, planFile, directory) {
       '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, 'deploy/litellm'], 'LITELLM_IMAGE')
     run('bash', ['deploy/litellm/offline-check.sh', tag], 'LITELLM_OFFLINE')
     run('bash', ['deploy/litellm/conversion-check.sh', tag], 'LITELLM_PROTOCOLS')
-    await bundle(directory, 'cloudflare/litellm/wrangler.jsonc', 'workers/litellm.mjs', env)
+    workerRuntimeConfig = await bundle(directory, 'cloudflare/litellm/wrangler.jsonc', 'workers/litellm.mjs', env)
     await artifact('worker', 'workers/litellm.mjs')
   } else {
     const outputDirectory = join(directory, 'modules')
@@ -382,7 +405,7 @@ async function build(service, planFile, directory) {
     receipt.localImageId = command('docker', ['image', 'inspect', tag, '--format', '{{.Id}}'], { env, stage: 'SERVICE_IMAGE_ID', encoding: 'utf8' }).trim()
     assert.match(receipt.localImageId, /^sha256:[a-f0-9]{64}$/)
   }
-  await writeFile(join(directory, 'service-receipt.json'), JSON.stringify(receipt) + '\n')
+  await writeServiceReceipt(directory, receipt, workerRuntimeConfig)
 }
 
 async function publish(directory) {

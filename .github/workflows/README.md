@@ -51,10 +51,14 @@ Node 24 only ([2026-11-22-1430](../../docs/design/decisions/2026-11-22-1430-ci-n
 the original Node 24 protected-check names stay unchanged.
 
 ## Focused governance acceptance and superseded PR runs
-Nothing enqueues a PR on its own. A PR joins the merge queue only when its
-owner turns on GitHub auto-merge ("Merge when ready"); GitHub then queues it once
-the required checks pass. Turning auto-merge off or converting the PR to a draft
-keeps it out. The integration promotion workflow keeps its own gated enqueue path.
+Nothing enqueues an ordinary PR on its own. A PR reaches `main` only through
+the Mergify queue: its owner posts `@mergifyio queue`; post `@mergifyio dequeue`
+to withdraw the request. The merge button, the merge API, `gh pr merge`, GitHub
+auto-merge and agents' merge tools are not merge paths.
+`merge-via-queue.yml` runs on every `main` push and fails unless each pushed
+first-parent commit is the merge commit of a PR merged by `mergify[bot]`. Ready status alone does not enqueue a PR. See the
+[queue owner guide](../../docs/ci/merge-queue.md) for the migration status,
+required-check policy, live verification, priority, batches, and rollback.
 
 A pull request that changes the interface must include a screenshot or
 recording in its description. `UI policy (strict)` requires it, and
@@ -67,11 +71,17 @@ Draft PRs fail the first two gates until marked Ready. On PRs targeting main, th
 checks that trusted selection succeeded and the deferred DB jobs skipped, with a visible
 “Database checks deferred to merge queue” summary and check notice when DB suites are selected.
 
-On `merge_group`, CI retains the full Node 24 unit and PG17 shard matrices. Selected Analytics, Workspace Governance and specialty acceptance
+On `merge_group` and authenticated same-repository Mergify batch PRs, CI retains
+the selected Node 24 unit and PG17 shard matrices. Selected Analytics, Workspace Governance and specialty acceptance
 must pass before the required checks succeed. The specialty selector reads path
 policy from the candidate's immutable base and selects all checks if that base
 predates the policy. The Node.js compatibility candidate workflow keeps its real
-App, Eve and local-device build and startup on Node 24.
+App, Eve and local-device build and startup on Node 24. Mergify batches invoke
+that same workload through the reusable runtime compatibility gate. The trusted
+selector recognizes a batch only when its author is `mergify[bot]`, its head
+repository matches, and its branch starts with `mergify/merge-queue/`.
+Ordinary draft PRs still fail the protected aggregators; the authenticated batch
+exemption runs the candidate gates instead of accepting a draft-only skip.
 
 - `Workspace governance HTTP (Item 11)` now runs as a reusable job of
   `ui-policy.yml` for PRs and merge groups that the trusted Nx selector

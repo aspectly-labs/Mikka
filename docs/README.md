@@ -23,6 +23,8 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
   application running inside a cloud development environment.
 - [Dependency-aware CI](ci/incremental.md) explains affected checks, fallback
   coverage and required gates.
+- [Mergify merge queue](ci/merge-queue.md) covers cutover verification, owner
+  requests, combined candidate checks, priority, batching, and rollback.
 - [Workflow reference](../.github/workflows/README.md) maps CI and release jobs.
 - [Test ownership and CI cost](ci/test-ownership.md) explains regression
   ownership, consolidation evidence and CI performance measurements.

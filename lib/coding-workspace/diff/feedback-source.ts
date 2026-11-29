@@ -2,26 +2,48 @@ import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { CodingWorkspaceError, type RunWorktreeIdentity } from '@mikka/protocol/coding-workspace'
-import { diffFileMetadata, WorkspaceReviewError, type DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
+import { diffFileMetadata, WorkspaceReviewError, type DiffFileMetadata, type DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
 import { resolveRunWorktree } from '../identity'
 import type { ReviewActor, ReviewScope } from './authority'
 import { captureDiffSnapshot, type DiffDependencies } from './service'
 import { UNFINISHED_RUN_STATUSES } from '../../agent-run-statuses'
-import type { FrozenReviewBatch } from './batch-store'
+import type { FrozenReviewBatch, NativeReviewBatchRow } from './batch-store'
+import { requestWorkspaceRead } from '../requests'
+import { readNativeFeedbackSource } from './native-feedback-source'
 
 const outdated = () => new WorkspaceReviewError('workspace_snapshot_outdated')
 async function material(database: Pick<PoolClient, 'query'>, snapshot: DiffSnapshot) {
   const { rows } = await database.query<{ metadata: unknown }>('SELECT metadata FROM coding_workspace_snapshot_files WHERE "snapshotId"=$1 ORDER BY position', [snapshot.id])
-  const old: unknown[][] = [], next: unknown[][] = []
   if (rows.length !== snapshot.counts.files) throw outdated()
-  for (const row of rows) {
-    const file = diffFileMetadata.parse(row.metadata)
+  return sourceMaterial(rows.map(row => diffFileMetadata.parse(row.metadata)))
+}
+function sourceMaterial(files: DiffFileMetadata[]) {
+  const old: unknown[][] = [], next: unknown[][] = []
+  for (const file of files) {
     if (file.status === 'unavailable' || file.unavailableReason || file.workingVersion) throw outdated()
     if (file.oldBlob) old.push([file.previousPath ?? file.path, file.oldBlob, file.oldMode])
     if (file.newBlob) next.push([file.path, file.newBlob, file.newMode])
   }
   const sort = (a: unknown[], b: unknown[]) => String(a[0]).localeCompare(String(b[0]))
   return [old.sort(sort), next.sort(sort)]
+}
+
+/** Native sends keep the validated live material in this request. The same
+ * complete comparison and live lease apply, without the v1 archive wrapper. */
+export async function nativeReviewSourceWitness(deps: DiffDependencies, actor: ReviewActor, scope: ReviewScope,
+  row: NativeReviewBatchRow, signal?: AbortSignal) {
+  const proof = await readNativeFeedbackSource(deps, actor, scope, row.input.source.reference, row.input.sourceVersion,
+    (row.input.agent?.comments ?? row.input.native?.write.comments ?? []).map(comment => comment.anchor.path), [],
+    { deadline: Date.now() + 25_000, signal })
+  if (!isDeepStrictEqual(proof.source, row.input.source)) throw outdated()
+  if (!UNFINISHED_RUN_STATUSES.some(status => status === scope.status)) return { proof }
+  const result = await requestWorkspaceRead(deps.database, deps.membership, actor, scope.identity.runId, scope.identity.repoId,
+    { kind: 'diff_snapshot', source: 'working' }, signal)
+  if (!result.ok) throw new CodingWorkspaceError(result.code)
+  if (result.kind !== 'diff_snapshot' || result.revision.baseSha !== proof.manifest.revision.baseSha
+    || result.revision.headSha !== proof.manifest.revision.headSha
+    || !isDeepStrictEqual(sourceMaterial(result.files), sourceMaterial(proof.manifest.files))) throw outdated()
+  return { proof, live: result.identity }
 }
 
 /** Different origins may encode renames differently. Compare both complete

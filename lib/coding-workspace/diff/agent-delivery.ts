@@ -22,12 +22,13 @@ import { readDiffSnapshot } from './store'
 import type { DiffDependencies } from './service'
 import { diffDigest } from './patch'
 import { assertBatchMaskPolicy, assertBatchSafe, batchReceipt, freezeReviewComments, insertReviewBatch, lockReviewBoard,
-  maskedReviewText, priorReviewBatch, readReviewBatch, reviewMasks, settleReviewBatch, type ReviewBatchRow } from './batch-store'
+  maskedReviewText, priorReviewBatch, readReviewBatch, requireLegacyReviewBatch, requireNativeReviewBatch, reviewMasks, settleReviewBatch, type ReviewBatchRow } from './batch-store'
 import { reviewFeedbackText } from './feedback'
 import { assertFeedbackFactory, freezeReviewFactory, lockReviewFeedbackTarget } from './feedback-factory'
-import { reviewSourceWitness } from './feedback-source'
+import { nativeReviewSourceWitness, reviewSourceWitness } from './feedback-source'
 import { associatedGitHubPull } from './github'
 import { freezeAttachedReviewChecks } from '../task-review/checks'
+import { assertNativeFeedbackAnchors, assertNativeFeedbackAssociation } from './native-feedback-source'
 
 const live = (status: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 const outdated = () => new WorkspaceReviewError('workspace_snapshot_outdated')
@@ -124,36 +125,71 @@ export async function deliverAgentReview(deps: DiffDependencies, actor: ReviewAc
   const input = reviewBatchRequest.parse(raw)
   const requestSignal = AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])])
   const row = await prepare(deps, actor, runId, repoId, input, requestSignal)
+  requireLegacyReviewBatch(row)
+  return deliverPreparedAgentReview(deps, actor, row, requestSignal, guard)
+}
+
+/** Only an existing, strictly verified v2 child enters the same effect owner.
+ * The public legacy prepare endpoint continues to parse v1 requests only. */
+export async function deliverNativeAgentReview(deps: DiffDependencies, actor: ReviewActor, runId: string, repoId: string,
+  batchId: string, signal?: AbortSignal, guard?: (tx: PoolClient, scope: ReviewScope) => Promise<void>): Promise<ReviewBatchReceipt> {
+  if (actor.credential.kind !== 'session') throw new WorkspaceReviewError('workspace_review_unavailable')
+  const requestSignal = AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])])
+  const scope = await resolveReviewScope(deps.database, deps.membership, actor, runId, repoId)
+  owner(actor, scope)
+  const row = await readReviewBatch(deps.database, actor, scope, batchId)
+  requireNativeReviewBatch(row)
+  if (row.destination !== 'agent' || !row.input.agent) throw new WorkspaceReviewError('workspace_review_unavailable')
+  return deliverPreparedAgentReview(deps, actor, row, requestSignal, guard)
+}
+
+async function deliverPreparedAgentReview(deps: DiffDependencies, actor: ReviewActor, row: ReviewBatchRow,
+  requestSignal: AbortSignal, guard?: (tx: PoolClient, scope: ReviewScope) => Promise<void>): Promise<ReviewBatchReceipt> {
+  const { runId, repoId } = row.input
   if (row.state !== 'prepared') return readAgentReviewBatch(deps, actor, runId, repoId, row.id, requestSignal)
   const scope = await resolveReviewScope(deps.database, deps.membership, actor, runId, repoId)
   owner(actor, scope)
-  const snapshot = await readDiffSnapshot(deps.database, scope, row.snapshotId)
+  const snapshot = row.snapshotId !== null ? await readDiffSnapshot(deps.database, scope, row.snapshotId) : undefined
+  const nativeRow = row.snapshotId === null ? row : undefined
+  if (nativeRow) requireNativeReviewBatch(nativeRow)
+  const headSha = snapshot?.revision.headSha ?? nativeRow?.input.source.reference.headSha
+  const pull = snapshot?.pullRequest ?? nativeRow?.input.source.reference
+  const sourceFactory = snapshot?.factory ?? nativeRow?.input.source.factory
   let wake: (() => Promise<void>) | undefined
   let receipt: ReviewBatchReceipt
   try {
-    const witness = await reviewSourceWitness(deps, actor, scope, snapshot, requestSignal, row.input.agent?.factory)
+    const witness = nativeRow ? await nativeReviewSourceWitness(deps, actor, scope, nativeRow, requestSignal)
+      : await reviewSourceWitness(deps, actor, scope, snapshot!, requestSignal, row.input.agent?.factory)
     const transaction = () => withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, fresh, lease) => {
       owner(actor, fresh)
       await lockReviewBoard(tx, fresh)
       const current = await readReviewBatch(tx, actor, fresh, row.id)
+      if (nativeRow) requireNativeReviewBatch(current)
+      else requireLegacyReviewBatch(current)
       if (current.state !== 'prepared') return batchReceipt(tx, fresh, current)
       await guard?.(tx, fresh)
       if (!current.input.agent || live(fresh.status) !== live(scope.status)) throw outdated()
       const agent = current.input.agent
       const masks = await reviewMasks(actor, fresh)
       assertBatchSafe(current.input, masks)
-      await freezeReviewComments(tx, actor, fresh, snapshot, current.input.commentIds, masks)
-      if (witness.checkpointId && !(await tx.query(`SELECT 1 FROM coding_workspace_checkpoint_reviews
+      if ('proof' in witness && current.input.version === 2) {
+        assertNativeFeedbackAnchors(current.input, witness.proof)
+        await assertBatchMaskPolicy(actor, fresh, witness.proof.masks)
+        await witness.proof.grant.verifyCredential!(tx)
+        await assertNativeFeedbackAssociation(tx, fresh, current.input.source)
+      } else if (snapshot) await freezeReviewComments(tx, actor, fresh, snapshot, current.input.commentIds, masks)
+      else throw outdated()
+      if ('checkpointId' in witness && witness.checkpointId && !(await tx.query(`SELECT 1 FROM coding_workspace_checkpoint_reviews
         WHERE "runId"=$1 AND "repoId"=$2 AND "snapshotId"=$3 AND reason IS NULL FOR SHARE`, [runId, repoId, witness.checkpointId])).rowCount) throw outdated()
       const task = await assertFeedbackFactory(tx, fresh, agent.factory)
-      if (snapshot.pullRequest) {
+      if (pull) {
         await tx.query(`SELECT "runId" FROM run_publications WHERE "runId"=ANY($1::uuid[]) AND "userId"=$2
           AND "issueId"=$3 AND "remoteKey"=$4 FOR SHARE`,
-        [[runId, ...(snapshot.factory ? [snapshot.factory.producerRunId] : [])], actor.userId, fresh.taskId, fresh.identity.repositoryKey])
+        [[runId, ...(sourceFactory ? [sourceFactory.producerRunId] : [])], actor.userId, fresh.taskId, fresh.identity.repositoryKey])
         const association = await associatedGitHubPull(tx, fresh)
-        if (association.number !== snapshot.pullRequest.number
-          || (snapshot.factory && (association.factory?.candidateId !== snapshot.factory.candidateId
-            || association.factory?.producerRunId !== snapshot.factory.producerRunId || association.factory?.sha !== snapshot.factory.sha))) throw outdated()
+        if (association.number !== pull.number
+          || (sourceFactory && (association.factory?.candidateId !== sourceFactory.candidateId
+            || association.factory?.producerRunId !== sourceFactory.producerRunId || association.factory?.sha !== sourceFactory.sha))) throw outdated()
       }
       let delivery: NonNullable<ReviewBatchReceipt['delivery']>
       const messageId = factoryEventId('workspace-review-message', current.id)
@@ -164,7 +200,7 @@ export async function deliverAgentReview(deps: DiffDependencies, actor: ReviewAc
             [task.attemptId, task.id, runId])).rowCount)) throw outdated()
         const deviceId = await sendOwnedRunMessageInTransaction(drizzle(tx), actor.userId, { runId, text: agent.text, messageId })
         wake = async () => { notifyDeviceWork(deviceId) }
-        delivery = { kind: 'run_message', id: messageId, runId, ...(snapshot.revision.headSha ? { headSha: snapshot.revision.headSha } : {}) }
+        delivery = { kind: 'run_message', id: messageId, runId, ...(headSha ? { headSha } : {}) }
       } else if (task) {
         const runtime = factoryRuntimeForBot(task.botId)
         let target = task
@@ -183,12 +219,12 @@ export async function deliverAgentReview(deps: DiffDependencies, actor: ReviewAc
         [repaired.task.attemptId, repaired.task.id, actor.userId, fresh.taskId, current.id])
         if (!queued || !wake) throw new WorkspaceReviewError('workspace_review_unavailable')
         delivery = { kind: 'factory_repair', id: repaired.task.attemptId, runId: queued.runId,
-          ...(snapshot.revision.headSha ? { headSha: snapshot.revision.headSha } : {}) }
+          ...(headSha ? { headSha } : {}) }
       } else {
         const result = await (await import('./feedback-continuation')).queueReviewContinuation(deps, tx, actor, fresh, current)
         wake = result.wake
         delivery = { kind: 'run_continuation', id: result.runId, runId: result.runId,
-          ...(snapshot.revision.headSha ? { headSha: snapshot.revision.headSha } : {}) }
+          ...(headSha ? { headSha } : {}) }
       }
       if (delivery.kind !== 'run_message') {
         // The complete request is already in the child's frozen prompt. This

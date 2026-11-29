@@ -2,16 +2,19 @@
 // response to lib/code-review/contract.ts and maps a 403 with a known reason to a typed denial; anything else
 // that is not the expected shape throws ReviewRequestError.
 import { z } from 'zod'
-import { taskReviewNativeChecksRef, taskReviewPullRef, taskReviewSubmission, type TaskReviewNativeChecksRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
+import { taskReviewNativeChecksRef, taskReviewPullRef, taskReviewSendSubmission, type TaskReviewNativeChecksRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
 import { count, reason, summarySchema, fileReadSchema, readSchema, checksSchema, checkObservationSchema, nativeChecksSchema,
   sameNativeChecksReference, sameReviewReference } from './read-contract'
-import { reviewSendReceipt, reviewSendStatus, sameSendReceipt } from './send-contract'
+import { anyReviewSendReceipt, reviewSendStatus, sameSendReceipt, sameSendSource } from './send-contract'
 import { withBasePath } from '@/lib/base-path'
 import {
   type MergeResult,
   type NativeMergeResult,
   type NativeMergeSubmission,
   type NativeReviewChecks,
+  type AnyReviewSendReceipt,
+  type NativeReviewSendReceipt,
+  type NativeReviewSubmission,
   type ReviewCheck,
   type ReviewDenial,
   type ReviewFileRead,
@@ -151,24 +154,27 @@ export async function getNativeReviewChecks(taskId: string, reference: TaskRevie
 /** previousReceipt is the caller's already validated receipt for this Task and
  * frozen submission. It checks returned identities, not server CAS or key
  * ownership; it is never transmitted and never triggers an automatic retry. */
-export async function sendToAgent(taskId: string, submission: ReviewSubmission, previousReceipt?: ReviewSendReceipt): Promise<SendToAgentResult> {
-  const input = taskReviewSubmission.parse({ ...submission,
+export function sendToAgent(taskId: string, submission: ReviewSubmission, previousReceipt?: ReviewSendReceipt): Promise<SendToAgentResult>
+export function sendToAgent(taskId: string, submission: NativeReviewSubmission, previousReceipt?: NativeReviewSendReceipt): Promise<SendToAgentResult<NativeReviewSendReceipt>>
+export async function sendToAgent(taskId: string, submission: ReviewSubmission | NativeReviewSubmission,
+  previousReceipt?: AnyReviewSendReceipt): Promise<SendToAgentResult<AnyReviewSendReceipt>> {
+  const input = taskReviewSendSubmission.parse({ ...submission,
     comments: submission.comments.map(({ id: _localId, ...comment }) => comment),
   })
-  const previous = previousReceipt === undefined ? undefined : reviewSendReceipt.parse(previousReceipt)
-  if (previous && !sameReviewReference(input.reviewRef, previous.reviewRef)) throw new TypeError('Previous feedback source changed')
+  const previous = previousReceipt === undefined ? undefined : anyReviewSendReceipt.parse(previousReceipt)
+  if (previous && !sameSendSource(input, previous)) throw new TypeError('Previous feedback source changed')
   const reply = await request(REVIEW_ENDPOINTS.send(taskId), {
     method: 'POST', json: input,
   })
   const denied = reviewDenial(reply)
   const body = reply.body
   const hasReceipt = body !== null && typeof body === 'object'
-    && ['submissionId', 'reviewRef', 'state', 'agent', 'github', 'messageId', 'attempt'].some(key => key in body)
+    && ['submissionId', 'reviewRef', 'nativeRef', 'sourceVersion', 'state', 'agent', 'github', 'messageId', 'attempt'].some(key => key in body)
   if (denied && !hasReceipt) return denied
-  const parsed = reviewSendReceipt.safeParse(reply.body)
+  const parsed = anyReviewSendReceipt.safeParse(reply.body)
   if (!parsed.success) throw new ReviewRequestError(reply.status, reply.body, { cause: parsed.error })
   const receipt = parsed.data
-  requireReference(input.reviewRef, receipt.reviewRef, reply)
+  if (!sameSendSource(input, receipt)) throw new ReviewRequestError(reply.status, reply.body, { cause: new Error('Feedback source changed') })
   if (reply.status !== reviewSendStatus(receipt) || (previous && !sameSendReceipt(previous, receipt)))
     throw new ReviewRequestError(reply.status, reply.body, { cause: new Error('Feedback receipt changed or contradicts its HTTP status') })
   if (denied) return { ...denied, receipt }
