@@ -1,5 +1,5 @@
 -- target: MIKKA_DATABASE_URL
--- migrate: reviewed-data #3413 Allow NULL snapshots only for strict native-v2 batches with source evidence; preserve legacy snapshot/comment foreign keys and retained rows without backfill or deletion.
+-- migrate: reviewed-data #3561 Allow NULL snapshots only for strict native-v2 batches with source evidence; preserve legacy snapshot/comment foreign keys and retained rows without backfill or deletion.
 
 -- Reader-first expansion of the existing immutable delivery batch. Legacy
 -- snapshots/comments/FKs and all retained rows are unchanged; no native writer

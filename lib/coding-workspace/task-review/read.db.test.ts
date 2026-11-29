@@ -513,6 +513,20 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [r.f.where.id, member.id])
         await assert.rejects(() => withReviewTransaction(pool, pool, r.f.viewer, r.f.runId, r.f.repoId,
           (tx, scope) => pending.render(tx, scope), { existingBoardOnly: pending.existingBoardOnly }), code('workspace_not_found'))
+        await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [r.f.where.id, member.id])
+        const query = appPool!.query, routeQuery = mock.method(appPool!, 'query', new Proxy(query, { apply(fn, self, args) {
+          const result = Reflect.apply(fn, self, args)
+          if (typeof args[0] === 'string' && args[0].includes('FROM coding_workspace_bindings b JOIN agent_runs r')) {
+            return Promise.resolve(result).then(async value => {
+              await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [r.f.where.id, member.id])
+              return value
+            })
+          }
+          return result
+        } }))
+        try { assert.equal((await wire(r, { history: 'comments', path: 'alpha.txt' }, member)).status, 404,
+          'the actual HTTP handler refuses membership revoked after its real retained source query') }
+        finally { routeQuery.mock.restore() }
         await pool.query('DELETE FROM coding_workspace_review_boards WHERE id=$1', [r.scope.boardId])
         await readOnly(async () => { assert.ok([404, 409].includes((await wire(r, { history: 'comments', path: 'alpha.txt' })).status)) })
       })
@@ -578,6 +592,25 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
           await assert.rejects(() => insert({ ...good, id: randomUUID(), sourceEvidence: proof }),
             (error: unknown) => (error as { code: string }).code === '23514')
         assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_batches WHERE "boardId"=$1', [r.scope.boardId])).rowCount, 0)
+      })
+
+      await nt.test('history selectors are strict and current masks refuse complete retained text instead of rewriting anchors or bodies', async () => {
+        const r = await ready(), secret = 'native-reader-private-' + randomBytes(24).toString('hex')
+        const comments = [{ ...r.comments[0]!, body: 'Complete finding includes ' + secret + '\nEND' }]
+        await insert(accepted(r, comments))
+        for (const query of [{ history: 'comments' }, { history: 'unknown' }, { history: 'comments', path: 'alpha.txt', snapshotId: randomUUID() },
+          { history: 'deliveries', batchId: randomUUID(), cursor: 'ambiguous' }, { history: 'comments', path: 'alpha.txt', nativeRef: '{' },
+          { history: 'send', submissionId: randomUUID(), nativeRef: 'x'.repeat(2049) }])
+          assert.equal((await wire(r, query)).status, 400)
+        const { createWorkspaceSecret } = await import('../../secrets/store')
+        await createWorkspaceSecret(owner.id, r.f.where.id, { name: 'NATIVE_READER_PRIVATE', kind: 'secret', value: secret })
+        await readOnly(async () => {
+          for (const person of [owner, member]) {
+            const result = await wire(r, { history: 'comments', path: 'alpha.txt' }, person)
+            assert.equal(result.status, 403); assert.equal(result.body.error, 'workspace_path_unavailable')
+            assert.equal(JSON.stringify(result.body).includes(secret), false)
+          }
+        })
       })
 
       await nt.test('present transplanted proof, wrong retained binding and malformed full comments cannot be presented as accepted history', async () => {
