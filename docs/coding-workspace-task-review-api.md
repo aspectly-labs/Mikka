@@ -46,6 +46,7 @@ checks, pagination and retry. Never silently re-anchor comments after refresh.
 | `GET /summary` | Optional `workspaceId` | Whole-Task summary or `null` |
 | `GET /file` | `snapshotId`, `sourceVersion`, `path`, optional comments `cursor` | `{reviewRef, file, comments, nextCommentsCursor?}` |
 | `GET /checks` | `snapshotId`, `sourceVersion` | Complete native observation, or explicit `not_applicable` |
+| `GET /checks` | `nativeRef` (JSON-encoded `summary.nativeChecksRef`), optional `workspaceId` | Read-only complete current PR checks without a snapshot |
 | `POST /reviewed` | `reviewRef`, `expectedRevision`, `idempotencyKey`, `files: [{path,fileVersion,reviewed}]` | Original board mutation receipt and `reviewRef` |
 
 The file cursor is opaque and carries its exact reference and unread filter.
@@ -118,7 +119,7 @@ hint stays private and never authorizes a source or an action.
 
 ## Checks and current PR state
 
-`GET /checks` returns an object, not an array:
+The snapshot reference form of `GET /checks` returns the retained evidence object:
 
 ```ts
 type CheckRead = {
@@ -142,6 +143,41 @@ bounded pagination. `neutral`/`skipped` is separate from `passed`. Incomplete,
 malformed or over-budget provider results are refused. Each check ID is an
 opaque server observation reference; attachments submit IDs, never client log
 text. Excerpts are masked before truncation and include `logTruncated`.
+
+For display without a diff archive, use `getNativeReviewChecks(taskId,
+summary.nativeChecksRef)`. A live PR summary exposes this locator to authorized
+readers independently of merge permission, Factory eligibility or a retained
+snapshot. It is null when no current native PR was read. The complete locator is:
+
+```ts
+type NativeChecksRef = {
+  runId: string; repoId: string; repositoryId: string; number: number
+  baseSha: string; headSha: string
+}
+```
+
+Send its JSON as the single `nativeRef` query parameter. Do not combine it with
+`snapshotId` or `sourceVersion`; unknown, duplicate, oversized and mixed query
+fields are rejected. The server independently checks the current Task Run and
+its publication, immutable repository identity, current viewer's native GitHub
+credential, and exact HEAD/base before and after reading complete checks.
+All native requests share one 25-second deadline and caller abort signal.
+Network I/O holds no database transaction. The final response rechecks session,
+membership, Task owner, current Run, publication, credential and mask policy.
+
+The HTTP 200 response has `state: 'complete'`, `readOnly: true`, the exact
+`nativeRef`, `headSha`, `observedAt`, `fingerprint`, counts and checks. Each check
+also carries its native `kind` and `nativeId`; IDs start with
+`github-native-check:`. Safe native log-page links may be present. These IDs
+are display locators and cannot be used as `attachedChecks` in the retained
+send contract. The read creates no snapshot, observation cache or wake event.
+The adapter rejects changed source dimensions, incomplete or inconsistent
+counts, duplicate check identities, legacy attachment IDs and any non-200
+response. It never changes the requested HEAD or retries automatically.
+
+A moved source returns `workspace_snapshot_outdated`; unavailable or incomplete
+native checks remain a failure, not an empty success. The existing snapshot
+read and durable failed-check attachment path retain their contracts.
 
 PR state uses GitHub's current `reviewDecision` alongside open/closed/merged,
 so an old accepted request-changes batch does not masquerade as current state

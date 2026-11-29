@@ -42,6 +42,8 @@ export function projectTaskReviewSummary(actor: Pick<ReviewActor, 'userId' | 'wo
   deletions: currentPull?.deletions ?? (countsKnown ? snapshot!.counts.deletions : null), countsKnown, checks: currentPull ? currentPull.checks : checks,
   mergeTarget: canMerge ? { reviewRef: reviewReference(snapshot!), binding: facts!.mergeBinding, expectedHeadSha: snapshot!.revision.headSha } : null,
   nativeMergeTarget,
+  nativeChecksRef: currentPull ? { runId: scope.identity.runId, repoId: scope.identity.repoId,
+    repositoryId: currentPull.repositoryId, number: currentPull.number, baseSha: currentPull.baseSha, headSha: currentPull.headSha } : null,
   running: !scope.stopped && UNFINISHED_RUN_STATUSES.some(status => status === scope.status), ...(facts?.branch ? { branch: facts.branch } : {}),
   permissions: { canMerge, canSend, canTerminal: own, reasons: {
     ...(!canMerge ? { merge: own ? 'review_unavailable' : 'not_owner_merge' } : {}),
