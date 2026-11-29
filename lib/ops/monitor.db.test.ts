@@ -17,7 +17,7 @@ import { databaseSignals } from '../../scripts/ops/monitor.mjs'
 
 test('failed database probes retain closed diagnostics for real PostgreSQL errors without changing recovery', { skip: !dbUrl }, async t => {
   const admin = new Pool({ connectionString: dbUrl }), suffix = randomUUID().replaceAll('-', '')
-  const schema = `ops_diagnostics_${suffix}`, role = `ops_reader_${suffix}`, application = `ops_probe_${suffix}`
+  const schema = `ops_diagnostics_${suffix}`, role = `ops_reader_${suffix}`, application = `ops_probe_${suffix}`, rolePassword = randomUUID()
   await admin.query(`CREATE SCHEMA "${schema}"`)
   const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, application_name: application, max: 1 })
   const exporter = new InMemorySpanExporter(), provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
@@ -43,7 +43,7 @@ test('failed database probes retain closed diagnostics for real PostgreSQL error
     assert.equal(record.attributes['mikka.ops.database_code'], expected.code)
     assert.deepEqual(Object.keys(record.attributes).sort(), ['mikka.ops.database_code', 'mikka.ops.database_stage'])
     const evidence = JSON.stringify({ logged, attributes: record.attributes })
-    for (const privateValue of [schema, role, application, 'SELECT', 'hidden_delivered_at', dbUrl!]) assert.ok(!evidence.includes(privateValue))
+    for (const privateValue of [schema, role, rolePassword, application, 'SELECT', 'hidden_delivered_at', dbUrl!]) assert.ok(!evidence.includes(privateValue))
   }
   const healthy = async () => {
     const result = await collectOperationalSignals(pool)
@@ -66,9 +66,9 @@ test('failed database probes retain closed diagnostics for real PostgreSQL error
     await healthy()
   })
   await t.test('an actual non-superuser permission denial records 42501 without disclosing the relation', async () => {
-    await admin.query(`CREATE ROLE "${role}" LOGIN`)
+    await admin.query(`CREATE ROLE "${role}" LOGIN PASSWORD '${rolePassword}'`)
     await admin.query(`GRANT USAGE ON SCHEMA "${schema}" TO "${role}"`)
-    const url = new URL(dbUrl!); url.username = role; url.password = ''
+    const url = new URL(dbUrl!); url.username = role; url.password = rolePassword
     const denied = new Pool({ connectionString: url.href, options: `-c search_path=${schema}`, max: 1 })
     try {
       await inspect(async () => { assert.deepEqual(await databaseSignals(denied), { databaseAvailable: 0 }) }, { stage: 'query', code: '42501' })
