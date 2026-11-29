@@ -78,7 +78,15 @@ test('current deletion journal replays only into explicit isolated restore targe
   const restoredKeptTaskIds = [...keptTaskIds, backupOnlyTask].sort()
   assert.deepEqual(manifest.jobs[0].plan.keptIssueIds, keptTaskIds)
   assert.deepEqual(manifest.jobs[0].plan.shared, [], 'the source creator already left this Shared workspace')
+  const restoredRequest = { id: randomUUID(), accountWorkspaceId: retainedWorkspace.id, subscriptionId: 'sub_restore_unknown',
+    itemId: 'si_restore_unknown', priceId: 'price_restore_unknown', billingRevision: 1,
+    previousSeats: 1, seats: 2, prorationBehavior: 'always_invoice', startedAt: Date.now() }
+  await restored.query(`INSERT INTO mikka_governance_member_outbox
+    (id,"workspaceId","userId",operation,"billingAccountWorkspaceId","seatRequest")
+    VALUES($1,$2,$3,'restore',$2,$4),($5,$2,$6,'suspend',$2,NULL)`,
+  [randomUUID(), retainedWorkspace.id, user, restoredRequest, randomUUID(), untouched])
   const outboxBeforeReplay = (await restored.query('SELECT * FROM mikka_governance_member_outbox ORDER BY id')).rows
+    .filter(row => row.userId !== user)
   let providerCalls = 0
   t.mock.method(globalThis, 'fetch', async () => { providerCalls += 1; throw new Error('restore must not call a provider') })
   const removed: string[] = []
@@ -135,7 +143,7 @@ test('current deletion journal replays only into explicit isolated restore targe
   assert.deepEqual((await restored.query('SELECT id,action,"targetId",metadata FROM mikka_organization_audit_events WHERE "organizationId"=$1 ORDER BY id', [restoredOrg])).rows, removalAudit, 'an already-removed member does not emit another event on restore retry')
   await assert.rejects(restored.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$2,true,now(),now())', [user, `${user}@example.invalid`]), /account_deletion_pending/)
   assert.deepEqual((await restored.query('SELECT * FROM mikka_governance_member_outbox ORDER BY id')).rows, outboxBeforeReplay,
-    'privacy replay must not create an executable billing intent from a restored membership')
+    'privacy replay removes the deleted subject\'s old pending request, retains other rows, and cannot arm a new billing intent')
   assert.equal(providerCalls, 0, 'privacy replay cannot replay Stripe or other provider calls')
 
   await t.test('restore replay preserves the frozen ungrouped Shared and pending task contribution set', async () => {

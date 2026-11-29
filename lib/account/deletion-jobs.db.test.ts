@@ -74,6 +74,54 @@ test('durable deletion stages preserve data until authorization/cleanup and resu
     assert.equal((await main.query('SELECT count(*)::int n FROM account_deletion_guards WHERE "subjectId"=$1', [user])).rows[0].n, 1, 'restore suppression outlives the user row')
     await assert.rejects(fact(user), /account_deletion_pending/)
   })
+  await t.test('deletion keeps unresolved seat requests for surviving billing accounts without their personal grouping key', async () => {
+    const owner = await seedUser(main, 'delete-billing-owner'), subject = await seedUser(main, 'delete-billing-subject')
+    const account = await seedWorkspace(workspace, owner, [{ userId: owner, role: 'admin' }, { userId: subject, role: 'member' }])
+    const departed = await seedWorkspace(workspace, owner, [{ userId: owner, role: 'admin' }])
+    const solo = await seedWorkspace(workspace, subject, [{ userId: subject, role: 'admin' }])
+    // A frozen write keeps its original account even after its source's Org
+    // designation or membership has changed. The source can itself be deleted.
+    const pendingIds: string[] = []
+    for (const source of [account, departed, solo]) {
+      const id = randomUUID()
+      pendingIds.push(id)
+      const frozen = { id: randomUUID(), accountWorkspaceId: account.id, subscriptionId: 'sub_delete_pending',
+        itemId: 'si_delete_pending', priceId: 'price_delete_pending', billingRevision: 2,
+        previousSeats: 2, seats: 3, prorationBehavior: 'always_invoice', startedAt: Date.now() }
+      await workspace.query(`INSERT INTO mikka_governance_member_outbox
+        (id,"workspaceId","userId",operation,"billingAccountWorkspaceId","seatRequest","billingLastAttemptAt")
+        VALUES($1,$2,$3,'restore',$4,$5,now())`, [id, source.id, subject, account.id, frozen])
+    }
+    const legacyId = randomUUID(), completedId = randomUUID(), canceledId = randomUUID()
+    await workspace.query(`INSERT INTO mikka_governance_member_outbox(id,"workspaceId","userId",operation)
+      VALUES($1,$2,$3,'suspend')`, [legacyId, departed.id, subject])
+    await workspace.query(`INSERT INTO mikka_governance_member_outbox
+      (id,"workspaceId","userId",operation,"billingAccountWorkspaceId","deliveredAt","billingDeliveredAt")
+      VALUES($1,$2,$3,'suspend',$2,now(),now()),($4,$5,$3,'suspend',$5,NULL,NULL)`,
+    [completedId, account.id, subject, canceledId, solo.id])
+    const before = (await workspace.query(`SELECT id,"workspaceId","seatRequest","billingAccountWorkspaceId","createdAt","billingLastAttemptAt"
+      FROM mikka_governance_member_outbox WHERE id=ANY($1::uuid[]) ORDER BY id`, [pendingIds])).rows
+    assert.equal((await resumeAccountDeletion(await request(subject), options)).stage, 'completed')
+    assert.equal((await main.query('SELECT 1 FROM "user" WHERE id=$1', [subject])).rowCount, 0)
+    assert.equal((await workspace.query('SELECT 1 FROM mikka_workspaces WHERE id=$1', [solo.id])).rowCount, 0)
+    assert.equal((await workspace.query('SELECT 1 FROM mikka_governance_member_outbox WHERE "userId"=$1', [subject])).rowCount, 0)
+    const preserved = (await workspace.query(`SELECT id,"workspaceId","seatRequest","billingAccountWorkspaceId","createdAt","billingLastAttemptAt"
+      FROM mikka_governance_member_outbox WHERE id=ANY($1::uuid[]) ORDER BY id`, [pendingIds])).rows
+    assert.deepEqual(preserved, before, 'unresolved provider key, payload, ordering and account survive the owner sweep byte-for-byte')
+    const anonymous = (await workspace.query(`SELECT "userId",operation,"deliveredAt","billingDeliveredAt","billingAccountWorkspaceId"
+      FROM mikka_governance_member_outbox WHERE id=ANY($1::uuid[])`, [[...pendingIds, legacyId]])).rows
+    assert.equal(anonymous.length, 4)
+    for (const row of anonymous) {
+      assert.match(row.userId, /^[a-f0-9-]{36}$/)
+      assert.equal((await main.query('SELECT 1 FROM "user" WHERE id=$1', [row.userId])).rowCount, 0)
+      assert.equal(row.operation, 'seat_sync')
+      assert.ok(row.deliveredAt)
+      assert.equal(row.billingDeliveredAt, null)
+      assert.ok(row.billingAccountWorkspaceId)
+    }
+    assert.equal((await workspace.query('SELECT "billingAccountWorkspaceId" FROM mikka_governance_member_outbox WHERE id=$1', [legacyId])).rows[0].billingAccountWorkspaceId, departed.id)
+    assert.equal((await workspace.query('SELECT 1 FROM mikka_governance_member_outbox WHERE id=ANY($1::uuid[])', [[completedId, canceledId]])).rowCount, 0)
+  })
   await t.test('a failed object DELETE stays pending and is retried from the committed object list', async () => {
     const user = await seedUser(main, 'delete-object'), key = `${user}/orphaned-old-avatar.png`
     await main.query('INSERT INTO account_storage_retirements("userId","storageKey") VALUES($1,$2)', [user, key])
