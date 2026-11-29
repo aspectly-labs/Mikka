@@ -26,14 +26,22 @@ test('signed membership RPC and the protected maintenance HTTP route recover dur
   Object.assign(process.env, env)
   let appPool: Pool | undefined, workspacePool: Pool | undefined
   let application: ChildProcess | undefined
+  let applicationOutput = ''
   const stopApplication = async () => {
     const current = application
     if (!current) return
     application = undefined
     if (current.exitCode !== null || current.signalCode !== null) return
-    const exited = once(current, 'exit', { signal: AbortSignal.timeout(10_000) })
+    // The official starter permits 35s for close hooks and owned connection pools.
+    const closingAt = Date.now()
+    const exited = once(current, 'exit', { signal: AbortSignal.timeout(35_000) })
     current.kill('SIGTERM')
-    try { await exited } catch (error) { current.kill('SIGKILL'); throw error }
+    try {
+      const [code, signal] = await exited
+      t.diagnostic(JSON.stringify({ stoppedPid: current.pid, stopMs: Date.now() - closingAt, code, signal }))
+      assert.equal(code, 0)
+      assert.equal(signal, null)
+    } catch (error) { current.kill('SIGKILL'); throw new Error('Application shutdown failed: ' + applicationOutput, { cause: error }) }
   }
   t.after(async () => {
     await stopApplication()
@@ -113,15 +121,15 @@ test('signed membership RPC and the protected maintenance HTTP route recover dur
     const args = compiled
       ? ['--import', './tests/fixtures/seat-stripe-http.mjs', './scripts/start-app.mjs']
       : ['--import', './tests/support/server-only.mjs', '--import', 'tsx', '--import', './tests/fixtures/seat-stripe-http.mjs', './tests/fixtures/seat-application-http.mts']
-    let output = ''
+    applicationOutput = ''
     application = spawn(process.execPath, args, { cwd: process.cwd(), env: { ...process.env,
       PORT: String(address.port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', NITRO_PORT: String(address.port),
       MIKKA_SEAT_STRIPE_FIXTURE: `http://127.0.0.1:${stripeAddress.port}` }, stdio: ['ignore', 'pipe', 'pipe'] })
-    application.stdout!.on('data', chunk => { output = (output + chunk.toString()).slice(-8000) })
-    application.stderr!.on('data', chunk => { output = (output + chunk.toString()).slice(-8000) })
+    application.stdout!.on('data', chunk => { applicationOutput = (applicationOutput + chunk.toString()).slice(-8000) })
+    application.stderr!.on('data', chunk => { applicationOutput = (applicationOutput + chunk.toString()).slice(-8000) })
     const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
-      if (application.exitCode !== null) throw new Error(`Application exited ${application.exitCode}: ${output}`)
+      if (application.exitCode !== null) throw new Error(`Application exited ${application.exitCode}: ${applicationOutput}`)
       let response: Response | undefined
       try { response = await transport(origin + '/mikka/api/version', { signal: AbortSignal.timeout(1000) }) }
       catch { /* The real listener has not bound its socket yet. */ }
@@ -133,7 +141,7 @@ test('signed membership RPC and the protected maintenance HTTP route recover dur
       }
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    throw new Error(`Application readiness failed: ${output}`)
+    throw new Error(`Application readiness failed: ${applicationOutput}`)
   }
   const firstPid = await startApplication()
   const { applyStripeEvent } = await import('../lib/billing/service')

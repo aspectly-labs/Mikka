@@ -146,7 +146,9 @@ export async function applySubscriptionEvent(tx: Transaction, event: { id: strin
     currentPeriodEnd: periodEnd ? new Date(periodEnd * 1000) : null, updatedAt: new Date() }
   await tx.insert(workspaceBilling).values({ workspaceId, ...values }).onConflictDoUpdate({ target: workspaceBilling.workspaceId, set: values })
   await tx.insert(billingEntitlementOutbox).values({ eventId: event.id, workspaceId, subscriptionId: id, plan: entitlement.plan,
-    expiresAt: entitlement.expiresAt, revision, billingModel })
+    expiresAt: entitlement.expiresAt, revision, billingModel,
+    seatObservation: approved?.seatModel === 'per_seat' && sub.status === 'active'
+      ? { priceId: approved.id, quantity: item!.quantity! } : null })
   if (approved) {
     // A late paid invoice still gets its own historical receipt, even when the
     // subscription has since renewed/canceled. Expiry prevents old points revival.
