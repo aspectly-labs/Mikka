@@ -40,7 +40,10 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     await db.delete(schema.users).where(inArray(schema.users.id, users))
   }
   t.after(async () => {
-    try { await scope.run(cleanup) } finally { await scope.close() }
+    try { await scope.run(cleanup) } finally {
+      try { await (await import('../builtin-gateway/runtime')).builtinGateway()?.stop() }
+      finally { await scope.close() }
+    }
   })
   await scope.run(async () => {
     for (const id of users) await db.execute(sql`insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt")
