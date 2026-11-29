@@ -9,6 +9,7 @@ import { requireWorkspace, type WorkspaceTransaction } from '@/lib/workspace-acc
 import { requireOrganizationAdmin } from '@/lib/governance/organizations'
 import { GovernanceError } from '@/lib/governance/errors'
 import { enqueueOrganizationAudit } from '@/lib/governance/audit'
+import { enqueueBillingSeatSync } from '@/lib/governance/member-outbox'
 
 export interface PlatformBillingAccount { organizationId: string | null; accountWorkspaceId: string }
 
@@ -54,6 +55,9 @@ export async function setOrganizationBillingAccount(actorId: string, organizatio
       .onConflictDoUpdate({ target: organizationEntitlements.organizationId, set: values })
     await enqueueOrganizationAudit(tx, { organizationId, actorId, action: 'organization.billing_account_changed',
       targetId: workspaceId ?? current?.workspaceId, metadata: { workspaceId, reason: workspaceId ? 'designated_existing_account' : 'released_account' } })
+    for (const id of new Set([workspaceId, current?.workspaceId].filter((id): id is string => Boolean(id)))) {
+      await enqueueBillingSeatSync(tx, id, actorId)
+    }
     return { organizationId, accountWorkspaceId: workspaceId, previousWorkspaceId: current?.workspaceId ?? null }
   }).then(async ({ previousWorkspaceId, ...result }) => {
     const affected = [...new Set([result.accountWorkspaceId, previousWorkspaceId].filter((id): id is string => Boolean(id)))]

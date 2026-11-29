@@ -122,6 +122,7 @@ before(async () => {
   })
   mock.module('@/lib/workspace-db', {
     namedExports: {
+      workspaceTransactionKey: () => null,
       workspaceDb: { transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({}) },
       workspacePool: { query: async () => ({ rows: [], rowCount: 0 }) },
     },

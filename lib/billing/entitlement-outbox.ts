@@ -1,7 +1,8 @@
 import 'server-only'
+import { randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { billingEntitlementOutbox } from '@/lib/db/schema'
+import { billingEntitlementOutbox, workspaceBilling } from '@/lib/db/schema'
 import { organizationBillingAccounts, organizationEntitlements, organizations, organizationWorkspaces } from '@/lib/db/governance-schema'
 import { workspaceEntitlements } from '@/lib/db/team-entitlements-schema'
 import { workspaces } from '@/lib/db/workspace-schema'
@@ -13,6 +14,12 @@ type OutboxReceipt = typeof billingEntitlementOutbox.$inferSelect
 
 /** APP owns the durable receipt; Workspace delivery happens after its commit. */
 async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> {
+  // Release the APP connection before taking a Workspace lease. Seat senders
+  // acquire those pools in the opposite direction; nesting them can exhaust both.
+  const [current] = receipt.seatObservation ? await db.select({ revision: workspaceBilling.billingRevision,
+    subscriptionId: workspaceBilling.stripeSubscriptionId, priceId: workspaceBilling.stripePriceId,
+    model: workspaceBilling.billingModel, status: workspaceBilling.status }).from(workspaceBilling)
+    .where(eq(workspaceBilling.workspaceId, receipt.workspaceId)).limit(1) : []
   await workspaceDb.transaction(async tx => {
     const [workspace] = await tx.select({ id: workspaces.id, kind: workspaces.kind }).from(workspaces)
       .where(eq(workspaces.id, receipt.workspaceId)).for('update').limit(1)
@@ -28,6 +35,21 @@ async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> 
       actor: { type: 'system', name: 'Stripe' }, action: 'workspace.entitlements_changed',
       metadata: { fromPlan: prior?.billingPlan ?? 'free', toPlan: receipt.plan, source: 'cloud', seatLimit: null,
         expiresAt: receipt.expiresAt?.toISOString() ?? null, reason: 'correction' } })
+    if (applied.length && receipt.seatObservation) {
+      // A newer APP receipt owns recovery. The provider quantity belongs to this
+      // immutable receipt: another sender may have already changed APP seats.
+      if (current?.revision === receipt.revision && current.subscriptionId === receipt.subscriptionId
+        && current.priceId === receipt.seatObservation.priceId && current.model === 'resource_v1' && current.status === 'active') {
+        const { activeSeatCountForBillingAccount } = await import('./seat-sync')
+        const desired = await activeSeatCountForBillingAccount(workspace.id)
+        if (receipt.seatObservation.quantity !== desired.seats) {
+          const { enqueueBillingSeatSync } = await import('@/lib/governance/member-outbox')
+          // Commit the repair with the monotone Workspace receipt. A repeated
+          // event or lost APP acknowledgement cannot append the same intent twice.
+          await enqueueBillingSeatSync(tx, workspace.id, randomUUID())
+        }
+      }
+    }
     const [link] = await tx.select().from(organizationWorkspaces).where(eq(organizationWorkspaces.workspaceId, workspace.id)).limit(1)
     if (!link || workspace.kind !== 'team') return
     const [organization] = await tx.select({ archivedAt: organizations.archivedAt }).from(organizations)

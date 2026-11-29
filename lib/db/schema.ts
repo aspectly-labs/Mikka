@@ -1662,6 +1662,8 @@ export const billingEntitlementOutbox = pgTable('billing_entitlement_outbox', {
   expiresAt: timestamp('expiresAt', { withTimezone: true }),
   revision: bigint('revision', { mode: 'number' }).notNull(),
   billingModel: text('billingModel').$type<'legacy_seat' | 'resource_v1'>().notNull(),
+  // Present only after canonical Stripe resource-price validation confirms per-seat billing.
+  seatObservation: jsonb('seatObservation').$type<{ priceId: string; quantity: number }>(),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   deliveredAt: timestamp('deliveredAt', { withTimezone: true }),
 }, table => [index('billing_entitlement_pending_idx').on(table.workspaceId, table.deliveredAt, table.revision)])

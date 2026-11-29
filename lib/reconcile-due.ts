@@ -4,6 +4,7 @@ import { SCHEDULE_DUE_SQL } from './schedules/store'
 import { RUN_RECOVERY_DUE_SQL, runRecoveryDueParams } from './run-recovery-due'
 import { ACCOUNT_DELETIONS_DUE_SQL } from './account-deletions-due'
 import { AUDIT_OUTBOX_DUE_SQL, AUDIT_RETENTION_DUE_SQL } from './audit-retention-due'
+import { MEMBER_OUTBOX_DUE_SQL } from './governance/member-outbox-due'
 import { WRITE_RECEIPTS_DUE_SQL } from './operations/write-receipt-due'
 
 export type ReconcileDue = { wakes: boolean; schedules: boolean; recovery: boolean; deletions: boolean; audit: boolean; pushReceipts: boolean; workspaceEphemera: boolean; writeReceipts: boolean }
@@ -20,7 +21,7 @@ export type ReconcileDue = { wakes: boolean; schedules: boolean; recovery: boole
  *   outside state are re-checked each minute while they exist).
  * - deletions: an account deletion, chat file or retired object due for cleanup.
  * - audit: audit events past their retention, or (a second statement, on the workspace
- *   database where the outbox lives) an audit receipt not yet delivered.
+ *   database where the outboxes live) an undelivered audit receipt or due member work.
  * - pushReceipts: a due, unleased push receipt whose Workflow wake was lost.
  * - workspaceEphemera: expired live-read residues or source references.
  * - writeReceipts: a write proposal still pending, or a run-bound write receipt
@@ -42,7 +43,8 @@ export async function reconcileDue(pool: Pick<Pool, 'query'>, options: { factory
   runRecoveryDueParams(options.factoryLifecycle))
   const due = rows[0] ?? { wakes: false, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
   if (!due.audit && options.workspace) {
-    const outbox = await options.workspace.query<{ due: boolean }>(`SELECT coalesce((SELECT min(at) FROM (${AUDIT_OUTBOX_DUE_SQL}) o) <= now(), false) AS due`)
+    const outbox = await options.workspace.query<{ due: boolean }>(`SELECT coalesce((SELECT min(at) FROM (${AUDIT_OUTBOX_DUE_SQL}
+      UNION ALL ${MEMBER_OUTBOX_DUE_SQL}) o) <= now(), false) AS due`)
     due.audit = Boolean(outbox.rows[0]?.due)
   }
   return due

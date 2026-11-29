@@ -18,7 +18,7 @@ if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Reconcile tests r
 const TABLES = ['coordinator_events', 'coordinator_sessions', 'user_schedules', 'schedule_occurrences', 'inbox_snoozes', 'inbox_conversation_snoozes', 'agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage',
   'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns', 'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events',
   'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments',
-  'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions']
+  'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mikka_governance_member_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions']
 
 test('the safety-net check names exactly the jobs with work already due', { skip: !valid }, async t => {
   const schema = `reconcile_due_${randomUUID().replaceAll('-', '')}`
@@ -37,8 +37,12 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   const clear = async () => { for (const table of TABLES) await pool.query(`DELETE FROM ${table}`) }
   const event = (values: string) => pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"nextWakeAt","wakeLeaseUntil",tier,"deliveredAt") VALUES ($1,'owner',$2,'user_message',$3,'{}',${values})`, [randomUUID(), randomUUID(), randomUUID()])
 
-  await t.test('idle: nothing is due, so the sweep does nothing else', async () => {
-    assert.deepEqual(await due(), none)
+  await t.test('idle: nothing is due and the sweep still uses only two statements', async t => {
+    const queries = t.mock.method(pool, 'query')
+    try {
+      assert.deepEqual(await due(), none)
+      assert.equal(queries.mock.callCount(), 2)
+    } finally { queries.mock.restore() }
   })
 
   await t.test('a pending wake whose start was lost is due; one leased, delivered, background or in the future is not', async () => {
@@ -160,6 +164,22 @@ test('the safety-net check names exactly the jobs with work already due', { skip
     await pool.query(`INSERT INTO workspace_audit_outbox (id,"workspaceId") VALUES ($1,$2)`, [randomUUID(), randomUUID()])
     assert.deepEqual(await due(), { ...none, audit: true })
     assert.deepEqual(await reconcileDue(pool, { factoryLifecycle: true }), none, 'without the workspace database the outbox is not read')
+    await clear()
+  })
+  await t.test('member recovery remains due without an audit receipt and respects billing retry time', async () => {
+    const id = randomUUID()
+    await pool.query(`INSERT INTO mikka_governance_member_outbox (id,"workspaceId","userId",operation,"createdAt","billingLastAttemptAt")
+      VALUES ($1,$2,'owner','suspend',now()-interval '1 minute',now())`, [id, randomUUID()])
+    assert.deepEqual(await due(), { ...none, audit: true }, 'lifecycle recovery stays due even while billing is in backoff')
+    await pool.query(`UPDATE mikka_governance_member_outbox SET "deliveredAt"=now(), "billingLastAttemptAt"=now() WHERE id=$1`, [id])
+    assert.deepEqual(await due(), none, 'lifecycle ACK does not bypass the billing retry delay')
+    await pool.query(`UPDATE mikka_governance_member_outbox SET "billingLastAttemptAt"=now()-interval '31 seconds' WHERE id=$1`, [id])
+    assert.deepEqual(await due(), { ...none, audit: true }, 'due billing survives an already delivered lifecycle')
+    assert.deepEqual(await reconcileDue(pool, { factoryLifecycle: true }), none, 'member work is read only from the workspace database')
+    await pool.query(`UPDATE mikka_governance_member_outbox SET "billingDeliveredAt"=now() WHERE id=$1`, [id])
+    assert.deepEqual(await due(), none, 'completed billing does not keep an idle timer alive')
+    await pool.query(`UPDATE mikka_governance_member_outbox SET operation='seat_sync', "billingDeliveredAt"=NULL, "billingLastAttemptAt"=NULL WHERE id=$1`, [id])
+    assert.deepEqual(await due(), { ...none, audit: true }, 'a never-attempted seat-only intent is due at once')
     await clear()
   })
   await t.test('a push receipt is due after its lost wake, excluding a live lease or future check', async () => {

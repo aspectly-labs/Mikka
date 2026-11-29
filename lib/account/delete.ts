@@ -1,4 +1,5 @@
 import 'server-only'
+import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { getTableName, type Table } from 'drizzle-orm'
@@ -10,6 +11,7 @@ import { organizationMembers } from '@/lib/db/governance-schema'
 import { GovernanceError } from '@/lib/governance/errors'
 import { lockAccountOrganizationOwnership } from '@/lib/governance/organization-ownership'
 import { enqueueOrganizationAudit } from '@/lib/governance/audit'
+import { enqueueOrganizationSeatSync, enqueueWorkspaceSeatSync } from '@/lib/governance/member-outbox'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { workspaceListScopesBeforeChange, workspaceListScopeChanged, workspaceListChanged } from '@/lib/live/lists'
 
@@ -301,8 +303,22 @@ export async function deleteWorkspaceData(
   emailHash: string,
   plan: CompatiblePlan,
   removedOrganizationIds?: string[],
+  options: { queueSeatSync?: boolean } = {},
 ): Promise<void> {
   const retained = await freezeProjectRetention(wtx, userId, plan)
+  if (options.queueSeatSync) {
+    // Normal deletion fixes the affected accounts before removing their grants.
+    // Restore replay deliberately leaves this opt-in disabled: replaying privacy
+    // deletions must not schedule an external billing write from an old backup.
+    await lockAccountOrganizationOwnership(wtx, userId)
+    // seat_sync has no member lifecycle to replay. Its required grouping key
+    // must not retain a personal identifier after this account is deleted.
+    const billingSubject = randomUUID()
+    for (const workspaceId of plan.shared) await enqueueWorkspaceSeatSync(wtx, workspaceId, billingSubject)
+    const memberships = await wtx.select({ organizationId: organizationMembers.organizationId }).from(organizationMembers)
+      .where(eq(organizationMembers.userId, userId))
+    for (const { organizationId } of memberships) await enqueueOrganizationSeatSync(wtx, organizationId, billingSubject)
+  }
   const previousLists = await Promise.all([...plan.solo, ...plan.shared].map(async id => ({ id, scopes: await workspaceListScopesBeforeChange(wtx, id) })))
   if (plan.solo.length) {
     const soloTeams = wtx.select({ id: teams.id }).from(teams).where(inArray(teams.workspaceId, plan.solo))

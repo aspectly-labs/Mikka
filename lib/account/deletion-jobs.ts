@@ -241,7 +241,7 @@ export async function resumeAccountDeletion(id: string, options: AccountDeletion
         })
         assertHeld()
         // Workspace row locks remain held across the main commit; this is explicitly two commits.
-        await deleteWorkspaceData(drizzle(workspaceClient), job.subjectUserId, job.subjectEmailHash, retained, removedOrgIds)
+        await deleteWorkspaceData(drizzle(workspaceClient), job.subjectUserId, job.subjectEmailHash, retained, removedOrgIds, { queueSeatSync: !options.replayPlan })
         assertHeld()
       })
       await lease.query('UPDATE account_deletion_jobs SET stage=\'workspace_deleted\',"updatedAt"=now() WHERE id=$1', [id])
@@ -259,7 +259,7 @@ export async function resumeAccountDeletion(id: string, options: AccountDeletion
         assertHeld()
         await guard(client, job.subjectUserId, id, job.requestedAt)
         const retained = await freezeProjectRetention(drizzle(client), job.subjectUserId, job.plan!)
-        await deleteWorkspaceData(drizzle(client), job.subjectUserId, job.subjectEmailHash, retained, removedOrganizationIds)
+        await deleteWorkspaceData(drizzle(client), job.subjectUserId, job.subjectEmailHash, retained, removedOrganizationIds, { queueSeatSync: !options.replayPlan })
         assertHeld()
         return retained
       })

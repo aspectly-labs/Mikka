@@ -20,7 +20,9 @@ test('run endings wake their committed owner once, including a pre-existing clou
   let delivered = Promise.withResolvers<void>()
   coordinatorWakeTransport.wake = async owner => { committed.push(owner); delivered.resolve() }
   t.after(async () => {
+    await Promise.all(tasks)
     delete coordinatorWakeTransport.wake
+    await (await import('../lib/builtin-gateway/runtime')).builtinGateway()?.stop()
     await Promise.all([pool.end(), workspacePool.end()])
   })
   const existingWake = await import('../lib/coordinator/wake')

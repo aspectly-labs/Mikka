@@ -6,7 +6,7 @@ import { workspaceMembers, workspaces } from '@/lib/db/workspace-schema'
 import { workspaceDb, workspaceTransactionKey } from '@/lib/workspace-db'
 import { enqueueOrganizationAudit } from '@/lib/governance/audit'
 import { ScimStore, type DirectoryChange, type ScimConnection } from './scim-store'
-import { enqueueMemberLifecycle, drainMemberLifecycleOutbox } from '@/lib/governance/member-outbox'
+import { enqueueMemberLifecycle, drainMemberLifecycleOutbox, enqueueOrganizationSeatSync } from '@/lib/governance/member-outbox'
 import type { EnterpriseLoginProof } from './sso-plugin'
 import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
 import { assertOrganizationAccountWritable } from '@/lib/governance/organization-ownership'
@@ -19,6 +19,7 @@ export async function synchronizeEnterpriseLogin(proof: EnterpriseLoginProof, au
     const [organization] = await tx.select({ archivedAt: organizations.archivedAt }).from(organizations).where(eq(organizations.id, proof.organizationId)).for('share').limit(1)
     if (!organization || organization.archivedAt) throw new Error('enterprise_organization_unavailable')
     const [insertedMember] = await tx.insert(organizationMembers).values({ organizationId: proof.organizationId, userId: proof.userId, role: 'member', status: 'active', ...rows[0] }).onConflictDoNothing().returning({ userId: organizationMembers.userId })
+    if (insertedMember) await enqueueOrganizationSeatSync(tx, proof.organizationId, proof.userId)
     if (!audit) return Boolean(insertedMember)
     await enqueueOrganizationAudit(tx, { organizationId: proof.organizationId, actorId: proof.userId, action: 'sso.signed_in', targetId: audit.sessionId,
       correlationId: audit.correlationId, metadata: { providerId: proof.providerId } })
@@ -62,6 +63,7 @@ export async function synchronizeDirectoryUser({ connection, user, action, event
     if (suspended && ids.length) await tx.update(workspaceMembers).set({ status: 'suspended' })
       .where(and(inArray(workspaceMembers.workspaceId, ids), eq(workspaceMembers.userId, user.userId!)))
     if (suspended) for (const id of ids) await enqueueMemberLifecycle(tx, id, user.userId!, 'suspend')
+    if (!suspended) await enqueueOrganizationSeatSync(tx, connection.organizationId, user.userId!, ids)
     const inserted = await enqueueOrganizationAudit(tx, { organizationId: connection.organizationId, actorId: `scim:${connection.id}`,
       action: `scim.user_${action}`, targetId: user.id, eventId, metadata: { providerId: connection.providerId, status: suspended ? 'suspended' : 'active', revision: user.revision } })
     if (inserted && suspended) for (const membership of before.filter(member => member.status === 'active')) await enqueueWorkspaceAudit(tx, {

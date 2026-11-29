@@ -2,6 +2,7 @@ import 'server-only'
 import type { Pool } from 'pg'
 import { retryEnterpriseDirectoryOutbox } from './lifecycle'
 import { retryMemberLifecycleOutbox } from '../governance/member-outbox'
+import { MEMBER_OUTBOX_DUE_SQL } from '../governance/member-outbox-due'
 import { retryOrganizationPolicyOutbox } from '../governance/resource-policy'
 import { sweepOrganizationAuditRetention } from '../governance/audit-export'
 import { deliverIdentityAudits } from './audit-outbox'
@@ -28,7 +29,7 @@ export async function nextEnterpriseMaintenanceDue(main: Pick<Pool, 'query'>, wo
       union all select coalesce("lastAttemptAt"+interval '30 seconds',"createdAt") from enterprise_live_capabilities
         where "revokedAt" is not null and "deliveredAt" is null and $1) pending`, [!!liveGatewayConfig(runtimeEnv())]),
     workspace.query<{ at: string | null }>(`select ceil(extract(epoch from min(at))*1000)::bigint::text as at from (
-      select "createdAt" as at from mikka_governance_member_outbox where "deliveredAt" is null
+      ${MEMBER_OUTBOX_DUE_SQL}
       union all select "createdAt" from mikka_organization_policy_outbox where "deliveredAt" is null
       union all select e."expiresAt" from mikka_organization_audit_exports e left join mikka_organization_resource_policies p on p."organizationId"=e."organizationId" where not coalesce(p."legalHold",false)
       union all select date_trunc('hour',a.oldest+make_interval(days=>p."auditRetentionDays"),'UTC')+interval '1 hour'
