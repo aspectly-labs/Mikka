@@ -197,14 +197,20 @@ it('refuses a duplicate consume while the first claim is still pending', async (
   expect(f.start).toHaveBeenCalledTimes(1)
 })
 
-it('revocation stops the owned native group and its descendant while another run stays parked', async () => {
+it.each(['parked', 'stdin EOF'] as const)('revocation after %s stops the owned native group and its descendant while another run stays parked', async point => {
   const f = await fixture('descendant'), other = await fixture()
   await Promise.all([f.handle.ready, other.handle.ready])
   await f.wait(event => event.event === 'descendant')
+  if (point === 'stdin EOF') {
+    f.child().stdin!.end()
+    await f.wait(event => event.event === 'stdin_eof')
+    expect(f.child().exitCode).toBeNull(); expect(f.child().signalCode).toBeNull()
+  }
   f.revoke(); await f.handle.cancel()
   expect(readFileSync(join(f.dir, 'child-terminated'), 'utf8')).toBe('terminated')
   expect(f.child().exitCode !== null || f.child().signalCode !== null).toBe(true)
   expect(other.child().exitCode).toBeNull(); expect(other.child().signalCode).toBeNull()
   expect(other.handle.state).toBe('parked')
   expect(f.userFrames()).toHaveLength(0)
+  expect(other.userFrames()).toHaveLength(0)
 })

@@ -44,10 +44,15 @@ process.on('message', value => {
   if (value?.release === 'initialize') releaseInitialize?.()
   if (value?.release === 'claim') releaseClaim?.()
 })
-process.on('SIGTERM', () => {
-  if (descendant && descendant.exitCode === null) descendant.once('exit', () => process.exit(0))
-  else process.exit(0)
-})
+let waitingForDescendantExit = false
+const exitAfterDescendant = () => {
+  if (!descendant || descendant.exitCode !== null || descendant.signalCode !== null) process.exit(0)
+  if (!waitingForDescendantExit) {
+    waitingForDescendantExit = true
+    descendant.once('exit', () => process.exit(0))
+  }
+}
+process.on('SIGTERM', exitAfterDescendant)
 const lines = createInterface({ input: process.stdin })
 lines.on('line', async line => {
   const frame = JSON.parse(line)
@@ -101,7 +106,10 @@ lines.on('line', async line => {
     else reply()
   } else success(frame, {})
 })
-lines.once('close', () => process.exit(0))
+lines.once('close', () => {
+  emit({ event: 'stdin_eof' })
+  exitAfterDescendant()
+})
 emit({ event: 'spawn', cwd: process.cwd(), awaitingClaim: args.includes('--await-claim'),
   home: process.env.HOME, model: flag('--model'), append: flag('--append-system-prompt'),
   attribution: JSON.parse(flag('--settings') ?? '{}').attribution ?? null,
