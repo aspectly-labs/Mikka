@@ -227,3 +227,29 @@ test('review sending compiles in the actual browser graph and preserves workspac
     } finally { globalThis.fetch = fetchBefore }
   })
 })
+
+test('official builds compile @hosted/shared/hooks/use-feature-availability and swap both specifier and relative imports on desktop', async t => {
+  const fixture = await uiFixture({
+    'shared/hooks/use-feature-availability.ts': 'import "posthog-js"; export function useFeatureAvailability() { return "hosted-shared-posthog" }',
+    'shared/relative-consumer.ts': 'export { useFeatureAvailability as useRelativeFeature } from "./hooks/use-feature-availability"\n',
+    'routes/entry.tsx': 'import { useFeatureAvailability } from "@hosted/shared/hooks/use-feature-availability"\n'
+      + 'import { useRelativeFeature } from "@hosted/shared/relative-consumer"\n'
+      + 'import { listProjects } from "@/app/actions/projects"\n'
+      + 'export function Workspace() { return { useFeatureAvailability, useRelativeFeature, listProjects } }\n',
+  })
+  t.after(fixture.cleanup)
+  const overlay = fixture.overlay()
+  const relDir = relative(repository, fixture.dir).split(sep).join('/')
+  const consumer = 'export { Workspace } from "@hosted/routes/entry"'
+  const external = ['posthog-js', 'react', 'react/jsx-runtime', 'use-intl']
+
+  const webCompiled = await compile(consumer, 'web', external, overlay)
+  assert.ok(webCompiled.inventory.usedActions.includes('projects.listProjects'))
+  assert.ok(webCompiled.inventory.inputs.includes(`${relDir}/routes/entry.tsx`))
+  assert.ok(webCompiled.inventory.inputs.includes(`${relDir}/shared/hooks/use-feature-availability.ts`))
+
+  const desktopCompiled = await compile(consumer, 'desktop', external, overlay)
+  assert.ok(desktopCompiled.inventory.inputs.includes('apps/desktop/src/renderer/feature-availability.ts'))
+  assert.ok(!desktopCompiled.inventory.inputs.includes(`${relDir}/shared/hooks/use-feature-availability.ts`))
+  assert.doesNotMatch(desktopCompiled.code, /hosted-shared-posthog|posthog-js/)
+})

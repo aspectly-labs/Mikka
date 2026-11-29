@@ -78,15 +78,16 @@ function isLegacyShimRoot(candidate, checkoutRoot, coreRoot) {
     coreRoot,
     join(checkoutRoot, 'core'),
     join(checkoutRoot, 'web'),
+    join(checkoutRoot, 'slots'),
     join(checkoutRoot, 'components', 'mikka'),
   ].filter(Boolean)
   return roots.some(root => candidate.startsWith(`${root}${sep}`))
 }
 
 /**
- * When a legacy core/, web/, or components/mikka/ file is replaced by a pure re-export shim into ui/, shared/,
- * features/, or routes/ (mikka-hosted-ui#379), follow that shim so public policies and tests keep auditing the real
- * implementation without losing coverage or tripping stale-allowance checks.
+ * When a legacy core/, web/, slots/, or components/mikka/ file is replaced by a pure re-export shim into ui/,
+ * shared/, features/, or routes/ (mikka-hosted-ui#379), follow that shim so public policies and tests keep auditing
+ * the real implementation without losing coverage or tripping stale-allowance checks.
  */
 export function followLayerShim(candidate, checkoutRoot = officialCheckout, coreRoot = officialCore) {
   if (!checkoutRoot || !candidate || !candidate.startsWith(`${checkoutRoot}${sep}`)) return candidate
@@ -135,7 +136,7 @@ export function uiPath(file) {
   }
   const fallback = CORE_LAYER_FALLBACKS[rel] && resolveOfficialUiFile(CORE_LAYER_FALLBACKS[rel])
   if (fallback) return fallback
-  if (/^(?:ui|shared|features|routes|web|components\/mikka)\//.test(rel)) {
+  if (/^(?:ui|shared|features|routes|web|slots|components\/mikka)\//.test(rel)) {
     const direct = resolveOfficialUiFile([rel])
     if (direct) return direct
   }

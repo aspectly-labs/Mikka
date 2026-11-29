@@ -65,3 +65,32 @@ test('the scan follows the renderer graph and the helpers between a route and it
   assert.ok(!sites.has('/api/integrations/github/install'), 'links never reach the main process')
   assert.ok(!sites.has('/api/unused'))
 })
+
+test('desktop module walk swaps both web and shared use-feature-availability hooks while web keeps them', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'renderer-requests-feature-hook-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const hookFiles = {
+    'apps/frontend/src/index.ts': "import 'mikka:frontend-runtime'\nawait import('mikka:application')\n",
+    'apps/frontend/src/web/runtime.ts': 'export {}\n',
+    'apps/desktop/src/renderer/feature-availability.ts': "export const desktopHook = () => fetch('/api/desktop/flags')\n",
+    '.hosted-ui/core/renderer/installed-startup.ts': 'export {}\n',
+    '.hosted-ui/core/renderer/index.tsx': "import '@hosted/web/consumer'\nimport '@hosted/shared/consumer'\n",
+    '.hosted-ui/web/hooks/use-feature-availability.ts': "export const useFeatureAvailability = () => fetch('/api/web/legacy-flags')\n",
+    '.hosted-ui/web/consumer.ts': "import { useFeatureAvailability } from './hooks/use-feature-availability'\nexport { useFeatureAvailability }\n",
+    '.hosted-ui/shared/hooks/use-feature-availability.ts': "export const useFeatureAvailability = () => fetch('/api/web/shared-flags')\n",
+    '.hosted-ui/shared/consumer.ts': "import { useFeatureAvailability } from './hooks/use-feature-availability'\nexport { useFeatureAvailability }\n",
+  }
+  for (const [path, source] of Object.entries(hookFiles)) {
+    await mkdir(dirname(join(root, path)), { recursive: true })
+    await writeFile(join(root, path), source)
+  }
+  const desktopModules = rendererModules(root, { overlay: join(root, '.hosted-ui'), aliases: new Map(), overlayAliases: new Map(), target: 'desktop' })
+  assert.ok(desktopModules.has('apps/desktop/src/renderer/feature-availability.ts'))
+  assert.ok(!desktopModules.has('.hosted-ui/web/hooks/use-feature-availability.ts'))
+  assert.ok(!desktopModules.has('.hosted-ui/shared/hooks/use-feature-availability.ts'))
+
+  const webModules = rendererModules(root, { overlay: join(root, '.hosted-ui'), aliases: new Map(), overlayAliases: new Map(), target: 'web' })
+  assert.ok(webModules.has('.hosted-ui/web/hooks/use-feature-availability.ts'))
+  assert.ok(webModules.has('.hosted-ui/shared/hooks/use-feature-availability.ts'))
+  assert.ok(!webModules.has('apps/desktop/src/renderer/feature-availability.ts'))
+})

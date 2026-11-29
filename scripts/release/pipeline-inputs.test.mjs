@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { artifactFor, baselineOrigin, checkedRun, github, priorDeployment, readArtifactMembers, selectAutomaticCandidate, selectPipeline, selectPromotion, selectionError } from './pipeline-inputs.mjs'
+import { artifactFor, baselineOrigin, checkedRun, github, priorDeployment, readArtifactMembers, selectAutomaticCandidate, selectPipeline, selectPromotion, selectionDiagnostic, selectionError } from './pipeline-inputs.mjs'
 import { migrationRoots } from './migration-inputs.mjs'
 import { serviceDigest, serviceNames } from './service-builds.mjs'
 
@@ -660,6 +660,71 @@ test('selection failures report their pipeline code even when assert appends a d
   assert.equal(selectionError(new Error('pipeline_github_request_failed')), 'pipeline_github_request_failed')
   assert.equal(selectionError(new Error('The expression evaluated to a falsy value')), 'pipeline_selection_failed')
   assert.equal(selectionError('pipeline_not_an_error'), 'pipeline_selection_failed')
+})
+
+test('GitHub rejections retain a stable code and safe diagnostics through the policy cause', async t => {
+  let status = 404
+  t.mock.method(globalThis, 'fetch', async () => new Response('private response body', { status }))
+  const path = 'alexj11324/mikka-cloud/git/ref/heads/main'
+  for (status of [401, 403, 404, 500]) {
+    await assert.rejects(github(path + '?access_token=private-query#private-fragment', { token: 'private-token' }), error => {
+      assert.equal(selectionError(error), 'pipeline_github_request_rejected')
+      assert.equal(selectionDiagnostic(error), `pipeline_github_request_rejected status=${status} path=${path}`)
+      assert.equal(error.path, path)
+      return true
+    })
+  }
+  status = 403
+  const fixture = await automaticPromotion(t)
+  await assert.rejects(selectPromotion({ env: fixture.env, npmLatest: fixture.npmLatest,
+    api: path => path.startsWith('alexj11324/mikka-cloud/contents/')
+      ? github(path, { token: 'private-token' }) : fixture.api(path),
+  }), error => {
+    assert.equal(selectionError(error), 'pipeline_policy_unreadable')
+    assert.equal(selectionDiagnostic(error), 'pipeline_policy_unreadable (pipeline_github_request_rejected status=403'
+      + ' path=alexj11324/mikka-cloud/contents/docs/operations/releases/deploy-pipeline.json)')
+    assert.equal(selectionDiagnostic(new Error('pipeline_required_check_failed', { cause: error })),
+      'pipeline_required_check_failed (pipeline_github_request_rejected status=403'
+      + ' path=alexj11324/mikka-cloud/contents/docs/operations/releases/deploy-pipeline.json)')
+    return true
+  })
+  assert.equal(await fixture.read(), '', 'A refused promotion exports nothing to later steps')
+  assert.equal((await readdir(fixture.env.RUNNER_TEMP)).includes('deploy-production'), false)
+})
+
+test('selection diagnostics drop untrusted metadata and preserve existing refusal codes', () => {
+  const rejected = (status, path) => Object.assign(new Error('pipeline_github_request_rejected'), { status, path })
+  for (const path of ['https://private.invalid/token', 'other/Mikka/actions/runs/1', 'alexj11324/Mikka/private\n::error::secret',
+    'alexj11324/Mikka/%0Asecret', 'alexj11324/Mikka/' + 'a'.repeat(512), undefined]) {
+    assert.equal(selectionDiagnostic(rejected('403 private-token', path)), 'pipeline_github_request_rejected')
+  }
+  for (const status of [0, 200, 399, 600, 403.5, NaN, undefined])
+    assert.equal(selectionDiagnostic(rejected(status)), 'pipeline_github_request_rejected')
+  assert.equal(selectionDiagnostic(rejected(404, 'alexj11324/Mikka/actions/runs/1?private-query#private-fragment')),
+    'pipeline_github_request_rejected status=404 path=alexj11324/Mikka/actions/runs/1')
+  const refusal = new Error('pipeline_daemon_latest_behind', { cause: new Error('npm:latestUnreadable') })
+  assert.equal(selectionDiagnostic(refusal), 'pipeline_daemon_latest_behind (npm:latestUnreadable)')
+  const cycle = new Error('pipeline_policy_unreadable')
+  cycle.cause = cycle
+  assert.equal(selectionDiagnostic(cycle), 'pipeline_policy_unreadable')
+  assert.equal(selectionDiagnostic(new Error('private message', { cause: new Error('private cause') })), 'pipeline_selection_failed')
+})
+
+test('selector CLI prints the rejected request and fails without exporting deployment inputs', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-selection-rejection-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const fixture = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = async () => new Response('private response body', { status: 404 })")
+  const result = spawnSync(process.execPath, ['--import', fixture, 'scripts/release/pipeline-inputs.mjs'], {
+    cwd: new URL('../..', import.meta.url), encoding: 'utf8', timeout: 10_000,
+    env: { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id), GITHUB_REPOSITORY_OWNER_ID: '183887963',
+      GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', MIKKA_DEPLOYMENT_PHASE: 'pipeline-stage',
+      INPUT_RELEASE_RUN: '101', RUNNER_TEMP: directory, GITHUB_ENV: join(directory, 'env'),
+      GITHUB_OUTPUT: join(directory, 'output'), GH_TOKEN: 'private-token' },
+  })
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, 'pipeline_github_request_rejected status=404 path=alexj11324/Mikka/actions/runs/101\n')
+  assert.deepEqual(await readdir(directory), ['deploy-pipeline'])
 })
 
 function zipped(files) {

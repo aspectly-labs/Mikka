@@ -48,6 +48,7 @@ function attributes(records) {
   return Object.fromEntries(records.map(value => { const data = fields(value); return [string(first(data, 1)), any(first(data, 2))] }))
 }
 const allowed = new Set(['service.name', 'mikka.run_id', 'mikka.thread_id', 'mikka.task_id', 'mikka.task_number', 'mikka.workflow_run_id',
+  'mikka.ops.database_stage', 'mikka.ops.database_code',
   'mikka.harness', 'mikka.outcome', 'mikka.stage', 'mikka.status', 'mikka.error.code', 'mikka.error.detail', 'mikka.error.causes',
   'mikka.workflow', 'mikka.step', 'mikka.route', 'mikka.client_kind', 'mikka.ai.provider', 'mikka.ai.model', 'mikka.ai.operation',
   'mikka.ai.input_tokens', 'mikka.ai.output_tokens', 'mikka.ai.cache_read_tokens', 'mikka.ai.cache_write_tokens', 'mikka.ai.ttft_ms',

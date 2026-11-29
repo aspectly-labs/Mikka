@@ -5,6 +5,7 @@ import { SearchInputError } from '@/lib/issue-search'
 import { parseInput, UnsupportedSourceError } from '@/lib/federated-search/input'
 import { readSearchPage, SearchAccessError } from '@/lib/federated-search/store'
 import { pool } from '@/lib/db'
+import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
 import { z } from 'zod'
 import { defineRoute } from '@/lib/primitives/define-route'
 
@@ -24,6 +25,12 @@ async function handleGET(request: Request) {
     const workspaceId = params.get('workspaceId')
     if (!z.uuid().safeParse(workspaceId).success || !apiWorkspaceAllowed(session, workspaceId!))
       return RouteResponse.json({ error: 'searchAccessDenied' }, { status: 403, headers })
+    try {
+      await loadWorkspaceContext(workspaceId!, session.user)
+    } catch (error) {
+      if (error instanceof WorkspaceError) return RouteResponse.json({ error: 'searchAccessDenied' }, { status: 403, headers })
+      throw error
+    }
     const like = `%${q.replace(/[%_\\]/g, c => `\\${c}`)}%`
 
     if (type === 'task') {
@@ -34,7 +41,7 @@ async function handleGET(request: Request) {
     }
     if (type === 'bot') {
       const { rows } = await pool.query<{ id: string; name: string; publicRole: string }>(
-        `SELECT id,name,"publicRole" FROM bots WHERE "workspaceId"=$1 AND ($2='' OR name ILIKE $3 ESCAPE '\\' OR "slackAlias" ILIKE $3 ESCAPE '\\') ORDER BY name LIMIT 20`,
+        `SELECT id,name,"publicRole" FROM bots WHERE "workspaceId"=$1 AND "archivedAt" IS NULL AND ($2='' OR name ILIKE $3 ESCAPE '\\' OR alias ILIKE $3 ESCAPE '\\') ORDER BY name LIMIT 20`,
         [workspaceId, q, like])
       return RouteResponse.json({ type, items: rows.map(r => ({ type: 'bot', id: r.id, title: r.name, detail: r.publicRole || null })) }, { headers })
     }

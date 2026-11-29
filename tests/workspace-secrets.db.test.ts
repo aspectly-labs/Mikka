@@ -374,8 +374,8 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
     await store.createWorkspaceSecret(admin, third.id, { name: 'SHORT', kind: 'secret', value: 'abc1234', delivery: DIRECT })
     await store.createWorkspaceSecret(admin, third.id, { name: 'REGION', kind: 'env', value: 'us-east-1-long' })
     await store.createWorkspaceSecret(admin, third.id, { name: 'REPO_ONLY', kind: 'secret', value: 'repo-scoped-value', scope: { type: 'repository', repository: 'acme/app' } })
-    assert.deepEqual(await runtime.taskSecretEnv(third.id, null, off), {}, 'no encryption key: nothing injected')
-    assert.deepEqual(await runtime.taskSecretEnv(third.id, null, on), { DEPLOY_TOKEN: TOKEN, SHORT: 'abc1234', REGION: 'us-east-1-long' }, 'workspace-scoped values are injected; repo-scoped ones only for their repo')
+    assert.deepEqual((await runtime.taskSecretInjection(third.id, null, off)).env, {}, 'no encryption key: nothing injected')
+    assert.deepEqual((await runtime.taskSecretInjection(third.id, null, on)).env, { DEPLOY_TOKEN: TOKEN, SHORT: 'abc1234', REGION: 'us-east-1-long' }, 'workspace-scoped values are injected; repo-scoped ones only for their repo')
     const chunk = { type: 'text-delta', delta: `push ${TOKEN} b64=${Buffer.from(TOKEN).toString('base64')} short=abc1234 region=us-east-1-long`, nested: [{ url: `https://x/?t=${encodeURIComponent(TOKEN)}` }] }
     const offMask = await runtime.workspaceSecretMasker(third.id, off)
     // No encryption key: saved values are not masked (the base64 form stays), but a GitHub-token-shaped
@@ -391,7 +391,7 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
     assert.equal(otherMask(TOKEN), '[secret:github-token]', 'another workspace does not mask this one\'s values')
     assert.equal(otherMask(Buffer.from(TOKEN).toString('base64')), Buffer.from(TOKEN).toString('base64'), 'another workspace does not mask this one\'s values')
     assert.equal((await runtime.workspaceSecretMasker(null, on))('x'), 'x')
-    await assert.rejects(runtime.taskSecretEnv(third.id, null, { WORKSPACE_SECRETS_KEY: 'invalid' }), (error: unknown) => error instanceof e2b.E2BKeyError && error.code === 'e2b_unavailable')
+    await assert.rejects(runtime.taskSecretInjection(third.id, null, { WORKSPACE_SECRETS_KEY: 'invalid' }), (error: unknown) => error instanceof e2b.E2BKeyError && error.code === 'e2b_unavailable')
   })
 
   await t.test('4e3 task env: workspace + matching repo only, repo overrides, lowercase; masker covers repo secrets', async () => {
@@ -404,10 +404,10 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
     await store.createWorkspaceSecret(admin, w.id, { name: 'API_TOKEN', kind: 'secret', value: REPO_TOKEN, scope: { type: 'repository', repository: 'Acme/App' }, delivery: DIRECT })
     await store.createWorkspaceSecret(admin, w.id, { name: 'REPO_ENV', kind: 'env', value: 'repo-env', scope: { type: 'repository', repository: 'acme/app' } })
     await store.createWorkspaceSecret(admin, w.id, { name: 'OTHER', kind: 'secret', value: OTHER_TOKEN, scope: { type: 'repository', repository: 'acme/other' } })
-    assert.deepEqual(await runtime.taskSecretEnv(w.id, 'acme/app', off), {}, 'no encryption key: nothing')
-    assert.deepEqual(await runtime.taskSecretEnv(w.id, null, on), { API_TOKEN: 'workspace-api-token', REGION: 'ws-region' }, 'no repo: workspace only')
-    assert.deepEqual(await runtime.taskSecretEnv(w.id, 'ACME/App', on), { API_TOKEN: REPO_TOKEN, REGION: 'ws-region', REPO_ENV: 'repo-env' }, 'repo overrides workspace; case-insensitive; no other repo')
-    assert.deepEqual(await runtime.taskSecretEnv(w.id, 'acme/unknown', on), { API_TOKEN: 'workspace-api-token', REGION: 'ws-region' })
+    assert.deepEqual((await runtime.taskSecretInjection(w.id, 'acme/app', off)).env, {}, 'no encryption key: nothing')
+    assert.deepEqual((await runtime.taskSecretInjection(w.id, null, on)).env, { API_TOKEN: 'workspace-api-token', REGION: 'ws-region' }, 'no repo: workspace only')
+    assert.deepEqual((await runtime.taskSecretInjection(w.id, 'ACME/App', on)).env, { API_TOKEN: REPO_TOKEN, REGION: 'ws-region', REPO_ENV: 'repo-env' }, 'repo overrides workspace; case-insensitive; no other repo')
+    assert.deepEqual((await runtime.taskSecretInjection(w.id, 'acme/unknown', on)).env, { API_TOKEN: 'workspace-api-token', REGION: 'ws-region' })
     assert.deepEqual((await runtime.taskSecretInjection(w.id, 'acme/app', on)).secretNames.sort(), ['API_TOKEN'], 'only kind=secret names go to the daemon for masking; env vars are not listed')
     assert.deepEqual(await runtime.taskSecretInjection(w.id, 'acme/app', off), { env: {}, secretNames: [], protectedSecrets: [], unavailable: [] })
     assert.equal(runtime.remoteRepositoryRef('https://github.com/Acme/App.git'), 'acme/app')
@@ -575,7 +575,7 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
     assert.deepEqual(await runtime.maskForRun(run, out, on), { title: 'report [secret:API_TOKEN]', content: 'b64 [secret:API_TOKEN] env plain-env-value' }, 'kind=env never masked')
     assert.deepEqual(await runtime.maskForRun(localRun, out, on), out, 'a Personal run never reads the Team secret set')
     assert.deepEqual(await runtime.maskForRun(tokenOnlyRun, out, on), out, 'a token-only run cannot select Team secrets')
-    assert.equal(await runtime.maskForWorkspace(w.id, `x ${encodeURIComponent(TOKEN)}`, on), 'x [secret:API_TOKEN]')
+    assert.equal(await runtime.maskFor({ workspaceId: w.id }, `x ${encodeURIComponent(TOKEN)}`, on), 'x [secret:API_TOKEN]')
     const patch = Buffer.from(`--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-A=1\n+API_TOKEN=${TOKEN}\n`)
     const mask = await runtime.workspaceSecretMasker(w.id, on)
     const cp = maskCheckpoint({ patch, files: [{ path: 'a', preview: TOKEN }] }, mask)
