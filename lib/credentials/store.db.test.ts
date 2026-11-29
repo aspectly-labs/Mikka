@@ -238,6 +238,74 @@ test('real PostgreSQL: settings save a login without a browser, only for its own
     assert.deepEqual(audits.map(row => row.action), ['credential.created', 'credential.replaced', 'credential.replaced', 'credential.revoked', 'credential.replaced'])
     assert(audits.every(row => row.workspace === owner.workspaceId && row.target === saved.id))
     assert(!JSON.stringify(audits).includes(password) && !JSON.stringify(audits).includes(replacement))
+
+    // Both real writers queue behind the same native lock. Revocation was
+    // queued first, while replacement has already read the still-active id.
+    const blocker = await pool.connect()
+    const blockerPid = (await blocker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+    const waitForQueuedWriters = async (pid: number, count: number) => {
+      const deadline = Date.now() + 5000
+      for (;;) {
+        const waiting = (await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))', [pid])).rows[0].n
+        if (waiting >= count) return
+        assert(Date.now() < deadline, 'credential writers did not reach the native lock barrier')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
+    const origin = 'https://example.com'
+    const snapshot = (await pool.query('SELECT nonce,ciphertext FROM credential_secrets WHERE credential_id=$1', [saved.id])).rows[0]
+    await pool.query(`UPDATE browser_sessions SET expires_at=now()+interval '1 hour' WHERE credential_id=$1`, [saved.id])
+    const openLease = await store.lease(ownerBot, origin, browserTarget)
+    assert.equal(openLease.status, 'ready')
+    const generatedBefore = generated
+    let revocation: ReturnType<CredentialStore['remove']> | undefined
+    let lateReplacement: Promise<{ value?: unknown; error?: unknown }> | undefined
+    try {
+      await blocker.query('BEGIN')
+      await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`credentials:${owner.userId}:${origin}`])
+      revocation = store.remove(owner, origin, 'fixture-user')
+      await waitForQueuedWriters(blockerPid, 1)
+      lateReplacement = store.replacePassword(owner, saved.id, replacement).then(value => ({ value }), error => ({ error }))
+      await waitForQueuedWriters(blockerPid, 2)
+    } finally {
+      await blocker.query('ROLLBACK')
+      blocker.release()
+    }
+    assert.deepEqual(await revocation, { status: 'revoked' })
+    const rejected = await lateReplacement
+    assert(rejected?.error instanceof CredentialError && rejected.error.status === 404, 'a late password replacement must not reactivate a revoked login')
+    assert.equal(generated, generatedBefore, 'rejected replacement must not call KMS')
+    assert.deepEqual((await pool.query('SELECT nonce,ciphertext FROM credential_secrets WHERE credential_id=$1', [saved.id])).rows[0], snapshot)
+    assert.equal((await store.list(owner)).length, 0)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM browser_sessions WHERE expires_at>now()')).rows[0].n, 0)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM credential_fill_leases WHERE consumed_at IS NULL')).rows[0].n, 0)
+    assert.deepEqual((await pool.query('SELECT action FROM workspace_audit_events ORDER BY "createdAt",id')).rows.map(row => row.action), [...audits.map(row => row.action), 'credential.revoked'])
+
+    // An explicit add can still restore a saved login; an old id cannot
+    // instead write a different record re-created under the same site/account.
+    const addedAgain = await store.saveDirect(owner, { origin, username: 'fixture-user', password })
+    assert.equal(addedAgain.id, saved.id)
+    const replacementId = randomUUID()
+    const identityBlocker = await pool.connect()
+    const identityPid = (await identityBlocker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+    const generatedBeforeIdentityChange = generated
+    let staleIdWrite: Promise<{ value?: unknown; error?: unknown }> | undefined
+    try {
+      await identityBlocker.query('BEGIN')
+      await identityBlocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`credentials:${owner.userId}:${origin}`])
+      staleIdWrite = store.replacePassword(owner, saved.id, replacement).then(value => ({ value }), error => ({ error }))
+      await waitForQueuedWriters(identityPid, 1)
+      await identityBlocker.query('DELETE FROM credentials WHERE id=$1', [saved.id])
+      await identityBlocker.query('INSERT INTO credentials(id,user_id,origin,username) VALUES($1,$2,$3,$4)', [replacementId, owner.userId, origin, 'fixture-user'])
+      await identityBlocker.query('COMMIT')
+    } finally {
+      await identityBlocker.query('ROLLBACK')
+      identityBlocker.release()
+    }
+    const changedIdentity = await staleIdWrite
+    assert(changedIdentity?.error instanceof CredentialError && changedIdentity.error.status === 404, 'an old id must not update a same-name replacement record')
+    assert.equal(generated, generatedBeforeIdentityChange)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM credential_secrets WHERE credential_id=$1', [replacementId])).rows[0].n, 0)
   } finally {
     await pool.end()
     await admin.query(`DROP SCHEMA ${schema} CASCADE`)

@@ -1,4 +1,4 @@
-import type { ReviewBatchReceipt, TaskReviewNativeChecksRef, TaskReviewPullRef, TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
+import type { TaskReviewNativeChecksRef, TaskReviewPullRef, TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
 
 // The code review contract (#1722 backend, #1732 UI; decision 2026-11-08 「审阅」).
 // One set of types for the web, the hosted layer and iOS: every field ties to an
@@ -174,11 +174,9 @@ export type ReviewComment = { id: string; path: string; line: number; side: Revi
  * Idempotent (double click doesn't double send)". It becomes 「你：N 条评论」 in the task's conversation.
  */
 export type ReviewSubmission = {
-  /** The immutable source retained with this draft, never a fresh HEAD lookup. */
-  reviewRef: TaskReviewRef
   comments: ReviewComment[]
   note?: string
-  /** Check IDs from the frozen review; never client-supplied log text. */
+  /** Check ids (ReviewCheck.id) added with 附到评论; a check is never sent alone. */
   attachedChecks: string[]
   /** One per batch; a retry of the same batch reuses it. */
   idempotencyKey: string
@@ -186,26 +184,8 @@ export type ReviewSubmission = {
 
 export type ReviewDenial = { kind: 'denied'; reason: ReviewDenialReason; message: string | null }
 
-/** The canonical parent and child receipts may predate this request's key:
- * equivalent submissions reuse an existing durable delivery plan. */
-export type ReviewSendReceipt = {
-  submissionId: string
-  reviewRef: TaskReviewRef
-  agent: ReviewBatchReceipt
-  github: ReviewBatchReceipt | null
-  error?: string
-  reason?: 'github_permission'
-} & (
-  | { state: 'sent'; messageId: string; attempt: number }
-  | { state: 'pending' | 'partial' | 'rejected' | 'blocked'; messageId?: never; attempt?: never }
-)
-
-/** Only accepted required deliveries become sent. Every durable outcome keeps
- * its full receipt, including a GitHub permission refusal after preparation. */
-export type SendToAgentResult =
-  | { kind: 'sent'; messageId: string; attempt: number; receipt: ReviewSendReceipt & { state: 'sent' } }
-  | { kind: 'pending' | 'partial' | 'rejected' | 'blocked'; receipt: ReviewSendReceipt }
-  | (ReviewDenial & { receipt?: ReviewSendReceipt })
+/** The batch became a message, and the next attempt started on the same branch. */
+export type SendToAgentResult = { kind: 'sent'; messageId: string; attempt: number } | ReviewDenial
 
 /** 批准合并: with failing checks the server asks first (R7 「还有 1 项检查失败，确定合并？」); then R8 已合并. */
 export type MergeResult = { kind: 'needs_confirm'; failing: number } | { kind: 'merged' } | ReviewDenial

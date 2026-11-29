@@ -65,6 +65,7 @@ test('official pages preserve localization, credential referrer policy, raw-inde
   const current = await release.fetch(request('/mikka/en/sign-in', { headers: { 'sec-fetch-dest': 'document', cookie: 'mikka-locale=en; NEXT_LOCALE=en' } }), env)
   assert.deepEqual(current.headers.getSetCookie(), [], 'a browser holding both cookies gets no Set-Cookie')
   assert.equal(localized.headers.get('cache-control'), 'no-store')
+  assert.equal(localized.headers.get('permissions-policy'), 'camera=(), microphone=(self), geolocation=()')
   assert.equal((await release.fetch(request('/mikka/device'), env)).headers.get('referrer-policy'), 'no-referrer')
   for (const path of ['/mikka/index.html', '/mikka/%69ndex.html', '/mikka/.vite/manifest.json', '/mikka/renderer-manifest.json', '/mikka/_headers', '/outside/logo.svg']) {
     assert.equal((await release.fetch(request(path), env)).status, 404)
