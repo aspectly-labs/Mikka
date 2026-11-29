@@ -14,7 +14,7 @@ const snapshot = makeSnapshot('10000000-0000-4000-8000-000000000002', 1, DEFAULT
 const conversation: { summary: string | null; memory: string; messages: StoredMessage[] } = {
   summary: null, memory: 'Synthetic saved memory', messages: [{ position: 1, message: { role: 'user', content: 'Synthetic request' } }],
 }
-type Reader = 'execution' | 'personal' | 'github' | 'repositories' | 'profile'
+type Reader = 'execution' | 'personal' | 'github' | 'memory'
 function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })
@@ -35,7 +35,7 @@ const stub = (path: string, namedExports: Record<string, unknown>) => mock.modul
 
 stub('./store.ts', { loadProductPromptContext: async () => ({ ...conversation, personalInstructions: personal, memoryEnabled: true }), saveSummary: forbidden })
 stub('./prompt-context.ts', { loadProductPromptContext: async () => ({ ...conversation, personalInstructions: personal, memoryEnabled: true }) })
-stub('../profile/memory.ts', { memoryForBotPrompt: async () => '' })
+stub('../profile/memory.ts', { memoryForBotPrompt: async (...args: unknown[]) => { await enter('memory', args); return '' } })
 stub('./bot-instructions.ts', { botInstructions: forbidden })
 stub('./workspace-instructions.ts', { readWorkspaceInstructionsForBot: async (userId: string, botId: string) => {
   assert.equal(userId, owner); assert.equal(botId, bot)
@@ -47,10 +47,7 @@ stub('./personal-instructions.ts', { withPersonalInstructionText: async (...args
   if (denied) throw denied
   return instructionsWithPersonal(args[1] as string, args[2] as string)
 } })
-stub('./github-context.ts', { githubPromptContext: async (...args: unknown[]) => { await enter('github', args); return github },
-  // The turn asks which repositories this chat works in before reading the person's facts.
-  usedRepositoriesForBot: async (...args: unknown[]) => { await enter('repositories', args); return ['synthetic/repository'] } })
-stub('../profile/store.ts', { profilePromptSection: async (...args: unknown[]) => { await enter('profile', args); return '' } })
+stub('./github-context.ts', { githubPromptContext: async (...args: unknown[]) => { await enter('github', args); return github } })
 stub('./execution-context.ts', { executionContextParts: async (...args: unknown[]) => { await enter('execution', args); return facts } })
 stub('../personal-mailbox-config.ts', { personalMailboxEnabled: () => false })
 stub('../db/index.ts', { db: null, pool: null, withDatabaseClient: forbidden, withDatabaseTransaction: forbidden })
@@ -92,26 +89,23 @@ function expectedPrompt() {
 }
 
 test('all independent prompt reads start before any completes, keeping bytes, scope and one call each', async () => {
-  gates = { execution: deferred(), personal: deferred(), github: deferred() }
+  gates = { execution: deferred(), personal: deferred(), github: deferred(), memory: deferred() }
   const pending = composeEveInstructions(owner, bot, snapshot)
   await firstStarted.promise
   try {
-    // The old serial code starts only execution here. No sleeps or timing threshold.
-    // The profile read runs after these three, from the repositories this chat works in,
-    // so only the parallel set is asserted here against the gates.
-    assert.deepEqual(calls.map(call => call.reader).filter(reader => reader !== 'repositories' && reader !== 'profile'), ['execution', 'personal', 'github'])
+    // Every independent input starts while all four gates remain closed.
+    assert.deepEqual(calls.map(call => call.reader), ['execution', 'personal', 'github', 'memory'])
     assert.deepEqual(calls.find(call => call.reader === 'execution')?.args, [owner, bot])
     assert.deepEqual(calls.find(call => call.reader === 'github')?.args, [owner, { hosted: true, readOnly: false, effectiveTools: snapshot.effectiveTools }, undefined, undefined, bot])
     assert.deepEqual(calls.find(call => call.reader === 'personal')?.args, [owner, withCoordinatorPresentation(executionInstructions(snapshot)), personal, { servers: [], skills: [] }])
+    assert.deepEqual(calls.find(call => call.reader === 'memory')?.args, [owner, bot, true, undefined])
   } finally {
     // Complete in reverse order; assembly order and the cache boundary must not change.
-    gates.github!.resolve(); gates.personal!.resolve(); gates.execution!.resolve()
+    gates.memory!.resolve(); gates.github!.resolve(); gates.personal!.resolve(); gates.execution!.resolve()
     await pending
   }
   assert.deepEqual(await pending, expectedPrompt())
-  // Exactly five reads and no more: the three parallel context parts, then the
-  // repositories this chat works in, then what Mikka has learnt about the person.
-  assert.equal(calls.length, 5)
+  assert.equal(calls.length, 4, 'each context input has one reader')
 })
 
 test('a later turn reads current context again without caching or changing the frozen host', async () => {
@@ -122,10 +116,7 @@ test('a later turn reads current context again without caching or changing the f
   const second = await composeEveInstructions(owner, bot, snapshot)
   assert.deepEqual(second, expectedPrompt())
   assert.notEqual(second, first)
-  for (const reader of ['execution', 'personal', 'github'] as const) assert.equal(calls.filter(call => call.reader === reader).length, 2)
-  // What Mikka learnt about the person is re-read every turn too, never carried over.
-  assert.equal(calls.filter(call => call.reader === 'profile').length, 2)
-  assert.equal(calls.filter(call => call.reader === 'repositories').length, 2)
+  for (const reader of ['execution', 'personal', 'github', 'memory'] as const) assert.equal(calls.filter(call => call.reader === reader).length, 2)
 })
 
 test('an instruction read refusal is propagated unchanged without retry or a partial prompt', async () => {

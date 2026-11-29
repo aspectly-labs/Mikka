@@ -66,7 +66,6 @@ stub('./github-context.ts', {
   usedRepositoriesForBot: forbidden,
 })
 stub('../profile/memory.ts', { memoryForBotPrompt: forbidden })
-stub('../profile/store.ts', { profilePromptSection: forbidden })
 stub('../personal-mailbox-config.ts', { personalMailboxEnabled: () => false })
 stub('../db/index.ts', { db: null, pool: null, withDatabaseClient: forbidden, withDatabaseTransaction: forbidden })
 stub('../auth.ts', { auth: new Proxy({}, { get: forbidden }), authBaseURL: 'https://auth-fixture.example.invalid' })
