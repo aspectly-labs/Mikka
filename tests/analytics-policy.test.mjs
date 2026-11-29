@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { applicationPlugin } from '../apps/frontend/scripts/application-plugin.mjs'
 import { uiFixture } from '../apps/frontend/scripts/application-test-build.mjs'
-import { needsOfficialUi, readUi, uiExists } from '../scripts/official-ui-tree.mjs'
+import { needsOfficialUi, readUi, resolveOfficialUiFile, uiExists } from '../scripts/official-ui-tree.mjs'
 import { analyticsPath, redactReplayRequest, sanitizeAnalyticsEvent } from '../lib/analytics-policy.ts'
 import { safeLanding } from '../lib/first-touch.ts'
 import { computerAcceptancePreview, computerProductionEnabled, featureAvailability, gatedFeatureEnabled, gatedFeatures, killSwitches, proactiveFeatures, upcomingFeatures } from '../lib/feature-flags.ts'
@@ -298,8 +298,11 @@ test('the 电脑 tab has its own kill switch, apart from the cloud computer roll
   assert.notEqual(killSwitches.computerTab, gatedFeatures.cloudComputer.key)
   const desktopHook = readFileSync(new URL('../apps/desktop/src/renderer/feature-availability.ts', import.meta.url), 'utf8')
   assert.match(desktopHook, /export function useComputerTab\(\)[\s\S]*?killSwitches\.computerTab[\s\S]*?!== true/)
-  const webHookPath = new URL('../.hosted-ui/web/hooks/use-feature-availability.ts', import.meta.url)
-  if (existsSync(webHookPath)) {
+  const webHookPath = resolveOfficialUiFile([
+    'shared/hooks/use-feature-availability.ts',
+    'web/hooks/use-feature-availability.ts',
+  ])
+  if (webHookPath) {
     const webHook = readFileSync(webHookPath, 'utf8')
     assert.match(webHook, /export function useComputerTab\(\)[\s\S]*?killSwitches\.computerTab[\s\S]*?!== true/)
   }
@@ -335,10 +338,15 @@ test('the active Vite web entry initializes PostHog and the shared application m
 })
 
 test('the official interface never imports posthog-js statically and mounts the pageview tracker', { skip: needsOfficialUi }, () => {
-  // The interface lives in the official UI checkout (core/ and web/, decision 2026-11-24-1000-all-ui-in-hosted).
-  for (const file of ['components/posthog-analytics.tsx', 'hooks/use-feature-availability.ts', 'components/teams/team-form.tsx', 'hooks/settings/use-team-directory.ts']) {
-    const path = [file, `.hosted-ui/web/${file}`].find(uiExists)
-    if (path) assert.doesNotMatch(readUi(path), /from 'posthog-js'/, file)
+  // The interface lives in the official UI checkout (canonical 4-layer and legacy core/web, decision 2026-11-24-1000-all-ui-in-hosted).
+  for (const [label, candidates] of [
+    ['components/posthog-analytics.tsx', ['components/posthog-analytics.tsx']],
+    ['hooks/use-feature-availability.ts', ['shared/hooks/use-feature-availability.ts', 'web/hooks/use-feature-availability.ts', 'hooks/use-feature-availability.ts']],
+    ['components/teams/team-form.tsx', ['features/teams/team-form.tsx', 'web/components/teams/team-form.tsx', 'components/teams/team-form.tsx']],
+    ['hooks/settings/use-team-directory.ts', ['shared/hooks/settings/use-team-directory.ts', 'features/settings/use-team-directory.ts', 'web/hooks/settings/use-team-directory.ts', 'hooks/settings/use-team-directory.ts']],
+  ]) {
+    const path = candidates.find(uiExists)
+    if (path) assert.doesNotMatch(readUi(path), /from 'posthog-js'/, label)
   }
   assert.match(readUi('renderer/app.tsx'), /<PlatformExtras \/>/)
   assert.match(readUi('renderer/web/platform.tsx'), /posthogConfig\.token && <PostHogAnalytics \/>/)

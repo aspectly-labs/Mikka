@@ -19,6 +19,9 @@ export const ENTITY_LAYER_CANDIDATES = {
   'components/devices/use-device-actions.ts': ['features/devices/use-device-actions.ts'],
   'components/coordinator/conversation-panels.tsx': ['routes/conversation-panels.tsx', 'features/coordinator/conversation-panels.tsx'],
   'components/workspace/issue-workspace.tsx': ['routes/issue-workspace.tsx', 'features/workspace/issue-workspace.tsx'],
+  'hooks/use-inbox-count.ts': ['shared/hooks/use-inbox-count.ts', 'features/inbox/use-inbox-count.ts'],
+  'hooks/use-factory-questions.ts': ['shared/hooks/use-factory-questions.ts', 'features/factory/use-factory-questions.ts'],
+  'hooks/use-chat-composer.ts': ['shared/hooks/use-chat-composer.ts', 'features/chat/use-chat-composer.ts'],
 }
 
 export const resolveEntityFile = (file, root = '.') => {
@@ -87,6 +90,9 @@ const sharedHookOwners = new Map([
   ['useFactoryQuestions', 'hooks/use-factory-questions.ts'],
   ['useChatComposer', 'hooks/use-chat-composer.ts'],
 ])
+const sharedHookOwnerFiles = new Map(
+  [...sharedHookOwners].map(([name, file]) => [name, new Set([file, ...(ENTITY_LAYER_CANDIDATES[file] ?? [])])]),
+)
 const nativeDetailPath = /^apps\/mobile\/app\/(?:[^/]+\/)*\[[^/]+\](?:\/index)?\.tsx$/
 const nativeRoutes = new Map(entityContracts.flatMap(contract => (contract.routes ?? []).map(route => [route[0], route])))
 
@@ -139,7 +145,7 @@ export function auditEntityDetail(file, text) {
     const duplicate = taskController.test(entry.name) && !taskDetailFiles.has(file)
     const unregistered = !file.startsWith('lib/') && entry.exported && detailName.test(entry.name) && !registered.has(file + '#' + entry.name)
     const duplicateSharedHook = !file.startsWith('apps/mobile/') &&
-      sharedHookOwners.has(entry.name) && sharedHookOwners.get(entry.name) !== file
+      sharedHookOwners.has(entry.name) && !sharedHookOwnerFiles.get(entry.name).has(file)
     if (!duplicate && !unregistered && !duplicateSharedHook) continue
     const position = source.getLineAndCharacterOfPosition(entry.node.getStart(source))
     violations.push({ file, line: position.line + 1, column: position.character + 1,

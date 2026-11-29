@@ -26,6 +26,15 @@ export function visibleWorkspacePath(path: string): boolean {
   return path.split('/').every((part, index, parts) => !forbiddenPath.test(part) && !privateExtension.test(part) &&
     (!part.startsWith('.') || (index < parts.length - 1 ? safeDotdirs.has(part) : safeDotfiles.has(part) || safeDotdirs.has(part))))
 }
+export const WORKSPACE_ERROR_CODES = [
+  'workspace_not_found', 'workspace_machine_unavailable', 'workspace_checkout_unavailable',
+  'workspace_path_unavailable', 'workspace_version_conflict', 'workspace_limit_exceeded',
+  'workspace_request_expired', 'workspace_unsupported', 'workspace_invalid_request',
+] as const
+export type WorkspaceErrorCode = typeof WORKSPACE_ERROR_CODES[number]
+export const workspaceFailure = z.strictObject({ ok: z.literal(false), code: z.enum(WORKSPACE_ERROR_CODES) })
+export type WorkspaceFailure = z.infer<typeof workspaceFailure>
+
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 

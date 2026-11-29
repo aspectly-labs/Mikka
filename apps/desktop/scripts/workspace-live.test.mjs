@@ -90,7 +90,7 @@ const compiled = needsOfficialUi ? null : await build({
     }))
     builder.onResolve({ filter: /^mikka:platform$/ }, () => ({ path: resolve(official, 'platform.tsx') }))
     builder.onResolve({ filter: /.*/ }, args => fixtureModules.has(args.path) ? { path: args.path, namespace: 'live-fixture' } : undefined)
-    builder.onResolve({ filter: /^@hosted\/slots\/workspace-entry$/ }, args =>
+    builder.onResolve({ filter: /^(?:@hosted\/(?:slots|routes|features\/workspace)\/workspace-entry|\.\/workspace-entry)$/ }, args =>
       workspaceLoaders.has(args.importer) ? { path: 'workspace', namespace: 'live-fixture' } : undefined)
     builder.onResolve({ filter: /^@\/apps\/desktop\/src\/renderer\/(?:auth-client|open-settings)$/ }, args => ({ path: args.path.split('/').at(-1), namespace: 'live-fixture' }))
     builder.onResolve({ filter: /^\.\// }, args => {
