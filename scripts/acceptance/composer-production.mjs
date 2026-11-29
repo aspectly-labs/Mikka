@@ -248,6 +248,21 @@ async function rawUnauth(path, init = {}, fetchImpl = fetch) {
 
 const OPEN_POP_MENU = '.ui-ccc__menu[data-open="true"] .ui-ccc__menu-panel'
 
+export function evaluateP6MachineContract({
+  machineOptionsShapeOk,
+  invalidMachineRejected,
+  optionCount,
+  planCapWriteRejected,
+  machineDialogOk,
+}) {
+  return Boolean(
+    machineOptionsShapeOk
+      && invalidMachineRejected
+      && machineDialogOk
+      && (optionCount > 0 || planCapWriteRejected),
+  )
+}
+
 export function evaluateP7Pass({
   httpControlsOk,
   rpcControlsOk,
@@ -658,7 +673,7 @@ export async function runComposerAcceptance({
       const skillsBody = await skillsResp.json().catch(() => null)
       const skillsList = Array.isArray(skillsBody) ? skillsBody : Array.isArray(skillsBody?.skills) ? skillsBody.skills : null
       const skillsOk = skillsResp.status === 200 && skillsList !== null
-      const skillsCount = skillsList?.length ?? -1
+      const skillsCount = skillsList ? skillsList.filter(s => s?.enabled !== false).length : -1
 
       setStage('rest-mentions')
       const mentionsStatuses = {}
@@ -866,16 +881,26 @@ export async function runComposerAcceptance({
       const leakedDeferredRpc = DEFERRED_COMMANDS.filter(name => cmdNames.includes(name))
       const leakedBlockedRpc = BLOCKED_CLI_COMMANDS.filter(name => cmdNames.includes(name))
 
-      // /machine options + invalid size negative control
+      // /machine options + invalid size + plan-cap negative control
       setStage('machine-options')
       const machineOptions = await client.rpc('agents.getThreadMachineOptions', [{ issueId: eligibleThread.issueId, runId: eligibleThread.runId }])
-      const machineOptionsOk = Boolean(machineOptions?.current && Array.isArray(machineOptions?.options) && machineOptions.options.length > 0)
+      const machineOptionsShapeOk = typeof machineOptions?.current === 'string' && machineOptions.current.length > 0 && Array.isArray(machineOptions?.options)
+      const machineOptionCount = Array.isArray(machineOptions?.options) ? machineOptions.options.length : 0
       const invalidMachineResp = await rawRpc(client, 'agents.setThreadMachineSize', [{
         issueId: eligibleThread.issueId,
         runId: eligibleThread.runId,
         machineSize: 'invalid-size-3333',
       }])
       const invalidMachineRejected = invalidMachineResp.status === 400 || invalidMachineResp.body?.ok === false || Boolean(invalidMachineResp.body?.result?.error)
+      let planCapWriteRejected = false
+      if (machineOptionsShapeOk && machineOptionCount === 0) {
+        const cappedResp = await rawRpc(client, 'agents.setThreadMachineSize', [{
+          issueId: eligibleThread.issueId,
+          runId: eligibleThread.runId,
+          machineSize: machineOptions.current,
+        }])
+        planCapWriteRejected = cappedResp.status === 400 || cappedResp.body?.ok === false || Boolean(cappedResp.body?.result?.error)
+      }
 
       // /folder and /tags reversible round-trip + negative controls
       setStage('folder-tags')
@@ -930,6 +955,30 @@ export async function runComposerAcceptance({
       await editor.click()
       await page.keyboard.type('/')
       const domSlashNames = await readSlashMenuNames(page)
+
+      // Open /machine dialog locally (read-only) and verify either paid tiers or Free plan-cap notice
+      setStage('thread-machine-dialog')
+      await page.keyboard.type('machine')
+      await page.keyboard.press('Enter')
+      const machineDialog = page.locator('[role="dialog"]').first()
+      let machineDialogOk = false
+      if (await machineDialog.waitFor({ state: 'visible', timeout: 8_000 }).then(() => true, () => false)) {
+        if (machineOptionCount === 0) {
+          machineDialogOk = await machineDialog
+            .locator('[data-slot="machine-unavailable"]')
+            .filter({ hasText: 'Unavailable on this plan' })
+            .first()
+            .waitFor({ state: 'visible', timeout: 5_000 })
+            .then(() => true, () => false)
+        } else {
+          const firstRadio = machineDialog.locator('[role="radiogroup"] [role="radio"]').first()
+          const radioVisible = await firstRadio.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
+          const radioCount = await machineDialog.locator('[role="radiogroup"] [role="radio"]').count()
+          machineDialogOk = radioVisible && radioCount === machineOptionCount
+        }
+        await page.keyboard.press('Escape')
+        await machineDialog.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {})
+      }
       await clearEditor(page, editor)
 
       const eveOnlyCommands = ['reasoning', 'effort', 'fast', 'ultrafast', 'pro']
@@ -939,12 +988,18 @@ export async function runComposerAcceptance({
       const hasCodingCommandsDom = ['model', 'machine', 'folder', 'tags', 'fork', 'fork-summary', 'side', 'help'].every(
         name => domSlashNames.includes(name),
       )
+      const machineOptionsOk = evaluateP6MachineContract({
+        machineOptionsShapeOk,
+        invalidMachineRejected,
+        optionCount: machineOptionCount,
+        planCapWriteRejected,
+        machineDialogOk,
+      })
 
       const pass =
         leakedDeferredRpc.length === 0
         && leakedBlockedRpc.length === 0
         && machineOptionsOk
-        && invalidMachineRejected
         && over60FolderRejected
         && over60TagRejected
         && over20TagsRejected
@@ -960,7 +1015,10 @@ export async function runComposerAcceptance({
         pass,
         threadHash: sha(eligibleThread.runId).slice(0, 12),
         harness: eligibleThread.harness,
-        machineOptionCount: machineOptions?.options?.length ?? 0,
+        machineOptionCount,
+        machineOptionsShapeOk,
+        planCapWriteRejected,
+        machineDialogOk,
         machineOptionsOk,
         invalidMachineRejected,
         over60FolderRejected,
@@ -1196,10 +1254,15 @@ export async function runComposerAcceptance({
           mimeType: 'text/plain',
           buffer: Buffer.alloc(26 * 1024 * 1024, 0x61),
         })
-        const errBanner = page.locator('[data-slot="composer-upload-error"]').filter({ hasText: 'File exceeds 25 MB' }).first()
+        const errBanner = page
+          .locator('[data-slot="composer-upload-error"], .ui-th-uploads li[data-state="failed"]')
+          .filter({ hasText: 'File exceeds 25 MB' })
+          .first()
         oversizedErrorVisible = await errBanner.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
         oversizedRejectedClientSide = oversizedErrorVisible && uploadPosts === 0
-        const removeErrBtn = page.locator('[data-slot="composer-upload-remove"]').first()
+        const removeErrBtn = page
+          .locator('[data-slot="composer-upload-remove"], .ui-th-uploads li[data-state="failed"] button.ui-th-file__x')
+          .first()
         if (await removeErrBtn.isVisible().catch(() => false)) await removeErrBtn.click()
       } finally {
         page.off('request', onUploadReq)
