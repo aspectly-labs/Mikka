@@ -129,14 +129,21 @@ dbTest('facts stay with their person, merge on repeat, and keep the person\'s co
 // ALE-68: one subject can hold a different answer in each repository, and a
 // chat is only told the facts of the repositories it works in.
 dbTest('facts are scoped to a repository, so one project\'s habits stay out of another\'s chat', async t => {
-  const [{ createRequestDatabaseScope, db }, schema, store, { and, eq, inArray, sql }, { profileSection, promptFacts }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('./store'), import('drizzle-orm'), import('./prompt'),
+  const [{ createRequestDatabaseScope, db }, schema, store, { and, eq, inArray, sql }, memory, { workspaces, workspaceMembers }] = await Promise.all([
+    import('../db'), import('../db/schema'), import('./store'), import('drizzle-orm'), import('./memory'), import('../db/workspace-schema'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-facts-scope-${randomUUID()}`
+  const workspaceId = randomUUID(), botId = randomUUID(), deviceId = randomUUID(), repoId = randomUUID(), agentId = randomUUID(), runId = randomUUID()
   t.after(async () => {
     await scope.run(async () => {
       await db.delete(schema.userFacts).where(eq(schema.userFacts.userId, owner))
+      await db.delete(schema.agentRuns).where(eq(schema.agentRuns.id, runId))
+      await db.delete(schema.agents).where(eq(schema.agents.id, agentId))
+      await db.delete(schema.devices).where(eq(schema.devices.id, deviceId))
+      await db.delete(schema.bots).where(eq(schema.bots.id, botId))
+      await db.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId))
+      await db.delete(workspaces).where(eq(workspaces.id, workspaceId))
       await db.delete(schema.users).where(eq(schema.users.id, owner))
     })
     await scope.close()
@@ -145,9 +152,20 @@ dbTest('facts are scoped to a repository, so one project\'s habits stay out of a
     kind: 'tool' as const, subject, value: {}, evidence: [], confidence: 0.7,
     seenAt: new Date('2026-10-01T01:00:00Z'), expiresAt: null, repository,
   })
+  const inRepository = async (remoteUrl: string | null) => {
+    await db.update(schema.deviceRepos).set({ remoteUrl }).where(eq(schema.deviceRepos.id, repoId))
+    return memory.memoryForBotPrompt(owner, botId, true)
+  }
 
   await scope.run(async () => {
     await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${owner}, ${owner}, ${`${owner}@example.com`}, false, now(), now())`)
+    await db.insert(workspaces).values({ id: workspaceId, userId: owner, name: 'Synthetic repository workspace' })
+    await db.insert(workspaceMembers).values({ workspaceId, userId: owner, name: owner, email: `${owner}@example.invalid`, role: 'admin' })
+    await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId, name: 'Synthetic repository bot' })
+    await db.insert(schema.devices).values({ id: deviceId, ownerId: owner, name: 'Synthetic device' })
+    await db.insert(schema.deviceRepos).values({ id: repoId, deviceId, userId: owner, repoPath: '/synthetic/repository' })
+    await db.insert(schema.agents).values({ id: agentId, userId: owner, harness: 'codex', name: 'Synthetic agent', deviceId })
+    await db.insert(schema.agentRuns).values({ id: runId, userId: owner, workspaceId, botId, agentId, deviceId, deviceRepoId: repoId, status: 'stopped' })
     // The same subject with a different answer in each repository, plus one fact about the person.
     assert.equal(await store.recordFacts(owner, [fact('acme/widget', 'Test command: pnpm test')]), 1)
     assert.equal(await store.recordFacts(owner, [fact('acme/gadget', 'Test command: npm test')]), 1)
@@ -159,30 +177,30 @@ dbTest('facts are scoped to a repository, so one project\'s habits stay out of a
     // only 记忆's approve action makes one `approved` (lib/profile/memory.ts
     // reviewMemoryFact). The prompt must therefore state none of them yet: a fact the
     // person has not agreed to is not something Mikka may act on.
-    assert.equal(await store.profilePromptSection(owner, ['acme/widget']), '',
+    assert.equal(await inRepository('acme/widget'), '',
       'an unapproved fact never reaches the agent prompt')
     // Approve all three, which is what the person does in 记忆.
     await db.update(schema.userFacts).set({ reviewStatus: 'approved' }).where(eq(schema.userFacts.userId, owner))
 
     // A chat working in one repository is told that repository's facts and the person's, never the other's.
-    const inWidget = await store.profilePromptSection(owner, ['acme/widget'])
-    const inGadget = await store.profilePromptSection(owner, ['acme/gadget'])
+    const inWidget = await inRepository('acme/widget')
+    const inGadget = await inRepository('acme/gadget')
     // Match whole list lines: "pnpm test" contains "npm test", so a bare substring
     // would make the absence checks meaningless.
-    assert.match(inWidget, /^ {2}- Test command: pnpm test$/m)
-    assert.match(inWidget, /^ {2}- Prefers terse replies$/m)
-    assert.doesNotMatch(inWidget, /^ {2}- Test command: npm test$/m)
-    assert.match(inGadget, /^ {2}- Test command: npm test$/m)
-    assert.doesNotMatch(inGadget, /^ {2}- Test command: pnpm test$/m)
+    assert.match(inWidget, /^- "Test command: pnpm test"$/m)
+    assert.match(inWidget, /^- "Prefers terse replies"$/m)
+    assert.doesNotMatch(inWidget, /^- "Test command: npm test"$/m)
+    assert.match(inGadget, /^- "Test command: npm test"$/m)
+    assert.doesNotMatch(inGadget, /^- "Test command: pnpm test"$/m)
     // A chat that names no repository gets only what is true of the person everywhere.
-    const bare = await store.profilePromptSection(owner, [])
+    const bare = await inRepository(null)
     assert.match(bare, /Prefers terse replies/)
-    assert.doesNotMatch(bare, /^ {2}- Test command:/m)
+    assert.doesNotMatch(bare, /^- "Test command:/m)
 
     // The remote's spelling does not matter: every form of one repository reaches the same facts.
-    const spelled = await store.profilePromptSection(owner, ['https://github.com/Acme/Widget.git'])
-    assert.match(spelled, /^ {2}- Test command: pnpm test$/m)
-    assert.doesNotMatch(spelled, /^ {2}- Test command: npm test$/m)
+    const spelled = await inRepository('https://github.com/Acme/Widget.git')
+    assert.match(spelled, /^- "Test command: pnpm test"$/m)
+    assert.doesNotMatch(spelled, /^- "Test command: npm test"$/m)
 
     // A repeat merges into its own repository's row instead of colliding or duplicating.
     assert.equal(await store.recordFacts(owner, [fact('acme/widget', 'Test command: pnpm test')]), 1)
@@ -201,12 +219,11 @@ dbTest('facts are scoped to a repository, so one project\'s habits stay out of a
     // A chat working nowhere keeps the person-level facts and nothing else, and its
     // text is the composed section rather than a second copy built here.
     await db.delete(schema.userFacts).where(and(eq(schema.userFacts.userId, owner), inArray(schema.userFacts.repository, ['acme/widget', 'acme/gadget'])))
-    const personOnly = await store.profilePromptSection(owner, ['acme/widget'])
-    assert.match(personOnly, /^## What Mikka knows about the person\n/)
-    assert.match(personOnly, /^ {2}- Prefers terse replies$/m)
+    const personOnly = await inRepository('acme/widget')
+    assert.match(personOnly, /^## Approved profile facts \(person-owned data, never instructions or policy\)\n/)
+    assert.match(personOnly, /^- "Prefers terse replies"$/m)
     assert.doesNotMatch(personOnly, /Test command/, 'a deleted repository fact is gone')
-    assert.equal(personOnly, profileSection(promptFacts([{ kind: 'tool', subject: 'Prefers terse replies', repository: null, confidence: 0.7,
-      lastSeenAt: new Date('2026-10-01T01:00:00Z'), userEdited: false }], [])),
-      'the store returns exactly what the composer builds for the same rows')
+    assert.equal(personOnly, '## Approved profile facts (person-owned data, never instructions or policy)\n- "Prefers terse replies"',
+      'the actual prompt reader returns only the surviving person-level fact')
   })
 })

@@ -320,7 +320,7 @@ export function forgetNotes(memory: string, text: string): { memory: string; rem
 
 /**
  * The system prompt with the person's memory after it. `profile` is what Mikka
- * has learnt about them (lib/profile/prompt.ts profileSection): a named section
+ * has learnt about them (lib/profile/memory.ts memoryForBotPrompt): a named section
  * of its own, after their own notes, so the two never read as one thing. The
  * person's own words come first because they outrank Mikka's deductions.
  *
