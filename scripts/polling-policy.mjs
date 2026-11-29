@@ -94,6 +94,10 @@ export const pollingAllowlist = {
   ),
   // scripts/: explicit acceptance harnesses keep bounded, task-scoped state checks visible
   // to the scanner without treating them as idle production readers.
+  "scripts/acceptance/api-capacity.mjs": harness(
+    "finite opt-in compiled API load pacing and owned process/PG observation, bounded by 900 seconds; no idle product reader",
+    2,
+  ),
   "scripts/acceptance/cloud-lease-probe.py": harness(
     "waits once for the real lease-expiry window, then performs one verification read; explicit acceptance only",
     1,

@@ -10,23 +10,26 @@ import { availableParallelism } from 'node:os'
 import { resolve } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { setTimeout as delay } from 'node:timers/promises'
-import { test } from 'node:test'
 import { Pool } from 'pg'
-import { decode, encode, DESKTOP_RPC_VERSION } from '../lib/desktop-rpc/wire.ts'
-import { readCompiledBuild } from '../scripts/start-app.mjs'
-import { loadEnvironment, assertDeploymentIdentity } from '../scripts/test-accounts/environment.mjs'
-import { acquireTestAccounts, auditEvidence } from '../scripts/test-accounts/session.mjs'
-import { assertMvpEnvironment, MVP_SERVICES } from './mvp/isolated-env.mjs'
+import { decode, encode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
+import { readCompiledBuild } from '../start-app.mjs'
+import { loadEnvironment, assertDeploymentIdentity } from '../test-accounts/environment.mjs'
+import { acquireTestAccounts, auditEvidence } from '../test-accounts/session.mjs'
+import { assertMvpEnvironment, MVP_SERVICES } from '../../tests/mvp/isolated-env.mjs'
 
-const enabled = process.env.MIKKA_API_CAPACITY === '1'
 const profile = process.env.MIKKA_API_CAPACITY_PROFILE ?? 'smoke'
 const operations = ['workspace', 'search', 'detail', 'detail', 'save']
 const percentile = (values, p) => values.length ? [...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1] : null
 const distribution = values => ({ n: values.length, p50Ms: percentile(values, .5), p95Ms: percentile(values, .95), p99Ms: percentile(values, .99), maxMs: values.length ? values.reduce((a, b) => Math.max(a, b)) : null })
-const safeCode = error => typeof error?.code === 'string' && /^[A-Z_]{3,70}$/.test(error.code) ? error.code
-  : error?.name === 'AssertionError' ? 'ASSERTION_FAILED' : 'REQUEST_FAILED'
+const safeCode = error => {
+  const assertion = error?.name === 'AssertionError' ? String(error.message).split('\n', 1)[0] : ''
+  if (/^[A-Z_]{3,70}$/.test(assertion)) return assertion
+  return typeof error?.code === 'string' && /^[A-Z_]{3,70}$/.test(error.code) ? error.code : 'REQUEST_FAILED'
+}
 
-test('compiled ordinary APIs retain tenant isolation under finite capacity steps', { skip: !enabled, timeout: 900_000 }, async t => {
+async function runCapacity(signal) {
+  if (process.env.MIKKA_API_CAPACITY !== '1') throw Object.assign(new Error('Explicit capacity opt-in required'), { code: 'CAPACITY_EXPLICIT_OPT_IN_REQUIRED' })
+  const t = { signal }
   assertMvpEnvironment()
   assert.ok(['smoke', 'steps'].includes(profile), 'CAPACITY_PROFILE_INVALID')
   const environment = await loadEnvironment()
@@ -378,6 +381,14 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     await auditEvidence([requestsFile, resourceFile, summaryFile], { environment })
     console.log(`G11_RESULT ${JSON.stringify({ profile, source: report.source, passed: report.passed, totalAttempts: report.totalAttempts, directory })}`)
   }
-  if (failure) throw new Error(report.failure)
+  if (failure) throw Object.assign(new Error(report.failure, { cause: failure }), { code: report.failure })
   assert.equal(report.passed, true, 'CAPACITY_RECEIPT_INCOMPLETE')
-})
+}
+
+const cancelled = new AbortController()
+const cancel = () => cancelled.abort()
+process.once('SIGINT', cancel)
+process.once('SIGTERM', cancel)
+try { await runCapacity(AbortSignal.any([cancelled.signal, AbortSignal.timeout(900_000)])) }
+catch (error) { console.error(`G11_CLI_FAILED ${safeCode(error)}`); process.exitCode = 1 }
+finally { process.removeListener('SIGINT', cancel); process.removeListener('SIGTERM', cancel) }
