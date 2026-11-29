@@ -108,7 +108,9 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
       'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
     }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60_000) })
   } catch { throw new Error('pipeline_github_request_failed') }
-  if (!response.ok) throw Object.assign(new Error(`pipeline_github_request_rejected status=${response.status} path=${path}`), { status: response.status })
+  if (!response.ok) throw Object.assign(new Error('pipeline_github_request_rejected'), {
+    status: response.status, path: path.split(/[?#]/, 1)[0],
+  })
   return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
 }
 
@@ -595,6 +597,24 @@ export function refusalDetail(error) {
   return /^[A-Za-z][A-Za-z0-9_]*:[A-Za-z0-9_]+$/.test(cause) ? cause : ''
 }
 
+/** Keep selection codes stable; add only bounded request metadata to CLI failures, including wrapped causes. */
+export function selectionDiagnostic(error) {
+  const reason = selectionError(error)
+  const detail = refusalDetail(error)
+  const message = reason + (detail ? ` (${detail})` : '')
+  const seen = new Set()
+  for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
+    seen.add(cause)
+    if (selectionError(cause) !== 'pipeline_github_request_rejected') continue
+    const status = Number.isInteger(cause.status) && cause.status >= 400 && cause.status <= 599 ? ` status=${cause.status}` : ''
+    const path = typeof cause.path === 'string' ? cause.path.split(/[?#]/, 1)[0] : ''
+    const scopedPath = path.length <= 512 && /^alexj11324\/(?:Mikka|mikka-cloud)\/[A-Za-z0-9._/-]+$/.test(path) ? ` path=${path}` : ''
+    const request = 'pipeline_github_request_rejected' + status + scopedPath
+    return cause === error ? request : `${message} (${request})`
+  }
+  return message
+}
+
 /** The step-summary block for a held-back automatic promotion: why, and the exact dispatch that recovers it. */
 export function notReadySummary({ source, reason, detail, check }, runId) {
   const named = check ? `\`${check}\`` : 'the required check'
@@ -635,8 +655,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       + ` to dispatch pipeline-promote for this run once it is ready.`)
     console.log(JSON.stringify({ status: output.status, source: output.source }))
   } catch (error) {
-    const detail = refusalDetail(error)
-    console.error(selectionError(error) + (detail ? ` (${detail})` : ''))
+    console.error(selectionDiagnostic(error))
     process.exitCode = 1
   }
 }
