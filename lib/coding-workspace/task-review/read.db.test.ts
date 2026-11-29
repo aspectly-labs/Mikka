@@ -540,7 +540,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         }
         await insert(accepted(r, comments.slice(0, 1), 'later duplicate'))
         for (let index = 0; index < 48; index++) await insert(nativeBatchFixture(r.f.who, r.scope, r.frozen('agent', [], 'receipt ' + index)))
-        await readOnly(async () => {
+        const savedCursor = await readOnly(async () => {
           const a = await wire(r, { history: 'comments', path: 'alpha.txt' })
           assert.equal(a.status, 200, JSON.stringify(a.body)); assert.equal(a.body.comments.length, 100); assert.ok(a.body.nextCursor)
           const b = await wire(r, { history: 'comments', path: 'alpha.txt', cursor: a.body.nextCursor })
@@ -552,6 +552,17 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
           for (const query of [{ history: 'deliveries', cursor: a.body.nextCursor }, { history: 'comments', path: 'beta.txt', cursor: a.body.nextCursor },
             { history: 'comments', path: 'alpha.txt', sourceVersion: '0'.repeat(64), cursor: a.body.nextCursor }])
             assert.equal((await wire(r, query)).status, 409)
+          return a.body.nextCursor as string
+        })
+        const malformed = accepted(r, [r.comments[0]!], 'malformed selected-path history')
+        delete (malformed.input.agent!.comments[0] as { id?: string }).id
+        await insert(malformed)
+        await readOnly(async () => {
+          const statuses: number[] = []
+          for (const query of [{}, { cursor: savedCursor }])
+            statuses.push((await wire(r, { history: 'comments', path: 'alpha.txt', ...query })).status)
+          assert.deepEqual(statuses, [400, 400],
+            'a malformed selected-path comment cannot hide beyond the page limit or disappear behind a UUID cursor')
         })
       })
 

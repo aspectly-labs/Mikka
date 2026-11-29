@@ -39,6 +39,8 @@ async function nativeComments(tx: PoolClient, actor: ReviewActor, scope: ReviewS
     catch { throw conflict() }
     if (after.sourceDigest !== sourceDigest || after.revision !== board.revision) throw conflict()
   }
+  // Invalid IDs must reach the strict batch reader on every page, rather than
+  // sorting beyond the limit and disappearing behind a UUID cursor.
   const { rows } = await tx.query<{ batchId: string; commentId: string; author: string; sentAt: Date }>(`SELECT * FROM (
     SELECT DISTINCT ON (${jsonbTextSql('c', 'id')}) b.id AS "batchId",${jsonbSafeUuidSql('c', 'id')} AS "commentId",
       coalesce(u.name,b."userId") AS author,b."updatedAt" AS "sentAt"
@@ -48,7 +50,8 @@ async function nativeComments(tx: PoolClient, actor: ReviewActor, scope: ReviewS
       AND ${jsonbTextSql('b.input', 'sourceVersion')}=$2 AND ${jsonbTextSql('b.input', 'runId')}=$3 AND ${jsonbTextSql('b.input', 'repoId')}=$4
       AND ${jsonbTextSql("c->'anchor'", 'path')}=$5
     ORDER BY ${jsonbTextSql('c', 'id')},b."updatedAt",b.id
-  ) sent WHERE ($6::uuid IS NULL OR "commentId">$6::uuid) ORDER BY "commentId" LIMIT 101`,
+  ) sent WHERE ("commentId" IS NULL OR $6::uuid IS NULL OR "commentId">$6::uuid)
+    ORDER BY "commentId" NULLS FIRST LIMIT 101`,
   [scope.boardId, source.sourceVersion, source.nativeRef.runId, source.nativeRef.repoId, path, after?.id ?? null])
   const page = rows.slice(0, 100), ids = [...new Set(page.map(row => row.batchId))]
   // A 50-comment batch is transferred and checked once, not once per comment.
