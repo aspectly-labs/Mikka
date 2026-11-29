@@ -102,7 +102,7 @@ export async function readNativeGitHubFile(grant: GitHubPullGrant, reference: Ta
   sourceVersion: string, file: DiffFileMetadata, mask: Masker): Promise<NativeFilePatch> {
   if (reference.repositoryId !== grant.repositoryId) throw unavailable()
   const material = await fileMaterial(grant, file, reference)
-  if ('unavailable' in material) return { sourceVersion, file, format: material.unavailable, patch: null, hunks: [] }
+  if (material.unavailable !== undefined) return { sourceVersion, file, format: material.unavailable, patch: null, hunks: [] }
   return buildNativeGitHubFilePatch({ sourceVersion, file, ...material }, mask)
 }
 async function together<T>(promises: Promise<T>[]): Promise<T[]> {
@@ -280,7 +280,7 @@ export function githubDiffProvider(database: Pool, userId: string, signal?: Abor
       if (snapshot.pullRequest && (!snapshot.revision.headSha || !snapshot.pullRequest.baseSha)) throw unavailable()
       const material = await fileMaterial(grant, file, snapshot.pullRequest
         ? { number: snapshot.pullRequest.number, headSha: snapshot.revision.headSha!, baseSha: snapshot.pullRequest.baseSha! } : undefined)
-      if ('unavailable' in material) return empty(material.unavailable)
+      if (material.unavailable !== undefined) return empty(material.unavailable)
       const input = { snapshotId: snapshot.id, sourceVersion: snapshot.revision.version, file, before: material.before, after: material.after }
       return snapshot.pullRequest ? buildGitHubFilePatch({ ...input, nativePatch: material.nativePatch }, mask) : buildDiffFilePatch(input, mask)
     },
