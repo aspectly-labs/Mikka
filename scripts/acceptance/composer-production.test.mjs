@@ -14,6 +14,7 @@ import {
   rankCodingThreadCandidates,
   runComposerAcceptance,
   versionMatches,
+  withOversizedTempFile,
 } from './composer-production.mjs'
 
 const BUILD_SHA = '8015a59a4c8fd5a8475d16bfc9b1f73327233674'
@@ -202,5 +203,31 @@ test('evaluateP6MachineContract enforces non-vacuous dialog & write-cap checks f
   assert.equal(evaluateP6MachineContract({ ...planCapped, machineDialogOk: false }), false)
   assert.equal(evaluateP6MachineContract({ ...planCapped, machineOptionsShapeOk: false }), false)
 })
+
+test('withOversizedTempFile creates an exact-size sparse file and deletes temp dir on both return and throw', async () => {
+  const { stat } = await import('node:fs/promises')
+  const { dirname } = await import('node:path')
+  let capturedPath = ''
+  const observedSize = await withOversizedTempFile(26 * 1024 * 1024, async filePath => {
+    capturedPath = filePath
+    const info = await stat(filePath)
+    return info.size
+  })
+  assert.equal(observedSize, 26 * 1024 * 1024)
+  assert.ok(capturedPath.endsWith('/oversized-3333.txt'))
+  await assert.rejects(stat(capturedPath), { code: 'ENOENT' })
+  await assert.rejects(stat(dirname(capturedPath)), { code: 'ENOENT' })
+
+  let failedPath = ''
+  await assert.rejects(
+    withOversizedTempFile(1024, async filePath => {
+      failedPath = filePath
+      throw new Error('simulated_probe_error')
+    }),
+    /simulated_probe_error/,
+  )
+  await assert.rejects(stat(failedPath), { code: 'ENOENT' })
+})
+
 
 

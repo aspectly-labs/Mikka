@@ -8,7 +8,9 @@
  * and zero credentials/emails/cookies/raw IDs in logs or closed JSON reports.
  */
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   createSessionClient,
@@ -247,6 +249,18 @@ async function rawUnauth(path, init = {}, fetchImpl = fetch) {
 }
 
 const OPEN_POP_MENU = '.ui-ccc__menu[data-open="true"] .ui-ccc__menu-panel'
+
+export async function withOversizedTempFile(bytes, fn) {
+  const dir = await mkdtemp(join(tmpdir(), 'mikka-3333-upload-'))
+  const filePath = join(dir, 'oversized-3333.txt')
+  try {
+    await writeFile(filePath, '')
+    await truncate(filePath, bytes)
+    return await fn(filePath)
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+}
 
 export function evaluateP6MachineContract({
   machineOptionsShapeOk,
@@ -1243,22 +1257,26 @@ export async function runComposerAcceptance({
       let oversizedErrorVisible = false
       try {
         await page.goto(`${ORIGIN}/mikka/en`, { waitUntil: 'domcontentloaded' })
+        const coordinatorBtn = page.getByRole('button', { name: 'Coordinator', exact: true })
+          .or(page.getByRole('button', { name: 'Coordinator, working', exact: true }))
+        if (await coordinatorBtn.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false)) {
+          await coordinatorBtn.click()
+        }
         const composer = page.locator('[aria-label="Message composer"]').first()
         await composer.waitFor({ state: 'visible', timeout: 20_000 })
+        await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
         const fileInput = page
           .locator('[data-chat-composer-card] input[type="file"][accept*=".pdf"]:not([disabled]), input[type="file"][accept*=".pdf"]:not([disabled])')
           .first()
         await fileInput.waitFor({ state: 'attached', timeout: 15_000 })
-        await fileInput.setInputFiles({
-          name: 'oversized-3333.txt',
-          mimeType: 'text/plain',
-          buffer: Buffer.alloc(26 * 1024 * 1024, 0x61),
+        await withOversizedTempFile(26 * 1024 * 1024, async tmpFile => {
+          await fileInput.setInputFiles(tmpFile)
+          const errBanner = page
+            .locator('[data-slot="composer-upload-error"], .ui-th-uploads li[data-state="failed"]')
+            .filter({ hasText: 'File exceeds 25 MB' })
+            .first()
+          oversizedErrorVisible = await errBanner.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
         })
-        const errBanner = page
-          .locator('[data-slot="composer-upload-error"], .ui-th-uploads li[data-state="failed"]')
-          .filter({ hasText: 'File exceeds 25 MB' })
-          .first()
-        oversizedErrorVisible = await errBanner.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
         oversizedRejectedClientSide = oversizedErrorVisible && uploadPosts === 0
         const removeErrBtn = page
           .locator('[data-slot="composer-upload-remove"], .ui-th-uploads li[data-state="failed"] button.ui-th-file__x')
