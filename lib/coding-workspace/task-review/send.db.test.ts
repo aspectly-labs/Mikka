@@ -394,6 +394,11 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         await Promise.all(owners)
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
         assert.deepEqual(errors, []); assert.equal(owners.size, 0)
+        assert.equal(server.listening, false)
+        // Node can hide an after-hook error when the test body already failed.
+        // Emit this receipt only after the real listener and owners are closed.
+        context.diagnostic(JSON.stringify({ boundary: 'review-client-http-cleanup', case: context.name,
+          activeOwners: owners.size, errors: errors.length, listening: server.listening }))
       })
       const address = server.address(); assert.ok(address && typeof address !== 'string')
       const providerFetch = globalThis.fetch
