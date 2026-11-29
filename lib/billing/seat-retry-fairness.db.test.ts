@@ -81,8 +81,15 @@ test('billing recovery visits an unattempted account before failed accounts whos
     ids.push(ws.id)
     const suffix = ws.id.replaceAll('-', ''), subId = `sub_fairness_${suffix}`
     subscriptions.set(subId, { workspaceId: ws.id, itemId: `si_fairness_${suffix}`, quantity: 2, fail: index < 50 })
-    await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env, fetchImpl: http })
-    await workspace.workspaceDb.transaction(tx => enqueueBillingSeatSync(tx, ws.id, owner))
+    const eventId = `evt_${randomUUID()}`
+    await applyStripeEvent({ id: eventId, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env, fetchImpl: http })
+    const receipt = (await fixture.query('SELECT "seatObservation","deliveredAt" FROM billing_entitlement_outbox WHERE "eventId"=$1', [eventId])).rows[0]
+    assert.deepEqual(receipt.seatObservation, { priceId: env.STRIPE_TEAM_RESOURCE_PRICE_ID, quantity: 2 })
+    assert.notEqual(receipt.deliveredAt, null)
+    assert.equal((await fixture.query(`SELECT count(*)::int AS active FROM mikka_workspace_members WHERE "workspaceId"=$1 AND status='active'`, [ws.id])).rows[0].active, 1)
+    // The verified provider receipt creates the repair intent for this drift.
+    // Keep one group per account so this case still fills all 50 retry slots.
+    assert.equal((await fixture.query('SELECT count(*)::int AS pending FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "billingDeliveredAt" IS NULL', [ws.id])).rows[0].pending, 1)
     await fixture.query('UPDATE mikka_governance_member_outbox SET "createdAt"=$2 WHERE "workspaceId"=$1', [ws.id, new Date(946684800000 + index * 1000)])
   }
   const recover = () => promisify(execFile)(process.execPath, ['--import', './tests/support/server-only.mjs', '--import', 'tsx', '--input-type=module', '--eval', `
