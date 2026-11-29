@@ -246,15 +246,49 @@ async function rawUnauth(path, init = {}, fetchImpl = fetch) {
   }
 }
 
+const OPEN_POP_MENU = '.ui-ccc__menu[data-open="true"] .ui-ccc__menu-panel'
+
+export function evaluateP7Pass({
+  httpControlsOk,
+  rpcControlsOk,
+  codingMenuHasForkAndSide,
+  branchButtonVisible,
+  forkDialogOpenCancelOk,
+  forkMutationsSent,
+}) {
+  return Boolean(
+    httpControlsOk
+      && rpcControlsOk
+      && codingMenuHasForkAndSide
+      && branchButtonVisible
+      && forkDialogOpenCancelOk
+      && forkMutationsSent === 0,
+  )
+}
+
+export function rankCodingThreadCandidates(items) {
+  const valid = (Array.isArray(items) ? items : []).filter(
+    item => item?.kind === 'run' && UUID.test(item.id ?? '') && UUID.test(item.issueId ?? ''),
+  )
+  const score = item => {
+    const succeeded = item.runStatus === 'succeeded' || item.status === 'succeeded' ? 2 : 0
+    const hasPrompt = typeof item.asked === 'string' && item.asked.trim().length > 0 ? 1 : 0
+    return succeeded + hasPrompt
+  }
+  return [...valid].sort((a, b) => score(b) - score(a))
+}
+
 async function runRow(checks, id, fn) {
   const startedAt = new Date().toISOString()
+  let stage = 'init'
+  const setStage = next => { stage = next }
   try {
-    const detail = await fn()
+    const detail = await fn(setStage)
     const pass = detail?.pass !== false
     checks[id] = { status: pass ? 'pass' : 'fail', startedAt, finishedAt: new Date().toISOString(), ...detail }
   } catch (error) {
     const code = error instanceof ComposerAcceptanceError ? error.code : 'row_failed'
-    checks[id] = { status: 'fail', code, startedAt, finishedAt: new Date().toISOString() }
+    checks[id] = { status: 'fail', code, failedStage: stage, startedAt, finishedAt: new Date().toISOString() }
   }
 }
 
@@ -275,9 +309,12 @@ async function defaultBrowserFactory() {
 }
 
 async function readSlashMenuNames(page) {
-  const list = page.locator('[role="listbox"], [role="menu"]').last()
+  const list = page.locator(OPEN_POP_MENU).first()
   await list.waitFor({ state: 'visible', timeout: 10_000 })
-  const texts = await list.locator('[role="option"], [role="menuitem"]').allInnerTexts()
+  const nameNodes = list.locator('.ui-ccc__option-name')
+  const texts = (await nameNodes.count()) > 0
+    ? await nameNodes.allInnerTexts()
+    : await list.locator('[role="option"], [role="menuitem"]').allInnerTexts()
   return [...new Set(
     texts
       .map(text => text.trim().split(/\s+/)[0] ?? '')
@@ -408,7 +445,8 @@ export async function runComposerAcceptance({
     const { page } = browserSession
 
     // P2: Coordinator / menu, /help, placeholder, deferred absence, formatting toolbar (read-only)
-    await runRow(report.checks, 'P2', async () => {
+    await runRow(report.checks, 'P2', async setStage => {
+      setStage('rpc-bot-commands')
       const botCommands = await client.rpc('coordinator.getBotCommands', [null])
       const rpcNames = (botCommands?.commands ?? []).map(cmd => String(cmd.name).toLowerCase())
       const expectedEve = ['memory', 'compact', 'clear', 'schedules', 'subagents', 'web-search', 'dispatch', 'help', 'model', 'new']
@@ -416,16 +454,19 @@ export async function runComposerAcceptance({
       const leakedDeferredRpc = DEFERRED_COMMANDS.filter(name => rpcNames.includes(name))
       const leakedBlockedRpc = BLOCKED_CLI_COMMANDS.filter(name => rpcNames.includes(name))
 
+      setStage('nav-coordinator')
       const navResponse = await page.goto(`${ORIGIN}/mikka/en`, { waitUntil: 'domcontentloaded' })
       check(navResponse && navResponse.status() === 200, 'coordinator_nav_failed')
       browserSession.lastPagePermissionsPolicy = navResponse.headers()['permissions-policy'] ?? null
       check(!/\/sign-in/.test(page.url()), 'redirected_to_sign_in')
 
+      setStage('open-coordinator')
       const coordinatorBtn = page.getByRole('button', { name: 'Coordinator', exact: true })
         .or(page.getByRole('button', { name: 'Coordinator, working', exact: true }))
       await coordinatorBtn.waitFor({ state: 'visible', timeout: 20_000 })
       await coordinatorBtn.click()
 
+      setStage('wait-composer')
       const composer = page.locator('[aria-label="Message composer"]').first()
       await composer.waitFor({ state: 'visible', timeout: 20_000 })
       const editor = composer.locator('.ProseMirror[contenteditable="true"]').first()
@@ -444,6 +485,7 @@ export async function runComposerAcceptance({
       }
       page.on('request', onRequest)
       try {
+        setStage('slash-menu')
         await clearEditor(page, editor)
         await editor.click()
         await page.keyboard.type('/')
@@ -454,6 +496,7 @@ export async function runComposerAcceptance({
         const hasHelpInMenu = domSlashNames.includes('help')
 
         // Open /help locally (zero network send) and verify localized /memory description
+        setStage('help-dialog')
         await page.keyboard.type('help')
         await page.keyboard.press('Enter')
         const dialog = page.locator('[role="dialog"]').first()
@@ -464,13 +507,17 @@ export async function runComposerAcceptance({
         await dialog.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {})
 
         // Open Formatting toolbar from Add menu, test Bold + Inline code + javascript: rejection + https: apply
+        setStage('add-menu-formatting')
         const addBtn = composer.locator('button[aria-label="Add"], button[aria-label="Add attachment"]').first()
         await addBtn.click()
-        const formatItem = page.getByRole('menuitemcheckbox', { name: 'Formatting' })
-          .or(page.getByRole('menuitem', { name: 'Formatting' }))
-        await formatItem.first().waitFor({ state: 'visible', timeout: 5_000 })
-        await formatItem.first().click()
+        const formatItem = page
+          .locator(`${OPEN_POP_MENU} [role="menuitemcheckbox"], ${OPEN_POP_MENU} [role="menuitem"]`)
+          .filter({ hasText: 'Formatting' })
+          .first()
+        await formatItem.waitFor({ state: 'visible', timeout: 5_000 })
+        await formatItem.click()
 
+        setStage('formatting-toolbar')
         const toolbar = composer.locator('[data-slot="composer-formatting-toolbar"]').first()
         await toolbar.waitFor({ state: 'visible', timeout: 5_000 })
         await clearEditor(page, editor)
@@ -482,6 +529,11 @@ export async function runComposerAcceptance({
         await toolbar.locator('button[aria-label="Inline code"]').click()
         const codeApplied = (await editor.locator('code').count()) > 0
 
+        setStage('formatting-link')
+        await clearEditor(page, editor)
+        await editor.click()
+        await page.keyboard.type('example')
+        await page.keyboard.press('ControlOrMeta+A')
         await toolbar.locator('button[aria-label="Link"]').click()
         const linkInput = toolbar.locator('input[aria-label="Link"]').first()
         await linkInput.waitFor({ state: 'visible', timeout: 5_000 })
@@ -588,7 +640,8 @@ export async function runComposerAcceptance({
     })
 
     // P4: Mentions (@ 7 kinds, # Slack lazy-load, $ skills)
-    await runRow(report.checks, 'P4', async () => {
+    await runRow(report.checks, 'P4', async setStage => {
+      setStage('rpc-references')
       const kindCounts = {}
       let all7KindsOk = true
       for (const kind of REFERENCE_KINDS) {
@@ -597,13 +650,17 @@ export async function runComposerAcceptance({
         kindCounts[kind] = Array.isArray(items) ? items.length : -1
       }
 
+      setStage('rpc-slack-skills')
       const slack = await client.rpc('task-runs.listComposerSlackChannels', [workspaceId])
       const slackShapeOk = typeof slack?.connected === 'boolean' && Array.isArray(slack?.channels)
 
       const skillsResp = await client.request('/api/skills')
       const skillsBody = await skillsResp.json().catch(() => null)
-      const skillsOk = skillsResp.status === 200 && (Array.isArray(skillsBody) || Array.isArray(skillsBody?.skills))
+      const skillsList = Array.isArray(skillsBody) ? skillsBody : Array.isArray(skillsBody?.skills) ? skillsBody.skills : null
+      const skillsOk = skillsResp.status === 200 && skillsList !== null
+      const skillsCount = skillsList?.length ?? -1
 
+      setStage('rest-mentions')
       const mentionsStatuses = {}
       for (const type of ['task', 'bot', 'thread', 'pr', 'file']) {
         const resp = await client.request(`/api/mentions?workspaceId=${workspaceId}&type=${type}&q=`)
@@ -615,12 +672,13 @@ export async function runComposerAcceptance({
       const mentionsUnsupported400 = unsupportedMention.status === 400 && unsupportedBody?.error === 'searchInvalidParam'
 
       // Browser checks on Coordinator composer
+      setStage('browser-mentions')
       const composer = page.locator('[aria-label="Message composer"]').first()
       const editor = composer.locator('.ProseMirror[contenteditable="true"]').first()
       await clearEditor(page, editor)
       await editor.click()
       await page.keyboard.type('@')
-      const mentionMenu = page.locator('[role="listbox"], [role="menu"]').last()
+      const mentionMenu = page.locator(OPEN_POP_MENU).first()
       const atOpensPicker = await mentionMenu.waitFor({ state: 'visible', timeout: 8_000 }).then(() => true, () => false)
       await page.keyboard.press('Escape')
 
@@ -628,6 +686,7 @@ export async function runComposerAcceptance({
       await editor.click()
       await page.keyboard.type('hello $')
       const dollarPickerSettled = await mentionMenu.waitFor({ state: 'visible', timeout: 4_000 }).then(() => true, () => false)
+      const dollarPickerContractOk = skillsCount === 0 || dollarPickerSettled
       await page.keyboard.press('Escape')
 
       await clearEditor(page, editor)
@@ -654,6 +713,7 @@ export async function runComposerAcceptance({
         && mentionsSupportedOk
         && mentionsUnsupported400
         && atOpensPicker
+        && dollarPickerContractOk
         && hashContractOk
 
       return {
@@ -663,10 +723,12 @@ export async function runComposerAcceptance({
         slackConnected: slack?.connected ?? null,
         slackChannelCount: Array.isArray(slack?.channels) ? slack.channels.length : -1,
         skillsOk,
+        skillsCount,
         mentionsStatuses,
         mentionsUnsupported400,
         atOpensPicker,
         dollarPickerOpened: dollarPickerSettled,
+        dollarPickerContractOk,
         hashContractOk,
       }
     })
@@ -776,11 +838,10 @@ export async function runComposerAcceptance({
 
     // P6: Coding thread Composer controls (/model, /machine, /folder, /tags, no Eve bleed)
     let eligibleThread = null
-    await runRow(report.checks, 'P6', async () => {
+    await runRow(report.checks, 'P6', async setStage => {
+      setStage('thread-discovery')
       const directory = await client.rpc('task-runs.listConversations', [{ state: 'idle', archived: false }])
-      const candidates = (directory?.items ?? []).filter(
-        item => item?.kind === 'run' && UUID.test(item.id ?? '') && UUID.test(item.issueId ?? ''),
-      )
+      const candidates = rankCodingThreadCandidates(directory?.items)
 
       let threadCommands = null
       for (const candidate of candidates.slice(0, 12)) {
@@ -806,6 +867,7 @@ export async function runComposerAcceptance({
       const leakedBlockedRpc = BLOCKED_CLI_COMMANDS.filter(name => cmdNames.includes(name))
 
       // /machine options + invalid size negative control
+      setStage('machine-options')
       const machineOptions = await client.rpc('agents.getThreadMachineOptions', [{ issueId: eligibleThread.issueId, runId: eligibleThread.runId }])
       const machineOptionsOk = Boolean(machineOptions?.current && Array.isArray(machineOptions?.options) && machineOptions.options.length > 0)
       const invalidMachineResp = await rawRpc(client, 'agents.setThreadMachineSize', [{
@@ -816,6 +878,7 @@ export async function runComposerAcceptance({
       const invalidMachineRejected = invalidMachineResp.status === 400 || invalidMachineResp.body?.ok === false || Boolean(invalidMachineResp.body?.result?.error)
 
       // /folder and /tags reversible round-trip + negative controls
+      setStage('folder-tags')
       const origFolderRes = await client.rpc('task-runs.threadFolder', [eligibleThread.runId])
       const origTagsRes = await client.rpc('task-runs.threadTags', [eligibleThread.runId])
       const origFolder = origFolderRes?.folder ?? null
@@ -854,12 +917,15 @@ export async function runComposerAcceptance({
         threadSnapshot = null
       }
 
-      // Browser coding-thread composer check
-      await page.goto(`${ORIGIN}/mikka/en/threads/${eligibleThread.runId}`, { waitUntil: 'domcontentloaded' })
+      // Browser coding-thread composer check (?mainThread= mounts ThreadColumn directly in main pane)
+      setStage('nav-thread')
+      await page.goto(`${ORIGIN}/mikka/en?mainThread=${eligibleThread.runId}`, { waitUntil: 'domcontentloaded' })
+      setStage('thread-composer')
       const composer = page.locator('[aria-label="Message composer"]').first()
       await composer.waitFor({ state: 'visible', timeout: 20_000 })
       const editor = composer.locator('.ProseMirror[contenteditable="true"]').first()
       await editor.waitFor({ state: 'visible', timeout: 15_000 })
+      setStage('thread-slash-menu')
       await clearEditor(page, editor)
       await editor.click()
       await page.keyboard.type('/')
@@ -903,6 +969,7 @@ export async function runComposerAcceptance({
         folderRoundTripOk,
         tagsRoundTripOk,
         metadataRestoredOk,
+        domSlashCount: domSlashNames.length,
         hasCodingCommandsDom,
         leakedEveDom,
         leakedDeferredRpc,
@@ -913,7 +980,8 @@ export async function runComposerAcceptance({
     })
 
     // P7: Fork & Side thread — strictly non-mutating negative/read-only controls
-    await runRow(report.checks, 'P7', async () => {
+    await runRow(report.checks, 'P7', async setStage => {
+      setStage('http-fork-side')
       const forkBadUuid = await client.request('/api/threads/not-a-uuid/fork', jsonPost({ mode: 'full' }))
       const forkBadOrigin = await client.request(`/api/threads/${MISSING_UUID}/fork`, {
         method: 'POST',
@@ -941,6 +1009,7 @@ export async function runComposerAcceptance({
       })
       const sideMissing = await client.request(`/api/threads/${MISSING_UUID}/side-threads`, jsonPost({}))
 
+      setStage('rpc-fork-side')
       const rpcForkMissing = await rawRpc(client, 'task-runs.forkThreadFrom', [{
         runId: MISSING_UUID,
         mode: 'full',
@@ -959,6 +1028,7 @@ export async function runComposerAcceptance({
       }])
 
       // Browser read-only check on the coding thread already open from P6
+      setStage('browser-branch-dialog')
       let forkMutationsSent = 0
       const onForkReq = req => {
         if (req.method() === 'POST' && (req.url().includes('/fork') || req.url().includes('/side-threads'))) forkMutationsSent++
@@ -967,15 +1037,12 @@ export async function runComposerAcceptance({
       let branchButtonVisible = false
       let forkDialogOpenCancelOk = false
       try {
-        const branchBtn = page.locator('button[aria-label="Branch from here"], button[data-tooltip="Branch from here"]').first()
-        branchButtonVisible = await branchBtn.isVisible().catch(() => false)
-        if (!branchButtonVisible) {
-          // Hover over last assistant message to reveal non-latest action rows if needed
-          const msg = page.locator('main article, main [data-role="assistant"]').last()
-          if (await msg.isVisible().catch(() => false)) {
-            await msg.hover().catch(() => {})
-            branchButtonVisible = await branchBtn.isVisible().catch(() => false)
-          }
+        const branchBtn = page.locator('button[aria-label="Branch from here"]').last()
+        branchButtonVisible = await branchBtn.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
+        if (!branchButtonVisible && (await branchBtn.count()) > 0) {
+          await branchBtn.scrollIntoViewIfNeeded().catch(() => {})
+          await branchBtn.hover({ force: true }).catch(() => {})
+          branchButtonVisible = await branchBtn.isVisible().catch(() => false)
         }
         if (branchButtonVisible) {
           await branchBtn.click()
@@ -985,8 +1052,6 @@ export async function runComposerAcceptance({
             await page.keyboard.press('Escape')
             forkDialogOpenCancelOk = await dialog.waitFor({ state: 'hidden', timeout: 5_000 }).then(() => true, () => false)
           }
-        } else {
-          forkDialogOpenCancelOk = true
         }
       } finally {
         page.off('request', onForkReq)
@@ -1006,11 +1071,21 @@ export async function runComposerAcceptance({
         (rpcForkMissing.body?.ok === false || Boolean(rpcForkMissing.body?.result?.error))
         && (rpcBtwMissing.body?.ok === false || Boolean(rpcBtwMissing.body?.result?.error))
         && (rpcBtwEmpty.status === 400 || rpcBtwEmpty.body?.ok === false || Boolean(rpcBtwEmpty.body?.result?.error))
-
-      return {
-        pass: httpControlsOk && rpcControlsOk && forkDialogOpenCancelOk && forkMutationsSent === 0,
+      const codingMenuHasForkAndSide = report.checks.P6?.hasCodingCommandsDom === true
+      const pass = evaluateP7Pass({
         httpControlsOk,
         rpcControlsOk,
+        codingMenuHasForkAndSide,
+        branchButtonVisible,
+        forkDialogOpenCancelOk,
+        forkMutationsSent,
+      })
+
+      return {
+        pass,
+        httpControlsOk,
+        rpcControlsOk,
+        codingMenuHasForkAndSide,
         branchButtonVisible,
         forkDialogOpenCancelOk,
         forkMutationsSent,
@@ -1052,7 +1127,8 @@ export async function runComposerAcceptance({
     })
 
     // P9: Security & negative controls (unauth REST + RPC + 26 MiB client rejection)
-    await runRow(report.checks, 'P9', async () => {
+    await runRow(report.checks, 'P9', async setStage => {
+      setStage('unauth-rest')
       const restProbes = [
         ['chatDictation', '/mikka/api/chat/dictation', { method: 'POST', headers: { 'content-type': 'audio/webm' }, body: new Uint8Array([1]) }],
         ['tasksDictation', '/mikka/api/tasks/dictation', { method: 'POST', headers: { 'content-type': 'audio/webm' }, body: new Uint8Array([1]) }],
@@ -1073,6 +1149,7 @@ export async function runComposerAcceptance({
         restResults[label] = { status: res.status, ok }
       }
 
+      setStage('unauth-rpc')
       const rpcActions = [
         ['coordinator.getBotCommands', [null]],
         ['agents.getThreadCommands', [{ issueId: null, runId: MISSING_UUID }]],
@@ -1097,29 +1174,33 @@ export async function runComposerAcceptance({
       }, fetchImpl)
       const rpcHeaderGuard403 = rpcMissingHeader.status === 403 && rpcMissingHeader.error === 'desktop_rpc_request_invalid'
 
-      // Browser synthetic 26 MiB file input check (25 MB x 10 cap intact, zero upload network call)
+      // Browser synthetic 26 MiB file input check on Coordinator composer (25 MB x 10 cap intact, zero upload network call)
+      setStage('oversized-file-check')
       let uploadPosts = 0
       const onUploadReq = req => {
         if (req.method() === 'POST' && /\/attachments|\/upload/i.test(req.url())) uploadPosts++
       }
       page.on('request', onUploadReq)
       let oversizedRejectedClientSide = false
+      let oversizedErrorVisible = false
       try {
-        const fileInput = page.locator('input[type="file"]').first()
-        if ((await fileInput.count()) > 0) {
-          oversizedRejectedClientSide = await page.evaluate(() => {
-            const input = document.querySelector('input[type="file"]')
-            if (!input) return false
-            const dt = new DataTransfer()
-            const big = new File([new Uint8Array(26 * 1024 * 1024)], 'oversized-3333.bin', { type: 'application/octet-stream' })
-            dt.items.add(big)
-            Object.defineProperty(input, 'files', { value: dt.files, configurable: true })
-            input.dispatchEvent(new Event('change', { bubbles: true }))
-            return true
-          })
-          await page.waitForTimeout(500)
-          oversizedRejectedClientSide = oversizedRejectedClientSide && uploadPosts === 0
-        }
+        await page.goto(`${ORIGIN}/mikka/en`, { waitUntil: 'domcontentloaded' })
+        const composer = page.locator('[aria-label="Message composer"]').first()
+        await composer.waitFor({ state: 'visible', timeout: 20_000 })
+        const fileInput = page
+          .locator('[data-chat-composer-card] input[type="file"][accept*=".pdf"]:not([disabled]), input[type="file"][accept*=".pdf"]:not([disabled])')
+          .first()
+        await fileInput.waitFor({ state: 'attached', timeout: 15_000 })
+        await fileInput.setInputFiles({
+          name: 'oversized-3333.txt',
+          mimeType: 'text/plain',
+          buffer: Buffer.alloc(26 * 1024 * 1024, 0x61),
+        })
+        const errBanner = page.locator('[data-slot="composer-upload-error"]').filter({ hasText: 'File exceeds 25 MB' }).first()
+        oversizedErrorVisible = await errBanner.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
+        oversizedRejectedClientSide = oversizedErrorVisible && uploadPosts === 0
+        const removeErrBtn = page.locator('[data-slot="composer-upload-remove"]').first()
+        if (await removeErrBtn.isVisible().catch(() => false)) await removeErrBtn.click()
       } finally {
         page.off('request', onUploadReq)
       }
@@ -1130,6 +1211,7 @@ export async function runComposerAcceptance({
         restResults,
         rpcAuth401AllOk,
         rpcHeaderGuard403,
+        oversizedErrorVisible,
         oversizedRejectedClientSide,
         uploadPosts,
       }
