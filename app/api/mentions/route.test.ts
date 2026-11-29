@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
+import { getTableColumns } from 'drizzle-orm'
+import { bots } from '@/lib/db/schema'
 
 class FakeWorkspaceError extends Error {
   constructor(readonly code = 'workspaceAccessDenied') {
@@ -91,6 +93,14 @@ test('mentions allows active workspace member bot search and returns scoped rows
   })
   assert.equal(queries.length, 1)
   assert.equal(queries[0]!.params[0], OWNED_WS)
+  const botColumns = new Set(Object.values(getTableColumns(bots)).map(column => column.name))
+  for (const col of ['id', 'name', 'publicRole', 'workspaceId', 'archivedAt', 'alias']) {
+    assert.ok(botColumns.has(col), `expected bots.${col} column in schema`)
+  }
+  assert.equal(botColumns.has('slackAlias'), false, 'bots schema does not define slackAlias')
+  assert.doesNotMatch(queries[0]!.sql, /slackAlias/i, 'bots table has no slackAlias column; must query alias')
+  assert.match(queries[0]!.sql, /\balias ILIKE \$3\b/, 'bot mention search must filter against bots.alias')
+  assert.match(queries[0]!.sql, /"archivedAt" IS NULL/, 'bot mention search must exclude archived bots')
 
   queries.length = 0
   tokenWorkspaceId = FOREIGN_WS
