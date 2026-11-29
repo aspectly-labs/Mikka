@@ -241,6 +241,10 @@ jobs:
 
   daemon-checks:
     name: Daemon checks
+    permissions:
+      contents: read
+      issues: read
+      id-token: write
     needs: changes
     if: needs.changes.result == 'success' && needs.changes.outputs.daemon == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
     # Fixed standard Linux image; host namespace/security policy stays unchanged.
@@ -263,7 +267,17 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y ffmpeg
           fi
       - name: Daemon unit and transport regression tests
-        run: pnpm --filter @mikka/daemon exec vitest run --no-cache --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/pr13-daemon-unit-results.json"
+        id: daemon-unit-tests
+        run: pnpm --filter @mikka/daemon exec vitest run --no-cache --outputFile.json="$RUNNER_TEMP/pr13-daemon-unit-results.json"
+        env:
+          MIKKA_DAEMON_JUNIT_REPORT: ${{ github.workspace }}/.cache/mergify/daemon-unit.xml
+      - name: Report daemon Vitest results to Mergify
+        if: (success() || failure()) && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('.cache/mergify/daemon-unit.xml') != ''
+        uses: mergifyio/gha-mergify-ci@5625774daa1b173b8ce7786a54681ba713997df4 # v31
+        with:
+          report_path: .cache/mergify/daemon-unit.xml
+          test_step_outcome: ${{ steps.daemon-unit-tests.outcome }}
+          job_name: daemon-vitest
       - name: Existing mailbox CLI integration tests
         run: pnpm --filter @mikka/daemon test:mailbox-cli
       - name: Install the integrity-pinned official CLIs for native MCP fixtures
