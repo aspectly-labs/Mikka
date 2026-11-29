@@ -344,8 +344,12 @@ test('Stripe entitlement delivery isolates a full failing foreign backlog', { sk
         void sender.catch(() => {})
         work.push(sender)
       }
-      await waitFor(async () => appPool.totalCount === 5 && appPool.idleCount === 0 && workspacePool.waitingCount >= 5,
-        'five real APP sender leases must be waiting for the occupied Workspace pool')
+      await waitFor(async () => workspacePool.waitingCount >= 5
+        && Number((await pool.query(`SELECT count(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+          WHERE l.locktype='advisory' AND l.granted AND a.datname=current_database()`)).rows[0].n) === 5,
+        'five real APP sender locks must be waiting for the occupied Workspace pool')
+      assert.equal(appPool.idleCount, appPool.totalCount, 'senders must leave shared APP connections available for delivery')
+      assert.equal(appPool.waitingCount, 0)
       await blocker.query('ROLLBACK'); locked = false
       const results = await Promise.allSettled(work)
       assert.deepEqual(results.flatMap(result => result.status === 'rejected' ? [String(result.reason?.message)] : []), [],

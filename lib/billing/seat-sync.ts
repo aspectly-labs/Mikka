@@ -2,7 +2,8 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { db, withDatabaseTransaction } from '@/lib/db'
+import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
+import { withDirectSession } from '@/lib/db/direct-session'
 import { inDatabaseTransaction } from '@/lib/db/request-scope'
 import { workspaceBilling } from '@/lib/db/schema'
 import { governanceMemberOutbox, organizationBillingAccounts, organizationMembers, organizations, organizationWorkspaces, type MemberSeatRequest } from '@/lib/db/governance-schema'
@@ -304,11 +305,11 @@ export async function syncPerSeatSubscriptionQuantity(
   if (workspaceTransactionKey() !== null || inDatabaseTransaction()) {
     throw new Error('billing_seat_sync_inside_transaction')
   }
-  // A transaction lock works through transaction-pooling proxies and releases
-  // on process loss. It owns no Workspace locks and reuses this APP connection
-  // for billing reads/writes rather than exhausting the pool with nested leases.
+  // Keep this long-lived lock off the shared APP pool: Workspace deliveries
+  // need that pool while a sender waits for their Workspace connection. Reuse
+  // the existing direct-session helper without holding Workspace leases over HTTP.
   const intentIds: string[] = []
-  const result = await db.transaction(async tx => {
+  const result = await withDirectSession(pool, client => withDatabaseClient(client, () => db.transaction(async tx => {
     const lock = await tx.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${`billing-seat-sync:${billingAccountWorkspaceId}`},0)) as acquired`)
     if (!lock.rows[0]?.acquired) throw new Error('billing_seat_sync_busy')
     const pending = await workspaceDb.select({ id: governanceMemberOutbox.id }).from(governanceMemberOutbox)
@@ -320,7 +321,7 @@ export async function syncPerSeatSubscriptionQuantity(
     if (intentIds.length) await workspaceDb.update(governanceMemberOutbox).set({ billingLastAttemptAt: new Date() })
       .where(and(eq(governanceMemberOutbox.billingAccountWorkspaceId, billingAccountWorkspaceId), isNull(governanceMemberOutbox.billingDeliveredAt)))
     return withDatabaseTransaction(tx, () => runSeatSync(billingAccountWorkspaceId, options, intentIds))
-  })
+  })))
   // The APP COMMIT has returned successfully. ACK only this captured batch;
   // later membership changes and unresolved provider requests remain pending.
   if (intentIds.length && (result.synced || ['not_resource_subscription', 'inactive_subscription', 'not_per_seat', 'unchanged'].includes(result.reason))) {
