@@ -54,6 +54,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   t.after(async () => {
     for (const [name, value] of [['WORKSPACE_SECRETS_KEY', saved.key], ['MIKKA_BYOS_ENABLED', saved.byos], ['MIKKA_LITELLM_URL', saved.liteLLMUrl], ['MIKKA_LITELLM_MASTER_KEY', saved.liteLLMKey], ['E2B_API_KEY', saved.e2b]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value
     await pool.query('DELETE FROM mikka_workspace_entitlements WHERE "workspaceId" = ANY($1::uuid[])', [workspaces])
+    await pool.query('DELETE FROM coding_workspace_review_boards WHERE "workspaceId" = ANY($1::uuid[])', [workspaces])
     await pool.query('DELETE FROM model_api_key_runs m USING agent_runs r WHERE r.id=m."runId" AND r."userId" = ANY($1)', [users])
     await pool.query('DELETE FROM byos_native_runs n USING agent_runs r WHERE r.id=n."runId" AND r."userId" = ANY($1)', [users])
     await pool.query('DELETE FROM computer_run_bindings WHERE "ownerId" = ANY($1)', [users])
@@ -181,6 +182,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         return queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a',
           apiKeyId: key.id, threadRunId: previous!.id, note }, p.botId)
       } })
+    assert.ok('runId' in child, JSON.stringify(child))
     assert.equal(child.thread, 'continued')
     const row = nativeBatchFixture(who, scope, input, { state: 'accepted', delivery: {
       kind: 'run_continuation', id: child.runId, runId: child.runId, messageId: randomUUID(), headSha: nativeRef.headSha } })

@@ -2081,7 +2081,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       VALUES($1,$2,NULL,$3,$4,'agent','prepared',$5,$6)`, [batch.id, batch.boardId, batch.userId, batch.fingerprint, batch.input, batch.sourceEvidence])
     const oldComments = (await pool.query('SELECT * FROM coding_workspace_review_comments WHERE "boardId"=$1 ORDER BY id', [f.scope.boardId])).rows
     const before = await feedbackState(f), handoffsBefore = handoffs.length
-    async function dispatch() {
+    async function dispatch(rollback = false) {
       return withProjectResourceLease(f.ownerId, f.workspaceId, async () => {
         const tx = await pool.connect()
         try {
@@ -2099,17 +2099,22 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
             VALUES($1,$2,$3,$4,'owner',-1,clock_timestamp())`, [messageId, child.id, f.ownerId, text])
           await settleReviewBatch(tx, f.scope, batch, 'accepted', { kind: 'factory_repair', id: repaired.task.attemptId,
             runId: child.id, messageId, headSha: reviewHeadSha })
-          await commitFactoryTransaction(tx)
+          if (rollback) await rollbackFactoryTransaction(tx)
+          else await commitFactoryTransaction(tx)
           return child
         } catch (error) { await rollbackFactoryTransaction(tx); throw error }
         finally { forgetFactoryTransaction(tx); tx.release() }
       })
     }
+    // The old-reader control must reach a valid v2 prompt before any expected
+    // refusal. This first real queue transaction is explicitly rolled back.
+    await dispatch(true)
+    assert.deepEqual(await feedbackState(f), before)
     // Source JSON cannot attest to its own provenance. A mismatched real host
     // binding must roll back the actual queue and prompt construction.
     await pool.query('UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",\'{repositoryAdmission,remoteKey}\',$2::jsonb) WHERE id=$1',
       [f.runId, JSON.stringify('v2/github.com/fixture/wrong-retained-source')])
-    await assert.rejects(dispatch, (error: unknown) => ['workspace_not_found', 'workspace_review_conflict'].includes((error as { code: string }).code))
+    await assert.rejects(() => dispatch(), (error: unknown) => ['workspace_not_found', 'workspace_review_conflict'].includes((error as { code: string }).code))
     await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, f.source.agentDefinition])
     assert.deepEqual(await feedbackState(f), before, 'wrong retained source cannot create a new attempt or worker')
     const child = await dispatch()
