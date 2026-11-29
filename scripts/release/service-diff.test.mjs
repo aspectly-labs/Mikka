@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { serviceDigest } from './service-builds.mjs'
 import { planHistoricalServiceRelease, planServiceRelease } from './service-diff.mjs'
 import { migrationRoots } from './migration-inputs.mjs'
@@ -71,6 +71,37 @@ test('a Worker artifact change deploys even without a container image change', (
   const current = release(), next = structuredClone(current)
   change(next, 'world')
   assert.deepEqual(planServiceRelease(current, next).changedServices, ['world'])
+})
+
+function declareRuntime(manifest) {
+  const service = manifest.services.litellm
+  service.artifacts.worker.path = 'workers/litellm.mjs'
+  service.workerRuntime = { version: 1, service: 'litellm', sourceCommit: service.sourceCommit,
+    workerArtifact: { name: 'worker', ...service.artifacts.worker },
+    compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }
+  service.digest = serviceDigest(service)
+  return manifest
+}
+
+test('runtime identity changes select only LiteLLM and preserve legacy rollback receipts', () => {
+  const old = release(), before = JSON.stringify(old), current = declareRuntime(structuredClone(old))
+  assert.deepEqual(planServiceRelease(old, current).changedServices, ['litellm'])
+  assert.deepEqual(planHistoricalServiceRelease(current, old).changedServices, ['litellm'])
+  assert.equal(JSON.stringify(old), before)
+  for (const mutate of [
+    value => { value.workerRuntime.compatibilityDate = '2026-11-02' },
+    value => { value.workerRuntime.compatibilityFlags = ['enable_request_signal', 'nodejs_compat'] },
+  ]) {
+    const next = structuredClone(current)
+    mutate(next.services.litellm)
+    next.services.litellm.digest = serviceDigest(next.services.litellm)
+    const plan = planServiceRelease(current, next)
+    assert.equal(next.services.litellm.imageDigest, current.services.litellm.imageDigest)
+    assert.deepEqual(next.services.litellm.artifacts, current.services.litellm.artifacts)
+    assert.deepEqual(plan.changedServices, ['litellm'])
+    assert.deepEqual(plan.retainedServices, ['world', 'task', 'eve', 'api', 'web'])
+    assert.equal(plan.migrations.changed, false)
+  }
 })
 
 test('a migration-only release has no service deployment and preserves the previous ledger', () => {
@@ -161,4 +192,27 @@ test('the CLI writes the full plan and prints only the release summary', async (
     assert.equal(stdout.includes('registry.cloudflare.com'), false)
     assert.deepEqual(JSON.parse(await readFile(paths[2], 'utf8')).retainedServices, ['world', 'task', 'eve', 'api', 'web'])
   } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('the actual CLI admits a runtime-only change and rejects an unknown declaration before writing a plan', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-runtime-diff-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const current = declareRuntime(release()), next = structuredClone(current)
+  next.services.litellm.workerRuntime.compatibilityFlags = []
+  next.services.litellm.digest = serviceDigest(next.services.litellm)
+  const paths = ['current.json', 'next.json', 'plan.json'].map(file => join(directory, file))
+  await writeFile(paths[0], JSON.stringify(current))
+  await writeFile(paths[1], JSON.stringify(next))
+  const command = [new URL('./service-diff.mjs', import.meta.url).pathname, ...paths]
+  const stdout = execFileSync(process.execPath, command, { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(stdout).changedServices, ['litellm'])
+  assert.deepEqual(JSON.parse(await readFile(paths[2], 'utf8')).services.litellm.after.workerRuntime, next.services.litellm.workerRuntime)
+  await rm(paths[2])
+  next.services.litellm.workerRuntime.version = 2
+  await writeFile(paths[1], JSON.stringify(next))
+  const invalid = spawnSync(process.execPath, command, { encoding: 'utf8' })
+  assert.ifError(invalid.error)
+  assert.equal(invalid.status, 1)
+  assert.match(invalid.stderr, /Worker runtime/)
+  await assert.rejects(readFile(paths[2]), { code: 'ENOENT' })
 })

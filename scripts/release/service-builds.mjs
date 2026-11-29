@@ -142,13 +142,63 @@ export async function assertInputCoverage({ directory = root, inputs } = {}) {
   return { services: serviceNames.length }
 }
 
-export function serviceDigest({ imageDigest = null, artifacts = {} }) {
+function workerRuntimeRecord(value, fields) {
+  assert.ok(value !== null && typeof value === 'object' && !Array.isArray(value)
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value)), 'Worker runtime requires a JSON object')
+  assert.ok(Reflect.ownKeys(value).length === fields.length && fields.every(field => {
+    const property = Object.getOwnPropertyDescriptor(value, field)
+    return property?.enumerable && Object.hasOwn(property, 'value')
+  }), 'Worker runtime fields differ from the supported schema')
+}
+
+/** This is an identity contract, not authorization to apply provider flags. */
+function workerRuntimeIdentity(service) {
+  const value = service.workerRuntime
+  workerRuntimeRecord(value, ['version', 'service', 'sourceCommit', 'workerArtifact', 'compatibilityDate', 'compatibilityFlags'])
+  assert.ok(value.version === 1, 'Worker runtime schema version is unsupported')
+  assert.ok(value.service === 'litellm' && (!Object.hasOwn(service, 'service') || service.service === 'litellm'),
+    'Worker runtime service is unsupported')
+  assert.ok(typeof value.sourceCommit === 'string' && sha.test(value.sourceCommit) && value.sourceCommit === service.sourceCommit,
+    'Worker runtime source differs from the original service')
+  const artifact = value.workerArtifact
+  workerRuntimeRecord(artifact, ['name', 'path', 'digest'])
+  assert.ok(artifact.name === 'worker' && artifact.path === 'workers/litellm.mjs'
+    && typeof artifact.digest === 'string' && digest.test(artifact.digest)
+    && service.artifacts?.worker?.path === artifact.path && service.artifacts.worker.digest === artifact.digest,
+  'Worker runtime artifact differs from the original LiteLLM Worker')
+  assert.ok(typeof value.compatibilityDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.compatibilityDate),
+    'Worker runtime compatibility date is invalid')
+  const date = new Date(value.compatibilityDate + 'T00:00:00.000Z')
+  assert.ok(Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value.compatibilityDate,
+    'Worker runtime compatibility date is invalid')
+  const flags = value.compatibilityFlags
+  assert.ok(Array.isArray(flags) && flags.length <= 64 && Reflect.ownKeys(flags).length === flags.length + 1,
+    'Worker runtime flags must be a bounded array')
+  for (let index = 0; index < flags.length; index++) {
+    const property = Object.getOwnPropertyDescriptor(flags, String(index))
+    assert.ok(property?.enumerable && Object.hasOwn(property, 'value') && typeof property.value === 'string'
+      && /^[a-z][a-z0-9_]{0,95}$/.test(property.value)
+      && (index === 0 || flags[index - 1] < property.value), 'Worker runtime flags must be unique and sorted ASCII names')
+  }
+  // Fixed keys make insertion order irrelevant without rewriting the original receipt.
+  return { version: 1, service: 'litellm', sourceCommit: value.sourceCommit,
+    workerArtifact: { name: 'worker', path: artifact.path, digest: artifact.digest },
+    compatibilityDate: value.compatibilityDate, compatibilityFlags: [...flags] }
+}
+
+export function serviceDigest(service) {
+  const { imageDigest = null, artifacts = {} } = service
   if (imageDigest !== null) assert.match(imageDigest, digest)
   const artifactDigests = Object.entries(artifacts).sort(([left], [right]) => left.localeCompare(right)).map(([name, artifact]) => {
     assert.match(artifact.digest, digest)
     return [name, artifact.digest]
   })
   assert.ok(imageDigest !== null || artifactDigests.length > 0, 'A release service must contain a published artifact')
+  if (Object.hasOwn(service, 'workerRuntime')) {
+    const workerRuntime = workerRuntimeIdentity(service)
+    return hash(JSON.stringify({ version: 2, imageDigest, artifacts: artifactDigests, workerRuntime }))
+  }
+  // Historical receipts keep the original preimage exactly; absence is not an upgrade.
   return hash(JSON.stringify({ imageDigest, artifacts: artifactDigests }))
 }
 
@@ -159,6 +209,7 @@ function validateBuild(build) {
 
 export function validateServiceManifest(name, service) {
   assert.ok(serviceNames.includes(name))
+  assert.ok(!Object.hasOwn(service, 'workerRuntime') || name === 'litellm', 'Worker runtime is unsupported for this service')
   assert.equal(service.kind, ['web', 'world'].includes(name) ? 'worker' : 'container', name)
   assert.match(service.contextDigest ?? '', digest)
   assert.match(service.sourceCommit ?? '', sha)

@@ -332,6 +332,61 @@ test('automatic, manual staging and production candidate selection require migra
   assert.equal(valid.calls.length, 4)
 })
 
+test('original candidate ZIP runtime declarations are checked before private inputs or further selection', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-runtime-candidate-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const env = { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id), GITHUB_REPOSITORY_OWNER_ID: '183887963',
+    GITHUB_REF: 'refs/heads/main', GITHUB_ACTOR_ID: '183887963', GITHUB_EVENT_NAME: 'workflow_run',
+    GITHUB_EVENT_PATH: join(directory, 'event.json'), RUNNER_TEMP: directory,
+    GITHUB_RUN_ID: '201', GITHUB_RUN_ATTEMPT: '1', INPUT_STAGE_ARTIFACT: '401', INPUT_OPERATIONS_SOURCE: 'f'.repeat(40) }
+  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify(event(run())))
+  const manifest = manifestFixture(), service = manifest.services.litellm
+  service.workerRuntime = { version: 1, service: 'litellm', sourceCommit: service.sourceCommit,
+    workerArtifact: { name: 'worker', ...service.artifacts.worker },
+    compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }
+  service.digest = serviceDigest(service)
+  const candidateApi = candidate => {
+    const calls = []
+    const bytes = execFileSync('python3', ['-c',
+      'import io,sys,zipfile\nb=io.BytesIO()\nwith zipfile.ZipFile(b,"w") as z: z.writestr("release-manifest.json",sys.argv[1])\nsys.stdout.buffer.write(b.getvalue())', JSON.stringify(candidate)])
+    const artifact = { id: 301, name: 'release-manifest-101-2', expired: false, size_in_bytes: bytes.length,
+      digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+      workflow_run: { id: 101, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } }
+    const api = async path => {
+      calls.push(path)
+      if (path.endsWith('/runs/101') || path.endsWith('/runs/101/attempts/2')) return run()
+      if (path.includes('/runs/101/artifacts?')) return { total_count: 1, artifacts: [artifact] }
+      if (path.endsWith('/artifacts/301/zip')) return bytes
+      if (path.endsWith('/git/ref/heads/main')) return { object: { sha: 'd'.repeat(40) } }
+      assert.fail('Runtime candidate reached unexpected request: ' + path)
+    }
+    return { api, calls }
+  }
+  for (const mutate of [
+    value => { value.services.litellm.workerRuntime = null },
+    value => { value.services.litellm.workerRuntime.version = 2 },
+    value => { value.services.litellm.workerRuntime.extra = true },
+    value => { value.services.litellm.workerRuntime.sourceCommit = 'e'.repeat(40) },
+    value => { value.services.litellm.workerRuntime.workerArtifact.digest = 'sha256:' + 'e'.repeat(64) },
+    value => { value.services.api.workerRuntime = structuredClone(service.workerRuntime) },
+  ]) {
+    const candidate = structuredClone(manifest); mutate(candidate)
+    for (const select of [
+      api => selectPipeline({ env, api }),
+      api => selectPipeline({ env: { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', MIKKA_DEPLOYMENT_PHASE: 'pipeline-stage', INPUT_RELEASE_RUN: '101' }, api }),
+      api => selectPromotion({ env, api }),
+    ]) {
+      const { api, calls } = candidateApi(candidate)
+      await assert.rejects(select(api), /Worker runtime/)
+      assert.equal(calls.length, 3)
+      assert.equal(calls.some(path => path.includes('mikka-cloud')), false)
+    }
+  }
+  const valid = candidateApi(manifest)
+  assert.equal((await selectPipeline({ env, api: valid.api })).status, 'superseded')
+  assert.equal(valid.calls.length, 4)
+})
+
 // An automatic promotion: the merge-triggered run 201 promotes its own staging result of release run 101.
 async function automaticPromotion(t, change = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-promotion-history-'))
