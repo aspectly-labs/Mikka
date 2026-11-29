@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3552 Add nullable source proof and an immutable guard; no historical row rewrite or backfill.
 -- target: MIKKA_DATABASE_URL
 -- Additive source proof only. The frozen v1 input, fingerprint, snapshot FK,
 -- operation ledger, historical rows and accepted receipts remain unchanged.
