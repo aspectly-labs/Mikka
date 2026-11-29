@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { WORKSPACE_ERROR_CODES, type WorkspaceErrorCode } from './coding-workspace-errors'
-import { WORKSPACE_MAX_FILE_BYTES, WORKSPACE_MAX_RESPONSE_BYTES, visibleWorkspacePath, workspacePath, runWorktreeIdentity, sourceRevision, type RunWorktreeIdentity } from './coding-workspace-common'
+import { WORKSPACE_ERROR_CODES, WORKSPACE_MAX_FILE_BYTES, WORKSPACE_MAX_RESPONSE_BYTES, visibleWorkspacePath, workspaceFailure, workspacePath, runWorktreeIdentity, sourceRevision, type RunWorktreeIdentity, type WorkspaceErrorCode, type WorkspaceFailure } from './coding-workspace-common'
 import { workspaceDiffReadRequest, workspaceDiffReadResult, workspaceDiffBlobProof } from './coding-workspace-review'
 import {
   gitCheckpointRestorePreview, gitCheckpointRestored, gitRevertApplied, gitRevertPreviewInternal, gitUndone,
@@ -11,7 +10,6 @@ import {
   workspaceGitUndoRequest, workspaceGitUndoResult,
 } from './coding-workspace-git'
 export * from './coding-workspace-common'
-export { WORKSPACE_ERROR_CODES, type WorkspaceErrorCode } from './coding-workspace-errors'
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 
@@ -69,8 +67,7 @@ export function workspaceRequestPathsAllowed(request: WorkspaceReadRequest): boo
     : visibleWorkspacePath(request.selection.path)
 }
 
-export const workspaceFailure = z.strictObject({ ok: z.literal(false), code: z.enum(WORKSPACE_ERROR_CODES) })
-export type WorkspaceFailure = z.infer<typeof workspaceFailure>
+export { WORKSPACE_ERROR_CODES, workspaceFailure, type WorkspaceErrorCode, type WorkspaceFailure }
 
 export const workspaceEntry = z.strictObject({
   path: workspacePath, name: z.string().min(1).max(255), kind: z.enum(['directory', 'file']),

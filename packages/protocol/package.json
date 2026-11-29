@@ -12,7 +12,7 @@
     "./work-visibility": "./src/work-visibility.ts",
     "./coding-terminal": "./src/coding-terminal.ts",
     "./coding-workspace": "./src/coding-workspace.ts",
-    "./coding-workspace-errors": "./src/coding-workspace-errors.ts",
+    "./coding-workspace-common": "./src/coding-workspace-common.ts",
     "./coding-workspace-review": "./src/coding-workspace-review.ts",
     "./coding-workspace-git": "./src/coding-workspace-git.ts",
     "./task-secrets": "./src/task-secrets.ts",
