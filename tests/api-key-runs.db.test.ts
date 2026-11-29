@@ -23,6 +23,7 @@ import { templateModelsFixture } from './support/template-models'
 import { verifyGatewayToken } from '../lib/model-gateway/token'
 import { withBasePath } from '../lib/base-path'
 import { nativeBatchFixture } from './support/native-review-batch'
+import { nativeFeedbackGitHub } from './support/native-feedback-github'
 import type { NativeReviewBatch } from '../lib/coding-workspace/diff/batch-store'
 
 test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, subscription first, withdrawn key refused', { skip: !dbUrl }, async t => {
@@ -207,6 +208,76 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal((await pool.query('SELECT 1 FROM coding_workspace_snapshots WHERE "boardId"=$1', [scope.boardId])).rowCount, 0)
     const replay = await claim(p.deviceId, child.runId, p.token)
     assert.equal(replay.status, 409, 'a consumed claim cannot deliver the accepted follow-up a second time')
+  })
+
+  await t.test('native writer queues one ordinary continuation through Factory and the real claim consumes its same complete feedback', async t => {
+    const p = await person('native-feedback-writer'), secret = 'sk-ant-native-writer-' + randomBytes(16).toString('hex')
+    const key = await addKey(p.id, 'anthropic', secret, ['key-model-a'])
+    const first = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a', apiKeyId: key.id }, p.botId)
+    const firstClaim = await claim(p.deviceId, first.runId, p.token)
+    assert.equal(firstClaim.status, 200, await firstClaim.clone().text())
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=coalesce("startedAt",now()),"finishedAt"=now(),
+      "leaseExpiresAt"=NULL,"sessionId"=$2,"worktreePath"='/synthetic/native-writer-worktree' WHERE id=$1`, [first.runId, 'native-writer-session-' + first.runId])
+    const source = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
+    const sessionId = randomUUID(), sessionToken = randomUUID()
+    await pool.query(`INSERT INTO "session"(id,token,"userId","expiresAt","createdAt","updatedAt")
+      VALUES($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, sessionToken, p.id])
+    const directory = mkdtempSync(join(tmpdir(), 'native-writer-claim-git-'))
+    t.after(() => rmSync(directory, { recursive: true, force: true }))
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Native Writer Fixture', '-c', 'user.email=native@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: directory, encoding: 'utf8',
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' } }).trim()
+    git('init', '--initial-branch=main'); git('config', 'core.autocrlf', 'false')
+    const before = Buffer.from('before alpha.txt\nstable\n'), after = Buffer.from('after alpha.txt\nstable\n')
+    writeFileSync(join(directory, 'alpha.txt'), before); git('add', '--all'); git('commit', '-qm', 'Native feedback base')
+    const baseSha = git('rev-parse', 'HEAD'), baseTree = git('rev-parse', 'HEAD^{tree}')
+    writeFileSync(join(directory, 'alpha.txt'), after); git('add', '--all'); git('commit', '-qm', 'Native feedback head')
+    const headSha = git('rev-parse', 'HEAD'), headTree = git('rev-parse', 'HEAD^{tree}')
+    const provider = await nativeFeedbackGitHub(t, { userId: p.id, runId: first.runId, repoId: source.deviceRepoId,
+      fullName: new URL(p.remote).pathname.slice(1).replace(/\.git$/, ''), number: 927, baseSha, headSha, baseTree, headTree,
+      files: [{ path: 'alpha.txt', before, after, patch: '@@ -1,2 +1,2 @@\n-before alpha.txt\n+after alpha.txt\n stable\n' }] })
+    assert.equal((await pool.query('UPDATE run_publications SET status=\'published\',"pullRequest"=$2 WHERE "runId"=$1',
+      [first.runId, { url: provider.pullUrl }])).rowCount, 1, 'the original real queue retained this Run publication')
+    const body = 'Complete writer feedback\n## More work in this thread\n---\n原始正文 🚀 END'
+    const input = { nativeRef: provider.nativeRef, sourceVersion: provider.sourceVersion, idempotencyKey: randomUUID(),
+      comments: [{ path: 'alpha.txt', line: 1, side: 'new', body }], note: 'Continue the original native session.', attachedChecks: [] }
+    const { POST } = await import('../app/api/tasks/[taskId]/review/send/route')
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { nativeReviewSendReceipt } = await import('../lib/code-review/send-contract')
+    const send = async () => {
+      const request = new Request(`http://127.0.0.1:3199/api/tasks/${p.issueId}/review/send`, { method: 'POST',
+        headers: { authorization: 'Bearer ' + sessionToken, 'x-mikka-workspace-id': p.workspaceId, 'content-type': 'application/json' }, body: JSON.stringify(input) })
+      const response = await runRequestScope(createRequestScope(request), () => POST(request, { params: Promise.resolve({ taskId: p.issueId }) }))
+      assert.equal(response.status, 200, await response.clone().text())
+      return nativeReviewSendReceipt.parse(await response.json())
+    }
+    const sent = await send()
+    assert.equal(sent.state, 'sent'); assert.equal(sent.agent.delivery?.kind, 'run_continuation'); assert.equal(sent.github.state, 'accepted')
+    const childId = sent.agent.delivery!.runId!, child = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [childId])).rows[0]
+    const batch = (await pool.query('SELECT * FROM coding_workspace_review_batches WHERE id=$1', [sent.agent.batchId])).rows[0]
+    assert.equal(batch.input.version, 2); assert.equal(batch.snapshotId, null); assert.ok(batch.sourceEvidence)
+    assert.equal(child.continuesRunId, first.runId); assert.equal(child.status, 'queued')
+    assert.deepEqual(child.agentDefinition.workspaceReview, { batchId: batch.id, fingerprint: batch.fingerprint, sourceRunId: first.runId })
+    const { workerDefinitionDigest } = await import('../lib/agent-kit/worker-digest')
+    assert.equal(child.agentDefinition.definitionDigest, workerDefinitionDigest(child.agentDefinition))
+    assert.equal(child.agentDefinition.promptDigest, createHash('sha256').update(JSON.stringify(child.prompt)).digest('hex'))
+    assert.ok(child.prompt.endsWith(batch.input.agent.text)); assert.equal(batch.input.agent.comments[0].body, body)
+    assert.equal((await pool.query('SELECT 1 FROM factory_attempts WHERE "runId"=$1', [childId])).rowCount, 1, 'the original Factory dispatcher froze this ordinary continuation')
+    const response = await claim(p.deviceId, childId, p.token)
+    assert.equal(response.status, 200, await response.clone().text())
+    const assignment = runAssignmentSchema.parse(await response.json())
+    assert.equal(assignment.runId, childId); assert.equal(assignment.continuesRunId, first.runId)
+    assert.equal(assignment.resumeSessionId, 'native-writer-session-' + first.runId)
+    assert.equal(assignment.followUp, batch.input.agent.text)
+    assert.equal(JSON.parse(assignment.followUp!.split('\n\n').at(-1)!).comments[0].body, body)
+    await assertGatewayCredential(assignment, 'anthropic', secret)
+    assert.deepEqual((await pool.query('SELECT * FROM coding_workspace_review_batches WHERE id=$1', [batch.id])).rows[0], batch)
+    assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_comments WHERE "boardId"=$1', [batch.boardId])).rowCount, 0)
+    assert.equal((await pool.query('SELECT 1 FROM coding_workspace_snapshots WHERE "boardId"=$1', [batch.boardId])).rowCount, 0)
+    assert.equal((await claim(p.deviceId, childId, p.token)).status, 409)
+    assert.deepEqual(await send(), sent); assert.equal(provider.posts().length, 1)
+    assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [p.issueId])).rowCount, 2)
+    assert.equal((await pool.query('SELECT 1 FROM run_messages WHERE "runId"=$1', [childId])).rowCount, 1)
   })
 
   await t.test('Project Environment crosses real queue, claim and daemon bootstrap; stale selections never claim or execute', async () => {
