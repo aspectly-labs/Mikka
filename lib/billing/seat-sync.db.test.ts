@@ -240,7 +240,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
   }
 
   // Separate processes share only durable PG state and the HTTP provider.
-  const launchSeatProcess = (phase: 'remove' | 'recover' | 'suspend' | 'restore' | 'busy', origin: string, workspaceId: string, ownerId: string, memberId: string) => {
+  const launchSeatProcess = (phase: 'remove' | 'recover' | 'suspend' | 'restore' | 'busy' | 'delete_kill', origin: string, workspaceId: string, ownerId: string, memberId: string) => {
     const child = `
       import assert from 'node:assert/strict'
       const [phase, origin, workspaceId, ownerId, memberId] = process.argv.slice(1)
@@ -266,6 +266,13 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
             await updateHumanMembership(tx, { workspaceId, userId: memberId, role: 'member', status: phase === 'suspend' ? 'suspended' : 'active' })
           })
           await drainMemberLifecycleOutbox(workspaceId, memberId)
+        } else if (phase === 'delete_kill') {
+          const { requestAccountDeletion, resumeAccountDeletion } = await import('./lib/account/deletion-jobs.ts')
+          const options = { mainPool: pool, workspacePool, externalCleanup: async () => [] }
+          const requested = await requestAccountDeletion(memberId, memberId + '@example.invalid', crypto.randomUUID(), options)
+          assert.equal(requested.ok, true)
+          assert.equal((await resumeAccountDeletion(requested.id, options)).stage, 'completed')
+          process.kill(process.pid, 'SIGKILL')
         } else if (phase === 'busy') {
           const { syncPerSeatSubscriptionQuantity } = await import('./lib/billing/seat-sync.ts')
           await assert.rejects(() => syncPerSeatSubscriptionQuantity(workspaceId), /billing_seat_sync_busy/)
@@ -597,8 +604,15 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
       const rows = (await client.query<{ id: string; billingDeliveredAt: Date | null; billingAccountWorkspaceId: string | null }>(
         'SELECT id,"billingDeliveredAt","billingAccountWorkspaceId" FROM mikka_governance_member_outbox')).rows
       assert.equal(rows.find(row => row.id === pending)?.billingDeliveredAt, null)
-      assert.notEqual(rows.find(row => row.id === completed)?.billingDeliveredAt, null)
       assert.deepEqual(rows.find(row => row.id === uncertain), { id: uncertain, billingDeliveredAt: null, billingAccountWorkspaceId: workspaceId })
+      const confirmed = randomUUID()
+      await client.query(`INSERT INTO mikka_governance_member_outbox(id,"workspaceId","userId",operation,"deliveredAt","billingAccountWorkspaceId","billingDeliveredAt")
+        VALUES($1,$2,'new-confirmed','seat_sync',now(),$2,now())`, [confirmed, workspaceId])
+      await client.query(await readFile(new URL('../../drizzle/20261129093854_member_outbox_legacy_billing_recovery.sql', import.meta.url), 'utf8'))
+      assert.equal((await client.query('SELECT "billingDeliveredAt" FROM mikka_governance_member_outbox WHERE id=$1', [completed])).rows[0].billingDeliveredAt, null,
+        'a historical lifecycle ACK provides no evidence that Stripe converged')
+      assert.notEqual((await client.query('SELECT "billingDeliveredAt" FROM mikka_governance_member_outbox WHERE id=$1', [confirmed])).rows[0].billingDeliveredAt, null,
+        'a completion confirmed by the new fixed-account writer remains complete')
       const legacy = randomUUID()
       await client.query(`INSERT INTO mikka_governance_member_outbox(id,"workspaceId","userId",operation) VALUES($1,$2,'old-writer','suspend')`, [legacy, workspaceId])
       await client.query('UPDATE mikka_governance_member_outbox SET "deliveredAt"=now() WHERE id=$1', [legacy])
@@ -631,6 +645,106 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     await drainMemberLifecycleOutbox(ws.id, memberId)
     assert.notEqual((await fixture.query('SELECT "archivedAt" FROM bots WHERE id=$1', [botId])).rows[0].archivedAt, null)
     assert.notEqual((await fixture.query('SELECT "billingDeliveredAt" FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "userId"=$2', [ws.id, memberId])).rows[0].billingDeliveredAt, null)
+  })
+
+  await t.test('every admission and billing-scope mutation commits its intent atomically in the existing outbox', async t => {
+    const ownerId = await seedUser(fixture, 'seat-sources-owner')
+    const first = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }])
+    const second = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }])
+    const org = await createOrganization({ id: ownerId, name: ownerId, email: `${ownerId}@example.invalid` }, { name: 'Seat source transactions' })
+    await attachOrganizationWorkspace(org.id, first.id, ownerId)
+    await attachOrganizationWorkspace(org.id, second.id, ownerId)
+    const stripe = makeMockStripe()
+    for (const ws of [first, second]) {
+      const suffix = randomUUID().replaceAll('-', ''), id = `sub_sources_${suffix}`
+      stripe.subscriptions.set(id, { id, customer: `cus_sources_${suffix}`, status: 'active', workspaceId: ws.id, priceId: PRICE_ENT, itemId: `si_sources_${suffix}`, quantity: 1 })
+      await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id, metadata: { workspaceId: ws.id } } } }, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    }
+    await setOrganizationBillingAccount(ownerId, org.id, first.id)
+    await syncPerSeatSubscriptionQuantity(first.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    const intents = async () => (await fixture.query<{ id: string; billingAccountWorkspaceId: string; billingDeliveredAt: Date | null }>(
+      'SELECT id,"billingAccountWorkspaceId","billingDeliveredAt" FROM mikka_governance_member_outbox WHERE "billingAccountWorkspaceId"=ANY($1::uuid[])', [[first.id, second.id]])).rows
+    const verifiesIntent = async (work: () => Promise<unknown>, accounts = [first.id]) => {
+      const before = new Set((await intents()).map(row => row.id))
+      await work()
+      const added = (await intents()).filter(row => !before.has(row.id))
+      assert.deepEqual([...new Set(added.map(row => row.billingAccountWorkspaceId))].sort(), accounts.toSorted())
+      assert.ok(added.every(row => row.billingDeliveredAt === null), 'unconfigured post-commit delivery cannot consume the source intent')
+      return added
+    }
+    const person = async (label: string) => {
+      const id = await seedUser(fixture, label)
+      return { id, name: label, email: `${id}@example.invalid` }
+    }
+    await t.test('organization add rolls back its membership when the durable intent cannot commit', async () => {
+      const member = await person('seat-source-add')
+      const name = `seat_atomic_${randomUUID().replaceAll('-', '')}`
+      await fixture.query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'seat_intent_fault'; END $$`)
+      await fixture.query(`CREATE TRIGGER ${name} BEFORE INSERT ON mikka_governance_member_outbox FOR EACH ROW
+        WHEN (NEW."userId"='${member.id}') EXECUTE FUNCTION ${name}()`)
+      try {
+        await assert.rejects(() => addOrganizationMember(org.id, ownerId, { userId: member.id }),
+          error => /seat_intent_fault/.test(String((error as { cause?: unknown }).cause ?? error)))
+        assert.equal((await fixture.query('SELECT 1 FROM mikka_organization_members WHERE "organizationId"=$1 AND "userId"=$2', [org.id, member.id])).rowCount, 0)
+      } finally { await fixture.query(`DROP TRIGGER ${name} ON mikka_governance_member_outbox`); await fixture.query(`DROP FUNCTION ${name}()`) }
+      await verifiesIntent(() => addOrganizationMember(org.id, ownerId, { userId: member.id }))
+      const before = await intents()
+      await addOrganizationMember(org.id, ownerId, { userId: member.id })
+      assert.deepEqual(await intents(), before, 'idempotent admission creates no extra intent')
+    })
+    await t.test('workspace invitation acceptance retains billing in its membership transaction', async () => {
+      const member = await person('seat-source-workspace-invite'), hash = randomUUID()
+      await fixture.query(`INSERT INTO mikka_workspace_invitations(id,"workspaceId","userId",email,role,"tokenHash","expiresAt")
+        VALUES($1,$2,$3,$4,'member',$5,now()+interval '1 hour')`, [randomUUID(), second.id, ownerId, member.email, hash])
+      const { workspaceDb } = await import('@/lib/workspace-db')
+      const { acceptHumanInvitation } = await import('@/lib/governance/member-admission')
+      await verifiesIntent(() => workspaceDb.transaction(tx => acceptHumanInvitation(tx, member, hash)))
+    })
+    await t.test('organization invitation acceptance retains its own scoped billing intent', async () => {
+      const member = await person('seat-source-org-invite')
+      const { issueOrganizationInvitations, acceptOrganizationInvitation } = await import('@/lib/governance/organization-invitations')
+      const issued = await issueOrganizationInvitations(org.id, ownerId, { emails: [member.email] })
+      const outcome = issued.outcomes[0]
+      assert.ok(outcome.created)
+      await verifiesIntent(() => acceptOrganizationInvitation({ invitationId: outcome.id }, member))
+    })
+    await t.test('verified-domain admission retains billing without acquiring workspace access', async () => {
+      const member = await person('seat-source-domain')
+      await fixture.query(`INSERT INTO mikka_organization_join_domains(id,"organizationId",domain,"createdByUserId","createdAt","verifiedAt")
+        VALUES($1,$2,'example.invalid',$3,now(),now())`, [randomUUID(), org.id, ownerId])
+      const { joinOrganizationByDomain } = await import('@/lib/governance/organization-join-domains')
+      await verifiesIntent(() => joinOrganizationByDomain(org.id, member, randomUUID()))
+      assert.equal((await fixture.query('SELECT 1 FROM mikka_workspace_members WHERE "userId"=$1', [member.id])).rowCount, 0)
+    })
+    await t.test('SSO admission and SCIM activation/suspension use the same durable billing stage', async () => {
+      const sso = await person('seat-source-sso'), directory = await person('seat-source-directory')
+      const { synchronizeEnterpriseLogin, synchronizeDirectoryUser } = await import('@/lib/enterprise/lifecycle')
+      await verifiesIntent(() => synchronizeEnterpriseLogin({ organizationId: org.id, providerId: 'seat-source-provider', directoryUserId: null, identityId: randomUUID(), userId: sso.id }))
+      const { scimUserInput } = await import('@/lib/enterprise/scim-protocol')
+      const connection = { id: randomUUID(), organizationId: org.id, providerId: 'seat-source-provider' }
+      const user = { id: randomUUID(), connectionId: connection.id, organizationId: org.id, externalId: directory.id, userName: directory.email,
+        userId: directory.id, active: true, deleted: false, revision: 1, createdAt: new Date(), updatedAt: new Date(),
+        document: scimUserInput.parse({ schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], externalId: directory.id, userName: directory.email, active: true }) }
+      await verifiesIntent(() => synchronizeDirectoryUser({ connection, user, action: 'created' }))
+      await verifiesIntent(() => synchronizeDirectoryUser({ connection, user: { ...user, active: false, revision: 2 }, action: 'suspended' }))
+    })
+    await t.test('workspace attach/detach and account redesignation preserve the old and new billing targets', async () => {
+      const member = await person('seat-source-attached')
+      const ws = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: member.id, role: 'member' }])
+      await verifiesIntent(() => attachOrganizationWorkspace(org.id, ws.id, ownerId))
+      const { detachOrganizationWorkspace } = await import('@/lib/governance/organizations')
+      await verifiesIntent(() => detachOrganizationWorkspace(org.id, ws.id, ownerId))
+      const pendingOld = (await intents()).filter(row => row.billingDeliveredAt === null).map(row => row.id)
+      await verifiesIntent(() => setOrganizationBillingAccount(ownerId, org.id, second.id), [first.id, second.id])
+      const retained = (await intents()).filter(row => pendingOld.includes(row.id))
+      assert.ok(retained.every(row => row.billingAccountWorkspaceId === first.id), 'redesignation cannot retarget a committed old-account intent')
+    })
+    for (const ws of [first, second]) {
+      await syncPerSeatSubscriptionQuantity(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+      const expected = (await activeSeatCountForBillingAccount(ws.id)).seats
+      assert.equal((await fixture.query('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats, expected)
+    }
+    assert.ok((await intents()).every(row => row.billingDeliveredAt !== null))
   })
 
   await t.test('a failed APP COMMIT leaves billing pending and restart reconciles the confirmed provider write without another proration', async t => {
@@ -693,6 +807,73 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.equal((await fixture.query('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats, 1)
     assert.notEqual((await fixture.query('SELECT "billingDeliveredAt" FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "userId"=$2', [ws.id, memberId])).rows[0].billingDeliveredAt, null)
     assert.equal(stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`).length, 1)
+  })
+
+  await t.test('an invalid provider acknowledgement, an expired retry key and a changed subscription all retain the pending intent', async () => {
+    const ownerId = await seedUser(fixture, 'seat-refusal-owner'), memberId = await seedUser(fixture, 'seat-refusal-member')
+    const ws = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: memberId, role: 'member' }])
+    const suffix = randomUUID().replaceAll('-', ''), subId = `sub_refusal_${suffix}`, itemId = `si_refusal_${suffix}`
+    const stripe = makeMockStripe()
+    stripe.subscriptions.set(subId, { id: subId, customer: `cus_refusal_${suffix}`, status: 'active', workspaceId: ws.id, priceId: PRICE_TEAM, itemId, quantity: 2 })
+    await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    await removeMember(ownerId, ws.id, memberId)
+    const mismatched = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const result = await stripe.fetchImpl(input, init)
+      return init?.method === 'POST' ? Response.json({ id: 'si_unrelated', quantity: 1 }) : result
+    }) as typeof fetch
+    await assert.rejects(() => syncPerSeatSubscriptionQuantity(ws.id, { env: TEST_ENV, fetchImpl: mismatched }), /billing_seat_request_response_mismatch/)
+    const [intent] = (await fixture.query<{ id: string; seatRequest: { id: string; startedAt: number }; billingDeliveredAt: Date | null }>(
+      'SELECT id,"seatRequest","billingDeliveredAt" FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "userId"=$2', [ws.id, memberId])).rows
+    assert.ok(intent.seatRequest)
+    assert.equal(intent.billingDeliveredAt, null)
+    const before = stripe.requests.length
+    await fixture.query(`UPDATE mikka_governance_member_outbox SET "seatRequest"=jsonb_set("seatRequest",'{startedAt}',to_jsonb($2::bigint)) WHERE id=$1`, [intent.id, Date.now() - 24 * 60 * 60 * 1000])
+    await assert.rejects(() => syncPerSeatSubscriptionQuantity(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl }), /billing_seat_request_requires_reconciliation/)
+    assert.equal(stripe.requests.length, before, 'an expired unknown write cannot become a fresh charged request')
+    await fixture.query(`UPDATE mikka_governance_member_outbox SET "seatRequest"=jsonb_set("seatRequest",'{startedAt}',to_jsonb($2::bigint)) WHERE id=$1`, [intent.id, intent.seatRequest.startedAt])
+    await fixture.query('UPDATE workspace_billing SET "stripeSubscriptionId"=$2 WHERE "workspaceId"=$1', [ws.id, `sub_replaced_${suffix}`])
+    await assert.rejects(() => syncPerSeatSubscriptionQuantity(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl }), /billing_seat_request_scope_changed/)
+    assert.equal(stripe.requests.length, before)
+    assert.equal((await fixture.query('SELECT "billingDeliveredAt" FROM mikka_governance_member_outbox WHERE id=$1', [intent.id])).rows[0].billingDeliveredAt, null)
+    await fixture.query('UPDATE workspace_billing SET "stripeSubscriptionId"=$2 WHERE "workspaceId"=$1', [ws.id, subId])
+    await syncPerSeatSubscriptionQuantity(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    assert.equal(stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`).at(-1)?.idempotencyKey, `member-seat:${intent.seatRequest.id}`)
+    assert.notEqual((await fixture.query('SELECT "billingDeliveredAt" FROM mikka_governance_member_outbox WHERE id=$1', [intent.id])).rows[0].billingDeliveredAt, null)
+  })
+
+  await t.test('normal account deletion survives process loss and Stripe failure without reviving its deleted subject', async t => {
+    const ownerId = await seedUser(fixture, 'seat-delete-owner'), memberId = await seedUser(fixture, 'seat-delete-member')
+    const ws = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: memberId, role: 'member' }])
+    const org = await createOrganization({ id: ownerId, name: ownerId, email: `${ownerId}@example.invalid` }, { name: 'Deleted member seats' })
+    await attachOrganizationWorkspace(org.id, ws.id, ownerId)
+    await addOrganizationMember(org.id, ownerId, { userId: memberId, role: 'member' })
+    await setOrganizationBillingAccount(ownerId, org.id, ws.id)
+    const suffix = randomUUID().replaceAll('-', ''), subId = `sub_delete_${suffix}`, itemId = `si_delete_${suffix}`
+    const fault = { failItemUpdate: true }, stripe = makeMockStripe(fault)
+    stripe.subscriptions.set(subId, { id: subId, customer: `cus_delete_${suffix}`, status: 'active', workspaceId: ws.id, priceId: PRICE_TEAM, itemId, quantity: 2 })
+    const { origin, http } = await serveStripe(t, stripe.fetchImpl)
+    await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env: TEST_ENV, fetchImpl: http })
+    const deleted = await launchSeatProcess('delete_kill', origin, ws.id, ownerId, memberId).then(
+      () => assert.fail('deletion process must stop after its committed job'), error => error)
+    assert.equal(deleted.signal, 'SIGKILL')
+    assert.equal((await fixture.query('SELECT 1 FROM "user" WHERE id=$1', [memberId])).rowCount, 0)
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_organization_members WHERE "userId"=$1', [memberId])).rowCount, 0)
+    const intents = (await fixture.query('SELECT operation,"billingAccountWorkspaceId","billingDeliveredAt" FROM mikka_governance_member_outbox WHERE "userId"=$1', [memberId])).rows
+    assert.ok(intents.length > 0)
+    assert.ok(intents.every(row => row.operation === 'seat_sync' && row.billingAccountWorkspaceId === ws.id && row.billingDeliveredAt === null))
+    await launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
+    assert.equal(stripe.subscriptions.get(subId)!.quantity, 2)
+    const requests = stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`)
+    assert.equal(requests.length, 1)
+    fault.failItemUpdate = false
+    await makeBillingRetryDue(ws.id)
+    await launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
+    assert.equal(stripe.subscriptions.get(subId)!.quantity, 1)
+    assert.equal((await fixture.query('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats, 1)
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_governance_member_outbox WHERE "userId"=$1 AND "billingDeliveredAt" IS NULL', [memberId])).rowCount, 0)
+    assert.equal((await fixture.query('SELECT 1 FROM "user" WHERE id=$1', [memberId])).rowCount, 0)
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_workspace_members WHERE "userId"=$1', [memberId])).rowCount, 0)
+    assert.equal(stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`).at(-1)?.idempotencyKey, requests[0].idempotencyKey)
   })
 
   for (const legacyAck of [false, true]) await t.test(legacyAck

@@ -1,4 +1,5 @@
 -- target: DATABASE_URL
+-- migrate: reviewed-data #3536 separate lifecycle and billing completion while preserving legacy readers
 
 -- Preserve the lifecycle field understood by older releases. They may ACK
 -- revocation, but cannot ACK or erase the independent billing stage.

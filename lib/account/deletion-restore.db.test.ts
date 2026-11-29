@@ -18,7 +18,7 @@ test('current deletion journal replays only into explicit isolated restore targe
   const tables = ['user', 'bots', 'coordinator_bots', 'agents', 'agent_runs', 'run_messages', 'session_mailboxes', 'factory_tasks', 'artifacts', 'artifact_versions', 'run_captures', 'run_capture_posters', 'user_avatars', 'issues', 'issue_documents', 'issue_versions', 'issue_members', 'conversations', 'conversation_members', 'user_facts',
     'mikka_workspaces', 'mikka_workspace_members', 'mikka_workspace_invitations', 'mikka_teams', 'mikka_team_members', 'mikka_team_issues', 'mikka_team_projects', 'team_issue_create_receipts', 'team_issue_promotion_receipts', 'workspace_projects', 'workspace_project_events']
   for (const table of tables) await restored.query(`CREATE TABLE "${scope}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
-  for (const table of ['mikka_organizations', 'mikka_organization_members', 'mikka_organization_audit_events']) await restored.query(`CREATE TABLE "${scope}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS ${table === 'mikka_organization_audit_events' ? 'INCLUDING INDEXES' : ''})`)
+  for (const table of ['mikka_organizations', 'mikka_organization_members', 'mikka_organization_audit_events', 'mikka_governance_member_outbox']) await restored.query(`CREATE TABLE "${scope}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS ${table === 'mikka_organization_audit_events' ? 'INCLUDING INDEXES' : ''})`)
   for (const migration of ['20261031050731_account_deletion_jobs.sql', '20261031050732_workspace_deletion_guards.sql', '20261031050737_account_deletion_warnings.sql', '20261121055333_account_deletion_blocker_errors.sql']) await restored.query(await readFile(new URL(`../../drizzle/${migration}`, import.meta.url), 'utf8'))
   const user = await seedUser(source, 'restore-deleted'), ws = await seedWorkspace(source, user, [{ userId: user, role: 'admin' }]), untouched = await seedUser(source, 'restore-untouched')
 
@@ -78,6 +78,9 @@ test('current deletion journal replays only into explicit isolated restore targe
   const restoredKeptTaskIds = [...keptTaskIds, backupOnlyTask].sort()
   assert.deepEqual(manifest.jobs[0].plan.keptIssueIds, keptTaskIds)
   assert.deepEqual(manifest.jobs[0].plan.shared, [], 'the source creator already left this Shared workspace')
+  const outboxBeforeReplay = (await restored.query('SELECT * FROM mikka_governance_member_outbox ORDER BY id')).rows
+  let providerCalls = 0
+  t.mock.method(globalThis, 'fetch', async () => { providerCalls += 1; throw new Error('restore must not call a provider') })
   const removed: string[] = []
   await assert.rejects(applyAccountDeletionManifest({ ...manifest, digest: '0'.repeat(64) }, { mainPool: restored, workspacePool: restored }), /accountDeletionManifestInvalid/)
   await assert.rejects(applyAccountDeletionManifest(manifest, { mainPool: restored, workspacePool: restored }), /accountDeletionRestoreCleanupPending/)
@@ -131,6 +134,9 @@ test('current deletion journal replays only into explicit isolated restore targe
   assert.deepEqual(await applyAccountDeletionManifest(manifest, { mainPool: restored, workspacePool: restored, deleteObject: async object => { removed.push(object) } }), { applied: 1 })
   assert.deepEqual((await restored.query('SELECT id,action,"targetId",metadata FROM mikka_organization_audit_events WHERE "organizationId"=$1 ORDER BY id', [restoredOrg])).rows, removalAudit, 'an already-removed member does not emit another event on restore retry')
   await assert.rejects(restored.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$2,true,now(),now())', [user, `${user}@example.invalid`]), /account_deletion_pending/)
+  assert.deepEqual((await restored.query('SELECT * FROM mikka_governance_member_outbox ORDER BY id')).rows, outboxBeforeReplay,
+    'privacy replay must not create an executable billing intent from a restored membership')
+  assert.equal(providerCalls, 0, 'privacy replay cannot replay Stripe or other provider calls')
 
   await t.test('restore replay preserves the frozen ungrouped Shared and pending task contribution set', async () => {
     const expectedTasks = beforeReplay.tasks.filter(row => row.id !== personalTask)
