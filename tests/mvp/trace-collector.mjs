@@ -53,6 +53,10 @@ const allowed = new Set(['service.name', 'mikka.run_id', 'mikka.thread_id', 'mik
   'mikka.workflow', 'mikka.step', 'mikka.route', 'mikka.client_kind', 'mikka.ai.provider', 'mikka.ai.model', 'mikka.ai.operation',
   'mikka.ai.input_tokens', 'mikka.ai.output_tokens', 'mikka.ai.cache_read_tokens', 'mikka.ai.cache_write_tokens', 'mikka.ai.ttft_ms',
   'mikka.ai.latency_ms', 'mikka.ai.total_cost_usd', 'error.type', 'sessionId', 'posthogDistinctId', 'http.response.status_code', 'db.system', 'db.system.name'])
+for (const field of ['result', 'suggestions_settlement', 'suggestions_failed', 'github_configured', 'github_errors',
+  'factory_settlement', 'factory_enabled', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion', 'other_source_failed']) {
+  allowed.add(`mikka.cron.suggestions_reconcile.${field}`)
+}
 const safe = input => Object.fromEntries(Object.entries(input).filter(([key, value]) => allowed.has(key)
   && (typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) || typeof value === 'string' && value.length <= 512)))
 

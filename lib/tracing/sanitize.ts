@@ -53,6 +53,9 @@ const ALLOWED = new Set([
 const STATEMENT_KEYS = new Set(['db.query.text', 'db.statement'])
 /** `next.*` keys that carry no request data worth the risk. */
 const DROPPED_NEXT = new Set(['next.server.manifests'])
+const RECONCILE_PREFIX = 'mikka.cron.suggestions_reconcile.'
+const RECONCILE_COUNTS = new Set(['github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion'])
+const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed'])
 
 function allowed(key: string): boolean {
   if (key.startsWith('mikka.')) return true
@@ -69,10 +72,28 @@ function cleanValue(value: AttributeValue | undefined): AttributeValue | undefin
 export function sanitizeAttributes(attributes: Attributes): Attributes {
   const clean: Attributes = {}
   for (const [key, value] of Object.entries(attributes)) {
+    // This business result is a closed contract even though legacy mikka.*
+    // attributes retain their existing behavior. Unknown keys cannot carry data.
+    if (key === RECONCILE_PREFIX.slice(0, -1) || key.startsWith(RECONCILE_PREFIX)) {
+      const field = key.slice(RECONCILE_PREFIX.length)
+      if (field === 'result' && (value === 'ok' || value === 'failed' || value === 'unconfigured')
+        || (field === 'suggestions_settlement' || field === 'factory_settlement') && (value === 'fulfilled' || value === 'rejected')
+        || RECONCILE_FLAGS.has(field) && typeof value === 'boolean'
+        || RECONCILE_COUNTS.has(field) && typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) clean[key] = value
+      continue
+    }
     // Workflow uses HTTP-shaped spans for WS writes too. Keep only the
     // transport enum; socket URLs, request ids and payloads remain private.
     if (key === 'workflow.events.transport') {
       if (value === 'http' || value === 'ws') clean[key] = value
+      continue
+    }
+    if (key === 'workflow.trace.mode') {
+      if (value === 'continuous' || value === 'linked') clean[key] = value
+      continue
+    }
+    if (key === 'workflow.trace.propagated' || key === 'workflow.route.handler_cached') {
+      if (typeof value === 'boolean') clean[key] = value
       continue
     }
     if (!allowed(key)) continue

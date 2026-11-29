@@ -834,7 +834,7 @@
         "GET"
       ],
       "maxDuration": 60,
-      "sourceHash": "9d618d2e1278554f0f6b411f35605f7db472e25bda0db545719de876eac81dbe"
+      "sourceHash": "23dc575485505e4ee9827e695b9b1925e77326d19971de53d9509c16adef99d4"
     },
     {
       "path": "/mikka/api/cron/user-facts",
@@ -3314,9 +3314,10 @@
       "template": "/api/tasks/[taskId]/review/reviewed",
       "source": "app/api/tasks/[taskId]/review/reviewed/route.ts",
       "methods": [
+        "GET",
         "POST"
       ],
-      "sourceHash": "ba6378e5d919692c36ec5829fe5aab5475205c0234fdbf8dbc97a9d003005034"
+      "sourceHash": "693c6f37a1998edb38b8a6e5bd4111c1f3b028cb48080aec822c547a0f134680"
     },
     {
       "path": "/mikka/api/tasks/[taskId]/review/send",

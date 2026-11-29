@@ -283,9 +283,42 @@ groups like a route.
   bounded workflow/step names remain in `mikka.workflow` and `mikka.step`.
   The exporter normalizes these after the SDK has populated its attributes,
   and the correlated Logs use the same names.
+- In the configured `continuous` mode, a delivery's `workflow.route.flow`
+  span can belong to a different trace from `workflow.execute`: the SDK restores
+  the durable run carrier as the execution's parent and links back to the
+  delivery's exact trace ID and span ID. Follow that pair before interpreting
+  a delivery-only trace's self time or concluding that execution spans are
+  missing. The SDK's `linked` mode instead keeps execution under the delivery
+  and links to the run origin; retaining its label does not change the mode.
+  The exporter preserves only `continuous` or `linked` for
+  `workflow.trace.mode`, and actual booleans for `workflow.trace.propagated`
+  (the SDK received a carrier) and `workflow.route.handler_cached` (this
+  invocation reused an existing handler). A missing value remains unknown;
+  `false` remains false. These fields do not establish CPU time, database time
+  or a container cold start. Arbitrary Workflow attributes, inputs, queue
+  payloads and link attributes remain excluded.
 - Job names are fixed strings, never ids or user data.
 - Coordinator, dispatch, run, Factory and computer jobs are critical paths.
   Unrelated root jobs use the ordinary rate; child jobs retain their ancestry.
+
+The `cron:suggestions-reconcile` span records the existing business result under
+`mikka.cron.suggestions_reconcile.*`. `result` is `ok`, `failed` or
+`unconfigured`, matching the route's status decision. `suggestions_settlement`
+and `factory_settlement` distinguish `fulfilled` from `rejected`; fulfillment
+does not mean that every item succeeded. `suggestions_failed`,
+`github_configured`, `github_errors`, `factory_enabled` and `factory_failed`
+identify the original failure branch. The four `failed_github`,
+`failed_composio`, `failed_gmail` and `failed_notion` counters retain the known
+source buckets; `other_source_failed` reports any other failing bucket without
+exporting its name. These are business buckets, not diagnoses of a provider.
+
+Only real results supply counts. Rejected branches omit the response's fallback
+values, and absent GitHub results or source counts stay absent. The exporter
+accepts only these fixed keys, enums, booleans and nonnegative safe integers.
+Response bodies, arbitrary source names, identifiers and error content are not
+recorded. This observation preserves the job's span status, HTTP response,
+budgets and sampling; the route's existing HTTP status remains the failure
+signal. No additional span, metric or request is created.
 
 `requireParentSpan` stays on, so a statement outside every span is still not
 traced. Turning it off would make each such statement its own single-span
