@@ -13,8 +13,8 @@ import { z } from 'zod'
 import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspaceReadReceipt, type RunWorktreeIdentity, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
-import { checkpointReviewEvidence, reviewBatchReceipt, WorkspaceReviewError, type DiffFilePatch, type DiffSnapshot,
-  type ReviewBatchReceipt, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
+import { checkpointReviewEvidence, reviewBatchReceipt, taskReviewNativeRef, WorkspaceReviewError, type DiffFilePatch, type DiffSnapshot,
+  type ReviewBatchReceipt, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
 import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
 import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
 import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
@@ -147,7 +147,8 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     type User = Awaited<ReturnType<typeof user>>
     const actor = (person: User, workspaceId: string): ReviewActor => ({ userId: person.id, workspaceId,
       credential: { kind: 'session', id: person.sessionId } })
-    async function fixture(context: TestContext, options: { pr?: boolean; http?: boolean } = {}) {
+    async function fixture(context: TestContext, options: { pr?: boolean; http?: boolean; native?: boolean } = {}) {
+      const hasPull = options.pr || options.native
       const owner = await user(), member = await user(), workspaceId = randomUUID(), teamId = randomUUID()
       await pool.query('INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$2,\'Task send fixture\')', [workspaceId, owner.id])
       for (const person of [owner, member]) await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status)
@@ -168,8 +169,9 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       await git(repository, 'worktree', 'add', '-q', '-b', branch, worktree, 'HEAD')
       const baseSha = await git(worktree, 'rev-parse', 'HEAD')
       for (const file of files) await writeFile(join(worktree, file.path), file.after)
-      if (options.pr) { await git(worktree, 'add', '--all'); await git(worktree, 'commit', '-qm', 'task send PR head') }
+      if (hasPull) { await git(worktree, 'add', '--all'); await git(worktree, 'commit', '-qm', 'task send PR head') }
       const headSha = await git(worktree, 'rev-parse', 'HEAD')
+      const baseTree = await git(worktree, 'rev-parse', baseSha + '^{tree}'), headTree = await git(worktree, 'rev-parse', headSha + '^{tree}')
       await pool.query('INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope) VALUES($1,$2,$3,\'Task send\',\'{"type":"doc","content":[]}\',\'doing\',\'normal\',\'workspace\')', [taskId, owner.id, workspaceId])
       await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [taskId, teamId, workspaceId, owner.id])
       await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Task send fixture\')', [botId, workspaceId, owner.id])
@@ -195,8 +197,8 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const source: Source = { identity, entry, repository, reads: 0 }; sources.set(runId, source)
       const deps = { database: pool, membership: pool }, scope = await ensureReviewScope(deps, who, runId, repoId)
       const mask = await secretMaskerFor({ workspaceId, ownerId: owner.id })
-      let snapshot: DiffSnapshot
-      if (options.pr) {
+      let snapshot: DiffSnapshot | undefined, nativeRef: TaskReviewNativeRef | undefined, sourceVersion: string | undefined
+      if (hasPull) {
         const token = { token: 'fixture-native-' + randomUUID(), githubAccountId: String(1_000_000 + tokens.size),
           expiresAt: new Date(Date.now() + 3_600_000) }
         tokens.set(owner.id, token)
@@ -214,14 +216,18 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
           nativeFiles: files.map(file => ({ path: file.path, previousPath: null, status: 'modified', sha: gitBlobHash(file.after, headSha),
             additions: 1, deletions: 1, patchSha256: digest(file.patch), page: 1 })) })
         const sourceAccess = { kind: 'github' as const, repositoryId, pullRequestNumber: pullNumber, pullRequestBaseSha: baseSha, manifestComplete: true as const }
-        const revision = manifestRevision('pull_request', baseSha, headSha, null, metadata, sourceAccess), patches = new Map<string, DiffFilePatch>()
-        for (const file of metadata) {
-          const bytes = files.find(value => value.path === file.path)!
-          patches.set(file.path, buildGitHubFilePatch({ snapshotId: randomUUID(), sourceVersion: revision.version, file,
-            before: bytes.before, after: bytes.after, nativePatch: bytes.patch }, mask))
+        const revision = manifestRevision('pull_request', baseSha, headSha, null, metadata, sourceAccess)
+        nativeRef = { runId, repoId, repositoryId, number: pullNumber, baseSha, headSha }; sourceVersion = revision.version
+        if (!options.native) {
+          const patches = new Map<string, DiffFilePatch>()
+          for (const file of metadata) {
+            const bytes = files.find(value => value.path === file.path)!
+            patches.set(file.path, buildGitHubFilePatch({ snapshotId: randomUUID(), sourceVersion: revision.version, file,
+              before: bytes.before, after: bytes.after, nativePatch: bytes.patch }, mask))
+          }
+          snapshot = await withReviewTransaction(pool, pool, who, runId, repoId, (tx, fresh) => retainDiffSnapshot(tx, fresh,
+            { revision, files: metadata, patches, sourceAccess, pullRequest: { number: pullNumber, url: pullUrl, headSha, baseSha, state: 'open' } }, mask))
         }
-        snapshot = await withReviewTransaction(pool, pool, who, runId, repoId, (tx, fresh) => retainDiffSnapshot(tx, fresh,
-          { revision, files: metadata, patches, sourceAccess, pullRequest: { number: pullNumber, url: pullUrl, headSha, baseSha, state: 'open' } }, mask))
       } else {
         const captured = await takeCheckpoint({ repoPath: repository, worktree, baseCommit: baseSha, repoId })
         assert.ok(captured)
@@ -248,7 +254,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         beforeRepositoryRead: undefined as (() => Promise<void>) | undefined }
       const calls: { method: string; path: string; body?: Record<string, unknown> }[] = []
       const providerResponse = async (input: RequestInfo | URL, init: RequestInit = {}) => {
-        assert.ok(options.pr, 'a checkpoint without a PR must not attempt any provider HTTP')
+        assert.ok(hasPull, 'a checkpoint without a PR must not attempt any provider HTTP')
         const target = new URL(String(input)), method = init.method ?? 'GET', token = tokens.get(owner.id)!
         if (target.origin === 'https://api.github.com' && method === 'GET' && (target.pathname === '/user' || target.pathname === '/user/installations' || target.pathname === '/user/installations/1/repositories' || (target.pathname === apiPath && init.credentials !== 'omit'))) {
           return routedAuth(input, init)
@@ -262,6 +268,24 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
           return Response.json({ number: pullNumber, html_url: pullUrl, state: 'open', merged: false, changed_files: files.length,
             ...(state.pullAuthorId ? { user: { id: state.pullAuthorId } } : {}),
             base: { sha: baseSha, repo: { id: repositoryId, full_name: fullName } }, head: { sha: headSha } })
+        if (method === 'GET' && target.pathname === `${apiPath}/compare/${baseSha}...${headSha}`)
+          return Response.json({ base_commit: { sha: baseSha }, merge_base_commit: { sha: baseSha } })
+        if (method === 'GET' && target.pathname === `${apiPath}/pulls/${pullNumber}/files`)
+          return Response.json(files.map(file => ({ filename: file.path, status: 'modified', sha: gitBlobHash(file.after, headSha),
+            additions: 1, deletions: 1, patch: file.patch })))
+        for (const side of ['before', 'after'] as const) {
+          const commit = side === 'before' ? baseSha : headSha, tree = side === 'before' ? baseTree : headTree
+          if (method === 'GET' && target.pathname === `${apiPath}/git/commits/${commit}`)
+            return Response.json({ sha: commit, tree: { sha: tree } })
+          if (method === 'GET' && target.pathname === `${apiPath}/git/trees/${tree}`)
+            return Response.json({ sha: tree, truncated: false, tree: files.map(file => ({ path: file.path, type: 'blob',
+              mode: '100644', sha: gitBlobHash(file[side], headSha), size: file[side].length })) })
+          for (const file of files) {
+            const bytes = file[side], sha = gitBlobHash(bytes, headSha)
+            if (method === 'GET' && target.pathname === `${apiPath}/git/blobs/${sha}`)
+              return Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') })
+          }
+        }
         if (method === 'POST' && target.pathname === `${apiPath}/pulls/${pullNumber}/reviews`) {
           await state.beforePost?.(); assert.ok(payload && Array.isArray(payload.comments))
           if (state.mutationStatus !== 200) {
@@ -299,7 +323,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
             await state.beforeRepositoryRead?.()
             return undefined
           }
-          if (!target.pathname.startsWith(apiPath + '/pulls/')) return undefined
+          if (!target.pathname.startsWith(apiPath + '/')) return undefined
           const headers = new Headers()
           for (const [key, value] of Object.entries(incoming.headers))
             if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(',') : value)
@@ -319,13 +343,18 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         context.after(() => { githubHttp.state.onRequest = previousHandler })
         context.mock.method(globalThis, 'fetch', routedAuth)
       } else context.mock.method(globalThis, 'fetch', providerResponse)
-      const submission = (change: Partial<TaskReviewSubmission> = {}): TaskReviewSubmission => ({ reviewRef: reference(snapshot),
+      const submission = (change: Partial<TaskReviewSubmission> = {}): TaskReviewSubmission => { assert.ok(snapshot); return { reviewRef: reference(snapshot),
         comments: [{ path: 'alpha.txt', line: 1, side: 'new', body: '保留完整边界；please fix this changed line.' }],
-        note: '请结合这条反馈继续原 Task，保留原分支。', attachedChecks: [], idempotencyKey: randomUUID(), ...change })
+        note: '请结合这条反馈继续原 Task，保留原分支。', attachedChecks: [], idempotencyKey: randomUUID(), ...change } }
+      const nativeSubmission = (change: Record<string, unknown> = {}) => {
+        assert.ok(nativeRef && sourceVersion)
+        return { nativeRef, sourceVersion, comments: [{ path: 'alpha.txt', line: 1, side: 'new', body: 'Native feedback without an archive.' }],
+          note: 'Continue the original Task with this complete native source.', attachedChecks: [], idempotencyKey: randomUUID(), ...change }
+      }
       const send = async (value: Record<string, unknown>, person = who, selectedTaskId = taskId) => {
         const request = new Request('http://127.0.0.1:3199/api/tasks/' + selectedTaskId + '/review/send', { method: 'POST' })
         const input: TaskReviewHttpInput = { request, actor: person, taskId: selectedTaskId, input: value,
-          deps: { ...deps, ...(options.pr ? { external: githubDiffProvider(pool, person.userId, request.signal) } : {}) } }
+          deps: { ...deps, ...(hasPull ? { external: githubDiffProvider(pool, person.userId, request.signal) } : {}) } }
         const result = await sendTaskReview(input)
         assert.ok(result.context)
         const rendered = await withReviewTransaction(pool, pool, person, result.context.scope.identity.runId, result.context.scope.identity.repoId,
@@ -348,8 +377,8 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         revision: Number((await pool.query('SELECT revision FROM coding_workspace_review_boards WHERE id=$1', [scope.boardId])).rows[0].revision),
       })
       const posts = () => calls.filter(call => call.method === 'POST')
-      return { owner, member, workspaceId, who, viewer, taskId, runId, repoId, scope, snapshot, source, state, worktree,
-        headSha, submission, send, rows, calls, posts,
+      return { owner, member, workspaceId, who, viewer, taskId, runId, repoId, scope, get snapshot() { assert.ok(snapshot); return snapshot }, source, state, worktree,
+        headSha, submission, nativeSubmission, send, rows, calls, posts,
         providerRequests: () => githubHttp.requests.slice(providerStart) }
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>
@@ -431,6 +460,41 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       for (const comment of input.comments) assert.ok(saved.messages[0]!.text.includes(comment.body))
       assert.ok(saved.comments.every(comment => !comment.draft)); assert.ok(f.source.reads >= 1)
     }
+
+    await t.test('native HTTP send persists the original dual batches before one provider effect without an archive', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      const archiveCount = async () => Number((await pool.query<{ count: string }>(
+        'SELECT count(*) FROM coding_workspace_snapshots WHERE "boardId"=$1', [f.scope.boardId])).rows[0]!.count)
+      assert.equal(await archiveCount(), 0)
+      f.state.beforePost = async () => {
+        const saved = await f.rows()
+        assert.equal(saved.plans.length, 1); assert.equal(saved.batches.length, 2); assert.equal(saved.receipts.length, 3)
+        assert.equal(saved.comments.length, 0); assert.equal(saved.messages.length, 0); assert.equal(await archiveCount(), 0)
+        for (const batch of saved.batches) {
+          assert.equal(batch.snapshotId, null); assert.equal(batch.input.version, 2)
+          if (batch.input.version !== 2) assert.fail('The real prepared batch must contain native v2 input')
+          assert.deepEqual(batch.input.source.reference, input.nativeRef); assert.equal(batch.input.sourceVersion, input.sourceVersion)
+          assert.ok(batch.sourceEvidence); assert.equal(batch.input.commentIds.length, 1)
+        }
+        assert.deepEqual(saved.batches[0]!.input.commentIds, saved.batches[1]!.input.commentIds)
+      }
+      const bridge = await clientHttp(t, f)
+      const response = await fetch(`/api/tasks/${f.taskId}/review/send`, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
+      assert.equal(response.status, 200, 'The existing authenticated HTTP entry must accept the native frozen reference')
+      const body = z.object({ submissionId: z.uuid(), nativeRef: taskReviewNativeRef, sourceVersion: z.string(),
+        state: z.literal('sent'), agent: reviewBatchReceipt, github: reviewBatchReceipt, messageId: z.uuid() }).parse(await response.json())
+      assert.deepEqual(body.nativeRef, input.nativeRef); assert.equal(body.sourceVersion, input.sourceVersion)
+      assert.equal(body.agent.state, 'accepted'); assert.equal(body.github.state, 'accepted')
+      const saved = await f.rows()
+      assert.equal(f.posts().length, 1); assert.equal(saved.messages.length, 1); assert.equal(saved.comments.length, 0)
+      assert.equal(await archiveCount(), 0, 'The Agent live witness must not fall back to the archived v1 capture wrapper')
+      assert.equal(saved.messages[0]!.id, body.messageId); assert.equal(saved.messages[0]!.runId, f.runId)
+      assert.ok(saved.messages[0]!.text.includes(input.note)); assert.ok(saved.messages[0]!.text.includes(input.comments[0]!.body))
+      assert.equal(saved.children.length, 0); assert.ok(f.source.reads > 0)
+      assert.equal(bridge.wire.length, 1); assert.deepEqual(bridge.wire[0]!.input, input)
+      assert.ok(f.providerRequests().some(call => call.pathname.startsWith(`${apiPath}/git/blobs/`)))
+    })
 
     await t.test('one checkpoint comment and note become exactly one real owner message and durable send plan', async t => {
       const f = await fixture(t), input = f.submission(), result = await f.send(input)
