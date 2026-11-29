@@ -637,13 +637,13 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
 
     await t.test('native fifty short comments keep their complete original bodies within the existing byte budgets', async t => {
       const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission({ note: '', comments: Array.from({ length: 50 }, (_, index) =>
-        ({ path: 'alpha.txt', line: 1, side: 'new', body: String(index) })) })
+        ({ path: 'alpha.txt', line: 1, side: index % 2 ? 'old' : 'new', body: String(index) })) })
       const result = await f.send(input); assert.equal(result.body.state, 'sent')
       const saved = await f.rows(), agent = saved.batches.find(row => row.destination === 'agent')!
       assert.equal(agent.input.agent!.comments.length, 50); assert.equal(f.state.inline.length, 50)
       for (const comment of input.comments) assert.ok(agent.input.agent!.comments.some(retained => retained.body === comment.body))
       const quoted = JSON.parse(agent.input.agent!.text.split('\n\n').at(-1)!) as { anchors: unknown[]; comments: { id: string; anchorIndex: number; body: string }[] }
-      assert.equal(quoted.anchors.length, 1)
+      assert.equal(quoted.anchors.length, 2, 'old and new lines on the same path are different complete anchors')
       assert.deepEqual(quoted.comments.map(comment => ({ id: comment.id, anchor: quoted.anchors[comment.anchorIndex], body: comment.body })), agent.input.agent!.comments)
       const sizes = (await pool.query('SELECT destination,octet_length(input::text) AS bytes FROM coding_workspace_review_batches WHERE "boardId"=$1 ORDER BY destination', [f.scope.boardId])).rows
       for (const row of sizes) assert.ok(row.bytes <= 32_768)
