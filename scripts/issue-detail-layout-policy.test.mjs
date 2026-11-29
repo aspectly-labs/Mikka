@@ -2,17 +2,23 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { auditRepository, containerSteps, descendantButtonMinHeight, needleOutsideElement, viewportSteps, FILES } from './issue-detail-layout-policy.mjs'
+import { resolveOfficialUiFile } from './official-ui-tree.mjs'
 
 const FIXTURE = {
   [FILES.properties]: '<div id={contentId}>{relations}</div>',
   [FILES.header]: '<header className="@container/header px-3" />',
   [FILES.taskDetail]: '<Textarea className="text-2xl font-semibold" />',
 }
+const LAYER_CANDIDATES = {
+  [FILES.properties]: ['features/tasks/issue-detail-properties.tsx', `web/${FILES.properties}`],
+  [FILES.header]: ['features/tasks/issue-detail-header.tsx', `web/${FILES.header}`],
+  [FILES.taskDetail]: ['features/tasks/task-detail.tsx', `web/${FILES.taskDetail}`],
+}
 const read = path => {
-  for (const candidate of [new URL(`../${path}`, import.meta.url), new URL(`../.hosted-ui/web/${path}`, import.meta.url)]) {
-    if (existsSync(candidate)) return readFileSync(candidate, 'utf8')
-  }
-  return undefined
+  const local = new URL(`../${path}`, import.meta.url)
+  if (existsSync(local)) return readFileSync(local, 'utf8')
+  const hosted = resolveOfficialUiFile(LAYER_CANDIDATES[path] ?? [`web/${path}`])
+  return hosted ? readFileSync(hosted, 'utf8') : undefined
 }
 const readWithFallback = path => read(path) ?? FIXTURE[path]
 const rules = (files = {}) => auditRepository(path => files[path] ?? readWithFallback(path)).map(finding => finding.rule)

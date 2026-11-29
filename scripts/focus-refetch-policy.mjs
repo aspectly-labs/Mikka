@@ -33,16 +33,24 @@ const rules = [
   { rule: 'focus/listener', listener: true, pattern: /\bAppState\.addEventListener\(\s*['"]change['"]/g, message: '回到前台时不重查数据；真需要监听就加入 focusListenerAllowlist 并写明原因。' },
 ]
 
+const canonicalFocusAlias = {
+  'shared/hooks/use-check-on-return.ts': 'lib/hooks/use-check-on-return.ts',
+  'features/plugins/github-settings.tsx': 'components/plugins/github-settings.tsx',
+  'features/plugins/connected-apps.tsx': 'components/plugins/connected-apps.tsx',
+  'shared/swr-defaults.tsx': 'components/swr-defaults.tsx',
+}
+
 export function auditFocusRefetch(file, source) {
+  const key = canonicalFocusAlias[file] ?? file
   const diagnostics = []
-  if (thirdPartyStatusFiles.includes(file)) {
+  if (thirdPartyStatusFiles.includes(key)) {
     const hooks = source.match(/\buseSWR(?:Infinite)?\s*(?:<[^>]*>)?\(/g)?.length ?? 0
     const off = source.match(/\brevalidateOnFocus\s*:\s*false\b/g)?.length ?? 0
     if (off < hooks) diagnostics.push({ file, line: 1, column: 1, rule: 'focus/third-party-status', message: '第三方连接状态只在进入页面、用户操作和交接完成信号后读取：每个 useSWR 都要 revalidateOnFocus: false。' })
   }
   for (const { rule, pattern, message, listener } of rules) {
-    if (listener && Object.hasOwn(focusListenerAllowlist, file)) continue
-    if (file === swrDefaultsFile && rule === 'focus/swr-revalidate-on-focus') continue
+    if (listener && Object.hasOwn(focusListenerAllowlist, key)) continue
+    if (key === swrDefaultsFile && rule === 'focus/swr-revalidate-on-focus') continue
     for (const match of source.matchAll(pattern)) {
       const before = source.slice(0, match.index)
       const line = before.split('\n').length
