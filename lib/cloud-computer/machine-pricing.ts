@@ -162,6 +162,16 @@ export const selectableMachineSizeOptions = (): readonly MachineSizeOption[] =>
     isDefault: id === DEFAULT_MACHINE_SIZE,
   }))
 
+/** Filter selectable machine tiers to those allowed by a workspace's cloud machine plan ceiling. */
+export function filterMachineSizeOptionsByPlan(
+  options: readonly MachineSizeOption[],
+  planLimit: MachineGeometry | null | undefined,
+): readonly MachineSizeOption[] {
+  if (planLimit === undefined) return options
+  if (planLimit === null) return []
+  return options.filter(option => option.vcpu <= planLimit.vcpu && option.ramGib <= planLimit.ramGib)
+}
+
 /** Exact per-awake-second list charge in micro-USD for an E2B tier. */
 export const e2bPerSecondMicroUsd = (size: E2BMachineSize): number =>
   e2bSizes[size].cpuCount * E2B_MICRO_USD_PER_VCPU_SECOND

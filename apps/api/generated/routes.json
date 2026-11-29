@@ -1467,7 +1467,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "a1bf9c3dec7382dc57ef5127f4eb5222351e5524f304b94ce342e9232d4c5375"
+      "sourceHash": "9167ee35ff5484bd1af80abe5cb335d216bffa28a53b1327ecb3635197147c1b"
     },
     {
       "path": "/mikka/api/integrations/composio/credentials",
@@ -3530,7 +3530,7 @@
         "GET",
         "PUT"
       ],
-      "sourceHash": "324ce32e5600c240cac2970a152d9ab91c8e74870fbaa82e56cecc48c3d4f2bc"
+      "sourceHash": "65a8ee806ca053138c4515ba8c1ec230f1135b04979f2938d46c8d6b29980425"
     },
     {
       "path": "/mikka/api/threads/[issueId]/preview",

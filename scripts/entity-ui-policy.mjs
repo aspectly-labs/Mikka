@@ -1,16 +1,42 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
+import { followLayerShim, officialCheckout, repository, resolveOfficialUiFile } from './official-ui-tree.mjs'
 
-// Every web screen is the official UI's (mikka-hosted-ui): its own web/ or core/ (decision 2026-11-22-2205).
-export const isMovedWebFile = file => /^(?:components|hooks)\//.test(file)
+// Every web screen is the official UI's (mikka-hosted-ui): canonical 4-layer paths or legacy web/ / core/ (decision 2026-11-22-2205).
+export const isMovedWebFile = file => /^(?:components|hooks|features|shared|routes)\//.test(file)
+
+export const ENTITY_LAYER_CANDIDATES = {
+  'components/workspace/task-detail.tsx': ['features/tasks/task-detail.tsx'],
+  'components/workspace/issue-thread-panel.tsx': ['features/tasks/issue-thread-panel.tsx', 'features/threads/issue-thread-panel.tsx'],
+  'components/workspace/thread-changes.tsx': ['shared/thread-changes.tsx'],
+  'components/workspace/project-detail.tsx': ['features/projects/project-detail.tsx', 'features/workspace/project-detail.tsx'],
+  'components/workspace/use-project-update.ts': ['features/projects/use-project-update.ts', 'features/workspace/use-project-update.ts'],
+  'components/plugins/connected-apps.tsx': ['features/plugins/connected-apps.tsx'],
+  'components/artifacts/artifact-viewer.tsx': ['shared/artifacts/artifact-viewer.tsx'],
+  'components/nav/bot-overview.tsx': ['features/nav/bot-overview.tsx'],
+  'components/nav/use-save-bot.ts': ['features/nav/use-save-bot.ts'],
+  'components/devices/use-device-actions.ts': ['features/devices/use-device-actions.ts'],
+  'components/coordinator/conversation-panels.tsx': ['routes/conversation-panels.tsx', 'features/coordinator/conversation-panels.tsx'],
+  'components/workspace/issue-workspace.tsx': ['routes/issue-workspace.tsx', 'features/workspace/issue-workspace.tsx'],
+}
+
 export const resolveEntityFile = (file, root = '.') => {
   const direct = path.join(root, file)
   if (existsSync(direct)) return direct
   if (isMovedWebFile(file)) {
-    for (const checkout of ['.hosted-ui/web', '.hosted-ui/core']) {
-      const hosted = path.join(root, checkout, file)
-      if (existsSync(hosted)) return hosted
+    const overlayRoot = path.resolve(root) === repository && officialCheckout
+      ? officialCheckout
+      : path.resolve(root, '.hosted-ui')
+    if (existsSync(overlayRoot)) {
+      const candidates = [
+        ...(ENTITY_LAYER_CANDIDATES[file] ?? []),
+        ...(file.startsWith('features/') || file.startsWith('shared/') || file.startsWith('routes/') ? [file] : []),
+        `web/${file}`,
+        `core/${file}`,
+      ]
+      const resolved = resolveOfficialUiFile(candidates, overlayRoot)
+      if (resolved) return followLayerShim(resolved, overlayRoot)
     }
   }
   return null
@@ -48,8 +74,9 @@ export const entityContracts = [
 ]
 
 const taskDetail = entityContracts[0].detail[0]
+const taskDetailFiles = new Set([taskDetail, ...(ENTITY_LAYER_CANDIDATES[taskDetail] ?? [])])
 const registered = new Set(entityContracts.flatMap(contract => [contract.detail, ...(contract.adapters ?? [])]
-  .filter(Boolean).map(([file, name]) => file + '#' + name)))
+  .filter(Boolean).flatMap(([file, name]) => [file, ...(ENTITY_LAYER_CANDIDATES[file] ?? [])].map(entry => entry + '#' + name))))
 const detailName = /^[A-Z][A-Za-z0-9]*Detail(?:Page|Panel|Screen)?$/
 const taskController = /^(?:(?:use)?(?:Task|Issue)(?:Detail|Panel)Controller|TaskPanel|TaskForm)$/
 // Guard the named shared state-machine owners as well as the details above.
@@ -104,12 +131,12 @@ function auditNativeRoute(file, text) {
 export function auditEntityDetail(file, text) {
   if (/\.(?:test|spec|stories)\./.test(file)) return []
   if (nativeDetailPath.test(file)) return auditNativeRoute(file, text)
-  if (!/^(?:components|hooks|lib|apps\/mobile\/(?:features|app)|apps\/desktop\/src\/renderer)\//.test(file)
+  if (!/^(?:components|hooks|lib|features|shared|routes|apps\/mobile\/(?:features|app)|apps\/desktop\/src\/renderer)\//.test(file)
     || !/(?:Detail|TaskPanel|TaskForm|PanelController|useInboxCount|factoryQuestionsVersion|useFactoryQuestions|useChatComposer)/.test(text)) return []
   const source = sourceFile(file, text)
   const violations = []
   for (const entry of declarations(source)) {
-    const duplicate = taskController.test(entry.name) && file !== taskDetail
+    const duplicate = taskController.test(entry.name) && !taskDetailFiles.has(file)
     const unregistered = !file.startsWith('lib/') && entry.exported && detailName.test(entry.name) && !registered.has(file + '#' + entry.name)
     const duplicateSharedHook = !file.startsWith('apps/mobile/') &&
       sharedHookOwners.has(entry.name) && sharedHookOwners.get(entry.name) !== file
@@ -142,7 +169,11 @@ export function verifyEntityContracts(read, root = process.cwd()) {
 
 const taskEntries = new Set([
   'components/workspace/issue-workspace.tsx',
+  'routes/issue-workspace.tsx',
+  'features/workspace/issue-workspace.tsx',
   'components/coordinator/conversation-panels.tsx',
+  'routes/conversation-panels.tsx',
+  'features/coordinator/conversation-panels.tsx',
 ])
 
 function visit(node, callback) {
@@ -150,9 +181,15 @@ function visit(node, callback) {
   ts.forEachChild(node, child => visit(child, callback))
 }
 
+const taskDetailModules = new Set(
+  [...taskDetailFiles].map(entry => entry.replace(/\.tsx?$/, '')),
+)
+
 function importsTaskDetail(file, specifier) {
-  const module = specifier.startsWith('.') ? path.posix.join(path.posix.dirname(file), specifier) : specifier.replace(/^(?:@\/|@hosted\/web\/)/, '')
-  return module.replace(/\.tsx?$/, '') === taskDetail.replace(/\.tsx$/, '')
+  const module = specifier.startsWith('.')
+    ? path.posix.join(path.posix.dirname(file), specifier)
+    : specifier.replace(/^(?:@\/|@hosted\/(?:web\/)?)/, '')
+  return taskDetailModules.has(module.replace(/\.tsx?$/, ''))
 }
 
 // A workspace/side panel may navigate or load its tab label. Its component that

@@ -242,6 +242,9 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
       // A failed checkout/selection never acquired a deployment writer. Do not
       // confuse it with a partially applied release that requires rollback.
       if (!applied || applied.conclusion === 'skipped') continue
+      // A job cancelled or lost before its Deploy step began leaves that step pending with no times:
+      // it never acquired a writer either.
+      if (applied.status === 'pending' && applied.started_at == null && applied.completed_at == null) continue
       const interval = deploymentInterval(applied)
       // Earlier attempts of this same run also precede this completed attempt. Only a strictly
       // earlier Deploy interval can avoid reading its archive; run/list order is not evidence.

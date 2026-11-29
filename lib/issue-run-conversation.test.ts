@@ -107,11 +107,15 @@ test('summary provenance preserves the exact report, error fallback and empty di
 })
 
 test('the issue thread list reads on its live key, never on a timer', async t => {
-  const { existsSync, readFileSync } = await import('node:fs')
-  const file = '.hosted-ui/web/components/workspace/issue-threads.tsx'
-  const missing = officialUiSkip(existsSync(file), '.hosted-ui')
+  const { readFileSync } = await import('node:fs')
+  const { resolveOfficialUiFile } = await import('../scripts/official-ui-tree.mjs')
+  const file = resolveOfficialUiFile([
+    'features/tasks/issue-threads.tsx',
+    'web/components/workspace/issue-threads.tsx',
+  ])
+  const missing = officialUiSkip(Boolean(file), 'MIKKA_UI_OVERLAY_DIR or .hosted-ui')
   if (missing) { t.skip(missing); return }
-  const source = readFileSync(file, 'utf8')
+  const source = readFileSync(file!, 'utf8')
   assert.match(source, /useLiveKey\('issue_threads',/)
   assert.doesNotMatch(source, /refreshInterval/)
 })

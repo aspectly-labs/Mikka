@@ -26,7 +26,6 @@ export const GET = defineRoute<'session', 'pat-scoped', P>(
 export const PUT = defineRoute<'session', 'pat-scoped', P>(
   { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'pat-scoped', write: true },
   async ({ request, params, user }) => {
-    if (request.headers.get('origin') !== new URL(request.url).origin) return RouteResponse.json({ error: 'originMismatch' }, { status: 403, headers })
     const runId = runIdParam(request)
     if (!runId) return RouteResponse.json({ error: 'invalidInput' }, { status: 400, headers })
     const parsed = threadPanelStateSchema.safeParse(await request.json().catch(() => null))

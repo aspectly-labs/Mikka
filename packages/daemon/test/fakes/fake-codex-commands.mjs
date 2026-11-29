@@ -42,7 +42,7 @@ lines.on("line", line => {
     return send({ id, result: { thread: { id: tid, ...(path ? { path } : {}) }, model: "gpt-5.3-codex" } })
   }
   if (method === "skills/list") {
-    return send({
+    const reply = () => send({
       id,
       result: {
         data: [
@@ -56,6 +56,10 @@ lines.on("line", line => {
         ],
       },
     })
+    const delayMs = Number(process.env.FAKE_CODEX_SKILLS_DELAY_MS ?? "0")
+    if (delayMs > 0) setTimeout(reply, delayMs)
+    else reply()
+    return
   }
   if (method === "thread/compact/start") {
     const turnId = `compact-turn-${++turn}`
@@ -90,6 +94,17 @@ lines.on("line", line => {
     send({
       method: "item/completed",
       params: { threadId, turnId, item: { type: "agentMessage", id: `msg-${turn}`, text: `Codex received: ${prompt}` } },
+    })
+    send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } })
+    return
+  }
+  if (method === "turn/steer") {
+    const prompt = params?.input?.[0]?.text ?? ""
+    const turnId = params?.expectedTurnId ?? `turn-${turn}`
+    send({ id, result: {} })
+    send({
+      method: "item/completed",
+      params: { threadId, turnId, item: { type: "agentMessage", id: `msg-steer-${++turn}`, text: `Codex steered: ${prompt}` } },
     })
     send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } })
     return

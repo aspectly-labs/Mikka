@@ -12195,6 +12195,7 @@
     "folderClear": "移出文件夹",
     "machineTitle": "机器规格",
     "machineNextRun": "下次运行时生效",
+    "machineUnavailable": "当前套餐不可用",
     "formatBold": "粗体",
     "formatItalic": "斜体",
     "formatCode": "行内代码",
@@ -12233,6 +12234,7 @@
       "review": "审查代码改动",
       "init": "更新 AGENTS.md",
       "schedules": "管理自动化",
+      "memory": "查看或更新记忆",
       "subagents": "查看子 Agent",
       "web-search": "搜索网页",
       "dispatch": "派发任务"

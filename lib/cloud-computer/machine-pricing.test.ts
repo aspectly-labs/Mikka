@@ -6,6 +6,7 @@ import {
   MACHINE_SIZES,
   QUOTA_GATED_SIZES,
   SELECTABLE_MACHINE_SIZES,
+  filterMachineSizeOptionsByPlan,
   machineHourlyUsd,
   provisionableMachineSize,
   selectableMachineSizeOptions,
@@ -59,4 +60,12 @@ test('SELECTABLE_MACHINE_SIZES excludes quota-gated tiers and reports vCPU, GiB 
     isDefault: true,
   })
   assert.equal(options.filter(option => option.isDefault).length, 1)
+})
+
+test('filterMachineSizeOptionsByPlan respects uncapped, disallowed, and geometry-capped workspace plans (#3333)', () => {
+  const options = selectableMachineSizeOptions()
+  assert.deepEqual(filterMachineSizeOptionsByPlan(options, undefined).map(o => o.id), ['standard-1', 'standard-2', 'standard-3', 'standard-4'])
+  assert.deepEqual(filterMachineSizeOptionsByPlan(options, null), [])
+  assert.deepEqual(filterMachineSizeOptionsByPlan(options, { vcpu: 1, ramGib: 6 }).map(o => o.id), ['standard-1', 'standard-2'])
+  assert.deepEqual(filterMachineSizeOptionsByPlan(options, { vcpu: 2, ramGib: 8 }).map(o => o.id), ['standard-1', 'standard-2', 'standard-3'])
 })
