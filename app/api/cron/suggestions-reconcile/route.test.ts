@@ -336,7 +336,8 @@ test('cron outcome: a throwing observer preserves the response, budgets and work
   let restore = () => {}
   reconcile.mock.mockImplementation(async () => {
     const span = trace.getActiveSpan()
-    assert.ok(span?.isRecording(), 'inject only into the real active cron span')
+    assert.ok(span, 'the real active cron span must exist')
+    assert.ok(span.isRecording(), 'inject only into the real active cron span')
     targetSpanId = span.spanContext().spanId
     const original = span.setAttributes.bind(span)
     const setter = mock.method(span, 'setAttributes', (attributes: Attributes) => {
