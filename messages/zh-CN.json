@@ -1115,6 +1115,7 @@
           "limits_changed": "修改了用量上限",
           "auto_recharge_changed": "修改了自动充值",
           "overage_changed": "修改了超额设置",
+          "seats_synced": "同步了订阅席位",
           "checkout_started": "打开了结账",
           "credits_purchased": "购买了额度"
         },
@@ -10427,7 +10428,13 @@
     "verifyFailedTitle": "验证失败",
     "verifyFailedBody": "链接无效或已被使用，请重新获取",
     "forgotDescription": "我们会把重置链接发到你的邮箱",
-    "resetSent": "如果 {email} 已注册，重置链接已发送，15 分钟内有效"
+    "resetSent": "如果 {email} 已注册，重置链接已发送，15 分钟内有效",
+    "codeLabel": "验证码",
+    "codeSent": "已向 {email} 发送 6 位验证码",
+    "codeInvalid": "验证码无效或已过期",
+    "resendCode": "重新发送验证码",
+    "useCodeInstead": "改用验证码登录",
+    "createRefused": "无法使用该邮箱创建账号，请尝试登录或重置密码。"
   },
   "DesktopServer": {
     "cancel": "取消",
@@ -10578,6 +10585,7 @@
     "unavailableBody": "这个邀请可能已过期、已被使用或已撤销，请让邀请人重新发送"
   },
   "Common": {
+    "add": "添加",
     "undo": "撤销",
     "resize": {
       "groupPanel": "调整右栏宽度",
@@ -12187,6 +12195,7 @@
     "folderClear": "移出文件夹",
     "machineTitle": "机器规格",
     "machineNextRun": "下次运行时生效",
+    "machineUnavailable": "当前套餐不可用",
     "formatBold": "粗体",
     "formatItalic": "斜体",
     "formatCode": "行内代码",
@@ -12225,6 +12234,7 @@
       "review": "审查代码改动",
       "init": "更新 AGENTS.md",
       "schedules": "管理自动化",
+      "memory": "查看或更新记忆",
       "subagents": "查看子 Agent",
       "web-search": "搜索网页",
       "dispatch": "派发任务"

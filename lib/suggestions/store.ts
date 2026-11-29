@@ -1,6 +1,7 @@
 import 'server-only'
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
+import { CodedError } from '@mikka/protocol/coded-error'
 import { scoreNotification } from '@/lib/attention/score'
 import { judgmentContext, recordNotice } from '@/lib/attention/store'
 import { briefingEvent } from '@/lib/coordinator-events'
@@ -35,6 +36,7 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
   return decisionBatchCache.run(new Map(), async () => {
   const woken = new Set<string>()
   const actionItems = new Map<string, ActionTitleInput[]>()
+  let unresolved = false
   // Apps the person turned off as a source in Settings are not read at all.
   const notifications = await keepEnabledSources(incoming)
   await Promise.all(notifications.map(async notification => {
@@ -44,22 +46,31 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
     const now = new Date()
     const { same, matters, ids } = await judgmentContext(notification.userId, notification.matterKey, now)
     const score = await scoreNotification(notification, matters, same, now)
-    // No answer from the Decisions API: nothing is stored, so the next delivery or the hourly backfill asks again.
-    if (!score) return
+    // Missing evidence is unresolved work, not a negative decision. Finish the
+    // other recipients before keeping this delivery retryable.
+    if (!score) { unresolved = true; return }
     const continuesId = score.continues ? ids.get(score.continues) ?? null : null
     const level = score.level
     const id = randomUUID()
     // A suggestion is the person's Coordinator's: its bot row is stored now, so sending it later resolves nothing.
     // Notifications come from the account's app connections and name no workspace: the personal workspace's Coordinator.
     const { botId } = await (await import('@/lib/coordinator/coordinator-bot')).coordinatorBot(notification.userId, null)
-    const [stored] = await db.insert(suggestions).values({
+    const insert = (executor: Pick<typeof db, 'insert'>) => executor.insert(suggestions).values({
       id, userId: notification.userId, botId, source: notification.source, externalId: notification.externalId, matterKey: notification.matterKey,
       action: notification.action, title: notification.title, url: notification.url, actor: notification.actor,
       shown: level !== 'low', decidedBy: score.decidedBy, level, required: notification.required,
       occurredAt: notification.occurredAt,
     }).onConflictDoNothing().returning({ id: suggestions.id })
+    // The dedupe row and its attention handoff share one commit. Bootstrap
+    // reads with route:false still need only their original single INSERT.
+    let needsWake = false
+    const [stored] = route ? await db.transaction(async tx => {
+      const rows = await insert(tx)
+      if (rows[0]) needsWake = await recordNotice(notification, id, score, continuesId, tx)
+      return rows
+    }) : await insert(db)
     if (stored && level !== 'low') actionItems.set(notification.userId, [...actionItems.get(notification.userId) ?? [], { id, source: notification.source, action: notification.action, title: notification.title, actor: notification.actor, excerpt: notification.excerpt }])
-    if (stored && route && await recordNotice(notification, id, score, continuesId)) woken.add(notification.userId)
+    if (stored && needsWake) woken.add(notification.userId)
     // R-73: what the item says about the person, low ones included (receipts are usually low).
     if (stored) await extractFacts(notification, id)
   }))
@@ -71,6 +82,8 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
     const { wakeCoordinator } = await import('@/lib/coordinator/wake')
     for (const userId of woken) await wakeCoordinator(userId)
   }
+  // Stored recipients still dedupe before another decision call on redelivery.
+  if (unresolved) throw new CodedError('suggestion_decision_unavailable')
   })
 }
 

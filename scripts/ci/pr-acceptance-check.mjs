@@ -57,6 +57,13 @@ function hasImage(section) {
     /https?:\/\/[^\s)<>]+\.(?:png|jpe?g|webp|gif)(?=[\s)<>?]|$)/i.test(visible)
 }
 
+function hasServiceReport(evidence) {
+  const text = evidence
+    .replace(/!\[[^\]]*\]\(\s*https?:\/\/[^\s)]+(?:\s+["'][^"']*["'])?\s*\)/gi, '')
+    .replace(/<img\b[^>]*>/gi, '')
+  return (text.match(/https?:\/\/[^\s)>]+/gi) ?? []).some(url => !hasImage(url))
+}
+
 /** Validate declared evidence, not whether that evidence proves the change.
  * Independent checker review owns the latter. No network or model is used. */
 export function inspectAcceptance({ body, files = [], draft = false } = {}) {
@@ -84,7 +91,9 @@ export function inspectAcceptance({ body, files = [], draft = false } = {}) {
     if (!meaningful(field(section, 'Owner'))) errors.push('acceptance.owner-missing')
     if (!meaningful(field(section, 'Internal account'))) errors.push('acceptance.internal-account-missing')
   } else {
-    if (!/^(?:E2B|device|both|设备|都有)(?=$|[\s（(])/i.test(field(section, 'Runtime'))) errors.push('acceptance.runtime-missing')
+    const runtime = field(section, 'Runtime')
+    const service = /^service(?=$|[\s（(])/i.test(runtime)
+    if (!/^(?:E2B|device|both|service|设备|都有)(?=$|[\s（(])/i.test(runtime)) errors.push('acceptance.runtime-missing')
     if (!/^(?:scripted|脚本化)(?=$|[\s（(])/i.test(field(section, 'Model'))) errors.push('acceptance.scripted-model-missing')
     if (!/^`?[a-f0-9]{40}`?$/i.test(field(section, 'Commit'))) errors.push('acceptance.commit-missing')
     if (!meaningful(field(section, 'Fixtures?'))) errors.push('acceptance.fixture-missing')
@@ -94,6 +103,13 @@ export function inspectAcceptance({ body, files = [], draft = false } = {}) {
     const counts = items.match(/\b(\d+)\s*\/\s*(\d+)\s*(?:pass(?:ed)?|通过)/i)
     const summary = meaningful(items) && counts && Number(counts[1]) > 0 && Number(counts[1]) === Number(counts[2])
     if (!link && !summary) errors.push('acceptance.evidence-missing')
+    if (service) {
+      if (!meaningful(field(section, 'Environment'))) errors.push('acceptance.service-environment-missing')
+      const entry = field(section, 'Entry points').match(/^(?:API|Worker|CLI)(?=$|[\s:—–-])(.*)$/i)
+      if (!entry || !meaningful(entry[1].trim().replace(/^[:—–-]\s*/, ''))) errors.push('acceptance.service-entry-points-missing')
+      if (!meaningful(field(section, 'Boundaries'))) errors.push('acceptance.service-boundaries-missing')
+      if (!hasServiceReport(evidence)) errors.push('acceptance.service-report-missing')
+    }
   }
   if (mode !== 'not-needed' && uiFiles.length && !hasImage(section)) errors.push('acceptance.screenshot-missing')
   return { status: errors.length ? 'fail' : 'pass', mode, errors, uiFiles }
@@ -108,11 +124,15 @@ export const acceptanceErrors = {
   'acceptance.production-scope': 'Production only is for OAuth, app installation, payments, or push; explain that external dependency.',
   'acceptance.owner-missing': 'Production only needs Owner: with the acceptance owner.',
   'acceptance.internal-account-missing': 'Production only needs Internal account: with an authorized account alias, never credentials.',
-  'acceptance.runtime-missing': 'Declare Runtime: E2B, device, or both.',
+  'acceptance.runtime-missing': 'Declare Runtime: E2B, device, both, or service.',
   'acceptance.scripted-model-missing': 'Declare Model: scripted (at the LiteLLM boundary).',
   'acceptance.commit-missing': 'Declare Commit: with the full tested Git SHA.',
   'acceptance.fixture-missing': 'Declare Fixtures: with the replay or scripted scenario names.',
   'acceptance.evidence-missing': 'Add Evidence: with a report link, a screenshot, or Items: with the item list and passed/total count.',
+  'acceptance.service-environment-missing': 'Service acceptance needs Environment: naming the isolated execution environment.',
+  'acceptance.service-entry-points-missing': 'Service acceptance needs Entry points: starting with API, Worker, or CLI and naming the exercised application entry points.',
+  'acceptance.service-boundaries-missing': 'Service acceptance needs Boundaries: naming real application owners, substituted external boundaries, and untested scope.',
+  'acceptance.service-report-missing': 'Service acceptance needs Evidence: with the version-bound runtime report URL; counts or screenshots alone are insufficient.',
   'acceptance.screenshot-missing': 'UI changes need a screenshot image link in Acceptance, or Not needed: with a reason.',
 }
 

@@ -50,6 +50,18 @@ test('a cross-origin write is refused before the body is trusted', async () => {
   assert.equal(writes.length, 0)
 })
 
+test('a desktop write without an Origin header is allowed by same-origin-or-desktop', async () => {
+  const desktopReq = new Request(`${origin}/api/threads/x/panel?runId=${runId}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', 'sec-fetch-site': 'none' },
+    body: JSON.stringify(state),
+  })
+  const response = await PUT(desktopReq, context)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), state)
+  assert.equal(writes.length, 1)
+})
+
 test('a malformed body writes nothing', async () => {
   const response = await put({ tabs: 'runs' })
   assert.equal(response.status, 400)

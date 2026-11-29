@@ -43,6 +43,16 @@ export function hashDeviceToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
 }
 
+/** Claim token, an unbound run, or a live sibling on the same bound device. */
+export function admitsRunDeviceTokenSql(run: string, token: string) {
+  return `(${run}."deviceTokenId" IS NULL OR ${run}."deviceTokenId"=${token} OR EXISTS (
+    SELECT 1 FROM device_tokens claimed JOIN device_tokens live ON live.id=${token}
+    WHERE claimed.id=${run}."deviceTokenId" AND live."userId"=${run}."userId"
+      AND live."boundDeviceId"=${run}."deviceId"
+      AND live."boundDeviceId" IS NOT DISTINCT FROM claimed."boundDeviceId"
+      AND live."revokedAt" IS NULL AND (live."expiresAt" IS NULL OR live."expiresAt">clock_timestamp())))`
+}
+
 /** Used by both the manual token action and the browser device grant. */
 export async function issueDeviceToken(userId: string, name = ''): Promise<string> {
   const token = newDeviceToken()
@@ -239,8 +249,8 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
   if (live.length === 0) return { commands: takenBack.slice(0, 500), queuedRuns }
   const messages = await db
     .select({ id: runMessages.id, runId: runMessages.runId, text: runMessages.text, origin: runMessages.origin,
-      steer: sql<boolean>`EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=${runMessages.id} AND e."userId"=${runMessages.userId} AND e.payload#>>'{threadSubmission,delivery}'='steer')`,
-      control: sql<Record<string, unknown> | null>`(SELECT e.payload->'threadSubmission'->'control' FROM coordinator_events e WHERE e.id=${runMessages.id} AND e."userId"=${runMessages.userId} LIMIT 1)` })
+      steer: sql<boolean>`EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id="run_messages".id AND e."userId"="run_messages"."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer')`,
+      control: sql<Record<string, unknown> | null>`(SELECT e.payload->'threadSubmission'->'control' FROM coordinator_events e WHERE e.id="run_messages".id AND e."userId"="run_messages"."userId" LIMIT 1)` })
     .from(runMessages)
     .where(and(isNull(runMessages.deliveredAt), sql`failure IS NULL`, inArray(runMessages.runId, live.map(run => run.id))))
     .orderBy(asc(runMessages.createdAt))

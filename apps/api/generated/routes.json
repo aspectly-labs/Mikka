@@ -1220,7 +1220,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "c92c194304fab9f18090c9778bcb920120accf85f22c9bb36bc6c28032aa3568"
+      "sourceHash": "3ad44e119739b95e55442a5234f604e6f2a93342a53e43957b5cb5ed0dba8394"
     },
     {
       "path": "/mikka/api/factory/questions/[questionId]",
@@ -2182,7 +2182,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "a495af64d175f6d661eeee3fc62db4bf19db31c4665c17f2a42129ef49ddc440"
+      "sourceHash": "7745abfe3e1eba94f819c50a81a1b5eea822c26f71357ed4642fd7b2813c81b7"
     },
     {
       "path": "/mikka/api/mobile/tasks/[id]",
@@ -2220,7 +2220,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "a30917a7ce40998e5b01ecee396c241feba15690d3e2c535c3f536c98d84aa42"
+      "sourceHash": "aff5c23c42151f240605518dbaf63173178d669aa43d7de7bccfa32dcc12e19f"
     },
     {
       "path": "/mikka/api/mobile/threads/[id]/artifacts",
@@ -3086,7 +3086,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "70fd94ebdd7c1bf048ed37b730b22f2e3b3f8b73985177329dea1ade042635fb"
+      "sourceHash": "ffc0673082604bfd30096cbd5a300c81868c163a4a163ab51ddd4ebcad1bea02"
     },
     {
       "path": "/mikka/api/skills",
@@ -3530,7 +3530,7 @@
         "GET",
         "PUT"
       ],
-      "sourceHash": "324ce32e5600c240cac2970a152d9ab91c8e74870fbaa82e56cecc48c3d4f2bc"
+      "sourceHash": "65a8ee806ca053138c4515ba8c1ec230f1135b04979f2938d46c8d6b29980425"
     },
     {
       "path": "/mikka/api/threads/[issueId]/preview",
@@ -4324,7 +4324,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "231b466e95a17ec416d2a51a8c8d4939ebfea89b5c829319a6261c630728fa66"
+      "sourceHash": "f37f16c45e5593149c77bd59f0b099c12ab66c7b1039c5ba17215b5d48b4e733"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",
@@ -4445,7 +4445,7 @@
         "POST"
       ],
       "maxDuration": 30,
-      "sourceHash": "b17bd96cd4a12f53438262bc8c2cd525659502c4afe83925d26cf2f258055ffc"
+      "sourceHash": "0686f6d960cb341f4a6ebf6036fa8bab1a6dcd714b1f5be605a21bb6ba9b09c1"
     },
     {
       "path": "/mikka/v1/runs/[runId]/complete",

@@ -385,6 +385,27 @@ function extractCodexSkills(response: SkillsListResponse): { name: string; descr
 }
 
 /**
+ * Rewrite a runtime-discovered Codex skill invoked via `/<skill> [args]` into `$<skill> [args]`
+ * so Codex resolves it as a native skill rather than literal slash text (#3333).
+ */
+export function rewriteCodexSkillSlash(
+  message: string,
+  slash: { name: string; args?: string } | undefined,
+  discoveredSkills: ReadonlyMap<string, string> | ReadonlySet<string>,
+): string {
+  if (!slash) return message
+  const cleaned = normalizeCommandName(slash.name)
+  const key = cleaned.toLowerCase()
+  if (!key || key === "compact" || key === "review" || key === "init") return message
+  const canonical = discoveredSkills instanceof Map
+    ? discoveredSkills.get(key)
+    : discoveredSkills.has(key) ? cleaned : undefined
+  if (!canonical) return message
+  const args = slash.args?.trim()
+  return args ? `$${canonical} ${args}` : `$${canonical}`
+}
+
+/**
  * Codex's plan, sent as `turn/plan/updated` rather than as a thread item, as the `update_plan` call it is: its input
  * in the tool's own shape (`plan: { step, status }[]`, `in_progress`), answered at once with the tool's own reply, so
  * the thread reads each revision like Claude Code's TodoWrite. `seq` keeps each revision's call id apart.
@@ -1037,6 +1058,16 @@ export class CodexAdapter implements AgentAdapter {
     const ready = <T,>(step: Promise<T>, label: string) =>
       untilReady(child, step, `codex ${label}`)
     let startupPhase: 'initialize' | 'oauth_login' | 'thread_start' | 'turn_start' = 'initialize'
+    const discoveredSkills = new Map<string, string>()
+    let skillsDiscovery: Promise<void> = Promise.resolve()
+    const waitForSkillsDiscovery = async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([skillsDiscovery, new Promise<void>(resolve => { timer = setTimeout(resolve, 1_500) })])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
     try {
       const traceAttributes = { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }
       const initialized = adopted?.initialized ?? await daemonTracer.span("daemon.adapter.cli_init", traceAttributes, () => ready(
@@ -1130,11 +1161,15 @@ export class CodexAdapter implements AgentAdapter {
         id: "available-commands",
         data: { harness: "codex", commands: normalizeCodexCommands() },
       })
-      void rpc
+      skillsDiscovery = rpc
         .sendRequest<SkillsListResponse>("skills/list", { cwds: [ctx.worktree] })
         .then(res => {
           if (ending || !res) return
           const skills = extractCodexSkills(res)
+          for (const skill of skills) {
+            const canonical = normalizeCommandName(skill.name)
+            if (canonical) discoveredSkills.set(canonical.toLowerCase(), canonical)
+          }
           if (skills.length) {
             queue.chunk({
               type: "data-available-commands",
@@ -1144,6 +1179,7 @@ export class CodexAdapter implements AgentAdapter {
           }
         })
         .catch(() => undefined)
+      void skillsDiscovery
 
       startupPhase = 'turn_start'
       const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
@@ -1154,7 +1190,10 @@ export class CodexAdapter implements AgentAdapter {
         if (cmd === "compact") await ready(runCompact(), "thread/compact/start")
         else if (cmd === "review") await ready(startReview(followUpControl.args), "review/start")
         else if (cmd === "init") await ready(startTurn(CODEX_INIT_PROMPT), "turn/start")
-        else await ready(startTurn(firstMessage), "turn/start")
+        else {
+          await waitForSkillsDiscovery()
+          await ready(startTurn(rewriteCodexSkillSlash(firstMessage, followUpControl, discoveredSkills)), "turn/start")
+        }
       } else {
         await ready(startTurn(firstMessage), "turn/start")
       }
@@ -1197,6 +1236,9 @@ export class CodexAdapter implements AgentAdapter {
             await startTurn(CODEX_INIT_PROMPT)
             return
           }
+          await waitForSkillsDiscovery()
+          if (ending) throw new Error("The Codex session already ended")
+          message = rewriteCodexSkillSlash(message, sendOpts.slashCommand, discoveredSkills)
         }
         if (activeTurn) {
           try {
