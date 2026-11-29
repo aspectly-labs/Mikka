@@ -148,6 +148,7 @@ test('token pages keep private headers in both locales; document requests alone 
   }
   const document = await pageResponse(request('/mikka/en', { headers: { 'sec-fetch-dest': 'document' } }), render)
   assert.deepEqual(document.headers.getSetCookie(), BOTH_EN)
+  assert.equal(document.headers.get('permissions-policy'), 'camera=(), microphone=(self), geolocation=()')
   assert.equal((await pageResponse(request('/mikka/en'), render)).headers.get('set-cookie'), null)
 })
 
