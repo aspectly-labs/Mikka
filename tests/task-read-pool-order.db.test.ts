@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import test, { mock } from 'node:test'
-import { Pool } from 'pg'
+import { Pool, type PoolClient } from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 
@@ -24,7 +24,7 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
   let accessMock: ReturnType<typeof mock.module> | undefined
   let readersReleased = Promise.withResolvers<void>()
   const writersReleased = Promise.withResolvers<void>()
-  let lock: Awaited<ReturnType<Pool['connect']>> | undefined
+  let lock: PoolClient | undefined
   const requests: Promise<unknown>[] = []
   try {
     for (const name of names) await createTestDatabase(admin, name, 'template0')

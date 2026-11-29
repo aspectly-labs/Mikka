@@ -154,7 +154,12 @@ schema supports only LiteLLM's single `artifacts.worker` at
 `workers/litellm.mjs`. API ingress, Web's Worker and gateway, Eve, Task, and
 World's module archive require separate reviewed contracts; a declaration on
 any of those services is rejected. World's `SHA256SUMS` is not a LiteLLM module.
-The producer does not emit this declaration yet.
+New LiteLLM builds emit this declaration in their original `service-receipt.json`.
+The producer uses the same parsed runtime config passed to the Worker bundle,
+binds the build's original source and actual Worker bytes, and validates the
+declaration before image publication. Flags are copied into ASCII order; duplicate
+or malformed values fail instead of being silently removed. Other services keep
+their original receipt shape.
 
 The declaration has exactly these fields (hashes below illustrate the format):
 
@@ -210,7 +215,13 @@ historical comparison. Existing workflow, source, archive and migration gates
 remain required. Reader code is itself part of the shared build context, so a
 reader change may naturally rebuild services without emitting new declarations.
 
-Roll out this contract in separate PRs:
+The compatible readers and private source-authenticated publisher precede producer
+emission. New builds emit declarations without upgrading old cache receipts or
+changing a reused service's original source, artifact or build tuple. Source
+runtime values are recorded as built; the producer does not select live runtime
+transitions or override the private receiver's policy.
+
+Keep the rollout boundaries separate:
 
 1. Land compatible readers while the producer continues to emit legacy receipts.
 2. Add and verify the private receiver's explicit runtime capability. It must

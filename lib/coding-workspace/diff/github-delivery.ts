@@ -12,7 +12,7 @@ import { associatedGitHubPull } from './github'
 import { GitHubWriteRejection } from './github-api'
 import { nativeReviewUserGrant, publishNativeGitHubReview, reconcileNativeGitHubReview, type NativeReviewReceipt } from './github-write'
 import { assertBatchMaskPolicy, assertBatchSafe, batchReceipt, freezeReviewComments, insertReviewBatch, lockReviewBoard,
-  maskedReviewText, priorReviewBatch, readReviewBatch, reviewMasks, settleReviewBatch } from './batch-store'
+  maskedReviewText, priorReviewBatch, readReviewBatch, requireLegacyReviewBatch, reviewMasks, settleReviewBatch } from './batch-store'
 
 async function assertAssociation(deps: Pick<DiffDependencies, 'database'>, scope: ReviewScope, snapshot: DiffSnapshot) {
   const current = await associatedGitHubPull(deps.database, scope)
@@ -82,6 +82,7 @@ export async function deliverGitHubReview(deps: DiffDependencies, actor: ReviewA
     grant.client.budget.deadline = Math.min(grant.client.budget.deadline, Date.now() + 18_000)
     await assertAssociation({ database: authority as unknown as DiffDependencies['database'] }, fresh, snapshot)
     const row = await readReviewBatch(authority, actor, fresh, prepared.id)
+    requireLegacyReviewBatch(row)
     if (row.snapshotId !== snapshot.id || row.input.sourceVersion !== snapshot.revision.version || !row.input.native
       || row.input.native.githubAccountId !== grant.githubAccountId) throw new WorkspaceReviewError('workspace_review_conflict')
     if (row.state === 'accepted' || row.state === 'rejected') return batchReceipt(authority, fresh, row)
@@ -98,6 +99,7 @@ export async function deliverGitHubReview(deps: DiffDependencies, actor: ReviewA
       await client.query('SELECT mikka_account_assert_writable($1)', [actor.userId])
       await lockReviewBoard(client, fresh)
       const current = await readReviewBatch(client, actor, fresh, row.id)
+      requireLegacyReviewBatch(current)
       if (current.fingerprint !== row.fingerprint || !isDeepStrictEqual(current.input, row.input)) throw new WorkspaceReviewError('workspace_review_conflict')
       if (phase === 'invoke' || phase === 'claim') {
         await guard?.check(authority, fresh)

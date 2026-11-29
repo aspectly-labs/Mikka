@@ -119,6 +119,45 @@ Citations keep their existing shape by omitting `review` in that case; readers
 should treat an absent property and null as no summary. The source-selection
 hint stays private and never authorizes a source or an action.
 
+## Retained native feedback history
+
+The same Task `GET /` supports stored native-v2 feedback through three strict,
+mutually exclusive history selectors. These selectors read original local
+delivery facts; they do not request a new PR observation or create a source.
+Pass the original JSON-encoded six-field `nativeRef` and its `sourceVersion`.
+An accepted old Run remains selected even when the Task has a newer Run.
+
+| Query | Additional input | Response |
+| --- | --- | --- |
+| `history=deliveries` | Optional `batchId` or `cursor` | `{readOnly:true, history, nativeRef, sourceVersion, batch}` or `{..., batches, nextCursor}`; 50 batches per page |
+| `history=comments` | `path`, optional `cursor` | `{readOnly:true, history, nativeRef, sourceVersion, comments, revision, nextCursor}`; 100 comments per page |
+| `history=send` | Canonical `submissionId` | Original send state/receipt fields with `nativeRef` and `sourceVersion` |
+
+Comment entries retain `{id, anchor, body, author, sentAt}`. A v2 anchor contains
+`version:2`, `sourceVersion`, `fileVersion`, `path`, optional `previousPath`,
+`side`, `lineStart`, `lineEnd` and `hunkFingerprint`. It has no snapshot ID.
+Only accepted Agent batches contribute inline history; duplicate comment IDs
+project their first accepted record. Full bodies and anchors are preserved.
+Current secret policy can refuse retained content; it never silently rewrites
+an accepted anchor or truncates its body.
+
+The native reference is bounded to 2,048 characters and a cursor to 1,024.
+Cursors bind the original source, board, viewer and revision; comment cursors
+also bind the path. Mixing history selectors with snapshot/default query
+fields is invalid. A send read verifies the original `task_send` parent and
+both deterministic child receipts and sources. A later semantic alias cannot
+be supplied as if it were that original parent.
+
+History remains subject to current local Task/Workspace and session/PAT
+authority, including a final recheck. Accepted local facts do not require a
+current GitHub token. Missing retained bindings or boards fail closed;
+history creates no binding, board, archive, comment, batch, receipt or queue
+entry. These compatibility readers do not add a native sender. Existing
+snapshot send inputs, fingerprints and historical receipts are unchanged.
+The [reader rollout contract](design/native-feedback-reader.md) defines the
+production reader and rollback floor required before a separate writer can
+persist its first native-v2 batch.
+
 ## Native PR Reviewed marks
 
 For a PR without a diff archive, use the same six-field source locator as

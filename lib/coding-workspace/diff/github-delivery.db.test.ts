@@ -266,7 +266,24 @@ test('native GitHub review delivery and reconciliation on PostgreSQL 17', { skip
       await pool.query(`INSERT INTO coding_workspace_review_receipts ("boardId","userId","requestId",fingerprint,action,response)
         VALUES($1,$2,$3,$4,'batch_github',$5)`, [f.scope.boardId, f.owner.id, input.requestId,
         digest(JSON.stringify([f.snapshot.id, githubReviewMutation.parse(input)])), { batchId: input.batchId }])
+      // The prior SQL also permits retained structural rows used by account and
+      // Workspace deletion. A nullable expansion cannot retroactively reject
+      // those non-NULL snapshots or silently upgrade their stored payload.
+      const historicalId = randomUUID(), historicalInput = { commentIds: [f.comments[0]!.id] }
+      await pool.query(`INSERT INTO coding_workspace_review_batches (id,"boardId","snapshotId","userId",fingerprint,destination,state,input)
+        VALUES($1,$2,$3,$4,$5,'agent','prepared',$6)`, [historicalId, f.scope.boardId, f.snapshot.id, f.owner.id,
+        digest('retained structural batch ' + historicalId), historicalInput])
+      const historicalBefore = (await pool.query('SELECT * FROM coding_workspace_review_batches WHERE id=$1', [historicalId])).rows[0]
       for (const name of migrations.slice(evidenceIndex)) await pool.query(await readFile(new URL(name, directory), 'utf8'))
+      const { sourceEvidence: historicalProof, ...historicalAfter } =
+        (await pool.query('SELECT * FROM coding_workspace_review_batches WHERE id=$1', [historicalId])).rows[0]
+      assert.equal(historicalProof, null); assert.deepEqual(historicalAfter, historicalBefore)
+      await assert.rejects(() => readReviewDeliveries({ database: pool, membership: pool }, f.who,
+        f.runId, f.repoId, f.snapshot.id, { batchId: historicalId }), { name: 'ZodError' },
+      'the original strict reader still refuses an incomplete payload; it is never treated as native v2')
+      // Fixture-only cleanup leaves the original exact/semantic replay checks
+      // below unchanged. No migration removes or rewrites historical rows.
+      await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [historicalId])
       const before = (await f.rows()).batches[0]!
       assert.equal(before.sourceEvidence, null); assert.equal(before.fingerprint, fingerprint)
       assert.deepEqual(frozenReviewBatch.parse(before.input), frozen)

@@ -17,6 +17,8 @@ import { dbUrl, seedUser, seedPersonalWorkspace, seedBot, seedIssue } from '../.
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { templateModelsFixture } from '../../tests/support/template-models'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence'
+import { nativeBatchFixture } from '../../tests/support/native-review-batch'
+import type { NativeReviewBatch } from '../coding-workspace/diff/batch-store'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import type { OrderHarness } from '../model-order-plan'
 import type { FactorySnapshot } from './store'
@@ -2051,6 +2053,84 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
         (error: unknown) => error instanceof Error && 'code' in error && error.code === 'workspace_review_conflict')
       } finally { await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [id]) }
     })
+  })
+
+  await t.test('native-v2 prepared feedback crosses the real Factory dispatcher and immutable worker freeze before accepted follow-up', async () => {
+    const f = await feedbackFixture(), { withProjectResourceLease } = await import('../project-resources/store')
+    const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('./transaction')
+    const { settleReviewBatch } = await import('../coding-workspace/diff/batch-store')
+    const rows = (await pool.query(`SELECT c.id,c.anchor,c.body,s.metadata FROM coding_workspace_review_comments c
+      JOIN coding_workspace_snapshot_files s ON s."snapshotId"=c."snapshotId" AND s.path=c.anchor->>'path'
+      WHERE c."boardId"=$1 ORDER BY c.id`, [f.scope.boardId])).rows
+    assert.equal(rows.length, 2)
+    const sourceVersion = f.snapshot.revision.version
+    const comments = rows.map(row => ({ id: row.id as string, anchor: { version: 2 as const, sourceVersion,
+      fileVersion: row.metadata.fileVersion as string, path: row.anchor.path as string, side: row.anchor.side as 'LEFT' | 'RIGHT',
+      lineStart: row.anchor.lineStart as number, lineEnd: row.anchor.lineEnd as number, hunkFingerprint: row.anchor.hunkFingerprint as string }, body: row.body as string }))
+    const factory = { taskId: f.current.id as string, revision: f.current.revision as number, attemptId: f.current.attemptId as string,
+      candidateId: f.current.candidateId as string, sourceEventId: f.current.sourceEventId as string, producerRunId: f.runId, sha: reviewHeadSha }
+    const source = { kind: 'github_pull_request' as const,
+      reference: { runId: f.runId, repoId: f.repoId, repositoryId: '61393725', number: 72, baseSha: reviewBaseSha, headSha: reviewHeadSha },
+      diffBaseSha: reviewBaseSha, manifestComplete: true as const,
+      factory: { taskId: factory.taskId, candidateId: factory.candidateId, producerRunId: f.runId, sha: reviewHeadSha } }
+    const text = 'Retained native review data. Preserve complete content.\n' + JSON.stringify({ source, sourceVersion, comments })
+    const input: NativeReviewBatch = { version: 2, sourceVersion, runId: f.runId, repoId: f.repoId, source,
+      commentIds: comments.map(comment => comment.id), agent: { text, comments, note: 'Complete native findings', failedCheckRefs: [], factory } }
+    const batch = nativeBatchFixture(f.who, f.scope, input)
+    await pool.query(`INSERT INTO coding_workspace_review_batches(id,"boardId","snapshotId","userId",fingerprint,destination,state,input,"sourceEvidence")
+      VALUES($1,$2,NULL,$3,$4,'agent','prepared',$5,$6)`, [batch.id, batch.boardId, batch.userId, batch.fingerprint, batch.input, batch.sourceEvidence])
+    const oldComments = (await pool.query('SELECT * FROM coding_workspace_review_comments WHERE "boardId"=$1 ORDER BY id', [f.scope.boardId])).rows
+    const before = await feedbackState(f), handoffsBefore = handoffs.length
+    async function dispatch(rollback = false) {
+      return withProjectResourceLease(f.ownerId, f.workspaceId, async () => {
+        const tx = await pool.connect()
+        try {
+          await beginFactoryTransaction(tx)
+          const repaired = await f.store.apply(f.ownerId, { taskId: f.current.id, revision: f.current.revision },
+            factoryEventId('native-reader-fixture-repair', batch.id), { action: 'repair', reason: 'Original admitted native feedback' }, tx)
+          await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1 AND "taskId"=$3',
+            [repaired.task.attemptId, { workspaceReview: { batchId: batch.id, fingerprint: batch.fingerprint } }, repaired.task.id])
+          const wake = await automaticFactoryDispatch(pool)(tx, f.store, repaired.task, { id: f.runId })
+          assert.ok(wake, 'the real existing Factory dispatcher queued this repair')
+          const child = (await tx.query('SELECT r.* FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1', [repaired.task.attemptId])).rows[0]
+          assert.ok(child); assert.equal(child.status, 'queued'); assert.ok(child.prompt.endsWith(text))
+          const messageId = factoryEventId('workspace-review-message', batch.id)
+          await tx.query(`INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
+            VALUES($1,$2,$3,$4,'owner',-1,clock_timestamp())`, [messageId, child.id, f.ownerId, text])
+          await settleReviewBatch(tx, f.scope, batch, 'accepted', { kind: 'factory_repair', id: repaired.task.attemptId,
+            runId: child.id, messageId, headSha: reviewHeadSha })
+          if (rollback) await rollbackFactoryTransaction(tx)
+          else await commitFactoryTransaction(tx)
+          return child
+        } catch (error) { await rollbackFactoryTransaction(tx); throw error }
+        finally { forgetFactoryTransaction(tx); tx.release() }
+      })
+    }
+    // The old-reader control must reach a valid v2 prompt before any expected
+    // refusal. This first real queue transaction is explicitly rolled back.
+    await dispatch(true)
+    assert.deepEqual(await feedbackState(f), before)
+    // Source JSON cannot attest to its own provenance. A mismatched real host
+    // binding must roll back the actual queue and prompt construction.
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",\'{repositoryAdmission,remoteKey}\',$2::jsonb) WHERE id=$1',
+      [f.runId, JSON.stringify('v2/github.com/fixture/wrong-retained-source')])
+    await assert.rejects(() => dispatch(), (error: unknown) => ['workspace_not_found', 'workspace_review_conflict'].includes((error as { code: string }).code))
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.runId, f.source.agentDefinition])
+    assert.deepEqual(await feedbackState(f), before, 'wrong retained source cannot create a new attempt or worker')
+    const child = await dispatch()
+    assert.equal(child.continuesRunId, f.runId)
+    assert.equal(child.agentDefinition.definitionDigest, workerDefinitionDigest(child.agentDefinition))
+    assert.equal(child.agentDefinition.promptDigest, createHash('sha256').update(JSON.stringify(child.prompt)).digest('hex'))
+    assert.ok(child.prompt.includes('ORIGINAL_OWNER_REQUEST'))
+    assert.deepEqual(child.agentDefinition.workspaceReview, { batchId: batch.id, fingerprint: batch.fingerprint, sourceRunId: f.runId })
+    assert.equal(await reviewBatchFollowUp(pool, child), text)
+    for (const body of reviewBodies) assert.ok(text.includes(JSON.stringify(body).slice(1, -1)))
+    assert.deepEqual((await pool.query('SELECT * FROM coding_workspace_review_comments WHERE "boardId"=$1 ORDER BY id', [f.scope.boardId])).rows, oldComments,
+      'native acceptance does not publish or update the old mutable snapshot drafts')
+    assert.equal(handoffs.length, handoffsBefore, 'the reader acceptance never starts a provider machine')
+    const saved = await feedbackState(f)
+    assert.equal(await reviewBatchFollowUp(pool, child), text)
+    assert.deepEqual(await feedbackState(f), saved, 'accepted replay reads the existing facts only')
   })
 
   await t.test('Review repairs the exact Factory candidate once in the same epoch and keeps the complete native follow-up', async () => {

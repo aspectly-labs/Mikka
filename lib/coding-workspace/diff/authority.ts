@@ -15,10 +15,31 @@ export { reviewBoardId } from './board-id'
 export type ReviewActor = WorkspaceAuthorizedActor
 export type ReviewScope = { identity: RunRepositoryIdentity; taskId: string | null; boardId: string; status: string; stopped: boolean }
 const denied = () => new CodingWorkspaceError('workspace_not_found')
+export type RetainedReviewBoard = { id: string; workspaceId: string; taskId: string | null; runId: string | null; repositoryKey: string }
+export function assertRetainedReviewBoard(scope: ReviewScope, board: RetainedReviewBoard) {
+  if (board.id !== scope.boardId || board.workspaceId !== scope.identity.workspaceId || board.taskId !== scope.taskId
+    || board.runId !== (scope.taskId ? null : scope.identity.runId) || board.repositoryKey !== scope.identity.repositoryKey) throw denied()
+}
 
 /** Historical access grants only retained artifacts. It never establishes
  * device access, and never changes the existing private thread-detail ACL. */
 export async function resolveReviewScope(database: WorkspaceQuery, membership: WorkspaceQuery, actor: WorkspaceActor,
+  runId: string, repoId: string): Promise<ReviewScope> {
+  const scope = await retainedReviewScope(database, actor.workspaceId, runId, repoId)
+  const member = await membership.query(`SELECT 1 FROM mikka_workspaces w JOIN mikka_workspace_members m ON m."workspaceId"=w.id
+    WHERE w.id=$1 AND m."userId"=$2 AND m.status='active'`, [actor.workspaceId, actor.userId])
+  if (!member.rowCount) throw denied()
+  if (scope.taskId) {
+    if (!await issueForUser({ id: actor.userId, [tokenWorkspace]: actor.workspaceId }, scope.taskId, false,
+      drizzle(database as Pool), { withoutBody: true })) throw denied()
+  } else if (scope.identity.ownerId !== actor.userId) throw denied()
+  return scope
+}
+
+/** Retained host provenance only, never viewer permission or live authority.
+ * Internal dispatch/claim readers already hold their own admission; they must
+ * resolve this original binding instead of trusting identity inside JSON. */
+export async function retainedReviewScope(database: WorkspaceQuery, workspaceId: string,
   runId: string, repoId: string): Promise<ReviewScope> {
   const { rows: [row] } = await database.query<{
     runId: string; repoId: string; ownerId: string; workspaceId: string; repositoryKey: string;
@@ -30,16 +51,9 @@ export async function resolveReviewScope(database: WorkspaceQuery, membership: W
     r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",p."remoteKey" AS "publicationKey"
     FROM coding_workspace_bindings b JOIN agent_runs r ON r.id=b."runId" AND r."userId"=b."ownerId"
     LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId"
-    WHERE b."runId"=$1 AND b."repoId"=$2 AND b."workspaceId"=$3`, [runId, repoId, actor.workspaceId])
+    WHERE b."runId"=$1 AND b."repoId"=$2 AND b."workspaceId"=$3`, [runId, repoId, workspaceId])
   if (!row || [row.frozenWorkspace, row.admissionWorkspace].some(value => value && value !== row.workspaceId)
     || [row.frozenKey, row.publicationKey].some(value => value && value !== row.repositoryKey)) throw denied()
-  const member = await membership.query(`SELECT 1 FROM mikka_workspaces w JOIN mikka_workspace_members m ON m."workspaceId"=w.id
-    WHERE w.id=$1 AND m."userId"=$2 AND m.status='active'`, [actor.workspaceId, actor.userId])
-  if (!member.rowCount) throw denied()
-  if (row.issueId) {
-    if (!await issueForUser({ id: actor.userId, [tokenWorkspace]: actor.workspaceId }, row.issueId, false,
-      drizzle(database as Pool), { withoutBody: true })) throw denied()
-  } else if (row.ownerId !== actor.userId) throw denied()
   const identity = runRepositoryIdentity.parse({ version: 1, runId, repoId, ownerId: row.ownerId,
     workspaceId: row.workspaceId, repositoryKey: row.repositoryKey })
   return { identity, taskId: row.issueId, boardId: reviewBoardId(identity, row.issueId), status: row.status, stopped: row.stopped }
@@ -90,12 +104,16 @@ async function retainHistoricalBinding(client: PoolClient, actor: ReviewActor, r
 /** Review-specific state is built inside the shared final-authority lease. */
 export async function withReviewTransaction<T>(database: Pool, membership: Pool, actor: ReviewActor,
   runId: string, repoId: string, work: (client: PoolClient, scope: ReviewScope, lease: WorkspaceAuthorityLease) => Promise<T>,
-  options: WorkspaceAuthorityOptions & { historical?: boolean } = {}): Promise<T> {
+  options: WorkspaceAuthorityOptions & { historical?: boolean; existingBoardOnly?: boolean } = {}): Promise<T> {
   return withWorkspaceAuthority(database, membership, actor, runId, async (client, workspace, lease) => {
     if (options.live) await retainBinding(client, workspace, actor, options.live)
     else if (options.historical) await retainHistoricalBinding(client, actor, runId, repoId)
     const scope = await resolveReviewScope(client, workspace, actor, runId, repoId)
-    await client.query(`INSERT INTO coding_workspace_review_boards (id,"workspaceId","taskId","runId","repositoryKey")
+    if (options.existingBoardOnly) {
+      const { rows: [board] } = await client.query<RetainedReviewBoard>('SELECT * FROM coding_workspace_review_boards WHERE id=$1 FOR SHARE', [scope.boardId])
+      if (!board) throw denied()
+      assertRetainedReviewBoard(scope, board)
+    } else await client.query(`INSERT INTO coding_workspace_review_boards (id,"workspaceId","taskId","runId","repositoryKey")
       VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING`,
     [scope.boardId, actor.workspaceId, scope.taskId, scope.taskId ? null : runId, scope.identity.repositoryKey])
     return work(client, scope, lease)
