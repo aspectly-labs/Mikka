@@ -8,7 +8,7 @@ import { isComposioCallbackVerifierConfigured } from '@/lib/composio-config'
 import { isToolkitSlug, TOOLKIT_SLUG } from '@/lib/composio-accounts'
 import { composioLoopback, createComposioConnectIntent } from '@/lib/composio-connect-intent'
 import { listComposioPages } from '@/lib/composio-pagination'
-import { assertCatalogToolkit, composioToolkitLister } from '@/lib/plugins/catalog'
+import { assertCatalogToolkit, composioToolkitLister, composioToolkitRetriever } from '@/lib/plugins/catalog'
 import { PluginError } from '@/lib/plugins/contracts'
 import { noteLogUser, withRequestLog } from '@/lib/request-log'
 import { freshSessionRoute } from '@/lib/fresh-session'
@@ -49,7 +49,7 @@ async function handlePOST(request: Request) {
       : undefined
     if ('accountId' in data && !replacing) return RouteResponse.json({ error: 'integrationNotFound' }, { status: 404 })
     const toolkit = 'toolkit' in data ? data.toolkit : replacing!.toolkit.slug
-    if ('toolkit' in parsed.data) await assertCatalogToolkit(composioToolkitLister(composio), toolkit)
+    if ('toolkit' in parsed.data) await assertCatalogToolkit(composioToolkitLister(composio), toolkit, 'managed', composioToolkitRetriever(composio))
     const intent = await createComposioConnectIntent(pool, {
       userId: session.user.id, toolkit, replaceAccountId: replacing?.id ?? null, ...loopback,
     })
