@@ -29,9 +29,12 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
   COREPACK_ENABLE_NETWORK=0 \
   PNPM_HOME=/opt/mikka-ci/pnpm
 
-# The public workspace's dependencies at MIKKA_DEPS_SHA. One layer, so node_modules hard-links the store instead of
-# copying it. Install scripts stay off, as in CI; Electron's binary is not baked (CI downloads and checks the version
-# apps/desktop pins). /opt/mikka-ci/deps.json records the lockfile hash the layer was built from.
+# The public workspace's dependencies at MIKKA_DEPS_SHA. Cloudflare Containers refuses an image layer with more than
+# 100000 hard links (pnpm's default import hard-links every file to its store), so the packages are copied into
+# node_modules and the store is removed: the layer holds each file once. A CI run's install keeps what is already in
+# node_modules and downloads only the packages its lockfile adds. Install scripts stay off, as in CI; Electron's
+# binary is not baked (CI downloads and checks the version apps/desktop pins). /opt/mikka-ci/deps.json records the
+# lockfile hash the layer was built from.
 ARG MIKKA_DEPS_SHA
 RUN test -n "$MIKKA_DEPS_SHA" \
   && git init -q /opt/mikka-ci/Mikka \
@@ -39,7 +42,8 @@ RUN test -n "$MIKKA_DEPS_SHA" \
   && git remote add origin https://github.com/aspectly-labs/Mikka.git \
   && git fetch -q --depth 1 origin "$MIKKA_DEPS_SHA" \
   && git checkout -q --detach FETCH_HEAD \
-  && pnpm install --frozen-lockfile --ignore-scripts --reporter=silent \
+  && pnpm install --frozen-lockfile --ignore-scripts --package-import-method=copy --reporter=silent \
+  && rm -rf "$PNPM_HOME/store" \
   && node -e 'const { createHash } = require("node:crypto"); const fs = require("node:fs"); fs.writeFileSync("/opt/mikka-ci/deps.json", JSON.stringify({ schema: 1, sha: process.argv[1], lockfileSha256: createHash("sha256").update(fs.readFileSync("pnpm-lock.yaml")).digest("hex") }) + "\n")' "$MIKKA_DEPS_SHA" \
   && rm -rf /root/.cache /tmp/*
 
