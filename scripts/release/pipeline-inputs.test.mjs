@@ -1130,16 +1130,26 @@ for (const target of ['staging', 'production']) {
     const prior = await priorDeployment(wrap([skippedRun]), '206', undefined, target)
     assert.equal(prior.run.id, f.later.id)
 
+    // Trusted actor with untrusted triggering_actor and all-skipped zero-step jobs is also skipped.
+    const untrustedTriggerSkipped = { ...skippedRun, actor: { id: 183887963, login: 'alexj11324' }, triggering_actor: mergify }
+    assert.equal((await priorDeployment(wrap([untrustedTriggerSkipped]), '206', undefined, target)).run.id, f.later.id)
+
     // Explicitly selecting that run still fails closed on actor trust.
     await assert.rejects(priorDeployment(wrap([skippedRun]), '206', '205', target), /pipeline_run_actor_untrusted/)
 
-    // Any non-skipped conclusion, empty job list, non-skipped job, executed step, or untrusted triggering_actor fails closed.
+    // Any non-skipped conclusion, non-workflow_run event, empty/partial/non-completed/non-array-steps job list, or untrusted triggering_actor fails closed.
     for (const [override, jobs, pattern] of [
       [{ conclusion: 'failure' }, skippedJobs, /pipeline_run_actor_untrusted/],
       [{ conclusion: 'success' }, skippedJobs, /pipeline_run_actor_untrusted/],
+      [{ event: 'push' }, skippedJobs, /pipeline_run_actor_untrusted/],
       [{}, [], /pipeline_run_actor_untrusted/],
       [{}, [{ id: 901, name: 'pipeline', status: 'completed', conclusion: 'failure', steps: [] }], /pipeline_run_actor_untrusted/],
+      [{}, [{ id: 901, name: 'pipeline', status: 'in_progress', conclusion: 'skipped', steps: [] }], /pipeline_run_actor_untrusted/],
+      [{}, [{ id: 901, name: 'pipeline', status: 'completed', conclusion: 'skipped', steps: null }], /pipeline_run_actor_untrusted/],
+      [{}, [{ id: 901, name: 'pipeline', status: 'completed', conclusion: 'skipped' }], /pipeline_run_actor_untrusted/],
+      [{}, [skippedJobs[0], { id: 902, name: 'pipeline-production', status: 'completed', conclusion: 'failure', steps: [] }], /pipeline_run_actor_untrusted/],
       [{}, [{ id: 901, name: 'pipeline', status: 'completed', conclusion: 'skipped', steps: [{ name: 'step', conclusion: 'skipped' }] }], /pipeline_run_actor_untrusted/],
+      [{ actor: { id: 183887963, login: 'alexj11324' }, triggering_actor: mergify }, [{ id: 901, name: 'pipeline', status: 'completed', conclusion: 'failure', steps: [] }], /pipeline_run_trigger_untrusted/],
       [{ actor: { id: 183887963, login: 'alexj11324' }, triggering_actor: mergify, conclusion: 'failure' }, skippedJobs, /pipeline_run_trigger_untrusted/],
       [{ head_branch: 'feature' }, skippedJobs, /pipeline_run_branch_required/],
       [{ run_started_at: undefined }, skippedJobs, /pipeline_deployment_start_required/],
@@ -1152,6 +1162,22 @@ for (const target of ['staging', 'production']) {
     const multi = { ...skippedRun, run_attempt: 2, attempt1: { ...skippedRun, run_attempt: 1, conclusion: 'failure' } }
     await assert.rejects(priorDeployment(wrap([multi], { '205:2': skippedJobs, '205:1': skippedJobs }), '206', undefined, target),
       /pipeline_run_actor_untrusted/)
+
+    // A multi-attempt run whose attempt 2 was skipped by an untrusted trigger still inspects and recovers a trusted attempt 1 writer.
+    const f1 = history({ target, laterAttempt: 1 })
+    const multiTrustedAttempt1 = { ...skippedRun, id: f1.later.id, run_attempt: 2, actor: { id: 183887963, login: 'alexj11324' }, triggering_actor: mergify }
+    const multiApi = async path => {
+      if (path.includes('workflows/cloudflare-app-deploy.yml/runs?')) {
+        const base = await f1.api(path)
+        return { total_count: base.workflow_runs.length, workflow_runs: base.workflow_runs.map(r => (r.id === f1.later.id ? multiTrustedAttempt1 : r)) }
+      }
+      if (path.endsWith(`/runs/${f1.later.id}/attempts/1`)) return f1.later
+      if (path.includes(`/runs/${f1.later.id}/attempts/2/jobs?`)) return { total_count: skippedJobs.length, jobs: skippedJobs }
+      return f1.api(path)
+    }
+    const recovered = await priorDeployment(multiApi, '206', undefined, target)
+    assert.equal(recovered.run.id, f1.later.id)
+    assert.equal(recovered.run.run_attempt, 1)
   })
 }
 
