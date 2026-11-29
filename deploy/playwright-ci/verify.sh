@@ -49,6 +49,9 @@ docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
     # The baked public workspace: its install is complete for its own lockfile, offline.
     test "$PNPM_HOME" = "/opt/mikka-ci/pnpm"
     test -f /opt/mikka-ci/deps.json && test -d /opt/mikka-ci/Mikka/node_modules/.pnpm
+    # Cloudflare Containers refuses a layer with more than 100000 hard links: the baked tree must have none.
+    hardlinked="$(find /opt/mikka-ci -xdev -type f -links +1 | head -n 5)"
+    test -z "$hardlinked" || { echo "Hard-linked files in /opt/mikka-ci (Cloudflare refuses such layers):" >&2; echo "$hardlinked" >&2; exit 1; }
     (cd /opt/mikka-ci/Mikka && test "$(git rev-parse HEAD)" = "$(node -p "require(\"/opt/mikka-ci/deps.json\").sha")" \
       && pnpm install --frozen-lockfile --ignore-scripts --offline --reporter=silent)
 
