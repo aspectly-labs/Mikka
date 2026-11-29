@@ -17,10 +17,20 @@ export function reviewFeedbackText(snapshot: DiffSnapshot, comments: FrozenRevie
 
 export function nativeReviewFeedbackText(scope: ReviewScope, source: NativeReviewBatch['source'], sourceVersion: string,
   comments: NonNullable<NativeReviewBatch['agent']>['comments'], note: string, failedCheckRefs: string[], failedChecks: ReviewAttachedCheck[]): string {
+  // The frozen batch keeps each full anchor. In the quoted prompt, identical
+  // anchors share one lossless entry; every comment names its anchorIndex.
+  // This preserves the existing text/byte budgets without truncating findings.
+  const anchors: NonNullable<NativeReviewBatch['agent']>['comments'][number]['anchor'][] = [], indices = new Map<string, number>()
+  const quoted = [...comments].sort((a, b) => a.id.localeCompare(b.id)).map(comment => {
+    const key = JSON.stringify(comment.anchor)
+    let anchorIndex = indices.get(key)
+    if (anchorIndex === undefined) { anchorIndex = anchors.length; anchors.push(comment.anchor); indices.set(key, anchorIndex) }
+    return { id: comment.id, anchorIndex, body: comment.body }
+  })
   return feedbackText(JSON.stringify({ version: 2, runId: scope.identity.runId, repoId: scope.identity.repoId,
     repositoryKey: scope.identity.repositoryKey, source, sourceVersion,
     baseSha: source.diffBaseSha, headSha: source.reference.headSha,
-    comments: [...comments].sort((a, b) => a.id.localeCompare(b.id)), note, failedCheckRefs: [...new Set(failedCheckRefs)].sort(),
+    anchors, comments: quoted, note, failedCheckRefs: [...new Set(failedCheckRefs)].sort(),
     ...(failedChecks.length ? { failedChecks: [...failedChecks].sort((a, b) => a.id.localeCompare(b.id)) } : {}) }))
 }
 

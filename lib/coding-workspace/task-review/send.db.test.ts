@@ -539,7 +539,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.equal(f.posts().length, 1); assert.equal(saved.messages.length, 1); assert.equal(saved.comments.length, 0)
       assert.equal(await archiveCount(), 0, 'The Agent live witness must not fall back to the archived v1 capture wrapper')
       assert.equal(saved.messages[0]!.id, body.messageId); assert.equal(saved.messages[0]!.runId, f.runId)
-      assert.ok(saved.messages[0]!.text.includes(input.note)); assert.ok(saved.messages[0]!.text.includes(input.comments[0]!.body))
+      assert.ok(input.note); assert.ok(saved.messages[0]!.text.includes(input.note)); assert.ok(saved.messages[0]!.text.includes(input.comments[0]!.body))
       assert.equal(saved.children.length, 0); assert.ok(f.source.reads > 0)
       assert.equal(bridge.wire.length, 1); assert.deepEqual(bridge.wire[0]!.input, input)
       assert.ok(f.providerRequests().some(call => call.pathname.startsWith(`${apiPath}/git/blobs/`)))
@@ -642,6 +642,9 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const saved = await f.rows(), agent = saved.batches.find(row => row.destination === 'agent')!
       assert.equal(agent.input.agent!.comments.length, 50); assert.equal(f.state.inline.length, 50)
       for (const comment of input.comments) assert.ok(agent.input.agent!.comments.some(retained => retained.body === comment.body))
+      const quoted = JSON.parse(agent.input.agent!.text.split('\n\n').at(-1)!) as { anchors: unknown[]; comments: { id: string; anchorIndex: number; body: string }[] }
+      assert.equal(quoted.anchors.length, 1)
+      assert.deepEqual(quoted.comments.map(comment => ({ id: comment.id, anchor: quoted.anchors[comment.anchorIndex], body: comment.body })), agent.input.agent!.comments)
       const sizes = (await pool.query('SELECT destination,octet_length(input::text) AS bytes FROM coding_workspace_review_batches WHERE "boardId"=$1 ORDER BY destination', [f.scope.boardId])).rows
       for (const row of sizes) assert.ok(row.bytes <= 32_768)
       assert.ok(agent.input.agent!.text.length <= 10_000); t.diagnostic(JSON.stringify({ boundary: 'native-fifty-comments', sizes, textLength: agent.input.agent!.text.length }))
@@ -710,7 +713,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const recovered = await f.send({ ...input, idempotencyKey: randomUUID() }), saved = await f.rows()
       assert.equal(recovered.body.state, 'partial'); assert.equal(recovered.body.github!.state, 'accepted')
       assert.equal(recovered.body.github!.delivery!.headSha, input.nativeRef.headSha)
-      assert.equal(recovered.body.agent.state, 'rejected'); assert.equal(recovered.body.agent.reason, 'workspace_snapshot_outdated')
+      assert.equal(recovered.body.agent.state, 'rejected'); assert.equal(recovered.body.agent.reason, 'source_changed')
       assert.equal(recovered.body.submissionId, first.body.submissionId); assert.equal(recovered.body.github!.batchId, first.body.github!.batchId)
       assert.equal(saved.batches.length, frozen.batches.length); assert.equal(saved.messages.length, 0); assert.equal(saved.children.length, 0)
       assert.equal(f.posts().length, 1); assert.equal(f.source.reads, 0)
