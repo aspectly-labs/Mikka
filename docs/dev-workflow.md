@@ -19,9 +19,17 @@ Prefer an existing authorized cloud Linux environment. If using Docker Cloud San
 CI is the final gate, not the place to find out whether something works.
 **Development loop:** reproduce the failure on the actual local API, CLI,
 daemon or UI, run focused checks red→green, then build and verify the affected
-application locally against isolated inputs. Make small commits and push early
-Draft PR checkpoints for crash recovery, **but keep debugging locally rather
-than treating every Draft push/Actions run as another experiment**. A Draft
+application locally against isolated inputs. **Checkpoint-first applies to every
+engineering environment, not just Docker:** commit coherent changes in small
+increments and push promptly to the owned remote development branch or existing
+Draft PR. Aim to preserve a checkpoint within 30 minutes of meaningful unpushed
+progress and before long tests, handoff, environment replacement or stopping.
+Inspect staged changes and secret/privacy boundaries, run applicable lightweight
+checks, and verify the remote SHA. Mark known incomplete or red checkpoints as
+unvalidated. Never wait for full acceptance merely to save code, create empty
+commits, upload sensitive artifacts, or treat a push as permission to run final CI.
+**Keep debugging locally rather than treating every Draft push/Actions run as
+another experiment**. A Draft
 runs lightweight required aggregators that fail closed; switch to Ready for review only
 after local proof, which triggers the complete protected CI on that same SHA.
 A remote failure that can be reproduced locally returns to the local loop;
@@ -238,6 +246,13 @@ old module owners (backend was Codex's).
    documents directly.
 
 ### Reuse exact proof and diagnose failures
+
+**Git-first recovery:** begin from the existing task's remote branch/PR and verified
+checkpoint in a healthy checkout. Recover old local or sandbox state only for
+material missing work/evidence, with bounded effort; preserve unrecovered unique
+state, and safely rebuild a small missing change when faster. Confirm single-writer
+ownership; never force push, overwrite other work, or assume a local SHA is remote.
+See the [shared standard](engineering/HANDBOOK.md#local-first-development-discipline).
 
 Keep a recovery branch and Draft PR while implementing. Mark it Ready for review when
 the source, focused regression and review are ready; this activates the
