@@ -158,7 +158,8 @@ test('native approval sends the complete target unchanged and an explicit retry 
   assert.deepEqual(intent, before)
   await assert.rejects(mergeNativeReview(randomUUID(), intent), TypeError)
   await assert.rejects(mergeNativeReview(TASK, { ...intent, confirmFailedChecks: true } as NativeMergeSubmission))
-  await assert.rejects(mergeNativeReview(TASK, { ...intent, reviewRef: { snapshotId: TASK, sourceVersion: 'a'.repeat(64) } } as NativeMergeSubmission))
+  const mixedIntent = { ...intent, reviewRef: { snapshotId: TASK, sourceVersion: 'a'.repeat(64) } }
+  await assert.rejects(mergeNativeReview(TASK, mixedIntent))
   assert.equal(calls.length, 2, 'invalid or mixed intents never reach HTTP')
 })
 
