@@ -1907,7 +1907,7 @@
         "GET"
       ],
       "maxDuration": 30,
-      "sourceHash": "2db4afa2775624d91f6f8db0cb4690367bc72a55de9ebb75fb12b4861d4cc181"
+      "sourceHash": "3fad9c4b3be2ff2d7fe73e64f85e62f0e4068c1b1e08339e58f22cbc98e2ad21"
     },
     {
       "path": "/mikka/api/mobile/artifacts/[id]",
