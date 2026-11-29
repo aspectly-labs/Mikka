@@ -5,6 +5,7 @@ import yaml from 'js-yaml'
 import {
   assertCleanReport,
   attestTarget,
+  evaluateP6MachineContract,
   evaluateP7Pass,
   EXPECTED_OWNER_HASH,
   EXPECTED_TEAM_HASH,
@@ -176,4 +177,30 @@ test('rankCodingThreadCandidates prioritizes succeeded threads with prompt/reply
   ])
   assert.deepEqual(ranked.map(item => item.id), [idB, idC, idA])
 })
+
+test('evaluateP6MachineContract enforces non-vacuous dialog & write-cap checks for both paid and plan-capped workspaces', () => {
+  const paid = {
+    machineOptionsShapeOk: true,
+    invalidMachineRejected: true,
+    optionCount: 3,
+    planCapWriteRejected: false,
+    machineDialogOk: true,
+  }
+  assert.equal(evaluateP6MachineContract(paid), true)
+  assert.equal(evaluateP6MachineContract({ ...paid, machineDialogOk: false }), false)
+  assert.equal(evaluateP6MachineContract({ ...paid, invalidMachineRejected: false }), false)
+
+  const planCapped = {
+    machineOptionsShapeOk: true,
+    invalidMachineRejected: true,
+    optionCount: 0,
+    planCapWriteRejected: true,
+    machineDialogOk: true,
+  }
+  assert.equal(evaluateP6MachineContract(planCapped), true)
+  assert.equal(evaluateP6MachineContract({ ...planCapped, planCapWriteRejected: false }), false)
+  assert.equal(evaluateP6MachineContract({ ...planCapped, machineDialogOk: false }), false)
+  assert.equal(evaluateP6MachineContract({ ...planCapped, machineOptionsShapeOk: false }), false)
+})
+
 
