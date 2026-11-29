@@ -11,7 +11,7 @@ import { issueDocuments, issues } from '@/lib/db/schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import { readIssueMetadata } from '@/lib/issue-metadata'
-import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { issueListChanged } from '@/lib/live/lists'
 import { documentChanged, taskCommentsChanged } from '@/lib/live/panels'
@@ -181,7 +181,7 @@ export async function setTaskCommentReaction(input: SetTaskCommentReactionInput)
 export async function readTaskCommentState(taskId: string): Promise<TaskCommentState | Refusal> {
   if (!taskCommentRefSchema.shape.taskId.safeParse(taskId).success) return { error: 'issueNotFound' }
   const { issue, user } = await requireIssueAccessWithoutBody(taskId)
-  return db.transaction(async tx => {
+  return withIssueReadTransaction(async tx => {
     const [locked] = await tx.select({ workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, content: issueAttrsContent }).from(issues).where(eq(issues.id, issue.id)).for('share')
     requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
     await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
