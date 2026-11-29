@@ -1,7 +1,7 @@
 import 'server-only'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Pool, type PoolClient } from 'pg'
-import { drizzle } from 'drizzle-orm/node-postgres'
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import * as schema from '@/lib/db/workspace-schema'
 import { workspaceDatabaseURL } from '@/lib/db/config'
 import { sampleClient } from '@/lib/db/egress-sample'
@@ -27,7 +27,7 @@ const database = drizzle(pool, { schema })
 type Transaction = Parameters<Parameters<typeof database.transaction>[0]>[0]
 type HeldWorkspace = { client: PoolClient; transaction: Transaction; lease: { active: boolean }; boundary: object | undefined }
 const heldWorkspace = new AsyncLocalStorage<HeldWorkspace>()
-type HeldConnection = { client: PoolClient; database: typeof database; lease: { active: boolean }; boundary: object | undefined }
+type HeldConnection = { client: PoolClient; database: NodePgDatabase<typeof schema>; lease: { active: boolean }; boundary: object | undefined }
 const heldConnection = new AsyncLocalStorage<HeldConnection>()
 const currentWorkspace = () => {
   const held = heldWorkspace.getStore()

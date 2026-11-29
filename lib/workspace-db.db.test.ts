@@ -105,9 +105,9 @@ test('workspace transactions reuse one checkout, roll back savepoints, and relea
       await withWorkspaceConnection(async () => {
         await workspaceDb.transaction(async tx => {
           assert.ok(workspaceTransactionKey())
-          afterDatabaseCommit(tx, 'read reservation effect', () => {
+          afterDatabaseCommit(tx, 'read reservation effect', async () => {
             effect = withWorkspaceConnection(rawRows)
-            return effect
+            await effect
           })
         })
         assert.equal(workspaceTransactionKey(), null)
