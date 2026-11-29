@@ -47,7 +47,9 @@ checks, pagination and retry. Never silently re-anchor comments after refresh.
 | `GET /file` | `snapshotId`, `sourceVersion`, `path`, optional comments `cursor` | `{reviewRef, file, comments, nextCommentsCursor?}` |
 | `GET /checks` | `snapshotId`, `sourceVersion` | Complete native observation, or explicit `not_applicable` |
 | `GET /checks` | `nativeRef` (JSON-encoded `summary.nativeChecksRef`), optional `workspaceId` | Read-only complete current PR checks without a snapshot |
+| `GET /reviewed` | JSON-encoded `nativeRef` and `paths`, optional `workspaceId` | Verified file versions, `boardRevision` and the current viewer's marks |
 | `POST /reviewed` | `reviewRef`, `expectedRevision`, `idempotencyKey`, `files: [{path,fileVersion,reviewed}]` | Original board mutation receipt and `reviewRef` |
+| `POST /reviewed` | `nativeRef`, `expectedRevision`, `idempotencyKey`, `files: [{path,fileVersion,reviewed}]` | Original board mutation receipt and `nativeRef`, without a snapshot |
 
 The file cursor is opaque and carries its exact reference and unread filter.
 Do not combine a cursor with a commit filter. A commit filter requires a
@@ -116,6 +118,58 @@ Mobile task list/detail reads use `review: null` when no summary exists.
 Citations keep their existing shape by omitting `review` in that case; readers
 should treat an absent property and null as no summary. The source-selection
 hint stays private and never authorizes a source or an action.
+
+## Native PR Reviewed marks
+
+For a PR without a diff archive, use the same six-field source locator as
+`summary.nativeChecksRef`: `runId`, `repoId`, immutable GitHub `repositoryId`,
+PR `number`, `baseSha` and `headSha`. It is independent of merge permission.
+The locator is untrusted input; the server checks the current Task source,
+publication/Factory association and the viewer's own GitHub connection.
+
+Call `GET /reviewed` with `nativeRef=JSON.stringify(reference)` and
+`paths=JSON.stringify(paths)`. Submit 1–100 distinct visible paths. Unknown,
+mixed, duplicate and oversized query fields fail. The response is:
+
+```ts
+type NativeReviewedRead = {
+  nativeRef: NativeChecksRef
+  boardRevision: number
+  files: Array<{ path: string; fileVersion: string; reviewed: boolean }>
+}
+```
+
+Submit those exact file versions to `POST /reviewed` with `nativeRef`,
+`expectedRevision: boardRevision`, an `idempotencyKey`, and the selected
+`files: [{path,fileVersion,reviewed}]`. A request must contain exactly one of
+`nativeRef` and `reviewRef`. The native response echoes `nativeRef` with the
+existing `requestId`, `action`, `revision` and `changed` receipt fields.
+Legacy input, responses and receipt fingerprints remain unchanged.
+
+Both native operations read one bounded complete PR manifest for the whole
+selected set. The proof reconciles every native file with both complete
+immutable Git trees, including rename, mode and blob identity. The locator's
+`baseSha` is the PR target tip; the file-version calculation uses the verified
+diff merge-base and HEAD. A changed locator is refused; a changed HEAD, diff
+base or file material yields a different file version. A target-tip advance
+with identical diff material may preserve the mark after a fresh read.
+Fast file-list responses alone do not authorize Reviewed writes.
+
+Provider reads share one 25-second budget and caller cancellation, outside
+the final database transaction. The transaction rechecks current source,
+session/PAT, membership, viewer credential and both secret policies, then
+compares the board revision and writes the current viewer's marks and receipt.
+It does not make GitHub HEAD and PostgreSQL atomic: source changes after the
+last native read cannot turn a mark for an old file version into a new one.
+
+The original request-ID namespace spans both forms. Same-key changes conflict;
+an exact completed request replays its original receipt under the original
+Run's current local ACL, even after a new Run/HEAD or GitHub disconnection.
+Replays do not update marks, their timestamps or the board revision. An undo
+removes only the submitted file version. No snapshot, check observation,
+feedback batch, operation ledger or GitHub mutation is created by this path.
+This backend contract does not switch existing clients or migrate native
+comments, send, attachments or historical evidence.
 
 ## Checks and current PR state
 
@@ -217,13 +271,34 @@ current Factory/ordinary continuation path.
 | 202 | `pending` | At least one result is not yet known; preserve the exact request |
 | 409 | `partial` | GitHub accepted, Agent refused; both durable receipts are returned |
 | 409 | `blocked` / `rejected` | The action cannot proceed; inspect the returned receipts/error |
-| 403 | When a batch exists, `rejected` / `blocked` | `github_permission`; owner/session refusals can return only `error` and `reason` |
+| 403 | Durable child state, including `rejected`, `blocked` or `partial` | `github_permission` takes precedence for HTTP status; preserve the actual child outcome. Owner refusals can return only `error` and `reason` |
 
 An exact retry uses the original key and payload. The same key with a changed
 payload is rejected. Equivalent reordered submissions join the existing
 accepted/uncertain plan. An unknown GitHub write is reconciled only with a
 complete positive native receipt, never another POST. The display message and
 accepted delivery share the original queue transaction.
+
+The public `sendToAgent(taskId, submission, previousReceipt?)` adapter requires
+the draft's frozen `reviewRef` and original key. It removes only client comment
+IDs before validating the wire submission with the server's existing protocol.
+It never fetches a replacement reference, changes a key, or retries a POST.
+Every durable result retains the full parent and Agent/GitHub receipts;
+`kind: 'sent'` alone also exposes the confirmed message and attempt. A durable
+permission refusal returns `kind: 'denied'` with its complete `receipt`, while
+a bare authority refusal has no receipt. Unknown or contradictory responses
+throw `ReviewRequestError`.
+
+`previousReceipt` is an optional, already validated receipt retained by the
+caller for the same Task and frozen submission. Its reference is checked before
+the request; the response must preserve its parent and child batch IDs and
+whether a GitHub child exists. This parameter is not sent to the server and is
+not a compare-and-swap precondition or proof of task, key, or payload ownership.
+The first valid response establishes opaque server IDs: semantic deduplication
+may reuse earlier IDs even for a different key. Board revisions and optional
+error details can change on replay, so the adapter does not compare entire
+responses or infer ordered delivery transitions from concurrently arriving
+responses.
 
 ## Approve and merge
 

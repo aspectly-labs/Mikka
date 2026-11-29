@@ -24,7 +24,7 @@ Use this guide to prepare, verify and submit changes to Mikka.
 - Write commit messages in English, in the form `<type>: <description>`, where
   the type is one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`
   or `ci`.
-- **Debug before requesting final CI.** Work in isolated cloud Linux, not on the developer's Mac. While editing, run the affected lint, type, unit, database and real API/CLI entry-point checks red→green; do not wait on GitHub Actions to discover ordinary HTTP, schema, generated-code or daemon failures. Push small commits to a Draft PR for recovery, and continue local debugging while its fast fail-closed checks execute. Before marking Ready, run `pnpm check`, an affected local build when needed, and the real changed-flow acceptance against isolated dependencies; record exact commands, exits and source. The final protected CI then independently verifies the candidate.
+- **Debug before requesting final CI.** Work in isolated cloud Linux, not on the developer's Mac. While editing, run the affected lint, type, unit, database and real API/CLI entry-point checks red→green; do not wait on GitHub Actions to discover ordinary HTTP, schema, generated-code or daemon failures. **Checkpoint-first:** all contributors and agents, in every environment, commit and push small coherent changes promptly to the owned development branch or Draft PR, aiming for a remote checkpoint within 30 minutes of new meaningful unpushed work and before long checks, handoff or stopping. Verify the remote SHA; keep incomplete or red checkpoints explicitly unvalidated, inspect staged content for secrets/privacy, and continue local debugging while any fast fail-closed Draft checks execute. Recover from the remote branch first, using old environments only for missing unique work. See the [shared standard](docs/engineering/HANDBOOK.md#local-first-development-discipline). Before marking Ready, run `pnpm check`, an affected local build when needed, and the real changed-flow acceptance against isolated dependencies; record exact commands, exits and source. The final protected CI then independently verifies the candidate.
 
   ```sh
   pnpm install
@@ -96,7 +96,7 @@ code rejected.
 Slow checks run less often and later. Each layer catches what the one before
 cannot.
 
-1. **Before pushing, use isolated cloud Linux.** Run the affected type, lint,
+1. **Before Ready/final CI, use isolated cloud Linux.** Remote development checkpoints may be pushed earlier as described above after the applicable lightweight checks and staged-content review; they are not acceptance. Run the affected type, lint,
    and unit checks first. When the change affects a packaged runtime, build
    the affected artifact in that environment and test that same local build
    against isolated dependencies. Keep it off the registry and production
