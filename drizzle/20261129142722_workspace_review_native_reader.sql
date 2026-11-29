@@ -4,9 +4,11 @@
 -- Reader-first expansion of the existing immutable delivery batch. Legacy
 -- snapshots/comments/FKs and all retained rows are unchanged; no native writer
 -- is enabled by this migration. JSON missing/NULL fields must fail the CHECK.
+-- Non-NULL snapshots retain the original SQL shape and size constraints;
+-- application v1 parsing remains strict, including incomplete historical data.
 ALTER TABLE coding_workspace_review_batches ALTER COLUMN "snapshotId" DROP NOT NULL;
 ALTER TABLE coding_workspace_review_batches ADD CONSTRAINT coding_workspace_review_batch_source_kind CHECK (
-  COALESCE(("snapshotId" IS NOT NULL AND input->'version'='1'::jsonb) OR (
+  COALESCE("snapshotId" IS NOT NULL OR (
     "snapshotId" IS NULL AND jsonb_typeof(input)='object' AND input->'version'='2'::jsonb
     AND input ?& ARRAY['version','sourceVersion','runId','repoId','source','commentIds']
     AND jsonb_typeof(input->'sourceVersion')='string' AND input->>'sourceVersion' ~ '^[a-f0-9]{64}$'
