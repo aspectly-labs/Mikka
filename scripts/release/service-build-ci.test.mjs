@@ -306,7 +306,7 @@ test('a successful service survives a sibling failure, but missing provenance or
     assert.throws(() => checkedServiceCache('litellm', receipt, original, [{ ...job, conclusion: 'skipped' }], artifact))
   }
   for (const [actor, triggering_actor] of [[bots[0], bots[1]], [bots[1], bots[0]], [run.actor, bots[1]],
-    [bots[1], { id: 183887963, login: 'outsider' }]]) {
+    [bots[1], { id: 183887963, login: 'outsider' }], [bots[1], { id: 183887963 }]]) {
     assert.throws(() => checkedServiceCache('litellm', receipt, { ...run, actor, triggering_actor }, [job], artifact))
   }
   for (const change of [

@@ -80,7 +80,8 @@ test(`${bot.login} provenance is accepted only on automatic main runs with both 
 test('Mergify attempts cannot be mixed with other automation or re-run another actor\'s publication', () => {
   const bot = { id: 37929162, login: 'mergify[bot]' }, queue = { id: 118344674, login: 'github-merge-queue[bot]' }
   const owner = { id: 183887963, login: 'alexj11324' }
-  for (const [actor, triggering_actor] of [[bot, queue], [queue, bot], [owner, bot], [bot, { ...owner, login: 'outsider' }]]) {
+  for (const [actor, triggering_actor] of [[bot, queue], [queue, bot], [owner, bot],
+    [bot, { ...owner, login: 'outsider' }], [bot, { id: owner.id }]]) {
     const original = { ...run(), actor, triggering_actor }
     assert.throws(() => selectAutomaticCandidate(event(original), original, source))
     const staged = { ...original, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_run' }

@@ -33,7 +33,11 @@ Backend-only work (Eve / Task) should not import paid UI source unless a reviewe
 ## Service builds and release manifests
 
 `cloudflare-api-image.yml` is the public content-addressed producer for an actual
-`push` to `main` by the release owner. It does not manufacture a manual-dispatch
+`push` to `main` by the release owner or the pinned GitHub merge queue/Mergify
+bot identity. The bot's stable ID and login must match; a Mergify attempt may be
+re-run only by that bot or the release owner. Automatic staging verifies the
+same provenance and the complete original artifacts. A source-only run with no
+release manifest remains unusable. It does not manufacture a manual-dispatch
 event. The existing `cloudflare-runtime-release` protection rejects PR merge
 refs, including the owner's same-repository PRs. That rule remains intact: PRs
 run the existing credential-free image qualifications, and Registry publication
@@ -363,7 +367,7 @@ One reviewed file, private `mikka-cloud`
 | --- | --- |
 | `autoProduction` (`false` now) | `true`: a merge-triggered staging run promotes production and then chains Desktop. `false`: only a promoter's `pipeline-promote` dispatch promotes. |
 | `mobileProduction` (`false` now) | `true`: `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote`. |
-| `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]` and `github-actions[bot]` are refused even if listed. |
+| `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
 Readers fail closed: a missing, unreadable or malformed file, or any field of the
