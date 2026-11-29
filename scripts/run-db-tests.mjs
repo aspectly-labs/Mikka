@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isE2eTarget, E2E_DB_RULE } from '../tests/helpers/e2e-target.mjs'
 
 export const REQUIRED_SUITES = [
+  { marker: 'lib/github/official-relay-store.ts', file: 'tests/official-github-relay.db.test.ts', script: 'test:github-connections-db' },
   { marker: 'lib/slack/installation-store.ts', file: 'tests/slack-installation.db.test.ts', script: 'test:slack-installation-db' },
   { marker: 'lib/coding-workspace/review-authority.ts', file: 'lib/coding-workspace/review-authority.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'lib/coding-workspace/review-sessions.ts', file: 'lib/coding-workspace/review-team-scope.db.test.ts', script: 'test:coding-workspace-db' },
@@ -76,6 +77,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/eve/scheduled-read.ts', file: 'lib/eve/scheduled-read.db.test.ts', script: 'test:eve-db' },
   { marker: 'lib/eve/scope.ts', file: 'lib/eve/scope.db.test.ts', script: 'test:eve-db' },
   { marker: 'lib/eve/auth-bot.ts', file: 'lib/eve/auth-bot.db.test.ts', script: 'test:eve-db' },
+  { marker: 'lib/eve/auth.ts', file: 'lib/eve/host-scope.db.test.ts', script: 'test:eve-db' },
   { marker: 'lib/eve/sandbox.ts', file: 'lib/eve/sandbox.db.test.ts', script: 'test:eve-db' },
   { marker: 'lib/eve/settlement.ts', file: 'lib/eve/settlement.db.test.ts', script: 'test:eve-db' },
   { marker: 'lib/eve/outcome-delivery.ts', file: 'lib/eve/outcome-delivery.db.test.ts', script: 'test:eve-db' },
@@ -190,6 +192,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/run-bot-name.ts', file: 'tests/run-agent-names.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/run-outcome-judge.ts', file: 'tests/run-outcomes.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/service.ts', file: 'tests/billing.db.test.ts', script: 'test:workspace-admin-db' },
+  { marker: 'lib/billing/entitlement-outbox.ts', file: 'tests/billing-entitlement-outbox.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/seat-sync.ts', file: 'lib/billing/seat-sync.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/management.ts', file: 'tests/billing-management.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/audit/query.ts', file: 'tests/audit-query.db.test.ts', script: 'test:workspace-admin-db' },

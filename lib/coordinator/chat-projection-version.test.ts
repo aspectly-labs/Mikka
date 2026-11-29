@@ -6,6 +6,7 @@ import { sql } from 'drizzle-orm'
 import { actingContext } from '@/lib/activity-actor'
 import { mergeChat } from './chat-poll'
 import type { ChatView } from './store'
+import { GitHubAccessError } from '../github/user-access-error'
 
 const owner = 'projection-version-owner'
 const botId = '70000000-0000-4000-8000-000000000001'
@@ -76,6 +77,7 @@ for (const [path, exports] of [
   ['@/lib/credentials/chat-guard', { assertCredentialSafeChat: unused }],
   ['@/lib/issues-for-user', { issuesForUser: unused }],
   ['@/lib/issue-visibility', { issueVisibility: unused }],
+  ['@/lib/github/user-access', { GitHubAccessError, githubRepositoryReadCredential: unused }],
   ['@/lib/live/coordinator-session', { coordinatorSessionChanged: unused }],
   ['@/lib/workflow-wake', { wakeTokens: unused, wakeWorkflowAfterCommit: unused }],
   ['./wake-after-commit', { wakeCoordinatorSoon: unused }],

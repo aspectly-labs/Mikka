@@ -78,6 +78,31 @@ and replays create no new transition. The response carries
 `factoryMonitor: { enabled, scopes, observed, failed, deferred }`; any failed scope answers 502. The backfill and the sweep run independently (`Promise.allSettled`): if either throws, the other still finishes, the answer is 502, `outcome: { suggestions, factoryMonitor }` reports `ok` or `failed` for each, and the failure is logged by name only.
 No Worker change, redeploy or new secret is needed: the Worker already calls this fixed path.
 
+### Official GitHub compatibility relay recovery
+
+The Cloud edition also runs `officialGitHubRelay` independently in the same
+settled hourly call. It processes committed encrypted receipts for the runtime's
+deployment stage, at most four HTTP deliveries and 100 expired or retained rows
+per pass. The fixed `official-github-relay` due-timer kind uses that same
+processor between hourly safety sweeps. Caller query parameters cannot choose
+the App, stage, recipient, receipt or workflow kind. The original GitHub HMAC and
+the configured recipient are checked again; no credential is re-signed or
+forwarded to another target after configuration drift.
+
+The response adds `officialGitHubRelay: { enabled, claimed, delivered, failed,
+deferred, expired, purged }` and its `outcome` status. A failure in any branch
+preserves all other branches' results and answers 502. A lost Workflow start
+does not erase the PG record: hourly recovery processes it before sending a new
+best-effort timer hint. Payloads expire after 24 hours and are erased on terminal
+completion; minimal dedupe metadata remains for seven days.
+
+This is the reader release for [#3417](https://github.com/aspectly-labs/Mikka/issues/3417).
+Existing webhook ingress still awaits its compatibility relay. A separate
+cutover may commit receipts before ACK only after this consumer and its rollback
+predecessor are serving production and the real recovery schedule is healthy.
+See the [relay recovery design](design/official-github-relay-recovery.md) for
+the remaining business-after and edge ownership boundaries.
+
 ## Backfill
 
 Everything read is ingested through `ingestNotifications`, which skips an external id already stored for that person before any model call, so only what a lost delivery missed is judged and added.

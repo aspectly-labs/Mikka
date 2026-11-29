@@ -4,6 +4,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
 import { trace, type Attributes } from '@opentelemetry/api'
 import { reconcileSuggestions, type ReconcileResult } from '@/lib/suggestions/reconcile'
 import { runFactoryMonitorCron } from '@/lib/factory/monitor-cron'
+import { reconcileOfficialGitHubRelays } from '@/lib/github/official-relay-recovery'
 
 export const maxDuration = 60
 
@@ -24,21 +25,25 @@ const handleGET = defineRoute(
     const started = Date.now()
     // Independent: a throw in one never stops or hides the other. Each failure is logged by name
     // only (no error message, which could carry a secret) and the status is non-2xx.
-    const [suggestions, sweep] = await Promise.allSettled([
+    const [suggestions, sweep, relay] = await Promise.allSettled([
       reconcileSuggestions({ deadline: started + BUDGET_MS }),
       runFactoryMonitorCron({ deadline: started + FACTORY_MONITOR_BUDGET_MS }),
+      reconcileOfficialGitHubRelays({ deadline: started + BUDGET_MS }),
     ])
     if (suggestions.status === 'rejected') console.error('suggestions reconcile failed')
     if (sweep.status === 'rejected') console.error('factory monitor sweep failed')
+    if (relay.status === 'rejected') console.error('official GitHub relay recovery failed')
     const result = suggestions.status === 'fulfilled' ? suggestions.value : null
     const factoryMonitor = sweep.status === 'fulfilled'
       ? sweep.value
       : { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 }
-    const outcome = { suggestions: suggestions.status === 'fulfilled' ? 'ok' : 'failed', factoryMonitor: sweep.status === 'fulfilled' ? 'ok' : 'failed' }
-    const failed = !result || Object.values(result.failed).some(Boolean) || result.github?.errors || factoryMonitor.failed
+    const officialGitHubRelay = relay.status === 'fulfilled' ? relay.value
+      : { enabled: true, claimed: 0, delivered: 0, failed: 1, deferred: 0, expired: 0, purged: 0 }
+    const outcome = { suggestions: suggestions.status === 'fulfilled' ? 'ok' : 'failed', factoryMonitor: sweep.status === 'fulfilled' ? 'ok' : 'failed', officialGitHubRelay: relay.status === 'fulfilled' ? 'ok' : 'failed' }
+    const failed = !result || Object.values(result.failed).some(Boolean) || result.github?.errors || factoryMonitor.failed || officialGitHubRelay.failed
     const status = failed ? 502 : !result.github?.configured ? 503 : 200
     recordOutcome(suggestions, sweep, status)
-    return Response.json({ ...result, factoryMonitor, outcome }, {
+    return Response.json({ ...result, factoryMonitor, officialGitHubRelay, outcome }, {
       status,
       headers: { 'Cache-Control': 'no-store' },
     })

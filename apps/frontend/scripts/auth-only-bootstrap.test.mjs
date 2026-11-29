@@ -25,32 +25,32 @@ const key = Symbol.for('mikka.test.auth-only-bootstrap')
 const handoff = '/mikka/en/sign-in?desktop=1&desktop_state=abcdefghijklmnop&desktop_callback=http%3A%2F%2F127.0.0.1%3A4567%2Fauth%2Fcallback&desktop_next=%2F'
 const stateAccess = 'globalThis[Symbol.for("mikka.test.auth-only-bootstrap")]'
 const wrapper = '({ children }) => children'
+const fixtureEntries = (specifiers, contents) => specifiers.map(specifier => [specifier, contents])
 const fixtureModules = new Map([
   ['@/lib/intl/i18n-client', `export const NextIntlClientProvider = ${wrapper}; export const IntlProvider = ${wrapper}; export const useTranslations = () => value => value; export const useLocale = () => 'en';`],
   ['lucide-react', 'export const ArrowLeft = () => null; export const ArrowRight = () => null; export const Plus = () => null; export const X = () => null;'],
   ['sonner', 'export const toast = { error() {}, dismiss() {} };'],
   ['@/messages/en.json', 'export default {};'], ['@/messages/zh-CN.json', 'export default {};'],
-  ['@hosted/core/components/theme-provider', `export const ThemeProvider = ${wrapper};`],
-  ['@hosted/core/components/swr-defaults', `export const SWRDefaults = ${wrapper};`],
-  ['@hosted/core/components/ui/sonner', 'export const Toaster = () => null;'],
-  ['@hosted/web/components/ui/context-menu', 'import { createElement } from "react"; export const ContextMenu = ({ children }) => children; export const ContextMenuTrigger = ({ children, ...p }) => createElement("div", p, children); export const ContextMenuContent = ({ children }) => createElement("div", null, children); export const ContextMenuItem = ({ children, ...p }) => createElement("button", p, children); export const ContextMenuSeparator = () => null;'],
-  ['@hosted/core/components/ui/button', `export const Button = ${wrapper}; export const buttonVariants = () => '';`],
-  ['@hosted/core/components/blocks/auth-19/components/auth', `export const Auth = ${wrapper};`],
-  ['@hosted/core/components/blocks/auth-19/components/auth-card', `export const AuthCard = ${wrapper};`],
-  ['@hosted/core/components/workspace/workspace-loading', 'import { createElement } from "react"; export const WorkspaceLoading = () => createElement("div", { "data-loading": true });'],
-  ['@hosted/core/components/workspace/create-workspace-form', 'export const CreateWorkspaceForm = () => null;'],
-  ['@hosted/core/components/workspace/invitation-card', `import { createElement } from 'react'; export const InvitationCard = () => createElement('div', { 'data-workspace-invitation': true }); export const OrganizationInvitationCard = () => createElement('div', { 'data-organization-invitation': true }); export const InvitationLanding = ({ kind }) => createElement('div', kind === 'workspace' ? { 'data-workspace-invitation': true } : { 'data-organization-invitation': true });`],
-  ['@hosted/core/components/device-authorization', 'export const DeviceAuthorization = () => null;'],
-  ['@hosted/core/components/plugins/github-settings', 'export const GitHubSettings = () => null;'],
-  ['@hosted/core/components/app-shell/not-found', 'export default () => null;'],
-  ['@hosted/core/components/auth-form', `import { createElement } from 'react'; import { useSWRConfig } from 'swr'; export const AuthForm = props => { ${stateAccess}.authCache = useSWRConfig().cache; return createElement('div', { 'data-auth': true, 'data-owner': props.signedInAs?.name ?? 'signed-out', 'data-handoff': Boolean(props.desktopFlow), 'data-email-enabled': props.emailEnabled }); };`],
-  ['@hosted/core/components/auth/forgot-password-form', 'export const ForgotPasswordForm = () => null;'],
-  ['@hosted/core/components/auth/reset-password-form', 'export const ResetPasswordForm = () => null;'],
-  ['@hosted/core/components/auth/verify-email-form', 'export const VerifyEmailForm = () => null;'],
-  ['@hosted/core/components/oauth-consent', 'export const OAuthConsent = () => null;'],
-  ['@hosted/core/components/version-guard', 'export const VersionGuard = () => null;'],
-  ['@hosted/core/components/posthog-analytics', 'export const PostHogAnalytics = () => null;'],
-  ['@hosted/core/components/plugins/github-settings', `import { createElement, useLayoutEffect } from 'react'; export const GitHubSettings = () => { useLayoutEffect(() => { ${stateAccess}.githubMounts++; }, []); return createElement('div', { 'data-github-handoff': true }); };`],
+  ...fixtureEntries(['@hosted/core/components/theme-provider', '@hosted/shared/theme-provider'], `export const ThemeProvider = ${wrapper};`),
+  ...fixtureEntries(['@hosted/core/components/swr-defaults', '@hosted/shared/swr-defaults'], `export const SWRDefaults = ${wrapper};`),
+  ...fixtureEntries(['@hosted/core/components/ui/sonner', '@hosted/ui/sonner'], 'export const Toaster = () => null;'),
+  ...fixtureEntries(['@hosted/web/components/ui/context-menu', '@hosted/ui/context-menu'], 'import { createElement } from "react"; export const ContextMenu = ({ children }) => children; export const ContextMenuTrigger = ({ children, ...p }) => createElement("div", p, children); export const ContextMenuContent = ({ children }) => createElement("div", null, children); export const ContextMenuItem = ({ children, ...p }) => createElement("button", p, children); export const ContextMenuSeparator = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/ui/button', '@hosted/ui/button'], `export const Button = ${wrapper}; export const buttonVariants = () => '';`),
+  ...fixtureEntries(['@hosted/core/components/blocks/auth-19/components/auth', '@hosted/shared/auth/auth'], `export const Auth = ${wrapper};`),
+  ...fixtureEntries(['@hosted/core/components/blocks/auth-19/components/auth-card', '@hosted/shared/auth/auth-card'], `export const AuthCard = ${wrapper};`),
+  ...fixtureEntries(['@hosted/core/components/workspace/workspace-loading', '@hosted/shared/workspace-loading'], 'import { createElement } from "react"; export const WorkspaceLoading = () => createElement("div", { "data-loading": true });'),
+  ...fixtureEntries(['@hosted/core/components/workspace/create-workspace-form', '@hosted/features/workspace/create-workspace-form'], 'export const CreateWorkspaceForm = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/workspace/invitation-card', '@hosted/features/auth/invitation-card', '@hosted/features/workspace/invitation-card'], `import { createElement } from 'react'; export const InvitationCard = () => createElement('div', { 'data-workspace-invitation': true }); export const OrganizationInvitationCard = () => createElement('div', { 'data-organization-invitation': true }); export const InvitationLanding = ({ kind }) => createElement('div', kind === 'workspace' ? { 'data-workspace-invitation': true } : { 'data-organization-invitation': true });`),
+  ...fixtureEntries(['@hosted/core/components/device-authorization', '@hosted/features/auth/device-authorization'], 'export const DeviceAuthorization = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/app-shell/not-found', '@hosted/shared/not-found'], 'export default () => null;'),
+  ...fixtureEntries(['@hosted/core/components/auth-form', '@hosted/features/auth/auth-form'], `import { createElement } from 'react'; import { useSWRConfig } from 'swr'; export const AuthForm = props => { ${stateAccess}.authCache = useSWRConfig().cache; return createElement('div', { 'data-auth': true, 'data-owner': props.signedInAs?.name ?? 'signed-out', 'data-handoff': Boolean(props.desktopFlow), 'data-email-enabled': props.emailEnabled }); };`),
+  ...fixtureEntries(['@hosted/core/components/auth/forgot-password-form', '@hosted/features/auth/forgot-password-form'], 'export const ForgotPasswordForm = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/auth/reset-password-form', '@hosted/features/auth/reset-password-form'], 'export const ResetPasswordForm = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/auth/verify-email-form', '@hosted/features/auth/verify-email-form'], 'export const VerifyEmailForm = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/oauth-consent', '@hosted/features/auth/oauth-consent'], 'export const OAuthConsent = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/version-guard', '@hosted/shared/version-guard'], 'export const VersionGuard = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/posthog-analytics', '@hosted/features/observability/posthog-analytics', '@hosted/shared/observability/posthog-analytics'], 'export const PostHogAnalytics = () => null;'),
+  ...fixtureEntries(['@hosted/core/components/plugins/github-settings', '@hosted/features/plugins/github-settings'], `import { createElement, useLayoutEffect } from 'react'; export const GitHubSettings = () => { useLayoutEffect(() => { ${stateAccess}.githubMounts++; }, []); return createElement('div', { 'data-github-handoff': true }); };`),
   ['@/lib/posthog-config', 'export const posthogConfig = { token: "" };'],
   ['@/lib/auth-client', `export const authClient = { $store: { atoms: { session: { subscribe: listener => ${stateAccess}.subscribe(listener) } } } }; export const cloudAuthClient = authClient; export const endSession = async () => ({ error: null });`],
   ['@/lib/swr/persistent-cache', `export const clearPersistentReadCaches = async () => { ${stateAccess}.cacheClears++; }; export class PersistentReadCache extends Map {} export const readCacheShareNamespace = () => null;`],
@@ -74,8 +74,8 @@ const compiled = needsOfficialUi ? null : await build({
     })
     const workspaceLoaders = new Set([resolve(official, 'workspace-loader.ts'), resolve(officialUi.dir, 'routes/workspace-loader.ts')])
     builder.onResolve({ filter: /^@hosted\/slots\/workspace-entry$/ }, args => workspaceLoaders.has(args.importer) ? { path: 'workspace', namespace: 'auth-fixture' } : undefined)
-    builder.onResolve({ filter: /^\.\/offline$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'offline', namespace: 'auth-fixture' } : undefined)
-    builder.onResolve({ filter: /^\.\/deep-link-routes$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'deep-links', namespace: 'auth-fixture' } : undefined)
+    builder.onResolve({ filter: /^(?:\.\/offline|@hosted\/routes\/offline)$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'offline', namespace: 'auth-fixture' } : undefined)
+    builder.onResolve({ filter: /^(?:\.\/deep-link-routes|@hosted\/routes\/deep-link-routes)$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'deep-links', namespace: 'auth-fixture' } : undefined)
     builder.onResolve({ filter: /^@hosted\// }, args => builder.resolve(`./${args.path.slice('@hosted/'.length)}`, { resolveDir: officialUi.dir, kind: args.kind, importer: args.importer }))
     builder.onLoad({ filter: /.*/, namespace: 'auth-fixture' }, args => ({ loader: 'js', contents:
       args.path === 'workspace' ? `import { createElement, useLayoutEffect } from 'react'; export function Workspace({ user, bootstrap }) { useLayoutEffect(() => { ${stateAccess}.workspaceMounts++; }, []); return createElement('div', { 'data-workspace': true, 'data-owner': user.id, 'data-role': bootstrap.cacheWorkspace?.role ?? 'none' }); }`

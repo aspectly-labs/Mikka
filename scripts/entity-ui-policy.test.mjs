@@ -7,6 +7,7 @@ const readRepoFile = file => {
   const resolved = resolveEntityFile(file)
   return resolved ? readFileSync(resolved, 'utf8') : undefined
 }
+const hosted = '@hosted'
 const entry = 'components/workspace/issue-workspace.tsx'
 const lazy = "const Form = dynamic(() => import('./task-detail').then(module => module.TaskDetail))"
 test('full page and sidebar both render the actual canonical editor', () => {
@@ -16,12 +17,15 @@ test('full page and sidebar both render the actual canonical editor', () => {
   }
   assert.deepEqual(auditTaskEntry(entry, lazy + '; function Page(){return <Form/>}'), [])
   assert.deepEqual(auditTaskEntry(entry, "import { TaskDetail as Editor } from './task-detail'; function Page(){return <Editor/>}"), [])
+  assert.deepEqual(auditTaskEntry('routes/issue-workspace.tsx', `const Form = dynamic(() => import('${hosted}/features/tasks/task-detail').then(module => module.TaskDetail)); function Page(){return <Form/>}`), [])
+  assert.deepEqual(auditTaskEntry('routes/conversation-panels.tsx', `import { TaskDetail } from '${hosted}/features/tasks/task-detail'; export function EmbeddedTaskDetail(){return <TaskDetail/>}`), [])
 })
 test('copied editor, unused import, type-only binding and independent mutation fail', () => {
   for (const code of [lazy + '; function Page(){return <Other/>}', lazy.replace('./task-detail', './copy') + '; const view = <Form/>',
     "import type { TaskDetail } from './task-detail'; const view = <TaskDetail/>"]) {
     assert.equal(auditTaskEntry(entry, code)[0].rule, 'entity/task-editor-entry')
   }
+  assert.equal(auditTaskEntry('routes/conversation-panels.tsx', `import { TaskDetail } from '${hosted}/features/other/task-detail'; const view = <TaskDetail/>`)[0].rule, 'entity/task-editor-entry')
   assert.equal(auditTaskEntry(entry, lazy + "; import { saveIssue as update } from '@/app/actions/issues'; const view = <Form/>")[0].rule, 'entity/task-editor-command')
 })
 test('new public or native entity detail must register, including named re-exports', () => {

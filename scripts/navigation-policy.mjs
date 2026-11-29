@@ -34,6 +34,14 @@ export const navigationAllowlist = {
   'lib/github/connect-callback.ts': { 'navigation/address': { count: 1, reason: 'the GitHub app page (section=plugins&app=github) after its install callback' } },
 }
 
+const canonicalAllowlistAlias = {
+  'shared/workspace-navigation.ts': 'components/workspace/workspace-navigation.ts',
+  'features/auth/reset-password-form.tsx': 'components/auth/reset-password-form.tsx',
+  'features/auth/verify-email-form.tsx': 'components/auth/verify-email-form.tsx',
+  'features/plugins/connected-apps.tsx': 'components/plugins/connected-apps.tsx',
+  'features/plugins/github-settings.tsx': 'components/plugins/github-settings.tsx',
+}
+
 const WORKSPACE_SECTIONS = 'coordinator|agent|plugins|suggestions|artifacts|all-issues|projects|team-home|team-issues|team-projects'
 const PLACE_KEYS = 'group|session|team|project|artifact'
 const rules = [
@@ -49,12 +57,13 @@ function withoutComments(source) {
 }
 
 export function auditNavigation(file, source) {
-  if (navigationModules.includes(file)) return []
+  const allowlistKey = canonicalAllowlistAlias[file] ?? file
+  if (navigationModules.includes(allowlistKey)) return []
   const code = withoutComments(source)
   const diagnostics = []
   for (const { rule, pattern, message } of rules) {
     const found = [...code.matchAll(pattern)]
-    const allowed = navigationAllowlist[file]?.[rule]?.count ?? 0
+    const allowed = navigationAllowlist[allowlistKey]?.[rule]?.count ?? 0
     if (found.length <= allowed) continue
     for (const match of found.slice(allowed)) {
       const before = code.slice(0, match.index)
