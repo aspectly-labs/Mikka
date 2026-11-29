@@ -1,6 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, withDatabaseTransaction } from '@/lib/db'
 import { inDatabaseTransaction } from '@/lib/db/request-scope'
@@ -97,8 +97,6 @@ export type SeatSyncResult =
 export interface SyncSeatsOptions {
   env?: EnvMap
   fetchImpl?: typeof fetch
-  /** Existing lifecycle intent; its provider request commits before HTTP. */
-  memberOutboxId?: string
 }
 
 export interface SyncOrganizationSeatsOptions extends SyncSeatsOptions {
@@ -113,13 +111,6 @@ async function billingSubscription(workspaceId: string) {
     status: workspaceBilling.status, seats: workspaceBilling.seats,
   }).from(workspaceBilling).where(eq(workspaceBilling.workspaceId, workspaceId)).limit(1)
   return billing
-}
-
-/** No provider call: cleanup-only memberships can retain their atomic ACK. */
-export async function hasActiveResourceSubscription(workspaceId: string) {
-  const billing = await billingSubscription(workspaceId)
-  return Boolean(billing?.stripeSubscriptionId && billing.stripePriceId
-    && billing.billingModel === RESOURCE_BILLING_VERSION && billing.status === 'active')
 }
 
 async function deliverSeatRequest(request: MemberSeatRequest, options: SyncSeatsOptions) {
@@ -181,6 +172,7 @@ async function persistSeatsFenced(input: {
 async function runSeatSync(
   billingAccountWorkspaceId: string,
   options: SyncSeatsOptions,
+  intentIds: string[],
 ): Promise<SeatSyncResult> {
   const config = stripeConfig(options.env ?? runtimeEnv())
   const allowedPriceIds = config ? configuredResourcePriceIds(config) : []
@@ -190,12 +182,14 @@ async function runSeatSync(
   for (let pass = 0; pass < 3; pass++) {
     const billing = await billingSubscription(billingAccountWorkspaceId)
     const [pending] = await workspaceDb.select({ id: governanceMemberOutbox.id, request: governanceMemberOutbox.seatRequest })
-      .from(governanceMemberOutbox).where(and(isNull(governanceMemberOutbox.deliveredAt),
-        sql`${governanceMemberOutbox.seatRequest}->>'accountWorkspaceId' = ${billingAccountWorkspaceId}`))
+      .from(governanceMemberOutbox).where(and(isNull(governanceMemberOutbox.billingDeliveredAt),
+        eq(governanceMemberOutbox.billingAccountWorkspaceId, billingAccountWorkspaceId),
+        sql`${governanceMemberOutbox.seatRequest} is not null`))
       .orderBy(governanceMemberOutbox.createdAt, governanceMemberOutbox.id).limit(1)
     if (pending) {
       const request = seatRequestSchema.parse(pending.request)
-      if (billing?.stripeSubscriptionId !== request.subscriptionId || billing.stripePriceId !== request.priceId
+      if (request.accountWorkspaceId !== billingAccountWorkspaceId
+        || billing?.stripeSubscriptionId !== request.subscriptionId || billing.stripePriceId !== request.priceId
         || billing.status !== 'active' || billing.billingModel !== RESOURCE_BILLING_VERSION) {
         throw new Error('billing_seat_request_scope_changed')
       }
@@ -265,15 +259,20 @@ async function runSeatSync(
     const request: MemberSeatRequest = { id: randomUUID(), accountWorkspaceId: billingAccountWorkspaceId,
       subscriptionId: sub.id, itemId: item.id, priceId: item.price.id, billingRevision: billing.billingRevision,
       previousSeats: currentSeats, seats: desired.seats, prorationBehavior, startedAt: Date.now() }
-    if (options.memberOutboxId) {
-      const saved = await workspaceDb.update(governanceMemberOutbox).set({ seatRequest: request }).where(and(
-        eq(governanceMemberOutbox.id, options.memberOutboxId), isNull(governanceMemberOutbox.deliveredAt),
-        isNull(governanceMemberOutbox.seatRequest),
-      )).returning({ id: governanceMemberOutbox.id })
-      if (!saved.length) throw new Error('billing_seat_request_intent_changed')
+    if (!intentIds.length) {
+      // Explicit reconciliation callers also need a durable request before HTTP.
+      // Source membership writers already enqueue in their original transaction.
+      const { enqueueBillingSeatSync } = await import('@/lib/governance/member-outbox')
+      intentIds.push(await workspaceDb.transaction(tx => enqueueBillingSeatSync(tx, billingAccountWorkspaceId, 'billing-seat-sync')))
     }
+    const requestOwner = intentIds[0]
+    const saved = await workspaceDb.update(governanceMemberOutbox).set({ seatRequest: request, billingLastAttemptAt: new Date() }).where(and(
+      eq(governanceMemberOutbox.id, requestOwner), eq(governanceMemberOutbox.billingAccountWorkspaceId, billingAccountWorkspaceId),
+      isNull(governanceMemberOutbox.billingDeliveredAt), isNull(governanceMemberOutbox.seatRequest),
+    )).returning({ id: governanceMemberOutbox.id })
+    if (!saved.length) throw new Error('billing_seat_request_intent_changed')
     const persisted = await deliverSeatRequest(request, options)
-    if (options.memberOutboxId) await clearSeatRequest(options.memberOutboxId, request.id)
+    await clearSeatRequest(requestOwner, request.id)
     if (!persisted) continue
 
     lastResult = { synced: true, previousSeats: currentSeats, seats: desired.seats, prorationBehavior }
@@ -308,11 +307,27 @@ export async function syncPerSeatSubscriptionQuantity(
   // A transaction lock works through transaction-pooling proxies and releases
   // on process loss. It owns no Workspace locks and reuses this APP connection
   // for billing reads/writes rather than exhausting the pool with nested leases.
-  return db.transaction(async tx => {
+  const intentIds: string[] = []
+  const result = await db.transaction(async tx => {
     const lock = await tx.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${`billing-seat-sync:${billingAccountWorkspaceId}`},0)) as acquired`)
     if (!lock.rows[0]?.acquired) throw new Error('billing_seat_sync_busy')
-    return withDatabaseTransaction(tx, () => runSeatSync(billingAccountWorkspaceId, options))
+    const pending = await workspaceDb.select({ id: governanceMemberOutbox.id }).from(governanceMemberOutbox)
+      .where(and(eq(governanceMemberOutbox.billingAccountWorkspaceId, billingAccountWorkspaceId), isNull(governanceMemberOutbox.billingDeliveredAt)))
+      .orderBy(governanceMemberOutbox.createdAt, governanceMemberOutbox.id).limit(100)
+    intentIds.push(...pending.map(row => row.id))
+    if (intentIds.length) await workspaceDb.update(governanceMemberOutbox).set({ billingLastAttemptAt: new Date() })
+      .where(inArray(governanceMemberOutbox.id, intentIds))
+    return withDatabaseTransaction(tx, () => runSeatSync(billingAccountWorkspaceId, options, intentIds))
   })
+  // The APP COMMIT has returned successfully. ACK only this captured batch;
+  // later membership changes and unresolved provider requests remain pending.
+  if (intentIds.length && (result.synced || ['not_resource_subscription', 'inactive_subscription', 'not_per_seat', 'unchanged'].includes(result.reason))) {
+    await workspaceDb.update(governanceMemberOutbox).set({ billingDeliveredAt: new Date() }).where(and(
+      inArray(governanceMemberOutbox.id, intentIds), isNull(governanceMemberOutbox.seatRequest),
+      isNull(governanceMemberOutbox.billingDeliveredAt),
+    ))
+  }
+  return result
 }
 
 /**

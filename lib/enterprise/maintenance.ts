@@ -29,6 +29,7 @@ export async function nextEnterpriseMaintenanceDue(main: Pick<Pool, 'query'>, wo
         where "revokedAt" is not null and "deliveredAt" is null and $1) pending`, [!!liveGatewayConfig(runtimeEnv())]),
     workspace.query<{ at: string | null }>(`select ceil(extract(epoch from min(at))*1000)::bigint::text as at from (
       select "createdAt" as at from mikka_governance_member_outbox where "deliveredAt" is null
+      union all select coalesce("billingLastAttemptAt"+interval '30 seconds',"createdAt") from mikka_governance_member_outbox where "billingDeliveredAt" is null
       union all select "createdAt" from mikka_organization_policy_outbox where "deliveredAt" is null
       union all select e."expiresAt" from mikka_organization_audit_exports e left join mikka_organization_resource_policies p on p."organizationId"=e."organizationId" where not coalesce(p."legalHold",false)
       union all select date_trunc('hour',a.oldest+make_interval(days=>p."auditRetentionDays"),'UTC')+interval '1 hour'
