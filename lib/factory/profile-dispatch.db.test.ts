@@ -18,6 +18,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { templateModelsFixture } from '../../tests/support/template-models'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence'
 import { nativeBatchFixture } from '../../tests/support/native-review-batch'
+import { nativeFeedbackGitHub } from '../../tests/support/native-feedback-github'
 import type { NativeReviewBatch } from '../coding-workspace/diff/batch-store'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import type { OrderHarness } from '../model-order-plan'
@@ -2131,6 +2132,50 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const saved = await feedbackState(f)
     assert.equal(await reviewBatchFollowUp(pool, child), text)
     assert.deepEqual(await feedbackState(f), saved, 'accepted replay reads the existing facts only')
+  })
+
+  await t.test('native writer HTTP prepares the real Factory candidate, repairs once and feeds the same immutable batch to the worker', async t => {
+    const f = await feedbackFixture(), beforeHandoffs = handoffs.length
+    const provider = await nativeFeedbackGitHub(t, { userId: f.ownerId, runId: f.runId, repoId: f.repoId,
+      fullName: 'fixture/review-' + f.issueId, number: 72, baseSha: reviewBaseSha, headSha: reviewHeadSha,
+      baseTree: await reviewGit('rev-parse', reviewBaseSha + '^{tree}'), headTree: reviewTreeSha,
+      files: proofFiles.map(file => ({ ...file, patch: `@@ -1,2 +1,2 @@\n-before ${file.path}\n+after ${file.path}\n stable\n` })) })
+    await pool.query('UPDATE run_publications SET status=\'published\',"pullRequest"=$2 WHERE "runId"=$1', [f.runId, { url: provider.pullUrl }])
+    const oldComments = (await pool.query('SELECT * FROM coding_workspace_review_comments WHERE "boardId"=$1 ORDER BY id', [f.scope.boardId])).rows
+    const oldSnapshots = (await pool.query('SELECT * FROM coding_workspace_snapshots WHERE "boardId"=$1 ORDER BY id', [f.scope.boardId])).rows
+    const input = { nativeRef: provider.nativeRef, sourceVersion: provider.sourceVersion, idempotencyKey: randomUUID(),
+      comments: reviewPaths.map((path, index) => ({ path, line: 1, side: index ? 'new' : 'old', body: reviewBodies[index] })),
+      note: 'Repair this exact Factory candidate and retain every finding.', attachedChecks: [] }
+    const { POST } = await import('../../app/api/tasks/[taskId]/review/send/route')
+    const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
+    const { nativeReviewSendReceipt } = await import('../code-review/send-contract')
+    const token = (await pool.query('SELECT token FROM "session" WHERE id=$1', [f.who.credential.id])).rows[0].token
+    const send = async () => {
+      const request = new Request(`http://127.0.0.1:3199/api/tasks/${f.issueId}/review/send`, { method: 'POST',
+        headers: { authorization: 'Bearer ' + token, 'x-mikka-workspace-id': f.workspaceId, 'content-type': 'application/json' }, body: JSON.stringify(input) })
+      const response = await runRequestScope(createRequestScope(request), () => POST(request, { params: Promise.resolve({ taskId: f.issueId }) }))
+      assert.equal(response.status, 200, await response.clone().text())
+      return nativeReviewSendReceipt.parse(await response.json())
+    }
+    const receipt = await send()
+    assert.equal(receipt.state, 'sent'); assert.equal(receipt.agent.delivery?.kind, 'factory_repair'); assert.equal(receipt.github.state, 'accepted')
+    const batch = (await pool.query('SELECT * FROM coding_workspace_review_batches WHERE id=$1', [receipt.agent.batchId])).rows[0]
+    const child = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [receipt.agent.delivery!.runId])).rows[0]
+    assert.equal(batch.input.version, 2); assert.equal(batch.snapshotId, null); assert.ok(batch.sourceEvidence)
+    assert.equal(batch.input.source.factory.producerRunId, f.runId); assert.equal(batch.input.source.factory.candidateId, f.current.candidateId)
+    assert.equal(child.continuesRunId, f.runId); assert.equal(child.status, 'queued')
+    assert.equal(child.agentDefinition.definitionDigest, workerDefinitionDigest(child.agentDefinition))
+    assert.equal(child.agentDefinition.promptDigest, createHash('sha256').update(JSON.stringify(child.prompt)).digest('hex'))
+    assert.deepEqual(child.agentDefinition.workspaceReview, { batchId: batch.id, fingerprint: batch.fingerprint, sourceRunId: f.runId })
+    assert.ok(child.prompt.includes('ORIGINAL_OWNER_REQUEST')); assert.ok(child.prompt.endsWith(batch.input.agent.text))
+    assert.equal(await reviewBatchFollowUp(pool, child), batch.input.agent.text)
+    for (const body of reviewBodies) assert.ok(batch.input.agent.text.includes(JSON.stringify(body).slice(1, -1)))
+    assert.equal(provider.posts().length, 1); assert.equal(handoffs.length, beforeHandoffs + 1)
+    assert.deepEqual((await pool.query('SELECT * FROM coding_workspace_review_comments WHERE "boardId"=$1 ORDER BY id', [f.scope.boardId])).rows, oldComments)
+    assert.deepEqual((await pool.query('SELECT * FROM coding_workspace_snapshots WHERE "boardId"=$1 ORDER BY id', [f.scope.boardId])).rows, oldSnapshots)
+    const before = await feedbackState(f)
+    assert.deepEqual(await send(), receipt); assert.deepEqual(await feedbackState(f), before)
+    assert.equal(provider.posts().length, 1); assert.equal(handoffs.length, beforeHandoffs + 1)
   })
 
   await t.test('Review repairs the exact Factory candidate once in the same epoch and keeps the complete native follow-up', async () => {

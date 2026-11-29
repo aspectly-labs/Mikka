@@ -31,7 +31,8 @@ export async function currentReviewFactory(tx: PoolClient, scope: ReviewScope): 
 /** Freeze the requested original tuple from retained host history. Current
  * lifecycle equality is checked only before a new effect, so a new request ID
  * can still dedupe an already accepted batch after the task has advanced. */
-export async function freezeReviewFactory(tx: PoolClient, scope: ReviewScope, snapshot: DiffSnapshot,
+export async function freezeReviewFactory(tx: PoolClient, scope: ReviewScope,
+  snapshot: Pick<DiffSnapshot, 'factory'> & { revision: Pick<DiffSnapshot['revision'], 'headSha'> },
   expected: ReviewBatchRequest['factory']): Promise<FrozenFactory | undefined> {
   const task = await sourceFactory(tx, scope)
   if (!task && !expected) return undefined

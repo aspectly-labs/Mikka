@@ -4,7 +4,7 @@
 - **Owner:** Pro 2
 - **Tracking issue:** #3413
 - **Target repositories:** aspectly-labs/Mikka
-- **Related specs:** [Engineering Handbook](../engineering/HANDBOOK.md), [primitives](../architecture/primitives.md)
+- **Related specs:** [Engineering Handbook](../engineering/HANDBOOK.md), [primitives](../architecture/primitives.md), [separate native writer](native-feedback-writer.md)
 
 ## 1. Problem and non-goals
 
