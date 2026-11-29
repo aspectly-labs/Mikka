@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { afterEach, test, type TestContext } from 'node:test'
-import { getNativeReviewChecks, getReviewChecks, getReviewDiff, getReviewFile, getReviewPreview, getReviewSummary, mergeNativeReview, mergeReview, openReviewTerminal, REVIEW_ENDPOINTS, ReviewRequestError, sendReviewTerminalInput, terminalEvent } from './client'
+import { getNativeReviewChecks, getReviewChecks, getReviewDiff, getReviewFile, getReviewPreview, getReviewSummary, mergeNativeReview, mergeReview, openReviewTerminal, REVIEW_ENDPOINTS, ReviewRequestError, sendReviewTerminalInput, sendToAgent, terminalEvent } from './client'
 import type { TaskReviewNativeChecksRef } from '@mikka/protocol/coding-workspace-review'
 import type { NativeMergeSubmission, ReviewSummary } from './contract'
 
@@ -152,6 +152,17 @@ test('one file is read by path, with the comments already sent on it', async () 
   assert.equal(read.file.patch, '@@ -0,0 +1 @@\n+x')
   assert.equal(read.file.comments, 1)
   assert.equal(read.comments[0].author, 'Test owner')
+})
+
+test('发给 Agent sends path, line, side and body, never the local id, and maps a 403 to a denial', async () => {
+  answer(200, { messageId: 'm1', attempt: 2 })
+  const sent = await sendToAgent(TASK, { comments: [{ id: 'local-1', path: 'a.ts', line: 22, side: 'new', body: '改这里' }], note: '  ', attachedChecks: ['check-ios-unit'], idempotencyKey: 'k1' })
+  assert.deepEqual(sent, { kind: 'sent', messageId: 'm1', attempt: 2 })
+  assert.deepEqual(calls[0], { url: `/api/tasks/${TASK}/review/send`, method: 'POST', body: { comments: [{ path: 'a.ts', line: 22, side: 'new', body: '改这里' }], attachedChecks: ['check-ios-unit'], idempotencyKey: 'k1' } })
+  answer(403, { error: 'not_owner_send', reason: 'not_owner_send' })
+  assert.deepEqual(await sendToAgent(TASK, { comments: [], attachedChecks: [], idempotencyKey: 'k2' }), { kind: 'denied', reason: 'not_owner_send', message: null })
+  answer(403, { error: 'somebody_else', reason: 'somebody_else' })
+  await assert.rejects(sendToAgent(TASK, { comments: [], attachedChecks: [], idempotencyKey: 'k3' }), (error: unknown) => error instanceof ReviewRequestError && error.status === 403)
 })
 
 test('批准合并 maps 200, 409 and 403 to the merge result', async () => {
