@@ -26,13 +26,83 @@ test('pre-abort opens no connection; a late pool checkout is discarded exactly o
  await assert.rejects(run,/writeTransactionCancelled/);pending.resolve(f.client);await Promise.resolve();await Promise.resolve()
  assert.equal(f.releases.length,1);assert.ok(f.releases[0]);assert.deepEqual(f.statements,[])
 })
-test('pending query abort uses supplied control cancellation once and discards; late work cannot issue SQL',async()=>{
+test('an unconfirmed pending-query cancellation is bounded and discarded; late work cannot issue SQL',async()=>{
  const pending=defer<unknown>(),started=defer<void>(),c=new AbortController();let cancels=0,tx!:PoolClient
  const f=fixture(async text=>{if(text==='SELECT pending'){started.resolve();return pending.promise}return {rows:[]}})
  const run=writeTransaction(f.pool,async client=>{tx=client;await client.query('SELECT pending');await client.query('late write')},{signal:c.signal,cancel:async client=>{assert.equal(client,f.client);cancels++;return 'timeout'}})
- await started.promise;c.abort();await assert.rejects(run,/writeTransactionCancelled/)
+ const keepAlive=setTimeout(()=>{},3000)
+ try { await started.promise;c.abort();await assert.rejects(run,e=>e instanceof MailboxError&&e.message==='writeTransactionCleanupUncertain'&&e.commitState===undefined) }
+ finally { clearTimeout(keepAlive) }
  assert.equal(cancels,1);assert.deepEqual(f.statements,['BEGIN','SELECT pending']);assert.equal(f.releases.length,1);assert.ok(f.releases[0])
  pending.resolve({rows:[]});await Promise.resolve();assert.throws(()=>tx.query('late write'),/writeTransactionCancelled/)
+})
+
+test('control EOF cannot release APP or its WS lease before the original query and ROLLBACK settle', async () => {
+ const pending=defer<unknown>(),started=defer<void>(),rollback=defer<unknown>(),rollingBack=defer<void>(),c=new AbortController()
+ const order:string[]=[];let settled=false
+ const f=fixture(async text=>{
+  order.push(text)
+  if(text==='SELECT pending'){started.resolve();return pending.promise}
+  if(text==='ROLLBACK'){rollingBack.resolve();return rollback.promise}
+  return {rows:[]}
+ })
+ const run=writeTransaction(f.pool,async()=>1,{
+  signal:c.signal,cancel:async()=>{order.push('cancel EOF');return 'closed-after-send'},
+  guard:async()=>({check:async()=>{},close:async()=>{order.push('WS close')}}),
+  guardedWork:async(tx,value)=>{await tx.query('SELECT pending');return value},
+ })
+ run.then(()=>{settled=true},()=>{settled=true})
+ await started.promise;c.abort();await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(settled,false,'a control EOF is not the original query result')
+ assert.equal(f.releases.length,0);assert.equal(order.includes('WS close'),false)
+ pending.reject(Object.assign(Error('canceling statement'),{code:'57014'}))
+ await rollingBack.promise
+ assert.equal(settled,false);assert.equal(f.releases.length,0);assert.equal(order.includes('WS close'),false)
+ rollback.resolve({rows:[],command:'ROLLBACK'})
+ await assert.rejects(run,/writeTransactionCancelled/)
+ assert.deepEqual(order,['BEGIN','SELECT pending','cancel EOF','ROLLBACK','WS close'])
+ assert.equal(f.releases.length,1);assert.ok(f.releases[0])
+})
+
+test('cancellation during BEGIN observes the original result then rolls back without entering work', async () => {
+ const begin=defer<unknown>(),started=defer<void>(),c=new AbortController();let work=0,settled=false
+ const f=fixture(async text=>{if(text==='BEGIN'){started.resolve();return begin.promise}return {rows:[],command:'ROLLBACK'}})
+ const run=writeTransaction(f.pool,async()=>{work++},{signal:c.signal,cancel:async()=> 'closed-after-send'})
+ run.then(()=>{settled=true},()=>{settled=true})
+ await started.promise;c.abort();await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(settled,false);assert.equal(f.releases.length,0)
+ begin.resolve({rows:[],command:'BEGIN'})
+ await assert.rejects(run,/writeTransactionCancelled/)
+ assert.equal(work,0);assert.deepEqual(f.statements,['BEGIN','ROLLBACK']);assert.equal(f.releases.length,1)
+})
+
+test('cancelled COMMIT preserves a late actual ACK or unknown result and never sends ROLLBACK', async t => {
+ for(const acknowledge of [true,false])await t.test(acknowledge?'late positive ACK':'lost ACK',async()=>{
+  const commit=defer<unknown>(),started=defer<void>(),c=new AbortController();let settled=false,closed=0
+  const f=fixture(async text=>{if(text==='COMMIT'){started.resolve();return commit.promise}return {rows:[]}})
+  const run=writeTransaction(f.pool,async()=>1,{signal:c.signal,cancel:async()=> 'closed-after-send',
+   guard:async()=>({check:async()=>{},close:async()=>{closed++}}),
+  })
+  run.then(()=>{settled=true},()=>{settled=true})
+  await started.promise;c.abort();await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(settled,false);assert.equal(closed,0);assert.equal(f.releases.length,0)
+  if(acknowledge)commit.resolve({rows:[],command:'COMMIT'});else commit.reject(Error('lost ACK'))
+  await assert.rejects(run,e=>e instanceof MailboxError&&e.commitState===(acknowledge?'committed':'unconfirmed'))
+  assert.deepEqual(f.statements,['BEGIN','COMMIT']);assert.equal(closed,1);assert.equal(f.releases.length,1);assert.ok(f.releases[0])
+ })
+})
+
+test('a failed pre-COMMIT rollback is cleanup-unknown and discards APP before releasing WS', async () => {
+ const order:string[]=[]
+ const f=fixture(async text=>{order.push(text);if(text==='ROLLBACK')throw Error('lost rollback ACK');return {rows:[]}})
+ const originalRelease=f.client.release.bind(f.client)
+ f.client.release=(error?:Error|boolean)=>{order.push('APP discard');return originalRelease(error)}
+ await assert.rejects(writeTransaction(f.pool,async()=>1,{
+  guard:async()=>({check:async()=>{},close:async()=>{order.push('WS close')}}),
+  guardedWork:async()=>{throw Error('refused effect')},
+ }),e=>e instanceof MailboxError&&e.message==='writeTransactionCleanupUncertain'&&e.commitState===undefined)
+ assert.deepEqual(order,['BEGIN','ROLLBACK','APP discard','WS close'])
+ assert.equal(f.releases.length,1);assert.ok(f.releases[0])
 })
 test('COMMIT response loss is unconfirmed, never rollback/retry; acknowledged commit cleanup loss is committed',async()=>{
  const f=fixture(async text=>{if(text==='COMMIT')throw Error('lost response');return {rows:[]}})
