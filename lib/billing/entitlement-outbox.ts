@@ -14,6 +14,12 @@ type OutboxReceipt = typeof billingEntitlementOutbox.$inferSelect
 
 /** APP owns the durable receipt; Workspace delivery happens after its commit. */
 async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> {
+  // Release the APP connection before taking a Workspace lease. Seat senders
+  // acquire those pools in the opposite direction; nesting them can exhaust both.
+  const [current] = receipt.seatObservation ? await db.select({ revision: workspaceBilling.billingRevision,
+    subscriptionId: workspaceBilling.stripeSubscriptionId, priceId: workspaceBilling.stripePriceId,
+    model: workspaceBilling.billingModel, status: workspaceBilling.status }).from(workspaceBilling)
+    .where(eq(workspaceBilling.workspaceId, receipt.workspaceId)).limit(1) : []
   await workspaceDb.transaction(async tx => {
     const [workspace] = await tx.select({ id: workspaces.id, kind: workspaces.kind }).from(workspaces)
       .where(eq(workspaces.id, receipt.workspaceId)).for('update').limit(1)
@@ -30,10 +36,6 @@ async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> 
       metadata: { fromPlan: prior?.billingPlan ?? 'free', toPlan: receipt.plan, source: 'cloud', seatLimit: null,
         expiresAt: receipt.expiresAt?.toISOString() ?? null, reason: 'correction' } })
     if (applied.length && receipt.seatObservation) {
-      const [current] = await db.select({ revision: workspaceBilling.billingRevision,
-        subscriptionId: workspaceBilling.stripeSubscriptionId, priceId: workspaceBilling.stripePriceId,
-        model: workspaceBilling.billingModel, status: workspaceBilling.status }).from(workspaceBilling)
-        .where(eq(workspaceBilling.workspaceId, workspace.id)).limit(1)
       // A newer APP receipt owns recovery. The provider quantity belongs to this
       // immutable receipt: another sender may have already changed APP seats.
       if (current?.revision === receipt.revision && current.subscriptionId === receipt.subscriptionId

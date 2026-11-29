@@ -309,4 +309,64 @@ test('Stripe entitlement delivery isolates a full failing foreign backlog', { sk
     assert.equal((await pool.query('SELECT count(*)::int n FROM mikka_workspaces WHERE id=$1', [own.workspace.id])).rows[0].n, 0)
     assert.equal((await state(own.workspace.id, own.event.id)).delivered, true)
   })
+
+  await t.test('receipt delivery and seat senders do not invert the two saturated database pools', { timeout: 45_000 }, async () => {
+    const accounts = await Promise.all(Array.from({ length: 5 }, () => setupSeatSubscription()))
+    const releases: Array<() => Promise<unknown>> = []
+    for (const account of accounts) releases.push(await blockWorkspace(account.workspace.id))
+    try {
+      for (const account of accounts) await assert.rejects(applyStripeEvent(account.event, seatOptions), failsWith('synthetic_entitlement_outage'))
+    } finally { for (const release of releases) await release() }
+    const postsBefore = seatPosts.length
+    const blocker = await pool.connect()
+    const pid = (await blocker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+    const work: Promise<unknown>[] = []
+    let locked = false
+    const waitFor = async (predicate: () => Promise<boolean>, label: string) => {
+      const deadline = Date.now() + 5_000
+      while (!await predicate()) {
+        assert.ok(Date.now() < deadline, label)
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
+    try {
+      await blocker.query('BEGIN'); locked = true
+      await blocker.query('SELECT id FROM mikka_workspaces WHERE id=ANY($1::uuid[]) FOR UPDATE', [accounts.map(account => account.workspace.id)])
+      for (const account of accounts) {
+        const delivery = drainBillingEntitlements([account.event.id])
+        void delivery.catch(() => {})
+        work.push(delivery)
+      }
+      await waitFor(async () => Number((await pool.query('SELECT count(*) AS n FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))', [pid])).rows[0].n) === 5,
+        'five real receipt transactions must be waiting on their Workspace row locks')
+      for (const account of accounts) {
+        const sender = syncPerSeatSubscriptionQuantity(account.workspace.id, seatOptions)
+        void sender.catch(() => {})
+        work.push(sender)
+      }
+      await waitFor(async () => appPool.totalCount === 5 && appPool.idleCount === 0 && workspacePool.waitingCount >= 5,
+        'five real APP sender leases must be waiting for the occupied Workspace pool')
+      await blocker.query('ROLLBACK'); locked = false
+      const results = await Promise.allSettled(work)
+      assert.deepEqual(results.flatMap(result => result.status === 'rejected' ? [String(result.reason?.message)] : []), [],
+        'releasing the row barrier must allow both owners to finish without a connection acquisition timeout')
+      for (const account of accounts) {
+        assert.equal((await state(account.workspace.id, account.event.id)).delivered, true)
+        await syncPerSeatSubscriptionQuantity(account.workspace.id, seatOptions)
+        assert.equal(account.item.quantity, 2)
+        assert.equal((await pool.query('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [account.workspace.id])).rows[0].seats, 2)
+        assert.ok((await seatIntents(account.workspace.id)).every(intent => intent.billing))
+      }
+      const requests = seatPosts.slice(postsBefore)
+      assert.equal(requests.length, accounts.length, 'each recovered account needs exactly one provider write')
+      assert.equal(new Set(requests.map(request => request.key)).size, accounts.length)
+      assert.ok(requests.every(request => request.key?.startsWith('member-seat:') && request.quantity === 2 && request.proration === 'always_invoice'))
+      assert.equal(appPool.waitingCount, 0)
+      assert.equal(workspacePool.waitingCount, 0)
+    } finally {
+      if (locked) await blocker.query('ROLLBACK')
+      blocker.release()
+      await Promise.allSettled(work)
+    }
+  })
 })
