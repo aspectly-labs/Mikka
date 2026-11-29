@@ -2,6 +2,9 @@
 # Pre-baked Playwright Chromium + WebKit CI runtime for Cloudflare Containers.
 # Versions match Mikka/pnpm-lock.yaml (playwright@1.64.1), Node 24.22.1, and pnpm@10.34.3.
 # Contains zero private UI source and zero credentials.
+# Also bakes this repository's own workspace dependencies (node_modules and the pnpm store, from the lockfile of the
+# commit the image is built from, MIKKA_DEPS_SHA) at /opt/mikka-ci/Mikka, so a CI run checks out public main over
+# that checkout and its `pnpm install --frozen-lockfile` only links or downloads what changed since.
 
 FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS node-tools
 ADD --checksum=sha256:1c40544020a2e633068ed43a98eb5c0fed7d64a1c6d6f2382e43df91419dad62 https://registry.npmjs.org/pnpm/-/pnpm-10.34.3.tgz /tmp/pnpm.tgz
@@ -23,7 +26,22 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
   CI=true \
   COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-  COREPACK_ENABLE_NETWORK=0
+  COREPACK_ENABLE_NETWORK=0 \
+  PNPM_HOME=/opt/mikka-ci/pnpm
+
+# The public workspace's dependencies at MIKKA_DEPS_SHA. One layer, so node_modules hard-links the store instead of
+# copying it. Install scripts stay off, as in CI; Electron's binary is not baked (CI downloads and checks the version
+# apps/desktop pins). /opt/mikka-ci/deps.json records the lockfile hash the layer was built from.
+ARG MIKKA_DEPS_SHA
+RUN test -n "$MIKKA_DEPS_SHA" \
+  && git init -q /opt/mikka-ci/Mikka \
+  && cd /opt/mikka-ci/Mikka \
+  && git remote add origin https://github.com/aspectly-labs/Mikka.git \
+  && git fetch -q --depth 1 origin "$MIKKA_DEPS_SHA" \
+  && git checkout -q --detach FETCH_HEAD \
+  && pnpm install --frozen-lockfile --ignore-scripts --reporter=silent \
+  && node -e 'const { createHash } = require("node:crypto"); const fs = require("node:fs"); fs.writeFileSync("/opt/mikka-ci/deps.json", JSON.stringify({ schema: 1, sha: process.argv[1], lockfileSha256: createHash("sha256").update(fs.readFileSync("pnpm-lock.yaml")).digest("hex") }) + "\n")' "$MIKKA_DEPS_SHA" \
+  && rm -rf /root/.cache /tmp/*
 
 WORKDIR /tmp
 CMD ["node", "-e", "setTimeout(() => {}, 900000)"]

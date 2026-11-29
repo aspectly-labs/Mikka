@@ -34,3 +34,15 @@ test('Playwright CI workflow keeps PR verification credential-free and gates reg
   assert.match(workflow, /CF_IMAGE_REPO:\s*mikka-hosted-ui-ci/)
   assert.match(verifyScript, /--network none --cap-drop ALL --security-opt=no-new-privileges/)
 })
+
+test('the image bakes this workspace\'s dependencies at the commit it is built from, and verify proves them complete offline', () => {
+  assert.match(dockerfile, /^ARG MIKKA_DEPS_SHA$/m)
+  assert.match(dockerfile, /PNPM_HOME=\/opt\/mikka-ci\/pnpm/)
+  assert.match(dockerfile, /git fetch -q --depth 1 origin "\$MIKKA_DEPS_SHA"/)
+  // The same install CI runs, so a run on the same lockfile links nothing new.
+  assert.match(dockerfile, /pnpm install --frozen-lockfile --ignore-scripts/)
+  assert.match(dockerfile, /\/opt\/mikka-ci\/deps\.json/)
+  assert.equal((workflow.match(/--build-arg "MIKKA_DEPS_SHA=\$(DEPS_SHA|GITHUB_SHA)"/g) || []).length, 2, 'both jobs build the deps layer')
+  assert.match(workflow, /DEPS_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/)
+  assert.match(verifyScript, /pnpm install --frozen-lockfile --ignore-scripts --offline/)
+})
