@@ -3,7 +3,7 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
-import { db, withDatabaseTransaction } from '@/lib/db'
+import { db } from '@/lib/db'
 import { persistIssueMetadata } from '@/lib/issue-metadata-store'
 import { issueMembersChanged } from '@/lib/live/issue-detail'
 import { agents, bots, issues, issueMembers, users } from '@/lib/db/schema'
@@ -21,7 +21,7 @@ import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullReque
 import { issueAssignedEvent } from '@/lib/coordinator-events'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { activityActor } from '@/lib/activity-actor'
-import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { invalidTaskLabelReference, resolveTaskLabelIds, resolveTaskLabelNames } from '@/lib/task-labels/references'
 
 const patchSchema = z.object({
@@ -41,7 +41,7 @@ export type IssueMetadataPatch = z.infer<typeof patchSchema>
 
 export async function getIssuePropertyOptions(id: string) {
   const { issue, user } = await requireIssueAccess(id)
-  return db.transaction(tx => withDatabaseTransaction(tx, async () => {
+  return withIssueReadTransaction(async tx => {
   const [locked] = await tx.select().from(issues).where(eq(issues.id, id)).for('share')
   requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
   await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
@@ -60,7 +60,7 @@ export async function getIssuePropertyOptions(id: string) {
     labelRecords: choices.labelRecords,
     isOwner: user.id === issue.userId,
   }
-  }))
+  })
 }
 
 /** 新建任务's Assignee, Labels and Access choices for one workspace, before any task exists: its active members and

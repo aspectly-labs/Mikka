@@ -2,6 +2,8 @@ name: Trusted CI selection
 on:
   workflow_call:
     outputs:
+      mergify_batch:
+        value: ${{ jobs.select.outputs.mergify_batch }}
       full:
         value: ${{ jobs.select.outputs.full }}
       docs_only:
@@ -34,6 +36,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 7
     outputs:
+      # Event metadata is evaluated by Actions, never supplied by candidate code.
+      mergify_batch: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') }}
       full: ${{ steps.select.outputs.full }}
       docs_only: ${{ steps.select.outputs.docs_only }}
       core: ${{ steps.select.outputs.core }}

@@ -5,7 +5,7 @@ import { getTranslations } from '@/lib/intl/i18n-server'
 import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
-import { db, withDatabaseTransaction } from '@/lib/db'
+import { db } from '@/lib/db'
 import { issueListChanged } from '@/lib/live/lists'
 import { reviewTaskChanged } from '@/lib/coding-workspace/review-sessions'
 import { issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
@@ -18,7 +18,7 @@ import { issueRestoreDeadline, readIssueMetadata, withIssueMetadata, type IssueM
 import { allocateIssueNumbers } from '@/lib/issue-numbering'
 import { createsIssueCycle } from '@/lib/issue-relations'
 import { activityActor } from '@/lib/activity-actor'
-import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { taskFileNodeIds } from '@/lib/task-comments/document'
 import type { JSONContent } from '@tiptap/core'
 
@@ -40,7 +40,7 @@ type ConnectionAccess = { issue: Pick<typeof issues.$inferSelect, 'id' | 'userId
   user: Awaited<ReturnType<typeof requireIssueAccess>>['user']; teamId: string | null }
 async function issueConnections(id: string, reach: 'linked' | 'all', known?: ConnectionAccess) {
   const { issue, user, teamId } = known ?? await requireIssueAccessWithoutBody(id, { projection: 'lock' })
-  return db.transaction(tx => withDatabaseTransaction(tx, async () => {
+  return withIssueReadTransaction(async tx => {
   const [locked] = await tx.select({ workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, content: issueAttrsContent }).from(issues).where(eq(issues.id, id)).for('share')
   requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
   await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
@@ -70,7 +70,7 @@ async function issueConnections(id: string, reach: 'linked' | 'all', known?: Con
       number: readIssueMetadata(row.content).number, issuedIdentifier: row.issuedIdentifier })), tx, knownTeams)
     : new Map<string, string | null>()
   return live.map(({ content, issuedIdentifier: _issuedIdentifier, ...row }) => ({ ...row, identifier: identifiers.get(row.id) ?? null, metadata: readIssueMetadata(content) }))
-  }))
+  })
 }
 
 export async function updateIssueRelation(input: z.input<typeof relationSchema>) {

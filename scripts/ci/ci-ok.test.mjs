@@ -54,7 +54,7 @@ test('the verdict runs main\'s copy of the script; only the introducing commit f
 
 test('a draft PR fails the aggregate before it reads any result', () => {
   const draft = aggregate.steps[0]
-  assert.equal(draft.if, "github.event_name == 'pull_request' && github.event.pull_request.draft == true")
+  assert.equal(draft.if, "github.event_name == 'pull_request' && github.event.pull_request.draft == true && needs.changes.outputs.mergify_batch != 'true'")
   assert.match(draft.run, /exit 1/)
 })
 
@@ -80,6 +80,20 @@ function simulate(ctx, override = {}) {
 for (const event of ['pull_request', 'merge_group', 'push', 'schedule']) test(`${event}: selected jobs succeed and the rest skip, so CI is OK`, () => {
   const { needs, env } = simulate(context(event))
   assert.deepEqual(problems(needs, env), [])
+})
+
+test('a Mergify batch draft requires combined-candidate proof and rejects each missing lane', () => {
+  const ctx = context('pull_request', { mergify_batch: 'true' })
+  ctx.github.event.pull_request.draft = true
+  const { needs, env } = simulate(ctx)
+  assert.deepEqual(problems(needs, env), [])
+  assert.equal(needs['frontend-screenshots'].result, 'skipped')
+  for (const job of ['browser-tests-full', 'workspace-governance-checks', 'candidate-checks', 'analytics-checks', 'runtime-compatibility-checks']) {
+    assert.equal(needs[job].result, 'success', job)
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      assert.match(problems({ ...needs, [job]: { result } }, env).join('\n'), new RegExp(`^${job}: ${result}`, 'm'))
+    }
+  }
 })
 
 test('a job the selector left out passes only as a skip', () => {

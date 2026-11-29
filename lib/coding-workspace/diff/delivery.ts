@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { WorkspaceReviewError, reviewBatchReceipt } from '@mikka/protocol/coding-workspace-review'
 import { withReviewTransaction, type ReviewActor } from './authority'
 import type { DiffDependencies } from './service'
-import { batchReceipt, readReviewBatch, type ReviewBatchRow } from './batch-store'
+import { batchReceipt, frozenReviewBatch, readReviewBatch, type ReviewBatchRow } from './batch-store'
+import { assertBatchSourceEvidence } from './batch-source-evidence'
 import { readDiffSnapshot } from './store'
 
 const cursorSchema = z.strictObject({ snapshotId: z.uuid(), sourceVersion: z.string().regex(/^[a-f0-9]{64}$/),
@@ -38,6 +39,8 @@ export async function readReviewDeliveries(deps: DiffDependencies, actor: Review
         AND ($4::timestamptz IS NULL OR ("createdAt",id)<($4,$5::uuid))
       ORDER BY "createdAt" DESC,id DESC LIMIT 51`, [scope.boardId, actor.userId, snapshotId, after?.createdAt ?? null, after?.id ?? null])
     const page = rows.slice(0, 50), last = page.at(-1)
+    for (const row of page) if (row.sourceEvidence !== null)
+      assertBatchSourceEvidence(actor, scope, snapshot, { ...row, input: frozenReviewBatch.parse(row.input) })
     return { batches: page.map(row => reviewBatchReceipt.parse({ batchId: row.id, destination: row.destination, state: row.state,
       sourceVersion: snapshot.revision.version, revision: board.revision, delivery: row.receipt?.delivery ?? null,
       ...(row.receipt?.reason ? { reason: row.receipt.reason } : {}) })),

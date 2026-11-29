@@ -31,12 +31,12 @@ jobs:
           node-version: 24
       - id: select
         env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: |
           [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
           git cat-file -e "$BASE_SHA^{commit}"
           policy="$(mktemp -d)"
-          for file in merge-candidate-paths.mjs merge-candidate-paths.json; do
+          for file in merge-candidate-paths.mjs merge-candidate-paths.json merge-candidate-event.mjs; do
             if ! git show "$BASE_SHA:scripts/ci/$file" > "$policy/$file"; then
               echo 'full=true' >> "$GITHUB_OUTPUT"
               exit 0

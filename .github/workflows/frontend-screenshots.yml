@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   require:
+    # Original PRs own the visual evidence; the queue combines their changes.
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')) }}
     name: Frontend changes include a screenshot
     runs-on: ubuntu-latest
     timeout-minutes: 5

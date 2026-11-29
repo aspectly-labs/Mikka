@@ -1199,7 +1199,7 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
     timingMethod: 'dispatch_run_entry to later of agent_start database receipt and actual official task acceptance; missing entry boundary is legacy lower-bound evidence only',
     executionGate: options.runtimeEvidence === 'required' ? 'later_of_agent_start_and_actual_official_cli_acceptance' : 'legacy_agent_start_actual_ack_unavailable',
     samples: [], cleanup: { errors: [] }, status: 'running', phase: 'build_pin' }
-  const profiles = new Map()
+  const profiles = new Map(), subscriptionSelectionFailures = new Map()
   let botId = options.botId, loggedIn = false, testBotValidated = false, timingVariableId, scope, originalWorkspaceId, ownerId
   const pin = async () => {
     const { build } = await client.json('/api/version')
@@ -1285,6 +1285,11 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
       try {
         const candidates = (order.candidates ?? []).filter(item => item.harness === harness && item.model === MODELS[harness]
           && item.source?.kind === 'subscription' && UUID.test(item.source.connectionId ?? ''))
+        // Keep only a driver-owned reason after the existing filter. API fields,
+        // candidate identities and profile responses never enter this diagnostic.
+        if (candidates.length !== 1 || candidates[0].credentialOwnerId !== scope.ownerId) {
+          subscriptionSelectionFailures.set(harness, candidates.length === 0 ? 'missing' : candidates.length !== 1 ? 'ambiguous' : 'owner_mismatch')
+        }
         assert(candidates.length === 1 && candidates[0].credentialOwnerId === scope.ownerId,
           personal ? 'personal_model_missing_or_ambiguous' : owned ? 'owned_subscription_model_missing_or_ambiguous' : 'own_subscription_model_missing_or_ambiguous')
         const candidate = candidates[0]
@@ -1326,7 +1331,9 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
       const harness = harnesses[index % harnesses.length], sampleId = `${fixtureId.slice(0, 8)}_${index + 1}`
       const profile = profiles.get(harness)
       if (profile?.error) {
-        report.samples.push({ sampleId, harness, status: 'failed', error: profile.error, failure: profile.failure, cleanup: { status: 'passed', errors: [] } })
+        const subscriptionSelectionFailure = subscriptionSelectionFailures.get(harness)
+        report.samples.push({ sampleId, harness, status: 'failed', error: profile.error, failure: profile.failure,
+          ...(subscriptionSelectionFailure ? { subscriptionSelectionFailure } : {}), cleanup: { status: 'passed', errors: [] } })
         continue
       }
       report.phase = 'profile_validation'

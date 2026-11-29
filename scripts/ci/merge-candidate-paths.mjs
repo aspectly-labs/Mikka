@@ -1,15 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
+import { candidateRange } from './merge-candidate-event.mjs'
 
 const filters = JSON.parse(readFileSync(new URL('./merge-candidate-paths.json', import.meta.url)))
-const { merge_group: { base_sha: base, head_sha: head } } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH))
-for (const sha of [base, head]) {
-  if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('Expected a merge-group commit SHA')
-}
+const { base, head } = candidateRange(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)), process.env)
 const files = execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, head], { encoding: 'utf8' }).split('\0')
 const policyChanged = files.some(file => [
   '.github/workflows/ci-merge-candidate.yml',
   'scripts/ci/merge-candidate-paths.mjs',
+  'scripts/ci/merge-candidate-event.mjs',
   'scripts/ci/merge-candidate-paths.json',
 ].includes(file))
 // These path filters use GitHub's *, ** and **/ wildcards, including dotfiles.
