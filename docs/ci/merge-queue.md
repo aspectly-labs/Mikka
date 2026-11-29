@@ -4,28 +4,23 @@ Use this guide as a PR owner to request a queued merge, inspect its candidate
 checks, and recover from a queue failure. Issue and release ownership stay with
 you; the queue performs the protected merge after you request it.
 
-## Cutover status and prerequisites
+## The only way to merge
 
-[Migration PR #3566](https://github.com/aspectly-labs/Mikka/pull/3566) adds
-the [queue configuration](../../.mergify.yml) and authenticated Mergify candidate
-support. Those source changes alone do not establish that the live repository
-has switched queues. Before using the Mergify path, confirm that #3566 is merged,
-the Mergify App can operate on this repository, and the active GitHub rulesets
-permit its protected merge. Keep the previous native GitHub queue path until
-the migration owner records the cutover and real queue acceptance on #3566.
-
-The acceptance record must identify the original PR and head SHA, Mergify batch
-PR and candidate SHA, linked CI runs, effective required checks, and final merge
-SHA. A configuration validation or a queue request acknowledgement proves only
-that step. A documentation-only candidate proves the documentation path; it
-does not prove execution of an unselected PostgreSQL or runtime workload.
+Alex decided on 2026-11-29 that a PR reaches `main` only through this queue
+([2026-11-29-1700](../design/decisions/2026-11-29-1700-merge-only-via-mergify-queue.md)).
+[Migration PR #3566](https://github.com/aspectly-labs/Mikka/pull/3566) added
+the [queue configuration](../../.mergify.yml); the native GitHub queue and GitHub
+auto-merge are no longer merge paths. Never merge with the merge button, the
+merge API, `gh pr merge`, auto-merge or an agent's merge tool; the rule binds
+people, agents and bots alike. A break-glass merge needs Alex's direct approval
+recorded in the PR. [`merge-via-queue.yml`](../../.github/workflows/merge-via-queue.yml)
+fails each `main` push whose commit is not the merge commit of a PR merged by
+`mergify[bot]`, naming the PR and who merged it.
 
 For ownership, review, screenshots, release windows, and post-merge evidence,
 see [development workflow § 5](../dev-workflow.md#5-ownership-and-merging).
 
 ## Request a merge
-
-After the recorded cutover, use this procedure:
 
 1. Finish review and the applicable acceptance for your latest PR head. Keep
    the PR a draft while findings remain open, then mark it Ready.
@@ -132,7 +127,8 @@ restore those external settings.
    identifying the incident or release window. Confirm that the queue is paused.
 2. Record in-flight PRs, candidates, head SHAs, and their check results before
    changing the queue configuration or repository settings.
-3. If restoring the native queue, restore the recorded native GitHub queue
+3. Restoring the native queue needs Alex's direct approval recorded on the
+   incident issue. With it, restore the recorded native GitHub queue
    settings and required checks while Mergify remains paused. Keep protected
    merging enabled throughout the handover; do not run two active merge writers.
 4. Restore any necessary source configuration through a reviewed revert PR.

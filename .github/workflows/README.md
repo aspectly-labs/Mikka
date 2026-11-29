@@ -51,10 +51,12 @@ Node 24 only ([2026-11-22-1430](../../docs/design/decisions/2026-11-22-1430-ci-n
 the original Node 24 protected-check names stay unchanged.
 
 ## Focused governance acceptance and superseded PR runs
-Nothing enqueues an ordinary PR on its own. Before the recorded Mergify cutover,
-its owner requests the native GitHub queue with auto-merge ("Merge when ready").
-After cutover, its owner posts `@mergifyio queue`; post `@mergifyio dequeue`
-to withdraw the request. Ready status alone does not enqueue a PR. See the
+Nothing enqueues an ordinary PR on its own. A PR reaches `main` only through
+the Mergify queue: its owner posts `@mergifyio queue`; post `@mergifyio dequeue`
+to withdraw the request. The merge button, the merge API, `gh pr merge`, GitHub
+auto-merge and agents' merge tools are not merge paths.
+`merge-via-queue.yml` runs on every `main` push and fails unless each pushed
+first-parent commit is the merge commit of a PR merged by `mergify[bot]`. Ready status alone does not enqueue a PR. See the
 [queue owner guide](../../docs/ci/merge-queue.md) for the migration status,
 required-check policy, live verification, priority, batches, and rollback.
 
