@@ -213,4 +213,48 @@ test('signed membership RPC and the protected maintenance HTTP route recover dur
     assert.equal((await fixture.query('SELECT count(*)::int AS members FROM mikka_workspace_members WHERE "workspaceId"=$1', [other.id])).rows[0].members, 1)
     assert.equal((await fixture.query('SELECT count(*)::int AS pending FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "billingDeliveredAt" IS NULL', [ws.id])).rows[0].pending, 0)
   })
+  await t.test('a signed late provider observation survives restart and repairs seats once through the existing maintenance route', async () => {
+    // Model a completed provider-side write after the sender has gone away.
+    // Delivery is explicit: this does not claim recovery if no webhook arrives.
+    quantity = 1
+    const eventId = `evt_late_http_${suffix}`
+    const payload = JSON.stringify({ id: eventId, type: 'customer.subscription.updated',
+      data: { object: { id: subId, metadata: { workspaceId: ws.id } } } })
+    const timestamp = Math.floor(Date.now() / 1000)
+    const signature = createHmac('sha256', env.STRIPE_WEBHOOK_SECRET).update(`${timestamp}.${payload}`).digest('hex')
+    const webhook = (valid = true) => fetch(origin + '/mikka/api/billing/stripe', {
+      method: 'POST', headers: { 'content-type': 'application/json',
+        'stripe-signature': `t=${timestamp},v1=${valid ? signature : '0'.repeat(64)}` }, body: payload,
+    })
+    const pending = () => fixture.query('SELECT operation,"deliveredAt" IS NOT NULL AS lifecycle FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "billingDeliveredAt" IS NULL', [ws.id])
+    const before = writes.length
+    const refused = await webhook(false)
+    assert.equal(refused.status, 400); await refused.body?.cancel()
+    assert.equal((await fixture.query('SELECT 1 FROM stripe_webhook_events WHERE id=$1', [eventId])).rowCount, 0)
+    assert.equal((await pending()).rowCount, 0)
+    const accepted = await webhook()
+    assert.equal(accepted.status, 200); assert.deepEqual(await accepted.json(), { received: true })
+    assert.deepEqual((await fixture.query('SELECT "seatObservation","deliveredAt" IS NOT NULL AS delivered FROM billing_entitlement_outbox WHERE "eventId"=$1', [eventId])).rows,
+      [{ seatObservation: { priceId: 'price_seat_http', quantity: 1 }, delivered: true }])
+    assert.deepEqual((await pending()).rows, [{ operation: 'seat_sync', lifecycle: true }])
+    const duplicate = await webhook()
+    assert.equal(duplicate.status, 200); await duplicate.body?.cancel()
+    assert.equal((await pending()).rowCount, 1)
+    assert.equal(writes.length, before, 'webhook durably accepts the receipt without performing the provider mutation')
+    await stopApplication()
+    await startApplication()
+    const recovered = await cron(env.CRON_SECRET)
+    assert.equal(recovered.status, 200); await recovered.body?.cancel()
+    assert.equal(quantity, 2)
+    assert.equal((await fixture.query('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats, 2)
+    assert.equal((await pending()).rowCount, 0)
+    assert.equal(writes.length, before + 1)
+    assert.match(writes.at(-1)!.key, /^member-seat:[0-9a-f-]{36}$/)
+    const repeated = await webhook()
+    assert.equal(repeated.status, 200); await repeated.body?.cancel()
+    const quiet = await cron(env.CRON_SECRET)
+    assert.equal(quiet.status, 200); await quiet.body?.cancel()
+    assert.equal(writes.length, before + 1)
+    assert.equal((await pending()).rowCount, 0)
+  })
 })
