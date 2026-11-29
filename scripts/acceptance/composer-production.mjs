@@ -248,6 +248,36 @@ async function rawUnauth(path, init = {}, fetchImpl = fetch) {
 
 const OPEN_POP_MENU = '.ui-ccc__menu[data-open="true"] .ui-ccc__menu-panel'
 
+export function evaluateP7Pass({
+  httpControlsOk,
+  rpcControlsOk,
+  codingMenuHasForkAndSide,
+  branchButtonVisible,
+  forkDialogOpenCancelOk,
+  forkMutationsSent,
+}) {
+  return Boolean(
+    httpControlsOk
+      && rpcControlsOk
+      && codingMenuHasForkAndSide
+      && branchButtonVisible
+      && forkDialogOpenCancelOk
+      && forkMutationsSent === 0,
+  )
+}
+
+export function rankCodingThreadCandidates(items) {
+  const valid = (Array.isArray(items) ? items : []).filter(
+    item => item?.kind === 'run' && UUID.test(item.id ?? '') && UUID.test(item.issueId ?? ''),
+  )
+  const score = item => {
+    const succeeded = item.runStatus === 'succeeded' || item.status === 'succeeded' ? 2 : 0
+    const hasPrompt = typeof item.asked === 'string' && item.asked.trim().length > 0 ? 1 : 0
+    return succeeded + hasPrompt
+  }
+  return [...valid].sort((a, b) => score(b) - score(a))
+}
+
 async function runRow(checks, id, fn) {
   const startedAt = new Date().toISOString()
   let stage = 'init'
@@ -626,7 +656,9 @@ export async function runComposerAcceptance({
 
       const skillsResp = await client.request('/api/skills')
       const skillsBody = await skillsResp.json().catch(() => null)
-      const skillsOk = skillsResp.status === 200 && (Array.isArray(skillsBody) || Array.isArray(skillsBody?.skills))
+      const skillsList = Array.isArray(skillsBody) ? skillsBody : Array.isArray(skillsBody?.skills) ? skillsBody.skills : null
+      const skillsOk = skillsResp.status === 200 && skillsList !== null
+      const skillsCount = skillsList?.length ?? -1
 
       setStage('rest-mentions')
       const mentionsStatuses = {}
@@ -654,6 +686,7 @@ export async function runComposerAcceptance({
       await editor.click()
       await page.keyboard.type('hello $')
       const dollarPickerSettled = await mentionMenu.waitFor({ state: 'visible', timeout: 4_000 }).then(() => true, () => false)
+      const dollarPickerContractOk = skillsCount === 0 || dollarPickerSettled
       await page.keyboard.press('Escape')
 
       await clearEditor(page, editor)
@@ -680,6 +713,7 @@ export async function runComposerAcceptance({
         && mentionsSupportedOk
         && mentionsUnsupported400
         && atOpensPicker
+        && dollarPickerContractOk
         && hashContractOk
 
       return {
@@ -689,10 +723,12 @@ export async function runComposerAcceptance({
         slackConnected: slack?.connected ?? null,
         slackChannelCount: Array.isArray(slack?.channels) ? slack.channels.length : -1,
         skillsOk,
+        skillsCount,
         mentionsStatuses,
         mentionsUnsupported400,
         atOpensPicker,
         dollarPickerOpened: dollarPickerSettled,
+        dollarPickerContractOk,
         hashContractOk,
       }
     })
@@ -805,9 +841,7 @@ export async function runComposerAcceptance({
     await runRow(report.checks, 'P6', async setStage => {
       setStage('thread-discovery')
       const directory = await client.rpc('task-runs.listConversations', [{ state: 'idle', archived: false }])
-      const candidates = (directory?.items ?? []).filter(
-        item => item?.kind === 'run' && UUID.test(item.id ?? '') && UUID.test(item.issueId ?? ''),
-      )
+      const candidates = rankCodingThreadCandidates(directory?.items)
 
       let threadCommands = null
       for (const candidate of candidates.slice(0, 12)) {
@@ -1018,8 +1052,6 @@ export async function runComposerAcceptance({
             await page.keyboard.press('Escape')
             forkDialogOpenCancelOk = await dialog.waitFor({ state: 'hidden', timeout: 5_000 }).then(() => true, () => false)
           }
-        } else {
-          forkDialogOpenCancelOk = true
         }
       } finally {
         page.off('request', onForkReq)
@@ -1039,11 +1071,21 @@ export async function runComposerAcceptance({
         (rpcForkMissing.body?.ok === false || Boolean(rpcForkMissing.body?.result?.error))
         && (rpcBtwMissing.body?.ok === false || Boolean(rpcBtwMissing.body?.result?.error))
         && (rpcBtwEmpty.status === 400 || rpcBtwEmpty.body?.ok === false || Boolean(rpcBtwEmpty.body?.result?.error))
-
-      return {
-        pass: httpControlsOk && rpcControlsOk && forkDialogOpenCancelOk && forkMutationsSent === 0,
+      const codingMenuHasForkAndSide = report.checks.P6?.hasCodingCommandsDom === true
+      const pass = evaluateP7Pass({
         httpControlsOk,
         rpcControlsOk,
+        codingMenuHasForkAndSide,
+        branchButtonVisible,
+        forkDialogOpenCancelOk,
+        forkMutationsSent,
+      })
+
+      return {
+        pass,
+        httpControlsOk,
+        rpcControlsOk,
+        codingMenuHasForkAndSide,
         branchButtonVisible,
         forkDialogOpenCancelOk,
         forkMutationsSent,

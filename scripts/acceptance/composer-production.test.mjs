@@ -5,10 +5,12 @@ import yaml from 'js-yaml'
 import {
   assertCleanReport,
   attestTarget,
+  evaluateP7Pass,
   EXPECTED_OWNER_HASH,
   EXPECTED_TEAM_HASH,
   ISSUE_NUMBER,
   parseTarget,
+  rankCodingThreadCandidates,
   runComposerAcceptance,
   versionMatches,
 } from './composer-production.mjs'
@@ -144,3 +146,34 @@ test('composer-production-acceptance.yml satisfies all workflow CI policy invari
   assert.ok(aptIdx >= 0 && pwIdx > aptIdx, 'apt-mirrors must precede playwright install --with-deps')
   assert.ok(attestIdx > pwIdx && secretIdx > attestIdx, 'offline guards, browser install, and version attestation must precede Infisical OIDC')
 })
+
+test('evaluateP7Pass refuses vacuous pass when branchButtonVisible or codingMenuHasForkAndSide is false', () => {
+  const full = {
+    httpControlsOk: true,
+    rpcControlsOk: true,
+    codingMenuHasForkAndSide: true,
+    branchButtonVisible: true,
+    forkDialogOpenCancelOk: true,
+    forkMutationsSent: 0,
+  }
+  assert.equal(evaluateP7Pass(full), true)
+  assert.equal(evaluateP7Pass({ ...full, branchButtonVisible: false }), false)
+  assert.equal(evaluateP7Pass({ ...full, forkDialogOpenCancelOk: false }), false)
+  assert.equal(evaluateP7Pass({ ...full, codingMenuHasForkAndSide: false }), false)
+  assert.equal(evaluateP7Pass({ ...full, forkMutationsSent: 1 }), false)
+})
+
+test('rankCodingThreadCandidates prioritizes succeeded threads with prompt/reply and filters invalid entries', () => {
+  const idA = '11111111-1111-4111-8111-111111111111'
+  const idB = '22222222-2222-4222-8222-222222222222'
+  const idC = '33333333-3333-4333-8333-333333333333'
+  const issue = '44444444-4444-4444-8444-444444444444'
+  const ranked = rankCodingThreadCandidates([
+    { kind: 'chat', id: idA, issueId: issue, runStatus: 'succeeded', asked: 'chat' },
+    { kind: 'run', id: idA, issueId: issue, runStatus: 'failed', asked: '' },
+    { kind: 'run', id: idB, issueId: issue, runStatus: 'succeeded', asked: 'fix bug' },
+    { kind: 'run', id: idC, issueId: issue, runStatus: 'succeeded', asked: '' },
+  ])
+  assert.deepEqual(ranked.map(item => item.id), [idB, idC, idA])
+})
+
