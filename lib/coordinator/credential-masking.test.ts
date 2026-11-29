@@ -4,6 +4,7 @@ import { captureFixtureLiveEffects } from '../../tests/support/live-runtime'
 import type { PoolClient } from 'pg'
 import { observeCommitEffects } from '../db/commit-effects'
 import { coordinatorMessages, coordinatorSessions } from '../db/schema'
+import { GitHubAccessError } from '../github/user-access-error'
 
 // The safety floor (decision 2026-11-02-1600): a GitHub token never persists in
 // Coordinator chat or memory. The actual store functions run; only the database
@@ -51,6 +52,8 @@ stub('../credentials/chat-guard.ts', { assertCredentialSafeChat: async () => und
 stub('../agent-runs.ts', { visibleRuns: () => {}, readRun: () => {} })
 stub('../issue-access.ts', { issueForUser: () => {} })
 stub('../issue-visibility.ts', { issueVisibility: () => {} })
+// Saving chat and memory must not enter the unrelated GitHub read/auth graph.
+stub('../github/user-access.ts', { GitHubAccessError, githubRepositoryReadCredential: () => assert.fail('chat masking must not read GitHub source') })
 stub('../task-identifier-server.ts', { taskIdentifiers: () => {}, syncWorkspaceTaskPrefix: () => {}, taskIdentifierNamespaceInUse: () => {} })
 stub('../artifacts/store.ts', { artifactSummaries: () => {} })
 stub('./wake.ts', { coordinatorEnabled: () => false, wakeCoordinator: async () => {} })

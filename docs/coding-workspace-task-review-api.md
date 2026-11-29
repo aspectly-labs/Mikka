@@ -46,6 +46,7 @@ checks, pagination and retry. Never silently re-anchor comments after refresh.
 | `GET /summary` | Optional `workspaceId` | Whole-Task summary or `null` |
 | `GET /file` | `snapshotId`, `sourceVersion`, `path`, optional comments `cursor` | `{reviewRef, file, comments, nextCommentsCursor?}` |
 | `GET /checks` | `snapshotId`, `sourceVersion` | Complete native observation, or explicit `not_applicable` |
+| `GET /checks` | `nativeRef` (JSON-encoded `summary.nativeChecksRef`), optional `workspaceId` | Read-only complete current PR checks without a snapshot |
 | `POST /reviewed` | `reviewRef`, `expectedRevision`, `idempotencyKey`, `files: [{path,fileVersion,reviewed}]` | Original board mutation receipt and `reviewRef` |
 
 The file cursor is opaque and carries its exact reference and unread filter.
@@ -83,10 +84,34 @@ API at `/api/runs/:runId/workspace/diff/:snapshotId/{review,github-review}` with
 the explicit `repoId` and Workspace context.
 
 Task list/detail reads embed `task.review`; citations embed issue `review` or
-`source.issue.review`. This is a bulk local metadata projection. It neither
-contacts every machine/GitHub repository nor creates a source snapshot on a
-list read. A first coding Run can therefore have an entry with unknown counts.
-No source body or check log is included in these cards.
+`source.issue.review`. Working and checkpoint metadata use retained local
+evidence. Published PR metadata uses the current viewer's GitHub connection,
+with deduplicated, exact PR numbers in documents of at most 20 and at most
+four concurrent repository reads. One request shares the provider's deadline
+and repository credential cache. A failed or partial provider document leaves
+its PR summaries absent; archived PR state is never a fallback. Complete
+results from other repositories and local working/checkpoint rows remain
+available. No list read contacts a machine, fetches a diff or check log, or
+creates a source snapshot. A first coding Run without a published PR can
+therefore have an entry with unknown counts.
+
+After provider I/O, bulk reads recheck every returned row's exact owner Run,
+publication and candidate in one database query, including local rows in mixed
+lists and requests where all provider batches failed. They then recheck Task visibility and membership
+across the existing database boundaries. Moving a Task, replacing its source
+Run or revoking membership suppresses the affected summary. The bulk adapter
+does not grant the archive-independent `nativeMergeTarget`; that intent still
+comes from the authoritative `GET /summary` read.
+The mobile list and detail readers finish provider I/O before acquiring their
+Workspace/Task read leases, then read the final payload under fresh authority.
+Task presentations and citation sources likewise read their canonical local
+payload after the provider answers; a missing summary alone does not prove
+that a Task remains visible. This also applies when GitHub fails. Name-only
+thread reads and message-reference delivery explicitly omit review enrichment,
+so their existing database-only projections do not gain provider requests.
+Bot chat reads and metadata refreshes recheck the same Bot's ownership and
+Workspace after citation enrichment, including unchanged responses and failed
+provider reads. Dropping a cited Task does not authorize the retained chat.
 Mobile task list/detail reads use `review: null` when no summary exists.
 Citations keep their existing shape by omitting `review` in that case; readers
 should treat an absent property and null as no summary. The source-selection
@@ -94,7 +119,7 @@ hint stays private and never authorizes a source or an action.
 
 ## Checks and current PR state
 
-`GET /checks` returns an object, not an array:
+The snapshot reference form of `GET /checks` returns the retained evidence object:
 
 ```ts
 type CheckRead = {
@@ -119,10 +144,47 @@ malformed or over-budget provider results are refused. Each check ID is an
 opaque server observation reference; attachments submit IDs, never client log
 text. Excerpts are masked before truncation and include `logTruncated`.
 
+For display without a diff archive, use `getNativeReviewChecks(taskId,
+summary.nativeChecksRef)`. A live PR summary exposes this locator to authorized
+readers independently of merge permission, Factory eligibility or a retained
+snapshot. It is null when no current native PR was read. The complete locator is:
+
+```ts
+type NativeChecksRef = {
+  runId: string; repoId: string; repositoryId: string; number: number
+  baseSha: string; headSha: string
+}
+```
+
+Send its JSON as the single `nativeRef` query parameter. Do not combine it with
+`snapshotId` or `sourceVersion`; unknown, duplicate, oversized and mixed query
+fields are rejected. The server independently checks the current Task Run and
+its publication, immutable repository identity, current viewer's native GitHub
+credential, and exact HEAD/base before and after reading complete checks.
+All native requests share one 25-second deadline and caller abort signal.
+Network I/O holds no database transaction. The final response rechecks session,
+membership, Task owner, current Run, publication, credential and mask policy.
+
+The HTTP 200 response has `state: 'complete'`, `readOnly: true`, the exact
+`nativeRef`, `headSha`, `observedAt`, `fingerprint`, counts and checks. Each check
+also carries its native `kind` and `nativeId`; IDs start with
+`github-native-check:`. Safe native log-page links may be present. These IDs
+are display locators and cannot be used as `attachedChecks` in the retained
+send contract. The read creates no snapshot, observation cache or wake event.
+The adapter rejects changed source dimensions, incomplete or inconsistent
+counts, duplicate check identities, legacy attachment IDs and any non-200
+response. It never changes the requested HEAD or retries automatically.
+
+A moved source returns `workspace_snapshot_outdated`; unavailable or incomplete
+native checks remain a failure, not an empty success. The existing snapshot
+read and durable failed-check attachment path retain their contracts.
+
 PR state uses GitHub's current `reviewDecision` alongside open/closed/merged,
 so an old accepted request-changes batch does not masquerade as current state
 after dismissal. The immutable diff is never rewritten to store that state.
-Cards use the viewer's last observed metadata and expose its time.
+Cards with a published PR read current metadata as that viewer and expose its
+observation time. A retained PR snapshot cannot supply state or check counts
+when that live read fails.
 
 ## Send one review
 

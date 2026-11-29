@@ -1,4 +1,4 @@
-import type { ReviewBatchReceipt, TaskReviewPullRef, TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
+import type { ReviewBatchReceipt, TaskReviewNativeChecksRef, TaskReviewPullRef, TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
 
 // The code review contract (#1722 backend, #1732 UI; decision 2026-11-08 「审阅」).
 // One set of types for the web, the hosted layer and iOS: every field ties to an
@@ -49,6 +49,8 @@ export type ReviewSummary = {
   /** Additive native writer capability; legacy mergeTarget/permissions remain
    * snapshot-bound until their consumers migrate. Null means no native intent. */
   nativeMergeTarget?: { pullRef: TaskReviewPullRef; binding: { taskId: string; issueId: string; attemptId: string; candidateId: string; revision: number }; expectedHeadSha: string } | null
+  /** Read-only native checks locator; it grants no merge or attachment authority. */
+  nativeChecksRef?: TaskReviewNativeChecksRef | null
   files: number | null
   additions: number | null
   deletions: number | null
@@ -137,6 +139,20 @@ export type ReviewCheck = {
   logExcerpt?: string
   /** Native GitHub check page, verified against the current repository/check. */
   logUrl?: string
+}
+
+/** Fresh native checks do not create the immutable evidence required by send.
+ * Their distinct ids must never be submitted as legacy attachedChecks. */
+export type NativeReviewChecks = {
+  state: 'complete'
+  readOnly: true
+  nativeRef: TaskReviewNativeChecksRef
+  headSha: string
+  observedAt: string
+  fingerprint: string
+  counts: { total: number; failed: number; passed: number; pending: number; neutral: number }
+  checks: (ReviewCheck & { nativeId: string; kind: 'check_run' | 'commit_status'; nameTruncated: boolean;
+    conclusion: string | null; logExcerpt: string; logTruncated: boolean })[]
 }
 
 /** Task-scoped locators; native resource endpoints enforce their own access. */

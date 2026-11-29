@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import { diffSnapshot, reviewedFileChange, taskReviewPullRef, taskReviewRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
-import { REVIEW_DENIAL_REASONS, type ReviewCheck, type ReviewDiff, type ReviewFile, type ReviewFileRead, type ReviewRead, type ReviewSummary } from './contract'
+import { diffSnapshot, reviewedFileChange, taskReviewNativeChecksRef, taskReviewPullRef, taskReviewRef,
+  type TaskReviewNativeChecksRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
+import { REVIEW_DENIAL_REASONS, type NativeReviewChecks, type ReviewCheck, type ReviewDiff, type ReviewFile, type ReviewFileRead, type ReviewRead, type ReviewSummary } from './contract'
 
 export { taskReviewRef }
 
@@ -24,6 +25,7 @@ export const summarySchema = z.object({
     binding: z.object({ taskId: z.string().min(1), issueId: z.string().min(1), attemptId: z.string().min(1), revision: count, candidateId: z.string().min(1) }),
     expectedHeadSha: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
   }).nullable().optional(),
+  nativeChecksRef: taskReviewNativeChecksRef.nullable().optional(),
   files: count.nullable(),
   additions: count.nullable(),
   deletions: count.nullable(),
@@ -76,6 +78,29 @@ export const checkObservationSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('complete'), reviewRef: taskReviewRef, checks: checksSchema }),
   z.object({ state: z.literal('not_applicable'), reviewRef: taskReviewRef, counts: z.null(), checks: z.array(z.never()).length(0) }),
 ])
+
+const nativeCheck = z.strictObject({ id: z.string().min(1).max(256), nativeId: z.string().regex(/^[1-9]\d{0,39}$/),
+  kind: z.enum(['check_run', 'commit_status']), name: z.string().min(1).max(200), nameTruncated: z.boolean(),
+  status: z.enum(['failed', 'passed', 'pending', 'neutral']), conclusion: z.string().max(100).nullable(),
+  logExcerpt: z.string().max(2000), logTruncated: z.boolean(), logUrl: z.string().url().max(4096).optional() })
+export const nativeChecksSchema = z.strictObject({ state: z.literal('complete'), readOnly: z.literal(true),
+  nativeRef: taskReviewNativeChecksRef, headSha: taskReviewNativeChecksRef.shape.headSha,
+  observedAt: z.iso.datetime(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  counts: z.strictObject({ total: count.max(500), failed: count.max(500), passed: count.max(500), pending: count.max(500), neutral: count.max(500) }),
+  checks: z.array(nativeCheck).max(500),
+}).superRefine((value, context) => {
+  const counts = { total: value.checks.length, failed: 0, passed: 0, pending: 0, neutral: 0 }
+  for (const check of value.checks) counts[check.status]++
+  if (value.headSha !== value.nativeRef.headSha || new Set(value.checks.map(check => check.id)).size !== value.checks.length
+    || value.checks.some(check => check.id !== `github-native-check:${value.nativeRef.repositoryId}:${value.headSha}:${check.kind}:${check.nativeId}`)
+    || (Object.keys(counts) as (keyof typeof counts)[]).some(key => counts[key] !== value.counts[key]))
+    context.addIssue({ code: 'custom', message: 'Native checks are incomplete or belong to another source' })
+}) satisfies z.ZodType<NativeReviewChecks>
+
+export function sameNativeChecksReference(requested: TaskReviewNativeChecksRef, returned: TaskReviewNativeChecksRef): boolean {
+  return requested.runId === returned.runId && requested.repoId === returned.repoId && requested.repositoryId === returned.repositoryId
+    && requested.number === returned.number && requested.baseSha === returned.baseSha && requested.headSha === returned.headSha
+}
 
 export function sameReviewReference(requested: TaskReviewRef, returned: TaskReviewRef | null | undefined): boolean {
   return returned?.snapshotId === requested.snapshotId && returned.sourceVersion === requested.sourceVersion
