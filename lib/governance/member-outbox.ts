@@ -48,7 +48,7 @@ type PendingMemberIntent = {
 
 /** Revocation commits before Stripe I/O. Lifecycle and billing completion live
  * on the same durable intent; an old reader's lifecycle ACK cannot lose billing. */
-export async function drainMemberLifecycleOutbox(workspaceId: string, userId: string) {
+export async function drainMemberLifecycleOutbox(workspaceId: string, userId: string, attemptedBillingAccounts?: Set<string>) {
   const pending = await workspaceDb.transaction(async tx => {
     await tx.execute(sql`select id from mikka_workspaces where id=${workspaceId} for share`)
     const key = `governance-member:${workspaceId}:${userId}`
@@ -89,6 +89,8 @@ export async function drainMemberLifecycleOutbox(workspaceId: string, userId: st
   if (!pending.length || workspaceTransactionKey() !== null) return
   const { syncPerSeatSubscriptionQuantity } = await import('@/lib/billing/seat-sync')
   for (const accountId of new Set(pending.map(row => row.billingAccountWorkspaceId!))) {
+    if (attemptedBillingAccounts?.has(accountId)) continue
+    attemptedBillingAccounts?.add(accountId)
     try {
       await syncPerSeatSubscriptionQuantity(accountId)
     } catch (error) {
@@ -104,7 +106,9 @@ export async function retryMemberLifecycleOutbox() {
   const { workspacePool } = await import('@/lib/workspace-db')
   const { rows } = await workspacePool.query<{ workspaceId: string; userId: string }>(`select "workspaceId","userId" from mikka_governance_member_outbox
     where "deliveredAt" is null or ("billingDeliveredAt" is null and ("billingLastAttemptAt" is null or "billingLastAttemptAt" <= now()-interval '30 seconds'))
-    group by "workspaceId","userId" order by min("createdAt") limit 50`)
-  for (const row of rows) await drainMemberLifecycleOutbox(row.workspaceId, row.userId)
+    group by "workspaceId","userId" order by bool_or("deliveredAt" is null) desc,
+      min(coalesce("billingLastAttemptAt",'-infinity'::timestamptz)), min("createdAt"),"workspaceId","userId" limit 50`)
+  const attemptedBillingAccounts = new Set<string>()
+  for (const row of rows) await drainMemberLifecycleOutbox(row.workspaceId, row.userId, attemptedBillingAccounts)
   return rows.length
 }

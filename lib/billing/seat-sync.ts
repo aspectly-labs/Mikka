@@ -315,8 +315,10 @@ export async function syncPerSeatSubscriptionQuantity(
       .where(and(eq(governanceMemberOutbox.billingAccountWorkspaceId, billingAccountWorkspaceId), isNull(governanceMemberOutbox.billingDeliveredAt)))
       .orderBy(governanceMemberOutbox.createdAt, governanceMemberOutbox.id).limit(100)
     intentIds.push(...pending.map(row => row.id))
+    // The attempt belongs to the account, including groups outside this bounded
+    // ACK batch. Otherwise their old rows remain falsely "unattempted" forever.
     if (intentIds.length) await workspaceDb.update(governanceMemberOutbox).set({ billingLastAttemptAt: new Date() })
-      .where(inArray(governanceMemberOutbox.id, intentIds))
+      .where(and(eq(governanceMemberOutbox.billingAccountWorkspaceId, billingAccountWorkspaceId), isNull(governanceMemberOutbox.billingDeliveredAt)))
     return withDatabaseTransaction(tx, () => runSeatSync(billingAccountWorkspaceId, options, intentIds))
   })
   // The APP COMMIT has returned successfully. ACK only this captured batch;

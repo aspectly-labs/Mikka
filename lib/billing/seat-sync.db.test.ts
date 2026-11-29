@@ -969,6 +969,39 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.deepEqual(recovered, { provider: 1, billing: 1 }, 'maintenance must recover the committed seat reduction after process restart')
   })
 
+  await t.test('an intent committed during provider I/O remains outside the captured ACK batch', async t => {
+    const ownerId = await seedUser(fixture, 'seat-late-owner'), memberId = await seedUser(fixture, 'seat-late-member')
+    const ws = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: memberId, role: 'member' }])
+    const suffix = randomUUID().replaceAll('-', ''), subId = `sub_late_${suffix}`, itemId = `si_late_${suffix}`
+    const stripe = makeMockStripe(), received = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    stripe.subscriptions.set(subId, { id: subId, customer: `cus_late_${suffix}`, status: 'active', workspaceId: ws.id, priceId: PRICE_TEAM, itemId, quantity: 2 })
+    let first = true
+    const http = await serveStripe(t, (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (first && init?.method === 'POST') { first = false; received.resolve(); await release.promise }
+      return stripe.fetchImpl(input, init)
+    }) as typeof fetch)
+    await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env: TEST_ENV, fetchImpl: http.http })
+    const sender = launchSeatProcess('suspend', http.origin, ws.id, ownerId, memberId)
+    const completed = sender.then(result => ({ result, error: undefined }), error => ({ result: undefined, error }))
+    t.after(() => { release.resolve(); sender.child.kill('SIGKILL') })
+    await received.promise
+    await launchSeatProcess('restore', http.origin, ws.id, ownerId, memberId)
+    const rows = () => fixture.query<{ id: string; billingDeliveredAt: Date | null; billingLastAttemptAt: Date | null }>(
+      'SELECT id,"billingDeliveredAt","billingLastAttemptAt" FROM mikka_governance_member_outbox WHERE "workspaceId"=$1 AND "userId"=$2 ORDER BY "createdAt",id', [ws.id, memberId])
+    const pending = (await rows()).rows
+    assert.equal(pending.length, 2)
+    assert.equal(pending[1].billingLastAttemptAt, null, 'the earlier account attempt cannot mark a later committed intent')
+    release.resolve()
+    assert.ifError((await completed).error)
+    const committed = (await rows()).rows
+    assert.notEqual(committed[0].billingDeliveredAt, null)
+    assert.equal(committed[1].billingDeliveredAt, null, 'only the captured intent batch may be acknowledged')
+    assert.equal(stripe.subscriptions.get(subId)!.quantity, 2)
+    await launchSeatProcess('recover', http.origin, ws.id, ownerId, memberId)
+    assert.ok((await rows()).rows.every(row => row.billingDeliveredAt !== null))
+    assert.deepEqual(stripe.requests.filter(request => request.method === 'POST').map(request => Number(request.body?.get('quantity'))), [1, 2])
+  })
+
   await t.test('a killed sender, changed membership and concurrent recovery finish the original provider request before a new proration', { timeout: 120_000 }, async t => {
     const ownerId = await seedUser(fixture, 'seat-unknown-owner'), memberId = await seedUser(fixture, 'seat-unknown-member')
     const ws = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: memberId, role: 'member' }])
