@@ -29,13 +29,22 @@ docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
     test -n "$chromium_bin" && test -x "$chromium_bin" || { echo "Missing Chromium binary in /ms-playwright" >&2; exit 1; }
     "$chromium_bin" --version
 
-    webkit_bin="$(find /ms-playwright -maxdepth 4 -type f -name MiniBrowser | head -n 1)"
-    test -n "$webkit_bin" && test -x "$webkit_bin" || { echo "Missing WebKit MiniBrowser binary in /ms-playwright" >&2; exit 1; }
-    if ldd "$webkit_bin" | grep -q "not found"; then
-      echo "Missing shared library for WebKit:" >&2
-      ldd "$webkit_bin" | grep "not found" >&2
-      exit 1
-    fi
+    # Each WebKit build (minibrowser-gtk, minibrowser-wpe) ships a MiniBrowser wrapper that runs bin/MiniBrowser with
+    # LD_LIBRARY_PATH="<dir>/lib:<dir>/sys/lib" (its bundled WebKit libraries). Check every build that way: ldd on the
+    # bare bin/MiniBrowser misses those bundled libraries, and `find | head -n 1` picked a wrapper or a bare binary
+    # depending on directory order, so the same image passed or failed by chance.
+    webkit_bin=""
+    for dir in $(find /ms-playwright -mindepth 2 -maxdepth 2 -type d -name "minibrowser-*" | sort); do
+      test -x "$dir/MiniBrowser" && test -x "$dir/bin/MiniBrowser" || { echo "Missing WebKit MiniBrowser in $dir" >&2; exit 1; }
+      missing="$(LD_LIBRARY_PATH="$dir/lib:$dir/sys/lib" ldd "$dir/bin/MiniBrowser" | grep "not found" || true)"
+      if test -n "$missing"; then
+        echo "Missing shared library for WebKit ($dir):" >&2
+        echo "$missing" >&2
+        exit 1
+      fi
+      webkit_bin="$webkit_bin $dir/MiniBrowser"
+    done
+    case "$webkit_bin" in *minibrowser-wpe/MiniBrowser*) ;; *) echo "Missing WebKit WPE MiniBrowser in /ms-playwright" >&2; exit 1 ;; esac
 
     # The baked public workspace: its install is complete for its own lockfile, offline.
     test "$PNPM_HOME" = "/opt/mikka-ci/pnpm"
