@@ -74,6 +74,7 @@ function fileLoader(plugin) {
 // Desktop replaces these official UI modules with its own, from the checkout (lib/ui-overlay.mjs OVERLAY_APPLICATION).
 export const desktopOverlayAliases = new Map([
   ['@hosted/core/components/auth-form', 'desktopAuthForm'],
+  ['@hosted/features/auth/auth-form', 'desktopAuthForm'],
 ])
 
 export async function applicationPlugin(target, { deploymentId = '', overlay = uiOverlay(repository) } = {}) {
@@ -116,8 +117,8 @@ export async function applicationPlugin(target, { deploymentId = '', overlay = u
       if (desktopAlias && importer?.split('?')[0] !== resolve(renderer, desktopAlias)) return bundlerResolved(resolve(renderer, desktopAlias))
       const desktopOverlayAlias = target === 'desktop' && !headless ? overlay.application[desktopOverlayAliases.get(source)] : undefined
       if (desktopOverlayAlias && importer?.split('?')[0] !== desktopOverlayAlias) return bundlerResolved(desktopOverlayAlias)
-      // The official UI's one-load script loader (core/lib/client-runtime/script.tsx) is web-only.
-      if (source === '@hosted/core/lib/client-runtime/script' && target === 'desktop') throw new Error('FRONTEND_DESKTOP_REMOTE_SCRIPT_FORBIDDEN')
+      // The official UI's one-load script loader (shared/client-runtime/script.tsx or legacy core/lib/client-runtime/script.tsx) is web-only.
+      if ((source === '@hosted/core/lib/client-runtime/script' || source === '@hosted/shared/client-runtime/script') && target === 'desktop') throw new Error('FRONTEND_DESKTOP_REMOTE_SCRIPT_FORBIDDEN')
       if (source.startsWith('@ui-slot/')) throw new Error(`UI_SLOT_RETIRED: ${source}`)
       const candidate = resolveOverlaySpecifier(source, overlay) ?? (source.startsWith('@/') ? resolve(repository, source.slice(2)) : source)
       // Keep require-call/import semantics when resolving conditional package

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { REQUIRE_OFFICIAL_UI, officialUiRequired, officialUiSkip } from './official-ui-requirement.mjs'
-import { followLayerShim } from './official-ui-tree.mjs'
+import { followLayerShim, resolveOfficialUiFile } from './official-ui-tree.mjs'
 
 const repository = fileURLToPath(new URL('..', import.meta.url))
 
@@ -119,15 +119,40 @@ test('official-ui-tree follows pure core/ re-export shims into ui/, shared/, fea
     writeFileSync(traversal, `export * from '${hosted}/features/../../etc/passwd'\n`)
     assert.equal(followLayerShim(traversal, fixture, core), traversal)
 
+    // web/ and components/mikka/ 'use client' shims also follow cleanly into ui/, shared/, features/, routes/
+    mkdirSync(join(fixture, 'web/components/coordinator'), { recursive: true })
+    mkdirSync(join(fixture, 'components/mikka'), { recursive: true })
+    mkdirSync(join(fixture, 'features/coordinator'), { recursive: true })
+    mkdirSync(join(fixture, 'shared'), { recursive: true })
+    const webShim = join(fixture, 'web/components/coordinator/coordinator-chat.tsx')
+    const webTarget = join(fixture, 'features/coordinator/coordinator-chat.tsx')
+    writeFileSync(webShim, `'use client'\n\nexport * from '${hosted}/features/coordinator/coordinator-chat'\n`)
+    writeFileSync(webTarget, "export function CoordinatorChat() { return null }\n")
+    assert.equal(followLayerShim(webShim, fixture), webTarget)
+    assert.equal(resolveOfficialUiFile(['routes/coordinator-chat.tsx', 'web/components/coordinator/coordinator-chat.tsx'], fixture), webTarget)
+
+    const mikkaShim = join(fixture, 'components/mikka/swr-defaults.tsx')
+    const sharedTarget = join(fixture, 'shared/swr-defaults.tsx')
+    writeFileSync(mikkaShim, `'use client'\nexport * from '${hosted}/shared/swr-defaults'\n`)
+    writeFileSync(sharedTarget, `import { Link } from '${hosted}/shared/client-runtime/localized-navigation'\nimport { Check } from '${hosted}/ui/icons'\nexport const SWRDefaults = () => null\n`)
+    assert.equal(followLayerShim(mikkaShim, fixture), sharedTarget)
+
     const tree = new URL('./official-ui-tree.mjs', import.meta.url).href
     const script = `
       import assert from 'node:assert/strict'
-      import { uiPath, readUi } from ${JSON.stringify(tree)}
+      import { officialCoreFiles, readUi, uiExists, uiPath } from ${JSON.stringify(tree)}
       assert.equal(uiPath('components/auth/reset-password-form.tsx'), ${JSON.stringify(target)})
       const text = readUi('components/auth/reset-password-form.tsx')
       assert.match(text, /from '@\\/components\\/ui\\/button'/)
       assert.match(text, /from '@\\/lib\\/utils'/)
       assert.match(text, /history\\.replaceState/)
+      // Even without a core/components/swr-defaults.tsx shim, CORE_LAYER_FALLBACKS resolves shared/swr-defaults.tsx
+      assert.equal(uiExists('components/swr-defaults.tsx'), true)
+      assert.equal(uiPath('components/swr-defaults.tsx'), ${JSON.stringify(sharedTarget)})
+      assert.ok(officialCoreFiles().includes('components/swr-defaults.tsx'))
+      const sharedText = readUi('components/swr-defaults.tsx')
+      assert.match(sharedText, /from '@\\/lib\\/client-runtime\\/localized-navigation'/)
+      assert.match(sharedText, /from '@\\/components\\/icons'/)
     `
     const result = run(['--input-type=module', '-e', script], { ...inherited, MIKKA_UI_OVERLAY_DIR: fixture })
     assert.equal(result.status, 0, result.stdout + result.stderr)
