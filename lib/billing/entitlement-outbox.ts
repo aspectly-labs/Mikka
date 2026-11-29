@@ -57,16 +57,18 @@ async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> 
  * transaction is assumed. Duplicate/out-of-order deliveries use the monotone
  * account revision and never replay ledger grants or audit events.
  *
- * Every pending projection is attempted so one unavailable Workspace cannot
- * head-of-line block another tenant's delivery. When the caller names the
- * events it owns, only those failures fail its webhook; unrelated failures
- * stay queued for their own retry.
+ * Each bounded sweep prioritizes the caller's events so an unavailable
+ * Workspace cannot head-of-line block another tenant's delivery. When the
+ * caller names its events, only those failures fail its webhook; unrelated
+ * failures stay queued for their own retry.
  */
 export async function drainBillingEntitlements(eventIds?: readonly string[]): Promise<void> {
   const requested = eventIds ? new Set(eventIds) : undefined
   const rows = await db.select().from(billingEntitlementOutbox)
     .where(isNull(billingEntitlementOutbox.deliveredAt))
-    .orderBy(asc(billingEntitlementOutbox.revision)).limit(100)
+    .orderBy(...(requested?.size
+      ? [sql`case when ${inArray(billingEntitlementOutbox.eventId, [...requested])} then 0 else 1 end`]
+      : []), asc(billingEntitlementOutbox.revision)).limit(100)
   let failure: unknown
   for (const receipt of rows) {
     try { await deliverBillingEntitlement(receipt) }
