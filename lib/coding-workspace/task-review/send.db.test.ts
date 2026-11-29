@@ -149,7 +149,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     type User = Awaited<ReturnType<typeof user>>
     const actor = (person: User, workspaceId: string): ReviewActor => ({ userId: person.id, workspaceId,
       credential: { kind: 'session', id: person.sessionId } })
-    async function fixture(context: TestContext, options: { pr?: boolean; http?: boolean; native?: boolean } = {}) {
+    async function fixture(context: TestContext, options: { pr?: boolean; http?: boolean; native?: boolean; nativeComplex?: boolean } = {}) {
       const hasPull = options.pr || options.native
       const owner = await user(), member = await user(), workspaceId = randomUUID(), teamId = randomUUID()
       await pool.query('INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$2,\'Task send fixture\')', [workspaceId, owner.id])
@@ -164,16 +164,34 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       await mkdir(repository, { recursive: true })
       await git(repository, 'init', '--initial-branch=main'); await git(repository, 'config', 'core.autocrlf', 'false')
       await git(repository, 'remote', 'add', 'origin', remote)
-      const files = ['alpha.txt', 'beta.txt'].map(path => ({ path, before: Buffer.from('before ' + path + '\nstable\n'),
-        after: Buffer.from('after ' + path + '\nstable\n'), patch: `@@ -1,2 +1,2 @@\n-before ${path}\n+after ${path}\n stable\n` }))
-      for (const file of files) await writeFile(join(repository, file.path), file.before)
+      const files: { path: string; previousPath: string | null; status: 'modified' | 'renamed' | 'removed'; before: Buffer; after: Buffer | null; patch: string }[] =
+        ['alpha.txt', 'beta.txt'].map(path => ({ path, previousPath: null, status: 'modified', before: Buffer.from('before ' + path + '\nstable\n'),
+          after: Buffer.from('after ' + path + '\nstable\n'), patch: `@@ -1,2 +1,2 @@\n-before ${path}\n+after ${path}\n stable\n` }))
+      if (options.nativeComplex) files.push(
+        { path: 'renamed.txt', previousPath: 'before-name.txt', status: 'renamed', before: Buffer.from('before rename\nstable stable stable stable stable\n'),
+          after: Buffer.from('after rename\nstable stable stable stable stable\n'), patch: '@@ -1,2 +1,2 @@\n-before rename\n+after rename\n stable stable stable stable stable\n' },
+        { path: 'deleted.txt', previousPath: null, status: 'removed', before: Buffer.from('deleted\n'), after: null, patch: '@@ -1 +0,0 @@\n-deleted\n' },
+        { path: 'eof.txt', previousPath: null, status: 'modified', before: Buffer.from('before eof'), after: Buffer.from('after eof'),
+          patch: '@@ -1 +1 @@\n-before eof\n\\ No newline at end of file\n+after eof\n\\ No newline at end of file\n' })
+      for (const file of files) await writeFile(join(repository, file.previousPath ?? file.path), file.before)
       await git(repository, 'add', '--all'); await git(repository, 'commit', '-qm', 'task send base')
       await git(repository, 'worktree', 'add', '-q', '-b', branch, worktree, 'HEAD')
       const baseSha = await git(worktree, 'rev-parse', 'HEAD')
-      for (const file of files) await writeFile(join(worktree, file.path), file.after)
+      for (const file of files) {
+        if (file.previousPath) await git(worktree, 'mv', file.previousPath, file.path)
+        if (file.after) await writeFile(join(worktree, file.path), file.after)
+        else await rm(join(worktree, file.path))
+      }
       if (hasPull) { await git(worktree, 'add', '--all'); await git(worktree, 'commit', '-qm', 'task send PR head') }
       const headSha = await git(worktree, 'rev-parse', 'HEAD')
       const baseTree = await git(worktree, 'rev-parse', baseSha + '^{tree}'), headTree = await git(worktree, 'rev-parse', headSha + '^{tree}')
+      let targetBaseSha = baseSha
+      if (options.nativeComplex) {
+        await writeFile(join(repository, 'target-only.txt'), 'Unrelated target branch advancement.\n')
+        await git(repository, 'add', '--all'); await git(repository, 'commit', '-qm', 'Independent target tip')
+        targetBaseSha = await git(repository, 'rev-parse', 'HEAD')
+        assert.notEqual(targetBaseSha, baseSha); assert.equal(await git(worktree, 'merge-base', targetBaseSha, headSha), baseSha)
+      }
       await pool.query('INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope) VALUES($1,$2,$3,\'Task send\',\'{"type":"doc","content":[]}\',\'doing\',\'normal\',\'workspace\')', [taskId, owner.id, workspaceId])
       await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [taskId, teamId, workspaceId, owner.id])
       await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Task send fixture\')', [botId, workspaceId, owner.id])
@@ -208,18 +226,21 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
           { access_token: token.token, expires_in: 3600 })
         await pool.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",branch,status,"pullRequest")
           VALUES($1,$2,$3,$4,$5,$6,'published',$7)`, [runId, owner.id, taskId, remote, repositoryKey, branch, { url: pullUrl }])
-        const tree = (side: 'before' | 'after') => new Map(files.map(file => [file.path,
-          { sha: gitBlobHash(file[side], headSha), mode: '100644', size: file[side].length }]))
+        const tree = (side: 'before' | 'after') => new Map(files.flatMap(file => {
+          const bytes = file[side]
+          return bytes ? [[side === 'before' ? file.previousPath ?? file.path : file.path,
+            { sha: gitBlobHash(bytes, headSha), mode: '100644', size: bytes.length }] as const] : []
+        }))
         for (const file of files) {
-          assert.equal(await git(worktree, 'rev-parse', baseSha + ':' + file.path), gitBlobHash(file.before, headSha))
-          assert.equal(await git(worktree, 'rev-parse', headSha + ':' + file.path), gitBlobHash(file.after, headSha))
+          assert.equal(await git(worktree, 'rev-parse', baseSha + ':' + (file.previousPath ?? file.path)), gitBlobHash(file.before, headSha))
+          if (file.after) assert.equal(await git(worktree, 'rev-parse', headSha + ':' + file.path), gitBlobHash(file.after, headSha))
         }
         const metadata = buildGitHubManifest({ repoId, repositoryId, baseSha, headSha, before: tree('before'), after: tree('after'),
-          nativeFiles: files.map(file => ({ path: file.path, previousPath: null, status: 'modified', sha: gitBlobHash(file.after, headSha),
-            additions: 1, deletions: 1, patchSha256: digest(file.patch), page: 1 })) })
-        const sourceAccess = { kind: 'github' as const, repositoryId, pullRequestNumber: pullNumber, pullRequestBaseSha: baseSha, manifestComplete: true as const }
+          nativeFiles: files.map(file => ({ path: file.path, previousPath: file.previousPath, status: file.status, sha: gitBlobHash(file.after ?? file.before, headSha),
+            additions: file.after ? 1 : 0, deletions: 1, patchSha256: digest(file.patch), page: 1 })) })
+        const sourceAccess = { kind: 'github' as const, repositoryId, pullRequestNumber: pullNumber, pullRequestBaseSha: targetBaseSha, manifestComplete: true as const }
         const revision = manifestRevision('pull_request', baseSha, headSha, null, metadata, sourceAccess)
-        nativeRef = { runId, repoId, repositoryId, number: pullNumber, baseSha, headSha }; sourceVersion = revision.version
+        nativeRef = { runId, repoId, repositoryId, number: pullNumber, baseSha: targetBaseSha, headSha }; sourceVersion = revision.version
         if (!options.native) {
           const patches = new Map<string, DiffFilePatch>()
           for (const file of metadata) {
@@ -248,7 +269,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       type Inline = { id: string; pull_request_review_id: string; user: { id: string }; pull_request_url: string; body: string;
         path: string; side: string; start_side: string | null; original_line: number; original_start_line: number | null;
         original_commit_id: string; in_reply_to_id: null }
-      const state = { throwAfterPost: false, visible: true, mutationStatus: 200, headSha, baseSha,
+      const state = { throwAfterPost: false, visible: true, mutationStatus: 200, headSha, baseSha: targetBaseSha,
         sourceFault: 'none' as 'none' | 'incomplete-files' | 'duplicate-file' | 'truncated-tree' | 'bad-blob' | 'missing-patch',
         checkStatus: 'failure' as 'failure' | 'success', checkIncomplete: false,
         mutationBody: { message: 'Fixture mutation refused' } as Record<string, unknown>, pullAuthorId: undefined as string | undefined,
@@ -272,23 +293,29 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
           return Response.json({ number: pullNumber, html_url: pullUrl, state: 'open', merged: false, changed_files: files.length,
             ...(state.pullAuthorId ? { user: { id: state.pullAuthorId } } : {}),
             base: { sha: state.baseSha, repo: { id: repositoryId, full_name: fullName } }, head: { sha: state.headSha } })
-        if (method === 'GET' && target.pathname === `${apiPath}/compare/${baseSha}...${headSha}`)
-          return Response.json({ base_commit: { sha: baseSha }, merge_base_commit: { sha: baseSha } })
+        if (method === 'GET' && target.pathname === `${apiPath}/compare/${targetBaseSha}...${headSha}`)
+          return Response.json({ base_commit: { sha: targetBaseSha }, merge_base_commit: { sha: baseSha } })
         if (method === 'GET' && target.pathname === `${apiPath}/pulls/${pullNumber}/files`) {
           const selected = state.sourceFault === 'incomplete-files' ? files.slice(0, 1)
             : state.sourceFault === 'duplicate-file' ? [files[0]!, files[0]!] : files
-          return Response.json(selected.map(file => ({ filename: file.path, status: 'modified', sha: gitBlobHash(file.after, headSha),
-            additions: 1, deletions: 1, ...(state.sourceFault === 'missing-patch' ? {} : { patch: file.patch }) })))
+          return Response.json(selected.map(file => ({ filename: file.path, status: file.status, ...(file.previousPath ? { previous_filename: file.previousPath } : {}),
+            sha: gitBlobHash(file.after ?? file.before, headSha), additions: file.after ? 1 : 0, deletions: 1,
+            ...(state.sourceFault === 'missing-patch' ? {} : { patch: file.patch }) })))
         }
         for (const side of ['before', 'after'] as const) {
           const commit = side === 'before' ? baseSha : headSha, tree = side === 'before' ? baseTree : headTree
           if (method === 'GET' && target.pathname === `${apiPath}/git/commits/${commit}`)
             return Response.json({ sha: commit, tree: { sha: tree } })
           if (method === 'GET' && target.pathname === `${apiPath}/git/trees/${tree}`)
-            return Response.json({ sha: tree, truncated: state.sourceFault === 'truncated-tree', tree: files.map(file => ({ path: file.path, type: 'blob',
-              mode: '100644', sha: gitBlobHash(file[side], headSha), size: file[side].length })) })
+            return Response.json({ sha: tree, truncated: state.sourceFault === 'truncated-tree', tree: files.flatMap(file => {
+              const bytes = file[side]
+              return bytes ? [{ path: side === 'before' ? file.previousPath ?? file.path : file.path, type: 'blob',
+                mode: '100644', sha: gitBlobHash(bytes, headSha), size: bytes.length }] : []
+            }) })
           for (const file of files) {
-            const bytes = file[side], sha = gitBlobHash(bytes, headSha)
+            const bytes = file[side]
+            if (!bytes) continue
+            const sha = gitBlobHash(bytes, headSha)
             if (method === 'GET' && target.pathname === `${apiPath}/git/blobs/${sha}`)
               return Response.json({ sha, size: bytes.length, encoding: 'base64', content: state.sourceFault === 'bad-blob'
                 ? Buffer.from('not the retained Git blob').toString('base64') : bytes.toString('base64') })
@@ -581,6 +608,32 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.ok(saved.plans.every(row => row.response.id === canonical.submissionId))
     })
 
+    await t.test('native rename, deletion and EOF anchors retain the actual merge-base separately from the target tip', async t => {
+      const f = await fixture(t, { native: true, http: true, nativeComplex: true }), input = f.nativeSubmission({ comments: [
+        { path: 'renamed.txt', line: 1, side: 'old', body: 'Preserve the original renamed side.' },
+        { path: 'renamed.txt', line: 2, side: 'new', body: 'Check the last context line.' },
+        { path: 'deleted.txt', line: 1, side: 'old', body: 'Explain this deletion.' },
+        { path: 'eof.txt', line: 1, side: 'new', body: 'Retain the actual no-newline end of file.' },
+      ] })
+      assert.notEqual(input.nativeRef.baseSha, f.source.entry.baseCommit)
+      const result = await f.send(input), saved = await f.rows()
+      assert.equal(result.body.state, 'sent'); assert.equal(f.posts().length, 1); assert.equal(saved.messages.length, 1)
+      const agent = saved.batches.find(row => row.destination === 'agent')!
+      assert.equal(agent.input.version, 2); if (agent.input.version !== 2) assert.fail('Native source must remain v2')
+      assert.equal(agent.input.source.diffBaseSha, f.source.entry.baseCommit)
+      assert.equal(agent.input.source.reference.baseSha, input.nativeRef.baseSha)
+      assert.equal(agent.input.agent!.comments.length, input.comments.length)
+      for (const comment of agent.input.agent!.comments) {
+        assert.equal(comment.anchor.sourceVersion, input.sourceVersion)
+        if (comment.anchor.path === 'renamed.txt') assert.equal(comment.anchor.previousPath, 'before-name.txt')
+        if (comment.anchor.path === 'deleted.txt') assert.equal(comment.anchor.side, 'LEFT')
+      }
+      assert.equal(f.state.inline.find(comment => comment.path === 'eof.txt')!.original_line, 1)
+      assert.equal(f.state.inline.find(comment => comment.path === 'deleted.txt')!.side, 'LEFT')
+      assert.ok(f.source.reads > 0); assert.equal(saved.comments.length, 0)
+      assert.equal((await pool.query('SELECT 1 FROM coding_workspace_snapshots WHERE "boardId"=$1', [f.scope.boardId])).rowCount, 0)
+    })
+
     await t.test('concurrent native submissions share the original canonical children and effect identities', async t => {
       const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
       const results = await Promise.all([f.send(input), f.send({ ...input, idempotencyKey: randomUUID() })])
@@ -726,6 +779,48 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.equal(result.body.state, 'partial'); assert.equal(result.body.github!.state, 'accepted'); assert.equal(result.body.agent.state, 'rejected')
       assert.equal(saved.messages.length, 0); assert.equal(saved.children.length, 0); assert.equal(f.posts().length, 1); assert.ok(f.source.reads > 0)
     })
+
+    for (const change of ['publication', 'credential'] as const)
+      await t.test(`native final ${change} authority change after prepare prevents its first provider effect`, async t => {
+        const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+        let changed = false
+        f.state.beforeRepositoryRead = async () => {
+          if (changed || (await f.rows()).plans.length === 0) return
+          changed = true
+          if (change === 'publication') await pool.query('UPDATE run_publications SET "pullRequest"=$2 WHERE "runId"=$1',
+            [f.runId, { url: `https://github.com/${fullName}/pull/${pullNumber + 1}` }])
+          else await saveGitHubConnection(f.owner.id, { githubAccountId: tokens.get(f.owner.id)!.githubAccountId, githubLogin: 'task-send-fixture' },
+            { access_token: 'synthetic-replaced-credential-' + randomUUID(), expires_in: 3600 })
+        }
+        const result = await f.send(input), saved = await f.rows()
+        assert.equal(changed, true); assert.equal(result.body.state, 'blocked')
+        assert.equal(result.body.error, change === 'publication' ? 'workspace_snapshot_outdated' : 'github_permission')
+        assert.equal(saved.batches.length, 2); assert.equal(saved.plans.length, 1)
+        assert.ok(saved.batches.every(batch => batch.state === 'prepared'))
+        assert.equal(saved.operations.length, 0); assert.equal(saved.messages.length, 0); assert.equal(f.posts().length, 0)
+      })
+
+    for (const change of ['mask-policy', 'current-run'] as const)
+      await t.test(`native Agent rechecks ${change} after the real worktree witness without undoing GitHub acceptance`, async t => {
+        const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+        let changed = false
+        f.source.afterRead = async () => {
+          changed = true
+          if (change === 'mask-policy') {
+            const { createWorkspaceSecret } = await import('../../secrets/store')
+            await createWorkspaceSecret(f.owner.id, f.workspaceId, { name: 'NATIVE_REVIEW_POLICY', kind: 'secret',
+              value: 'synthetic-policy-' + randomUUID(), scope: { type: 'repository', repository: fullName },
+              delivery: { mode: 'direct', exposeToAgent: true } })
+          } else await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId",status,prompt,kind,"agentDefinition")
+            SELECT $2,"userId","issueId","botId","agentId","deviceId","deviceRepoId",'succeeded','New explicit Task thread','implement',"agentDefinition"
+            FROM agent_runs WHERE id=$1`, [f.runId, randomUUID()])
+        }
+        const result = await f.send(input), saved = await f.rows()
+        assert.equal(changed, true); assert.equal(result.body.state, 'partial'); assert.equal(result.body.github!.state, 'accepted')
+        assert.equal(result.body.agent.state, 'rejected'); assert.equal(result.body.agent.reason, change === 'mask-policy' ? 'authorization_changed' : 'source_changed')
+        assert.equal(saved.messages.length, 0); assert.equal(saved.children.length, change === 'current-run' ? 1 : 0)
+        assert.equal(f.posts().length, 1)
+      })
 
     await t.test('one checkpoint comment and note become exactly one real owner message and durable send plan', async t => {
       const f = await fixture(t), input = f.submission(), result = await f.send(input)
