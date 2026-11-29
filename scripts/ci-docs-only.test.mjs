@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir as systemTmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
+import yaml from 'js-yaml'
 
 import { hasUnsafeModes, isDocsOnly } from './ci-docs-only.mjs'
 
@@ -182,7 +184,7 @@ test('real git diffs retain all fixtures while testing rename, deletion and even
     const eventFile = join(dir, `${name}.json`)
     const outputFile = join(dir, `${name}.outputs`)
     record(`${name}.json`, { merge_group: { base_sha: candidateBase, head_sha: head } })
-    execFileSync(process.execPath, [candidate], { cwd: dir, env: { ...env, GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile } })
+    execFileSync(process.execPath, [candidate], { cwd: dir, env: { ...env, GITHUB_EVENT_NAME: 'merge_group', GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile } })
     const output = readFileSync(outputFile, 'utf8').split('\n')
     assert(output.includes(`e2b-byos=${selected}`), name)
     assert(output.includes(`ssh-device-backend=${selected}`), name)
@@ -272,7 +274,23 @@ test('CI partitions DB suites across isolated jobs and requires source and daemo
   assert(database.includes('shard: ${{ fromJSON(needs.changes.outputs.db_matrix).shard }}'))
   assert(!database.includes("'22'"))
   assert(database.includes("github.base_ref != 'main' && github.event.pull_request.draft != true"))
-  assert(job('browser-tests').includes("EXPECT_DB: ${{ (github.event_name != 'pull_request' || github.base_ref != 'main') && needs.changes.outputs.db == 'true' }}"))
+  const databaseGate = yaml.load(source).jobs['browser-tests'].steps.find(step => step.name === 'Require every selected database shard')
+  const expectation = databaseGate.env.EXPECT_DB.replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+  for (const [event, base, batch, selected] of [
+    ['pull_request', 'main', 'false', false],
+    ['pull_request', 'main', 'true', true],
+    ['pull_request', 'dev', 'false', true],
+    ['merge_group', '', 'false', true],
+    ['push', '', 'false', true],
+  ]) {
+    for (const db of ['true', 'false']) {
+      const actual = runInNewContext(expectation, {
+        github: { event_name: event, base_ref: base },
+        needs: { changes: { outputs: { db, mergify_batch: batch } } },
+      })
+      assert.equal(actual, db === 'true' && selected, `${event}/${base}/batch=${batch}/db=${db}`)
+    }
+  }
   assert(job('workspace-governance-checks').includes("github.event_name == 'merge_group'"))
   assert(job('analytics-checks').includes("github.event_name != 'pull_request'"))
   assert(job('candidate-checks').includes("github.event_name == 'merge_group'"))

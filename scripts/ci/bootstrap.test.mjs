@@ -99,3 +99,33 @@ test('a PR targeting an unmerged branch cannot supply its own trusted policy', t
   assert.match(readFileSync(output,'utf8'),/trusted=true\nforce=true/)
   assert(!existsSync(join(f.root,'bypass-marker')))
 })
+
+test('authenticated batch PRs use merge-group lane selection while retaining their real PR SHA range', t => {
+  const f = fixture(t)
+  f.write('package.json', JSON.stringify({ type: 'module', scripts: { 'test:fixture-db': 'node --test tests/fixture.db.test.ts' } }))
+  f.write('tests/fixture.db.test.ts', '')
+  f.write('.github/workflows/desktop.yml', readFileSync('.github/workflows/desktop.yml'))
+  f.write('apps/desktop/package.json', JSON.stringify({ name: '@mikka/desktop', scripts: {} }))
+  f.write('scripts/queue-policy.mjs', '// base\n')
+  f.git('add', '.'); f.git('commit', '-qm', 'base')
+  const base = f.git('rev-parse', 'HEAD')
+  f.write('scripts/queue-policy.mjs', '// candidate\n')
+  f.git('add', '.'); f.git('commit', '-qm', 'queue policy change')
+  const head = f.git('rev-parse', 'HEAD')
+  const repository = 'aspectly-labs/Mikka'
+  for (const [name, eventName, event, expected] of [
+    ['batch', 'pull_request', { pull_request: { user: { login: 'mergify[bot]' }, base: { sha: base }, head: { sha: head, ref: 'mergify/merge-queue/main/batch-1', repo: { full_name: repository } } } }, true],
+    ['ordinary PR', 'pull_request', { pull_request: { user: { login: 'alexj11324' }, base: { sha: base }, head: { sha: head, ref: 'mergify/merge-queue/main/batch-1', repo: { full_name: repository } } } }, false],
+    ['merge group', 'merge_group', { merge_group: { base_sha: base, head_sha: head } }, true],
+  ]) {
+    const eventPath = join(f.root, 'event.json'), result = join(f.root, 'selection.json')
+    writeFileSync(eventPath, JSON.stringify(event))
+    execFileSync(process.execPath, [resolve('scripts/ci/select.mjs')], { cwd: f.root, env: { ...f.env,
+      CI_CANDIDATE_ROOT: f.root, CI_SELECTION_FILE: result, CI_BASE: '', CI_HEAD: '', GITHUB_EVENT_NAME: eventName,
+      GITHUB_REPOSITORY: repository, GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '', NX_DAEMON: 'false' }, stdio: 'pipe' })
+    const selection = JSON.parse(readFileSync(result, 'utf8'))
+    assert.equal(selection.full, true, name)
+    assert.equal(selection.desktop, expected, name)
+    assert.deepEqual(selection.db_suites, ['test:fixture-db'], name)
+  }
+})

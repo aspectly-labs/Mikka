@@ -48,6 +48,7 @@ test('runtime version gates accept 22/24 and still reject 20 before any applicat
 test('CI installs, builds and starts the real runtime on Node 24 only, without a daemon-only duplicate', () => {
   const compat = load('.github/workflows/local-device-node22.yml')
   assert(Object.hasOwn(compat.on, 'merge_group'))
+  assert(Object.hasOwn(compat.on, 'workflow_call'), 'batch candidates reuse the same runtime workload')
   assert(!Object.hasOwn(compat.on, 'pull_request'))
   const job = compat.jobs['node22-unit']
   assert.equal(job.strategy, undefined)
