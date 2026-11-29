@@ -40,7 +40,10 @@ test('the image bakes this workspace\'s dependencies at the commit it is built f
   assert.match(dockerfile, /PNPM_HOME=\/opt\/mikka-ci\/pnpm/)
   assert.match(dockerfile, /git fetch -q --depth 1 origin "\$MIKKA_DEPS_SHA"/)
   // The same install CI runs, so a run on the same lockfile links nothing new.
-  assert.match(dockerfile, /pnpm install --frozen-lockfile --ignore-scripts/)
+  assert.match(dockerfile, /pnpm install --frozen-lockfile --ignore-scripts --package-import-method=copy/)
+  // Cloudflare Containers refuses a layer with more than 100000 hard links: no store to hard-link to.
+  assert.match(dockerfile, /rm -rf "\$PNPM_HOME\/store"/)
+  assert.match(verifyScript, /-type f -links \+1/)
   assert.match(dockerfile, /\/opt\/mikka-ci\/deps\.json/)
   assert.equal((workflow.match(/--build-arg "MIKKA_DEPS_SHA=\$(DEPS_SHA|GITHUB_SHA)"/g) || []).length, 2, 'both jobs build the deps layer')
   assert.match(workflow, /DEPS_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/)
