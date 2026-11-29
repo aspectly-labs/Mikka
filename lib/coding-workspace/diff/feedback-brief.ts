@@ -3,29 +3,39 @@ import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
+import { diffSnapshot, WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
 import type { WorkerDefinitionSnapshot } from '../../agent-kit/worker'
 import type { FactoryTask } from '../../factory/store'
 import { jsonbSafeUuidSql } from '../../primitives/jsonb-predicates'
 import { secretMaskerFor } from '../../secrets/runtime'
 import { maskDeep } from '../../secrets/mask'
-import { frozenReviewBatch } from './batch-store'
+import { frozenReviewBatch, type ReviewBatchRow } from './batch-store'
+import { assertBatchSourceEvidence } from './batch-source-evidence'
 import { appendReviewFeedback } from './feedback'
 
 export const reviewBatchReference = z.strictObject({ batchId: z.uuid(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/) })
 const conflict = () => new WorkspaceReviewError('workspace_review_conflict')
+function assertSource(row: ReviewBatchRow & { workspaceId: string; reviewTaskId: string | null; sourceSnapshot: unknown }) {
+  if (row.sourceEvidence === null) return
+  const source = diffSnapshot.safeParse(row.sourceSnapshot)
+  if (!source.success) throw conflict()
+  assertBatchSourceEvidence({ userId: row.userId, workspaceId: row.workspaceId },
+    { identity: source.data.identity, taskId: row.reviewTaskId, boardId: row.boardId }, source.data, row)
+}
 
 /** Runs after stage configuration/handoff and before the real worker freezes.
  * The caller commits this new Run and the accepted batch together. */
 export async function appendReviewBatchToRun(tx: PoolClient, task: FactoryTask, runId: string, raw: unknown) {
   const reference = reviewBatchReference.parse(raw)
-  const { rows: [row] } = await tx.query(`SELECT b.input,b.fingerprint,b.state,board."workspaceId",source."issueId"
+  const { rows: [row] } = await tx.query(`SELECT b.*,board."workspaceId",board."taskId" AS "reviewTaskId",s.snapshot AS "sourceSnapshot",source."issueId"
     FROM coding_workspace_review_batches b JOIN coding_workspace_review_boards board ON board.id=b."boardId"
     JOIN agent_runs source ON source.id=${jsonbSafeUuidSql('b.input', 'runId')} AND source."userId"=b."userId"
+    LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId"
     WHERE b.id=$1 AND b."userId"=$2 AND b.destination='agent' AND source."issueId"=$3 FOR SHARE OF b`,
   [reference.batchId, task.userId, task.issueId])
   if (!row || row.fingerprint !== reference.fingerprint || row.state !== 'prepared') throw conflict()
   const input = frozenReviewBatch.parse(row.input), agent = input.agent
+  assertSource({ ...row, input })
   if (!agent) throw conflict()
   if (agent.factory) {
     if (agent.factory.taskId !== task.id || agent.factory.sourceEventId !== task.sourceEventId
@@ -55,13 +65,15 @@ export async function reviewBatchFollowUp(database: Pick<PoolClient, 'query'>,
   const reference = run.agentDefinition?.workspaceReview
   if (!reference) return null
   reviewBatchReference.parse({ batchId: reference.batchId, fingerprint: reference.fingerprint })
-  const { rows: [row] } = await database.query(`SELECT b.input,b.fingerprint,board."workspaceId" FROM coding_workspace_review_batches b
+  const { rows: [row] } = await database.query(`SELECT b.*,board."workspaceId",board."taskId" AS "reviewTaskId",s.snapshot AS "sourceSnapshot" FROM coding_workspace_review_batches b
     JOIN coding_workspace_review_boards board ON board.id=b."boardId"
+    LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId"
     WHERE b.id=$1 AND b."userId"=$2 AND b.destination='agent' AND b.state='accepted'
       AND b.receipt->'delivery'->>'runId'=$3 AND b.receipt->'delivery'->>'kind' IN ('run_continuation','factory_repair')
       AND board."taskId"=$4`, [reference.batchId, run.userId, run.id, run.issueId])
   if (!row || row.fingerprint !== reference.fingerprint) throw conflict()
   const input = frozenReviewBatch.parse(row.input)
+  assertSource({ ...row, input })
   if (!input.agent || input.runId !== reference.sourceRunId
     || ![input.runId, input.agent.factory?.producerRunId].includes(run.continuesRunId ?? '')) throw conflict()
   const mask = await secretMaskerFor({ ownerId: run.userId, workspaceId: row.workspaceId })

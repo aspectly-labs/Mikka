@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import test, { mock, type TestContext } from 'node:test'
 import { Pool } from 'pg'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { WorkspaceReviewError, type DiffFileMetadata, type DiffFilePatch, type GitHubReviewMutation,
+import { githubReviewMutation, WorkspaceReviewError, type DiffFileMetadata, type DiffFilePatch, type GitHubReviewMutation,
   type ReviewAnchor, type ReviewBatchReceipt } from '@mikka/protocol/coding-workspace-review'
 import { observePoolCommits } from '../../db/commit-effects'
 import type { ReviewActor } from './authority'
@@ -67,7 +67,10 @@ test('native GitHub review delivery and reconciliation on PostgreSQL 17', { skip
   const routedAuth = githubHttp.routeFetch(realFetch)
   try {
     const directory = new URL('../../../drizzle/', import.meta.url)
-    for (const name of orderMigrations((await readdir(directory)).filter(name => name.endsWith('.sql'))))
+    const migrations = orderMigrations((await readdir(directory)).filter(name => name.endsWith('.sql')))
+    const evidenceIndex = migrations.findIndex(name => name.endsWith('_workspace_review_source_evidence.sql'))
+    assert.ok(evidenceIndex >= 0)
+    for (const name of migrations.slice(0, evidenceIndex))
       await pool.query(await readFile(new URL(name, directory), 'utf8'))
     const next = await import('@/lib/server-runtime/server')
     mock.module('@/lib/server-runtime/server', { namedExports: { ...next, after() {} } })
@@ -83,7 +86,9 @@ test('native GitHub review delivery and reconciliation on PostgreSQL 17', { skip
     const { buildGitHubManifest } = await import('./github-manifest')
     const { buildGitHubFilePatch } = await import('./github-patch')
     const { buildDiffFilePatch, diffFileVersion, gitBlobHash, validateReviewAnchor } = await import('./patch')
-    const { deliverGitHubReview } = await import('./github-delivery')
+    const { deliverGitHubReview, prepareGitHubReviewInTransaction } = await import('./github-delivery')
+    const { frozenReviewBatch } = await import('./batch-store')
+    const { readReviewDeliveries } = await import('./delivery')
     const { secretMaskerFor } = await import('../../secrets/runtime')
     const { sealSecret, userSecretAad } = await import('../../secrets/crypto')
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
@@ -246,6 +251,38 @@ test('native GitHub review delivery and reconciliation on PostgreSQL 17', { skip
     // Subtests below intentionally call the real public delivery service. The
     // fixture creates only validated retained patches and local draft rows.
 
+    await t.test('the additive migration preserves a legacy prepared batch and its exact and semantic replay', async t => {
+      const f = await fixture(t), input = await f.input()
+      const frozen = frozenReviewBatch.parse({ version: 1, sourceVersion: f.snapshot.revision.version, runId: f.runId, repoId: f.repoId,
+        commentIds: [...f.comments].sort((a, b) => a.id.localeCompare(b.id)).map(comment => comment.id),
+        native: { githubAccountId: f.owner.credential.githubAccountId, write: { kind: 'github_review', event: input.event, note: input.note,
+          comments: [...f.comments].sort((a, b) => a.id.localeCompare(b.id)).map(({ id, anchor, body }) => ({ id, anchor, body })) } } })
+      const fingerprint = digest(JSON.stringify([f.snapshot.id, 'github', frozen]))
+      assert.equal((await pool.query(`SELECT 1 FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='coding_workspace_review_batches' AND column_name='sourceEvidence'`)).rowCount, 0)
+      // The previous writer's SQL shape, before the additive column exists.
+      await pool.query(`INSERT INTO coding_workspace_review_batches (id,"boardId","snapshotId","userId",fingerprint,destination,state,input)
+        VALUES($1,$2,$3,$4,$5,'github','prepared',$6)`, [input.batchId, f.scope.boardId, f.snapshot.id, f.owner.id, fingerprint, frozen])
+      await pool.query(`INSERT INTO coding_workspace_review_receipts ("boardId","userId","requestId",fingerprint,action,response)
+        VALUES($1,$2,$3,$4,'batch_github',$5)`, [f.scope.boardId, f.owner.id, input.requestId,
+        digest(JSON.stringify([f.snapshot.id, githubReviewMutation.parse(input)])), { batchId: input.batchId }])
+      for (const name of migrations.slice(evidenceIndex)) await pool.query(await readFile(new URL(name, directory), 'utf8'))
+      const before = (await f.rows()).batches[0]!
+      assert.equal(before.sourceEvidence, null); assert.equal(before.fingerprint, fingerprint)
+      assert.deepEqual(frozenReviewBatch.parse(before.input), frozen)
+      for (const request of [input, { ...input, requestId: randomUUID(), batchId: randomUUID() }]) {
+        const result = await f.deliver(request)
+        assert.equal(result.batchId, input.batchId); assert.equal(result.state, 'accepted')
+        assert.equal(result.delivery?.id, reviewId)
+      }
+      const after = (await f.rows()).batches
+      assert.equal(after.length, 1); assert.equal(after[0]!.sourceEvidence, null)
+      assert.equal(after[0]!.fingerprint, fingerprint); assert.deepEqual(frozenReviewBatch.parse(after[0]!.input), frozen)
+      assert.equal(f.posts().length, 1, 'migration and new keys cannot rebind or redeliver legacy evidence')
+      const page = await readReviewDeliveries({ database: pool, membership: pool }, f.who, f.runId, f.repoId, f.snapshot.id, {})
+      assert.equal(page.batches?.[0]?.batchId, input.batchId)
+    })
+
     await t.test('two selected comments produce one native review and exact plus semantic retries never write twice', async t => {
       const f = await fixture(t), input = await f.input(), first = await f.deliver(input)
       assert.equal(first.state, 'accepted'); assert.equal(first.batchId, input.batchId)
@@ -273,6 +310,18 @@ test('native GitHub review delivery and reconciliation on PostgreSQL 17', { skip
       assert.equal(rows.operations[0]!.binding.executionRunId, undefined)
       assert.equal(rows.operations[0]!.receipt.providerObjectId, reviewId)
       assert.ok(rows.comments.every(value => !value.draft))
+      const proof = rows.batches[0]!.sourceEvidence
+      assert.ok(proof, 'the actual prepare transaction freezes source evidence before delivery')
+      assert.equal(proof.snapshotId, f.snapshot.id); assert.equal(proof.sourceVersion, f.snapshot.revision.version)
+      assert.equal(proof.workspaceId, f.where.id); assert.equal(proof.taskId, f.taskId)
+      assert.equal(proof.runId, f.runId); assert.equal(proof.repoId, f.repoId)
+      assert.equal(proof.destination, 'github'); assert.equal(proof.fingerprint, rows.batches[0]!.fingerprint)
+      assert.deepEqual(proof.github, { repositoryId, number, headSha, targetBaseSha: targetSha, diffBaseSha: baseSha })
+      assert.notEqual(proof.github.targetBaseSha, proof.github.diffBaseSha, 'target branch tip is not the diff merge base')
+      assert.deepEqual(proof.anchors.map((anchor: { commentId: string }) => anchor.commentId), f.comments.map(comment => comment.id).sort())
+      for (const comment of f.comments) {
+        assert.ok(!JSON.stringify(proof).includes(comment.anchor.path)); assert.ok(!JSON.stringify(proof).includes(comment.body))
+      }
       const receipts = (await pool.query(`SELECT response FROM coding_workspace_review_receipts
         WHERE "boardId"=$1 AND action='batch_github' ORDER BY "requestId"`, [f.scope.boardId])).rows
       assert.equal(receipts.length, 2); assert.ok(receipts.every(value => value.response.batchId === first.batchId))
@@ -282,6 +331,66 @@ test('native GitHub review delivery and reconciliation on PostgreSQL 17', { skip
       await assert.rejects(() => pool.query('UPDATE coding_workspace_review_batches SET state=\'prepared\' WHERE id=$1', [first.batchId]), sqlCode('55000'))
       assert.equal(f.posts().length, 1)
       assert.ok(!JSON.stringify(first).includes(f.owner.credential.token))
+    })
+
+    await t.test('present invalid source evidence fails closed in single and paginated receipt consumers', async t => {
+      const f = await fixture(t), input = githubReviewMutation.parse(await f.input())
+      const prepared = await withReviewTransaction(pool, pool, f.who, f.runId, f.repoId,
+        (tx, scope) => prepareGitHubReviewInTransaction(tx, f.who, scope, f.snapshot.id, input, f.owner.credential.githubAccountId))
+      const saved = (await f.rows()).batches[0]!, proof = saved.sourceEvidence ?? {}
+      const read = (query: { batchId?: string }) => readReviewDeliveries({ database: pool, membership: pool }, f.who,
+        f.runId, f.repoId, f.snapshot.id, query)
+      assert.equal((await read({ batchId: prepared.id })).batch?.state, 'prepared')
+      const otherInput = githubReviewMutation.parse(await f.input({ note: 'A different frozen intent on the same source.' }))
+      const other = await withReviewTransaction(pool, pool, f.who, f.runId, f.repoId,
+        (tx, scope) => prepareGitHubReviewInTransaction(tx, f.who, scope, f.snapshot.id, otherInput, f.owner.credential.githubAccountId))
+      const otherProof = (await pool.query('SELECT "sourceEvidence" FROM coding_workspace_review_batches WHERE id=$1', [other.id])).rows[0]!.sourceEvidence
+      const wrong = [
+        otherProof ?? { version: 'missing-transplant' },
+        { ...proof, extra: true }, { ...proof, version: 2 }, { ...proof, scopeDigest: '0'.repeat(64) },
+        { ...proof, snapshotId: randomUUID() }, { ...proof, sourceVersion: '0'.repeat(64) },
+        { ...proof, fingerprint: '0'.repeat(64) }, { ...proof, destination: 'agent' },
+        { ...proof, github: { ...proof.github, repositoryId: '999' } },
+        { ...proof, github: { ...proof.github, headSha: targetSha } },
+        { ...proof, github: { ...proof.github, targetBaseSha: baseSha } },
+        { ...proof, anchors: [] },
+        { ...proof, anchors: f.comments.map(comment => ({ commentId: comment.id, sha256: '0'.repeat(64) })) },
+      ]
+      for (const sourceEvidence of wrong) {
+        const id = randomUUID()
+        await pool.query(`INSERT INTO coding_workspace_review_batches
+          (id,"boardId","snapshotId","userId",fingerprint,destination,state,input,"sourceEvidence")
+          SELECT $1,"boardId","snapshotId","userId",fingerprint,destination,'rejected',input,$2 FROM coding_workspace_review_batches WHERE id=$3`,
+        [id, sourceEvidence, prepared.id])
+        try {
+          await assert.rejects(() => read({ batchId: id }), code('workspace_review_conflict'))
+          await assert.rejects(() => read({}), code('workspace_review_conflict'))
+        } finally { await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [id]) }
+      }
+      assert.equal(f.posts().length, 0); assert.equal((await f.rows()).operations.length, 0)
+      await assert.rejects(() => pool.query('UPDATE coding_workspace_review_batches SET "sourceEvidence"=NULL WHERE id=$1', [prepared.id]), sqlCode('55000'))
+      const delivered = await f.deliver(input)
+      assert.equal(delivered.state, 'accepted'); assert.equal(f.posts().length, 1, 'the new guard permits original delivery state and receipt updates')
+    })
+
+    await t.test('all 50 existing legal anchors fit the independent evidence column without consuming the frozen input budget', async t => {
+      const f = await fixture(t, { count: 50, body: 'x' }), input = githubReviewMutation.parse(await f.input())
+      await withReviewTransaction(pool, pool, f.who, f.runId, f.repoId,
+        (tx, scope) => prepareGitHubReviewInTransaction(tx, f.who, scope, f.snapshot.id, input, f.owner.credential.githubAccountId))
+      const { rows: [saved] } = await pool.query(`SELECT input,"sourceEvidence",octet_length(input::text) AS "inputBytes",
+        octet_length("sourceEvidence"::text) AS "proofBytes" FROM coding_workspace_review_batches WHERE id=$1`, [input.batchId])
+      assert.equal(saved.input.commentIds.length, 50); assert.equal(saved.sourceEvidence?.anchors.length, 50)
+      assert.ok(saved.inputBytes <= 32_768); assert.ok(saved.proofBytes > 0 && saved.proofBytes <= 16_384)
+      // Exercise PostgreSQL's text representation at every documented maximum,
+      // independently of this SHA-1/no-Factory fixture's smaller actual values.
+      const maximum = { ...saved.sourceEvidence,
+        github: { repositoryId: '9'.repeat(40), number: Number.MAX_SAFE_INTEGER,
+          headSha: 'f'.repeat(64), targetBaseSha: 'f'.repeat(64), diffBaseSha: 'f'.repeat(64) },
+        factory: { taskId: randomUUID(), candidateId: randomUUID(), producerRunId: randomUUID(), sha: 'f'.repeat(64) } }
+      const maximumBytes = (await pool.query('SELECT octet_length($1::jsonb::text) AS bytes', [maximum])).rows[0]!.bytes
+      assert.ok(maximumBytes <= 16_384)
+      t.diagnostic(JSON.stringify({ anchors: 50, inputBytes: saved.inputBytes, proofBytes: saved.proofBytes, maximumProofBytes: maximumBytes }))
+      assert.equal(f.posts().length, 0)
     })
 
     await t.test('concurrent exact and semantic submissions share the durable once-only invocation', async t => {

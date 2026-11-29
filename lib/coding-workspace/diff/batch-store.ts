@@ -11,6 +11,7 @@ import { diffDigest, validateReviewAnchor } from './patch'
 import type { ReviewActor, ReviewScope } from './authority'
 import { readStoredDiffFile } from './store'
 import { nativeReviewWrite } from './github-write'
+import { assertBatchSourceEvidence, freezeBatchSourceEvidence } from './batch-source-evidence'
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 export const frozenReviewBatch = z.strictObject({
@@ -24,7 +25,7 @@ export const frozenReviewBatch = z.strictObject({
 }).refine(value => Boolean(value.native) !== Boolean(value.agent))
 export type FrozenReviewBatch = z.infer<typeof frozenReviewBatch>
 export type ReviewBatchRow = { id: string; boardId: string; snapshotId: string; userId: string; fingerprint: string;
-  destination: 'agent' | 'github'; state: ReviewBatchReceipt['state']; input: FrozenReviewBatch; receipt: ReviewBatchReceipt | null }
+  destination: 'agent' | 'github'; state: ReviewBatchReceipt['state']; input: FrozenReviewBatch; receipt: ReviewBatchReceipt | null; sourceEvidence: unknown }
 export type FrozenReviewComment = { id: string; anchor: z.infer<typeof reviewAnchor>; body: string }
 const conflict = () => new WorkspaceReviewError('workspace_review_conflict')
 
@@ -47,11 +48,15 @@ export function assertBatchSafe(input: FrozenReviewBatch, masks: Masker[]) {
 }
 
 export async function readReviewBatch(client: Pick<PoolClient, 'query'>, actor: ReviewActor, scope: ReviewScope, id: string): Promise<ReviewBatchRow> {
-  const { rows: [row] } = await client.query<ReviewBatchRow>('SELECT * FROM coding_workspace_review_batches WHERE id=$1 AND "boardId"=$2 AND "userId"=$3',
+  const { rows: [saved] } = await client.query<ReviewBatchRow & { sourceSnapshot: unknown }>(`SELECT b.*,s.snapshot AS "sourceSnapshot"
+    FROM coding_workspace_review_batches b LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId"
+    WHERE b.id=$1 AND b."boardId"=$2 AND b."userId"=$3`,
     [z.uuid().parse(id), scope.boardId, actor.userId])
-  if (!row) throw new WorkspaceReviewError('workspace_review_unavailable')
+  if (!saved) throw new WorkspaceReviewError('workspace_review_unavailable')
+  const { sourceSnapshot, ...row } = saved
   row.input = frozenReviewBatch.parse(row.input)
   if (row.input.runId !== scope.identity.runId || row.input.repoId !== scope.identity.repoId) throw conflict()
+  assertBatchSourceEvidence(actor, scope, sourceSnapshot, row)
   return row
 }
 
@@ -113,10 +118,12 @@ export async function insertReviewBatch(client: PoolClient, actor: ReviewActor, 
     if (revision !== input.expectedRevision) throw conflict()
     const { rows: [count] } = await client.query<{ count: number }>('SELECT count(*)::int AS count FROM coding_workspace_review_batches WHERE "boardId"=$1', [scope.boardId])
     if (!count || count.count >= 10_000) throw new CodingWorkspaceError('workspace_limit_exceeded')
+    const sourceEvidence = freezeBatchSourceEvidence(actor, scope, snapshot, { boardId: scope.boardId, snapshotId: snapshot.id,
+      userId: actor.userId, destination: input.destination, fingerprint, input: frozen })
     const created = await client.query<ReviewBatchRow>(`INSERT INTO coding_workspace_review_batches
-      (id,"boardId","snapshotId","userId",fingerprint,destination,state,input)
-      VALUES ($1,$2,$3,$4,$5,$6,'prepared',$7) ON CONFLICT (id) DO NOTHING RETURNING *`,
-    [input.id, scope.boardId, snapshot.id, actor.userId, fingerprint, input.destination, frozen])
+      (id,"boardId","snapshotId","userId",fingerprint,destination,state,input,"sourceEvidence")
+      VALUES ($1,$2,$3,$4,$5,$6,'prepared',$7,$8) ON CONFLICT (id) DO NOTHING RETURNING *`,
+    [input.id, scope.boardId, snapshot.id, actor.userId, fingerprint, input.destination, frozen, sourceEvidence])
     if (!created.rows[0]) throw conflict()
     row = created.rows[0]
   }
