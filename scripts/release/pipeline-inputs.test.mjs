@@ -103,7 +103,10 @@ test('merge queue identity cannot select a manual stage or rollback, and an unkn
 test('Mergify cannot dispatch a production promotion even before policy or artifact reads', async () => {
   const env = { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id), GITHUB_REPOSITORY_OWNER_ID: '183887963',
     GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', MIKKA_DEPLOYMENT_PHASE: 'pipeline-promote',
-    GITHUB_ACTOR_ID: '37929162', GITHUB_ACTOR: 'mergify[bot]', GITHUB_TRIGGERING_ACTOR: 'mergify[bot]' }
+    GITHUB_ACTOR_ID: '37929162', GITHUB_ACTOR: 'mergify[bot]', GITHUB_TRIGGERING_ACTOR: 'mergify[bot]',
+    GITHUB_RUN_ID: '201', GITHUB_RUN_ATTEMPT: '1', INPUT_PIPELINE_RUN: '199', INPUT_PROMOTE_SOURCE: source,
+    GITHUB_SHA: source, GITHUB_WORKFLOW_SHA: source,
+    GITHUB_WORKFLOW_REF: repo.full_name + '/.github/workflows/cloudflare-app-deploy.yml@refs/heads/main' }
   await assert.rejects(selectPromotion({ env, api: async () => assert.fail('Mergify dispatch must not read GitHub') }), /pipeline_actor_untrusted/)
 })
 
