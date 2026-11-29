@@ -19,6 +19,8 @@ import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../../tests/support/drop-test-database'
 import { startGitHubAccessHttp } from '../../../tests/fakes/github-access-http.mjs'
+import { nativeBatchFixture } from '../../../tests/support/native-review-batch'
+import type { NativeReviewBatch, NativeReviewBatchRow } from '../diff/batch-store'
 import type { ReviewActor } from '../diff/authority'
 import type { ExternalDiffProvider } from '../diff/service'
 import type { GitHubPullSummary, ObservedPullState } from '../diff/github-state'
@@ -358,6 +360,265 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
       return runId
     }
+
+    await t.test('native feedback retained history uses the real authenticated GET and original batch ledger', async nt => {
+      const { buildDiffFilePatch } = await import('../diff/patch')
+      const { factoryEventId } = await import('../../factory/event-id')
+      const { readReviewBatch, settleReviewBatch } = await import('../diff/batch-store')
+      const { createLegacyPersonalAccessToken } = await import('../../tokens/store')
+      type NativeComment = NonNullable<NativeReviewBatch['agent']>['comments'][number]
+      async function ready() {
+        const f = await fixture()
+        await git(f.worktree, 'add', '--all'); await git(f.worktree, 'commit', '-qm', 'Native retained feedback candidate')
+        const headSha = await git(f.worktree, 'rev-parse', 'HEAD'), treeSha = await git(f.worktree, 'rev-parse', 'HEAD^{tree}')
+        const sourceAccess = { kind: 'github' as const, repositoryId: '61393725', manifestComplete: true as const,
+          pullRequestNumber: 927, pullRequestBaseSha: f.baseSha }
+        const files = await Promise.all(['alpha.txt', 'beta.txt'].map(async path => {
+          const before = Buffer.from('before ' + path + '\nstable\n'), after = Buffer.from('after ' + path + '\nstable\n')
+          const metadata = { path, previousPath: null, status: 'modified' as const, oldBlob: await git(f.worktree, 'rev-parse', f.baseSha + ':' + path),
+            newBlob: await git(f.worktree, 'rev-parse', headSha + ':' + path), oldMode: '100644', newMode: '100644',
+            additions: 1, deletions: 1, binary: false, oldSize: before.length, newSize: after.length,
+            github: { repositoryId: sourceAccess.repositoryId, patchSha256: null, page: null } }
+          return { before, after, file: { ...metadata, fileVersion: diffFileVersion(f.repoId, { baseSha: f.baseSha, headSha }, metadata) } }
+        }))
+        const revision = manifestRevision('pull_request', f.baseSha, headSha, treeSha, files.map(item => item.file), sourceAccess)
+        const nativeRef: TaskReviewNativeRef = { runId: f.runId, repoId: f.repoId, repositoryId: sourceAccess.repositoryId,
+          number: sourceAccess.pullRequestNumber, baseSha: f.baseSha, headSha }
+        const scope = await withReviewTransaction(pool, pool, f.who, f.runId, f.repoId, async (_tx, scope) => scope, { live: f.identity })
+        const mask = await secretMaskerFor({ workspaceId: f.where.id, ownerId: owner.id })
+        const comments: NativeComment[] = files.map(({ before, after, file }, index) => {
+          // The snapshot ID is only an in-memory patch adapter. No snapshot or
+          // mutable comment row is created by this native persisted fixture.
+          const patch = buildDiffFilePatch({ snapshotId: randomUUID(), sourceVersion: revision.version, file, before, after }, mask)
+          assert.equal(patch.format, 'text'); assert.ok(patch.hunks[0])
+          return { id: randomUUID(), anchor: { version: 2, sourceVersion: revision.version, fileVersion: file.fileVersion,
+            path: file.path, side: index ? 'RIGHT' : 'LEFT', lineStart: 1, lineEnd: 1, hunkFingerprint: patch.hunks[0].fingerprint },
+          body: 'Full original finding\n## More work in this thread\n---\n保留 ' + file.path + ' 🚀 END' }
+        })
+        const source = { kind: 'github_pull_request' as const, reference: nativeRef, diffBaseSha: f.baseSha, manifestComplete: true as const }
+        const frozen = (destination: 'agent' | 'github', selected = comments, note = ''): NativeReviewBatch => ({
+          version: 2, sourceVersion: revision.version, runId: f.runId, repoId: f.repoId, source, commentIds: selected.map(comment => comment.id),
+          ...(destination === 'agent' ? { agent: { text: 'Complete native feedback ' + note, comments: selected, note, failedCheckRefs: [] } }
+            : { native: { githubAccountId: '12345', write: { kind: 'github_review' as const, event: 'COMMENT' as const, note, comments: selected } } }),
+        })
+        return { f, scope, nativeRef, sourceVersion: revision.version, comments, frozen,
+          query: { nativeRef: JSON.stringify(nativeRef), sourceVersion: revision.version } }
+      }
+      type NativeFixture = Awaited<ReturnType<typeof ready>>
+      async function insert(row: NativeReviewBatchRow, at = new Date().toISOString()) {
+        await pool.query(`INSERT INTO coding_workspace_review_batches
+          (id,"boardId","snapshotId","userId",fingerprint,destination,state,input,receipt,"sourceEvidence","createdAt","updatedAt")
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`, [row.id, row.boardId, row.snapshotId, row.userId,
+          row.fingerprint, row.destination, row.state, row.input, row.receipt, row.sourceEvidence, at])
+        return row
+      }
+      const accepted = (r: NativeFixture, comments = r.comments, note = '') => nativeBatchFixture(r.f.who, r.scope, r.frozen('agent', comments, note),
+        { state: 'accepted', delivery: { kind: 'run_message', id: randomUUID(), runId: r.f.runId, messageId: randomUUID() } })
+      async function wire(r: NativeFixture, query: Record<string, unknown>, person = owner) {
+        const response = await httpPage(r.f, { ...r.query, ...query }, person)
+        return { status: response.status, body: await response.json() }
+      }
+      async function parent(r: NativeFixture, states: ['prepared' | 'accepted' | 'rejected', 'prepared' | 'accepted' | 'rejected'] = ['accepted', 'accepted']) {
+        const id = randomUUID(), plan = { version: 1, id, submissionDigest: hash('native submission ' + id),
+          agent: { batchId: factoryEventId('workspace-task-agent-batch', id), requestId: factoryEventId('workspace-task-agent-request', id), expectedRevision: 0 },
+          github: { batchId: factoryEventId('workspace-task-github-batch', id), requestId: factoryEventId('workspace-task-github-request', id), expectedRevision: 1 } }
+        const batches: NativeReviewBatchRow[] = []
+        for (const [index, destination] of (['agent', 'github'] as const).entries()) {
+          const child = plan[destination], state = states[index]!
+          const row = nativeBatchFixture(r.f.who, r.scope, r.frozen(destination), { id: child.batchId, state,
+            delivery: state === 'accepted' ? destination === 'agent'
+              ? { kind: 'run_message', id: randomUUID(), runId: r.f.runId, messageId: randomUUID() }
+              : { kind: 'github_review', id: '88301', url: 'https://github.com/mikka-fixtures/task-review/pull/927#pullrequestreview-88301' } : null })
+          await insert(row); batches.push(row)
+          await pool.query(`INSERT INTO coding_workspace_review_receipts("boardId","userId","requestId",fingerprint,action,response)
+            VALUES($1,$2,$3,$4,$5,$6)`, [r.scope.boardId, owner.id, child.requestId, hash(child.requestId), 'batch_' + destination, { batchId: row.id }])
+        }
+        await pool.query(`INSERT INTO coding_workspace_review_receipts("boardId","userId","requestId",fingerprint,action,response)
+          VALUES($1,$2,$3,$4,'task_send',$5)`, [r.scope.boardId, owner.id, id, hash(id), plan])
+        return { plan, batches }
+      }
+      const tables = ['coding_workspace_bindings', 'coding_workspace_review_boards', 'coding_workspace_snapshots',
+        'coding_workspace_snapshot_files', 'coding_workspace_review_comments', 'coding_workspace_review_batches',
+        'coding_workspace_review_receipts', 'agent_runs', 'run_messages', 'coordinator_events', 'factory_tasks', 'factory_attempts']
+      const state = async () => Promise.all(tables.map(async table => (await pool.query(
+        `SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]'::jsonb) AS rows FROM ${table} t`)).rows[0].rows))
+      async function readOnly<T>(work: () => Promise<T>) {
+        const before = await state(), calls = githubHttp.requests.length
+        await pool.query(`CREATE FUNCTION native_history_no_write() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'native_history_attempted_business_write'; END $$`)
+        for (const table of tables) await pool.query(`CREATE TRIGGER native_history_no_write BEFORE INSERT OR UPDATE OR DELETE ON ${table}
+          FOR EACH STATEMENT EXECUTE FUNCTION native_history_no_write()`)
+        try {
+          const value = await work()
+          assert.deepEqual(await state(), before, 'GET does not change binding, board, archive, comments, batch/receipts, runs or queues')
+          assert.equal(githubHttp.requests.length, calls, 'retained history performs no GitHub HTTP, grant or live-head read')
+          return value
+        } finally {
+          for (const table of tables) await pool.query(`DROP TRIGGER native_history_no_write ON ${table}`)
+          await pool.query('DROP FUNCTION native_history_no_write()')
+        }
+      }
+
+      await nt.test('all three HTTP selectors retain full anchors and the canonical sent receipt with zero writes or provider calls', async () => {
+        const r = await ready(), { plan, batches } = await parent(r)
+        assert.equal((await pool.query('SELECT 1 FROM coding_workspace_snapshots WHERE "boardId"=$1', [r.scope.boardId])).rowCount, 0)
+        assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_comments WHERE "boardId"=$1', [r.scope.boardId])).rowCount, 0)
+        await readOnly(async () => {
+          const deliveries = await wire(r, { history: 'deliveries' })
+          assert.equal(deliveries.status, 200, JSON.stringify(deliveries.body)); assert.equal(deliveries.body.batches.length, 2)
+          const single = await wire(r, { history: 'deliveries', batchId: batches[0]!.id })
+          assert.equal(single.status, 200); assert.equal(single.body.batch.batchId, batches[0]!.id)
+          for (const person of [owner, member]) for (const comment of r.comments) {
+            const page = await wire(r, { history: 'comments', path: comment.anchor.path }, person)
+            assert.equal(page.status, 200, JSON.stringify(page.body)); assert.equal(page.body.comments.length, 1)
+            assert.deepEqual(page.body.comments[0].anchor, comment.anchor); assert.equal(page.body.comments[0].body, comment.body)
+            assert.equal(page.body.comments[0].id, comment.id); assert.equal(page.body.readOnly, true)
+          }
+          const sent = await wire(r, { history: 'send', submissionId: plan.id })
+          assert.equal(sent.status, 200, JSON.stringify(sent.body)); assert.equal(sent.body.state, 'sent')
+          assert.equal(sent.body.submissionId, plan.id); assert.equal(sent.body.attempt, 1)
+          assert.equal(sent.body.messageId, batches[0]!.receipt!.delivery!.messageId)
+          assert.deepEqual(sent.body.nativeRef, r.nativeRef); assert.equal(Object.hasOwn(sent.body, 'reviewRef'), false)
+        })
+      })
+
+      await nt.test('newer Runs and revoked GitHub credentials do not retarget accepted facts; local ACL and PAT still fence reads', async () => {
+        const r = await ready(); await insert(accepted(r)); const newer = await extraRun(r.f, owner, 20)
+        assert.notEqual(newer, r.nativeRef.runId)
+        const { rows: [connection] } = await pool.query('SELECT * FROM github_connections WHERE "userId"=$1', [owner.id])
+        await pool.query('DELETE FROM github_connections WHERE "userId"=$1', [owner.id])
+        try {
+          await readOnly(async () => {
+            const page = await wire(r, { history: 'comments', path: 'alpha.txt' })
+            assert.equal(page.status, 200, JSON.stringify(page.body)); assert.equal(page.body.nativeRef.runId, r.f.runId)
+          })
+          const pat = await createLegacyPersonalAccessToken(member.id, r.f.where.id, { name: 'Native feedback history fixture' })
+          const params = new URLSearchParams({ workspaceId: r.f.where.id, ...r.query, history: 'comments', path: 'alpha.txt' })
+          const readPat = () => readReviewHttp(new Request(`http://127.0.0.1:3199/api/tasks/${r.f.taskId}/review?${params}`,
+            { headers: { authorization: 'Bearer ' + pat.token } }), { params: Promise.resolve({ taskId: r.f.taskId }) })
+          await readOnly(async () => { assert.equal((await readPat()).status, 200) })
+          await pool.query('UPDATE personal_access_tokens SET "revokedAt"=now() WHERE id=$1', [pat.id])
+          assert.ok([401, 403, 404].includes((await readPat()).status))
+          await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [r.f.where.id, member.id])
+          assert.equal((await wire(r, { history: 'comments', path: 'alpha.txt' }, member)).status, 404)
+        } finally {
+          if (connection) await pool.query(`INSERT INTO github_connections SELECT * FROM jsonb_populate_record(NULL::github_connections,$1)`, [connection])
+        }
+      })
+
+      await nt.test('final local authority is rechecked after source selection and a missing board is never synthesized', async () => {
+        const r = await ready(); await insert(accepted(r))
+        const pending = await readTaskReview(input(r.f, { ...r.query, history: 'comments', path: 'alpha.txt' }, r.f.viewer))
+        assert.equal(pending.existingBoardOnly, true)
+        await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [r.f.where.id, member.id])
+        await assert.rejects(() => withReviewTransaction(pool, pool, r.f.viewer, r.f.runId, r.f.repoId,
+          (tx, scope) => pending.render(tx, scope), { existingBoardOnly: pending.existingBoardOnly }), code('workspace_not_found'))
+        await pool.query('DELETE FROM coding_workspace_review_boards WHERE id=$1', [r.scope.boardId])
+        await readOnly(async () => { assert.ok([404, 409].includes((await wire(r, { history: 'comments', path: 'alpha.txt' })).status)) })
+      })
+
+      await nt.test('bounded delivery and DISTINCT accepted-comment pages preserve every ID and separate cursor domains', async () => {
+        const r = await ready(), comments: NativeComment[] = []
+        for (let page = 0; page < 3; page++) {
+          const selected = Array.from({ length: page === 2 ? 1 : 50 }, (_, index) => ({ ...r.comments[0]!, id: randomUUID(),
+            body: 'Native page ' + page + ':' + index + '\nCOMPLETE-END' }))
+          comments.push(...selected); await insert(accepted(r, selected, 'page ' + page))
+        }
+        await insert(accepted(r, comments.slice(0, 1), 'later duplicate'))
+        for (let index = 0; index < 48; index++) await insert(nativeBatchFixture(r.f.who, r.scope, r.frozen('agent', [], 'receipt ' + index)))
+        await readOnly(async () => {
+          const a = await wire(r, { history: 'comments', path: 'alpha.txt' })
+          assert.equal(a.status, 200, JSON.stringify(a.body)); assert.equal(a.body.comments.length, 100); assert.ok(a.body.nextCursor)
+          const b = await wire(r, { history: 'comments', path: 'alpha.txt', cursor: a.body.nextCursor })
+          assert.equal(b.status, 200); assert.equal(b.body.comments.length, 1); assert.equal(b.body.nextCursor, null)
+          assert.deepEqual([...a.body.comments, ...b.body.comments].map((value: { id: string }) => value.id).sort(), comments.map(value => value.id).sort())
+          const d1 = await wire(r, { history: 'deliveries' }), d2 = await wire(r, { history: 'deliveries', cursor: d1.body.nextCursor })
+          assert.equal(d1.status, 200); assert.equal(d1.body.batches.length, 50); assert.equal(d2.body.batches.length, 2)
+          assert.equal(new Set([...d1.body.batches, ...d2.body.batches].map((value: { batchId: string }) => value.batchId)).size, 52)
+          for (const query of [{ history: 'deliveries', cursor: a.body.nextCursor }, { history: 'comments', path: 'beta.txt', cursor: a.body.nextCursor },
+            { history: 'comments', path: 'alpha.txt', sourceVersion: '0'.repeat(64), cursor: a.body.nextCursor }])
+            assert.equal((await wire(r, query)).status, 409)
+        })
+      })
+
+      await nt.test('canonical parent, deterministic children, source and original receipts are all necessary; aliases and transplants fail closed', async () => {
+        const r = await ready(), { plan } = await parent(r, ['prepared', 'accepted'])
+        const alias = randomUUID()
+        await pool.query(`INSERT INTO coding_workspace_review_receipts("boardId","userId","requestId",fingerprint,action,response)
+          VALUES($1,$2,$3,$4,'task_send',$5)`, [r.scope.boardId, owner.id, alias, hash(alias), plan])
+        await readOnly(async () => {
+          const pending = await wire(r, { history: 'send', submissionId: plan.id })
+          assert.equal(pending.status, 202); assert.equal(pending.body.state, 'pending')
+          assert.equal((await wire(r, { history: 'send', submissionId: alias })).status, 409)
+          assert.equal((await wire(r, { history: 'send', submissionId: randomUUID() })).status, 409)
+          assert.equal((await wire(r, { history: 'send', submissionId: plan.id, nativeRef: JSON.stringify({ ...r.nativeRef, headSha: 'a'.repeat(40) }) })).status, 409)
+        })
+        for (const replacement of [{ ...plan, agent: { ...plan.agent, batchId: randomUUID() } },
+          { ...plan, github: { ...plan.github, requestId: randomUUID() } }]) {
+          await pool.query('UPDATE coding_workspace_review_receipts SET response=$4 WHERE "boardId"=$1 AND "userId"=$2 AND "requestId"=$3',
+            [r.scope.boardId, owner.id, plan.id, replacement])
+          assert.equal((await wire(r, { history: 'send', submissionId: plan.id })).status, 409)
+        }
+        await pool.query('UPDATE coding_workspace_review_receipts SET response=$4 WHERE "boardId"=$1 AND "userId"=$2 AND "requestId"=$3',
+          [r.scope.boardId, owner.id, plan.id, plan])
+        await pool.query('UPDATE coding_workspace_review_receipts SET response=$4 WHERE "boardId"=$1 AND "userId"=$2 AND "requestId"=$3',
+          [r.scope.boardId, owner.id, plan.github.requestId, { batchId: plan.agent.batchId }])
+        assert.equal((await wire(r, { history: 'send', submissionId: plan.id })).status, 409)
+      })
+
+      await nt.test('SQL NULL, absent fields and unknown versions cannot bypass the native-source CHECK', async () => {
+        const r = await ready(), good = accepted(r)
+        const variants: unknown[] = [null, {}, { ...good.input, version: 3 }, { ...good.input, sourceVersion: null },
+          { ...good.input, agent: { ...good.input.agent, comments: null } },
+          { ...good.input, source: { ...good.input.source, reference: null } }]
+        for (const input of variants) await assert.rejects(() => insert({ ...good, id: randomUUID(), input } as NativeReviewBatchRow),
+          (error: unknown) => ['23502', '23514'].includes((error as { code: string }).code))
+        for (const proof of [null, {}, { ...(good.sourceEvidence as object), version: 99 },
+          { ...(good.sourceEvidence as object), scopeDigest: null }, { ...(good.sourceEvidence as object), taskId: null }])
+          await assert.rejects(() => insert({ ...good, id: randomUUID(), sourceEvidence: proof }),
+            (error: unknown) => (error as { code: string }).code === '23514')
+        assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_batches WHERE "boardId"=$1', [r.scope.boardId])).rowCount, 0)
+      })
+
+      await nt.test('present transplanted proof, wrong retained binding and malformed full comments cannot be presented as accepted history', async () => {
+        const r = await ready(), foreign = await ready(), good = accepted(r)
+        for (const proof of [{ ...(good.sourceEvidence as object), scopeDigest: '0'.repeat(64) },
+          { ...(good.sourceEvidence as object), workspaceId: foreign.f.where.id }]) {
+          const bad = await insert({ ...good, sourceEvidence: proof })
+          try { assert.equal((await wire(r, { history: 'comments', path: 'alpha.txt' })).status, 409) }
+          finally { await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [bad.id]) }
+        }
+        const malformed = structuredClone(good)
+        delete (malformed.input.agent!.comments[0] as { id?: string }).id
+        await insert(malformed)
+        try { assert.ok([400, 409].includes((await wire(r, { history: 'comments', path: 'alpha.txt' })).status)) }
+        finally { await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [malformed.id]) }
+        await insert(good)
+        await pool.query('UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",\'{repositoryAdmission,remoteKey}\',$2::jsonb) WHERE id=$1',
+          [r.f.runId, JSON.stringify('v2/github.com/fixture/unrelated')])
+        assert.equal((await wire(r, { history: 'comments', path: 'alpha.txt' })).status, 404)
+      })
+
+      await nt.test('legacy writer replays explicitly refuse v2 and native settlement never publishes an old snapshot comment', async () => {
+        const r = await ready(), snapshot = await checkpoint(r.f), original = await anchor(r.f, snapshot)
+        const commentId = r.comments[0]!.id
+        await pool.query(`INSERT INTO coding_workspace_review_comments(id,"boardId","threadId","snapshotId","userId",anchor,body,draft)
+          VALUES($1,$2,$1,$3,$4,$5,'Original draft must remain private',true)`, [commentId, r.scope.boardId, snapshot.id, owner.id, original])
+        const row = await insert(nativeBatchFixture(r.f.who, r.scope, r.frozen('agent'))), requestId = randomUUID()
+        const request = { requestId, batchId: row.id, expectedRevision: 0, snapshotId: snapshot.id,
+          sourceVersion: snapshot.revision.version, commentIds: [commentId], note: '', failedCheckRefs: [] }
+        await pool.query(`INSERT INTO coding_workspace_review_receipts("boardId","userId","requestId",fingerprint,action,response)
+          VALUES($1,$2,$3,$4,'batch_agent',$5)`, [r.scope.boardId, owner.id, requestId, hash(JSON.stringify(request)), { batchId: row.id }])
+        const { deliverAgentReview } = await import('../diff/agent-delivery')
+        await assert.rejects(() => deliverAgentReview(deps, r.f.who, r.f.runId, r.f.repoId, request), code('workspace_review_unavailable'))
+        const before = (await pool.query('SELECT * FROM coding_workspace_review_comments WHERE id=$1', [commentId])).rows[0]
+        await withReviewTransaction(pool, pool, r.f.who, r.f.runId, r.f.repoId, async (tx, scope) => {
+          const current = await readReviewBatch(tx, r.f.who, scope, row.id)
+          await settleReviewBatch(tx, scope, current, 'accepted', { kind: 'run_message', id: randomUUID(), runId: r.f.runId, messageId: randomUUID() })
+        })
+        assert.deepEqual((await pool.query('SELECT * FROM coding_workspace_review_comments WHERE id=$1', [commentId])).rows[0], before)
+      })
+    })
 
     await t.test('selected source permits the owner and current Team viewer, but rejects another Task, workspace and nonmember', async () => {
       const f = await fixture(), snapshot = await checkpoint(f), elsewhere = await workspace()

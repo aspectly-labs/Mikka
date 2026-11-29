@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { WorkspaceReviewError, reviewBatchReceipt, taskReviewNativeRef } from '@mikka/protocol/coding-workspace-review'
 import { assertRetainedReviewBoard, withReviewTransaction, type RetainedReviewBoard, type ReviewActor, type ReviewScope } from './authority'
 import type { DiffDependencies } from './service'
-import { batchReceipt, frozenReviewBatch, nativeReviewBatch, readReviewBatch, type NativeReviewBatchRow, type ReviewBatchRow } from './batch-store'
+import { batchReceipt, frozenReviewBatch, nativeReviewBatch, readReviewBatch, type LegacyReviewBatchRow, type NativeReviewBatchRow, type ReviewBatchRow } from './batch-store'
 import { assertBatchSourceEvidence, assertNativeBatchSourceEvidence } from './batch-source-evidence'
 import { readDiffSnapshot } from './store'
 import { diffDigest } from './patch'
@@ -93,7 +93,7 @@ export async function readReviewDeliveryPage(tx: PoolClient, actor: ReviewActor,
       if (after.snapshotId !== snapshot.id || after.sourceVersion !== snapshot.revision.version || after.revision !== board.revision)
         throw new WorkspaceReviewError('workspace_review_conflict')
     }
-    const { rows } = await tx.query<ReviewBatchRow & { createdAt: Date }>(`SELECT * FROM coding_workspace_review_batches
+    const { rows } = await tx.query<LegacyReviewBatchRow & { createdAt: Date }>(`SELECT * FROM coding_workspace_review_batches
       WHERE "boardId"=$1 AND "userId"=$2 AND "snapshotId"=$3
         AND ($4::timestamptz IS NULL OR ("createdAt",id)<($4,$5::uuid))
       ORDER BY "createdAt" DESC,id DESC LIMIT 51`, [scope.boardId, actor.userId, snapshotId, after?.createdAt ?? null, after?.id ?? null])
