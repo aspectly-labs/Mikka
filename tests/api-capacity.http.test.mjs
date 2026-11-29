@@ -54,7 +54,7 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     limits: { ordinaryReadP95Ms: 200, ordinaryWriteP95Ms: 500, ordinaryTenantOfferedRps: 2 },
     permissionChecks: [], phases: [], violations: [], resourcesRetained: true, passed: false }
   const attempts = [], context = new AsyncLocalStorage(), wires = new WeakMap()
-  let scope, timer, sampling, currentPhase = 'prepare', activeHttp = 0, peakHttp = 0, failure, phaseState
+  let scope, timer, sampling, currentPhase = 'prepare', activeHttp = 0, peakHttp = 0, activeWire = 0, peakWire = 0, failure, phaseState
   let tenants, loadStarted = false, requestBoundReached = false, workloadAttempts = 0, appIdentity
   const violate = code => { if (!report.violations.includes(code)) report.violations.push(code) }
   const requestSignal = milliseconds => AbortSignal.any([t.signal, AbortSignal.timeout(milliseconds), ...(context.getStore()?.admission ? [context.getStore().admission.signal] : [])])
@@ -77,12 +77,14 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     const a = wires.get(request)
     if (!a) return
     a.sentAt = performance.now()
+    activeWire++; peakWire = Math.max(peakWire, activeWire)
     clearTimeout(a.admissionTimer)
   })
   const wireFinished = (request, endKind) => {
     const a = wires.get(request)
     if (!a || a.httpFinished !== undefined) return
     a.httpFinished = performance.now(); a.endKind = endKind; activeHttp--
+    if (a.sentAt !== undefined) activeWire--
   }
   subscribe('undici:request:trailers', ({ request }) => wireFinished(request, 'body-complete'))
   subscribe('undici:request:error', ({ request }) => wireFinished(request, 'transport-error'))
@@ -109,7 +111,7 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
       }
       assert.equal(stat[19], appIdentity.startTimeTicks, 'APP_RESOURCE_PID_REUSED')
     }
-    resourceLog.write(JSON.stringify({ at: new Date().toISOString(), phase: currentPhase, activeHttp, app,
+    resourceLog.write(JSON.stringify({ at: new Date().toISOString(), phase: currentPhase, activeCreatedRequests: activeHttp, activeWireRequests: activeWire, app,
       generator: { rssBytes: process.memoryUsage().rss, cpuMicros: process.cpuUsage() }, database: db, connections: rows.rows }) + '\n')
   }
   async function rpc(account, action, ...args) {
@@ -228,7 +230,7 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     return record
   }
   async function phase(name, tenants, concurrency, seconds) {
-    currentPhase = name; peakHttp = 0
+    currentPhase = name; peakHttp = 0; peakWire = 0
     const begin = performance.now(), deadline = begin + seconds * 1000, offset = attempts.length
     const state = { stop: t.signal.aborted || (name !== 'ordinary-recovery' && report.violations.length > 0) }; phaseState = state
     let scheduledB = 0
@@ -271,7 +273,7 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
       ordinary: { planned: seconds * 2, started: ordinary.length, wireStarted: ordinary.filter(r => r.wireStarted).length,
         bodyCompleted: ordinary.filter(r => r.endKind === 'body-complete').length, settled: ordinary.length,
         cancelledBeforeStart: seconds * 2 - scheduledB, cancelledAfterStart: ordinary.filter(r => ['GENERATOR_ADMISSION_WINDOW_MISSED', 'GENERATOR_WIRE_START_LATE', 'CAPACITY_CANCELLED'].includes(r.error)).length },
-      peakHttp, attempts: records.length,
+      peakCreatedRequests: peakHttp, peakWireRequests: peakWire, attempts: records.length,
       failed: records.filter(r => !r.success).length, stoppedEarly: state.stop, groups: [], passed: true }
     for (const tenant of ['A', 'B']) for (const op of ['workspace', 'search', 'detail', 'save']) {
       const selected = records.filter(r => r.tenant === tenant && r.op === op)
@@ -295,7 +297,7 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     if (logFailure) violate(`${name}:evidence_write_failed`)
     summary.passed = !state.stop && !report.violations.some(code => code.startsWith(`${name}:`))
     report.phases.push(summary)
-    console.log(`G11_PHASE ${JSON.stringify({ name, attempts: summary.attempts, failed: summary.failed, passed: summary.passed, peakHttp, durationMs: elapsed })}`)
+    console.log(`G11_PHASE ${JSON.stringify({ name, attempts: summary.attempts, failed: summary.failed, passed: summary.passed, peakCreatedRequests: peakHttp, peakWireRequests: peakWire, durationMs: elapsed })}`)
     phaseState = undefined
     return summary.passed
   }
@@ -327,12 +329,6 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
       }
       if (canAdvance && !report.violations.length) await phase('sustained-100', tenants, 100, 120)
     }
-    const external = await fetch(`${MVP_SERVICES}/observations`, { signal: requestSignal(5000) })
-    assert.equal(external.status, 200, 'FAKE_OBSERVATIONS_UNAVAILABLE')
-    const observed = await external.json()
-    assert.equal(observed.observations.length, 0, 'ORDINARY_API_TRIGGERED_PROVIDER_CALL')
-    assert.equal(observed.errors.length, 0, 'FAKE_EXTERNAL_SERVICE_FAILED')
-    report.fakeProviderCalls = 0
     report.passed = true
   } catch (error) { failure = error; report.failure = safeCode(error) }
   finally {
@@ -354,6 +350,14 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
         report.finalPersistence = 'exact-acknowledged-revisions'
       } catch (error) { failure ??= error; violate('after:persistence_failed') }
     }
+    try {
+      const external = await fetch(`${MVP_SERVICES}/observations`, { signal: requestSignal(5000) })
+      assert.equal(external.status, 200, 'FAKE_OBSERVATIONS_UNAVAILABLE')
+      const observed = await external.json()
+      assert.equal(observed.observations.length, 0, 'ORDINARY_API_TRIGGERED_PROVIDER_CALL')
+      assert.equal(observed.errors.length, 0, 'FAKE_EXTERNAL_SERVICE_FAILED')
+      report.fakeProviderCalls = 0
+    } catch (error) { failure ??= error; violate('after:provider_observation_failed') }
     clearInterval(timer)
     if (sampling) await sampling
     try { await resources() } catch { report.violations.push('FINAL_RESOURCE_OBSERVATION_FAILED') }
@@ -366,6 +370,7 @@ test('compiled ordinary APIs retain tenant isolation under finite capacity steps
     try { await Promise.all([finished(requestLog), finished(resourceLog)]) } catch { logFailure = true }
     await pool.end()
     report.finishedAt = new Date().toISOString(); report.totalAttempts = attempts.length; report.logFailure = logFailure
+    if (failure) report.failure ??= safeCode(failure)
     report.passed = report.passed && !failure && !logFailure && report.violations.length === 0
     const summaryFile = resolve(directory, 'summary.json')
     report.scenarioSha256 = createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex')
