@@ -63,7 +63,7 @@ def unpack(archive, destination, expected):
                 files[name] = tar.extractfile(member).read()
         proof = json.loads(files['proof/renderer-manifest.json'])
         require(proof['target'] == 'web' and proof['serverModules'] == [])
-        require(any(path.startswith('.hosted-ui/slots/') for path in proof['inputs']))
+        require(any(path.startswith(('.hosted-ui/slots/', '.hosted-ui/routes/', '.hosted-ui/features/', '.hosted-ui/shared/')) for path in proof['inputs']))
         html = files['site/index.html'].decode()
         shell_assets = re.findall(r'\b(?:src|href)=["\'](/mikka/[^"\']*)["\']', html)
         require(any(path.startswith('/mikka/assets/') for path in shell_assets))

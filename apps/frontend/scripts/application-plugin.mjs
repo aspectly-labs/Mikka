@@ -19,7 +19,9 @@ const virtualAction = '\0mikka:action:'
 export const desktopAliases = new Map([
   ['@/lib/auth-client', 'auth-client.ts'],
   ['@/lib/platform/open-settings', 'open-settings.ts'], ['@/lib/platform/client-config', 'client-config.ts'],
-  ['@/hooks/use-feature-availability', 'feature-availability.ts'], ['@hosted/web/hooks/use-feature-availability', 'feature-availability.ts'],
+  ['@/hooks/use-feature-availability', 'feature-availability.ts'],
+  ['@hosted/web/hooks/use-feature-availability', 'feature-availability.ts'],
+  ['@hosted/shared/hooks/use-feature-availability', 'feature-availability.ts'],
   ['@/lib/live/browser-runtime', 'live-runtime.ts'], ['@/lib/computer/request', 'computer-request.ts'], ['@novnc/novnc/lib/rfb.js', 'novnc.ts'],
 ])
 
@@ -126,7 +128,11 @@ export async function applicationPlugin(target, { deploymentId = '', overlay = u
       const resolved = await this.resolve(candidate, importer, { ...options, skipSelf: true })
       if (!resolved) return null
       const id = resolved.id.split('?')[0]
-      if (target === 'desktop' && !headless && id === resolve(overlay.dir, 'web/hooks/use-feature-availability.ts')
+      const isHostedFeatureAvailability = !headless && (
+        id === resolve(overlay.dir, 'web/hooks/use-feature-availability.ts')
+        || id === resolve(overlay.dir, 'shared/hooks/use-feature-availability.ts')
+      )
+      if (target === 'desktop' && isHostedFeatureAvailability
           && importer?.split('?')[0] !== resolve(renderer, 'feature-availability.ts')) {
         return bundlerResolved(resolve(renderer, 'feature-availability.ts'))
       }

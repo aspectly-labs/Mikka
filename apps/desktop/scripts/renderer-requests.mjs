@@ -69,7 +69,9 @@ function resolver(repository, overlay, aliases, overlayAliases, target) {
     const found = file(candidate)
     if (!found) return null
     // The desktop build swaps the official UI's feature hook for its own, and the web its RPC transport.
-    if (target === 'desktop' && found === join(overlay, 'web/hooks/use-feature-availability.ts') && importer !== join(renderer, 'feature-availability.ts')) return join(renderer, 'feature-availability.ts')
+    const isFeatureAvailability = found === join(overlay, 'web/hooks/use-feature-availability.ts')
+      || found === join(overlay, 'shared/hooks/use-feature-availability.ts')
+    if (target === 'desktop' && isFeatureAvailability && importer !== join(renderer, 'feature-availability.ts')) return join(renderer, 'feature-availability.ts')
     if (target === 'web' && found === join(renderer, 'rpc.ts') && importer !== join(repository, 'apps/frontend/src/web/rpc.ts')) return join(repository, 'apps/frontend/src/web/rpc.ts')
     return found
   }
