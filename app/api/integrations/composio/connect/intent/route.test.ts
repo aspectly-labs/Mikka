@@ -8,6 +8,7 @@ let composio: object | null = {}
 let verifierConfigured = true
 let accounts: { id: string; toolkit: { slug: string } }[] = []
 const catalogChecks: string[] = []
+const catalogVerifyArgs: unknown[] = []
 const intents: Record<string, unknown>[] = []
 
 const stub = (path: string, exports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports: exports })
@@ -19,7 +20,7 @@ stub('../../../../../../lib/composio.ts', { getComposio: () => composio })
 stub('../../../../../../lib/composio-config.ts', { isComposioCallbackVerifierConfigured: () => verifierConfigured })
 stub('../../../../../../lib/db/index.ts', { pool: {} })
 stub('../../../../../../lib/composio-pagination.ts', { listComposioPages: async () => accounts })
-stub('../../../../../../lib/plugins/catalog.ts', { assertCatalogToolkit: async (_lister: unknown, toolkit: string) => { catalogChecks.push(toolkit) }, composioToolkitLister: (c: unknown) => c })
+stub('../../../../../../lib/plugins/catalog.ts', { assertCatalogToolkit: async (_lister: unknown, toolkit: string, _kind?: unknown, verify?: unknown) => { catalogChecks.push(toolkit); catalogVerifyArgs.push(verify) }, composioToolkitLister: (c: unknown) => c, composioToolkitRetriever: () => () => Promise.resolve({}) })
 stub('../../../../../../lib/composio-connect-intent.ts', {
   composioLoopback,
   createComposioConnectIntent: async (_pool: unknown, intent: Record<string, unknown>) => { intents.push(intent); return { token: 'coi_' + 't'.repeat(43) } },
@@ -68,6 +69,7 @@ test('a fresh toolkit mint names the toolkit; a reconnect names its own account'
   assert.equal(fresh.headers.get('cache-control'), 'no-store')
   assert.deepEqual(intents[0], { userId: 'app-user', toolkit: 'gmail', replaceAccountId: null, ...loopback })
   assert.deepEqual(catalogChecks, ['gmail'])
+  assert.equal(typeof catalogVerifyArgs[0], 'function', '#1920: the admission check receives the detail retriever so a reduced bulk list cannot refuse a managed toolkit')
 
   setup()
   const reconnect = await post({ accountId: 'acct-mine', loopback })
