@@ -37,12 +37,16 @@ jobs:
       - name: Run Playwright CI image contract tests
         run: node --test deploy/playwright-ci/playwright-ci-image.test.mjs
       - name: Build and verify the Playwright CI container image offline
+        env:
+          # The PR's head commit (fetchable by SHA): its lockfile is what the baked workspace installs.
+          DEPS_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           docker build --platform linux/amd64 \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "com.mikka.playwright=1.64.1" \
             --label "com.mikka.node=24.22.1" \
             --label "com.mikka.pnpm=10.34.3" \
+            --build-arg "MIKKA_DEPS_SHA=$DEPS_SHA" \
             -t mikka-hosted-ui-ci:verify \
             deploy/playwright-ci
           bash deploy/playwright-ci/verify.sh mikka-hosted-ui-ci:verify
@@ -78,6 +82,7 @@ jobs:
             --label "com.mikka.playwright=1.64.1" \
             --label "com.mikka.node=24.22.1" \
             --label "com.mikka.pnpm=10.34.3" \
+            --build-arg "MIKKA_DEPS_SHA=$GITHUB_SHA" \
             -t mikka-hosted-ui-ci:publish \
             deploy/playwright-ci
           bash deploy/playwright-ci/verify.sh mikka-hosted-ui-ci:publish
