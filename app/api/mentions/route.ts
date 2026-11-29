@@ -41,7 +41,7 @@ async function handleGET(request: Request) {
     }
     if (type === 'bot') {
       const { rows } = await pool.query<{ id: string; name: string; publicRole: string }>(
-        `SELECT id,name,"publicRole" FROM bots WHERE "workspaceId"=$1 AND ($2='' OR name ILIKE $3 ESCAPE '\\' OR "slackAlias" ILIKE $3 ESCAPE '\\') ORDER BY name LIMIT 20`,
+        `SELECT id,name,"publicRole" FROM bots WHERE "workspaceId"=$1 AND "archivedAt" IS NULL AND ($2='' OR name ILIKE $3 ESCAPE '\\' OR alias ILIKE $3 ESCAPE '\\') ORDER BY name LIMIT 20`,
         [workspaceId, q, like])
       return RouteResponse.json({ type, items: rows.map(r => ({ type: 'bot', id: r.id, title: r.name, detail: r.publicRole || null })) }, { headers })
     }
