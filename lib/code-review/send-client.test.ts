@@ -103,7 +103,7 @@ test('native feedback rejects mixed source families and transplanted provider or
     { ...receipt, agent: { ...receipt.agent, delivery: { ...receipt.agent.delivery!, headSha: 'd'.repeat(40) } } },
     { ...receipt, reviewRef: submission().reviewRef },
   ]) {
-    const before = peer.calls.length
+    const before: number = peer.calls.length
     peer.answer(200, body)
     await assert.rejects(sendToAgent(taskId, input), ReviewRequestError)
     assert.equal(peer.calls.length, before + 1)

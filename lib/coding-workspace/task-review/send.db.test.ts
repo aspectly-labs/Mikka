@@ -7,14 +7,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { mock, type TestContext } from 'node:test'
 import { promisify } from 'node:util'
-import { Pool } from 'pg'
+import { Pool, type PoolClient } from 'pg'
 import { observePoolCommits } from '../../db/commit-effects'
 import { z } from 'zod'
 import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspaceReadReceipt, type RunWorktreeIdentity, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { checkpointReviewEvidence, reviewBatchReceipt, taskReviewNativeRef, WorkspaceReviewError, type DiffFilePatch, type DiffSnapshot,
-  type ReviewBatchReceipt, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
+  type ReviewBatchReceipt, type TaskNativeReviewSubmission, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
 import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
 import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
 import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
@@ -26,7 +26,7 @@ import { admitRepositoryTask } from '../../repository-admission'
 import type { ReviewActor } from '../diff/authority'
 import type { ReviewBatchRow } from '../diff/batch-store'
 import type { TaskReviewHttpInput } from './http'
-import type { ReviewSubmission } from '../../code-review/contract'
+import type { NativeReviewSubmission, ReviewSubmission } from '../../code-review/contract'
 
 const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(disposableDatabase(process.env, url), E2E_DB_RULE)
@@ -99,7 +99,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     const { validateWorkspaceReceipt } = await import('../receipt')
     const { secretMaskerFor } = await import('../../secrets/runtime')
     const requests = await import('../requests')
-    type Source = { identity: RunWorktreeIdentity; entry: JournalEntry; repository: string; reads: number }
+    type Source = { identity: RunWorktreeIdentity; entry: JournalEntry; repository: string; reads: number; afterRead?: () => Promise<void> }
     const sources = new Map<string, Source>()
     const upstream: typeof requests.requestWorkspaceRead = async (database, membership, actor, runId, repoId, request, signal) => {
       signal?.throwIfAborted()
@@ -115,6 +115,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const result = validateWorkspaceReceipt(request, current.identity, receipt, mask)
       assert.ok(result, 'the actual daemon identity, Git manifest and proof validator must succeed')
       source.reads++
+      await source.afterRead?.()
       signal?.throwIfAborted()
       return result
     }
@@ -131,6 +132,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     const { sendTaskReview } = await import('./send')
     const { TaskReviewDenied } = await import('./http')
     const { POST: sendHttp } = await import('../../../app/api/tasks/[taskId]/review/send/route')
+    const { GET: readHttp } = await import('../../../app/api/tasks/[taskId]/review/route')
     const { sendToAgent, ReviewRequestError } = await import('../../code-review/client')
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
     const git = async (cwd: string, ...args: string[]) => (await execute('git', ['-C', cwd,
@@ -246,7 +248,9 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       type Inline = { id: string; pull_request_review_id: string; user: { id: string }; pull_request_url: string; body: string;
         path: string; side: string; start_side: string | null; original_line: number; original_start_line: number | null;
         original_commit_id: string; in_reply_to_id: null }
-      const state = { throwAfterPost: false, visible: true, mutationStatus: 200,
+      const state = { throwAfterPost: false, visible: true, mutationStatus: 200, headSha, baseSha,
+        sourceFault: 'none' as 'none' | 'incomplete-files' | 'duplicate-file' | 'truncated-tree' | 'bad-blob' | 'missing-patch',
+        checkStatus: 'failure' as 'failure' | 'success', checkIncomplete: false,
         mutationBody: { message: 'Fixture mutation refused' } as Record<string, unknown>, pullAuthorId: undefined as string | undefined,
         mutationBodyMode: 'json' as 'json' | 'empty' | 'broken',
         inline: [] as Inline[], receipt: null as Record<string, unknown> | null,
@@ -267,25 +271,36 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         if (method === 'GET' && target.pathname === `${apiPath}/pulls/${pullNumber}`)
           return Response.json({ number: pullNumber, html_url: pullUrl, state: 'open', merged: false, changed_files: files.length,
             ...(state.pullAuthorId ? { user: { id: state.pullAuthorId } } : {}),
-            base: { sha: baseSha, repo: { id: repositoryId, full_name: fullName } }, head: { sha: headSha } })
+            base: { sha: state.baseSha, repo: { id: repositoryId, full_name: fullName } }, head: { sha: state.headSha } })
         if (method === 'GET' && target.pathname === `${apiPath}/compare/${baseSha}...${headSha}`)
           return Response.json({ base_commit: { sha: baseSha }, merge_base_commit: { sha: baseSha } })
-        if (method === 'GET' && target.pathname === `${apiPath}/pulls/${pullNumber}/files`)
-          return Response.json(files.map(file => ({ filename: file.path, status: 'modified', sha: gitBlobHash(file.after, headSha),
-            additions: 1, deletions: 1, patch: file.patch })))
+        if (method === 'GET' && target.pathname === `${apiPath}/pulls/${pullNumber}/files`) {
+          const selected = state.sourceFault === 'incomplete-files' ? files.slice(0, 1)
+            : state.sourceFault === 'duplicate-file' ? [files[0]!, files[0]!] : files
+          return Response.json(selected.map(file => ({ filename: file.path, status: 'modified', sha: gitBlobHash(file.after, headSha),
+            additions: 1, deletions: 1, ...(state.sourceFault === 'missing-patch' ? {} : { patch: file.patch }) })))
+        }
         for (const side of ['before', 'after'] as const) {
           const commit = side === 'before' ? baseSha : headSha, tree = side === 'before' ? baseTree : headTree
           if (method === 'GET' && target.pathname === `${apiPath}/git/commits/${commit}`)
             return Response.json({ sha: commit, tree: { sha: tree } })
           if (method === 'GET' && target.pathname === `${apiPath}/git/trees/${tree}`)
-            return Response.json({ sha: tree, truncated: false, tree: files.map(file => ({ path: file.path, type: 'blob',
+            return Response.json({ sha: tree, truncated: state.sourceFault === 'truncated-tree', tree: files.map(file => ({ path: file.path, type: 'blob',
               mode: '100644', sha: gitBlobHash(file[side], headSha), size: file[side].length })) })
           for (const file of files) {
             const bytes = file[side], sha = gitBlobHash(bytes, headSha)
             if (method === 'GET' && target.pathname === `${apiPath}/git/blobs/${sha}`)
-              return Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') })
+              return Response.json({ sha, size: bytes.length, encoding: 'base64', content: state.sourceFault === 'bad-blob'
+                ? Buffer.from('not the retained Git blob').toString('base64') : bytes.toString('base64') })
           }
         }
+        if (method === 'GET' && target.pathname === `${apiPath}/commits/${headSha}/check-suites`) return Response.json({ total_count: 1 })
+        if (method === 'GET' && target.pathname === `${apiPath}/commits/${headSha}/check-runs`)
+          return Response.json({ total_count: state.checkIncomplete ? 2 : 1, check_runs: [{ id: '9007199254741041', head_sha: headSha,
+            name: 'Full native validation', status: 'completed', conclusion: state.checkStatus, completed_at: '2026-11-29T00:00:00Z',
+            output: { title: 'Retained failure', summary: 'Complete native check finding.', text: null } }] })
+        if (method === 'GET' && target.pathname === `${apiPath}/commits/${headSha}/status`)
+          return Response.json({ sha: headSha, total_count: 0, repository: { id: repositoryId, full_name: fullName }, statuses: [] })
         if (method === 'POST' && target.pathname === `${apiPath}/pulls/${pullNumber}/reviews`) {
           await state.beforePost?.(); assert.ok(payload && Array.isArray(payload.comments))
           if (state.mutationStatus !== 200) {
@@ -346,7 +361,7 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const submission = (change: Partial<TaskReviewSubmission> = {}): TaskReviewSubmission => { assert.ok(snapshot); return { reviewRef: reference(snapshot),
         comments: [{ path: 'alpha.txt', line: 1, side: 'new', body: '保留完整边界；please fix this changed line.' }],
         note: '请结合这条反馈继续原 Task，保留原分支。', attachedChecks: [], idempotencyKey: randomUUID(), ...change } }
-      const nativeSubmission = (change: Record<string, unknown> = {}) => {
+      const nativeSubmission = (change: Partial<TaskNativeReviewSubmission> = {}): TaskNativeReviewSubmission => {
         assert.ok(nativeRef && sourceVersion)
         return { nativeRef, sourceVersion, comments: [{ path: 'alpha.txt', line: 1, side: 'new', body: 'Native feedback without an archive.' }],
           note: 'Continue the original Task with this complete native source.', attachedChecks: [], idempotencyKey: randomUUID(), ...change }
@@ -384,6 +399,8 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     type Fixture = Awaited<ReturnType<typeof fixture>>
     const clientSubmission = (input: TaskReviewSubmission): ReviewSubmission => ({ ...input,
       comments: input.comments.map((comment, index) => ({ id: 'local-' + index, ...comment })) })
+    const nativeClientSubmission = (input: TaskNativeReviewSubmission): NativeReviewSubmission => ({ ...input,
+      comments: input.comments.map((comment, index) => ({ id: 'local-native-' + index, ...comment })) })
     /** A real socket enters the exported production POST, request scope,
      * BetterAuth and PG. Only the HTTP bridge and external GitHub are fixtures;
      * this is source-route integration, not a compiled application listener. */
@@ -398,18 +415,21 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const server = createServer((incoming, outgoing) => {
         const owner = (async () => {
           try {
-            assert.equal(incoming.url, `/api/tasks/${f.taskId}/review/send`)
+            assert.ok(incoming.url?.startsWith(`/api/tasks/${f.taskId}/review`))
+            const method = incoming.method ?? 'GET'
+            assert.ok(method === 'GET' || method === 'POST')
+            if (method === 'POST') assert.equal(incoming.url, `/api/tasks/${f.taskId}/review/send`)
             const chunks: Buffer[] = []
             for await (const chunk of incoming) chunks.push(Buffer.from(chunk))
             const body = Buffer.concat(chunks).toString(), headers = new Headers(), abort = new AbortController()
             for (const [key, value] of Object.entries(incoming.headers))
               if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(',') : value)
             outgoing.once('close', () => { if (!outgoing.writableEnded) abort.abort() })
-            const request = new Request('http://127.0.0.1:3199' + incoming.url, { method: 'POST', headers, body, signal: abort.signal })
-            const response = await runRequestScope(createRequestScope(request), () => sendHttp(request,
+            const request = new Request('http://127.0.0.1:3199' + incoming.url, { method, headers, ...(method === 'POST' ? { body } : {}), signal: abort.signal })
+            const response = await runRequestScope(createRequestScope(request), () => (method === 'POST' ? sendHttp : readHttp)(request,
               { params: Promise.resolve({ taskId: f.taskId }) }))
             const text = await response.text()
-            wire.push({ input: JSON.parse(body), status: response.status, body: JSON.parse(text) })
+            wire.push({ input: body ? JSON.parse(body) : null, status: response.status, body: JSON.parse(text) })
             assert.equal(response.headers.get('cache-control'), 'private, no-store')
             if (state.loseResponse) { outgoing.destroy(); return }
             outgoing.writeHead(response.status, Object.fromEntries(response.headers)); outgoing.end(text)
@@ -444,6 +464,35 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       for (const key of ['comments', 'batches', 'plans', 'receipts', 'messages', 'children', 'operations'] as const)
         assert.equal(saved[key].length, 0, key + ' must stay empty')
       assert.equal(saved.revision, 0); assert.equal(f.posts().length, 0)
+    }
+    /** Lose only the acknowledged result of a real APP COMMIT. PostgreSQL
+     * executes every statement; a separate pool read proves durable facts.
+     * This is the existing transaction seam, not a simulated SQL success. */
+    function loseCommitAcknowledgement(context: TestContext, matches: (text: string, values: unknown[]) => boolean) {
+      const originals = new Map<PoolClient, PoolClient['query']>(), armed = new WeakSet<PoolClient>()
+      const failure = new Error('Fixture lost the result of an acknowledged PostgreSQL COMMIT')
+      let lost = 0
+      const attach = (client: PoolClient) => {
+        if (originals.has(client)) return
+        const original = client.query
+        originals.set(client, original)
+        ;(client as { query: unknown }).query = (...args: unknown[]) => {
+          const first = args[0], text = typeof first === 'string' ? first : (first as { text?: unknown } | null)?.text
+          const values = Array.isArray(args[1]) ? args[1] : []
+          if (typeof text === 'string' && matches(text, values)) armed.add(client)
+          if (typeof text === 'string' && /^\s*(?:begin|rollback)\b/i.test(text)) armed.delete(client)
+          const pending: unknown = Reflect.apply(original, client, args)
+          if (typeof text !== 'string' || !/^\s*COMMIT\s*;?\s*$/i.test(text) || !armed.has(client) || lost) return pending
+          assert.ok(pending instanceof Promise, 'the actual domain COMMIT uses its promise result')
+          return pending.then(result => {
+            assert.equal((result as { command: string }).command, 'COMMIT')
+            lost++; armed.delete(client); throw failure
+          })
+        }
+      }
+      pool.on('acquire', attach)
+      context.after(() => { pool.off('acquire', attach); for (const [client, original] of originals) client.query = original })
+      return { failure, lost: () => lost }
     }
     async function oneMessage(f: Fixture, result: Awaited<ReturnType<Fixture['send']>>, input: TaskReviewSubmission) {
       assert.equal(result.status, 200); assert.equal(result.body.state, 'sent')
@@ -494,6 +543,185 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.equal(saved.children.length, 0); assert.ok(f.source.reads > 0)
       assert.equal(bridge.wire.length, 1); assert.deepEqual(bridge.wire[0]!.input, input)
       assert.ok(f.providerRequests().some(call => call.pathname.startsWith(`${apiPath}/git/blobs/`)))
+      const calls = f.providerRequests().length, before = await f.rows()
+      const query = { nativeRef: JSON.stringify(input.nativeRef), sourceVersion: input.sourceVersion }
+      const history = async (selection: Record<string, string>) => {
+        const response = await fetch(`/api/tasks/${f.taskId}/review?` + new URLSearchParams({ ...query, ...selection }))
+        assert.equal(response.status, 200, await response.clone().text())
+        const result = await response.json(); assert.equal(result.readOnly, true); return result
+      }
+      const sent = await history({ history: 'send', submissionId: body.submissionId })
+      assert.equal(sent.submissionId, body.submissionId); assert.equal(sent.agent.batchId, body.agent.batchId)
+      assert.equal(sent.github.batchId, body.github.batchId); assert.equal(sent.messageId, body.messageId)
+      const deliveries = await history({ history: 'deliveries' })
+      assert.deepEqual(deliveries.batches.map((item: ReviewBatchReceipt) => item.batchId).sort(), [body.agent.batchId, body.github.batchId].sort())
+      const comments = await history({ history: 'comments', path: 'alpha.txt' })
+      assert.equal(comments.comments.length, 1); assert.equal(comments.comments[0].body, input.comments[0]!.body)
+      assert.equal(comments.comments[0].anchor.version, 2); assert.equal(comments.comments[0].anchor.sourceVersion, input.sourceVersion)
+      assert.deepEqual(await f.rows(), before); assert.equal(f.providerRequests().length, calls, 'retained GET readers do no provider I/O')
+    })
+
+    await t.test('native client exact replay and reordered semantic aliases retain one canonical parent and two children', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission({ comments: [
+        { path: 'alpha.txt', line: 1, side: 'new', body: 'Alpha finding.' }, { path: 'beta.txt', line: 1, side: 'old', body: 'Beta old-side finding.' },
+      ] })
+      await clientHttp(t, f)
+      const first = await sendToAgent(f.taskId, nativeClientSubmission(input))
+      assert.equal(first.kind, 'sent'); if (first.kind !== 'sent') assert.fail('The native client must retain the real successful receipt')
+      const canonical = first.receipt, before = await f.rows(), reads = f.source.reads
+      const exact = await sendToAgent(f.taskId, nativeClientSubmission(input), canonical)
+      assert.deepEqual(exact, first)
+      const alias = await sendToAgent(f.taskId, nativeClientSubmission({ ...input, comments: [...input.comments].reverse(), idempotencyKey: randomUUID() }), canonical)
+      assert.deepEqual(alias, first)
+      await assert.rejects(sendToAgent(f.taskId, nativeClientSubmission({ ...input, note: 'different under the old key' })), ReviewRequestError)
+      const saved = await f.rows()
+      assert.equal(saved.plans.length, 2); assert.equal(saved.batches.length, 2); assert.equal(saved.messages.length, 1)
+      assert.equal(saved.comments.length, 0); assert.equal(f.posts().length, 1); assert.equal(f.source.reads, reads)
+      assert.deepEqual(saved.batches, before.batches); assert.deepEqual(saved.messages, before.messages)
+      assert.ok(saved.plans.every(row => row.response.id === canonical.submissionId))
+    })
+
+    await t.test('concurrent native submissions share the original canonical children and effect identities', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      const results = await Promise.all([f.send(input), f.send({ ...input, idempotencyKey: randomUUID() })])
+      assert.equal(results[0]!.body.submissionId, results[1]!.body.submissionId)
+      assert.equal(results[0]!.body.agent.batchId, results[1]!.body.agent.batchId)
+      const final = await f.send(input), saved = await f.rows()
+      assert.equal(final.body.state, 'sent'); assert.equal(saved.messages.length, 1); assert.equal(saved.batches.length, 2)
+      assert.equal(saved.plans.length, 2); assert.equal(saved.comments.length, 0); assert.equal(f.posts().length, 1)
+    })
+
+    for (const fault of ['incomplete-files', 'duplicate-file', 'truncated-tree', 'bad-blob', 'missing-patch'] as const)
+      await t.test(`native ${fault} provider evidence fails before any durable preparation or effect`, async t => {
+        const f = await fixture(t, { native: true, http: true }); f.state.sourceFault = fault
+        await assert.rejects(() => f.send(f.nativeSubmission()), error => error instanceof WorkspaceReviewError || error instanceof CodingWorkspaceError)
+        await noPreparation(f); assert.equal(f.source.reads, 0)
+      })
+
+    await t.test('native frozen source, geometry and caller identity remain mandatory before prepare', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      for (const changed of [
+        { ...input, sourceVersion: '0'.repeat(64) },
+        { ...input, nativeRef: { ...input.nativeRef, headSha: 'a'.repeat(40) } },
+        { ...input, nativeRef: { ...input.nativeRef, baseSha: 'a'.repeat(40) } },
+      ]) await assert.rejects(() => f.send(changed), code('workspace_snapshot_outdated'))
+      await assert.rejects(() => f.send({ ...input, nativeRef: { ...input.nativeRef, repoId: randomUUID() } }), code('workspace_not_found'))
+      await assert.rejects(() => f.send({ ...input, comments: [{ ...input.comments[0]!, line: 99 }] }), code('workspace_review_anchor_invalid'))
+      await assert.rejects(() => f.send(input, f.viewer), error => error instanceof TaskReviewDenied && error.reason === 'not_owner_send')
+      await pool.query('UPDATE "session" SET "expiresAt"=now()-interval \'1 second\' WHERE id=$1', [f.owner.sessionId])
+      await assert.rejects(() => f.send(input), code('workspace_not_found'))
+      await noPreparation(f)
+    })
+
+    await t.test('native selected failed Checks freeze current same-head provider evidence in both deliveries', async t => {
+      const f = await fixture(t, { native: true, http: true }), id = `github-native-check:${repositoryId}:${f.headSha}:check_run:9007199254741041`
+      const result = await f.send(f.nativeSubmission({ attachedChecks: [id] }))
+      assert.equal(result.body.state, 'sent')
+      const saved = await f.rows(), agent = saved.batches.find(row => row.destination === 'agent')!
+      assert.deepEqual(agent.input.agent!.failedCheckRefs, [id])
+      assert.equal(agent.input.agent!.failedChecks?.[0]?.headSha, f.headSha)
+      assert.match(agent.input.agent!.failedChecks![0]!.logExcerpt, /Complete native check finding/)
+      assert.match(String(f.posts()[0]!.body!.body), /Complete native check finding/)
+      assert.equal(f.posts().length, 1); assert.equal(saved.messages.length, 1)
+    })
+
+    for (const fault of ['foreign', 'duplicate', 'passed', 'incomplete'] as const)
+      await t.test(`native ${fault} selected Check cannot be omitted from a new send`, async t => {
+        const f = await fixture(t, { native: true, http: true }), id = `github-native-check:${repositoryId}:${f.headSha}:check_run:9007199254741041`
+        if (fault === 'passed') f.state.checkStatus = 'success'
+        if (fault === 'incomplete') f.state.checkIncomplete = true
+        const checks = fault === 'foreign' ? [id.replace(repositoryId, '2')] : fault === 'duplicate' ? [id, id] : [id]
+        await assert.rejects(() => f.send(f.nativeSubmission({ attachedChecks: checks })), error => error instanceof WorkspaceReviewError || error instanceof CodingWorkspaceError)
+        await noPreparation(f)
+      })
+
+    await t.test('native fifty short comments keep their complete original bodies within the existing byte budgets', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission({ note: '', comments: Array.from({ length: 50 }, (_, index) =>
+        ({ path: 'alpha.txt', line: 1, side: 'new', body: String(index) })) })
+      const result = await f.send(input); assert.equal(result.body.state, 'sent')
+      const saved = await f.rows(), agent = saved.batches.find(row => row.destination === 'agent')!
+      assert.equal(agent.input.agent!.comments.length, 50); assert.equal(f.state.inline.length, 50)
+      for (const comment of input.comments) assert.ok(agent.input.agent!.comments.some(retained => retained.body === comment.body))
+      const sizes = (await pool.query('SELECT destination,octet_length(input::text) AS bytes FROM coding_workspace_review_batches WHERE "boardId"=$1 ORDER BY destination', [f.scope.boardId])).rows
+      for (const row of sizes) assert.ok(row.bytes <= 32_768)
+      assert.ok(agent.input.agent!.text.length <= 10_000); t.diagnostic(JSON.stringify({ boundary: 'native-fifty-comments', sizes, textLength: agent.input.agent!.text.length }))
+    })
+
+    for (const failure of ['github-child', 'parent-commit'] as const)
+      await t.test(`native ${failure} SQL fault rolls back the real parent and both v2 children`, async t => {
+        const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+        const name = 'native_send_fault_' + randomUUID().replaceAll('-', ''), table = failure === 'github-child'
+          ? 'coding_workspace_review_batches' : 'coding_workspace_review_receipts'
+        await pool.query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW."boardId"='${f.scope.boardId}' AND ${failure === 'github-child' ? "NEW.destination='github'" : "NEW.action='task_send'"} THEN
+            RAISE EXCEPTION 'task_send_prepare_fixture' USING ERRCODE='P0001'; END IF; RETURN NEW; END $$`)
+        await pool.query(failure === 'parent-commit'
+          ? `CREATE CONSTRAINT TRIGGER ${name} AFTER INSERT ON ${table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${name}()`
+          : `CREATE TRIGGER ${name} BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION ${name}()`)
+        try { await assert.rejects(() => f.send(input), sqlFault); await noPreparation(f) }
+        finally { await pool.query(`DROP TRIGGER ${name} ON ${table}`); await pool.query(`DROP FUNCTION ${name}()`) }
+        assert.equal((await f.send(input)).body.state, 'sent'); assert.equal(f.posts().length, 1)
+      })
+
+    await t.test('native prepare COMMIT acknowledgement loss preserves the real canonical IDs for explicit recovery', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      const loss = loseCommitAcknowledgement(t, (text, values) => text.includes('INSERT INTO coding_workspace_review_receipts')
+        && text.includes("'task_send'") && values[0] === f.scope.boardId)
+      await assert.rejects(() => f.send(input), error => error === loss.failure)
+      assert.equal(loss.lost(), 1)
+      const committed = await f.rows()
+      assert.equal(committed.plans.length, 1); assert.equal(committed.batches.length, 2); assert.equal(committed.receipts.length, 3)
+      assert.ok(committed.batches.every(row => row.state === 'prepared')); assert.equal(committed.messages.length, 0); assert.equal(f.posts().length, 0)
+      const recovered = await f.send(input), saved = await f.rows()
+      assert.equal(recovered.body.state, 'sent'); assert.equal(recovered.body.submissionId, committed.plans[0]!.response.id)
+      assert.equal(recovered.body.agent.batchId, committed.plans[0]!.response.agent.batchId)
+      assert.equal(recovered.body.github!.batchId, committed.plans[0]!.response.github!.batchId)
+      assert.equal(saved.batches.length, 2); assert.equal(saved.plans.length, 1); assert.equal(saved.messages.length, 1); assert.equal(f.posts().length, 1)
+    })
+
+    await t.test('native Agent COMMIT acknowledgement loss reads the accepted original message without re-dispatch', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      const loss = loseCommitAcknowledgement(t, (text, values) => text.includes('UPDATE coding_workspace_review_batches SET state=')
+        && values[1] === 'accepted' && typeof values[2] === 'object' && values[2] !== null
+        && 'destination' in values[2] && values[2].destination === 'agent')
+      const first = await f.send(input)
+      assert.equal(loss.lost(), 1); assert.equal(first.body.agent.state, 'accepted'); assert.equal(first.body.github!.state, 'accepted')
+      const saved = await f.rows(), posts = f.posts().length, reads = f.source.reads
+      assert.equal(saved.messages.length, 1); assert.equal(saved.messages[0]!.id, first.body.agent.delivery!.messageId)
+      const replay = await f.send(input)
+      assert.equal(replay.body.state, 'sent'); assert.equal(replay.body.messageId, saved.messages[0]!.id)
+      assert.deepEqual(await f.rows(), saved); assert.equal(f.posts().length, posts); assert.equal(f.source.reads, reads)
+    })
+
+    await t.test('native lost provider body reconciles the old frozen review after PR movement without another POST', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      f.state.throwAfterPost = true; f.state.visible = false
+      const first = await f.send(input)
+      assert.equal(first.body.state, 'pending'); assert.equal(first.body.github!.state, 'uncertain'); assert.equal(f.posts().length, 1)
+      const frozen = await f.rows(), oldReceipt = structuredClone(f.state.receipt), oldInline = structuredClone(f.state.inline)
+      f.state.headSha = 'e'.repeat(40)
+      assert.equal((await f.send(input)).body.state, 'pending', 'negative readback remains unknown after the PR moves')
+      f.state.visible = true; assert.ok(f.state.receipt)
+      f.state.receipt.body = 'Wrong marker'
+      assert.equal((await f.send(input)).body.state, 'pending')
+      f.state.receipt = oldReceipt; f.state.inline[0]!.original_line = 99
+      assert.equal((await f.send(input)).body.state, 'pending', 'incomplete inline evidence is not permission to resend')
+      f.state.inline = oldInline
+      const recovered = await f.send({ ...input, idempotencyKey: randomUUID() }), saved = await f.rows()
+      assert.equal(recovered.body.state, 'partial'); assert.equal(recovered.body.github!.state, 'accepted')
+      assert.equal(recovered.body.github!.delivery!.headSha, input.nativeRef.headSha)
+      assert.equal(recovered.body.agent.state, 'rejected'); assert.equal(recovered.body.agent.reason, 'workspace_snapshot_outdated')
+      assert.equal(recovered.body.submissionId, first.body.submissionId); assert.equal(recovered.body.github!.batchId, first.body.github!.batchId)
+      assert.equal(saved.batches.length, frozen.batches.length); assert.equal(saved.messages.length, 0); assert.equal(saved.children.length, 0)
+      assert.equal(f.posts().length, 1); assert.equal(f.source.reads, 0)
+    })
+
+    await t.test('native accepted GitHub review followed by actual worktree drift is partial with no Agent effect', async t => {
+      const f = await fixture(t, { native: true, http: true })
+      f.state.afterPost = () => writeFile(join(f.worktree, 'alpha.txt'), 'newer unreviewed work\n')
+      const result = await f.send(f.nativeSubmission()), saved = await f.rows()
+      assert.equal(result.body.state, 'partial'); assert.equal(result.body.github!.state, 'accepted'); assert.equal(result.body.agent.state, 'rejected')
+      assert.equal(saved.messages.length, 0); assert.equal(saved.children.length, 0); assert.equal(f.posts().length, 1); assert.ok(f.source.reads > 0)
     })
 
     await t.test('one checkpoint comment and note become exactly one real owner message and durable send plan', async t => {
