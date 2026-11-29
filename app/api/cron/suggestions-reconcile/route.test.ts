@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict'
-import { after, before, beforeEach, mock, test } from 'node:test'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
+import { context, propagation, trace, type Attributes } from '@opentelemetry/api'
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
+import { createApiHandler } from '@/apps/api/src/application'
+import { beginRequestTrace } from '@/apps/api/runtime/request-trace'
+import { createTracerProvider, SafeExporter } from '@/lib/tracing/node'
+import { decodeOtlp } from '@/tests/mvp/trace-collector.mjs'
 import type { ReconcileResult } from '@/lib/suggestions/reconcile'
 
 const originalSecret = process.env.CRON_SECRET
@@ -11,16 +19,70 @@ const sweepResult = () => ({ enabled: true, scopes: 2, observed: 3, failed: 0, d
 const sweep = mock.fn(async (_options: { deadline: number }) => sweepResult())
 mock.module(new URL('../../../../lib/factory/monitor-cron.ts', import.meta.url).href, { namedExports: { runFactoryMonitorCron: sweep } })
 let GET: typeof import('./route')['GET']
-before(async () => { ({ GET } = await import('./route')) })
+let app: ReturnType<typeof createApiHandler>
+let provider: ReturnType<typeof createTracerProvider> | undefined
+const exported: ReturnType<typeof decodeOtlp> = []
+const wire: Buffer[] = []
+const disposed: Promise<void>[] = []
+let malformed = 0
+const collector = createServer(async (request, response) => {
+  try {
+    assert.equal(request.method, 'POST')
+    assert.equal(request.url, '/i/v1/traces')
+    const chunks: Buffer[] = []
+    let size = 0
+    for await (const chunk of request) {
+      const bytes = Buffer.from(chunk)
+      size += bytes.length
+      assert.ok(size <= 1_000_000)
+      chunks.push(bytes)
+    }
+    const bytes = Buffer.concat(chunks)
+    wire.push(bytes)
+    exported.push(...decodeOtlp(bytes, 'traces'))
+    response.writeHead(200, { 'content-type': 'application/x-protobuf' })
+    response.end(Buffer.alloc(0))
+  } catch {
+    malformed++
+    response.writeHead(400)
+    response.end('invalid fixture export')
+  }
+})
+before(async () => {
+  await new Promise<void>((resolve, reject) => { collector.once('error', reject); collector.listen(0, '127.0.0.1', resolve) })
+  const port = (collector.address() as AddressInfo).port
+  provider = createTracerProvider({
+    exporter: new SafeExporter(new OTLPTraceExporter({ url: `http://127.0.0.1:${port}/i/v1/traces`, timeoutMillis: 1_000 })),
+    sampleRate: 1, environment: 'dev', serverless: false,
+  })
+  provider.register()
+  ;({ GET } = await import('./route'))
+  app = createApiHandler([{
+    path: '/mikka/api/cron/suggestions-reconcile', template: '/api/cron/suggestions-reconcile',
+    source: 'app/api/cron/suggestions-reconcile/route.ts', methods: ['GET'], load: async () => ({ GET }),
+  }], (request, route) => {
+    const done = Promise.withResolvers<void>()
+    disposed.push(done.promise)
+    const active = beginRequestTrace(request, route)
+    return { ...active, finish(status, error) { try { active.finish(status, error) } finally { done.resolve() } } }
+  })
+})
 beforeEach(() => {
   reconcile.mock.mockImplementation(async () => result())
   reconcile.mock.resetCalls()
   sweep.mock.mockImplementation(async () => sweepResult())
   sweep.mock.resetCalls()
+  exported.length = 0; wire.length = 0; disposed.length = 0; malformed = 0
 })
-after(() => {
-  if (originalSecret === undefined) delete process.env.CRON_SECRET
-  else process.env.CRON_SECRET = originalSecret
+afterEach(async () => { await provider?.forceFlush() })
+after(async () => {
+  try { await provider?.shutdown() } finally {
+    collector.closeAllConnections()
+    if (collector.listening) await new Promise<void>(resolve => collector.close(() => resolve()))
+    trace.disable(); context.disable(); propagation.disable()
+    if (originalSecret === undefined) delete process.env.CRON_SECRET
+    else process.env.CRON_SECRET = originalSecret
+  }
 })
 
 test('missing cron configuration returns 503 without accessing GitHub', async () => {
@@ -157,4 +219,158 @@ test('a disabled Factory sweep leaves the status to the backfill', async () => {
   sweep.mock.mockImplementation(async () => ({ enabled: false, scopes: 0, observed: 0, failed: 0, deferred: 0 }))
   const response = await GET(request())
   assert.equal(response.status, 200)
+})
+
+const prefix = 'mikka.cron.suggestions_reconcile.'
+type DiagnosticCase = {
+  name: string
+  suggestions?: ReconcileResult
+  suggestionsThrows?: boolean
+  factory?: ReturnType<typeof sweepResult>
+  factoryThrows?: boolean
+  status: number
+  expected: Record<string, string | number | boolean>
+}
+const successfulDiagnostics = {
+  result: 'ok', suggestions_settlement: 'fulfilled', suggestions_failed: false,
+  github_configured: true, github_errors: 0, factory_settlement: 'fulfilled',
+  factory_enabled: true, factory_failed: 0, other_source_failed: false,
+}
+const diagnostics: DiagnosticCase[] = [
+  { name: 'successful work', status: 200, expected: successfulDiagnostics },
+  { name: 'no due work', suggestions: { ...result(), people: 0, read: {}, deferred: 0, github: { configured: true, scanned: 0, failed: 0, redelivered: 0, errors: 0 } }, factory: { enabled: true, scopes: 0, observed: 0, failed: 0, deferred: 0 }, status: 200, expected: successfulDiagnostics },
+  { name: 'unconfigured GitHub', suggestions: { ...result(), github: { ...result().github!, configured: false } }, status: 503, expected: { ...successfulDiagnostics, result: 'unconfigured', github_configured: false } },
+  { name: 'missing GitHub result', suggestions: { ...result(), github: null }, status: 503, expected: { result: 'unconfigured', suggestions_settlement: 'fulfilled', suggestions_failed: false, other_source_failed: false, factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0 } },
+  { name: 'GitHub partial delivery', suggestions: { ...result(), github: { ...result().github!, errors: 1 } }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', github_errors: 1 } },
+  ...(['github', 'composio', 'gmail', 'notion'] as const).map(source => ({
+    name: `${source} failure bucket`, suggestions: { ...result(), failed: { [source]: 2 } }, status: 502,
+    expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, [`failed_${source}`]: 2 },
+  })),
+  { name: 'an unrecognized source without its name', suggestions: { ...result(), failed: { PRIVATE_SOURCE_NAME: 1 } }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, other_source_failed: true } },
+  { name: 'reconnect and deferred work', suggestions: { ...result(), reconnect: { notion: 1 }, deferred: 4, overran: 1 }, status: 200, expected: successfulDiagnostics },
+  { name: 'Factory partial failure', factory: { ...sweepResult(), failed: 1 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', factory_failed: 1 } },
+  { name: 'disabled Factory', factory: { enabled: false, scopes: 0, observed: 0, failed: 0, deferred: 0 }, status: 200, expected: { ...successfulDiagnostics, factory_enabled: false } },
+  { name: 'suggestions rejection without invented counts', suggestionsThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0 } },
+  { name: 'Factory rejection without fallback counts', factoryThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'fulfilled', suggestions_failed: false, github_configured: true, github_errors: 0, other_source_failed: false, factory_settlement: 'rejected' } },
+  { name: 'both rejected', suggestionsThrows: true, factoryThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'rejected' } },
+  { name: 'independent partial failures', suggestions: { ...result(), failed: { gmail: 1, notion: 2 } }, factory: { ...sweepResult(), failed: 3 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, failed_gmail: 1, failed_notion: 2, factory_failed: 3 } },
+]
+
+for (const item of diagnostics) test(`cron outcome OTLP: ${item.name}`, async () => {
+  process.env.CRON_SECRET = secret
+  const summary = item.suggestions ?? result()
+  const factory = item.factory ?? sweepResult()
+  reconcile.mock.mockImplementation(async () => {
+    if (item.suggestionsThrows) throw new Error('PRIVATE_ERROR_BODY alice@example.test https://private.test/?token=PRIVATE_TOKEN')
+    return summary
+  })
+  sweep.mock.mockImplementation(async () => {
+    if (item.factoryThrows) throw new Error('PRIVATE_FACTORY_ERROR user-private-account')
+    return factory
+  })
+  const errors = mock.method(console, 'error', () => {})
+  try {
+    const response = await app.fetch(request())
+    assert.equal(response.status, item.status)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await response.json(), {
+      ...(item.suggestionsThrows ? {} : summary),
+      factoryMonitor: item.factoryThrows ? { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 } : factory,
+      outcome: { suggestions: item.suggestionsThrows ? 'failed' : 'ok', factoryMonitor: item.factoryThrows ? 'failed' : 'ok' },
+    })
+    await Promise.all(disposed)
+    await provider!.forceFlush()
+    assert.equal(malformed, 0)
+    const jobs = exported.filter(span => span.name === 'cron:suggestions-reconcile')
+    const parents = exported.filter(span => span.name === 'GET /api/cron/suggestions-reconcile')
+    assert.equal(jobs.length, 1, 'the original cronJob must own the diagnostic fields')
+    assert.equal(parents.length, 1, 'the actual API request must own the parent span')
+    const [job] = jobs, [parent] = parents
+    assert.equal(job.parentSpanId, parent.spanId)
+    assert.equal(job.traceId, parent.traceId)
+    assert.equal(job.status, 0, 'business diagnostics do not change generic job span status')
+    assert.equal(parent.status, item.status >= 500 ? 2 : 0)
+    assert.deepEqual(Object.fromEntries(Object.entries(job.attributes).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), item.expected)
+    assert.equal(Object.keys(parent.attributes).some(key => key.startsWith(prefix)), false, 'do not duplicate the job result on its parent')
+    const payload = Buffer.concat(wire).toString('utf8')
+    assert.doesNotMatch(payload, /PRIVATE_|alice@example|user-private-account|source-only-cron-test-secret/)
+    assert.equal(reconcile.mock.callCount(), 1)
+    assert.equal(sweep.mock.callCount(), 1)
+  } finally { errors.mock.restore() }
+})
+
+for (const configured of [true, false]) test(`cron outcome OTLP: authorization refusal has no work counts (configured=${configured})`, async () => {
+  if (configured) process.env.CRON_SECRET = secret
+  else delete process.env.CRON_SECRET
+  const response = await app.fetch(new Request('https://preview.example.test/mikka/api/cron/suggestions-reconcile'))
+  assert.equal(response.status, configured ? 401 : 503)
+  await response.text()
+  await Promise.all(disposed)
+  await provider!.forceFlush()
+  assert.equal(malformed, 0)
+  assert.ok(exported.some(span => span.name === 'cron:suggestions-reconcile'))
+  assert.equal(exported.some(span => Object.keys(span.attributes).some(key => key.startsWith(prefix))), false)
+  assert.equal(reconcile.mock.callCount(), 0)
+  assert.equal(sweep.mock.callCount(), 0)
+})
+
+test('cron outcome: unavailable tracing leaves the same business response', async () => {
+  process.env.CRON_SECRET = secret
+  trace.disable()
+  try {
+    const response = await app.fetch(request())
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { ...result(), factoryMonitor: sweepResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok' } })
+    await Promise.all(disposed)
+    await provider!.forceFlush()
+    assert.equal(exported.length, 0)
+    assert.equal(reconcile.mock.callCount(), 1)
+    assert.equal(sweep.mock.callCount(), 1)
+  } finally { assert.equal(trace.setGlobalTracerProvider(provider!), true) }
+})
+
+test('cron outcome: a throwing observer preserves the response, budgets and work counts', async () => {
+  process.env.CRON_SECRET = secret
+  const summary = { ...result(), github: { ...result().github!, errors: 1 } }
+  let diagnosticWrites = 0, targetSpanId = ''
+  let restore = () => {}
+  reconcile.mock.mockImplementation(async () => {
+    const span = trace.getActiveSpan()
+    assert.ok(span?.isRecording(), 'inject only into the real active cron span')
+    targetSpanId = span.spanContext().spanId
+    const original = span.setAttributes.bind(span)
+    const setter = mock.method(span, 'setAttributes', (attributes: Attributes) => {
+      if (Object.keys(attributes).some(key => key.startsWith(prefix))) {
+        diagnosticWrites++
+        throw new Error('PRIVATE_OBSERVER_FAILURE')
+      }
+      return original(attributes)
+    })
+    restore = () => setter.mock.restore()
+    return summary
+  })
+  try {
+    const started = Date.now()
+    const response = await app.fetch(request())
+    const finished = Date.now()
+    assert.equal(response.status, 502)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await response.json(), { ...summary, factoryMonitor: sweepResult(), outcome: { suggestions: 'ok', factoryMonitor: 'ok' } })
+    assert.equal(diagnosticWrites, 1, 'the original observer must attempt the failing SDK write')
+    assert.equal(reconcile.mock.callCount(), 1)
+    assert.equal(sweep.mock.callCount(), 1)
+    const suggestionsDeadline = reconcile.mock.calls[0].arguments[0].deadline
+    const factoryDeadline = sweep.mock.calls[0].arguments[0].deadline
+    assert.ok(suggestionsDeadline >= started + 40_000 && suggestionsDeadline <= finished + 40_000)
+    assert.equal(factoryDeadline - suggestionsDeadline, 10_000, 'both original budgets share the same start')
+    await Promise.all(disposed)
+    await provider!.forceFlush()
+    assert.equal(malformed, 0)
+    const jobs = exported.filter(span => span.name === 'cron:suggestions-reconcile')
+    assert.equal(jobs.length, 1)
+    assert.equal(jobs[0].spanId, targetSpanId, 'the injected span must be the original exported cron span')
+    assert.equal(jobs[0].status, 0)
+    assert.equal(Object.keys(jobs[0].attributes).some(key => key.startsWith(prefix)), false)
+    assert.doesNotMatch(Buffer.concat(wire).toString('utf8'), /PRIVATE_OBSERVER_FAILURE/)
+  } finally { restore() }
 })

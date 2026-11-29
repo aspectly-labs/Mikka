@@ -1,7 +1,8 @@
 import { withRequestLog } from '@/lib/request-log'
 import { cronJob } from '@/lib/background'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { reconcileSuggestions } from '@/lib/suggestions/reconcile'
+import { trace, type Attributes } from '@opentelemetry/api'
+import { reconcileSuggestions, type ReconcileResult } from '@/lib/suggestions/reconcile'
 import { runFactoryMonitorCron } from '@/lib/factory/monitor-cron'
 
 export const maxDuration = 60
@@ -35,11 +36,51 @@ const handleGET = defineRoute(
       : { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 }
     const outcome = { suggestions: suggestions.status === 'fulfilled' ? 'ok' : 'failed', factoryMonitor: sweep.status === 'fulfilled' ? 'ok' : 'failed' }
     const failed = !result || Object.values(result.failed).some(Boolean) || result.github?.errors || factoryMonitor.failed
+    const status = failed ? 502 : !result.github?.configured ? 503 : 200
+    recordOutcome(suggestions, sweep, status)
     return Response.json({ ...result, factoryMonitor, outcome }, {
-      status: failed ? 502 : !result.github?.configured ? 503 : 200,
+      status,
       headers: { 'Cache-Control': 'no-store' },
     })
   },
 )
+
+/** The existing cron span owns only closed result metadata, never response content. */
+function recordOutcome(
+  suggestions: PromiseSettledResult<ReconcileResult>,
+  sweep: PromiseSettledResult<Awaited<ReturnType<typeof runFactoryMonitorCron>>>,
+  status: 200 | 502 | 503,
+): void {
+  try {
+    const span = trace.getActiveSpan()
+    if (!span?.isRecording()) return
+    const prefix = 'mikka.cron.suggestions_reconcile.'
+    const attributes: Attributes = {
+      [prefix + 'result']: status === 502 ? 'failed' : status === 503 ? 'unconfigured' : 'ok',
+      [prefix + 'suggestions_settlement']: suggestions.status,
+      [prefix + 'factory_settlement']: sweep.status,
+    }
+    if (suggestions.status === 'fulfilled') {
+      const { failed, github } = suggestions.value
+      const sources = new Set(['github', 'composio', 'gmail', 'notion'])
+      const failures = Object.entries(failed)
+      attributes[prefix + 'suggestions_failed'] = failures.some(([, count]) => Boolean(count))
+      attributes[prefix + 'other_source_failed'] = failures.some(([source, count]) => !sources.has(source) && Boolean(count))
+      for (const [source, count] of failures) {
+        if (sources.has(source) && Number.isSafeInteger(count) && count >= 0) attributes[prefix + 'failed_' + source] = count
+      }
+      if (github) {
+        if (typeof github.configured === 'boolean') attributes[prefix + 'github_configured'] = github.configured
+        if (Number.isSafeInteger(github.errors) && github.errors >= 0) attributes[prefix + 'github_errors'] = github.errors
+      }
+    }
+    // Rejection's response fallback is not a measurement of failed scopes.
+    if (sweep.status === 'fulfilled') {
+      if (typeof sweep.value.enabled === 'boolean') attributes[prefix + 'factory_enabled'] = sweep.value.enabled
+      if (Number.isSafeInteger(sweep.value.failed) && sweep.value.failed >= 0) attributes[prefix + 'factory_failed'] = sweep.value.failed
+    }
+    span.setAttributes(attributes)
+  } catch { /* Observing a result never changes the completed work or its response. */ }
+}
 
 export const GET = withRequestLog('/api/cron/suggestions-reconcile', cronJob('suggestions-reconcile', handleGET))
