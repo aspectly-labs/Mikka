@@ -22,7 +22,7 @@ import { readDiffSnapshot } from './store'
 import type { DiffDependencies } from './service'
 import { diffDigest } from './patch'
 import { assertBatchMaskPolicy, assertBatchSafe, batchReceipt, freezeReviewComments, insertReviewBatch, lockReviewBoard,
-  maskedReviewText, priorReviewBatch, readReviewBatch, reviewMasks, settleReviewBatch, type ReviewBatchRow } from './batch-store'
+  maskedReviewText, priorReviewBatch, readReviewBatch, requireLegacyReviewBatch, reviewMasks, settleReviewBatch, type ReviewBatchRow } from './batch-store'
 import { reviewFeedbackText } from './feedback'
 import { assertFeedbackFactory, freezeReviewFactory, lockReviewFeedbackTarget } from './feedback-factory'
 import { reviewSourceWitness } from './feedback-source'
@@ -136,6 +136,7 @@ export async function deliverAgentReview(deps: DiffDependencies, actor: ReviewAc
       owner(actor, fresh)
       await lockReviewBoard(tx, fresh)
       const current = await readReviewBatch(tx, actor, fresh, row.id)
+      requireLegacyReviewBatch(current)
       if (current.state !== 'prepared') return batchReceipt(tx, fresh, current)
       await guard?.(tx, fresh)
       if (!current.input.agent || live(fresh.status) !== live(scope.status)) throw outdated()
