@@ -76,7 +76,7 @@ test('v3 requires an exact observed claim catalogue before accepting zero physic
 })
 
 function fixture({ candidate = false, badEvidence = false, badBot = false, failDelete = false, stopRace = false, runtime = false, extraAuth = false, deferTerminal = false,
-  wrongPayer = false, wrongScope = false, wrongProfile = false, wrongSource = false, ambiguousSource = false, withdrawShare = false, checkingMenu = false, remapCurrentId = false, fallbackMenu = false, failRestore = false,
+  wrongPayer = false, wrongScope = false, wrongProfile = false, wrongSource = false, missingSource = false, ambiguousSource = false, withdrawShare = false, checkingMenu = false, remapCurrentId = false, fallbackMenu = false, failRestore = false,
   workspaceRole = 'member', timingSecret = false, leaseAudit = false, ownedCodex = false, ownedChatMenu = 'own' } = {}) {
   const caseWorkspace = ownedCodex ? personalWorkspace : workspace
   const calls = [], samples = [], profiles = new Map(), sockets = []
@@ -145,6 +145,7 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
           return Response.json({ version: 1, ok: true, result: { ok: true, data: { workspaceId: args[0] } } },
             { headers: { 'set-cookie': `mikka-workspace=${args[0]}; Path=/` } })
         }
+        if (action === 'bots.listBots') return rpc([])
         if (action === 'bots.createBot') return rpc({ id: botId, name: args[0].name })
         if (action === 'workspace-secrets.listSecrets') return rpc({ secrets: timingSecret ? [{ id: id(701), name: 'CLOUD_STARTUP_TIMING' }] : [], role: workspaceRole })
         if (action === 'workspace-secrets.createSecret') {
@@ -160,7 +161,9 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
         if (action === 'model-order.getModelOrder') {
           const candidates = Object.entries(models).map(([harness, model], index) => ({ harness, model, provider: harness === 'codex' ? 'codex' : 'claude',
             credentialOwnerId: wrongSource ? adminId : ownerId, source: { kind: 'subscription', connectionId: id(50 + index) } }))
-          if (ambiguousSource) candidates.push({ ...candidates[0], source: { kind: 'subscription', connectionId: id(59) } })
+          if (missingSource) candidates.length = 0
+          if (ambiguousSource) candidates.push({ ...candidates[ownedCodex ? 1 : 0], credentialOwnerId: adminId,
+            source: { kind: 'subscription', connectionId: id(59) } })
           return rpc({ candidates, entries: candidates.map((candidate, index) => ({ ...candidate, id: `entry-${index}` })) })
         }
         if (action === 'execution-settings.getBotModelMenu' || action === 'execution-settings.chooseBotModel') {
@@ -456,6 +459,7 @@ test('fixed pre-execution entry phases distinguish HTTP, API, RPC and action ref
     assert.equal(report.status, 'failed', item.phase)
     const failure = report.samples[0]?.failure ?? report.failure
     assert.deepEqual(failure, { phase: item.phase, code: item.code, ...(item.status ? { httpStatus: item.status } : {}) })
+    assert.equal(report.samples.some(sample => Object.hasOwn(sample, 'subscriptionSelectionFailure')), false)
     assert.doesNotMatch(JSON.stringify(report), /PRIVATE_HTML|PRIVATE_API_REFUSAL|PRIVATE_ACTION_REFUSAL|PRIVATE_KEY/)
   }
 })
@@ -485,12 +489,14 @@ test('profile validation and pre-sample build pin keep their own stage instead o
     const response = await original(url, init)
     if (!url.pathname.endsWith('/api/factory/agent-profiles')) return response
     const value = await response.json(); value.profile.digest = 'PRIVATE_INVALID_PROFILE'
+    value.profile.subscriptionSelectionFailure = 'PRIVATE_UNTRUSTED_REASON'
     return Response.json(value)
   }
   const report = await runCloudStartup(oneCodexCandidate(), { env, ...io })
   assert.deepEqual(report.samples[0].failure, { phase: 'profile_validation', code: 'startup_profile_not_content_only' })
+  assert.equal(Object.hasOwn(report.samples[0], 'subscriptionSelectionFailure'), false)
   assert.equal(io.samples.length, 0)
-  assert.doesNotMatch(JSON.stringify(report), /PRIVATE_INVALID_PROFILE/)
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE_INVALID_PROFILE|PRIVATE_UNTRUSTED_REASON/)
   const pinned = await runCloudStartup({ ...oneCodexCandidate(), expectedBuild: 'EXPECTED_DIFFERENT_BUILD' }, { env, ...fixture({ candidate: true }) })
   assert.equal(pinned.samples.length, 0)
   assert.deepEqual(pinned.failure, { phase: 'build_pin', code: 'startup_build_mismatch' })
@@ -752,6 +758,47 @@ test('foreign payer, workspace or frozen profile cannot satisfy the own subscrip
     assert.equal(io.calls.at(-1).path, '/api/auth/sign-out')
     assert.doesNotMatch(JSON.stringify(report), /PRIVATE_|example.invalid|alex@/)
   }
+})
+
+test('subscription selection failures distinguish missing, ambiguous and foreign owners without exposing source identities', async t => {
+  const cases = [
+    { reason: 'missing', change: { missingSource: true } },
+    { reason: 'ambiguous', change: { ambiguousSource: true } },
+    { reason: 'owner_mismatch', change: { wrongSource: true } },
+  ]
+  for (const actor of ['shared_smoke', 'authorized_2023_codex']) {
+    for (const item of cases) await t.test(`${actor}: ${item.reason}`, async () => {
+      const owned = actor === 'authorized_2023_codex'
+      const io = fixture({ ...item.change, ownedCodex: owned })
+      const selected = owned ? ownedCase : options(['--mode', 'canary', '--runs', '1', '--harness', 'claude_code', '--strategy', 'official'])
+      const report = await runCloudStartup(selected, { env: owned ? ownedEnv : env, ...io })
+      assert.equal(report.status, 'failed')
+      assert.equal(report.samples.length, 1)
+      const sample = report.samples[0]
+      assert.equal(sample.subscriptionSelectionFailure, item.reason)
+      const code = owned ? 'startup_owned_subscription_model_missing_or_ambiguous' : 'startup_own_subscription_model_missing_or_ambiguous'
+      assert.equal(sample.error, code)
+      assert.deepEqual(sample.failure, { phase: 'profile_selection', code })
+      assert.deepEqual(sample.cleanup, { status: 'passed', errors: [] })
+      assert.equal(report.cleanup.workspaceRestored, true)
+      assert.equal(io.samples.length, 0, 'selection failure cannot dispatch a run')
+      assert.equal(io.calls.filter(call => call.path === '/api/factory/agent-profiles' && call.init.method === 'POST').length, 0)
+      assert.ok(io.calls.filter(call => call.init.body?.includes('model-order.')).every(call => JSON.parse(call.init.body).action === 'model-order.getModelOrder'))
+      assert.equal(io.calls.at(-1).path, '/api/auth/sign-out')
+      assert.doesNotMatch(JSON.stringify(sample), /PRIVATE|credentialOwnerId|connectionId/)
+      assert.ok(!JSON.stringify(sample).includes(id(50)) && !JSON.stringify(sample).includes(id(59)))
+    })
+  }
+})
+
+test('a valid subscription source keeps the existing execution path and has no failure diagnostic', async () => {
+  const io = fixture()
+  const report = await runCloudStartup({ ...options(['--harness', 'codex']), runs: 1 }, { env, ...io })
+  assert.equal(report.status, 'awaiting_server_timings')
+  assert.equal(io.samples.length, 1)
+  assert.equal(report.samples[0].error, undefined)
+  assert.equal(Object.hasOwn(report.samples[0], 'subscriptionSelectionFailure'), false)
+  assert.equal(report.cleanup.workspaceRestored, true)
 })
 
 test('wrong or ambiguous sources and sharing revoked during choice fail before dispatch without changing preferences', async () => {
