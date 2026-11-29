@@ -17,9 +17,9 @@ with its reason. A paid block's library demo is not a reference
 
 - [ ] Every part of the screen names the existing component it uses
       (`mikka-hosted-ui/docs/design/components.md`, `mikka-hosted-ui/docs/design/design-system.md` §2, the live
-      screen for the same job, or a library in `components/reui/`,
-      `components/ui/`, `components/motion/`, the OpenUI catalog), drawn or
-      coded as that component renders it.
+      screen for the same job, or a primitive/component in `mikka-hosted-ui`
+      `ui/` / `shared/` / `components/`), drawn or coded as that component
+      renders it.
 - [ ] Any new component says why none of those fit and is added to
       `mikka-hosted-ui/docs/design/components.md` in the same PR.
 - [ ] **Viewport budget (`mikka-hosted-ui/docs/design/design-system.md` §3):** scrollable chat keeps
