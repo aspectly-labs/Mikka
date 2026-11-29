@@ -38,7 +38,7 @@ async function runtimeFixture(t, { url = 'mikka://app/mikka/en', identity } = {}
           globalThis.__earlyAppStarts++;
           await globalThis.__earlyAppGate;`, resolveDir: repository, loader: 'js',
       }))
-      builder.onResolve({ filter: /^@hosted\/slots\/workspace-entry$/ }, args => args.importer.endsWith('workspace-loader.ts') ? { path: 'workspace', namespace: 'startup-workspace' } : undefined)
+      builder.onResolve({ filter: /^(?:@hosted\/(?:slots|routes|features\/workspace)\/workspace-entry|\.\/workspace-entry)$/ }, args => args.importer.endsWith('workspace-loader.ts') ? { path: 'workspace', namespace: 'startup-workspace' } : undefined)
       builder.onLoad({ filter: /.*/, namespace: 'startup-workspace' }, () => ({
         contents: 'globalThis.__earlyWorkspaceImports++; export function Workspace() { globalThis.__earlyWorkspaceRenders++; return null }', loader: 'js',
       }))
