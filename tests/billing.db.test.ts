@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { dbUrl, seedUser, seedWorkspace, seedPersonalWorkspace } from './support/workspace-admin-db'
+import { stripePaginationHttp } from './support/stripe-pagination-http'
 
 test('workspace and organization resource billing', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -339,6 +340,217 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
       await billing.applyStripeEvent(event('charge.refunded', { id: id('ch'), payment_intent: pid, currency: 'usd', refunds: { has_more: false, data: [{ id: id('re'), amount: 1000, currency: 'usd', status: 'succeeded' }] } }), options)
       assert.equal((await store.balance(target.id)).plan, index === 0 ? 5_000_000 : 0)
       assert.equal((await billing.workspaceBillingView(admin, target.id, env)).entitlementPlan, index === 0 ? 'pro' : 'free')
+    }
+  })
+
+  await t.test('plan refund and invoice-payment pagination remains atomic over real HTTP', async pagination => {
+    const createPlan = async (legacyPayment = true) => {
+      const target = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }])
+      const sid = id('sub'), iid = id('in'), pid = id('pi')
+      payments.set(pid, { id: pid, amount_received: 2000, currency: 'usd', metadata: {} })
+      const paid = { ...invoice, id: iid, customer: id('cus'), subscription: sid, payment_intent: legacyPayment ? pid : null }
+      const active = { ...sub, id: sid, customer: paid.customer, metadata: { workspaceId: target.id, billingModel: 'resource_v1' }, latest_invoice: paid }
+      invoices.set(iid, paid)
+      subscriptions.set(sid, active)
+      return { target, pid, paid }
+    }
+    const state = async (workspaceIds: string[]) => {
+      const [grants, billingRows, outbox, entitlements] = await Promise.all([
+        pool.query('select * from workspace_credit_grants where "workspaceId"=any($1::uuid[]) order by id', [workspaceIds]),
+        pool.query('select * from workspace_billing where "workspaceId"=any($1::uuid[]) order by "workspaceId"', [workspaceIds]),
+        pool.query('select * from billing_entitlement_outbox where "workspaceId"=any($1::uuid[]) order by "eventId"', [workspaceIds]),
+        pool.query('select * from mikka_workspace_entitlements where "workspaceId"=any($1::uuid[]) order by "workspaceId"', [workspaceIds]),
+      ])
+      return { grants: grants.rows, billing: billingRows.rows, outbox: outbox.rows, workspaceEntitlements: entitlements.rows }
+    }
+    const probeEventLock = async (delivery: ReturnType<typeof event>, held: boolean) => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        await client.query("set local lock_timeout='100ms'")
+        const insert = () => client.query('insert into stripe_webhook_events(id,type) values($1,$2)', [delivery.id, delivery.type])
+        if (held) await assert.rejects(insert(), (error: unknown) => (error as { code?: string }).code === '55P03')
+        else assert.equal((await insert()).rowCount, 1)
+      } finally { await client.query('rollback'); client.release() }
+    }
+    const probeBillingLock = async (workspaceId: string, held: boolean) => {
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        const result = await client.query('select pg_try_advisory_xact_lock(hashtextextended($1,0)) acquired', [`billing:${workspaceId}`])
+        assert.equal(result.rows[0].acquired, !held)
+      } finally { await client.query('rollback'); client.release() }
+    }
+    const foreign = await createPlan()
+    await billing.applyStripeEvent(event('invoice.paid', foreign.paid), options)
+
+    for (const embedded of [true, false]) {
+      for (const fault of ['repeated', 'cycle', 'unending', 'empty'] as const) {
+        await pagination.test(`plan refund ${fault} with ${embedded ? 'embedded' : 'fetched'} first page`, async tt => {
+          const plan = await createPlan()
+          await billing.applyStripeEvent(event('invoice.paid', plan.paid), options)
+          const items = Array.from({ length: 24 }, () => ({ id: id('re'), amount: 1, currency: 'usd', status: 'succeeded' }))
+          const chargeId = id('ch')
+          const object: Record<string, unknown> = { id: chargeId, payment_intent: plan.pid, currency: 'usd',
+            ...(embedded ? { refunds: { data: [items[0]], has_more: true } } : {}) }
+          const delivery = event('charge.refunded', object), workspaceIds = [plan.target.id, foreign.target.id]
+          const before = await state(workspaceIds)
+          let listGets = 0, breakerHit = false, recovering = false, lockWasHeld = false
+          const fixture = await stripePaginationHttp(env.STRIPE_SECRET_KEY, async url => {
+            if (url.pathname !== '/v1/refunds') return fake(`https://api.stripe.com${url.pathname}${url.search}`)
+            assert.equal(url.searchParams.get('charge'), chargeId)
+            assert.equal(url.searchParams.get('limit'), '100')
+            listGets++
+            if (!recovering && listGets === 1) { await probeEventLock(delivery, true); lockWasHeld = true }
+            if (listGets > 22) { breakerHit = true; return Response.json({ error: 'fixture_safety_breaker' }, { status: 503 }) }
+            const pageNumber = listGets + (embedded ? 1 : 0)
+            if (recovering) return Response.json({ data: [items[pageNumber - 1]], has_more: pageNumber < 2 })
+            const data = fault === 'empty' && pageNumber > 1 ? []
+              : [items[fault === 'repeated' ? 0 : fault === 'cycle' ? (pageNumber - 1) % 2 : pageNumber - 1]]
+            return Response.json({ data, has_more: true })
+          })
+          tt.after(() => fixture.close())
+          const result = await billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }).then(() => null, (error: Error) => error)
+          fixture.assertHealthy()
+          const after = await state(workspaceIds)
+          assert.deepEqual(after, before)
+          assert.equal((await pool.query('select id from stripe_webhook_events where id=$1', [delivery.id])).rowCount, 0)
+          assert.equal((await pool.query('select id from billing_refund_receipts where "paymentIntentId"=$1', [plan.pid])).rowCount, 0)
+          await probeEventLock(delivery, false)
+          tt.diagnostic(JSON.stringify({ event: delivery.id, paymentIntent: plan.pid, workspace: plan.target.id, embedded, fault,
+            error: result?.message, listGets, breakerHit, lockWasHeld, eventLockReleased: true, billingLock: 'not acquired before pagination',
+            before, after, requests: fixture.requests }))
+          assert.equal(lockWasHeld, true)
+          assert.ok(result instanceof Error)
+          assert.equal(result.message, 'billing_refund_pagination_incomplete')
+          assert.equal(breakerHit, false)
+          const expectedPages = fault === 'repeated' || fault === 'empty' ? 2 : fault === 'cycle' ? 3 : 20
+          assert.equal(listGets, expectedPages - (embedded ? 1 : 0))
+          recovering = true
+          listGets = 0
+          const restored = await Promise.all([
+            billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }),
+            billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }),
+          ])
+          assert.deepEqual(restored.sort(), [false, true])
+          assert.equal(await billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }), false)
+          assert.equal(listGets, embedded ? 1 : 2)
+          assert.equal((await pool.query('select id from stripe_webhook_events where id=$1', [delivery.id])).rowCount, 1)
+          const receipts = (await pool.query('select * from billing_refund_receipts where "paymentIntentId"=$1 order by id', [plan.pid])).rows
+          assert.equal(receipts.length, 2)
+          assert.ok(receipts.every(row => row.reconciledAt))
+          const settled = await state([plan.target.id])
+          assert.equal(settled.grants.length, 2)
+          assert.equal(settled.grants.reduce((sum, row) => sum + row.points, 0), 999)
+          assert.equal(settled.grants.reduce((sum, row) => sum + row.amountCents, 0), 1998)
+          assert.deepEqual(await state([foreign.target.id]), {
+            grants: before.grants.filter(row => row.workspaceId === foreign.target.id),
+            billing: before.billing.filter(row => row.workspaceId === foreign.target.id),
+            outbox: before.outbox.filter(row => row.workspaceId === foreign.target.id),
+            workspaceEntitlements: before.workspaceEntitlements.filter(row => row.workspaceId === foreign.target.id),
+          })
+          fixture.assertHealthy()
+          tt.diagnostic(JSON.stringify({ event: delivery.id, recovered: restored, recoveryListGets: listGets, receipts, settled }))
+        })
+      }
+
+      await pagination.test(`plan refund terminal page twenty with ${embedded ? 'embedded' : 'fetched'} first page`, async tt => {
+        const plan = await createPlan()
+        await billing.applyStripeEvent(event('invoice.paid', plan.paid), options)
+        const items = Array.from({ length: 20 }, () => ({ id: id('re'), amount: 100, currency: 'usd', status: 'succeeded' }))
+        let listGets = 0, detailGets = 0
+        const fixture = await stripePaginationHttp(env.STRIPE_SECRET_KEY, url => {
+          if (url.pathname === `/v1/refunds/${items[19].id}`) { detailGets++; return Response.json(items[19]) }
+          if (url.pathname !== '/v1/refunds') return fake(`https://api.stripe.com${url.pathname}${url.search}`)
+          const pageNumber = ++listGets + (embedded ? 1 : 0)
+          assert.ok(pageNumber <= 20)
+          assert.equal(url.searchParams.get('starting_after'), pageNumber === 1 ? null : items[pageNumber - 2].id)
+          return Response.json({ data: pageNumber === 20 ? [items[0], { ...items[19], status: 'pending' }] : [items[pageNumber - 1]], has_more: pageNumber < 20 })
+        })
+        tt.after(() => fixture.close())
+        const delivery = event('charge.refunded', { id: id('ch'), payment_intent: plan.pid, currency: 'usd',
+          ...(embedded ? { refunds: { data: [items[0]], has_more: true } } : {}) })
+        assert.equal(await billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }), true)
+        assert.equal(await billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }), false)
+        fixture.assertHealthy()
+        assert.equal(listGets, embedded ? 19 : 20)
+        assert.equal(detailGets, 1)
+        const settled = await state([plan.target.id])
+        assert.equal(settled.grants.length, 2)
+        assert.equal(settled.grants.reduce((sum, row) => sum + row.points, 0), 0)
+        assert.equal(settled.grants.reduce((sum, row) => sum + row.amountCents, 0), 0)
+        assert.equal(settled.billing[0].billingPlan, 'free')
+        assert.equal(settled.workspaceEntitlements[0].billingPlan, 'free')
+        assert.equal((await pool.query('select id from billing_refund_receipts where "paymentIntentId"=$1', [plan.pid])).rowCount, 20)
+        tt.diagnostic(JSON.stringify({ event: delivery.id, embedded, listGets, detailGets, receipts: 20, settled, requests: fixture.requests }))
+      })
+    }
+
+    for (const fault of ['repeated', 'cycle', 'unending', 'empty', 'terminal-twenty'] as const) {
+      await pagination.test(`invoice payments ${fault} preserve complete allocation and retry`, async tt => {
+        const plan = await createPlan(false)
+        const items = Array.from({ length: 24 }, () => ({ id: id('inpay'), amount_paid: 100, currency: 'usd', invoice: plan.paid.id,
+          status: 'paid', payment: { type: 'payment_intent', payment_intent: plan.pid } }))
+        const delivery = event('invoice.paid', plan.paid), before = await state([plan.target.id, foreign.target.id])
+        let listGets = 0, breakerHit = false, recovering = false, lockWasHeld = false
+        const fixture = await stripePaginationHttp(env.STRIPE_SECRET_KEY, async url => {
+          if (url.pathname !== '/v1/invoice_payments') return fake(`https://api.stripe.com${url.pathname}${url.search}`)
+          assert.equal(url.searchParams.get('invoice'), plan.paid.id)
+          assert.equal(url.searchParams.get('status'), 'paid')
+          assert.equal(url.searchParams.get('limit'), '100')
+          listGets++
+          if (!recovering && listGets === 1) { await probeBillingLock(plan.target.id, true); lockWasHeld = true }
+          if (listGets > 22) { breakerHit = true; return Response.json({ error: 'fixture_safety_breaker' }, { status: 503 }) }
+          if (recovering) return Response.json({ data: [{ ...items[listGets - 1], amount_paid: 1000 }], has_more: listGets < 2 })
+          const data = fault === 'empty' && listGets > 1 ? []
+            : [items[fault === 'repeated' ? 0 : fault === 'cycle' ? (listGets - 1) % 2 : listGets - 1]]
+          return Response.json({ data, has_more: fault !== 'terminal-twenty' || listGets < 20 })
+        })
+        tt.after(() => fixture.close())
+        const result = await billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }).then(value => value, (error: Error) => error)
+        fixture.assertHealthy()
+        await probeBillingLock(plan.target.id, false)
+        assert.equal(lockWasHeld, true)
+        if (fault !== 'terminal-twenty') {
+          const after = await state([plan.target.id, foreign.target.id])
+          assert.deepEqual(after, before)
+          assert.equal((await pool.query('select id from stripe_webhook_events where id=$1', [delivery.id])).rowCount, 0)
+          tt.diagnostic(JSON.stringify({ event: delivery.id, invoice: plan.paid.id, workspace: plan.target.id, fault,
+            error: result instanceof Error ? result.message : result, listGets, breakerHit, lockWasHeld, lockReleased: true,
+            before, after, requests: fixture.requests }))
+          assert.ok(result instanceof Error)
+          assert.equal(result.message, 'billing_invoice_payments_incomplete')
+          assert.equal(breakerHit, false)
+          assert.equal(listGets, fault === 'repeated' || fault === 'empty' ? 2 : fault === 'cycle' ? 3 : 20)
+          recovering = true
+          listGets = 0
+          const restored = await Promise.all([
+            billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }),
+            billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }),
+          ])
+          assert.deepEqual(restored.sort(), [false, true])
+          assert.equal(listGets, 2)
+        } else {
+          assert.equal(result, true)
+          assert.equal(listGets, 20)
+        }
+        assert.equal(await billing.applyStripeEvent(delivery, { env, fetchImpl: fixture.fetchImpl }), false)
+        assert.equal((await pool.query('select id from stripe_webhook_events where id=$1', [delivery.id])).rowCount, 1)
+        const settled = await state([plan.target.id])
+        assert.equal(settled.grants.length, 1)
+        assert.equal(settled.grants[0].points, 1000)
+        assert.deepEqual(settled.grants[0].paymentAllocations, { [plan.pid]: { paidCents: 2000, totalCents: 2000 } })
+        assert.equal(settled.billing[0].billingPlan, 'pro')
+        assert.equal(settled.workspaceEntitlements[0].billingPlan, 'pro')
+        assert.deepEqual(await state([foreign.target.id]), {
+          grants: before.grants.filter(row => row.workspaceId === foreign.target.id),
+          billing: before.billing.filter(row => row.workspaceId === foreign.target.id),
+          outbox: before.outbox.filter(row => row.workspaceId === foreign.target.id),
+          workspaceEntitlements: before.workspaceEntitlements.filter(row => row.workspaceId === foreign.target.id),
+        })
+        fixture.assertHealthy()
+        tt.diagnostic(JSON.stringify({ event: delivery.id, fault, listGets, settled, requests: fixture.requests }))
+      })
     }
   })
 
