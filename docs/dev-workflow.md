@@ -14,7 +14,7 @@ in the session's own cloud Linux container. A pull request can be opened at
 any time, and opening one never waits for, or stops, local building and
 verification.
 
-Prefer an existing authorized cloud Linux environment. If using Docker Cloud Sandbox for engineering, **start at Medium** and move to Large only on demonstrated need; do not start at Small. Follow the [cross-repo sizing and cleanup standard](engineering/HANDBOOK.md#local-first-development-discipline).
+Prefer an existing authorized cloud Linux environment. If using Docker Cloud Sandbox for engineering, **start at Medium** and move to Large only on demonstrated need; do not start at Small. Prefer healthy reuse; when a sandbox is disk-full, contaminated or persistently broken, preserve work and switch to a healthy or fresh instance instead of prolonged cleanup (**Replace-first**). Follow the [cross-repo sizing and replacement standard](engineering/HANDBOOK.md#local-first-development-discipline).
 
 CI is the final gate, not the place to find out whether something works.
 **Development loop:** reproduce the failure on the actual local API, CLI,
@@ -393,7 +393,8 @@ their existing delivery environment.
 
 ## 9. Parallel work and stalls
 
-- Independent work runs in parallel, with subagents and independent execution capacity: plan separate build/static, isolated database/runtime and other remediation lanes where dependencies permit. Reuse multiple released Medium Docker Cloud Sandboxes rather than serializing independent work on one busy machine. Follow the [cross-repo allocation, isolation, exact-source and cleanup standard](engineering/HANDBOOK.md#local-first-development-discipline). Record resource or quota blockers and continue unaffected work.
+- Independent work runs in parallel, with subagents and independent execution capacity: plan separate build/static, isolated database/runtime and other remediation lanes where dependencies permit. Use multiple healthy released or freshly provisioned Medium Docker Cloud Sandboxes within authorized capacity rather than serializing independent work on one busy machine. Follow the [cross-repo allocation, isolation, exact-source and cleanup standard](engineering/HANDBOOK.md#local-first-development-discipline). Record resource or quota blockers and continue unaffected work.
+- For an instance-specific environment blocker, preserve exact source and essential evidence, then replace the disposable sandbox after a short bounded diagnosis; do not scan or repair entire historical dependency trees. For controller/transport disconnects, recover access or hand off to a new authorized session without duplicate writers; continue unaffected lanes. Keep old disks with unrecovered unique work and verify lifecycle status. See the Handbook's Replace-first rule.
 - A step that makes no progress for 5 minutes is stopped: change the approach,
   or move it to the background with a timeout.
 - When the cause is unknown, and before any fix, read the tool's official

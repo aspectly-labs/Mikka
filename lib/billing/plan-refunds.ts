@@ -29,12 +29,14 @@ export async function invoicePaymentAllocations(invoice: { id: string; amount_pa
     status: 'paid', payment: { type: 'payment_intent', payment_intent: legacy } }]
   else {
     let cursor: string | undefined
-    for (;;) {
+    const cursors = new Set<string>()
+    for (let pageNumber = 1; ; pageNumber++) {
       const page = z.object({ data: z.array(payment), has_more: z.boolean() }).parse(await get(`invoice_payments?invoice=${invoice.id}&status=paid&limit=100${cursor ? `&starting_after=${cursor}` : ''}`))
       rows.push(...page.data)
       if (!page.has_more) break
       const next = page.data.at(-1)?.id
-      if (!next || next === cursor) throw new Error('billing_invoice_payments_incomplete')
+      if (!next || cursors.has(next) || pageNumber >= 20) throw new Error('billing_invoice_payments_incomplete')
+      cursors.add(next)
       cursor = next
     }
   }
@@ -112,7 +114,8 @@ export async function applyPlanRefundEvent(tx: Transaction, event: { id: string;
   let page = event.type === 'refund.updated' ? { data: [refund.parse(object)], has_more: false }
     : object.refunds ? refunds.parse(object.refunds) : refunds.parse(await get(`refunds?charge=${chargeId}&limit=100`))
   let cursor: string | undefined
-  for (;;) {
+  const cursors = new Set<string>()
+  for (let pageNumber = 1; ; pageNumber++) {
     for (const snapshot of page.data) {
       const item = ['pending', 'requires_action'].includes(snapshot.status) ? refund.parse(await get(`refunds/${snapshot.id}`)) : snapshot
       if (['failed', 'canceled'].includes(item.status)) continue
@@ -123,7 +126,8 @@ export async function applyPlanRefundEvent(tx: Transaction, event: { id: string;
     }
     if (!page.has_more) break
     const next = page.data.at(-1)?.id
-    if (!next || next === cursor) throw new Error('billing_refund_pagination_incomplete')
+    if (!next || cursors.has(next) || pageNumber >= 20) throw new Error('billing_refund_pagination_incomplete')
+    cursors.add(next)
     cursor = next
     page = refunds.parse(await get(`refunds?charge=${chargeId}&limit=100&starting_after=${cursor}`))
   }
