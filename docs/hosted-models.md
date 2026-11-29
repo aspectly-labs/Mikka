@@ -26,8 +26,13 @@ and requests retain LiteLLM's existing authorization and routing.
 container's pass-through configuration. The metadata request carries only an
 Accept header; caller credentials, cookies and query parameters are not sent
 upstream. Redirects and unsuccessful or non-JSON responses return a bounded,
-empty error. The five-second read budget includes the response body, and caller
-cancellation cancels that body. Successful JSON streams keep their data and
+empty error. The five-second read budget includes the response body. When the
+runtime observes a client disconnect, its request signal cancels the upstream
+fetch before headers or its body while streaming. The Worker's pinned
+compatibility date requires the supported `enable_request_signal` flag for
+this disconnect signal. An HTTP/1 sender's half-close can still be waiting for
+a response; it remains bounded by the same five-second budget.
+Successful JSON streams keep their data and
 pricing fields; the API's existing catalogue filtering, cache, fallback,
 eligibility and billing rules remain in force.
 

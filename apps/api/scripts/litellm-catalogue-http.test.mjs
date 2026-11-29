@@ -3,7 +3,7 @@ import test from 'node:test'
 import { realpathSync } from 'node:fs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,7 +44,7 @@ async function fixture(t) {
   })
   const metadataAddress = await server(t, async (request, response) => {
     state.metadata.push({ path: request.url, method: request.method, headers: request.headers })
-    if (request.url !== target.pathname || request.method !== 'GET') {
+    if (request.url !== target.pathname || request.method !== 'GET' || request.headers.host !== target.host) {
       response.writeHead(500); response.end('unexpected fixture destination'); return
     }
     if (typeof state.upstreamMode === 'number') {
@@ -57,6 +57,14 @@ async function fixture(t) {
       response.end(providerKey); return
     }
     state.bodyTiming.request = performance.now()
+    if (state.upstreamMode === 'headers') {
+      response.once('close', () => {
+        state.bodyTiming.closed = performance.now()
+        state.bodyClosed.resolve({ finished: response.writableEnded })
+      })
+      state.bodyStarted.resolve()
+      return
+    }
     if (state.upstreamMode === 'delayed-body') await delay(3000)
     response.writeHead(200, { 'content-type': state.upstreamMode === 'vendor-json'
       ? 'application/vnd.fixture+json; charset=utf-8' : 'application/json; charset=utf-8', 'x-provider-secret': providerKey })
@@ -105,17 +113,23 @@ async function fixture(t) {
     resourcePersistencePath: directory,
     workers: [{ name: 'litellm-catalogue', modules: true, compatibilityDate: production.compatibility_date,
       compatibilityFlags: production.compatibility_flags, script: bundle.outputFiles[0].text,
+      unsafeDirectSockets: [{ host: '127.0.0.1', port: 0 }],
       bindings: { LITELLM_MASTER_KEY: master, AI_GATEWAY_API_KEY: providerKey },
       serviceBindings: { LITELLM_CONTAINER: { external: { address: containerAddress, http: {} } } },
       outboundService: 'catalogue-network-fixture',
     }, { name: 'catalogue-network-fixture', modules: true, compatibilityDate: production.compatibility_date,
-      compatibilityFlags: production.compatibility_flags,
-      script: 'export default {fetch(request,env) {return env.UPSTREAM.fetch(request)}}',
+      // This network fixture must preserve cancellation before headers too.
+      // Keep its transport contract independent of the actual Worker's flags.
+      compatibilityFlags: ['nodejs_compat', 'enable_request_signal'],
+      script: 'export default {fetch(request,env) {return env.UPSTREAM.fetch(request,{signal:AbortSignal.any([request.signal])})}}',
       serviceBindings: { UPSTREAM: { external: { address: metadataAddress, http: {} } } },
     }],
   }))
   t.after(async () => { await runtime.dispose(); await rm(directory, { recursive: true, force: true }) })
-  const origin = await runtime.ready
+  // Miniflare's development ingress has its own older compatibility flags.
+  // Connect to the actual Worker listener so its production cancellation
+  // contract is exercised without an unrelated proxy losing the signal.
+  const origin = await runtime.unsafeGetDirectURL('litellm-catalogue')
   assert.equal(origin.hostname, '127.0.0.1')
   return { state, origin, containerStarted }
 }
@@ -140,6 +154,7 @@ test('the authenticated catalogue is readable while the inference container has 
   const sent = state.metadata[0]
   assert.equal(sent.path, target.pathname)
   assert.equal(sent.method, 'GET')
+  assert.equal(sent.headers.host, target.host)
   assert.equal(sent.headers.accept, 'application/json')
   for (const name of ['authorization', 'x-litellm-api-key', 'cookie', 'x-mikka-internal']) assert.equal(sent.headers[name], undefined)
   assert.equal(JSON.stringify(sent).includes(master), false)
@@ -248,6 +263,37 @@ test('a disconnected catalogue caller cancels the real upstream body', async t =
   await assert.rejects(read)
   const closed = await Promise.race([state.bodyClosed.promise, delay(1500).then(() => null)])
   assert.deepEqual(closed, { finished: false }, 'caller cancellation must reach the upstream before its deadline')
+  assert.equal(state.container.length, 0)
+})
+
+test('a client reset before catalogue headers cancels the real upstream request', async t => {
+  const { state, origin } = await fixture(t)
+  state.upstreamMode = 'headers'
+  const cancel = new AbortController()
+  t.after(() => cancel.abort())
+  let socket
+  const pending = new Promise((resolve, reject) => {
+    const client = httpRequest(new URL('/v1/mikka/catalog', origin), {
+      headers: { authorization: `Bearer ${master}` }, signal: AbortSignal.any([cancel.signal, AbortSignal.timeout(8000)]) })
+    client.once('socket', value => { socket = value })
+    client.once('response', resolve)
+    client.once('error', reject)
+    client.end()
+  })
+  // The provider has received the real request but has sent no headers/body.
+  await Promise.race([state.bodyStarted.promise, pending.then(() => assert.fail('the provider response must remain pending'))])
+  const rejected = assert.rejects(pending, { code: 'ECONNRESET' })
+  const cancelledAt = performance.now()
+  // HTTP/1 permits a sender to finish its half of the connection while it
+  // still awaits a response. Reset the connected socket to unambiguously
+  // cancel this request before headers, rather than treating FIN as abort.
+  assert.ok(socket)
+  socket.resetAndDestroy()
+  await rejected
+  const closed = await Promise.race([state.bodyClosed.promise, delay(1500).then(() => null)])
+  assert.deepEqual(closed, { finished: false }, 'caller cancellation must close the upstream before headers')
+  t.diagnostic(JSON.stringify({ cancelToUpstreamCloseMs: state.bodyTiming.closed - cancelledAt }))
+  assert.equal(state.bodyCompleted, false)
   assert.equal(state.container.length, 0)
 })
 
