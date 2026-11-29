@@ -2,13 +2,14 @@ import 'server-only'
 import { z } from 'zod'
 import type { PoolClient } from 'pg'
 import { CodingWorkspaceError, visibleWorkspacePath } from '@mikka/protocol/coding-workspace'
-import { reviewAnchor, WorkspaceReviewError, type DiffSnapshot, type ReviewAnchor } from '@mikka/protocol/coding-workspace-review'
+import { reviewAnchor, WorkspaceReviewError, type DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
 import { githubTokenForUser, GitHubAccessError } from '../../github/user-access'
 import { githubRepository } from '../../github/run-pull-request'
 import type { RequestBudget } from '../../request-budget'
 import { diffDigest } from './patch'
 import { GitHubDiffClient } from './github-api'
 import { readGitHubPull, type GitHubPullGrant } from './github'
+import { nativeBatchSource, nativeReviewComment, type NativeBatchSource } from './native-contract'
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
 const id = z.union([z.number().int().positive().max(Number.MAX_SAFE_INTEGER).transform(String), z.string().regex(/^[1-9]\d{0,39}$/)])
@@ -19,6 +20,10 @@ export const nativeReviewWrite = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('github_reply'), commentId: id, body: z.string().min(1).max(4000) }),
 ])
 export type NativeReviewWrite = z.infer<typeof nativeReviewWrite>
+export const nativeFeedbackWrite = nativeReviewWrite.options[0].extend({ comments: z.array(nativeReviewComment).max(50) })
+type ReviewWrite = NativeReviewWrite | z.infer<typeof nativeFeedbackWrite>
+export type NativeFeedbackSource = { version: 2; source: NativeBatchSource; sourceVersion: string }
+export type GitHubReviewSource = DiffSnapshot | NativeFeedbackSource
 export type NativeReviewGrant = GitHubPullGrant & { githubAccountId: string; verifyCredential?: (client: PoolClient) => Promise<void> }
 export type NativeReviewReceipt = { kind: NativeReviewWrite['kind']; id: string; url: string; headSha: string; commitSha: string; outdated?: boolean; evidenceDigest: string }
 const unavailable = () => new WorkspaceReviewError('workspace_review_github_unavailable')
@@ -65,7 +70,15 @@ export async function nativeReviewUserGrant(userId: string, repositoryKey: strin
   }
 }
 
-function target(grant: NativeReviewGrant, snapshot: DiffSnapshot) {
+function target(grant: NativeReviewGrant, snapshot: GitHubReviewSource) {
+  if ('version' in snapshot) {
+    if (snapshot.version !== 2) throw new WorkspaceReviewError('workspace_snapshot_unavailable')
+    const source = nativeBatchSource.parse(snapshot.source), { reference } = source
+    if (reference.repositoryId !== grant.repositoryId) throw new WorkspaceReviewError('workspace_snapshot_unavailable')
+    return { number: reference.number, head: reference.headSha, base: reference.baseSha,
+      url: `https://github.com/${grant.fullName}/pull/${reference.number}`,
+      api: `https://api.github.com${grant.path}/pulls/${reference.number}` }
+  }
   if (snapshot.revision.source !== 'pull_request' || !snapshot.pullRequest || !snapshot.revision.headSha || !snapshot.pullRequest.baseSha
     || snapshot.sourceAccess?.repositoryId !== grant.repositoryId || snapshot.sourceAccess.pullRequestNumber !== snapshot.pullRequest.number)
     throw new WorkspaceReviewError('workspace_snapshot_unavailable')
@@ -79,22 +92,27 @@ const markerFor = (batchId: string, fingerprint: string) => {
 }
 
 /** The marker is derived from the first durable batch, not a retry request ID. */
-export function nativeReviewPayload(write: NativeReviewWrite, snapshot: DiffSnapshot, batchId: string, fingerprint: string): Record<string, unknown> {
-  write = nativeReviewWrite.parse(write)
+export function nativeReviewPayload(write: ReviewWrite, snapshot: GitHubReviewSource, batchId: string, fingerprint: string): Record<string, unknown> {
+  if ('version' in snapshot && snapshot.version !== 2) throw new WorkspaceReviewError('workspace_snapshot_unavailable')
+  write = 'version' in snapshot ? nativeFeedbackWrite.parse(write) : nativeReviewWrite.parse(write)
   const marker = markerFor(batchId, fingerprint)
   if (write.kind === 'github_reply') return { body: `${write.body}\n\n${marker}` }
-  if (!snapshot.revision.headSha) throw outdated()
+  const headSha = 'version' in snapshot ? snapshot.source.reference.headSha : snapshot.revision.headSha
+  const sourceVersion = 'version' in snapshot ? snapshot.sourceVersion : snapshot.revision.version
+  if (!headSha) throw outdated()
   const comments = write.comments.map(item => {
-    const anchor: ReviewAnchor = item.anchor
-    if (anchor.snapshotId !== snapshot.id || anchor.sourceVersion !== snapshot.revision.version || !visibleWorkspacePath(anchor.path)) throw outdated()
+    const anchor = item.anchor
+    if ('version' in snapshot ? !('version' in anchor) || anchor.version !== 2
+      : !('snapshotId' in anchor) || anchor.snapshotId !== snapshot.id) throw outdated()
+    if (anchor.sourceVersion !== sourceVersion || !visibleWorkspacePath(anchor.path)) throw outdated()
     return { path: anchor.path, body: item.body, line: anchor.lineEnd, side: anchor.side,
       ...(anchor.lineStart !== anchor.lineEnd ? { start_line: anchor.lineStart, start_side: anchor.side } : {}) }
   })
-  return { commit_id: snapshot.revision.headSha, event: write.event,
+  return { commit_id: headSha, event: write.event,
     body: `${write.note || `Mikka inline review (${comments.length} comments).`}\n\n${marker}`, comments }
 }
 
-export async function verifyNativeReviewTarget(grant: NativeReviewGrant, snapshot: DiffSnapshot, write: NativeReviewWrite) {
+export async function verifyNativeReviewTarget(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite) {
   const bound = target(grant, snapshot), current = await readGitHubPull(grant, bound.number)
   if (current.head.sha !== bound.head || current.base.sha !== bound.base) throw outdated()
   if (write.kind === 'github_review' && (current.state !== 'open' || current.merged)) throw outdated()
@@ -107,7 +125,7 @@ export async function verifyNativeReviewTarget(grant: NativeReviewGrant, snapsho
   }
 }
 
-function receiptFrom(grant: NativeReviewGrant, snapshot: DiffSnapshot, write: NativeReviewWrite, payload: Record<string, unknown>,
+function receiptFrom(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite, payload: Record<string, unknown>,
   value: unknown): NativeReviewReceipt {
   const bound = target(grant, snapshot)
   const receipt = parse(z.object({ id, body: z.string(), user: z.object({ id }), html_url: z.string(),
@@ -127,7 +145,7 @@ function receiptFrom(grant: NativeReviewGrant, snapshot: DiffSnapshot, write: Na
 /** A review-level marker proves only the review body. Its complete inline
  * multiset must also match before recovering a batch as delivered. Original
  * coordinates remain the evidence when GitHub relocates a current thread. */
-async function inlineReceiptMatches(grant: NativeReviewGrant, snapshot: DiffSnapshot, write: NativeReviewWrite, reviewId: string) {
+async function inlineReceiptMatches(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite, reviewId: string) {
   if (write.kind !== 'github_review') return true
   const bound = target(grant, snapshot)
   const expected = write.comments.map(item => JSON.stringify([item.anchor.path, item.body, item.anchor.side,
@@ -168,7 +186,7 @@ async function inlineReceiptMatches(grant: NativeReviewGrant, snapshot: DiffSnap
 
 /** Called exactly once by operation_ledger.invoke. Any thrown error after
  * beforeSend may represent an accepted write; never re-enter this function. */
-export async function publishNativeGitHubReview(grant: NativeReviewGrant, snapshot: DiffSnapshot, write: NativeReviewWrite,
+export async function publishNativeGitHubReview(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite,
   batchId: string, fingerprint: string, beforeSend: () => Promise<void>): Promise<NativeReviewReceipt> {
   const bound = target(grant, snapshot), payload = nativeReviewPayload(write, snapshot, batchId, fingerprint)
   await verifyNativeReviewTarget(grant, snapshot, write)
@@ -187,7 +205,7 @@ export async function publishNativeGitHubReview(grant: NativeReviewGrant, snapsh
 
 /** Positive, unique, complete readback only. A missing marker cannot prove
  * that an older in-flight POST will not eventually complete. */
-export async function reconcileNativeGitHubReview(grant: NativeReviewGrant, snapshot: DiffSnapshot, write: NativeReviewWrite,
+export async function reconcileNativeGitHubReview(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite,
   batchId: string, fingerprint: string): Promise<NativeReviewReceipt | null> {
   const bound = target(grant, snapshot), payload = nativeReviewPayload(write, snapshot, batchId, fingerprint)
   const matches: NativeReviewReceipt[] = []
