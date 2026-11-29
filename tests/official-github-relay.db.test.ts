@@ -397,7 +397,7 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     const saved = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
     assert.equal(saved.state, 'pending'); assert.ok(saved.ciphertext); assert.ok(saved.lease_token)
     assert.equal(seen.length, 1)
-    await pool.query("UPDATE official_github_relay_receipts SET lease_until=now()-interval '1 second',next_attempt_at=now()-interval '1 second'")
+    await pool.query("UPDATE official_github_relay_receipts SET created_at=now()-interval '1 minute',expires_at=now()+interval '23 hours',lease_until=now()-interval '1 second',next_attempt_at=now()-interval '1 second'")
     const recovered = await recoverOfficialGitHubRelays({ database: pool, env, send })
     assert.equal(recovered.delivered, 1); assert.equal(seen.length, 2); assert.deepEqual(seen[0], seen[1])
   })
