@@ -13,18 +13,21 @@ import { workspaceSbom } from './workspace-sbom.mjs'
 
 const sourceSha = 'a'.repeat(40), repository = 'alexj11324/Mikka'
 
-test('API image merge queue admission is confined to the paired bot identity on main push', async () => {
+for (const [id, login] of [['118344674', 'github-merge-queue[bot]'], ['37929162', 'mergify[bot]']])
+test(`API image ${login} admission is confined to the paired bot identity on main push`, async () => {
   const yaml = createRequire(import.meta.url)('js-yaml')
   const workflow = yaml.load(await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8'))
   const allowed = new Function('github', `return ${workflow.jobs['service-plan'].if}`)
   const github = { repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main', event_name: 'push',
-    actor_id: '118344674', actor: 'github-merge-queue[bot]', triggering_actor: 'github-merge-queue[bot]' }
+    actor_id: id, actor: login, triggering_actor: login }
   assert.equal(allowed(github), true)
   assert.equal(allowed({ ...github, triggering_actor: 'alexj11324' }), true)
   assert.equal(allowed({ ...github, actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }), true)
   for (const patch of [{ event_name: 'workflow_dispatch' }, { event_name: 'pull_request' }, { ref: 'refs/heads/feature' },
     { repository_id: '7' }, { repository_owner_id: '7' }, { actor_id: '7' }, { actor: 'outsider' },
-    { actor_id: undefined }, { triggering_actor: 'outsider' }]) assert.equal(allowed({ ...github, ...patch }), false)
+    { actor_id: undefined }, { triggering_actor: 'outsider' }, { event_name: 'merge_group' },
+    { actor_id: id === '37929162' ? '118344674' : '37929162' },
+    { triggering_actor: login === 'mergify[bot]' ? 'github-merge-queue[bot]' : 'mergify[bot]' }]) assert.equal(allowed({ ...github, ...patch }), false)
 })
 const identity = { repository, sha: sourceSha, runId: '42', kind: 'github-actions-main' }
 const run = (workflow, extra = {}) => ({ id: 1, head_sha: sourceSha, event: 'push', head_branch: 'main',
