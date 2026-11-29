@@ -39,8 +39,8 @@ async function nativeComments(tx: PoolClient, actor: ReviewActor, scope: ReviewS
     catch { throw conflict() }
     if (after.sourceDigest !== sourceDigest || after.revision !== board.revision) throw conflict()
   }
-  const { rows } = await tx.query<ReviewBatchRow & { commentId: string; author: string; sentAt: Date }>(`SELECT * FROM (
-    SELECT DISTINCT ON (${jsonbTextSql('c', 'id')}) b.*,${jsonbSafeUuidSql('c', 'id')} AS "commentId",
+  const { rows } = await tx.query<{ batchId: string; commentId: string; author: string; sentAt: Date }>(`SELECT * FROM (
+    SELECT DISTINCT ON (${jsonbTextSql('c', 'id')}) b.id AS "batchId",${jsonbSafeUuidSql('c', 'id')} AS "commentId",
       coalesce(u.name,b."userId") AS author,b."updatedAt" AS "sentAt"
     FROM coding_workspace_review_batches b CROSS JOIN LATERAL jsonb_array_elements(b.input->'agent'->'comments') c
     LEFT JOIN "user" u ON u.id=b."userId"
@@ -50,14 +50,21 @@ async function nativeComments(tx: PoolClient, actor: ReviewActor, scope: ReviewS
     ORDER BY ${jsonbTextSql('c', 'id')},b."updatedAt",b.id
   ) sent WHERE ($6::uuid IS NULL OR "commentId">$6::uuid) ORDER BY "commentId" LIMIT 101`,
   [scope.boardId, source.sourceVersion, source.nativeRef.runId, source.nativeRef.repoId, path, after?.id ?? null])
+  const page = rows.slice(0, 100), ids = [...new Set(page.map(row => row.batchId))]
+  // A 50-comment batch is transferred and checked once, not once per comment.
+  const saved = ids.length ? (await tx.query<ReviewBatchRow>(`SELECT * FROM coding_workspace_review_batches
+    WHERE "boardId"=$1 AND id=ANY($2::uuid[])`, [scope.boardId, ids])).rows : []
+  if (saved.length !== ids.length) throw conflict()
   const masks = await reviewMasks(actor, scope), batches = new Map<string, NativeReviewBatchRow>()
-  const comments = rows.slice(0, 100).map(row => {
-    let batch = batches.get(row.id)
-    if (!batch) {
-      batch = nativeHistoryBatch({ userId: row.userId, workspaceId: actor.workspaceId }, scope, source, row)
-      assertBatchSafe(batch.input, masks)
-      batches.set(row.id, batch)
-    }
+  for (const row of saved) {
+    const batch = nativeHistoryBatch({ userId: row.userId, workspaceId: actor.workspaceId }, scope, source, row)
+    if (batch.destination !== 'agent' || batch.state !== 'accepted') throw conflict()
+    assertBatchSafe(batch.input, masks)
+    batches.set(row.id, batch)
+  }
+  const comments = page.map(row => {
+    const batch = batches.get(row.batchId)
+    if (!batch) throw conflict()
     const comment = batch.input.agent?.comments.find(item => item.id === row.commentId)
     if (!comment || comment.anchor.path !== path) throw conflict()
     return { ...comment, author: row.author, sentAt: row.sentAt.toISOString() }

@@ -174,8 +174,14 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const input: NativeReviewBatch = { version: 2, sourceVersion, runId: first.runId, repoId: sourceRun.deviceRepoId,
       source: { kind: 'github_pull_request', reference: nativeRef, diffBaseSha: nativeRef.baseSha, manifestComplete: true },
       commentIds: comments.map(comment => comment.id), agent: { text, comments, note: '', failedCheckRefs: [] } }
-    const child = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a',
-      apiKeyId: key.id, threadRunId: first.runId, note: text }, p.botId)
+    const { dispatchToTask } = await import('../lib/thread-dispatch')
+    const child = await dispatchToTask(p.id, p.issueId, { note: text, expectedRunId: first.runId, requireContinuation: true,
+      start: async (previous, note) => {
+        assert.equal(previous?.id, first.runId)
+        return queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a',
+          apiKeyId: key.id, threadRunId: previous!.id, note }, p.botId)
+      } })
+    assert.equal(child.thread, 'continued')
     const row = nativeBatchFixture(who, scope, input, { state: 'accepted', delivery: {
       kind: 'run_continuation', id: child.runId, runId: child.runId, messageId: randomUUID(), headSha: nativeRef.headSha } })
     await pool.query(`INSERT INTO coding_workspace_review_batches(id,"boardId","snapshotId","userId",fingerprint,destination,state,input,receipt,"sourceEvidence")

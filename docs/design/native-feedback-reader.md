@@ -24,6 +24,8 @@ The change reuses `withWorkspaceAuthority`, retained review bindings and boards,
 
 `storedReviewBatch` accepts strict v1 or v2. V2 freezes a GitHub repository/PR/base/head reference, merge base, source version, complete selected comments, full line anchors, and optional Factory identity. Its bounded proof is checked against independently retained host identity, never solely against identity claimed in the input. `frozenReviewBatch` remains the original strict v1 writer contract.
 
+For an agent v2 batch, a Factory attachment and its source candidate must be present together and name the same original candidate, producer and SHA. Candidate-less Factory execution remains on its existing v1 contract; this reader does not invent missing native candidate evidence.
+
 The existing `GET /api/tasks/:taskId/review` gains mutually exclusive modes:
 
 | Selector | Additional parameters | Result |

@@ -11,7 +11,7 @@ import { Pool } from 'pg'
 import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspaceReadReceipt, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
-import { checkpointReviewEvidence, WorkspaceReviewError, type DiffFileMetadata, type DiffSnapshot, type ReviewAnchor, type TaskReviewNativeRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
+import { checkpointReviewEvidence, reviewBatchRequest, WorkspaceReviewError, type DiffFileMetadata, type DiffSnapshot, type ReviewAnchor, type TaskReviewNativeRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
 import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
 import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
 import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
@@ -607,7 +607,7 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         await readOnly(async () => {
           for (const person of [owner, member]) {
             const result = await wire(r, { history: 'comments', path: 'alpha.txt' }, person)
-            assert.equal(result.status, 403); assert.equal(result.body.error, 'workspace_path_unavailable')
+            assert.equal(result.status, 404); assert.equal(result.body.error, 'workspace_path_unavailable')
             assert.equal(JSON.stringify(result.body).includes(secret), false)
           }
         })
@@ -632,14 +632,35 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         assert.equal((await wire(r, { history: 'comments', path: 'alpha.txt' })).status, 404)
       })
 
+      await nt.test('native Factory source and agent attachment must be present together and bind the same original candidate', async () => {
+        const r = await ready(), taskId = randomUUID(), candidateId = randomUUID()
+        const factory = { taskId, revision: 1, attemptId: randomUUID(), candidateId, sourceEventId: randomUUID(),
+          producerRunId: r.f.runId, sha: r.nativeRef.headSha }
+        const sourceFactory = { taskId, candidateId, producerRunId: r.f.runId, sha: r.nativeRef.headSha }
+        const original = r.frozen('agent')
+        const variants: NativeReviewBatch[] = [
+          { ...original, agent: { ...original.agent!, factory } },
+          { ...original, source: { ...original.source, factory: sourceFactory } },
+          { ...original, source: { ...original.source, factory: sourceFactory }, agent: { ...original.agent!, factory: { ...factory, candidateId: randomUUID() } } },
+        ]
+        for (const input of variants) {
+          const bad = await insert(nativeBatchFixture(r.f.who, r.scope, input, { state: 'accepted',
+            delivery: { kind: 'run_message', id: randomUUID(), runId: r.f.runId, messageId: randomUUID() } }))
+          try {
+            const result = await wire(r, { history: 'comments', path: 'alpha.txt' })
+            assert.equal(result.status, 409, JSON.stringify(result.body))
+          } finally { await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [bad.id]) }
+        }
+      })
+
       await nt.test('legacy writer replays explicitly refuse v2 and native settlement never publishes an old snapshot comment', async () => {
         const r = await ready(), snapshot = await checkpoint(r.f), original = await anchor(r.f, snapshot)
         const commentId = r.comments[0]!.id
         await pool.query(`INSERT INTO coding_workspace_review_comments(id,"boardId","threadId","snapshotId","userId",anchor,body,draft)
           VALUES($1,$2,$1,$3,$4,$5,'Original draft must remain private',true)`, [commentId, r.scope.boardId, snapshot.id, owner.id, original])
         const row = await insert(nativeBatchFixture(r.f.who, r.scope, r.frozen('agent'))), requestId = randomUUID()
-        const request = { requestId, batchId: row.id, expectedRevision: 0, snapshotId: snapshot.id,
-          sourceVersion: snapshot.revision.version, commentIds: [commentId], note: '', failedCheckRefs: [] }
+        const request = reviewBatchRequest.parse({ requestId, batchId: row.id, expectedRevision: 0, snapshotId: snapshot.id,
+          sourceVersion: snapshot.revision.version, commentIds: [commentId], note: '', failedCheckRefs: [] })
         await pool.query(`INSERT INTO coding_workspace_review_receipts("boardId","userId","requestId",fingerprint,action,response)
           VALUES($1,$2,$3,$4,'batch_agent',$5)`, [r.scope.boardId, owner.id, requestId, hash(JSON.stringify(request)), { batchId: row.id }])
         const { deliverAgentReview } = await import('../diff/agent-delivery')

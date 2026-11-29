@@ -80,6 +80,7 @@ export function nativeBatchSourceEvidence(actor: EvidenceActor, scope: EvidenceS
     || (row.destination === 'agent') !== Boolean(input.agent)
     || row.fingerprint !== diffDigest(JSON.stringify(['mikka-review-batch:v2', scope.boardId, actor.userId, row.destination, input]))) throw conflict()
   const comments = input.agent?.comments ?? input.native?.write.comments ?? []
+  if (input.agent && Boolean(input.source.factory) !== Boolean(input.agent.factory)) throw conflict()
   if (input.source.factory && input.agent && (!input.agent.factory
     || input.source.factory.taskId !== input.agent.factory.taskId
     || input.source.factory.candidateId !== input.agent.factory.candidateId
