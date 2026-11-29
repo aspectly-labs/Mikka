@@ -7,6 +7,7 @@ import yaml from 'js-yaml'
 import { buildGraph, dbId, taskId } from './graph.mjs'
 import { isDocsOnly } from '../ci-docs-only.mjs'
 import { frozenUnitInventory } from './frozen-inventory.mjs'
+import { isMergifyBatch } from './merge-candidate-event.mjs'
 import { lockfileTouchesDesktop, manifestTouchesDesktop } from './desktop-inputs.mjs'
 
 export const GLOBAL = /^(?:\.github\/(?!workflows\/README\.md$)|scripts\/|tests\/(?:helpers|support)\/|patches\/|packages\/(?:config|protocol|subscription-worker)\/|services\/|cloudflare\/|(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|nx\.json|[^/]*config[^/]*|[^/]*lock[^/]*|Dockerfile|docker-compose[^/]*|\.dockerignore|\.npmrc)$|lib\/(?:db(?:\/|\.)|auth|api-auth|fresh-session|credentials\/|secrets\/|permissions|.*authorization|.*tenant|.*scope))/
@@ -228,7 +229,7 @@ export async function main(env = process.env) {
       changes.push({ file: raw[i + 1], status, mode, oldMode })
     }
   } catch { force = true }
-  const result = await select(plan, changes, { force, event: env.GITHUB_EVENT_NAME, desktopInputs: desktopInputs(root, range, changes), root })
+  const result = await select(plan, changes, { force, event: isMergifyBatch(event, env) ? 'merge_group' : env.GITHUB_EVENT_NAME, desktopInputs: desktopInputs(root, range, changes), root })
   if (frozen) {
     result.unit_inventory = frozen.proof
     result.reasons.push('frozen dependency: complete unit inventory from reviewed main ancestor')

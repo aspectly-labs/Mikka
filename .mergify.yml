@@ -9,10 +9,14 @@ queue_rules:
     queue_conditions:
       - base = main
       - -draft
+      - check-success = @github-actions/UI policy (strict)
+      - check-success = @github-actions/Production build and browser interactions
+      - check-success = @github-actions/Browser tests (before merge)
     merge_conditions:
       - check-success = @github-actions/UI policy (strict)
       - check-success = @github-actions/Production build and browser interactions
       - check-success = @github-actions/Browser tests (before merge)
+      - check-success = @github-actions/CI OK
 
 priority_rules:
   - name: High priority

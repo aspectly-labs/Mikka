@@ -219,7 +219,7 @@ test('the actual required gate scripts reject drafts, unselected failures and se
     const steps = workflow.jobs[job].steps
     const draftGate = steps.find(step => step.name === 'Draft PR is not a validated merge candidate')
     for (const draft of [true, false]) {
-      assert.equal(runInNewContext(draftGate.if, { github: { event_name: 'pull_request', event: { pull_request: { draft } } } }), draft)
+      assert.equal(runInNewContext(draftGate.if, { github: { event_name: 'pull_request', event: { pull_request: { draft } } }, needs: { changes: { outputs: { mergify_batch: 'false' } } } }), draft)
       if (draft) assert.equal(spawnSync('bash', ['-e', '-c', draftGate.run], { env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: '/dev/null' } }).status, 1)
     }
     const script = steps.find(step => step.name?.startsWith('Require every selected ')).run
