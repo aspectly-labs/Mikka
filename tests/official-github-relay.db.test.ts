@@ -20,6 +20,43 @@ const sign = (body: string, secret = env.GITHUB_WEBHOOK_SECRET) => `sha256=${cre
 const delivery = (id = 'fixture-one', body = '{"installation":{"id":17},"private":"signed-fixture"}') =>
   ({ event: 'pull_request', deliveryId: id, body, signature: sign(body) })
 
+/** Observe the original completion statements and real release, without
+ * replacing SQL results or the transaction owner's COMMIT/rollback logic. */
+function observeCompletion(database: Pool, afterUpdate: () => void, afterRelease: () => void = () => {}) {
+  const observed = { selected: 0, updated: 0, released: 0 }
+  const wrapped = new Proxy(database, { get(target, key) {
+    if (key === 'connect') return async () => {
+      const client = await target.connect()
+      let completion = false
+      return new Proxy(client, { get(raw, property) {
+        if (property === 'query') return async (...args: unknown[]) => {
+          const result = await Reflect.apply(raw.query, raw, args)
+          const text = args[0]
+          if (typeof text === 'string' && text.startsWith('SELECT id FROM official_github_relay_receipts')) {
+            assert.equal(result.rowCount, 1, 'the original completion SELECT must lock the actual receipt')
+            observed.selected++
+          }
+          if (typeof text === 'string' && text.startsWith("UPDATE official_github_relay_receipts SET state='delivered'")) {
+            assert.equal(result.rowCount, 1, 'the original fenced completion UPDATE must change the actual receipt')
+            completion = true; observed.updated++; afterUpdate()
+          }
+          return result
+        }
+        if (property === 'release') return (...args: unknown[]) => {
+          const result = Reflect.apply(raw.release, raw, args)
+          if (completion) { observed.released++; afterRelease() }
+          return result
+        }
+        const value = Reflect.get(raw, property, raw)
+        return typeof value === 'function' ? value.bind(raw) : value
+      } })
+    }
+    const value = Reflect.get(target, key, target)
+    return typeof value === 'function' ? value.bind(target) : value
+  } })
+  return { database: wrapped, observed }
+}
+
 describe('official relay durable recovery with PostgreSQL and actual HTTP', { skip: !valid }, () => {
   let pool: Pool, origin: string
   let handle: (request: IncomingMessage, response: ServerResponse) => Promise<void>
@@ -400,6 +437,71 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     await pool.query("UPDATE official_github_relay_receipts SET created_at=now()-interval '1 minute',expires_at=now()+interval '23 hours',lease_until=now()-interval '1 second',next_attempt_at=now()-interval '1 second'")
     const recovered = await recoverOfficialGitHubRelays({ database: pool, env, send })
     assert.equal(recovered.delivered, 1); assert.equal(seen.length, 2); assert.deepEqual(seen[0], seen[1])
+  })
+
+  test('an elapsed caller deadline before its timer fires rolls back real completion and remains retryable', async t => {
+    for (const [entry, recover] of [['processor', recoverOfficialGitHubRelays], ['hourly fallback', reconcileOfficialGitHubRelays]] as const) await t.test(entry, async () => {
+      await pool.query('TRUNCATE official_github_relay_receipts'); seen = []
+      await recordOfficialGitHubRelay(pool, delivery('clock-before-timer'), env)
+      const actual = new Pool({ connectionString: target, max: 1, application_name: 'relay-clock-before-timer-fixture' })
+      const realNow = Date.now.bind(Date), started = performance.now(), deadline = realNow() + 250
+      let advance = false, signal: AbortSignal | undefined
+      const owner = observeCompletion(actual, () => {
+        assert.ok(signal); assert.equal(signal.aborted, false, 'the actual timer must not already cover this edge')
+        advance = true
+      })
+      const clock = mock.method(Date, 'now', () => advance ? deadline + 1 : realNow())
+      try {
+        const outcome = await recover({ database: owner.database, env, deadline,
+          send: (input, init) => { signal = init?.signal ?? undefined; return send(input, init) } })
+          .then(value => ({ value, error: null }), error => ({ value: null, error }))
+        assert.equal(advance, true); assert.ok(signal); assert.equal(signal.aborted, false)
+        assert.equal(outcome.error, null); assert.ok(outcome.value)
+        assert.equal(outcome.value.claimed, 1); assert.equal(outcome.value.delivered, 0)
+        assert.equal(outcome.value.failed, 0); assert.equal(outcome.value.deferred, 1)
+        assert.ok(performance.now() - started < 2_000)
+        assert.deepEqual(owner.observed, { selected: 1, updated: 1, released: 1 })
+      } finally { clock.mock.restore(); await actual.end() }
+      const saved = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
+      assert.equal(saved.state, 'pending'); assert.ok(saved.ciphertext); assert.ok(saved.lease_token)
+      const { rows: [state] } = await pool.query<{ active: number }>(`SELECT count(*)::int AS active FROM pg_stat_activity
+        WHERE application_name=$1 AND state='active'`, ['relay-clock-before-timer-fixture'])
+      assert.equal(state.active, 0); assert.equal(seen.length, 1)
+      await pool.query("UPDATE official_github_relay_receipts SET created_at=now()-interval '1 minute',expires_at=now()+interval '23 hours',lease_until=now()-interval '1 second',next_attempt_at=now()-interval '1 second'")
+      assert.equal((await recoverOfficialGitHubRelays({ database: pool, env, send })).delivered, 1)
+      assert.equal(seen.length, 2); assert.deepEqual(seen[0], seen[1])
+    })
+  })
+
+  test('an unconfirmed completion COMMIT remains an error with its actual pending receipt', async () => {
+    await recordOfficialGitHubRelay(pool, delivery('completion-commit-refused'), env)
+    await pool.query(`CREATE FUNCTION relay_fixture_reject_completion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture_completion_commit_refused'; END $$;
+      CREATE CONSTRAINT TRIGGER relay_fixture_reject_completion AFTER UPDATE ON official_github_relay_receipts
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='delivered') EXECUTE FUNCTION relay_fixture_reject_completion()`)
+    try {
+      await assert.rejects(recoverOfficialGitHubRelays({ database: pool, env, send }),
+        { message: 'writeCommitUnconfirmed', commitState: 'unconfirmed' })
+      const saved = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
+      assert.equal(saved.state, 'pending'); assert.ok(saved.ciphertext); assert.ok(saved.lease_token)
+      assert.equal(seen.length, 1)
+    } finally { await pool.query('DROP TRIGGER relay_fixture_reject_completion ON official_github_relay_receipts; DROP FUNCTION relay_fixture_reject_completion()') }
+  })
+
+  test('a real completion followed by a release timeout remains a committed cleanup error', async () => {
+    await recordOfficialGitHubRelay(pool, delivery('completion-release-failed'), env)
+    const actual = new Pool({ connectionString: target, max: 1, application_name: 'relay-completion-release-fixture' })
+    let signal: AbortSignal | undefined
+    const owner = observeCompletion(actual, () => {}, () => { throw new DOMException('fixture_release_timeout', 'TimeoutError') })
+    try {
+      await assert.rejects(recoverOfficialGitHubRelays({ database: owner.database, env,
+        send: (input, init) => { signal = init?.signal ?? undefined; return send(input, init) } }),
+      { message: 'writeTransactionCleanupUncertain', commitState: 'committed' })
+      assert.ok(signal); assert.equal(signal.aborted, false)
+      assert.deepEqual(owner.observed, { selected: 1, updated: 1, released: 1 })
+      const saved = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
+      assert.equal(saved.state, 'delivered'); assert.equal(saved.ciphertext, null); assert.equal(saved.lease_token, null)
+      assert.equal(seen.length, 1)
+    } finally { await actual.end() }
   })
 
   test('expiry and terminal housekeeping each stop at one hundred rows without touching another deployment stage', async () => {
