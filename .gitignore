@@ -85,6 +85,8 @@ yarn-error.log*
 
 # Temporary standalone typecheck inputs and compiler artifacts.
 /.cache/typecheck/
+# CI-only JUnit results sent to Mergify Test Engine.
+/.cache/mergify/
 
 # Native Eve session data for the default self-hosted service.
 /.cache/eve-workflow/
