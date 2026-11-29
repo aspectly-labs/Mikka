@@ -22,7 +22,7 @@ const sha = /^[a-f0-9]{40}$/
 const archiveDigest = /^sha256:[a-f0-9]{64}$/
 const apiRoot = 'https://api.github.com/repositories/'
 
-export function checkedRun(run, path, { event, successful = true, automaticDeployment = false } = {}) {
+function checkedRunScope(run, path) {
   for (const key of ['repository', 'head_repository']) {
     assert.ok(officialMikkaRepository(run[key]?.full_name, String(run[key]?.id)), 'pipeline_run_repository_scope')
     assert.equal(run[key].fork, false, 'pipeline_run_fork_rejected')
@@ -30,6 +30,19 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
   }
   assert.equal(run.path, path, 'pipeline_run_workflow_mismatch')
   assert.equal(run.head_branch, 'main', 'pipeline_run_branch_required')
+}
+
+function checkedRunMetadata(run, { event, successful = true } = {}) {
+  assert.match(run.head_sha ?? '', sha, 'pipeline_run_sha_required')
+  assert.match(String(run.id), number, 'pipeline_run_id_required')
+  assert.match(String(run.run_attempt), number, 'pipeline_run_attempt_required')
+  assert.equal(run.status, 'completed', 'pipeline_run_incomplete')
+  if (successful) assert.equal(run.conclusion, 'success', 'pipeline_run_unsuccessful')
+  if (event) assert.equal(run.event, event, 'pipeline_run_event_mismatch')
+}
+
+export function checkedRun(run, path, { event, successful = true, automaticDeployment = false } = {}) {
+  checkedRunScope(run, path)
   const automatic = (path === producer && run.event === 'push') || (automaticDeployment && path === deployment && run.event === 'workflow_run')
   // Dispatch runs are gated by repository write access, not a fixed actor list.
   const dispatch = run.event === 'workflow_dispatch'
@@ -37,12 +50,7 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
     assert.ok(trustedActor(run.actor, automatic), 'pipeline_run_actor_untrusted')
     assert.ok(trustedActor(run.triggering_actor, automatic), 'pipeline_run_trigger_untrusted')
   }
-  assert.match(run.head_sha ?? '', sha, 'pipeline_run_sha_required')
-  assert.match(String(run.id), number, 'pipeline_run_id_required')
-  assert.match(String(run.run_attempt), number, 'pipeline_run_attempt_required')
-  assert.equal(run.status, 'completed', 'pipeline_run_incomplete')
-  if (successful) assert.equal(run.conclusion, 'success', 'pipeline_run_unsuccessful')
-  if (event) assert.equal(run.event, event, 'pipeline_run_event_mismatch')
+  checkedRunMetadata(run, { event, successful })
   return run
 }
 
@@ -202,6 +210,21 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
     for (let attempt = latest.run_attempt - Number(isCurrent); attempt >= 1; attempt--) {
       const run = attempt === latest.run_attempt ? latest
         : await api(`${repository}/actions/runs/${latest.id}/attempts/${attempt}`)
+      const untrustedSkippedWorkflowRun = !selectedRun && run.event === 'workflow_run' && run.conclusion === 'skipped'
+        && (!trustedActor(run.actor, true) || !trustedActor(run.triggering_actor, true))
+      if (untrustedSkippedWorkflowRun) {
+        // GitHub fires workflow_run for main pushes by non-deployment bots (such as mergify[bot]),
+        // and the workflow job `if:` gate skips every job without executing a step. Verify the run
+        // envelope and confirm every job in this attempt was skipped with zero steps before moving
+        // on; any executed, missing or non-skipped job falls through to checkedRun and fails closed.
+        checkedRunScope(run, deployment)
+        checkedRunMetadata(run, { successful: false })
+        assert.equal(run.run_attempt, attempt, 'pipeline_deployment_attempt_mismatch')
+        attemptStart(run)
+        const skippedJobs = await pages(api, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, 'jobs')
+        if (skippedJobs.length > 0 && skippedJobs.every(item =>
+          item.status === 'completed' && item.conclusion === 'skipped' && Array.isArray(item.steps) && item.steps.length === 0)) continue
+      }
       checkedRun(run, deployment, { successful: false, automaticDeployment: true })
       assert.equal(run.run_attempt, attempt, 'pipeline_deployment_attempt_mismatch')
       assert.ok(['workflow_run', 'workflow_dispatch'].includes(run.event), 'pipeline_deployment_event_invalid')
