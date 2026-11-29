@@ -851,16 +851,41 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     const suffix = randomUUID().replaceAll('-', ''), subId = `sub_delete_${suffix}`, itemId = `si_delete_${suffix}`
     const fault = { failItemUpdate: true }, stripe = makeMockStripe(fault)
     stripe.subscriptions.set(subId, { id: subId, customer: `cus_delete_${suffix}`, status: 'active', workspaceId: ws.id, priceId: PRICE_TEAM, itemId, quantity: 2 })
-    const { origin, http } = await serveStripe(t, stripe.fetchImpl)
+    const receivedKeys: string[] = []
+    let confirmed: { key: string; body: string; response: string } | undefined
+    const { origin, http } = await serveStripe(t, (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') return stripe.fetchImpl(input, init)
+      const key = new Headers(init.headers).get('idempotency-key')!, body = String(init.body)
+      receivedKeys.push(key)
+      if (confirmed) {
+        assert.equal(key, confirmed.key)
+        assert.equal(body, confirmed.body)
+        return new Response(confirmed.response, { headers: { 'content-type': 'application/json' } })
+      }
+      const response = await stripe.fetchImpl(input, init)
+      if (response.ok) {
+        confirmed = { key, body, response: await response.text() }
+        // The provider applied the quantity, but the sender cannot validate its
+        // response. The next process must replay this same request, anonymously.
+        return Response.json({ id: itemId, quantity: null })
+      }
+      return response
+    }) as typeof fetch)
     await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env: TEST_ENV, fetchImpl: http })
+    const priorIntentIds = new Set((await fixture.query('SELECT id FROM mikka_governance_member_outbox WHERE "billingAccountWorkspaceId"=$1', [ws.id])).rows.map(row => row.id))
     const deleted = await launchSeatProcess('delete_kill', origin, ws.id, ownerId, memberId).then(
       () => assert.fail('deletion process must stop after its committed job'), error => error)
     assert.equal(deleted.signal, 'SIGKILL')
     assert.equal((await fixture.query('SELECT 1 FROM "user" WHERE id=$1', [memberId])).rowCount, 0)
     assert.equal((await fixture.query('SELECT 1 FROM mikka_organization_members WHERE "userId"=$1', [memberId])).rowCount, 0)
-    const intents = (await fixture.query('SELECT operation,"billingAccountWorkspaceId","billingDeliveredAt" FROM mikka_governance_member_outbox WHERE "userId"=$1', [memberId])).rows
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_governance_member_outbox WHERE "userId"=$1', [memberId])).rowCount, 0, 'billing recovery cannot retain the deleted personal identifier')
+    const intents = (await fixture.query('SELECT id,"userId",operation,"deliveredAt","billingAccountWorkspaceId","billingDeliveredAt" FROM mikka_governance_member_outbox WHERE "billingAccountWorkspaceId"=$1', [ws.id])).rows.filter(row => !priorIntentIds.has(row.id))
     assert.ok(intents.length > 0)
-    assert.ok(intents.every(row => row.operation === 'seat_sync' && row.billingAccountWorkspaceId === ws.id && row.billingDeliveredAt === null))
+    assert.ok(intents.every(row => row.operation === 'seat_sync' && row.deliveredAt !== null && row.billingAccountWorkspaceId === ws.id && row.billingDeliveredAt === null))
+    for (const intent of intents) {
+      assert.match(intent.userId, /^[a-f0-9-]{36}$/)
+      assert.equal((await fixture.query('SELECT 1 FROM "user" WHERE id=$1', [intent.userId])).rowCount, 0, 'the grouping UUID has no user relationship')
+    }
     await launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
     assert.equal(stripe.subscriptions.get(subId)!.quantity, 2)
     const requests = stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`)
@@ -869,11 +894,18 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     await makeBillingRetryDue(ws.id)
     await launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
     assert.equal(stripe.subscriptions.get(subId)!.quantity, 1)
+    assert.equal((await fixture.query('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats, 2)
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_governance_member_outbox WHERE id=ANY($1::uuid[]) AND "billingDeliveredAt" IS NULL', [intents.map(row => row.id)])).rowCount, intents.length)
+    await makeBillingRetryDue(ws.id)
+    await launchSeatProcess('recover', origin, ws.id, ownerId, memberId)
     assert.equal((await fixture.query('SELECT seats FROM workspace_billing WHERE "workspaceId"=$1', [ws.id])).rows[0].seats, 1)
-    assert.equal((await fixture.query('SELECT 1 FROM mikka_governance_member_outbox WHERE "userId"=$1 AND "billingDeliveredAt" IS NULL', [memberId])).rowCount, 0)
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_governance_member_outbox WHERE id=ANY($1::uuid[]) AND "billingDeliveredAt" IS NULL', [intents.map(row => row.id)])).rowCount, 0)
+    assert.equal((await fixture.query('SELECT 1 FROM mikka_governance_member_outbox WHERE "userId"=$1', [memberId])).rowCount, 0)
     assert.equal((await fixture.query('SELECT 1 FROM "user" WHERE id=$1', [memberId])).rowCount, 0)
     assert.equal((await fixture.query('SELECT 1 FROM mikka_workspace_members WHERE "userId"=$1', [memberId])).rowCount, 0)
     assert.equal(stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`).at(-1)?.idempotencyKey, requests[0].idempotencyKey)
+    assert.deepEqual(receivedKeys, [requests[0].idempotencyKey, requests[0].idempotencyKey, requests[0].idempotencyKey])
+    assert.equal(stripe.requests.filter(request => request.method === 'POST' && request.path === `subscription_items/${itemId}`).length, 2, 'one refused update and one applied update; the uncertain response replays the saved provider result')
   })
 
   for (const legacyAck of [false, true]) await t.test(legacyAck

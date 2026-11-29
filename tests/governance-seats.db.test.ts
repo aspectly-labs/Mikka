@@ -42,6 +42,9 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
     await pool.query(await readFile(new URL('../drizzle/20261109035010_team_entitlements.sql', import.meta.url), 'utf8'))
     await pool.query(await readFile(new URL('../drizzle/20261109035020_organization_governance.sql', import.meta.url), 'utf8'))
     await pool.query(await readFile(new URL('../drizzle/20261110150009_billing_entitlements.sql', import.meta.url), 'utf8'))
+    for (const migration of ['20261129032233_member_outbox_seat_request.sql', '20261129091729_member_outbox_billing_completion.sql', '20261129093854_member_outbox_legacy_billing_recovery.sql']) {
+      await pool.query(await readFile(new URL(`../drizzle/${migration}`, import.meta.url), 'utf8'))
+    }
     await pool.query('create table workspace_audit_outbox (id uuid primary key,"workspaceId" uuid not null,payload jsonb not null,"createdAt" timestamptz not null,"deliveredAt" timestamptz)')
     assert.equal((await pool.query('select status from mikka_workspace_members where "workspaceId"=$1 and "userId"=\'legacy-peer\'', [legacyPersonal])).rows[0].status, 'suspended')
     await assert.rejects(pool.query('update mikka_workspace_members set status=\'active\' where "workspaceId"=$1 and "userId"=\'legacy-peer\'', [legacyPersonal]), /only its owner/)
