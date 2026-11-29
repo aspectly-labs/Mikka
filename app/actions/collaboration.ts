@@ -16,7 +16,7 @@ import { requireIssueAccess, requireIssueAccessWithoutBody } from '@/lib/issue-a
 import { readIssueMetadata, withIssueMetadata } from '@/lib/issue-metadata'
 import { bindCommentAuthorship, snapshotCommentAuthorship } from '@/lib/task-comments/authorship'
 import { activityActor } from '@/lib/activity-actor'
-import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { readableIssueContentOnServer as readableIssueContent } from '@/lib/issue-editor-schema-snapshot'
 import { issueListChanged } from '@/lib/live/lists'
 import { readDocumentThreads } from '@/lib/task-activity-wake'
@@ -48,7 +48,7 @@ export async function exchangeDocument(input: z.infer<typeof syncSchema>): Promi
     }
   }
   const writing = parsed.update !== undefined || parsed.seed !== undefined
-  const exchange = () => db.transaction(async tx => {
+  const exchange = (transaction: typeof db.transaction) => transaction(async tx => {
     const [locked] = await tx.select({ id: issues.id, userId: issues.userId, scopeVersion: issues.scopeVersion, workspaceId: issues.workspaceId, content: issues.content, title: issues.title, issuedIdentifier: issues.issuedIdentifier, scope: issues.scope, linearSyncPolicy: issues.linearSyncPolicy, linearSyncBlocked: issues.linearSyncBlocked }).from(issues).where(and(eq(issues.id, issue.id), eq(issues.userId, issue.userId))).for('update')
     requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
     if (!writing) await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
@@ -95,12 +95,12 @@ export async function exchangeDocument(input: z.infer<typeof syncSchema>): Promi
       return { version: documentVersion(state), update: Buffer.from(Y.encodeStateAsUpdate(doc, parsed.vector ? Buffer.from(parsed.vector, 'base64') : undefined)).toString('base64') }
     } finally { doc.destroy() }
   })
-  const result = writing ? await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canSteer' }, exchange) : await exchange()
+  const result = writing ? await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canSteer' }, () => exchange(db.transaction.bind(db))) : await exchange(withIssueReadTransaction)
   return { update: result.update, version: result.version, workspaceId }
 }
 export async function listMembers(id: string) {
   const { issue, user } = await requireIssueAccess(id)
-  const result = await db.transaction(async tx => {
+  const result = await withIssueReadTransaction(async tx => {
   const [locked] = await tx.select({ userId: issues.userId, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion }).from(issues).where(eq(issues.id, id)).for('share')
   requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
   await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)

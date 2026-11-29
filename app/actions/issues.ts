@@ -19,7 +19,7 @@ import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
 import type { ThreadRecord } from '@/lib/rich-text/comments-model'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { issueTeamScope } from '@/lib/issue-team-access'
-import { db, withDatabaseTransaction } from '@/lib/db'
+import { db } from '@/lib/db'
 import { agentRuns, agents, issues, issueDocuments, issueVersions, issueMembers, users } from '@/lib/db/schema'
 import { requireIssueAccess, requireIssueAccessWithoutBody, requireUser } from '@/lib/issue-access'
 import { checklistView, issueAttrsContent, issueChecklistChecked, issueChecklistTotal } from '@/lib/issue-summary-columns'
@@ -46,7 +46,7 @@ import { TASK_SCOPES } from '@/lib/task-identifier'
 import { ISSUE_ACTIVITY_PAGE_SIZE, taskActivityVersions } from '@/lib/task-activity-versions'
 import { enrichActivityActors } from '@/lib/activity-actor-server'
 import { actingContext, activityActor } from '@/lib/activity-actor'
-import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { queryVersion, queryVersionFromRowSignatures, queryVersions } from '@/lib/db/query-version'
 import { workspaceDb } from '@/lib/workspace-db'
 import { teamIssues } from '@/lib/db/team-schema'
@@ -324,7 +324,7 @@ export async function pollIssue(id: string, known?: string): Promise<ActionResul
   return cacheReadAction(() => withDatabaseOperation('/actions/issues/detail', async () => {
     const { issue, user } = await requireIssueAccessWithoutBody(id)
     if (!issue.issuedIdentifier) await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope }])
-    return db.transaction(async tx => {
+    return withIssueReadTransaction(async tx => {
       const [locked] = await tx.select({ ...issueSummaryColumns, canSteer: resourceAccessPredicate(user.id, issues.workspaceId, 'task', issues.id, 'canSteer'), content: issueAttrsContent, bodyVersion: sql<string>`md5(${issues.content}::text)` }).from(issues).where(eq(issues.id, id)).for('share')
       requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
       await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
@@ -353,13 +353,13 @@ export async function pollIssue(id: string, known?: string): Promise<ActionResul
 async function readIssue(id: string) {
   const { issue, user } = await requireIssueAccessWithoutBody(id)
   if (!issue.issuedIdentifier) await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope }])
-  return db.transaction(tx => withDatabaseTransaction(tx, async () => {
+  return withIssueReadTransaction(async tx => {
     const [locked] = await tx.select().from(issues).where(eq(issues.id, id)).for('share')
     requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
     await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
     if (readIssueMetadata(locked.content).deletedAt) throw new ActionFailureError('issueNotFound')
     return issueView(locked, tx)
-  }))
+  })
 }
 
 /** `stateId` picks one of the workspace's states (lib/issue-states.ts) whose category is `status`; without it a status change takes the category's default. */
@@ -526,7 +526,7 @@ export async function confirmIssuePersonalScope(input: { id: string; revision: n
 export async function listIssueVersions(id: string) {
   const { issue, user } = await requireIssueAccessWithoutBody(id)
   const userId = issue.userId
-  const versions = await db.transaction(async tx => {
+  const versions = await withIssueReadTransaction(async tx => {
     const [locked] = await tx.select({ userId: issues.userId, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion }).from(issues).where(eq(issues.id, id)).for('share')
     requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
     await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
@@ -541,7 +541,7 @@ export async function pollIssueVersionSummaries(id: string, known?: string, prev
   return cacheReadAction(() => withDatabaseOperation('/actions/issues/activity', async () => {
     const { issue, user } = await requireIssueAccessWithoutBody(id)
     const held = readListPositions(previous, 5000)
-    const result = await db.transaction(async tx => {
+    const result = await withIssueReadTransaction(async tx => {
       const [locked] = await tx.select({ userId: issues.userId, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, content: issueAttrsContent }).from(issues).where(eq(issues.id, id)).for('share')
       requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
       await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
@@ -572,7 +572,7 @@ export async function pollIssueVersionSummaries(id: string, known?: string, prev
 export async function pollIssueActivityPage(id: string, known?: string) {
   return cacheReadAction(() => withDatabaseOperation('/actions/issues/activity', async () => {
     const { issue, user } = await requireIssueAccessWithoutBody(id)
-    const result = await db.transaction(async tx => {
+    const result = await withIssueReadTransaction(async tx => {
       const [locked] = await tx.select({ userId: issues.userId, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, revision: issues.revision, content: issueAttrsContent }).from(issues).where(eq(issues.id, id)).for('share')
       requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
       await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
@@ -602,7 +602,7 @@ export async function loadEarlierIssueActivity(id: string, beforeRevision: numbe
     const parsed = z.object({ id: z.uuid(), beforeRevision: z.number().int().positive().safe(), beforeId: z.uuid() }).safeParse({ id, beforeRevision, beforeId })
     if (!parsed.success) return { error: 'validationGeneric' as const }
     const { issue, user } = await requireIssueAccessWithoutBody(parsed.data.id)
-    const page = await db.transaction(async tx => {
+    const page = await withIssueReadTransaction(async tx => {
       const [locked] = await tx.select({ userId: issues.userId, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, content: issueAttrsContent }).from(issues).where(eq(issues.id, parsed.data.id)).for('share')
       requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
       await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
