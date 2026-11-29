@@ -98,9 +98,11 @@ The committed configuration sets the following queue behavior:
   the first rule, High, wins. Use one priority label to make intent clear.
 - `max_parallel_checks: 2` permits two speculative checks at a time. It does
   not add GitHub runners or guarantee simultaneous runner allocation.
-- `batch_size: 2` groups up to two queued PRs for candidate verification.
-  `batch_max_wait_time: 1 min` limits the wait to fill an incomplete batch;
-  it is not a CI timeout or promised merge latency.
+- `batch_size: {min: 1, max: 5}` adapts candidate batches to the backlog.
+  Mergify uses one PR when parallel-check slots are plentiful and grows batches
+  toward five PRs as the backlog increases. `batch_max_wait_time: 1 min` limits
+  the wait to fill an incomplete batch; it is not a CI timeout or promised
+  merge latency.
 - `merge_method: merge` preserves normal merge commits for the original PRs.
   A queue-generated candidate does not authorize owner-created batch or
   integration PRs. Each original PR retains its issue, review, and acceptance.
