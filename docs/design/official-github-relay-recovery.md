@@ -91,13 +91,17 @@ sealed body/signature envelope. Terminal rows do not contain that envelope.
   pool connection is discarded before it can start a query. One failing HTTP
   receipt cannot stop later due rows. Database errors fail that pass; they do
   not turn an uncommitted or unfinished delivery into success.
-- Cancellation keeps the existing connection cleanup semantics: PostgreSQL
-  cancellation can add up to one second; a non-cancellation SQL error can wait
-  up to two seconds for rollback. These are cleanup bounds outside the
-  processing deadline, within the relay branch's existing 40-second caller
-  budget. No new completion transaction starts after the shared deadline. A
-  COMMIT whose result is lost stays unconfirmed and the connection is discarded;
-  the caller must not infer rollback. An unfinished lease remains reclaimable.
+- Connection cleanup has one two-second budget outside the processing deadline,
+  within the relay branch's existing 40-second caller budget. The cancellation
+  control connection retains its own one-second cap; its EOF is not an ACK from
+  the original SQL. The transaction owner observes that SQL and, before any
+  COMMIT was sent, the original connection's ROLLBACK ACK before releasing its
+  authorization lease. If cleanup cannot be confirmed, it discards the connection
+  and propagates cleanup-unknown rather than reporting a known cancellation or
+  deferred receipt. Transport close alone does not prove server-side completion.
+  No new completion transaction starts after the shared deadline. A sent COMMIT
+  is never rolled back or retried: a lost result stays unconfirmed, and a late
+  positive ACK retains committed semantics. An unfinished lease remains reclaimable.
 - A remote acceptance followed by a lost local completion is replayed with the
   same delivery identity and bytes. The private receiver's existing idempotency
   remains authoritative. This is at-least-once transport, not an exactly-once

@@ -28,7 +28,7 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
   const abort = () => controller.abort()
   for (const signal of signals) { signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort() }
   let raw: PoolClient | undefined, lease: MailboxTransactionLease | undefined
-  let began = false, commitSent = false, committed = false, released = false, appQuerySent = false
+  let commitSent = false, committed = false, released = false, appQuerySent = false, appCleanupFinished = false
   let guardPending: Promise<MailboxTransactionLease> | undefined, closingLease: Promise<void> | undefined
   let discard: Error | undefined, cancellation: Promise<unknown> | undefined, result!: T, failure: unknown
   const cleanupFailure = (cause: unknown) => {
@@ -45,6 +45,15 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
   controller.signal.addEventListener('abort', cancel, { once: true })
   const release = (client: PoolClient, error?: Error) => { if (!released) { released = true; client.release(error) } }
   const closeLease = () => lease ? closingLease ??= Promise.resolve().then(() => lease!.close()) : Promise.resolve()
+  // An abortable waiter can reject before PostgreSQL answers. Retain the
+  // original promises: a cancellation control socket's EOF is not their ACK.
+  const queries = new Set<Promise<void>>()
+  const track = <V>(pending: Promise<V>): Promise<V> => {
+    const settled = pending.then(() => {}, () => {})
+    queries.add(settled)
+    void settled.then(() => queries.delete(settled))
+    return pending
+  }
   try {
     check()
     const connection = connectForCommitEffects(pool).then(client => {
@@ -59,20 +68,22 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
       if (key === 'query') return (...args: unknown[]) => {
         check()
         appQuerySent = true
-        return waitForMailboxGuard(Reflect.apply(target.query, target, args), controller.signal)
+        return waitForMailboxGuard(track(Reflect.apply(target.query, target, args)), controller.signal)
       }
       if (key === 'release') return () => { throw Error('writeTransactionOwnsConnection') }
       const value = Reflect.get(target, key, target)
       return typeof value === 'function' ? value.bind(target) : value
     } })
-    await tx.query(options.begin ?? 'BEGIN'); began = true
+    await tx.query(options.begin ?? 'BEGIN')
     check()
     result = await waitForMailboxGuard(work(tx), controller.signal)
     if (options.guard) {
       check()
       const pending = options.guard(tx, controller.signal).then(async acquired => {
         lease = acquired // Same ownership rule applies to a late authorization lease.
-        if (controller.signal.aborted) { await closeLease(); throw cancelled() }
+        // A lease arriving after the bounded caller has left still needs one
+        // close, but cannot release WS ahead of the APP owner's cleanup.
+        if (appCleanupFinished) await closeLease()
         return acquired
       })
       guardPending = pending
@@ -87,30 +98,50 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
     check()
     // No awaited host work between the final check and dispatching COMMIT.
     commitSent = true
-    const pendingCommit = raw.query('COMMIT').then(value => { committed = true; return value })
+    const pendingCommit = track(raw.query('COMMIT').then(value => { committed = true; return value }))
     await waitForMailboxGuard(pendingCommit, controller.signal)
   } catch (error) {
     failure = controller.signal.aborted ? cancelled() : error
     if (commitSent && !committed) { discard ??= cancelled(); failure = new MailboxError('writeCommitUnconfirmed', 409, 'unconfirmed') }
     else if (committed) failure = new MailboxError('writeCommitFinalizationFailed', 503, 'committed')
-    if (raw && began && !commitSent && !controller.signal.aborted) {
-      try { await waitForMailboxGuard(raw.query('ROLLBACK'), AbortSignal.timeout(2000)) }
-      catch { discard ??= cancelled() }
-    }
   } finally {
     for (const signal of signals) signal.removeEventListener('abort', abort)
     lease?.signal?.removeEventListener('abort', abort)
+    // One existing two-second cleanup budget covers control cancellation,
+    // original SQL, rollback and lease cleanup; do not restart it per stage.
+    const cleanupSignal = AbortSignal.timeout(2000)
+    try {
+      await waitForMailboxGuard(Promise.all(queries), cleanupSignal)
+      // A connection error during that drain may have just started cancellation.
+      await waitForMailboxGuard(cancellation ?? Promise.resolve(), cleanupSignal)
+      controller.signal.removeEventListener('abort', cancel)
+      if (raw && appQuerySent && !commitSent && failure) {
+        // Use the owner's raw executor: the request proxy correctly refuses
+        // all late work after abort, including an attempted late COMMIT.
+        await waitForMailboxGuard(track(raw.query('ROLLBACK')), cleanupSignal)
+      }
+    } catch (error) {
+      cleanupFailure(error)
+      // Bounded fallback is explicitly uncertain. Discard starts transport
+      // teardown before releasing WS; it is not a database completion ACK.
+      controller.signal.removeEventListener('abort', cancel)
+      if (raw) { try { release(raw, discard) } catch (cause) { cleanupFailure(cause) } }
+    }
+    appCleanupFinished = true
+    // COMMIT may have answered after its request waiter was cancelled. Preserve
+    // that positive fact; no sent COMMIT is ever rolled back or retried here.
+    if (committed && failure instanceof MailboxError && failure.commitState === 'unconfirmed') {
+      failure = new MailboxError(failure.message === 'writeCommitUnconfirmed' ? 'writeCommitFinalizationFailed' : failure.message, 503, 'committed')
+    }
     // A guard may have resolved just as its waiter was cancelled. Observe that
     // ownership transfer before closing; never report cleanup success on timeout.
     if (guardPending && !lease) {
-      const timeout = AbortSignal.timeout(2000)
-      try { await waitForMailboxGuard(guardPending, timeout) }
-      catch (error) { if (timeout.aborted) cleanupFailure(error); else failure ??= error }
+      try { await waitForMailboxGuard(guardPending, cleanupSignal) }
+      catch (error) { if (cleanupSignal.aborted) cleanupFailure(error); else failure ??= error }
     }
-    try { await closeLease() }
+    try { await waitForMailboxGuard(closeLease(), cleanupSignal) }
     catch (error) { cleanupFailure(error) }
     if (controller.signal.aborted) discard ??= cancelled()
-    await cancellation
     controller.signal.removeEventListener('abort', cancel)
     if (raw) {
       raw.removeListener?.('error', onConnectionError); raw.removeListener?.('end', onConnectionError)
