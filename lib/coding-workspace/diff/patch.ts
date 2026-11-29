@@ -49,7 +49,7 @@ export function assertDiffSourceSafe(text: string, mask: Masker) {
 
 /** Retained hunks are immutable. If a newly saved secret would now be exposed,
  * refuse this artifact instead of changing its old anchors in place. */
-export function assertDiffPatchSafe(patch: DiffFilePatch, mask: Masker) {
+export function assertDiffPatchSafe(patch: Pick<DiffFilePatch, 'file' | 'patch' | 'hunks'>, mask: Masker) {
   if (!isDeepStrictEqual(maskDeep(patch.file, mask), patch.file)) throw new CodingWorkspaceError('workspace_path_unavailable')
   if (patch.patch) assertDiffSourceSafe(patch.patch, mask)
   for (const hunk of patch.hunks) {
@@ -105,10 +105,16 @@ export function buildDiffFilePatch(input: {
  * The opposite side, gaps, no-newline markers and a re-anchored hunk are denied. */
 export function validateReviewAnchor(input: unknown, patch: DiffFilePatch): ReviewAnchor {
   const parsed = reviewAnchor.safeParse(input)
-  const invalid = () => new WorkspaceReviewError('workspace_review_anchor_invalid')
   if (!parsed.success) throw new WorkspaceReviewError('workspace_review_anchor_invalid', { cause: parsed.error })
   const anchor = parsed.data
-  if (patch.format !== 'text' || anchor.snapshotId !== patch.snapshotId || anchor.sourceVersion !== patch.sourceVersion
+  if (anchor.snapshotId !== patch.snapshotId) throw new WorkspaceReviewError('workspace_review_anchor_invalid')
+  validatePatchAnchorGeometry(anchor, patch)
+  return anchor
+}
+
+export function validatePatchAnchorGeometry(anchor: Omit<ReviewAnchor, 'snapshotId'>, patch: Omit<DiffFilePatch, 'snapshotId'>) {
+  const invalid = () => new WorkspaceReviewError('workspace_review_anchor_invalid')
+  if (patch.format !== 'text' || anchor.sourceVersion !== patch.sourceVersion
     || anchor.path !== patch.file.path || (anchor.previousPath ?? null) !== patch.file.previousPath) throw invalid()
   const hunk = patch.hunks.find(item => item.fingerprint === anchor.hunkFingerprint)
   if (!hunk || hunk.fingerprint !== hunkFingerprint(patch.sourceVersion, patch.file.fileVersion, hunk)) throw invalid()
@@ -124,5 +130,4 @@ export function validateReviewAnchor(input: unknown, patch: DiffFilePatch): Revi
   }
   if (old !== hunk.oldStart + hunk.oldLines || next !== hunk.newStart + hunk.newLines) throw invalid()
   for (let line = anchor.lineStart; line <= anchor.lineEnd; line++) if (!present.has(line)) throw invalid()
-  return anchor
 }
