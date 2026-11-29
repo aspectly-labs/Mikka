@@ -64,7 +64,7 @@ export class CredentialStore {
     return this.transaction(async client => {
       const row = (await client.query('SELECT origin,username FROM credentials WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL', [credentialId, actor.userId])).rows[0]
       if (!row) throw denied()
-      return { status: 'saved' as const, origin: row.origin as string, id: await this.write(client, actor, row.origin, row.username, password) }
+      return { status: 'saved' as const, origin: row.origin as string, id: await this.write(client, actor, row.origin, row.username, password, credentialId) }
     })
   }
   private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -77,10 +77,12 @@ export class CredentialStore {
     } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
   }
   /** Seals and stores one login inside the caller's transaction; returns its id. */
-  private async write(client: PoolClient, actor: Actor, origin: string, username: string, password: string): Promise<string> {
+  private async write(client: PoolClient, actor: Actor, origin: string, username: string, password: string, expectedActiveId?: string): Promise<string> {
     // Serializes upserts, use and deletion for this account/site; no workspace credential sharing.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`credentials:${actor.userId}:${origin}`])
-    const existing = (await client.query('SELECT id FROM credentials WHERE user_id=$1 AND origin=$2 AND username=$3 FOR UPDATE', [actor.userId, origin, username])).rows[0]
+    const existing = (await client.query('SELECT id,revoked_at FROM credentials WHERE user_id=$1 AND origin=$2 AND username=$3 FOR UPDATE', [actor.userId, origin, username])).rows[0]
+    // A replacement keeps the original identity and cannot restore a login removed while it waited.
+    if (expectedActiveId !== undefined && (existing?.id !== expectedActiveId || existing.revoked_at !== null)) throw denied()
     const id: string = existing?.id ?? randomUUID()
     const leak = fingerprint(actor.userId, password)
     const envelope = await seal(this.kms, { userId: actor.userId, credentialId: id, origin }, Buffer.from(JSON.stringify({ username, password })))
