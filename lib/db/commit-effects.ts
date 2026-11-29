@@ -128,7 +128,7 @@ export function afterDatabaseCommit(executor: object, key: string, effect: Effec
  * context at the same instant. Later callbacks cannot guess its transaction,
  * database or device authority from the query function. */
 type AppTransaction = Parameters<Parameters<typeof import('./request-scope').db.transaction>[0]>[0]
-export function captureDatabaseQuery(executor: Pick<Pool | PoolClient, 'query'> | AppTransaction) {
+export function captureDatabaseQuery(executor: Pick<Pool | PoolClient, 'query'> | AppTransaction | typeof import('./request-scope').db) {
   // Keep the actual authority-wrapped session client. COMMIT_EXECUTOR names
   // the observer for notifications and must never be used to run queries.
   const direct = executor as Pick<Pool | PoolClient, 'query'>

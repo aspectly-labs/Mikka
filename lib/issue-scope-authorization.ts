@@ -3,6 +3,22 @@ import type { IssueReader } from './issue-visibility'
 import type { TaskWorkspace } from './task-workspace'
 import type { ResourceAction } from './resource-access/contract'
 
+/** Ordinary reads reserve WS capacity before APP, but take no membership
+ * lock: revocation committed while the APP lock waits must still be visible.
+ * Composed writers keep their existing WS lease and ambient APP transaction. */
+export async function withIssueReadTransaction<T>(work: (tx: Parameters<Parameters<typeof import('./db').db.transaction>[0]>[0]) => Promise<T>): Promise<T> {
+  const { withWorkspaceConnection } = await import('./workspace-db')
+  const { db, pool, withDatabaseClient, withDatabaseTransaction } = await import('./db')
+  const { inDatabaseTransaction } = await import('./db/request-scope')
+  return withWorkspaceConnection(async () => {
+    if (inDatabaseTransaction()) return db.transaction(tx => withDatabaseTransaction(tx, () => work(tx)))
+    const client = await pool.connect()
+    try {
+      return await withDatabaseClient(client, () => db.transaction(tx => withDatabaseTransaction(tx, () => work(tx))))
+    } finally { client.release() }
+  })
+}
+
 /** Recheck the exact authorized tenant and publication generation after locking.
  * Pair reads with requireCurrentIssueWorkspace and writes with an outer
  * withIssueWorkspace lease. This structural check alone is not a fresh ACL. */
@@ -15,8 +31,9 @@ export function requireLockedIssueScope<T extends { workspaceId: string | null; 
  * WS -> APP write order. Carry the authenticated principal for Org/PAT gates. */
 export async function requireCurrentIssueWorkspace(reader: IssueReader, workspaceId: string | null, issueId: string) {
   const { activeTaskWorkspaces } = await import('./task-workspace')
-  if (!workspaceId || !(await activeTaskWorkspaces(reader, workspaceId)).some(workspace => workspace.id === workspaceId)) throw new ActionFailureError('issueNotFound')
   const { db } = await import('./db')
+  const { captureDatabaseQuery } = await import('./db/commit-effects')
+  if (!workspaceId || !(await activeTaskWorkspaces(reader, workspaceId, captureDatabaseQuery(db))).some(workspace => workspace.id === workspaceId)) throw new ActionFailureError('issueNotFound')
   const { taskReaderScope } = await import('./task-workspace')
   const { resourceActionAllowed } = await import('./resource-access/store')
   if (!await resourceActionAllowed(db, taskReaderScope(reader).userId, { kind: 'task', id: issueId, workspaceId }, 'canReadContent')) throw new ActionFailureError('issueNotFound')

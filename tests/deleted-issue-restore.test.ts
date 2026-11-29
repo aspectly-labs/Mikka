@@ -18,6 +18,7 @@ test('getDeletedIssue failure outcomes', async () => {
     requireCurrentIssueWorkspace: async () => { if (workspaceFailure) throw workspaceFailure },
     requireLockedIssueScope: async () => { throw new Error('unused in this test') },
     withIssueWorkspace: async () => { throw new Error('unused in this test') },
+    withIssueReadTransaction: async () => { throw new Error('unused in this test') },
   } })
   const { getDeletedIssue } = await import('../app/actions/issue-operations')
   const { ActionFailureError } = await import('../lib/action-error')
