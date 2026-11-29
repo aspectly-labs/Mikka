@@ -19,10 +19,11 @@ function recoveryBudget(options: Options): RecoveryBudget {
 }
 
 function callerCancelledBeforeCommit(error: unknown, budget: RecoveryBudget): boolean {
-  if (!budget.signal.aborted) return false
+  if (!budget.signal.aborted && Date.now() < budget.deadline) return false
   if (error instanceof MailboxError) return error.message === 'writeTransactionCancelled' && error.commitState === undefined
-  return error === budget.signal.reason
-    || error instanceof DOMException && error.name === 'TimeoutError' && error.message === 'Request deadline exceeded'
+  return error instanceof DOMException && (
+    error.name === 'TimeoutError' && error.message === 'Request deadline exceeded'
+    || error === budget.signal.reason && (error.name === 'AbortError' || error.name === 'TimeoutError'))
 }
 
 /** The same processor serves the fixed-kind durable timer and the existing
@@ -40,7 +41,9 @@ async function recoverWithinBudget(options: Options, budget: RecoveryBudget): Pr
   const database = options.database ?? (await import('@/lib/db')).pool
   Object.assign(result, await cleanOfficialGitHubRelays(database, stage, budget))
   for (let count = 0; count < 4 && Date.now() < deadline; count++) {
-    const row = await claimOfficialGitHubRelay(database, stage, budget)
+    let row: Awaited<ReturnType<typeof claimOfficialGitHubRelay>>
+    try { row = await claimOfficialGitHubRelay(database, stage, budget) }
+    catch (error) { if (!callerCancelledBeforeCommit(error, budget)) throw error; break }
     if (!row) break
     result.claimed++
     let failure: RelayFailure | null = null

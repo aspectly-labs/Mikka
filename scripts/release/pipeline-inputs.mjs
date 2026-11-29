@@ -108,7 +108,7 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
       'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
     }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60_000) })
   } catch { throw new Error('pipeline_github_request_failed') }
-  if (!response.ok) throw Object.assign(new Error('pipeline_github_request_rejected'), { status: response.status })
+  if (!response.ok) throw Object.assign(new Error(`pipeline_github_request_rejected status=${response.status} path=${path}`), { status: response.status })
   return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
 }
 

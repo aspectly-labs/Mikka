@@ -75,6 +75,14 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
       if (value === 'http' || value === 'ws') clean[key] = value
       continue
     }
+    if (key === 'workflow.trace.mode') {
+      if (value === 'continuous' || value === 'linked') clean[key] = value
+      continue
+    }
+    if (key === 'workflow.trace.propagated' || key === 'workflow.route.handler_cached') {
+      if (typeof value === 'boolean') clean[key] = value
+      continue
+    }
     if (!allowed(key)) continue
     if (STATEMENT_KEYS.has(key)) {
       if (typeof value === 'string') clean[key] = normalizeStatement(value)
