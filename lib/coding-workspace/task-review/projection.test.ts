@@ -100,6 +100,26 @@ test('unloaded metadata counts remain unknown, including manifest placeholder ze
   }
 })
 
+test('native check locators remain available to authorized readers without an archive or merge capability', async t => {
+  const source = snapshot('pull_request')
+  const actor = { userId: source.identity.ownerId, workspaceId: source.identity.workspaceId, credential: { kind: 'session' as const, id: 'session' } }
+  const scope = { identity: source.identity, taskId: source.taskId, status: 'completed', stopped: true, boardId: 'board' }
+  const live: GitHubPullSummary = { repositoryId: '42', number: 7, url: source.pullRequest!.url, headSha,
+    baseSha: source.pullRequest!.baseSha!, state: 'closed', observedAt, files: 9, additions: 42, deletions: 7, draft: true, mergeable: false, checks: null }
+  const expected = { runId: source.identity.runId, repoId: source.identity.repoId, repositoryId: '42', number: 7,
+    baseSha: live.baseSha, headSha }
+  for (const viewer of [actor, { ...actor, userId: 'another-reader' }, { ...actor, credential: { kind: 'pat' as const, id: 'pat' } }]) {
+    const result = projectTaskReviewSummary(viewer, scope, null, undefined, null, live)
+    assert.deepEqual(result.nativeChecksRef, expected)
+    assert.equal(result.reviewRef, null); assert.equal(result.nativeMergeTarget, null)
+    assert.equal(result.permissions.canMerge, false); assert.equal(result.permissions.canSend, false)
+    t.mock.method(globalThis, 'fetch', async () => Response.json(result))
+    assert.deepEqual((await getReviewSummary(source.taskId!))?.nativeChecksRef, expected)
+  }
+  assert.equal(projectTaskReviewSummary(actor, scope, source, undefined, null).nativeChecksRef, null,
+    'retained history cannot manufacture a native source locator')
+})
+
 test('verified text counts replace raw manifest zeroes and preserve the exact patch', () => {
   const file = metadata(), loaded = patchFor({ ...file, additions: 2, deletions: 1 })
   const result = taskReviewFile(file, { patch: loaded, reviewed: true, comments: 3 })
