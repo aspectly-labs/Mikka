@@ -41,7 +41,7 @@ async function nativeComments(tx: PoolClient, actor: ReviewActor, scope: ReviewS
   }
   // Invalid IDs must reach the strict batch reader on every page, rather than
   // sorting beyond the limit and disappearing behind a UUID cursor.
-  const { rows } = await tx.query<{ batchId: string; commentId: string; author: string; sentAt: Date }>(`SELECT * FROM (
+  const { rows } = await tx.query<{ batchId: string; commentId: string | null; author: string; sentAt: Date }>(`SELECT * FROM (
     SELECT DISTINCT ON (${jsonbTextSql('c', 'id')}) b.id AS "batchId",${jsonbSafeUuidSql('c', 'id')} AS "commentId",
       coalesce(u.name,b."userId") AS author,b."updatedAt" AS "sentAt"
     FROM coding_workspace_review_batches b CROSS JOIN LATERAL jsonb_array_elements(b.input->'agent'->'comments') c
