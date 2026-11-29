@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net'
 import { createRequire } from 'node:module'
 import { after, before, describe, test } from 'node:test'
-import { SpanKind, trace } from '@opentelemetry/api'
+import { SpanKind, trace, type Attributes } from '@opentelemetry/api'
 import { ExportResultCode } from '@opentelemetry/core'
 import { registerInstrumentations } from '@opentelemetry/instrumentation'
 import { InMemorySpanExporter, type ReadableSpan, type SpanExporter } from '@opentelemetry/sdk-trace-base'
@@ -414,4 +414,49 @@ test('database region evidence cannot be supplied by a caller or inferred from u
     'server.address': 'ep-private.us-east-2.aws.neon.tech',
     'mikka.db_peer_region': 'aws-us-east-2',
   })['mikka.db_peer_region'], undefined)
+})
+
+test('cron outcome export permits only fixed enums, booleans and nonnegative integer counts', () => {
+  const prefix = 'mikka.cron.suggestions_reconcile.'
+  const enums = {
+    result: ['ok', 'failed', 'unconfigured'],
+    suggestions_settlement: ['fulfilled', 'rejected'], factory_settlement: ['fulfilled', 'rejected'],
+  }
+  for (const [field, values] of Object.entries(enums)) {
+    const key = prefix + field
+    for (const value of values) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
+    for (const value of ['PRIVATE_VALUE', 'https://private.test/?token=PRIVATE_TOKEN', '', 1, true, ['ok'], undefined]) {
+      assert.equal(sanitizeAttributes({ [key]: value })[key], undefined, `${field} rejects ${typeof value}`)
+    }
+  }
+  for (const field of ['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed']) {
+    const key = prefix + field
+    for (const value of [true, false]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
+    for (const value of ['PRIVATE_VALUE', 'false', 0, 1, [true], undefined]) assert.equal(sanitizeAttributes({ [key]: value })[key], undefined)
+  }
+  for (const field of ['github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion']) {
+    const key = prefix + field
+    for (const value of [0, 1, Number.MAX_SAFE_INTEGER]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
+    for (const value of [-1, 0.1, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, 'PRIVATE_VALUE', '2', true, [1], undefined]) {
+      assert.equal(sanitizeAttributes({ [key]: value })[key], undefined)
+    }
+  }
+})
+
+test('cron outcome export drops unknown fields and malformed values without exporting content', () => {
+  const prefix = 'mikka.cron.suggestions_reconcile.'
+  const fields = ['result', 'suggestions_settlement', 'suggestions_failed', 'github_configured', 'github_errors',
+    'factory_settlement', 'factory_enabled', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion', 'other_source_failed']
+  for (const field of fields) for (const value of [null, { token: 'PRIVATE_TOKEN', user: 'alice@example.test' }]) {
+    const invalid = { [prefix + field]: value } as unknown as Attributes
+    assert.deepEqual(sanitizeAttributes(invalid), {})
+  }
+  const clean = sanitizeAttributes({
+    [prefix + 'source']: 'PRIVATE_SOURCE_NAME', [prefix + 'token']: 'PRIVATE_TOKEN',
+    [prefix + 'owner']: 'user-private-account', [prefix + 'url']: 'https://private.test/?token=PRIVATE_TOKEN',
+    [prefix + 'message']: 'alice@example.test PRIVATE_ERROR_BODY', [prefix.slice(0, -1)]: 'PRIVATE_TOKEN',
+    'mikka.http.outcome': 'completed',
+  })
+  assert.deepEqual(clean, { 'mikka.http.outcome': 'completed' })
+  assert.doesNotMatch(JSON.stringify(clean), /PRIVATE_|alice@example|user-private-account|private\.test/)
 })

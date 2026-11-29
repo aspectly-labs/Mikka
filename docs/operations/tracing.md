@@ -301,6 +301,25 @@ groups like a route.
 - Coordinator, dispatch, run, Factory and computer jobs are critical paths.
   Unrelated root jobs use the ordinary rate; child jobs retain their ancestry.
 
+The `cron:suggestions-reconcile` span records the existing business result under
+`mikka.cron.suggestions_reconcile.*`. `result` is `ok`, `failed` or
+`unconfigured`, matching the route's status decision. `suggestions_settlement`
+and `factory_settlement` distinguish `fulfilled` from `rejected`; fulfillment
+does not mean that every item succeeded. `suggestions_failed`,
+`github_configured`, `github_errors`, `factory_enabled` and `factory_failed`
+identify the original failure branch. The four `failed_github`,
+`failed_composio`, `failed_gmail` and `failed_notion` counters retain the known
+source buckets; `other_source_failed` reports any other failing bucket without
+exporting its name. These are business buckets, not diagnoses of a provider.
+
+Only real results supply counts. Rejected branches omit the response's fallback
+values, and absent GitHub results or source counts stay absent. The exporter
+accepts only these fixed keys, enums, booleans and nonnegative safe integers.
+Response bodies, arbitrary source names, identifiers and error content are not
+recorded. This observation preserves the job's span status, HTTP response,
+budgets and sampling; the route's existing HTTP status remains the failure
+signal. No additional span, metric or request is created.
+
 `requireParentSpan` stays on, so a statement outside every span is still not
 traced. Turning it off would make each such statement its own single-span
 trace, labelled from a stack trace: in the bundled server those frames refer
