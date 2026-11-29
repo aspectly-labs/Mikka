@@ -2,12 +2,56 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
-import { operationalAlertAssessment, internalSink, notifyAlerts, requestAlertAssessment, requestOutcomes, requestSlis, WINDOW_MS } from './monitor.mjs'
+import { trace } from '@opentelemetry/api'
+import { databaseSignals, operationalAlertAssessment, internalSink, notifyAlerts, requestAlertAssessment, requestOutcomes, requestSlis, WINDOW_MS } from './monitor.mjs'
 import { withRequestLog } from '../../lib/request-log.ts'
 
 const now = Date.parse('2026-10-31T12:00:00Z')
 const start = (id, route = '/api/auth/[...all]') => ({ msg: 'api_request_started', invocationId: id, route, timestamp: new Date(now - 180_000).toISOString() })
 const end = (id, status, durationMs = 500) => ({ ...start(id), msg: 'api_request', status, durationMs })
+
+test('unrecognized probe errors remain unknown and cannot serialize provider data', async t => {
+  const logged = [], privateMarker = 'private-provider-data-never-exported'
+  t.mock.method(console, 'error', (...values) => logged.push(values))
+  const hostile = Object.defineProperties({}, {
+    code: { get() { throw Error(privateMarker) } },
+    message: { get() { throw Error(privateMarker) } },
+    toJSON: { get() { throw Error(privateMarker) } },
+  })
+  for (const failure of [null, privateMarker, Error(privateMarker), { code: privateMarker }, { code: 'XX999' }, { code: 42703 }, hostile]) {
+    logged.length = 0
+    let rejected = false
+    try { await databaseSignals({ async connect() { throw failure } }) }
+    catch (error) { rejected = true; assert.equal(error, failure) }
+    assert.equal(rejected, true, 'connection failures retain their original rejection')
+    assert.deepEqual(logged, [['[ops] database probe failed', { stage: 'connect', code: 'unknown' }]])
+    assert.ok(!JSON.stringify(logged).includes(privateMarker))
+  }
+  let reads = 0
+  const changing = { get code() { return ++reads === 1 ? '42703' : privateMarker } }
+  logged.length = 0
+  await assert.rejects(databaseSignals({ async connect() { throw changing } }), error => error === changing)
+  assert.deepEqual(logged, [['[ops] database probe failed', { stage: 'connect', code: '42703' }]])
+  assert.equal(reads, 1)
+})
+
+test('broken diagnostics cannot turn a failed probe into success or prevent rollback and release', async t => {
+  t.mock.method(trace, 'getActiveSpan', () => { throw Error('telemetry-failed') })
+  t.mock.method(console, 'error', () => { throw Error('logging-failed') })
+  const failure = { code: '42703' }, statements = []
+  let released = 0
+  const client = {
+    async query(sql) {
+      statements.push(sql)
+      if (sql.startsWith('SELECT')) throw failure
+    },
+    release() { released++ },
+  }
+  assert.deepEqual(await databaseSignals({ async connect() { return client } }), { databaseAvailable: 0 })
+  assert.equal(statements.at(-1), 'ROLLBACK')
+  assert.equal(released, 1)
+  await assert.rejects(databaseSignals({ async connect() { throw failure } }), error => error === failure)
+})
 
 test('outcome coverage distinguishes legitimate empty work from errors, missing completion and legacy logs', () => {
   const result = requestOutcomes([

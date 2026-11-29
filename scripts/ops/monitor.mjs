@@ -1,5 +1,6 @@
 import { readFile, writeFile, rename } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { SpanStatusCode, trace } from '@opentelemetry/api'
 import { ARTIFACT_CLEANUP_SQL } from '../../lib/subscription-cleanup-sql.mjs'
 
 import { requestOutcomes, WINDOW_MS } from './request-outcomes.mjs'
@@ -51,12 +52,32 @@ export function requestSlis(lines, now = Date.now(), {
  * terminal. They are reported as exhaustedWake, never as a recoverable staleWake. */
 const MAX_WAKE_ATTEMPTS = 8
 
+// Closed diagnostics only: driver messages, SQL, parameters and identifiers stay private.
+const PROBE_ERROR_CODES = new Set(['42703', '42501', '57014', 'ECONNREFUSED'])
+function recordProbeFailure(error, stage) {
+  let code = 'unknown'
+  try {
+    const value = error?.code
+    if (PROBE_ERROR_CODES.has(value)) code = value
+  } catch { /* untrusted error shape */ }
+  try {
+    const span = trace.getActiveSpan()
+    span?.setAttributes({ 'mikka.ops.database_stage': stage, 'mikka.ops.database_code': code })
+    span?.setStatus({ code: SpanStatusCode.ERROR })
+  } catch { /* telemetry cannot change probe failure or cleanup */ }
+  try { console.error('[ops] database probe failed', { stage, code }) } catch { /* preserve the probe outcome */ }
+}
+
 /** Read-only aggregate queries; bodies, provider errors, owner IDs and secret references never leave the database. */
 export async function databaseSignals(pool, now = new Date()) {
-  const client = await pool.connect()
+  let client
+  try { client = await pool.connect() } catch (error) { recordProbeFailure(error, 'connect'); throw error }
+  let stage = 'begin'
   try {
     await client.query('BEGIN READ ONLY')
+    stage = 'configure'
     await client.query("SET LOCAL statement_timeout = '5s'")
+    stage = 'query'
     const { rows: [row] } = await client.query(`SELECT
       (SELECT count(*)::int FROM coordinator_events WHERE "deliveredAt" IS NULL AND (tier IS NULL OR tier<>'background') AND "wakeAttempts" < ${MAX_WAKE_ATTEMPTS} AND "createdAt" < $1::timestamptz-interval '5 minutes') AS "staleWake",
       (SELECT count(*)::int FROM coordinator_events WHERE "deliveredAt" IS NULL AND (tier IS NULL OR tier<>'background') AND "wakeAttempts" >= ${MAX_WAKE_ATTEMPTS}) AS "exhaustedWake",
@@ -71,9 +92,11 @@ export async function databaseSignals(pool, now = new Date()) {
       (SELECT count(*)::int FROM agent_runs WHERE "createdAt" >= $1::timestamptz-interval '15 minutes' AND "createdAt" <= $1::timestamptz-interval '2 minutes') AS "dispatchTotal",
       (SELECT count(*)::int FROM agent_runs WHERE "createdAt" >= $1::timestamptz-interval '15 minutes' AND "createdAt" <= $1::timestamptz-interval '2 minutes' AND "startedAt" <= "createdAt"+interval '2 minutes') AS "dispatchStarted"
       `, [now])
+    stage = 'commit'
     await client.query('COMMIT')
     return { databaseAvailable: 1, ...row }
-  } catch {
+  } catch (error) {
+    recordProbeFailure(error, stage)
     try { await client.query('ROLLBACK') } catch { /* preserve unavailable result */ }
     return { databaseAvailable: 0 }
   } finally { client.release() }

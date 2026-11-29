@@ -5,12 +5,110 @@ import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { context, propagation, trace, SpanStatusCode } from '@opentelemetry/api'
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
 import { dbUrl } from '../../tests/support/workspace-admin-db'
 import { collectOperationalSignals } from './monitor'
 import { MAX_WAKE_ATTEMPTS } from '../coordinator/wake-recovery'
 import { repairDrillFaults } from '../../scripts/ops/drill-state.mjs'
 import { CLEANUP_DUE_SQL } from '../subscription-acquire-expiry'
 import { databaseSignals } from '../../scripts/ops/monitor.mjs'
+
+test('failed database probes retain closed diagnostics for real PostgreSQL errors without changing recovery', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), suffix = randomUUID().replaceAll('-', '')
+  const schema = `ops_diagnostics_${suffix}`, role = `ops_reader_${suffix}`, application = `ops_probe_${suffix}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, application_name: application, max: 1 })
+  const exporter = new InMemorySpanExporter(), provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+  provider.register()
+  const logged: unknown[][] = []
+  t.mock.method(console, 'error', (...values: unknown[]) => { logged.push(values) })
+  t.after(async () => {
+    trace.disable(); context.disable(); propagation.disable(); await provider.shutdown()
+    await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`)
+    await admin.query(`DROP ROLE IF EXISTS "${role}"`); await admin.end()
+  })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+  const inspect = async (work: () => Promise<unknown>, expected: { stage: string; code: string }) => {
+    logged.length = 0; exporter.reset()
+    const span = trace.getTracer('ops-diagnostics-test').startSpan('cron:ops-monitor')
+    try { await context.with(trace.setSpan(context.active(), span), work) } finally { span.end() }
+    assert.deepEqual(logged, [['[ops] database probe failed', expected]])
+    const [record] = exporter.getFinishedSpans()
+    assert.equal(record.status.code, SpanStatusCode.ERROR)
+    assert.equal(record.attributes['mikka.ops.database_stage'], expected.stage)
+    assert.equal(record.attributes['mikka.ops.database_code'], expected.code)
+    assert.deepEqual(Object.keys(record.attributes).sort(), ['mikka.ops.database_code', 'mikka.ops.database_stage'])
+    const evidence = JSON.stringify({ logged, attributes: record.attributes })
+    for (const privateValue of [schema, role, application, 'SELECT', 'hidden_delivered_at', dbUrl!]) assert.ok(!evidence.includes(privateValue))
+  }
+  const healthy = async () => {
+    const result = await collectOperationalSignals(pool)
+    assert.equal(result.databaseAvailable, true); assert.equal(result.persisted, true)
+    assert.equal(pool.waitingCount, 0); assert.equal(pool.idleCount, pool.totalCount)
+    assert.equal((await pool.query('SHOW statement_timeout')).rows[0].statement_timeout, '0')
+  }
+  await healthy()
+  await t.test('missing column records 42703, persists failure, and recovers after the schema is repaired', async () => {
+    await pool.query('ALTER TABLE coordinator_events RENAME COLUMN "deliveredAt" TO hidden_delivered_at')
+    try {
+      await inspect(async () => {
+        const failed = await collectOperationalSignals(pool)
+        assert.equal(failed.databaseAvailable, false); assert.equal(failed.persisted, true)
+        assert.deepEqual(failed.alerts.map((alert: { id: string }) => alert.id), ['database-unavailable'])
+        const stored = (await pool.query('SELECT signals FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0].signals
+        assert.deepEqual(stored, { databaseAvailable: 0 })
+      }, { stage: 'query', code: '42703' })
+    } finally { await pool.query('ALTER TABLE coordinator_events RENAME COLUMN hidden_delivered_at TO "deliveredAt"') }
+    await healthy()
+  })
+  await t.test('an actual non-superuser permission denial records 42501 without disclosing the relation', async () => {
+    await admin.query(`CREATE ROLE "${role}" LOGIN`)
+    await admin.query(`GRANT USAGE ON SCHEMA "${schema}" TO "${role}"`)
+    const url = new URL(dbUrl!); url.username = role; url.password = ''
+    const denied = new Pool({ connectionString: url.href, options: `-c search_path=${schema}`, max: 1 })
+    try {
+      await inspect(async () => { assert.deepEqual(await databaseSignals(denied), { databaseAvailable: 0 }) }, { stage: 'query', code: '42501' })
+      assert.equal(denied.waitingCount, 0); assert.equal(denied.idleCount, denied.totalCount)
+      assert.equal((await denied.query('SELECT 1 AS value')).rows[0].value, 1)
+    } finally { await denied.end() }
+  })
+  await t.test('cancelling only the observed fixture backend records 57014 and releases its transaction', async () => {
+    const blocker = await admin.connect()
+    await blocker.query('BEGIN'); await blocker.query(`LOCK TABLE "${schema}".coordinator_events IN ACCESS EXCLUSIVE MODE`)
+    try {
+      await inspect(async () => {
+        const pending = databaseSignals(pool)
+        let pid: number | undefined
+        for (let attempt = 0; attempt < 100 && !pid; attempt++) {
+          const rows = (await admin.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+            AND application_name=$1 AND state='active' AND wait_event_type='Lock'`, [application])).rows
+          assert.ok(rows.length <= 1)
+          pid = rows[0]?.pid
+          if (!pid) await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        assert.ok(pid, 'the owned database probe must actually be waiting on the fixture lock')
+        assert.equal((await admin.query('SELECT pg_cancel_backend($1) AS cancelled', [pid])).rows[0].cancelled, true)
+        assert.deepEqual(await pending, { databaseAvailable: 0 })
+      }, { stage: 'query', code: '57014' })
+    } finally { await blocker.query('ROLLBACK'); blocker.release() }
+    await healthy()
+  })
+  await t.test('an actual refused loopback connection records its code and still rejects', async () => {
+    const server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening')
+    const address = server.address(); assert.ok(address && typeof address !== 'string')
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    const url = new URL(dbUrl!); url.port = String(address.port)
+    const unavailable = new Pool({ connectionString: url.href, max: 1, connectionTimeoutMillis: 500 })
+    try {
+      await inspect(async () => { await assert.rejects(databaseSignals(unavailable), { code: 'ECONNREFUSED' }) }, { stage: 'connect', code: 'ECONNREFUSED' })
+      assert.equal(unavailable.totalCount, 0); assert.equal(unavailable.waitingCount, 0)
+    } finally { await unavailable.end() }
+  })
+})
 
 test('overdue secret cleanup follows ordinary worker ownership and connection references with a five-minute grace', { skip: !dbUrl }, async t => {
   const admin = new Pool({ connectionString: dbUrl }), schema = `ops_cleanup_${randomUUID().replaceAll('-', '')}`
