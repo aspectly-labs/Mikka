@@ -189,7 +189,7 @@ async function runCapacity(signal) {
     }
   }
   async function measured(tenant, slot, index, scheduledAt, admissionDeadline) {
-    const attempt = { sequence: attempts.length + 1, phase: currentPhase, tenant: tenant.label, op: operations[index % operations.length],
+    const attempt = { sequence: attempts.length + 1, phase: currentPhase, tenant: tenant.label, slot: slot % tenant.issues.length, iteration: index, op: operations[index % operations.length],
       started: performance.now(), scheduledAt, httpRequests: 0, success: false }
     attempts.push(attempt)
     try {
@@ -216,7 +216,7 @@ async function runCapacity(signal) {
     if (attempt.httpRequests !== 1 || attempt.httpFinished === undefined) { attempt.success = false; attempt.error ??= 'HTTP_BOUNDARY_INCOMPLETE' }
     if (admissionDeadline !== undefined && attempt.sentAt >= admissionDeadline) { attempt.success = false; attempt.error = 'GENERATOR_WIRE_START_LATE' }
     if (attempt.success && (attempt.sentAt === undefined || attempt.headersAt === undefined || attempt.endKind !== 'body-complete')) { attempt.success = false; attempt.error = 'HTTP_BOUNDARY_INCOMPLETE' }
-    const record = { sequence: attempt.sequence, phase: attempt.phase, tenant: attempt.tenant, op: attempt.op, success: attempt.success, error: attempt.error,
+    const record = { sequence: attempt.sequence, phase: attempt.phase, tenant: attempt.tenant, slot: attempt.slot, iteration: attempt.iteration, op: attempt.op, success: attempt.success, error: attempt.error,
       httpStatus: attempt.httpStatus ?? null, httpRequests: attempt.httpRequests, totalMs: ended - attempt.started,
       wireStarted: attempt.sentAt !== undefined, endKind: attempt.endKind ?? null,
       scheduleDelayMs: attempt.started - scheduledAt,
