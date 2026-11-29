@@ -345,26 +345,28 @@ test('native GitHub review delivery and reconciliation on PostgreSQL 17', { skip
       const other = await withReviewTransaction(pool, pool, f.who, f.runId, f.repoId,
         (tx, scope) => prepareGitHubReviewInTransaction(tx, f.who, scope, f.snapshot.id, otherInput, f.owner.credential.githubAccountId))
       const otherProof = (await pool.query('SELECT "sourceEvidence" FROM coding_workspace_review_batches WHERE id=$1', [other.id])).rows[0]!.sourceEvidence
-      const wrong = [
-        otherProof ?? { version: 'missing-transplant' },
-        { ...proof, extra: true }, { ...proof, version: 2 }, { ...proof, scopeDigest: '0'.repeat(64) },
-        { ...proof, snapshotId: randomUUID() }, { ...proof, sourceVersion: '0'.repeat(64) },
-        { ...proof, fingerprint: '0'.repeat(64) }, { ...proof, destination: 'agent' },
-        { ...proof, github: { ...proof.github, repositoryId: '999' } },
-        { ...proof, github: { ...proof.github, headSha: targetSha } },
-        { ...proof, github: { ...proof.github, targetBaseSha: baseSha } },
-        { ...proof, anchors: [] },
-        { ...proof, anchors: f.comments.map(comment => ({ commentId: comment.id, sha256: '0'.repeat(64) })) },
+      const wrong: [string, unknown][] = [
+        ['transplanted intent', otherProof ?? { version: 'missing-transplant' }],
+        ['unknown field', { ...proof, extra: true }], ['version', { ...proof, version: 2 }],
+        ['scope', { ...proof, scopeDigest: '0'.repeat(64) }], ['snapshot', { ...proof, snapshotId: randomUUID() }],
+        ['source version', { ...proof, sourceVersion: '0'.repeat(64) }], ['fingerprint', { ...proof, fingerprint: '0'.repeat(64) }],
+        ['destination', { ...proof, destination: 'agent' }], ['repository', { ...proof, github: { ...proof.github, repositoryId: '999' } }],
+        ['head', { ...proof, github: { ...proof.github, headSha: targetSha } }],
+        ['target base', { ...proof, github: { ...proof.github, targetBaseSha: baseSha } }],
+        ['omitted anchors', { ...proof, anchors: [] }],
+        ['anchor binding', { ...proof, anchors: f.comments.map(comment => ({ commentId: comment.id, sha256: '0'.repeat(64) })) }],
       ]
-      for (const sourceEvidence of wrong) {
+      for (const [reason, sourceEvidence] of wrong) {
         const id = randomUUID()
         await pool.query(`INSERT INTO coding_workspace_review_batches
           (id,"boardId","snapshotId","userId",fingerprint,destination,state,input,"sourceEvidence")
           SELECT $1,"boardId","snapshotId","userId",fingerprint,destination,'rejected',input,$2 FROM coding_workspace_review_batches WHERE id=$3`,
         [id, sourceEvidence, prepared.id])
         try {
-          await assert.rejects(() => read({ batchId: id }), code('workspace_review_conflict'))
-          await assert.rejects(() => read({}), code('workspace_review_conflict'))
+          await t.test(`single receipt rejects ${reason}`, async () =>
+            assert.rejects(() => read({ batchId: id }), code('workspace_review_conflict')))
+          await t.test(`receipt page rejects ${reason}`, async () =>
+            assert.rejects(() => read({}), code('workspace_review_conflict')))
         } finally { await pool.query('DELETE FROM coding_workspace_review_batches WHERE id=$1', [id]) }
       }
       assert.equal(f.posts().length, 0); assert.equal((await f.rows()).operations.length, 0)
