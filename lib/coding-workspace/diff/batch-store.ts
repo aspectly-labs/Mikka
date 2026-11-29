@@ -49,7 +49,8 @@ export function assertBatchSafe(input: FrozenReviewBatch, masks: Masker[]) {
 
 export async function readReviewBatch(client: Pick<PoolClient, 'query'>, actor: ReviewActor, scope: ReviewScope, id: string): Promise<ReviewBatchRow> {
   const { rows: [saved] } = await client.query<ReviewBatchRow & { sourceSnapshot: unknown }>(`SELECT b.*,s.snapshot AS "sourceSnapshot"
-    FROM coding_workspace_review_batches b LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId"
+    FROM coding_workspace_review_batches b LEFT JOIN coding_workspace_snapshots s
+      ON s.id=b."snapshotId" AND s."boardId"=b."boardId" AND b."sourceEvidence" IS NOT NULL
     WHERE b.id=$1 AND b."boardId"=$2 AND b."userId"=$3`,
     [z.uuid().parse(id), scope.boardId, actor.userId])
   if (!saved) throw new WorkspaceReviewError('workspace_review_unavailable')

@@ -30,7 +30,7 @@ export async function appendReviewBatchToRun(tx: PoolClient, task: FactoryTask, 
   const { rows: [row] } = await tx.query(`SELECT b.*,board."workspaceId",board."taskId" AS "reviewTaskId",s.snapshot AS "sourceSnapshot",source."issueId"
     FROM coding_workspace_review_batches b JOIN coding_workspace_review_boards board ON board.id=b."boardId"
     JOIN agent_runs source ON source.id=${jsonbSafeUuidSql('b.input', 'runId')} AND source."userId"=b."userId"
-    LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId"
+    LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId" AND b."sourceEvidence" IS NOT NULL
     WHERE b.id=$1 AND b."userId"=$2 AND b.destination='agent' AND source."issueId"=$3 FOR SHARE OF b`,
   [reference.batchId, task.userId, task.issueId])
   if (!row || row.fingerprint !== reference.fingerprint || row.state !== 'prepared') throw conflict()
@@ -67,7 +67,7 @@ export async function reviewBatchFollowUp(database: Pick<PoolClient, 'query'>,
   reviewBatchReference.parse({ batchId: reference.batchId, fingerprint: reference.fingerprint })
   const { rows: [row] } = await database.query(`SELECT b.*,board."workspaceId",board."taskId" AS "reviewTaskId",s.snapshot AS "sourceSnapshot" FROM coding_workspace_review_batches b
     JOIN coding_workspace_review_boards board ON board.id=b."boardId"
-    LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId"
+    LEFT JOIN coding_workspace_snapshots s ON s.id=b."snapshotId" AND s."boardId"=b."boardId" AND b."sourceEvidence" IS NOT NULL
     WHERE b.id=$1 AND b."userId"=$2 AND b.destination='agent' AND b.state='accepted'
       AND b.receipt->'delivery'->>'runId'=$3 AND b.receipt->'delivery'->>'kind' IN ('run_continuation','factory_repair')
       AND board."taskId"=$4`, [reference.batchId, run.userId, run.id, run.issueId])
