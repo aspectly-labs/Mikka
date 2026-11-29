@@ -200,9 +200,12 @@ old module owners (backend was Codex's).
    Changes that depend on each other land in order, each green on `main` by
    itself (expand–contract, a flag, or stacked PRs under rule 4). Every merge
    uses a normal merge commit: no squash, rebase, force push or direct main push.
-   A PR enters the merge queue only through its owner's explicit intent:
-   turn on GitHub auto-merge to merge when green. While review findings are
-   open, keep the PR a draft; nothing enqueues a Ready PR on its own.
+   A PR enters the merge queue only through its owner's explicit intent.
+   Before the recorded Mergify cutover, turn on GitHub auto-merge to merge
+   when green. After cutover, request the Mergify queue with
+   `@mergifyio queue`; see the [queue owner guide](ci/merge-queue.md) for
+   prerequisites, candidate checks, withdrawal, and rollback. While review
+   findings are open, keep the PR a draft; nothing enqueues a Ready PR on its own.
    Each issue retains its owner and acceptance criteria. A UI change merges only after the owner has reviewed its
    screenshots and attached them to the PR.
    A change to auth, signup, privilege or credentials says so in the PR.

@@ -17,7 +17,7 @@ import type { DiffDependencies } from '../diff/service'
 import { reviewTaskOwner, type TaskReviewContext } from './context'
 
 export type TaskReviewHttpInput = { request: Request; actor: ReviewActor; deps: DiffDependencies; taskId: string; input: Record<string, unknown> }
-export type TaskReviewHttpResult = { context: TaskReviewContext | null; status?: number;
+export type TaskReviewHttpResult = { context: TaskReviewContext | null; status?: number; existingBoardOnly?: boolean;
   render: (tx: PoolClient, scope: ReviewScope) => Promise<{ body: unknown; status?: number; sourcePolicy?: string; maskPolicies?: string[] }> }
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 const envelope = z.object({ workspaceId: z.uuid().optional() }).passthrough()
@@ -59,7 +59,7 @@ export function taskReviewHttp(work: (input: TaskReviewHttpInput) => Promise<Tas
           || (rendered.maskPolicies && (rendered.maskPolicies.length !== masks.length || rendered.maskPolicies.some((policy, index) => policy !== masks[index]!.sourcePolicy)))
           || masks.some(mask => !isDeepStrictEqual(maskDeep(rendered.body, mask), rendered.body))) throw new CodingWorkspaceError('workspace_path_unavailable')
         return Response.json(rendered.body, { status: rendered.status ?? result.status ?? 200, headers })
-      }, { signal: request.signal })
+      }, { signal: request.signal, existingBoardOnly: result.existingBoardOnly })
     } catch (error) {
       if (error instanceof TaskReviewDenied) return Response.json({ error: error.reason, reason: error.reason }, { status: 403, headers })
       if (error instanceof z.ZodError) return Response.json({ error: 'workspace_invalid_request' }, { status: 400, headers })

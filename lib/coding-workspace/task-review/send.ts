@@ -4,13 +4,13 @@ import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { githubReviewMutation, reviewBatchRequest, taskReviewSubmission, WorkspaceReviewError,
-  type DiffSnapshot, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
+  type DiffSnapshot, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
 import { factoryEventId } from '../../factory/event-id'
 import { jsonbSafeUuidSql } from '../../primitives/jsonb-predicates'
 import { readRunChain } from '../../run-chain'
 import { runChanged } from '../../live/panels'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
-import { assertBatchMaskPolicy, batchReceipt, lockReviewBoard, maskedReviewText, readReviewBatch, reviewMasks, type ReviewBatchRow } from '../diff/batch-store'
+import { assertBatchMaskPolicy, batchReceipt, lockReviewBoard, maskedReviewText, readReviewBatch, requireLegacyReviewBatch, reviewMasks, type ReviewBatchRow } from '../diff/batch-store'
 import { deliverAgentReview, prepareAgentReviewInTransaction } from '../diff/agent-delivery'
 import { deliverGitHubReview, prepareGitHubReviewInTransaction } from '../diff/github-delivery'
 import { nativeReviewUserGrant } from '../diff/github-write'
@@ -25,7 +25,7 @@ import { freezeAttachedReviewChecks } from './checks'
 import { TaskReviewDenied, type TaskReviewHttpInput, type TaskReviewHttpResult } from './http'
 
 const child = z.strictObject({ batchId: z.uuid(), requestId: z.uuid(), expectedRevision: z.number().int().nonnegative() })
-const sendPlan = z.strictObject({ version: z.literal(1), id: z.uuid(), submissionDigest: z.string().regex(/^[a-f0-9]{64}$/),
+export const sendPlan = z.strictObject({ version: z.literal(1), id: z.uuid(), submissionDigest: z.string().regex(/^[a-f0-9]{64}$/),
   agent: child, github: child.optional() })
 type SendPlan = z.infer<typeof sendPlan>
 const conflict = () => new WorkspaceReviewError('workspace_review_conflict')
@@ -41,6 +41,7 @@ async function assertPull(tx: Pick<PoolClient, 'query'>, scope: ReviewScope, sna
   if (current ? current.number !== snapshot.pullRequest?.number || !isDeepStrictEqual(current.factory, snapshot.factory) : Boolean(snapshot.pullRequest)) throw outdated()
 }
 function agentRequest(plan: SendPlan, row: ReviewBatchRow) {
+  requireLegacyReviewBatch(row)
   const agent = row.input.agent
   if (!agent) throw conflict()
   const factory = agent.factory
@@ -50,6 +51,7 @@ function agentRequest(plan: SendPlan, row: ReviewBatchRow) {
       candidateId: factory.candidateId, sourceEventId: factory.sourceEventId } } : {}) })
 }
 function githubRequest(plan: SendPlan, row: ReviewBatchRow) {
+  requireLegacyReviewBatch(row)
   const native = row.input.native
   if (!native || native.write.kind !== 'github_review' || !plan.github) throw conflict()
   return githubReviewMutation.parse({ ...plan.github, action: 'publish', sourceVersion: row.input.sourceVersion,
@@ -146,6 +148,8 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
   const frozen = plan
   const agent = await readReviewBatch(deps.database, actor, context.scope, frozen.agent.batchId)
   let github = frozen.github ? await readReviewBatch(deps.database, actor, context.scope, frozen.github.batchId) : undefined
+  requireLegacyReviewBatch(agent)
+  if (github) requireLegacyReviewBatch(github)
   let effectError: CodingWorkspaceError | WorkspaceReviewError | undefined
   try {
   if (github && github.state !== 'accepted' && github.state !== 'rejected') {
@@ -171,7 +175,15 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
   const accepted = currentAgent.state === 'accepted' && (!github || github.state === 'accepted')
   const refused = currentAgent.state === 'rejected' || github?.state === 'rejected'
   const denied = effectError?.code === 'workspace_review_github_forbidden' || (github?.state === 'rejected' && github.receipt?.reason === 'authorization_changed')
-  return { context, status: accepted ? 200 : denied ? 403 : refused ? 409 : 202, render: async (tx, scope) => {
+  return { context, status: accepted ? 200 : denied ? 403 : refused ? 409 : 202,
+    render: (tx, scope) => renderTaskSendReceipt(tx, actor, scope, frozen, { reviewRef: submission.reviewRef }, effectError) }
+}
+
+/** The POST and read-only recovery project the same original durable states.
+ * This function performs no provider, queue or message operation. */
+export async function renderTaskSendReceipt(tx: PoolClient, actor: ReviewActor, scope: ReviewScope, frozen: SendPlan,
+  reference: { reviewRef: TaskReviewRef } | { nativeRef: TaskReviewNativeRef; sourceVersion: string },
+  effectError?: CodingWorkspaceError | WorkspaceReviewError) {
     const agent = await batchReceipt(tx, scope, await readReviewBatch(tx, actor, scope, frozen.agent.batchId))
     const github = frozen.github ? await batchReceipt(tx, scope, await readReviewBatch(tx, actor, scope, frozen.github.batchId)) : null
     const both = agent.state === 'accepted' && (!github || github.state === 'accepted')
@@ -182,11 +194,10 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
     const blocked = effectError && !['workspace_review_delivery_uncertain', 'workspace_review_github_unavailable'].includes(effectError.code)
     const permission = effectError?.code === 'workspace_review_github_forbidden' || (github?.state === 'rejected' && github.reason === 'authorization_changed')
     const status = both ? 200 : permission ? 403 : rejected || blocked ? 409 : 202
-    return { status, body: { submissionId: frozen.id, reviewRef: submission.reviewRef,
+    return { status, body: { submissionId: frozen.id, ...reference,
       state: both ? 'sent' : github?.state === 'accepted' && agent.state === 'rejected' ? 'partial'
         : rejected ? 'rejected' : blocked ? 'blocked' : 'pending', agent, github,
       ...(!both && permission ? { error: 'github_permission', reason: 'github_permission' }
         : effectError && !both ? { error: effectError.code } : {}),
       ...(both ? { messageId: agent.delivery!.messageId, attempt } : {}) } }
-  } }
 }

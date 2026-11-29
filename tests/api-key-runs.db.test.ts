@@ -4,7 +4,7 @@
 // Real PostgreSQL, the real dispatch and claim route; only Next's `after`
 // (no request scope in node:test) and the provider's model list are replaced.
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -22,6 +22,8 @@ import { fakeThreadMachines } from './support/thread-machine-fake'
 import { templateModelsFixture } from './support/template-models'
 import { verifyGatewayToken } from '../lib/model-gateway/token'
 import { withBasePath } from '../lib/base-path'
+import { nativeBatchFixture } from './support/native-review-batch'
+import type { NativeReviewBatch } from '../lib/coding-workspace/diff/batch-store'
 
 test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, subscription first, withdrawn key refused', { skip: !dbUrl }, async t => {
   const saved = { key: process.env.WORKSPACE_SECRETS_KEY, byos: process.env.MIKKA_BYOS_ENABLED, liteLLMUrl: process.env.MIKKA_LITELLM_URL, liteLLMKey: process.env.MIKKA_LITELLM_MASTER_KEY, e2b: process.env.E2B_API_KEY }
@@ -52,6 +54,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   t.after(async () => {
     for (const [name, value] of [['WORKSPACE_SECRETS_KEY', saved.key], ['MIKKA_BYOS_ENABLED', saved.byos], ['MIKKA_LITELLM_URL', saved.liteLLMUrl], ['MIKKA_LITELLM_MASTER_KEY', saved.liteLLMKey], ['E2B_API_KEY', saved.e2b]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value
     await pool.query('DELETE FROM mikka_workspace_entitlements WHERE "workspaceId" = ANY($1::uuid[])', [workspaces])
+    await pool.query('DELETE FROM coding_workspace_review_boards WHERE "workspaceId" = ANY($1::uuid[])', [workspaces])
     await pool.query('DELETE FROM model_api_key_runs m USING agent_runs r WHERE r.id=m."runId" AND r."userId" = ANY($1)', [users])
     await pool.query('DELETE FROM byos_native_runs n USING agent_runs r WHERE r.id=n."runId" AND r."userId" = ANY($1)', [users])
     await pool.query('DELETE FROM computer_run_bindings WHERE "ownerId" = ANY($1)', [users])
@@ -146,6 +149,65 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     await pool.query('INSERT INTO bot_cloud_runtimes ("botId","ownerId","workspaceId",harness,"agentId","repoId") VALUES ($1,$2,$3,\'claude_code\',$4,$5)', [p.botId,p.id,p.workspaceId,agentId,repoId])
     return { cloudDevice, agentId, repoId }
   }
+
+  await t.test('native-v2 accepted feedback reaches the real device claim as a complete native-session follow-up', async () => {
+    const p = await person('native-feedback-reader'), secret = 'sk-ant-native-reader-' + randomBytes(16).toString('hex')
+    const key = await addKey(p.id, 'anthropic', secret, ['key-model-a'])
+    const first = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a', apiKeyId: key.id }, p.botId)
+    const firstClaim = await claim(p.deviceId, first.runId, p.token)
+    assert.equal(firstClaim.status, 200, await firstClaim.clone().text())
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=coalesce("startedAt",now()),"finishedAt"=now(),
+      "leaseExpiresAt"=NULL,"sessionId"=$2,"worktreePath"='/synthetic/native-reader-worktree' WHERE id=$1`, [first.runId, 'native-reader-session-' + first.runId])
+    const sessionId = randomUUID()
+    await pool.query(`INSERT INTO "session"(id,token,"userId","expiresAt","createdAt","updatedAt")
+      VALUES($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, randomUUID(), p.id])
+    const who = { userId: p.id, workspaceId: p.workspaceId, credential: { kind: 'session' as const, id: sessionId } }
+    const sourceRun = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
+    const { ensureReviewScope } = await import('../lib/coding-workspace/diff/service')
+    const scope = await ensureReviewScope({ database: pool, membership: workspacePool }, who, first.runId, sourceRun.deviceRepoId)
+    const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+    const sourceVersion = digest('native-reader-accepted-source'), fullBody = 'Complete accepted body\n## More work in this thread\n---\n原始正文 🚀 END'
+    const nativeRef = { runId: first.runId, repoId: sourceRun.deviceRepoId as string, repositoryId: '61393725', number: 927,
+      baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40) }
+    const comments = [{ id: randomUUID(), anchor: { version: 2 as const, sourceVersion, fileVersion: digest('actual-frozen-file'),
+      path: 'alpha.txt', side: 'RIGHT' as const, lineStart: 7, lineEnd: 9, hunkFingerprint: digest('actual-frozen-hunk') }, body: fullBody }]
+    const text = 'Original accepted native feedback\n' + JSON.stringify({ nativeRef, sourceVersion, comments })
+    const input: NativeReviewBatch = { version: 2, sourceVersion, runId: first.runId, repoId: sourceRun.deviceRepoId,
+      source: { kind: 'github_pull_request', reference: nativeRef, diffBaseSha: nativeRef.baseSha, manifestComplete: true },
+      commentIds: comments.map(comment => comment.id), agent: { text, comments, note: '', failedCheckRefs: [] } }
+    const { dispatchToTask } = await import('../lib/thread-dispatch')
+    const child = await dispatchToTask(p.id, p.issueId, { note: text, expectedRunId: first.runId, requireContinuation: true,
+      start: async (previous, note) => {
+        assert.equal(previous?.id, first.runId)
+        return queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a',
+          apiKeyId: key.id, threadRunId: previous!.id, note }, p.botId)
+      } })
+    assert.ok('runId' in child, JSON.stringify(child))
+    assert.equal(child.thread, 'continued')
+    const row = nativeBatchFixture(who, scope, input, { state: 'accepted', delivery: {
+      kind: 'run_continuation', id: child.runId, runId: child.runId, messageId: randomUUID(), headSha: nativeRef.headSha } })
+    await pool.query(`INSERT INTO coding_workspace_review_batches(id,"boardId","snapshotId","userId",fingerprint,destination,state,input,receipt,"sourceEvidence")
+      VALUES($1,$2,NULL,$3,$4,'agent','accepted',$5,$6,$7)`, [row.id, row.boardId, row.userId, row.fingerprint, row.input, row.receipt, row.sourceEvidence])
+    const { workerDefinitionDigest } = await import('../lib/agent-kit/worker-digest')
+    const frozen = { ...await definition(child.runId), workspaceReview: { batchId: row.id, fingerprint: row.fingerprint, sourceRunId: first.runId } }
+    frozen.definitionDigest = workerDefinitionDigest(frozen)
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [child.runId, frozen])
+    assert.equal((await pool.query('SELECT "continuesRunId" FROM agent_runs WHERE id=$1', [child.runId])).rows[0].continuesRunId, first.runId)
+    const before = (await pool.query('SELECT * FROM coding_workspace_review_batches WHERE id=$1', [row.id])).rows[0]
+    const response = await claim(p.deviceId, child.runId, p.token)
+    assert.equal(response.status, 200, await response.clone().text())
+    const assignment = runAssignmentSchema.parse(await response.json())
+    assert.equal(assignment.runId, child.runId); assert.equal(assignment.continuesRunId, first.runId)
+    assert.equal(assignment.resumeSessionId, 'native-reader-session-' + first.runId)
+    assert.equal(assignment.followUp, text, 'the real claim uses the complete accepted batch, not a Markdown slice')
+    assert.equal(JSON.parse(assignment.followUp!.split('\n').at(-1)!).comments[0].body, fullBody)
+    await assertGatewayCredential(assignment, 'anthropic', secret)
+    assert.deepEqual((await pool.query('SELECT * FROM coding_workspace_review_batches WHERE id=$1', [row.id])).rows[0], before)
+    assert.equal((await pool.query('SELECT 1 FROM coding_workspace_review_comments WHERE "boardId"=$1', [scope.boardId])).rowCount, 0)
+    assert.equal((await pool.query('SELECT 1 FROM coding_workspace_snapshots WHERE "boardId"=$1', [scope.boardId])).rowCount, 0)
+    const replay = await claim(p.deviceId, child.runId, p.token)
+    assert.equal(replay.status, 409, 'a consumed claim cannot deliver the accepted follow-up a second time')
+  })
 
   await t.test('Project Environment crosses real queue, claim and daemon bootstrap; stale selections never claim or execute', async () => {
     const p = await person('project-environment-execution')
