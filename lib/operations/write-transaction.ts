@@ -111,7 +111,7 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
     // original SQL, rollback and lease cleanup; do not restart it per stage.
     const cleanupSignal = AbortSignal.timeout(2000)
     try {
-      await waitForMailboxGuard(Promise.all([...queries]), cleanupSignal)
+      await waitForMailboxGuard(Promise.all(queries), cleanupSignal)
       // A connection error during that drain may have just started cancellation.
       await waitForMailboxGuard(cancellation ?? Promise.resolve(), cleanupSignal)
       controller.signal.removeEventListener('abort', cancel)
