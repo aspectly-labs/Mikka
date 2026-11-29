@@ -346,7 +346,11 @@ test('Stripe entitlement delivery isolates a full failing foreign backlog', { sk
       }
       await waitFor(async () => workspacePool.waitingCount >= 5
         && Number((await pool.query(`SELECT count(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
-          WHERE l.locktype='advisory' AND l.granted AND a.datname=current_database()`)).rows[0].n) === 5,
+          JOIN unnest($1::text[]) AS account(id)
+            ON l.classid::bigint=((hashtextextended('billing-seat-sync:'||account.id,0)>>32)&4294967295)
+            AND l.objid::bigint=(hashtextextended('billing-seat-sync:'||account.id,0)&4294967295)
+          WHERE l.locktype='advisory' AND l.granted AND l.objsubid=1 AND a.datname=current_database()`,
+        [accounts.map(account => account.workspace.id)])).rows[0].n) === 5,
         'five real APP sender locks must be waiting for the occupied Workspace pool')
       assert.equal(appPool.idleCount, appPool.totalCount, 'senders must leave shared APP connections available for delivery')
       assert.equal(appPool.waitingCount, 0)
