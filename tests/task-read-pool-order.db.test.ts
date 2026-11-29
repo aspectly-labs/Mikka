@@ -22,7 +22,8 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
   let app: Pool | undefined, workspace: Pool | undefined
   let appPool: Pool | undefined, workspacePool: Pool | undefined
   let accessMock: ReturnType<typeof mock.module> | undefined
-  const readersReleased = Promise.withResolvers<void>(), writersReleased = Promise.withResolvers<void>()
+  let readersReleased = Promise.withResolvers<void>()
+  const writersReleased = Promise.withResolvers<void>()
   let lock: Awaited<ReturnType<Pool['connect']>> | undefined
   const requests: Promise<unknown>[] = []
   try {
@@ -60,16 +61,19 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
     const actions = await import('../app/actions/issues')
     const { actAs } = await import('../lib/acting-user')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const { enterprisePrincipal } = await import('../lib/enterprise/principal')
+    let sessionId: string | undefined
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
     const { RouteRequest } = await import('../lib/server-runtime/server')
     const { seedFixtureWorkspace } = await import('./helpers/task-workspace')
     const owner = `task-pool-${suffix}`
     await app.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$1||\'@example.invalid\',true,now(),now())', [owner])
-    const workspaceId = await seedFixtureWorkspace(workspace, owner)
+    const workspaceId = await seedFixtureWorkspace(workspace, owner, 'team')
     const invoke = async <T>(work: () => Promise<T>): Promise<T> => {
       const scope = createRequestScope(new RouteRequest('http://127.0.0.1/mikka'))
       return runRequestScope(scope, async () => {
-        try { return await actAs({ id: owner, [tokenWorkspace]: workspaceId }, work) }
+        try { return await actAs({ id: owner, [tokenWorkspace]: workspaceId,
+          [enterprisePrincipal]: sessionId ? { kind: 'session', sessionId } : undefined }, work) }
         finally { await scope.after.finish() }
       })
     }
@@ -126,6 +130,48 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
     assert.equal(successes, 10)
     assert.deepEqual((await app.query('SELECT revision,count(*)::int n FROM issues WHERE id=ANY($1::uuid[]) GROUP BY revision ORDER BY revision', [rows.map(row => row.id)])).rows,
       [{ revision: 1, n: 5 }, { revision: 2, n: 5 }])
+
+    // The enterprise guard uses raw APP queries. It must reuse the occupied
+    // read transaction too, while checking the current session after a wait.
+    armed = false
+    const organizationId = randomUUID()
+    sessionId = randomUUID()
+    await workspace.query('INSERT INTO mikka_organizations(id,name,"createdBy") VALUES($1,\'Pool guard fixture\',$2)', [organizationId, owner])
+    await workspace.query('INSERT INTO mikka_organization_workspaces("workspaceId","organizationId") VALUES($1,$2)', [workspaceId, organizationId])
+    await workspace.query('UPDATE mikka_workspaces SET "twoFactorRequiredAt"=now() WHERE id=$1', [workspaceId])
+    await app.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'1 hour\',now()-interval \'1 hour\',now())', [sessionId, randomUUID(), owner])
+    for (const revoke of [false, true]) {
+      readerEntries = 0
+      readersReleased = Promise.withResolvers<void>()
+      lock = await app.connect()
+      await lock.query('BEGIN')
+      await lock.query('SELECT id FROM issues WHERE id=ANY($1::uuid[]) FOR UPDATE', [rows.slice(0, 5).map(row => row.id)])
+      const heldPid = Number((await lock.query('SELECT pg_backend_pid() pid')).rows[0].pid)
+      armed = true
+      const reading = rows.slice(0, 5).map(row => invoke(() => actions.getIssue(row.id)))
+      requests.push(...reading)
+      const all = Promise.allSettled(reading)
+      await waitFor(() => readerEntries === 5, 'five enterprise entry guards must finish')
+      readersReleased.resolve()
+      await waitFor(async () => Number((await app!.query('SELECT count(*)::int n FROM pg_stat_activity WHERE datname=$1 AND $2=ANY(pg_blocking_pids(pid))', [names[0], heldPid])).rows[0].n) === 5,
+        'five enterprise reads must reach the held APP locks')
+      if (revoke) await app.query('UPDATE session SET "expiresAt"=now()-interval \'1 second\' WHERE id=$1', [sessionId])
+      await lock.query('COMMIT'); lock.release(); lock = undefined
+      const withinBudget = await Promise.race([all.then(() => true), delay(2_000, false, { signal: t.signal })])
+      const answers = await all
+      assert.equal(withinBudget, true, 'fresh Org/MFA checks must not acquire a sixth APP connection')
+      for (const answer of answers) {
+        assert.equal(answer.status, 'fulfilled')
+        if (answer.status !== 'fulfilled') continue
+        if (revoke) assert.deepEqual(answer.value, { error: 'issueNotFound', params: undefined })
+        else assert.ok('issue' in answer.value && answer.value.issue)
+      }
+      assert.equal(appPool.waitingCount, 0)
+      assert.equal(workspacePool.waitingCount, 0)
+      t.diagnostic(JSON.stringify({ enterpriseRawAppReuse: true, sessionRevokedAfterAppWait: revoke, attempts: answers.length, withinBudget }))
+    }
+    assert.deepEqual((await app.query('SELECT revision,count(*)::int n FROM issues WHERE id=ANY($1::uuid[]) GROUP BY revision ORDER BY revision', [rows.map(row => row.id)])).rows,
+      [{ revision: 1, n: 5 }, { revision: 2, n: 5 }], 'enterprise reads and refusals have no write side effects')
   } finally {
     readersReleased.resolve(); writersReleased.resolve()
     if (lock) { await lock.query('ROLLBACK'); lock.release() }
@@ -134,7 +180,7 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
     const { builtinGateway } = await import('../lib/builtin-gateway/runtime')
     await builtinGateway()?.stop()
     await Promise.allSettled([appPool?.end(), workspacePool?.end(), app?.end(), workspace?.end()])
-    Object.assign(process.env, original)
+    for (const [key, value] of Object.entries(original)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
     for (const name of names) await dropTestDatabase(admin, name)
     await admin.end()
   }
