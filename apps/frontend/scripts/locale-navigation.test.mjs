@@ -2,13 +2,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Window } from 'happy-dom'
 import { localizePage } from '../../api/runtime/http-policy.mjs'
-import { relative } from 'node:path'
+import { relative, sep } from 'node:path'
+import { resolveOfficialUiFile } from '../../../scripts/official-ui-tree.mjs'
 import { browserModule } from './test-module.mjs'
 import { needsOfficialUi, officialUi } from './application-test-build.mjs'
 import { repository } from './application-plugin.mjs'
 
-// The localized router is the official UI's (core/lib/client-runtime in its checkout); these tests skip without one.
-const localizedNavigation = officialUi.dir && `./${relative(repository, officialUi.dir)}/core/lib/client-runtime/localized-navigation.tsx`
+// The localized router is the official UI's (shared/client-runtime or legacy core/lib/client-runtime); these tests skip without one.
+const localizedNavigationFile = officialUi.dir && resolveOfficialUiFile([
+  'shared/client-runtime/localized-navigation.tsx',
+  'core/lib/client-runtime/localized-navigation.tsx',
+], officialUi.dir)
+const localizedNavigation = localizedNavigationFile && `./${relative(repository, localizedNavigationFile).split(sep).join('/')}`
 
 async function navigation(url, callback) {
   const window = new Window({ url })
