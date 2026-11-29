@@ -19,12 +19,18 @@ function sourceLines(value: string): Line[] {
 /** A native GitHub hunk is an anchor, not a suggestion for a fuzzy patch.
  * Check every old/new coordinate, unchanged gap, source byte and EOF marker
  * against the complete verified blobs. Never search for a matching offset. */
-export function buildGitHubFilePatch(input: {
-  snapshotId: string; sourceVersion: string; file: DiffFileMetadata;
+type GitHubPatchInput = {
+  sourceVersion: string; file: DiffFileMetadata;
   before: Buffer | null; after: Buffer | null; nativePatch: string | null;
-}, mask: Masker): DiffFilePatch {
-  const { snapshotId, sourceVersion, file, nativePatch } = input
-  const empty = (format: DiffFilePatch['format']): DiffFilePatch => ({ snapshotId, sourceVersion, file, format, patch: null, hunks: [] })
+}
+export type NativeFilePatch = Omit<DiffFilePatch, 'snapshotId'>
+export function buildGitHubFilePatch(input: GitHubPatchInput & { snapshotId: string }, mask: Masker): DiffFilePatch {
+  return { snapshotId: input.snapshotId, ...buildNativeGitHubFilePatch(input, mask) }
+}
+
+export function buildNativeGitHubFilePatch(input: GitHubPatchInput, mask: Masker): NativeFilePatch {
+  const { sourceVersion, file, nativePatch } = input
+  const empty = (format: DiffFilePatch['format']): NativeFilePatch => ({ sourceVersion, file, format, patch: null, hunks: [] })
   if (!isDeepStrictEqual(maskDeep(file, mask), file)) throw new CodingWorkspaceError('workspace_path_unavailable')
   if ([file.oldMode, file.newMode].some(mode => mode !== null && !['100644', '100755'].includes(mode))) return empty('unavailable')
   if ([input.before, input.after].some(bytes => bytes && bytes.length > WORKSPACE_DIFF_MAX_BLOB_BYTES)) return empty('too_large')
@@ -98,7 +104,7 @@ export function buildGitHubFilePatch(input: {
     `+++ ${file.status === 'deleted' ? '/dev/null' : quotePath('b/' + file.path)}`)
   const patch = headers.join('\n') + '\n' + nativePatch + (nativePatch.endsWith('\n') ? '' : '\n')
   if (Buffer.byteLength(patch) > WORKSPACE_DIFF_MAX_PATCH_BYTES) return empty('too_large')
-  const result: DiffFilePatch = { snapshotId, sourceVersion, file: { ...file, additions, deletions }, format: 'text', patch, hunks }
+  const result: NativeFilePatch = { sourceVersion, file: { ...file, additions, deletions }, format: 'text', patch, hunks }
   assertDiffPatchSafe(result, mask)
   return result
 }

@@ -3,15 +3,17 @@ import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { diffSnapshot, reviewAnchor, reviewAttachedCheck, reviewBatchReceipt, taskReviewNativeRef, type DiffSnapshot, type ReviewBatchReceipt, WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
+import { reviewAnchor, reviewAttachedCheck, reviewBatchReceipt, type DiffSnapshot, type ReviewBatchReceipt, WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
 import { secretMaskerFor } from '../../secrets/runtime'
 import { maskDeep, type Masker } from '../../secrets/mask'
 import { runChanged } from '../../live/panels'
 import { diffDigest, validateReviewAnchor } from './patch'
 import { assertRetainedReviewBoard, type RetainedReviewBoard, type ReviewActor, type ReviewScope } from './authority'
 import { readStoredDiffFile } from './store'
-import { nativeReviewWrite } from './github-write'
-import { assertBatchSourceEvidence, assertNativeBatchSourceEvidence, freezeBatchSourceEvidence } from './batch-source-evidence'
+import { nativeFeedbackWrite, nativeReviewWrite } from './github-write'
+import { assertBatchSourceEvidence, assertNativeBatchSourceEvidence, freezeBatchSourceEvidence, nativeBatchSourceEvidence } from './batch-source-evidence'
+import { nativeBatchSource, nativeReviewComment } from './native-contract'
+export { nativeReviewAnchor, nativeBatchSource } from './native-contract'
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 export const frozenReviewBatch = z.strictObject({
@@ -26,18 +28,11 @@ export const frozenReviewBatch = z.strictObject({
 export type FrozenReviewBatch = z.infer<typeof frozenReviewBatch>
 /** Stored native feedback has no synthetic snapshot or mutable board comment.
  * This reader contract does not admit a native prepare or provider effect. */
-export const nativeReviewAnchor = z.strictObject({ version: z.literal(2), sourceVersion: digest, fileVersion: digest,
-  path: reviewAnchor.shape.path, previousPath: reviewAnchor.shape.previousPath, side: reviewAnchor.shape.side,
-  lineStart: reviewAnchor.shape.lineStart, lineEnd: reviewAnchor.shape.lineEnd, hunkFingerprint: digest,
-}).refine(value => value.lineEnd >= value.lineStart && value.lineEnd - value.lineStart < 2000)
-const nativeComment = z.strictObject({ id: z.uuid(), anchor: nativeReviewAnchor, body: z.string().min(1).max(4000) })
-export const nativeBatchSource = z.strictObject({ kind: z.literal('github_pull_request'), reference: taskReviewNativeRef,
-  diffBaseSha: taskReviewNativeRef.shape.headSha, manifestComplete: z.literal(true), factory: diffSnapshot.shape.factory })
 export const nativeReviewBatch = z.strictObject({ version: z.literal(2), sourceVersion: digest, runId: z.uuid(), repoId: z.uuid(),
   source: nativeBatchSource, commentIds: z.array(z.uuid()).max(50),
   native: z.strictObject({ githubAccountId: frozenReviewBatch.shape.native.unwrap().shape.githubAccountId,
-    write: nativeReviewWrite.options[0].extend({ comments: z.array(nativeComment).max(50) }) }).optional(),
-  agent: frozenReviewBatch.shape.agent.unwrap().extend({ comments: z.array(nativeComment).max(50) }).optional(),
+    write: nativeFeedbackWrite }).optional(),
+  agent: frozenReviewBatch.shape.agent.unwrap().extend({ comments: z.array(nativeReviewComment).max(50) }).optional(),
 }).refine(value => Boolean(value.native) !== Boolean(value.agent)).refine(value => {
   const comments = value.agent?.comments ?? value.native?.write.comments ?? []
   return value.runId === value.source.reference.runId && value.repoId === value.source.reference.repoId
@@ -59,6 +54,9 @@ const conflict = () => new WorkspaceReviewError('workspace_review_conflict')
 /** The existing v1 effect owners must never consume a v2 reader fixture. */
 export function requireLegacyReviewBatch(row: ReviewBatchRow): asserts row is LegacyReviewBatchRow {
   if (row.input.version !== 1 || row.snapshotId === null) throw new WorkspaceReviewError('workspace_review_unavailable')
+}
+export function requireNativeReviewBatch(row: ReviewBatchRow): asserts row is NativeReviewBatchRow {
+  if (row.input.version !== 2 || row.snapshotId !== null) throw new WorkspaceReviewError('workspace_review_unavailable')
 }
 
 export async function reviewMasks(actor: ReviewActor, scope: ReviewScope) {
@@ -151,26 +149,47 @@ export async function insertReviewBatch(client: PoolClient, actor: ReviewActor, 
   input: { id: string; requestId: string; requestDigest: string; expectedRevision: number; destination: ReviewBatchRow['destination']; frozen: FrozenReviewBatch },
   revision: number): Promise<LegacyReviewBatchRow> {
   const frozen = frozenReviewBatch.parse(input.frozen), fingerprint = diffDigest(JSON.stringify([snapshot.id, input.destination, frozen]))
+  const row = await persistReviewBatch(client, actor, scope, input, revision, { snapshotId: snapshot.id, frozen, fingerprint,
+    sourceEvidence: () => freezeBatchSourceEvidence(actor, scope, snapshot, { boardId: scope.boardId, snapshotId: snapshot.id,
+      userId: actor.userId, destination: input.destination, fingerprint, input: frozen }) })
+  requireLegacyReviewBatch(row)
+  return row
+}
+
+export async function insertNativeReviewBatch(client: PoolClient, actor: ReviewActor, scope: ReviewScope,
+  input: { id: string; requestId: string; requestDigest: string; expectedRevision: number; destination: ReviewBatchRow['destination']; frozen: NativeReviewBatch },
+  revision: number): Promise<NativeReviewBatchRow> {
+  const frozen = nativeReviewBatch.parse(input.frozen)
+  const fingerprint = diffDigest(JSON.stringify(['mikka-review-batch:v2', scope.boardId, actor.userId, input.destination, frozen]))
+  const sourceEvidence = nativeBatchSourceEvidence(actor, scope, { id: input.id, boardId: scope.boardId, snapshotId: null,
+    userId: actor.userId, destination: input.destination, state: 'prepared', receipt: null, sourceEvidence: null, fingerprint, input: frozen })
+  const row = await persistReviewBatch(client, actor, scope, input, revision, { snapshotId: null, frozen, fingerprint, sourceEvidence: () => sourceEvidence })
+  requireNativeReviewBatch(row)
+  return row
+}
+
+async function persistReviewBatch(client: PoolClient, actor: ReviewActor, scope: ReviewScope,
+  input: { id: string; requestId: string; requestDigest: string; expectedRevision: number; destination: ReviewBatchRow['destination'] },
+  revision: number, source: { snapshotId: string | null; frozen: StoredReviewBatch; fingerprint: string; sourceEvidence: () => unknown }): Promise<ReviewBatchRow> {
+  const { frozen, fingerprint } = source
   const { rows: [size] } = await client.query<{ bytes: number }>('SELECT octet_length($1::jsonb::text) AS bytes', [JSON.stringify(frozen)])
   if (!size || size.bytes > 32_768) throw new CodingWorkspaceError('workspace_limit_exceeded')
   const { rows: [duplicate] } = await client.query<ReviewBatchRow>(`SELECT * FROM coding_workspace_review_batches
     WHERE "boardId"=$1 AND "userId"=$2 AND destination=$3 AND fingerprint=$4 AND state<>'rejected'`, [scope.boardId, actor.userId, input.destination, fingerprint])
-  let row: LegacyReviewBatchRow
+  let row: ReviewBatchRow
   if (duplicate) {
     const existing = await readReviewBatch(client, actor, scope, duplicate.id)
-    requireLegacyReviewBatch(existing)
+    if (existing.input.version !== frozen.version || existing.snapshotId !== source.snapshotId) throw conflict()
     row = existing
   }
   else {
     if (revision !== input.expectedRevision) throw conflict()
     const { rows: [count] } = await client.query<{ count: number }>('SELECT count(*)::int AS count FROM coding_workspace_review_batches WHERE "boardId"=$1', [scope.boardId])
     if (!count || count.count >= 10_000) throw new CodingWorkspaceError('workspace_limit_exceeded')
-    const sourceEvidence = freezeBatchSourceEvidence(actor, scope, snapshot, { boardId: scope.boardId, snapshotId: snapshot.id,
-      userId: actor.userId, destination: input.destination, fingerprint, input: frozen })
-    const created = await client.query<LegacyReviewBatchRow>(`INSERT INTO coding_workspace_review_batches
+    const created = await client.query<ReviewBatchRow>(`INSERT INTO coding_workspace_review_batches
       (id,"boardId","snapshotId","userId",fingerprint,destination,state,input,"sourceEvidence")
       VALUES ($1,$2,$3,$4,$5,$6,'prepared',$7,$8) ON CONFLICT (id) DO NOTHING RETURNING *`,
-    [input.id, scope.boardId, snapshot.id, actor.userId, fingerprint, input.destination, frozen, sourceEvidence])
+    [input.id, scope.boardId, source.snapshotId, actor.userId, fingerprint, input.destination, frozen, source.sourceEvidence()])
     if (!created.rows[0]) throw conflict()
     row = created.rows[0]
   }

@@ -207,6 +207,16 @@ export const taskReviewSubmission = z.strictObject({ reviewRef: taskReviewRef,
   .refine(value => value.comments.length > 0 || Boolean(value.note?.trim()) || value.attachedChecks.length > 0)
 export type TaskReviewSubmission = z.infer<typeof taskReviewSubmission>
 
+/** A native draft freezes a complete PR manifest without naming an archive.
+ * Keep the legacy parser and its serialized property order unchanged. */
+export const taskNativeReviewSubmission = z.strictObject({ nativeRef: taskReviewNativeRef, sourceVersion: digest,
+  comments: taskReviewSubmission.shape.comments, note: taskReviewSubmission.shape.note,
+  attachedChecks: taskReviewSubmission.shape.attachedChecks, idempotencyKey: taskReviewSubmission.shape.idempotencyKey })
+  .refine(value => value.comments.length > 0 || Boolean(value.note?.trim()) || value.attachedChecks.length > 0)
+export type TaskNativeReviewSubmission = z.infer<typeof taskNativeReviewSubmission>
+export const taskReviewSendSubmission = z.union([taskReviewSubmission, taskNativeReviewSubmission])
+export type TaskReviewSendSubmission = z.infer<typeof taskReviewSendSubmission>
+
 export const reviewAttachedCheck = z.strictObject({ id: z.string().min(1).max(2000), name: z.string().min(1).max(200),
   status: z.literal('failed'), headSha: sha, logExcerpt: z.string().max(2000), logTruncated: z.boolean() })
 export type ReviewAttachedCheck = z.infer<typeof reviewAttachedCheck>

@@ -1,14 +1,11 @@
 import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
-import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { githubReviewMutation, reviewBatchRequest, taskReviewSubmission, WorkspaceReviewError,
+import { githubReviewMutation, reviewBatchRequest, taskReviewSendSubmission, WorkspaceReviewError,
   type DiffSnapshot, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
 import { factoryEventId } from '../../factory/event-id'
-import { jsonbSafeUuidSql } from '../../primitives/jsonb-predicates'
 import { readRunChain } from '../../run-chain'
-import { runChanged } from '../../live/panels'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
 import { assertBatchMaskPolicy, batchReceipt, lockReviewBoard, maskedReviewText, readReviewBatch, requireLegacyReviewBatch, reviewMasks, type ReviewBatchRow } from '../diff/batch-store'
 import { deliverAgentReview, prepareAgentReviewInTransaction } from '../diff/agent-delivery'
@@ -24,10 +21,10 @@ import { assertCurrentTaskReview, selectedTaskReview, type TaskReviewContext } f
 import { freezeAttachedReviewChecks } from './checks'
 import { TaskReviewDenied, type TaskReviewHttpInput, type TaskReviewHttpResult } from './http'
 
-const child = z.strictObject({ batchId: z.uuid(), requestId: z.uuid(), expectedRevision: z.number().int().nonnegative() })
-export const sendPlan = z.strictObject({ version: z.literal(1), id: z.uuid(), submissionDigest: z.string().regex(/^[a-f0-9]{64}$/),
-  agent: child, github: child.optional() })
-type SendPlan = z.infer<typeof sendPlan>
+export { sendPlan } from './send-plan'
+import { priorTaskSendPlan, retainTaskSendPlan, type SendPlan } from './send-plan'
+import { sendNativeTaskReview } from './native-send'
+
 const conflict = () => new WorkspaceReviewError('workspace_review_conflict')
 const outdated = () => new WorkspaceReviewError('workspace_snapshot_outdated')
 function requireOwner(actor: ReviewActor, context: TaskReviewContext) {
@@ -57,20 +54,14 @@ function githubRequest(plan: SendPlan, row: ReviewBatchRow) {
   return githubReviewMutation.parse({ ...plan.github, action: 'publish', sourceVersion: row.input.sourceVersion,
     event: native.write.event, commentIds: row.input.commentIds, note: native.write.note })
 }
-async function priorPlan(tx: PoolClient, actor: ReviewActor, scope: ReviewScope, requestId: string, fingerprint: string) {
-  const { rows: [prior] } = await tx.query<{ action: string; fingerprint: string; response: unknown }>(`SELECT action,fingerprint,response
-    FROM coding_workspace_review_receipts WHERE "boardId"=$1 AND "userId"=$2 AND "requestId"=$3`, [scope.boardId, actor.userId, requestId])
-  if (!prior) return null
-  if (prior.action !== 'task_send' || prior.fingerprint !== fingerprint) throw conflict()
-  return sendPlan.parse(prior.response)
-}
-
 /** One Task submission freezes local comments and both existing delivery
  * batches in one transaction. Only their established ledgers send effects;
  * a response lost after a GitHub write can never fall back to another POST. */
 export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskReviewHttpResult> {
   const { workspaceId: _workspaceId, ...raw } = input.input
-  const submission: TaskReviewSubmission = taskReviewSubmission.parse(raw), { deps, actor, taskId, request } = input
+  const parsed = taskReviewSendSubmission.parse(raw)
+  if ('nativeRef' in parsed) return sendNativeTaskReview(input, parsed)
+  const submission: TaskReviewSubmission = parsed, { deps, actor, taskId, request } = input
   const context = await selectedTaskReview(deps, actor, taskId, submission.reviewRef, request.signal)
   requireOwner(actor, context)
   const { runId, repoId } = context.scope.identity, snapshot = context.snapshot
@@ -80,7 +71,7 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
   const submissionDigest = diffDigest(JSON.stringify({ ...payload,
     comments: [...payload.comments].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))), attachedChecks: [...payload.attachedChecks].sort() }))
   let plan = await withReviewTransaction(deps.database, deps.membership, actor, runId, repoId,
-    (tx, scope) => priorPlan(tx, actor, scope, requestId, fingerprint), { signal: request.signal })
+    (tx, scope) => priorTaskSendPlan(tx, actor, scope, requestId, fingerprint), { signal: request.signal })
   if (!plan) {
     // Fetch/prove every selected file before creating any local comment. The
     // stored full-source policy and anchors are verified again at COMMIT.
@@ -89,20 +80,7 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
     const native = snapshot.pullRequest && snapshot.sourceAccess ? await nativeReviewUserGrant(actor.userId,
       context.scope.identity.repositoryKey, snapshot.sourceAccess.repositoryId, { deadline: Date.now() + 25_000, signal: request.signal }) : undefined
     plan = await withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, scope) => {
-      const board = await lockReviewBoard(tx, scope)
-      const replay = await priorPlan(tx, actor, scope, requestId, fingerprint)
-      if (replay) return replay
-      const { rows: [duplicate] } = await tx.query<{ response: unknown }>(`SELECT r.response FROM coding_workspace_review_receipts r
-        JOIN coding_workspace_review_batches a ON a.id=${jsonbSafeUuidSql(`r.response->'agent'`, 'batchId')}
-        LEFT JOIN coding_workspace_review_batches g ON g.id=${jsonbSafeUuidSql(`r.response->'github'`, 'batchId')}
-        WHERE r."boardId"=$1 AND r."userId"=$2 AND r.action='task_send' AND r.response->>'submissionDigest'=$3
-          AND (g.state IS DISTINCT FROM 'rejected') AND (g.id IS NOT NULL OR a.state<>'rejected')
-        ORDER BY r."createdAt",r."requestId" LIMIT 1`, [scope.boardId, actor.userId, submissionDigest])
-      if ((await tx.query<{ count: number }>('SELECT count(*)::int AS count FROM coding_workspace_review_receipts WHERE "boardId"=$1', [scope.boardId])).rows[0]!.count >= 49_997)
-        throw new CodingWorkspaceError('workspace_limit_exceeded')
-      let result: SendPlan
-      if (duplicate) result = sendPlan.parse(duplicate.response)
-      else {
+      return retainTaskSendPlan(tx, actor, scope, { requestId, fingerprint, submissionDigest }, async revision => {
         await assertCurrentTaskReview(tx, actor, context)
         await assertPull(tx, scope, snapshot)
         const current = await readDiffSnapshot(tx, scope, snapshot.id)
@@ -123,10 +101,10 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
         }
         commentIds.sort()
         const note = maskedReviewText(submission.note?.trim() ?? '', masks, 4000), factory = await currentReviewFactory(tx, scope)
-        const agent = { batchId: factoryEventId('workspace-task-agent-batch', requestId), requestId: factoryEventId('workspace-task-agent-request', requestId), expectedRevision: board.revision }
+        const agent = { batchId: factoryEventId('workspace-task-agent-batch', requestId), requestId: factoryEventId('workspace-task-agent-request', requestId), expectedRevision: revision }
         await prepareAgentReviewInTransaction(tx, actor, scope, reviewBatchRequest.parse({ ...agent, snapshotId: snapshot.id,
           sourceVersion: snapshot.revision.version, commentIds, note, failedCheckRefs: [...submission.attachedChecks].sort(), ...(factory ? { factory } : {}) }))
-        result = { version: 1, id: requestId, submissionDigest, agent }
+        const result: SendPlan = { version: 1, id: requestId, submissionDigest, agent }
         if (native) {
           await native.verifyCredential!(tx)
           const github = { batchId: factoryEventId('workspace-task-github-batch', requestId), requestId: factoryEventId('workspace-task-github-request', requestId),
@@ -138,11 +116,8 @@ export async function sendTaskReview(input: TaskReviewHttpInput): Promise<TaskRe
           result.github = github
         }
         await assertBatchMaskPolicy(actor, scope, masks)
-      }
-      await tx.query(`INSERT INTO coding_workspace_review_receipts ("boardId","userId","requestId",fingerprint,action,response)
-        VALUES ($1,$2,$3,$4,'task_send',$5)`, [scope.boardId, actor.userId, requestId, fingerprint, result])
-      await runChanged(tx, runId)
-      return result
+        return result
+      })
     }, { signal: request.signal, beforeRunLock: tx => lockReviewFeedbackTarget(tx, context.scope) })
   }
   const frozen = plan

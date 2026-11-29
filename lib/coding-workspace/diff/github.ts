@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspacePath } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_MAX_BLOB_BYTES, WorkspaceReviewError, type DiffSnapshot,
-  type DiffSourceAccess } from '@mikka/protocol/coding-workspace-review'
+  type DiffFileMetadata, type DiffSourceAccess, type TaskReviewNativeRef } from '@mikka/protocol/coding-workspace-review'
 import { githubRepositoryReadCredential, GitHubAccessError } from '../../github/user-access'
 import { githubRepository } from '../../github/run-pull-request'
 import { CloudServiceError } from '../../cloud-services/errors'
@@ -14,7 +14,8 @@ import type { ReviewScope } from './authority'
 import type { ExternalDiffProvider } from './service'
 import { manifestRevision } from './store'
 import { buildDiffFilePatch, diffDigest, gitBlobHash } from './patch'
-import { buildGitHubFilePatch } from './github-patch'
+import { buildGitHubFilePatch, buildNativeGitHubFilePatch, type NativeFilePatch } from './github-patch'
+import type { Masker } from '../../secrets/mask'
 import { buildGitHubManifest, parseGitHubTree, type GitHubNativeFile } from './github-manifest'
 import { GitHubDiffClient } from './github-api'
 import { readGitHubPullState, readGitHubPullSummary, readGitHubPullSummaries, type GitHubPullSummary } from './github-state'
@@ -58,6 +59,51 @@ export async function readGitHubPull(grant: GitHubPullGrant, number: number): Pr
     || value.base.repo.full_name.toLowerCase() !== grant.fullName.toLowerCase()
     || value.html_url.toLowerCase() !== `https://github.com/${grant.fullName}/pull/${number}`.toLowerCase()) throw unavailable()
   return value
+}
+async function blob(grant: GitHubPullGrant, object: string | null, size: number | null | undefined): Promise<Buffer | null> {
+  if (object === null) return null
+  if (size === null || size === undefined || size > WORKSPACE_DIFF_MAX_BLOB_BYTES) throw unavailable()
+  const value = parse(z.object({ sha, size: z.number().int().nonnegative(), encoding: z.literal('base64'), content: z.string() }),
+    (await grant.client.get(`${grant.path}/git/blobs/${object}`, Math.ceil(WORKSPACE_DIFF_MAX_BLOB_BYTES / 3) * 4 + 32 * 1024)).value)
+  const content = value.content.replace(/[\r\n]/g, ''), bytes = Buffer.from(content, 'base64')
+  if (value.sha !== object || value.size !== size || bytes.length !== size || bytes.toString('base64') !== content
+    || gitBlobHash(bytes, object) !== object) throw unavailable()
+  return bytes
+}
+type PullFileReference = Pick<TaskReviewNativeRef, 'number' | 'headSha' | 'baseSha'>
+async function fileMaterial(grant: GitHubPullGrant, file: DiffFileMetadata, reference?: PullFileReference) {
+  if (file.github?.repositoryId !== grant.repositoryId) throw unavailable()
+  if ([file.oldMode, file.newMode].some(mode => mode !== null && !['100644', '100755'].includes(mode)))
+    return { unavailable: 'unavailable' as const }
+  if ([file.oldSize, file.newSize].some(size => size != null && size > WORKSPACE_DIFF_MAX_BLOB_BYTES))
+    return { unavailable: 'too_large' as const }
+  let nativePatch: string | null = null
+  if (reference) {
+    if (!file.github?.page) throw unavailable()
+    const entries = nativeFiles((await grant.client.get(`${grant.path}/pulls/${reference.number}/files?per_page=100&page=${file.github.page}`)).value, file.github.page)
+    const matches = entries.filter(entry => entry.file.path === file.path), selected = matches[0]
+    if (matches.length !== 1 || !selected || selected.file.sha !== (file.newBlob ?? file.oldBlob)
+      || selected.file.previousPath !== file.previousPath || (selected.file.status === 'removed' ? 'deleted' : selected.file.status) !== file.status
+      || selected.file.patchSha256 !== file.github.patchSha256) throw outdated()
+    nativePatch = selected.patch
+  }
+  const [before, after] = await together([blob(grant, file.oldBlob, file.oldSize), blob(grant, file.newBlob, file.newSize)])
+  if (reference) {
+    const current = await readGitHubPull(grant, reference.number)
+    if (current.head.sha !== reference.headSha || current.base.sha !== reference.baseSha) throw outdated()
+  }
+  checkBudget(grant.client.budget)
+  return { before: before!, after: after!, nativePatch }
+}
+
+/** The same full blob/patch proof used by archived files, without allocating
+ * a snapshot or treating an unpersisted UUID as source identity. */
+export async function readNativeGitHubFile(grant: GitHubPullGrant, reference: TaskReviewNativeRef,
+  sourceVersion: string, file: DiffFileMetadata, mask: Masker): Promise<NativeFilePatch> {
+  if (reference.repositoryId !== grant.repositoryId) throw unavailable()
+  const material = await fileMaterial(grant, file, reference)
+  if ('unavailable' in material) return { sourceVersion, file, format: material.unavailable, patch: null, hunks: [] }
+  return buildNativeGitHubFilePatch({ sourceVersion, file, ...material }, mask)
 }
 async function together<T>(promises: Promise<T>[]): Promise<T[]> {
   const results = await Promise.allSettled(promises)
@@ -189,16 +235,6 @@ export function githubDiffProvider(database: Pool, userId: string, signal?: Abor
   async function pull(grant: Access, number: number): Promise<Pull> {
     return readGitHubPull(grant, number)
   }
-  async function blob(grant: Access, object: string | null, size: number | null | undefined): Promise<Buffer | null> {
-    if (object === null) return null
-    if (size === null || size === undefined || size > WORKSPACE_DIFF_MAX_BLOB_BYTES) throw unavailable()
-    const value = parse(z.object({ sha, size: z.number().int().nonnegative(), encoding: z.literal('base64'), content: z.string() }),
-      (await grant.client.get(`${grant.path}/git/blobs/${object}`, Math.ceil(WORKSPACE_DIFF_MAX_BLOB_BYTES / 3) * 4 + 32 * 1024)).value)
-    const content = value.content.replace(/[\r\n]/g, ''), bytes = Buffer.from(content, 'base64')
-    if (value.sha !== object || value.size !== size || bytes.length !== size || bytes.toString('base64') !== content
-      || gitBlobHash(bytes, object) !== object) throw unavailable()
-    return bytes
-  }
   const verify: ExternalDiffProvider['verify'] = async (scope, snapshot) => {
     const grant = await access(scope)
     if (snapshot.sourceAccess?.repositoryId !== grant.repositoryId) throw new WorkspaceReviewError('workspace_review_github_forbidden')
@@ -241,27 +277,12 @@ export function githubDiffProvider(database: Pool, userId: string, signal?: Abor
       if (snapshot.pullRequest && observations.get(snapshot.id)?.stale) throw outdated()
       const empty = (format: 'unavailable' | 'too_large') => ({ snapshotId: snapshot.id, sourceVersion: snapshot.revision.version,
         file, format, patch: null, hunks: [] })
-      if ([file.oldMode, file.newMode].some(mode => mode !== null && !['100644', '100755'].includes(mode))) return empty('unavailable')
-      if ([file.oldSize, file.newSize].some(size => size != null && size > WORKSPACE_DIFF_MAX_BLOB_BYTES)) return empty('too_large')
-      let nativePatch: string | null = null
-      if (snapshot.pullRequest) {
-        if (!file.github?.page) throw unavailable()
-        const entries = nativeFiles((await grant.client.get(`${grant.path}/pulls/${snapshot.pullRequest.number}/files?per_page=100&page=${file.github.page}`)).value, file.github.page)
-        const matches = entries.filter(entry => entry.file.path === file.path)
-        const selected = matches[0]
-        if (matches.length !== 1 || !selected || selected.file.sha !== (file.newBlob ?? file.oldBlob)
-          || selected.file.previousPath !== file.previousPath || (selected.file.status === 'removed' ? 'deleted' : selected.file.status) !== file.status
-          || selected.file.patchSha256 !== file.github.patchSha256) throw outdated()
-        nativePatch = selected.patch
-      }
-      const [before, after] = await together([blob(grant, file.oldBlob, file.oldSize), blob(grant, file.newBlob, file.newSize)])
-      if (snapshot.pullRequest) {
-        const current = await pull(grant, snapshot.pullRequest.number)
-        if (current.head.sha !== snapshot.revision.headSha || current.base.sha !== snapshot.pullRequest.baseSha) throw outdated()
-      }
-      checkBudget(budget)
-      const input = { snapshotId: snapshot.id, sourceVersion: snapshot.revision.version, file, before: before!, after: after! }
-      return snapshot.pullRequest ? buildGitHubFilePatch({ ...input, nativePatch }, mask) : buildDiffFilePatch(input, mask)
+      if (snapshot.pullRequest && (!snapshot.revision.headSha || !snapshot.pullRequest.baseSha)) throw unavailable()
+      const material = await fileMaterial(grant, file, snapshot.pullRequest
+        ? { number: snapshot.pullRequest.number, headSha: snapshot.revision.headSha!, baseSha: snapshot.pullRequest.baseSha! } : undefined)
+      if ('unavailable' in material) return empty(material.unavailable)
+      const input = { snapshotId: snapshot.id, sourceVersion: snapshot.revision.version, file, before: material.before, after: material.after }
+      return snapshot.pullRequest ? buildGitHubFilePatch({ ...input, nativePatch: material.nativePatch }, mask) : buildDiffFilePatch(input, mask)
     },
   }
 }
