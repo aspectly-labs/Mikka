@@ -81,8 +81,20 @@ test('billing recovery visits an unattempted account before failed accounts whos
     ids.push(ws.id)
     const suffix = ws.id.replaceAll('-', ''), subId = `sub_fairness_${suffix}`
     subscriptions.set(subId, { workspaceId: ws.id, itemId: `si_fairness_${suffix}`, quantity: 2, fail: index < 50 })
-    await applyStripeEvent({ id: `evt_${randomUUID()}`, type: 'customer.subscription.created', data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env, fetchImpl: http })
-    await workspace.workspaceDb.transaction(tx => enqueueBillingSeatSync(tx, ws.id, owner))
+    const eventId = `evt_${randomUUID()}`
+    assert.equal(await applyStripeEvent({ id: eventId, type: 'customer.subscription.created',
+      data: { object: { id: subId, metadata: { workspaceId: ws.id } } } }, { env, fetchImpl: http }), true)
+    // The real receipt delivery now creates the repair intent. Adding another
+    // member group here would spend two of the 50 selection slots per account.
+    assert.deepEqual((await fixture.query(`SELECT "seatObservation", "deliveredAt" IS NOT NULL AS delivered
+      FROM billing_entitlement_outbox WHERE "eventId"=$1`, [eventId])).rows,
+    [{ seatObservation: { priceId: 'price_seat_fairness', quantity: 2 }, delivered: true }])
+    assert.equal((await fixture.query(`SELECT count(*)::int AS active FROM mikka_workspace_members
+      WHERE "workspaceId"=$1 AND status='active'`, [ws.id])).rows[0].active, 1)
+    assert.deepEqual((await fixture.query(`SELECT operation,"billingAccountWorkspaceId",
+      "deliveredAt" IS NOT NULL AS lifecycle,"billingDeliveredAt" IS NULL AS pending,
+      "seatRequest" IS NULL AS unstarted FROM mikka_governance_member_outbox WHERE "workspaceId"=$1`, [ws.id])).rows,
+    [{ operation: 'seat_sync', billingAccountWorkspaceId: ws.id, lifecycle: true, pending: true, unstarted: true }])
     await fixture.query('UPDATE mikka_governance_member_outbox SET "createdAt"=$2 WHERE "workspaceId"=$1', [ws.id, new Date(946684800000 + index * 1000)])
   }
   const recover = () => promisify(execFile)(process.execPath, ['--import', './tests/support/server-only.mjs', '--import', 'tsx', '--input-type=module', '--eval', `
