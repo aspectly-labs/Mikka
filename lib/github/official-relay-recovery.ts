@@ -3,6 +3,13 @@ import { runtimeEnv } from '@/lib/env/server'
 import { afterJob } from '@/lib/background'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
 import { relayOfficialGitHubWebhook } from './official-cloud-relay'
+
+/** The deadline may expire inside a store transaction, not only before one
+ * starts. An interrupted write never commits, so the durable lease stays
+ * retryable exactly as if the post-deadline check had fired first. */
+const deadlineExceeded = (error: unknown): boolean =>
+  error instanceof DOMException && error.name === 'TimeoutError'
+  || error instanceof Error && error.cause instanceof DOMException && (error.cause as DOMException).name === 'TimeoutError'
 import { claimOfficialGitHubRelay, cleanOfficialGitHubRelays, finishOfficialGitHubRelay, nextOfficialGitHubRelay,
   officialRelayStage, openOfficialGitHubRelay, OfficialRelayError, type RelayDatabase, type RelayFailure } from './official-relay-store'
 
@@ -21,7 +28,13 @@ export async function recoverOfficialGitHubRelays(options: Options = {}): Promis
   const database = options.database ?? (await import('@/lib/db')).pool
   Object.assign(result, await cleanOfficialGitHubRelays(database, stage, budget))
   for (let count = 0; count < 4 && Date.now() < deadline; count++) {
-    const row = await claimOfficialGitHubRelay(database, stage, budget)
+    let row: Awaited<ReturnType<typeof claimOfficialGitHubRelay>>
+    try {
+      row = await claimOfficialGitHubRelay(database, stage, budget)
+    } catch (error) {
+      if (!deadlineExceeded(error)) throw error
+      break
+    }
     if (!row) break
     result.claimed++
     let failure: RelayFailure | null = null
@@ -48,7 +61,16 @@ export async function recoverOfficialGitHubRelays(options: Options = {}): Promis
       if (failure) result.failed++
       break
     }
-    if (!await finishOfficialGitHubRelay(database, row, failure, budget)) result.deferred++
+    let finished = false
+    try {
+      finished = await finishOfficialGitHubRelay(database, row, failure, budget)
+    } catch (error) {
+      if (!deadlineExceeded(error)) throw error
+      result.deferred++
+      if (failure) result.failed++
+      continue
+    }
+    if (!finished) result.deferred++
     else if (failure) result.failed++
     else result.delivered++
   }
