@@ -3,6 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { channel } from 'node:diagnostics_channel'
 import { after, before, beforeEach, describe, mock, test } from 'node:test'
 import { Pool } from 'pg'
 import { claimOfficialGitHubRelay, cleanOfficialGitHubRelays, finishOfficialGitHubRelay, nextOfficialGitHubRelay,
@@ -392,13 +393,49 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     })
   })
 
-  test('caller cancellation during the actual completion statement defers the receipt before releasing its row lock', async () => {
+  test('caller cancellation during the actual completion statement defers the receipt before releasing its row lock', async t => {
     await recordOfficialGitHubRelay(pool, delivery('cancel-during-completion'), env)
     const caller = new AbortController(), locker = await pool.connect()
     const waiting = new Pool({ connectionString: target, max: 1, application_name: 'relay-recovery-completion-cancel-fixture' })
+    const events: { stage: string; at: number; backendPID?: number; outcome?: string; sqlState?: string }[] = []
+    let completionPID: number | undefined, completionSettled = false
+    const diagnostic = (message: unknown) => {
+      const event = message as { stage: string; backendPID?: number; outcome?: string }
+      if (event.backendPID === completionPID) events.push({ stage: event.stage, at: performance.now(), backendPID: event.backendPID, outcome: event.outcome })
+    }
+    const lifecycle = channel('mikka.personal-mailbox.lifecycle')
+    lifecycle.subscribe(diagnostic)
+    const observed = new Proxy(waiting, { get(target, key) {
+      if (key === 'connect') return async () => {
+        const client = await target.connect()
+        let completion = false
+        return new Proxy(client, { get(raw, property) {
+          if (property === 'query') return (...args: unknown[]) => {
+            if (typeof args[0] !== 'string' || !args[0].startsWith('SELECT id FROM official_github_relay_receipts')) return Reflect.apply(raw.query, raw, args)
+            completion = true
+            completionPID = (raw as unknown as { processID: number }).processID
+            events.push({ stage: 'query.started', at: performance.now(), backendPID: completionPID })
+            raw.once('end', () => events.push({ stage: 'client.end', at: performance.now(), backendPID: completionPID }))
+            return Reflect.apply(raw.query, raw, args).then((value: unknown) => {
+              completionSettled = true; events.push({ stage: 'query.fulfilled', at: performance.now(), backendPID: completionPID }); return value
+            }, (error: unknown) => {
+              completionSettled = true; events.push({ stage: 'query.rejected', at: performance.now(), backendPID: completionPID, sqlState: (error as { code?: string }).code }); throw error
+            })
+          }
+          if (property === 'release') return (...args: unknown[]) => {
+            if (completion) events.push({ stage: 'client.release', at: performance.now(), backendPID: completionPID })
+            return Reflect.apply(raw.release, raw, args)
+          }
+          const value = Reflect.get(raw, property, raw)
+          return typeof value === 'function' ? value.bind(raw) : value
+        } })
+      }
+      const value = Reflect.get(target, key, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    } })
     let locked!: () => void
     const rowLocked = new Promise<void>(resolve => { locked = resolve })
-    const pending = recoverOfficialGitHubRelays({ database: waiting, env, signal: caller.signal,
+    const pending = recoverOfficialGitHubRelays({ database: observed, env, signal: caller.signal,
       send: async (input, init) => {
         const response = await send(input, init)
         await locker.query('BEGIN')
@@ -426,10 +463,16 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
       assert.equal(result.value.failed, 0); assert.equal(result.value.deferred, 1)
       const { rows: [state] } = await pool.query<{ active: number }>(`SELECT count(*)::int AS active FROM pg_stat_activity
         WHERE application_name=$1 AND state='active'`, ['relay-recovery-completion-cancel-fixture'])
+      t.diagnostic(JSON.stringify({ events, completionSettled, active: state.active }))
       assert.equal(state.active, 0, 'the completion query must stop before unlocking its row')
+      assert.equal(completionSettled, true, 'the original SQL result must settle before reporting known cancellation')
+      const settledAt = events.findIndex(event => event.stage === 'query.rejected' || event.stage === 'query.fulfilled')
+      assert.ok(settledAt >= 0 && settledAt < events.findIndex(event => event.stage === 'client.release'),
+        'the checked-out connection must remain owned until its original SQL settles')
     } finally {
       caller.abort(); await locker.query('ROLLBACK'); locker.release()
       await pending; await waiting.end()
+      lifecycle.unsubscribe(diagnostic)
     }
     const saved = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
     assert.equal(saved.state, 'pending'); assert.ok(saved.ciphertext); assert.ok(saved.lease_token)
