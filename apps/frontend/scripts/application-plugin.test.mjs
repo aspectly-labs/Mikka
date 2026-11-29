@@ -190,6 +190,44 @@ test('official builds compile @hosted/web and the desktop feature override', asy
   assert.doesNotMatch(desktopCompiled.code, /hosted-posthog|posthog-js/)
 })
 
+test('review sending compiles in the actual browser graph and preserves workspace refusal validation', async t => {
+  for (const target of ['web', 'desktop']) await t.test(target, async () => {
+    const source = 'export { sendToAgent, ReviewRequestError } from "@/lib/code-review/client"'
+    const { code, inventory } = await compile(source, target)
+    assert.deepEqual(inventory.serverModules, [])
+    assert.ok(inventory.inputs.includes('lib/code-review/send-contract.ts'))
+    const client = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}#review-send-${++sequence}`)
+    const taskId = 'ba04e4d1-73a5-4b1e-b748-e849daab854f'
+    const input = {
+      reviewRef: { snapshotId: '25d9452b-2bd1-4ea8-92c6-acb4ce926cb4', sourceVersion: 'a'.repeat(64) },
+      comments: [], note: 'Preserve the source boundary.', attachedChecks: [],
+      idempotencyKey: '3294df79-5e5a-43d9-ab31-cfc85b946e1b',
+    }
+    const receipt = {
+      submissionId: '3caa20bf-c3a4-4167-8fd8-af8cc30fa02c', reviewRef: input.reviewRef, state: 'blocked',
+      agent: { batchId: 'db47abc7-6c83-45ae-9f1e-24ab0ec5f791', destination: 'agent', state: 'prepared',
+        sourceVersion: input.reviewRef.sourceVersion, revision: 1, delivery: null },
+      github: null, error: 'workspace_request_expired',
+    }
+    const fetchBefore = globalThis.fetch
+    const requests = []
+    let reply = receipt
+    try {
+      globalThis.fetch = async (url, options) => {
+        requests.push({ url, options })
+        return Response.json(reply, { status: 409 })
+      }
+      assert.deepEqual(await client.sendToAgent(taskId, input), { kind: 'blocked', receipt })
+      assert.equal(requests[0].url, `/mikka/api/tasks/${taskId}/review/send`)
+      assert.equal(requests[0].options.method, 'POST')
+      assert.deepEqual(JSON.parse(requests[0].options.body), input)
+      reply = { ...receipt, error: 'unknown_workspace_failure' }
+      await assert.rejects(client.sendToAgent(taskId, input), client.ReviewRequestError)
+      assert.equal(requests.length, 2)
+    } finally { globalThis.fetch = fetchBefore }
+  })
+})
+
 test('official builds compile @hosted/shared/hooks/use-feature-availability and swap both specifier and relative imports on desktop', async t => {
   const fixture = await uiFixture({
     'shared/hooks/use-feature-availability.ts': 'import "posthog-js"; export function useFeatureAvailability() { return "hosted-shared-posthog" }',
