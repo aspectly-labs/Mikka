@@ -1,4 +1,4 @@
-import type { TaskReviewPullRef, TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
+import type { ReviewBatchReceipt, TaskReviewNativeChecksRef, TaskReviewPullRef, TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
 
 // The code review contract (#1722 backend, #1732 UI; decision 2026-11-08 「审阅」).
 // One set of types for the web, the hosted layer and iOS: every field ties to an
@@ -49,6 +49,8 @@ export type ReviewSummary = {
   /** Additive native writer capability; legacy mergeTarget/permissions remain
    * snapshot-bound until their consumers migrate. Null means no native intent. */
   nativeMergeTarget?: { pullRef: TaskReviewPullRef; binding: { taskId: string; issueId: string; attemptId: string; candidateId: string; revision: number }; expectedHeadSha: string } | null
+  /** Read-only native checks locator; it grants no merge or attachment authority. */
+  nativeChecksRef?: TaskReviewNativeChecksRef | null
   files: number | null
   additions: number | null
   deletions: number | null
@@ -139,6 +141,20 @@ export type ReviewCheck = {
   logUrl?: string
 }
 
+/** Fresh native checks do not create the immutable evidence required by send.
+ * Their distinct ids must never be submitted as legacy attachedChecks. */
+export type NativeReviewChecks = {
+  state: 'complete'
+  readOnly: true
+  nativeRef: TaskReviewNativeChecksRef
+  headSha: string
+  observedAt: string
+  fingerprint: string
+  counts: { total: number; failed: number; passed: number; pending: number; neutral: number }
+  checks: (ReviewCheck & { nativeId: string; kind: 'check_run' | 'commit_status'; nameTruncated: boolean;
+    conclusion: string | null; logExcerpt: string; logTruncated: boolean })[]
+}
+
 /** Task-scoped locators; native resource endpoints enforce their own access. */
 export type ReviewResources = {
   taskId: string
@@ -158,9 +174,11 @@ export type ReviewComment = { id: string; path: string; line: number; side: Revi
  * Idempotent (double click doesn't double send)". It becomes 「你：N 条评论」 in the task's conversation.
  */
 export type ReviewSubmission = {
+  /** The immutable source retained with this draft, never a fresh HEAD lookup. */
+  reviewRef: TaskReviewRef
   comments: ReviewComment[]
   note?: string
-  /** Check ids (ReviewCheck.id) added with 附到评论; a check is never sent alone. */
+  /** Check IDs from the frozen review; never client-supplied log text. */
   attachedChecks: string[]
   /** One per batch; a retry of the same batch reuses it. */
   idempotencyKey: string
@@ -168,11 +186,60 @@ export type ReviewSubmission = {
 
 export type ReviewDenial = { kind: 'denied'; reason: ReviewDenialReason; message: string | null }
 
-/** The batch became a message, and the next attempt started on the same branch. */
-export type SendToAgentResult = { kind: 'sent'; messageId: string; attempt: number } | ReviewDenial
+/** The canonical parent and child receipts may predate this request's key:
+ * equivalent submissions reuse an existing durable delivery plan. */
+export type ReviewSendReceipt = {
+  submissionId: string
+  reviewRef: TaskReviewRef
+  agent: ReviewBatchReceipt
+  github: ReviewBatchReceipt | null
+  error?: string
+  reason?: 'github_permission'
+} & (
+  | { state: 'sent'; messageId: string; attempt: number }
+  | { state: 'pending' | 'partial' | 'rejected' | 'blocked'; messageId?: never; attempt?: never }
+)
+
+/** Only accepted required deliveries become sent. Every durable outcome keeps
+ * its full receipt, including a GitHub permission refusal after preparation. */
+export type SendToAgentResult =
+  | { kind: 'sent'; messageId: string; attempt: number; receipt: ReviewSendReceipt & { state: 'sent' } }
+  | { kind: 'pending' | 'partial' | 'rejected' | 'blocked'; receipt: ReviewSendReceipt }
+  | (ReviewDenial & { receipt?: ReviewSendReceipt })
 
 /** 批准合并: with failing checks the server asks first (R7 「还有 1 项检查失败，确定合并？」); then R8 已合并. */
 export type MergeResult = { kind: 'needs_confirm'; failing: number } | { kind: 'merged' } | ReviewDenial
+
+/** One explicit approval of a native target. Retrying keeps every field,
+ * including the key; confirming failed checks creates a new intent/key. */
+export type NativeMergeSubmission = NonNullable<ReviewSummary['nativeMergeTarget']> & { idempotencyKey: string } & (
+  { confirmFailedChecks: false; confirmedChecksFingerprint?: never }
+  | { confirmFailedChecks: true; confirmedChecksFingerprint: string }
+)
+
+/** The existing durable Factory receipt, including outcomes that did not merge
+ * this approval's HEAD. A successful HTTP transport alone is not completion. */
+export type NativeMergeReceipt = {
+  state: 'merged' | 'pending' | 'rejected' | 'merged_elsewhere'
+  mergeId: string
+  pullRef: TaskReviewPullRef
+  expectedHeadSha: string
+  actualHeadSha: string | null
+  mergeCommitSha: string | null
+  pullRequestUrl: string
+  merged: boolean
+  reviewedHeadMerged: boolean
+  error?: string
+}
+
+export type NativeMergeResult =
+  | { kind: NativeMergeReceipt['state']; receipt: NativeMergeReceipt }
+  | ({ kind: 'needs_confirm'; failing: number; checksFingerprint: string; newIntentRequired?: boolean }
+    & NonNullable<ReviewSummary['nativeMergeTarget']>)
+  | { kind: 'checks_pending'; pullRef: TaskReviewPullRef; expectedHeadSha: string; checksFingerprint: string;
+    checks: { failed: number; passed: number; pending: number; neutral: number; total: number }; newIntentRequired?: boolean }
+  | { kind: 'checks_changed'; pullRef: TaskReviewPullRef; newIntentRequired?: boolean }
+  | (ReviewDenial & { receipt?: NativeMergeReceipt })
 
 /**
  * The review page's terminal (R5, #1723/#1733), one shell on the task's machine. GET …/review/terminal streams it as

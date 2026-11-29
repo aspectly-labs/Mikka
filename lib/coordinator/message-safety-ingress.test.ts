@@ -9,6 +9,7 @@ import { promptMessages, type StoredMessage } from './context'
 import { actingContext } from '../activity-actor'
 import { captureFixtureLiveEffects } from '../../tests/support/live-runtime'
 import { observeCommitEffects } from '../db/commit-effects'
+import { GitHubAccessError } from '../github/user-access-error'
 
 const scheduledLive = captureFixtureLiveEffects()
 beforeEach(() => { scheduledLive.length = 0 })
@@ -128,6 +129,8 @@ stub('../db/index.ts', { db: database, pool: { query: async (sql: string) => {
 stub('../agent-runs.ts', { visibleRuns: () => {}, readRun: () => {} })
 stub('../issue-access.ts', { issueForUser: () => {} })
 stub('../issue-visibility.ts', { issueVisibility: () => {} })
+// Message persistence and MCP ingress must not read GitHub source or authenticate.
+stub('../github/user-access.ts', { GitHubAccessError, githubRepositoryReadCredential: () => assert.fail('message ingress must not read GitHub source') })
 stub('../task-identifier-server.ts', { taskIdentifiers: () => {}, issueView: () => assert.fail('message ingress must not project Task DTOs'), syncWorkspaceTaskPrefix: () => assert.fail('message ingress must not touch the workspace prefix'), taskIdentifierNamespaceInUse: () => assert.fail('message ingress must not touch the workspace prefix') })
 stub('../artifacts/store.ts', { artifactSummaries: () => {} })
 stub('./wake.ts', { coordinatorEnabled: () => false })

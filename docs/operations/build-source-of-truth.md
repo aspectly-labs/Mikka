@@ -140,12 +140,87 @@ Job `release-manifest` verifies these artifact digests and uploads
 original UI SHA; services without UI use `null`. Reuse preserves this metadata
 and all artifact bytes; it does not relabel an old build as a new run.
 
-A service's deployment digest covers its image digest and named artifact
+A service's legacy deployment digest covers its image digest and named artifact
 digests. It excludes the newer candidate's commit, run ID and `reused` marker.
 The private publisher verifies the original workflow/job/upload step and archive
 before using any service. It then compares the candidate with the deployed
 manifest, rather than treating every main merge as a six-service deployment.
 Build success alone does not authorize production promotion.
+
+### Worker runtime declaration and identity
+
+The service readers support an optional `workerRuntime` declaration. The first
+schema supports only LiteLLM's single `artifacts.worker` at
+`workers/litellm.mjs`. API ingress, Web's Worker and gateway, Eve, Task, and
+World's module archive require separate reviewed contracts; a declaration on
+any of those services is rejected. World's `SHA256SUMS` is not a LiteLLM module.
+The producer does not emit this declaration yet.
+
+The declaration has exactly these fields (hashes below illustrate the format):
+
+```json
+{
+  "version": 1,
+  "service": "litellm",
+  "sourceCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "workerArtifact": {
+    "name": "worker",
+    "path": "workers/litellm.mjs",
+    "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "compatibilityDate": "2026-11-01",
+  "compatibilityFlags": ["nodejs_compat"]
+}
+```
+
+Both objects reject unknown or missing fields. `version` must be the number
+`1`; `sourceCommit` must equal the original service's 40-character lowercase
+SHA, and `workerArtifact` must match the named artifact's exact path and digest.
+The service name is fixed to `litellm`, including the original archive receipt's
+top-level `service` when present. Reuse keeps the original declaration, source,
+artifact and build tuple, even when the composition manifest has a newer SHA.
+
+`compatibilityDate` is a real calendar date written as `YYYY-MM-DD`.
+`compatibilityFlags` is an array of at most 64 unique names in ASCII ascending
+order; each name matches `[a-z][a-z0-9_]{0,95}`. An empty array is an explicit
+declaration. This validates syntax and immutable identity; it does not establish
+that Cloudflare supports a flag/date combination or authorize changing a live
+Worker's configuration.
+
+When `workerRuntime` is absent, `serviceDigest` keeps its original JSON preimage
+byte for byte: `{imageDigest, artifacts}`, with named artifact digest pairs
+sorted by artifact name. Historical receipts are not rewritten or upgraded.
+A present `null`, `undefined`, malformed object or unsupported schema version
+is rejected, including by the historical reader; it cannot fall back to the
+legacy identity.
+
+A valid declaration selects service identity v2, whose JSON preimage has keys
+in this order: `{version: 2, imageDigest, artifacts, workerRuntime}`. The nested
+declaration's keys follow the example order, including `workerArtifact`;
+input property insertion order does not change the hash or mutate the receipt.
+The declaration's schema version **1** and the identity's version **2** are
+separate domains. The date, flags, original service source and Worker artifact
+identity are all covered by the v2 digest. A runtime-only change therefore
+changes that service's deployment identity even if its image and module bytes
+stay the same. Composition metadata and `reused` still do not relabel it.
+
+The same validation runs through original service cache selection, successful
+attempt collection, authenticated candidate ZIP reading, forward planning and
+historical comparison. Existing workflow, source, archive and migration gates
+remain required. Reader code is itself part of the shared build context, so a
+reader change may naturally rebuild services without emitting new declarations.
+
+Roll out this contract in separate PRs:
+
+1. Land compatible readers while the producer continues to emit legacy receipts.
+2. Add and verify the private receiver's explicit runtime capability. It must
+   compare the declaration with the original source/config, apply reviewed
+   compatibility policy, reject unsupported changes before writes, verify actual
+   native state, and preserve original-version rollback.
+3. Only then enable declaration emission in the producer. Use the existing
+   protected staging, native readback and rollback verification before any
+   production promotion. A bundle dry-run or source config alone does not prove
+   the live runtime configuration.
 
 ### Migration identity and admission
 

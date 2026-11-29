@@ -43,7 +43,7 @@ const compiled = needsOfficialUi ? null : await build({
     setup(builder) {
       builder.onResolve({ filter: /^react(?:\/.*)?$/ }, args => ({ path: require.resolve(args.path), external: true }))
       builder.onResolve({ filter: /^@\/lib\/base-path$/ }, () => ({ path: resolve(repository, 'lib/base-path.ts') }))
-      builder.onResolve({ filter: /^@hosted\/core\/components\/workspace\/workspace-loading$/ }, () => ({ path: 'loading', namespace: 'fixture' }))
+      builder.onResolve({ filter: /^@hosted\/(?:core\/components\/workspace\/workspace-loading|shared\/workspace-loading)$/ }, () => ({ path: 'loading', namespace: 'fixture' }))
       builder.onResolve({ filter: /^@hosted\/slots\/workspace-entry$/ }, args => {
         assert.ok(workspaceLoaders.has(args.importer), `expected workspace-loader importer, got ${args.importer}`)
         return { path: 'workspace', namespace: 'fixture' }

@@ -10,10 +10,18 @@ import { readEnv } from '@/lib/env/server'
  * it when none runs. The job's cron route stays as a slow reconciliation sweep
  * that only recovers a start lost between COMMIT and here.
  */
-export type DueKind = 'schedules' | 'run-recovery' | 'account-deletions' | 'audit-retention'
+export type DueKind = 'schedules' | 'run-recovery' | 'account-deletions' | 'audit-retention' | 'official-github-relay'
 export type DueJob = { run(): Promise<number | null>; next(): Promise<number | null> }
 
 export const dueJobs: Record<DueKind, DueJob> = {
+  'official-github-relay': {
+    run: async () => {
+      const relay = await import('./github/official-relay-recovery')
+      await relay.recoverOfficialGitHubRelays()
+      return relay.officialGitHubRelayNextDue()
+    },
+    next: async () => (await import('./github/official-relay-recovery')).officialGitHubRelayNextDue(),
+  },
   schedules: {
     run: async () => { const { sweepSchedules, scheduleNextDue } = await import('./schedules/runtime'); await sweepSchedules(); return scheduleNextDue() },
     next: async () => (await import('./schedules/runtime')).scheduleNextDue(),
