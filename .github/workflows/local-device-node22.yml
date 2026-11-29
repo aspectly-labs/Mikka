@@ -1,5 +1,6 @@
 name: Node.js compatibility
 on:
+  workflow_call:
   merge_group:
   workflow_dispatch:
 permissions:

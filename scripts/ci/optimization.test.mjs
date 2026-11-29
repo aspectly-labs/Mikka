@@ -98,6 +98,7 @@ test('the protected parent requires Analytics on merge candidates and PRs withou
         'ui-policy-full': { result: 'skipped' }, 'ui-policy-integrations': { result: 'skipped' },
         'source-checks': { result: 'skipped' }, 'daemon-checks': { result: 'skipped' }, 'desktop-checks': { result: 'skipped' },
         'workspace-governance-checks': { result: 'skipped' }, 'analytics-checks': { result },
+        'runtime-compatibility-checks': { result: 'skipped' },
         'candidate-checks': { result: candidate ? 'success' : 'skipped' },
         'frontend-screenshots': { result: event === 'pull_request' ? 'success' : 'skipped' },
       } }
