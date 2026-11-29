@@ -5,6 +5,7 @@ import { SearchInputError } from '@/lib/issue-search'
 import { parseInput, UnsupportedSourceError } from '@/lib/federated-search/input'
 import { readSearchPage, SearchAccessError } from '@/lib/federated-search/store'
 import { pool } from '@/lib/db'
+import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
 import { z } from 'zod'
 import { defineRoute } from '@/lib/primitives/define-route'
 
@@ -24,6 +25,12 @@ async function handleGET(request: Request) {
     const workspaceId = params.get('workspaceId')
     if (!z.uuid().safeParse(workspaceId).success || !apiWorkspaceAllowed(session, workspaceId!))
       return RouteResponse.json({ error: 'searchAccessDenied' }, { status: 403, headers })
+    try {
+      await loadWorkspaceContext(workspaceId!, session.user)
+    } catch (error) {
+      if (error instanceof WorkspaceError) return RouteResponse.json({ error: 'searchAccessDenied' }, { status: 403, headers })
+      throw error
+    }
     const like = `%${q.replace(/[%_\\]/g, c => `\\${c}`)}%`
 
     if (type === 'task') {

@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import { mock, test } from 'node:test'
+
+class FakeWorkspaceError extends Error {
+  constructor(readonly code = 'workspaceAccessDenied') {
+    super(code)
+  }
+}
+
+const OWNED_WS = '11111111-1111-4111-8111-111111111111'
+const FOREIGN_WS = '22222222-2222-4222-8222-222222222222'
+
+let signedIn = true
+let tokenWorkspaceId: string | undefined
+const allowedWorkspaces = new Set([OWNED_WS])
+const queries: { sql: string; params: unknown[] }[] = []
+
+mock.module('@/lib/api-auth', {
+  namedExports: {
+    auth: {
+      api: {
+        getSession: async () => (signedIn ? { user: { id: 'user-1', email: 'u@example.test', name: 'User' }, tokenWorkspaceId } : null),
+      },
+    },
+    apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
+      !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
+  },
+})
+
+mock.module('@/lib/workspace-access', {
+  namedExports: {
+    WorkspaceError: FakeWorkspaceError,
+    loadWorkspaceContext: async (requestedId?: string) => {
+      if (!requestedId || !allowedWorkspaces.has(requestedId)) {
+        throw new FakeWorkspaceError('workspaceAccessDenied')
+      }
+      return { workspace: { id: requestedId } }
+    },
+  },
+})
+
+mock.module('@/lib/db', {
+  namedExports: {
+    pool: {
+      query: async (sql: string, params: unknown[]) => {
+        queries.push({ sql, params })
+        return { rows: [{ id: 'bot-1', name: 'Coordinator', publicRole: 'coordinator' }] }
+      },
+    },
+  },
+})
+
+mock.module('@/lib/acting-user', { namedExports: { actAs: async (_user: unknown, fn: () => Promise<unknown>) => fn() } })
+mock.module('@/lib/issue-search', { namedExports: { SearchInputError: class extends Error { readonly code = 'searchInvalidParam' } } })
+mock.module('@/lib/federated-search/input', { namedExports: { parseInput: (params: URLSearchParams) => params, UnsupportedSourceError: class extends Error {} } })
+mock.module('@/lib/federated-search/store', { namedExports: { readSearchPage: async () => ({ revalidate: async () => ({ items: [] }) }), SearchAccessError: class extends Error {} } })
+
+const { GET } = await import('./route')
+
+const send = (workspaceId: string, type = 'bot', q = '') =>
+  GET(new Request(`https://app.aspectlylabs.com/mikka/api/mentions?workspaceId=${encodeURIComponent(workspaceId)}&type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}`))
+
+test('mentions rejects unauthenticated requests with 401 before querying workspaces or DB', async () => {
+  signedIn = false
+  queries.length = 0
+  const response = await send(OWNED_WS, 'bot')
+  assert.equal(response.status, 401)
+  assert.deepEqual(await response.json(), { error: 'authRequired' })
+  assert.equal(queries.length, 0)
+  signedIn = true
+})
+
+test('mentions denies non-member workspace bot and thread lookups with 403 and zero DB queries', async () => {
+  queries.length = 0
+  for (const type of ['bot', 'thread', 'pr', 'file']) {
+    const response = await send(FOREIGN_WS, type)
+    assert.equal(response.status, 403, `type=${type} must reject foreign workspace`)
+    assert.deepEqual(await response.json(), { error: 'searchAccessDenied' })
+  }
+  assert.equal(queries.length, 0, 'pool.query must never run for a workspace the user does not belong to')
+})
+
+test('mentions allows active workspace member bot search and returns scoped rows', async () => {
+  queries.length = 0
+  const response = await send(OWNED_WS, 'bot', 'Coord')
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await response.json(), {
+    type: 'bot',
+    items: [{ type: 'bot', id: 'bot-1', title: 'Coordinator', detail: 'coordinator' }],
+  })
+  assert.equal(queries.length, 1)
+  assert.equal(queries[0]!.params[0], OWNED_WS)
+
+  queries.length = 0
+  tokenWorkspaceId = FOREIGN_WS
+  const patDenied = await send(OWNED_WS, 'bot')
+  assert.equal(patDenied.status, 403)
+  assert.deepEqual(await patDenied.json(), { error: 'searchAccessDenied' })
+  assert.equal(queries.length, 0)
+  tokenWorkspaceId = undefined
+})
