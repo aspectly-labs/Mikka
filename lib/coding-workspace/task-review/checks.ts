@@ -4,21 +4,25 @@ import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { reviewAttachedCheck, taskReviewRef, WorkspaceReviewError, type DiffSnapshot, type ReviewAttachedCheck } from '@mikka/protocol/coding-workspace-review'
+import { reviewAttachedCheck, taskReviewNativeChecksRef, taskReviewRef, WorkspaceReviewError,
+  type DiffSnapshot, type ReviewAttachedCheck, type TaskReviewNativeChecksRef } from '@mikka/protocol/coding-workspace-review'
 import { runChanged } from '../../live/panels'
 import { maskDeep, type Masker } from '../../secrets/mask'
 import { assertBatchMaskPolicy, lockReviewBoard, reviewMasks } from '../diff/batch-store'
 import type { ReviewActor, ReviewScope } from '../diff/authority'
 import { associatedGitHubPull, readGitHubPull } from '../diff/github'
 import { nativeReviewUserGrant } from '../diff/github-write'
-import { selectedTaskReview } from './context'
+import { assertCurrentTaskReview, currentTaskReview, selectedTaskReview } from './context'
 import { reviewReference } from './projection'
 import { observedReviewChecks, readNativeReviewChecks, type ObservedReviewChecks } from './github-checks'
 import type { TaskReviewHttpInput, TaskReviewHttpResult } from './http'
 
 type Query = Pick<PoolClient, 'query'>
 type ObservationRow = { id: string; snapshotId: string; maskPolicy: string; viewerMaskPolicy: string; observation: unknown }
-const querySchema = z.strictObject({ workspaceId: z.uuid().optional(), ...taskReviewRef.shape })
+const querySchema = z.union([
+  z.strictObject({ workspaceId: z.uuid().optional(), ...taskReviewRef.shape }),
+  z.strictObject({ workspaceId: z.uuid().optional(), nativeRef: z.string().min(1).max(2048) }),
+])
 const checkRef = /^github-check:([a-f0-9-]{36}):(check_run|commit_status):([1-9]\d{0,39})$/
 const unavailable = () => new WorkspaceReviewError('workspace_review_unavailable')
 function parseObservation(row: ObservationRow, snapshot: DiffSnapshot, masks: Masker[]) {
@@ -29,8 +33,8 @@ function parseObservation(row: ObservationRow, snapshot: DiffSnapshot, masks: Ma
     || masks.some(mask => !isDeepStrictEqual(maskDeep(observation, mask), observation))) throw new CodingWorkspaceError('workspace_path_unavailable')
   return observation
 }
-const publicCheck = (rowId: string, check: ObservedReviewChecks['checks'][number]) => ({
-  id: `github-check:${rowId}:${check.kind}:${check.nativeId}`, name: check.name, nameTruncated: check.nameTruncated,
+const publicCheckFields = (check: ObservedReviewChecks['checks'][number]) => ({
+  name: check.name, nameTruncated: check.nameTruncated,
   status: check.status, conclusion: check.conclusion, logExcerpt: check.logExcerpt, logTruncated: check.logTruncated,
   ...(check.logUrl ? { logUrl: check.logUrl } : {}),
 })
@@ -69,7 +73,15 @@ export async function freezeAttachedReviewChecks(tx: Query, actor: ReviewActor, 
 }
 
 export async function readTaskReviewChecks(input: TaskReviewHttpInput): Promise<TaskReviewHttpResult> {
+  const deadline = Date.now() + 25_000
   const { deps, actor, taskId, request } = input, query = querySchema.parse(input.input)
+  if ('nativeRef' in query) {
+    let parsed: unknown
+    try { parsed = JSON.parse(query.nativeRef) }
+    // error-cause: malformed client JSON has no useful public diagnostic text.
+    catch { throw new CodingWorkspaceError('workspace_invalid_request') }
+    return readCurrentNativeChecks(input, taskReviewNativeChecksRef.parse(parsed), deadline)
+  }
   const reference = taskReviewRef.parse({ snapshotId: query.snapshotId, sourceVersion: query.sourceVersion })
   const context = await selectedTaskReview(deps, actor, taskId, reference, request.signal), snapshot = context.snapshot
   if (!snapshot.sourceAccess || !snapshot.revision.headSha) return { context, render: async () => ({
@@ -114,6 +126,45 @@ export async function readTaskReviewChecks(input: TaskReviewHttpInput): Promise<
     }
     return { maskPolicies: masks.map(mask => mask.sourcePolicy!), body: { reviewRef: reviewReference(snapshot), observationId: id, state: 'complete',
       observedAt: observation.observedAt, headSha: observation.headSha, fingerprint: observation.fingerprint, counts: observation.counts,
-      checks: observation.checks.map(check => publicCheck(id!, check)) } }
+      checks: observation.checks.map(check => ({ id: `github-check:${id!}:${check.kind}:${check.nativeId}`, ...publicCheckFields(check) })) } }
+  } }
+}
+
+/** Native display uses the current Task source and viewer credential. All
+ * provider I/O finishes before the final authority/mask transaction; no archive
+ * row, mutable check cache, attachment reference or wake is created. */
+async function readCurrentNativeChecks(input: TaskReviewHttpInput, reference: TaskReviewNativeChecksRef,
+  deadline: number): Promise<TaskReviewHttpResult> {
+  const { deps, actor, taskId, request } = input
+  const context = await currentTaskReview(deps, actor, taskId, request.signal)
+  const outdated = () => new WorkspaceReviewError('workspace_snapshot_outdated')
+  if (!context || context.scope.identity.runId !== reference.runId || context.scope.identity.repoId !== reference.repoId) throw outdated()
+  const associated = await associatedGitHubPull(deps.database, context.scope)
+  if (associated.number !== reference.number) throw outdated()
+  const masks = await reviewMasks(actor, context.scope)
+  const grant = await nativeReviewUserGrant(actor.userId, context.scope.identity.repositoryKey, reference.repositoryId,
+    { deadline, signal: request.signal })
+  const verify = async () => {
+    const current = await readGitHubPull(grant, reference.number)
+    if (current.head.sha !== reference.headSha || current.base.sha !== reference.baseSha) throw outdated()
+  }
+  await verify()
+  const observation = await readNativeReviewChecks(grant, reference.headSha, masks)
+  await verify()
+  return { context, render: async (tx, scope) => {
+    await assertCurrentTaskReview(tx, actor, context)
+    if (!isDeepStrictEqual(await associatedGitHubPull(tx, scope), associated)) throw outdated()
+    if (!grant.verifyCredential) throw unavailable()
+    await grant.verifyCredential(tx)
+    await assertBatchMaskPolicy(actor, scope, masks)
+    return { maskPolicies: masks.map(mask => mask.sourcePolicy!), body: {
+      state: 'complete', readOnly: true, nativeRef: reference, headSha: observation.headSha,
+      observedAt: observation.observedAt, fingerprint: observation.fingerprint, counts: observation.counts,
+      checks: observation.checks.map(check => ({
+        ...publicCheckFields(check),
+        id: `github-native-check:${observation.repositoryId}:${observation.headSha}:${check.kind}:${check.nativeId}`,
+        nativeId: check.nativeId, kind: check.kind,
+      })),
+    } }
   } }
 }

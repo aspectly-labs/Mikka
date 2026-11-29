@@ -11,6 +11,12 @@ import { OVERLAY_APPLICATION, uiOverlay } from '../../lib/ui-overlay.mjs'
 
 const revision = 'a'.repeat(40), merge = 'b'.repeat(40)
 
+function workerRuntime(receipt) {
+  return { version: 1, service: 'litellm', sourceCommit: receipt.sourceCommit,
+    workerArtifact: { name: 'worker', ...receipt.artifacts.worker },
+    compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }
+}
+
 async function selectionFixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-build-selection-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -218,6 +224,23 @@ test('a successful service survives a sibling failure, but missing provenance or
     const value = structuredClone({ receipt, run, job, artifact }); change(value)
     assert.throws(() => checkedServiceCache('litellm', value.receipt, value.run, [value.job], value.artifact))
   }
+  const declared = { ...receipt, workerRuntime: workerRuntime(receipt) }
+  declared.digest = serviceDigest(declared)
+  assert.notEqual(declared.digest, receipt.digest)
+  const before = JSON.stringify(declared)
+  assert.equal(checkedServiceCache('litellm', declared, run, [job], artifact), declared)
+  assert.equal(JSON.stringify(declared), before)
+  for (const change of [
+    value => { value.workerRuntime = null },
+    value => { value.workerRuntime.version = 2 },
+    value => { value.workerRuntime.sourceCommit = merge },
+    value => { value.workerRuntime.workerArtifact.digest = 'sha256:' + 'e'.repeat(64) },
+  ]) {
+    const altered = structuredClone(declared); change(altered)
+    assert.throws(() => checkedServiceCache('litellm', altered, run, [job], artifact), /Worker runtime/)
+  }
+  assert.throws(() => checkedServiceCache('litellm', declared, { ...run, head_sha: merge }, [job], artifact))
+  assert.throws(() => checkedServiceCache('litellm', declared, run, [{ ...job, conclusion: 'failure' }], artifact))
 })
 
 
@@ -261,5 +284,23 @@ test('a failed-job rerun assembles successful original attempts without relabeli
   ]) {
     const altered = structuredClone(packets); change(altered)
     assert.throws(() => select(altered))
+  }
+  packets[1].receipt.workerRuntime = workerRuntime(packets[1].receipt)
+  const before = JSON.stringify(packets)
+  const declared = Object.fromEntries(select(packets).map(item => [item.name, item]))
+  assert.deepEqual(declared.litellm.receipt.workerRuntime, packets[1].receipt.workerRuntime)
+  assert.equal(declared.litellm.receipt.sourceCommit, revision)
+  assert.equal(declared.litellm.receipt.build.runAttempt, '1')
+  assert.equal(declared.litellm.receipt.build.artifactId, '212')
+  assert.notEqual(declared.litellm.receipt.digest, selected.litellm.receipt.digest)
+  assert.equal(JSON.stringify(packets), before)
+  for (const change of [
+    value => { value.workerRuntime = undefined },
+    value => { value.workerRuntime.version = 2 },
+    value => { value.workerRuntime.sourceCommit = merge },
+    value => { value.workerRuntime.workerArtifact.path = 'workers/eve-runtime.mjs' },
+  ]) {
+    const altered = structuredClone(packets); change(altered[1].receipt)
+    assert.throws(() => select(altered), /Worker runtime/)
   }
 })

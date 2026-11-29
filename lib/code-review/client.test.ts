@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { afterEach, test, type TestContext } from 'node:test'
-import { getReviewChecks, getReviewDiff, getReviewFile, getReviewPreview, getReviewSummary, mergeNativeReview, mergeReview, openReviewTerminal, REVIEW_ENDPOINTS, ReviewRequestError, sendReviewTerminalInput, sendToAgent, terminalEvent } from './client'
+import { getNativeReviewChecks, getReviewChecks, getReviewDiff, getReviewFile, getReviewPreview, getReviewSummary, mergeNativeReview, mergeReview, openReviewTerminal, REVIEW_ENDPOINTS, ReviewRequestError, sendReviewTerminalInput, sendToAgent, terminalEvent } from './client'
+import type { TaskReviewNativeChecksRef } from '@mikka/protocol/coding-workspace-review'
 import type { NativeMergeSubmission, ReviewSummary } from './contract'
 
 const TASK = '6f1c8a52-1b0e-4c3a-9d2f-0a1b2c3d4e5f'
@@ -41,6 +42,67 @@ test('check contracts retain native log links while accepting historical checks 
   answer(200, checks)
   assert.deepEqual(await getReviewChecks(TASK), checks)
   assert.equal(calls[0]!.url, `/api/tasks/${TASK}/review/checks`)
+})
+
+const nativeRef: TaskReviewNativeChecksRef = { runId: '20000000-0000-4000-8000-000000000001',
+  repoId: '20000000-0000-4000-8000-000000000002', repositoryId: '42', number: 7, baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40) }
+const nativeObservation = (reference = nativeRef) => ({ state: 'complete', readOnly: true, nativeRef: reference,
+  headSha: reference.headSha, observedAt: '2026-11-28T12:00:00.000Z', fingerprint: 'c'.repeat(64),
+  counts: { total: 1, failed: 1, passed: 0, pending: 0, neutral: 0 },
+  checks: [{ id: `github-native-check:${reference.repositoryId}:${reference.headSha}:check_run:91`, nativeId: '91', kind: 'check_run',
+    name: 'Build', nameTruncated: false, status: 'failed', conclusion: 'failure', logExcerpt: 'Build failed', logTruncated: false,
+    logUrl: 'https://github.com/fixture/review/runs/91' }],
+})
+
+test('native checks use an exact read-only locator without a snapshot or automatic refresh', async () => {
+  const body = nativeObservation()
+  answer(200, body)
+  assert.deepEqual(await getNativeReviewChecks(TASK, nativeRef), body)
+  assert.equal(calls.length, 1); assert.equal(calls[0].method, 'GET'); assert.equal(calls[0].body, undefined)
+  const url = new URL(calls[0].url, 'https://fixture.invalid')
+  assert.equal(url.pathname, `/api/tasks/${TASK}/review/checks`)
+  assert.deepEqual([...url.searchParams.keys()], ['nativeRef'])
+  assert.deepEqual(JSON.parse(url.searchParams.get('nativeRef')!), nativeRef)
+})
+
+test('native checks reject a valid response for every changed source dimension', async t => {
+  for (const change of [{ runId: '20000000-0000-4000-8000-000000000003' }, { repoId: '20000000-0000-4000-8000-000000000004' },
+    { repositoryId: '43' }, { number: 8 }, { baseSha: 'd'.repeat(40) }, { headSha: 'e'.repeat(40) }]) {
+    await t.test(Object.keys(change)[0], async () => {
+      const before = calls.length
+      answer(200, nativeObservation({ ...nativeRef, ...change }))
+      await assert.rejects(getNativeReviewChecks(TASK, nativeRef), ReviewRequestError)
+      assert.equal(calls.length, before + 1)
+    })
+  }
+})
+
+test('native checks require an exact HTTP 200 and complete consistent evidence', async t => {
+  const body = nativeObservation()
+  const failures: [string, number, unknown][] = [
+    ['pending HTTP', 202, body], ['upstream failure', 502, body], ['moved source', 409, body],
+    ['legacy array', 200, body.checks], ['not applicable', 200, { state: 'not_applicable', checks: [] }],
+    ['write capability', 200, { ...body, readOnly: false }], ['missing source', 200, { ...body, nativeRef: null }],
+    ['wrong head', 200, { ...body, headSha: 'e'.repeat(40) }], ['incomplete count', 200, { ...body, counts: { ...body.counts, total: 2 } }],
+    ['wrong outcome count', 200, { ...body, counts: { ...body.counts, failed: 0, passed: 1 } }],
+    ['duplicate native id', 200, { ...body, counts: { ...body.counts, total: 2, failed: 2 }, checks: [...body.checks, ...body.checks] }],
+    ['archive id', 200, { ...body, checks: [{ ...body.checks[0], id: 'github-check:20000000-0000-4000-8000-000000000004:check_run:91' }] }],
+    ['invalid fingerprint', 200, { ...body, fingerprint: 'unknown' }],
+  ]
+  for (const [name, status, value] of failures) await t.test(name, async () => {
+    const before = calls.length
+    answer(status, value)
+    await assert.rejects(getNativeReviewChecks(TASK, nativeRef), ReviewRequestError)
+    assert.equal(calls.length, before + 1)
+  })
+})
+
+test('invalid native check locators fail locally without a request', async () => {
+  answer(200, nativeObservation())
+  for (const change of [{ runId: 'invalid' }, { repositoryId: '0' }, { number: 0 }, { headSha: 'main' }, { baseSha: '' },
+    { snapshotId: '20000000-0000-4000-8000-000000000003' }])
+    await assert.rejects(getNativeReviewChecks(TASK, { ...nativeRef, ...change }), ReviewRequestError)
+  assert.equal(calls.length, 0)
 })
 
 test('a summary is narrowed to the contract: unknown fields drop, permissions keep their reasons', async () => {
