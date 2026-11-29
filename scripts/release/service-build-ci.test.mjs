@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from '
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkedServiceCache, selectServicePublications, stageContext, trustedBuildSource } from './service-build-ci.mjs'
+import { checkedServiceCache, selectServicePublications, stageContext, trustedBuildSource, writeServiceReceipt } from './service-build-ci.mjs'
 import { registryImage, serviceDigest, serviceNames } from './service-builds.mjs'
 import { OVERLAY_APPLICATION, uiOverlay } from '../../lib/ui-overlay.mjs'
 
@@ -16,6 +16,90 @@ function workerRuntime(receipt) {
     workerArtifact: { name: 'worker', ...receipt.artifacts.worker },
     compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] }
 }
+
+async function builtReceiptFixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-built-receipt-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const path = 'workers/litellm.mjs'
+  const bytes = Buffer.from('export default { fetch() { return new Response("fixture"); } }\n')
+  await mkdir(join(directory, 'workers'))
+  await writeFile(join(directory, path), bytes)
+  const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+  const receipt = { service: 'litellm', kind: 'container', contextDigest: 'sha256:' + 'c'.repeat(64),
+    sourceCommit: revision, overlayCommit: null, release: revision.slice(0, 12) + '-101-1',
+    artifacts: { worker: { path, digest } }, reused: false,
+    build: { runId: '101', runAttempt: '1', workflow: 'cloudflare-api-image.yml' },
+    localTag: 'mikka-litellm:fixture', repository: 'mikka-litellm', localImageId: 'sha256:' + 'd'.repeat(64) }
+  return { directory, receipt, config: { compatibility_date: '2026-11-01',
+    compatibility_flags: ['nodejs_compat', 'enable_request_signal'] } }
+}
+
+test('the actual new-build receipt writer binds its bundle config and Worker bytes before publication', async t => {
+  const f = await builtReceiptFixture(t), original = structuredClone({ receipt: f.receipt, config: f.config })
+  await writeServiceReceipt(f.directory, f.receipt, f.config)
+  const written = JSON.parse(await readFile(join(f.directory, 'service-receipt.json'), 'utf8'))
+  assert.deepEqual(written, { ...f.receipt, workerRuntime: {
+    version: 1, service: 'litellm', sourceCommit: revision,
+    workerArtifact: { name: 'worker', path: 'workers/litellm.mjs', digest: f.receipt.artifacts.worker.digest },
+    compatibilityDate: '2026-11-01', compatibilityFlags: ['enable_request_signal', 'nodejs_compat'],
+  } })
+  assert.deepEqual({ receipt: f.receipt, config: f.config }, original)
+  assert.equal(Object.hasOwn(written, 'digest'), false, 'the final image digest is recorded only after publication')
+
+  // Feed the real written bytes to the original collector; only remote publication provenance is a fixture.
+  const imageDigest = 'sha256:' + 'e'.repeat(64)
+  const published = { ...written, imageDigest, image: 'registry.cloudflare.com/' + 'f'.repeat(32) + '/mikka-litellm@' + imageDigest }
+  delete published.localTag; delete published.repository
+  const job = { name: 'service-build (litellm)', run_id: 101, run_attempt: 1, head_sha: revision,
+    status: 'completed', conclusion: 'success', steps: ['Build and verify service', 'Publish immutable service image',
+      'Upload service artifact', 'Upload service cache receipt'].map(name => ({ name, conclusion: 'success' })) }
+  const artifact = { id: 201, name: 'service-litellm-101-1', expired: false,
+    workflow_run: { id: 101, head_sha: revision, head_branch: 'main', repository_id: 1427517699, head_repository_id: 1427517699 } }
+  const cached = Object.fromEntries(serviceNames.filter(name => name !== 'litellm').map(name => [name, { retained: true }]))
+  const [selected] = selectServicePublications({ sourceCommit: revision,
+    services: { litellm: { contextDigest: written.contextDigest } } }, cached, [published], [artifact], [job],
+  { runId: '101', runAttempt: '1' })
+  assert.deepEqual(selected.receipt.workerRuntime, written.workerRuntime)
+  assert.equal(selected.receipt.sourceCommit, revision)
+  assert.equal(selected.receipt.build.artifactId, '201')
+  const legacy = { ...selected.receipt }; delete legacy.workerRuntime
+  assert.notEqual(selected.receipt.digest, serviceDigest(legacy))
+})
+
+test('a new receipt records an explicit empty flags array when its bundle config omits flags', async t => {
+  const f = await builtReceiptFixture(t)
+  await writeServiceReceipt(f.directory, f.receipt, { compatibility_date: '2028-02-29' })
+  const written = JSON.parse(await readFile(join(f.directory, 'service-receipt.json'), 'utf8'))
+  assert.equal(written.workerRuntime.compatibilityDate, '2028-02-29')
+  assert.deepEqual(written.workerRuntime.compatibilityFlags, [])
+})
+
+test('invalid or reused LiteLLM inputs refuse before a new receipt is written', async t => {
+  const f = await builtReceiptFixture(t)
+  const cases = [
+    ['missing bundle config', value => { value.config = undefined }],
+    ['duplicate flags are not silently removed', value => { value.config.compatibility_flags = ['nodejs_compat', 'nodejs_compat'] }],
+    ['non-array flags', value => { value.config.compatibility_flags = 'nodejs_compat' }],
+    ['invalid date', value => { value.config.compatibility_date = '2026-02-30' }],
+    ['wrong Worker path', value => { value.receipt.artifacts.worker.path = 'workers/other.mjs' }],
+    ['changed Worker bytes', value => { value.receipt.artifacts.worker.digest = 'sha256:' + '0'.repeat(64) }],
+    ['reused receipt is not upgraded', value => { value.receipt.reused = true }],
+  ]
+  for (const [name, change] of cases) await t.test(name, async () => {
+    const value = structuredClone({ receipt: f.receipt, config: f.config }); change(value)
+    await assert.rejects(writeServiceReceipt(f.directory, value.receipt, value.config))
+    await assert.rejects(readFile(join(f.directory, 'service-receipt.json')), { code: 'ENOENT' })
+  })
+})
+
+test('other service builds keep the original receipt bytes without runtime declarations', async t => {
+  const f = await builtReceiptFixture(t)
+  for (const service of serviceNames.filter(name => name !== 'litellm')) {
+    const receipt = { ...f.receipt, service }
+    await writeServiceReceipt(f.directory, receipt)
+    assert.equal(await readFile(join(f.directory, 'service-receipt.json'), 'utf8'), JSON.stringify(receipt) + '\n')
+  }
+})
 
 async function selectionFixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-build-selection-'))
