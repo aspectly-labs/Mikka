@@ -7,7 +7,7 @@ import { after, before, beforeEach, describe, mock, test } from 'node:test'
 import { Pool } from 'pg'
 import { claimOfficialGitHubRelay, cleanOfficialGitHubRelays, finishOfficialGitHubRelay, nextOfficialGitHubRelay,
   openOfficialGitHubRelay, recordOfficialGitHubRelay } from '../lib/github/official-relay-store'
-import { recoverOfficialGitHubRelays } from '../lib/github/official-relay-recovery'
+import { reconcileOfficialGitHubRelays, recoverOfficialGitHubRelays } from '../lib/github/official-relay-recovery'
 import { verifyGitHubSignature } from '../lib/suggestions/github-webhook'
 import { isE2eTarget } from './helpers/e2e-target.mjs'
 
@@ -328,6 +328,78 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     const row = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
     assert.equal(row.state, 'pending'); assert.ok(row.ciphertext); assert.ok(row.lease_token)
     assert.equal(result.deferred, 1)
+  })
+
+  test('the caller cancellation remains authoritative when the wall clock is still before its deadline', async t => {
+    for (const [entry, recover] of [['processor', recoverOfficialGitHubRelays], ['hourly fallback', reconcileOfficialGitHubRelays]] as const) await t.test(entry, async () => {
+      await pool.query('TRUNCATE official_github_relay_receipts')
+      await recordOfficialGitHubRelay(pool, delivery('clock-boundary'), env)
+      const realNow = Date.now.bind(Date), started = performance.now(), deadline = realNow() + 250
+      let complete!: () => void, observed: AbortSignal | undefined
+      const blocked = new Promise<void>(resolve => { complete = resolve })
+      const response = new Response(new ReadableStream({ cancel: () => blocked }))
+      // Reproduce the observed timer/Date.now boundary without shortening the
+      // existing 250ms deadline or letting a late completion count as delivery.
+      const clock = mock.method(Date, 'now', () => observed?.aborted ? deadline - 1 : realNow())
+      try {
+        const result = await recover({ database: pool, env, deadline,
+          send: async (_input, init) => { observed = init?.signal ?? undefined; return response } })
+        assert.ok(observed); assert.equal(observed.aborted, true)
+        assert.equal(result.claimed, 1); assert.equal(result.failed, 1)
+        assert.equal(result.delivered, 0); assert.equal(result.deferred, 1)
+        assert.ok(performance.now() - started < 2_000)
+      } finally { clock.mock.restore(); complete() }
+      await new Promise(resolve => setImmediate(resolve))
+      const row = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
+      assert.equal(row.state, 'pending'); assert.ok(row.ciphertext); assert.ok(row.lease_token)
+    })
+  })
+
+  test('caller cancellation during the actual completion statement defers the receipt before releasing its row lock', async () => {
+    await recordOfficialGitHubRelay(pool, delivery('cancel-during-completion'), env)
+    const caller = new AbortController(), locker = await pool.connect()
+    const waiting = new Pool({ connectionString: target, max: 1, application_name: 'relay-recovery-completion-cancel-fixture' })
+    let locked!: () => void
+    const rowLocked = new Promise<void>(resolve => { locked = resolve })
+    const pending = recoverOfficialGitHubRelays({ database: waiting, env, signal: caller.signal,
+      send: async (input, init) => {
+        const response = await send(input, init)
+        await locker.query('BEGIN')
+        await locker.query('SELECT id FROM official_github_relay_receipts FOR UPDATE')
+        locked()
+        return response
+      } }).then(value => ({ value, error: null }), error => ({ value: null, error }))
+    try {
+      assert.equal(await Promise.race([rowLocked.then(() => true), pending.then(() => false)]), true,
+        'the actual HTTP delivery must acquire the row before cancellation')
+      let blocked = false
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const { rows: [state] } = await pool.query<{ blocked: boolean }>(`SELECT EXISTS(
+          SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'
+          AND cardinality(pg_blocking_pids(pid))>0) AS blocked`, ['relay-recovery-completion-cancel-fixture'])
+        if (state.blocked) { blocked = true; break }
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert.equal(blocked, true, 'the real completion SQL must wait on the held row')
+      caller.abort()
+      const result = await Promise.race([pending, new Promise<null>(resolve => setTimeout(() => resolve(null), 900))])
+      assert.ok(result, 'the processor must settle while the row lock is still held')
+      assert.equal(result.error, null); assert.ok(result.value)
+      assert.equal(result.value.claimed, 1); assert.equal(result.value.delivered, 0)
+      assert.equal(result.value.failed, 0); assert.equal(result.value.deferred, 1)
+      const { rows: [state] } = await pool.query<{ active: number }>(`SELECT count(*)::int AS active FROM pg_stat_activity
+        WHERE application_name=$1 AND state='active'`, ['relay-recovery-completion-cancel-fixture'])
+      assert.equal(state.active, 0, 'the completion query must stop before unlocking its row')
+    } finally {
+      caller.abort(); await locker.query('ROLLBACK'); locker.release()
+      await pending; await waiting.end()
+    }
+    const saved = (await pool.query('SELECT state,ciphertext,lease_token FROM official_github_relay_receipts')).rows[0]
+    assert.equal(saved.state, 'pending'); assert.ok(saved.ciphertext); assert.ok(saved.lease_token)
+    assert.equal(seen.length, 1)
+    await pool.query("UPDATE official_github_relay_receipts SET lease_until=now()-interval '1 second',next_attempt_at=now()-interval '1 second'")
+    const recovered = await recoverOfficialGitHubRelays({ database: pool, env, send })
+    assert.equal(recovered.delivered, 1); assert.equal(seen.length, 2); assert.deepEqual(seen[0], seen[1])
   })
 
   test('expiry and terminal housekeeping each stop at one hundred rows without touching another deployment stage', async () => {
