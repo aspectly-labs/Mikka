@@ -37,7 +37,7 @@ async function runCapacity(signal) {
   assert.equal(build.target, 'production', 'CAPACITY_REQUIRES_COMPILED_PRODUCTION_TARGET')
   await assertDeploymentIdentity(environment)
   const runId = `capacity-${randomUUID()}`
-  const directory = resolve('.cache/g11', `${profile}-${runId}`)
+  const directory = resolve('.cache/e2e/g11', `${profile}-${runId}`)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const requestsFile = resolve(directory, 'requests.jsonl')
   const resourceFile = resolve(directory, 'resources.jsonl')
