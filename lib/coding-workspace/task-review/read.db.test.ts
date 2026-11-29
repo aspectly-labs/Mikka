@@ -1163,12 +1163,13 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         await githubHttp.close(); assert.deepEqual(errors, [])
       })
       const address = server.address(); assert.ok(address && typeof address !== 'string')
+      const port = address.port
       async function read(f: Fixture, query: Record<string, string> | URLSearchParams, person = member) {
         const sessionId = randomUUID(), token = randomUUID()
         await pool.query('INSERT INTO "session"(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'1 hour\',now(),now())',
           [sessionId, token, person.id])
         activeSessionId = sessionId
-        const target = new URL(`/api/tasks/${f.taskId}/review/checks`, 'http://127.0.0.1:' + address.port)
+        const target = new URL(`/api/tasks/${f.taskId}/review/checks`, 'http://127.0.0.1:' + port)
         for (const [key, value] of new URLSearchParams(query)) target.searchParams.append(key, value)
         try {
           const response = await realFetch(target, { headers: { authorization: 'Bearer ' + token, 'x-mikka-workspace-id': f.where.id } })
