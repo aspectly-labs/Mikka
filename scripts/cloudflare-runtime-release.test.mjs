@@ -93,6 +93,33 @@ test('explicit Eve maintenance preserves API provenance and gives the owner a di
   }
 })
 
+test('the staging Postgres World build gets its own receipt field, tag and label and never maintains an owner release', async () => {
+  const ordinary = releaseIdentity(env, 'eve', api)
+  assert.deepEqual(releaseIdentity({ ...env, WORKFLOW_TARGET_WORLD: '@mikka/eve-cloudflare-world' }, 'eve', api), ordinary)
+  const postgres = releaseIdentity({ ...env, WORKFLOW_TARGET_WORLD: '@workflow/world-postgres' }, 'eve', api)
+  assert.deepEqual(postgres, { ...ordinary, world: '@workflow/world-postgres' })
+  assert.deepEqual(runtimeImageIdentity(postgres), { tag: release + '-postgres-world', labels: {
+    'org.opencontainers.image.revision': publicSha, 'com.mikka.overlay': overlaySha, 'com.mikka.release': release,
+    'com.mikka.workflow-world': '@workflow/world-postgres',
+  } })
+  assert.throws(() => releaseIdentity({ ...env, WORKFLOW_TARGET_WORLD: '@workflow/world-postgres',
+    MAINTENANCE_OWNER_RELEASE: ownerRelease }, 'eve', api), /queue World/)
+  for (const world of ['local', '@workflow/world-vercel', '@workflow/world-postgres ', '/app/world-business.mjs']) {
+    assert.throws(() => releaseIdentity({ ...env, WORKFLOW_TARGET_WORLD: world }, 'eve', api), /Unsupported Eve Workflow World/)
+  }
+  const workflow = await readFile(new URL('../.github/workflows/cloudflare-eve-image.yml', import.meta.url), 'utf8')
+  assert.ok(workflow.includes(`      workflow_world:
+        description: Workflow World the Eve image is compiled against (the Postgres World is for the staging engine trial only)
+        type: choice
+        required: true
+        default: '@mikka/eve-cloudflare-world'
+        options:
+          - '@mikka/eve-cloudflare-world'
+          - '@workflow/world-postgres'
+`))
+  assert.ok(workflow.includes("      WORKFLOW_TARGET_WORLD: ${{ inputs.workflow_world || '@mikka/eve-cloudflare-world' }}\n"))
+})
+
 test('prebuilt API resources require matching supplemental metadata and portable unique paths', () => {
   const app = { version: 1, revision: publicSha, overlaySha, deploymentId: release, preset: 'node-server', resources: [resource] }
   assert.deepEqual(verifyApiPayload(api, api, app), [resource])
@@ -232,14 +259,17 @@ if [[ "$1" == image ]]; then printf '%s' "$TEST_IMAGE_ID"; fi
     const workflow = await readFile(new URL('../.github/workflows/cloudflare-eve-image.yml', import.meta.url), 'utf8')
     const step = workflow.split('\n  publish:\n')[1].split('      - name: Build the portable Node 24 image\n')[1].split('\n      - ')[0]
     const script = step.split('        run: |\n')[1].replace(/^ {10}/gm, '')
-    for (const runtimeRelease of [undefined, '', ownerRelease]) {
+    for (const [runtimeRelease, world] of [[undefined], [''], [ownerRelease], [undefined, '@mikka/eve-cloudflare-world'],
+      [undefined, '@workflow/world-postgres']]) {
       const argsFile = join(work, 'args')
       await writeFile(argsFile, '')
-      const imageTag = runtimeRelease ? 'aaaaaaaaaaaa-80001-1-maintenance-8a1234567890-70001-1' : release
+      const postgres = world === '@workflow/world-postgres'
+      const imageTag = runtimeRelease ? 'aaaaaaaaaaaa-80001-1-maintenance-8a1234567890-70001-1' : postgres ? release + '-postgres-world' : release
       const child = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], {
         env: { PATH: bin + ':' + process.env.PATH, DOCKER_ARGS: argsFile, TEST_IMAGE_ID: imageDigest,
           GITHUB_ENV: join(work, 'env'), MIKKA_BUILD_REVISION: publicSha, MIKKA_UI_OVERLAY_SHA: overlaySha,
-          MIKKA_DEPLOYMENT_ID: release,
+          MIKKA_DEPLOYMENT_ID: release, ...(world ? { WORKFLOW_TARGET_WORLD: world } : {}),
+          ...(postgres ? { RUNTIME_IMAGE_TAG: imageTag } : {}),
           ...(runtimeRelease === undefined ? {} : { MIKKA_RUNTIME_RELEASE: runtimeRelease, RUNTIME_IMAGE_TAG: imageTag }) }, encoding: 'utf8',
       })
       assert.equal(child.status, 0, child.stderr)
@@ -248,6 +278,7 @@ if [[ "$1" == image ]]; then printf '%s' "$TEST_IMAGE_ID"; fi
         '--label', 'org.opencontainers.image.revision=' + publicSha,
         '--label', 'com.mikka.overlay=' + overlaySha, '--label', 'com.mikka.release=' + release,
         ...(runtimeRelease ? ['--label', 'com.mikka.runtime-release=' + ownerRelease] : []),
+        ...(postgres ? ['--label', 'com.mikka.workflow-world=@workflow/world-postgres'] : []),
         '-t', 'mikka-eve:' + imageTag, '.', 'image', 'inspect', '--format', '{{.Id}}', 'mikka-eve:' + imageTag])
     }
   } finally { await rm(work, { recursive: true, force: true }) }
