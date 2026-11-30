@@ -152,6 +152,11 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
 
   await t.test('APP commit followed by WS rollback leaves main_deleted and the durable write barrier', async () => {
     const fixture = await seed('ws-failure')
+    const issueId = randomUUID()
+    await app.query(`insert into issues(id,"userId","workspaceId","ownershipState",title,content,status,priority) values($1,$2,$3,'bound','Frozen task','{}'::jsonb,'todo','normal')`, [issueId, fixture.admin, fixture.workspaceId])
+    await app.query(`insert into issue_documents("issueId","userId",state) values($1,$2,'doc')`, [issueId, fixture.admin])
+    await app.query(`insert into issue_versions(id,"issueId","userId",revision,title,content,status,priority) values($1,$2,$3,1,'Frozen task','{}'::jsonb,'todo','normal')`, [randomUUID(), issueId, fixture.admin])
+    await app.query('insert into issue_members("issueId","userId","memberId") values($1,$2,$3)', [issueId, fixture.admin, fixture.member])
     const suffix = randomUUID().replaceAll('-', ''), fn = `workspace_delete_fail_${suffix}`
     await ws.query(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated_workspace_failure'; END $$`)
     await ws.query(`CREATE TRIGGER ${fn} BEFORE DELETE ON mikka_workspaces FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
@@ -159,7 +164,7 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
       await assert.rejects(general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name), (error: unknown) => String((error as { cause?: unknown }).cause).includes('simulated_workspace_failure'))
       const row = await job(fixture.workspaceId)
       assert.equal(row.stage, 'main_deleted')
-      assert.deepEqual(row.deletedCounts, { bots: 1, threads: 0, tasks: 0 })
+      assert.deepEqual(row.deletedCounts, { bots: 1, threads: 0, tasks: 1 })
       assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0, 'APP deletion really committed')
       assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 1, 'WS deletion rolled back')
       await assert.rejects(ws.query("insert into mikka_teams (id,\"workspaceId\",\"userId\",name,identifier) values ($1,$2,$3,'Late','LATE1')", [randomUUID(), fixture.workspaceId, fixture.admin]), /account_deletion_pending/)
@@ -171,6 +176,12 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
       await app.query('insert into bots (id,"ownerId","workspaceId",name) values ($1,$2,$3,$4)', [randomUUID(), fixture.admin, randomUUID(), 'Other workspace bot'])
       await assert.rejects(ws.query('UPDATE mikka_teams SET "workspaceId"=$1 WHERE id=$2', [randomUUID(), fixture.teamId]), /account_deletion_pending/,
         'a tenant UPDATE cannot move a frozen row out of the deletion scope')
+      await assert.rejects(ws.query(`insert into mikka_team_members("teamId","userId",role) values($1,$2,'member')`, [fixture.teamId, fixture.member]), /account_deletion_pending/,
+        'a keyless Team member cannot be appended below a frozen Team')
+      await assert.rejects(ws.query('delete from mikka_team_members where "teamId"=$1 and "userId"=$2', [fixture.teamId, fixture.admin]), /account_deletion_pending/,
+        'a keyless Team child cannot be deleted ahead of the journal consumer')
+      await assert.rejects(ws.query('UPDATE workspace_projects SET "workspaceId"=NULL WHERE id=$1', [fixture.projectId]), /account_deletion_pending/,
+        'a tenant UPDATE cannot move a frozen row into the NULL/quarantine escape hatch')
       await assert.rejects(ws.query('DELETE FROM mikka_teams WHERE id=$1', [fixture.teamId]), /account_deletion_pending/,
         'a rolled-back/direct writer cannot DELETE frozen rows without the journal consumer lock')
     } finally {
@@ -181,9 +192,90 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
     process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-workspace-deletion-journal': false })
     try {
       const result = await general.resumeWorkspaceDeletion((await job(fixture.workspaceId)).id)
-      assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
+      assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 1, projects: 1, teams: 1, invitations: 0, members: 2 })
       assert.equal((await job(fixture.workspaceId)).stage, 'completed')
     } finally {
+      process.env.MIKKA_FLAG_OVERRIDES = enabled
+    }
+  })
+
+  await t.test('keyless child rows inherit the parent fence while the frozen scope is prepared', async () => {
+    const fixture = await seed('keyless-fence')
+    const issueId = randomUUID()
+    await app.query(`insert into issues(id,"userId","workspaceId","ownershipState",title,content,status,priority) values($1,$2,$3,'bound','Frozen task','{}'::jsonb,'todo','normal')`, [issueId, fixture.admin, fixture.workspaceId])
+    await app.query(`insert into issue_documents("issueId","userId",state) values($1,$2,'doc')`, [issueId, fixture.admin])
+    await app.query(`insert into issue_versions(id,"issueId","userId",revision,title,content,status,priority) values($1,$2,$3,1,'Frozen task','{}'::jsonb,'todo','normal')`, [randomUUID(), issueId, fixture.admin])
+    await app.query('insert into issue_members("issueId","userId","memberId") values($1,$2,$3)', [issueId, fixture.admin, fixture.member])
+    const suffix = randomUUID().replaceAll('-', ''), fn = `workspace_delete_app_fail_${suffix}`
+    await app.query(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated_app_failure'; END $$`)
+    await app.query(`CREATE TRIGGER ${fn} BEFORE DELETE ON bots FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+    try {
+      await assert.rejects(general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name), (error: unknown) => String((error as { cause?: unknown }).cause).includes('simulated_app_failure'))
+      assert.equal((await job(fixture.workspaceId)).stage, 'prepared')
+      await assert.rejects(app.query(`insert into issue_documents("issueId","userId",state) values($1,$2,'late')`, [issueId, fixture.admin]), /account_deletion_pending/,
+        'a keyless task document cannot be appended below a frozen tenant task')
+      await assert.rejects(app.query(`insert into issue_versions(id,"issueId","userId",revision,title,content,status,priority) values($1,$2,$3,2,'Late','{}'::jsonb,'todo','normal')`, [randomUUID(), issueId, fixture.admin]), /account_deletion_pending/,
+        'a keyless task version cannot be appended below a frozen tenant task')
+      await assert.rejects(app.query('insert into issue_members("issueId","userId","memberId") values($1,$2,$3)', [issueId, fixture.admin, fixture.admin]), /account_deletion_pending/,
+        'a keyless task member cannot be appended below a frozen tenant task')
+      await assert.rejects(app.query('delete from issue_members where "issueId"=$1', [issueId]), /account_deletion_pending/,
+        'a keyless task child cannot be deleted ahead of the journal consumer')
+    } finally {
+      await app.query(`DROP TRIGGER IF EXISTS ${fn} ON bots`)
+      await app.query(`DROP FUNCTION IF EXISTS ${fn}()`)
+    }
+    const result = await general.resumeWorkspaceDeletion((await job(fixture.workspaceId)).id)
+    assert.equal(result.deleted.tasks, 1, 'the consumer can still delete keyless children through its internal lock exception')
+    assert.equal((await job(fixture.workspaceId)).stage, 'completed')
+    assert.equal(await count(app, 'issue_members where "issueId"=$1', [issueId]), 0)
+  })
+
+  await t.test('mixed legacy and journal producers serialize into one safe winner without an empty receipt', async () => {
+    const fixture = await seed('mixed-producer')
+    const enabled = process.env.MIKKA_FLAG_OVERRIDES
+    process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-workspace-deletion-journal': false })
+    const blocker = await ws.connect()
+    let journalId = ''
+    try {
+      // SHARE allows the legacy read path but makes its first destructive write
+      // queue. The journal's stronger freeze lock queues behind it, so the test
+      // exercises the real mixed-producer lock interleaving rather than a mock.
+      await blocker.query('BEGIN')
+      await blocker.query('LOCK TABLE workspace_projects IN SHARE MODE')
+      const blockerPid = (await blocker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      const legacy = general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name).then(
+        value => ({ value, error: null as unknown }),
+        error => ({ value: null, error }),
+      )
+      const deadline = Date.now() + 5_000
+      for (;;) {
+        const waiting = await ws.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = any(pg_blocking_pids(pid))`, [blockerPid])
+        if (waiting.rows[0].n >= 1) break
+        if (Date.now() > deadline) throw new Error('legacy deletion did not reach the destructive workspace lock')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      journalId = randomUUID()
+      await app.query(`INSERT INTO workspace_deletion_jobs(id,"workspaceId","requestedBy","authorizationVersion","authorizedAt","nextAttemptAt")
+        VALUES($1,$2,$3,1,now(),now())`, [journalId, fixture.workspaceId, fixture.admin])
+      const journaled = general.resumeWorkspaceDeletion(journalId).then(
+        value => ({ value, error: null as unknown }),
+        error => ({ value: null, error }),
+      )
+      await new Promise(resolve => setTimeout(resolve, 50))
+      await blocker.query('COMMIT')
+      const [legacyOutcome, journaledOutcome] = await Promise.all([legacy, journaled])
+      const row = (await app.query('SELECT stage,"deletedCounts" FROM workspace_deletion_jobs WHERE id=$1', [journalId])).rows[0]
+      assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 0, 'exactly one producer may delete the workspace')
+      if (legacyOutcome.value) {
+        assert.equal(row.stage, 'cancelled', 'if legacy wins, the stale journal cancels instead of completing an empty scope')
+      } else {
+        assert.match(String((legacyOutcome.error as { cause?: unknown })?.cause ?? legacyOutcome.error), /account_deletion_pending|workspaceAccessDenied/)
+        assert.equal(row.stage, 'completed', 'if the journal wins, the fence rejects the legacy writer and the journal completes')
+        assert.equal(journaledOutcome.value?.deleted.projects, 1)
+      }
+    } finally {
+      try { await blocker.query('ROLLBACK') } catch {}
+      blocker.release()
       process.env.MIKKA_FLAG_OVERRIDES = enabled
     }
   })

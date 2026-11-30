@@ -402,6 +402,11 @@ async function prepareWorkspaceDeletion(job: WorkspaceDeletionJob) {
       // SHARE ROW EXCLUSIVE waits for ROW EXCLUSIVE writers and blocks later ones
       // until the durable barrier commits in this same transaction.
       await tx.execute(sql`LOCK TABLE mikka_teams, workspace_projects IN SHARE ROW EXCLUSIVE MODE`)
+      // A mixed legacy/journal race may commit the old direct deletion after the
+      // first authorization read but before this lock is acquired. Re-read the
+      // same authority under the freeze lock; a vanished workspace cancels the
+      // stale journal instead of freezing an empty scope and fabricating zeros.
+      await requireWorkspace(tx, job.workspaceId, job.requestedBy, true, undefined, 'share')
       const teamRows = await tx.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, job.workspaceId)).for('update')
       const teamIds = teamRows.map(row => row.id)
       const projectRows = await tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, job.workspaceId)).for('update')

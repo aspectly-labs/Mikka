@@ -9,6 +9,64 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
+
+CREATE OR REPLACE FUNCTION mikka_workspace_deletion_job_for_scope(scope uuid) RETURNS uuid LANGUAGE plpgsql STABLE AS $$
+DECLARE job uuid;
+BEGIN
+  IF scope IS NULL THEN RETURN NULL; END IF;
+  IF to_regclass(format('%I.workspace_deletion_jobs', current_schema())) IS NOT NULL THEN
+    EXECUTE 'SELECT id FROM workspace_deletion_jobs WHERE "workspaceId"=$1 AND stage IN (''prepared'',''main_deleted'',''workspace_deleted'') LIMIT 1'
+      INTO job USING scope;
+    IF job IS NOT NULL THEN RETURN job; END IF;
+  END IF;
+  IF to_regclass(format('%I.account_deletion_workspace_guards', current_schema())) IS NOT NULL THEN
+    EXECUTE 'SELECT "jobId" FROM account_deletion_workspace_guards WHERE "workspaceId"=$1 LIMIT 1'
+      INTO job USING scope;
+  END IF;
+  RETURN job;
+END $$;
+
+CREATE OR REPLACE FUNCTION mikka_workspace_deletion_consumer_owns(job uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_locks holder
+    WHERE holder.pid=pg_backend_pid()
+      AND holder.locktype='advisory' AND holder.mode='ExclusiveLock' AND holder.granted AND holder.objsubid=1
+      AND ((holder.classid::bigint<<32) | holder.objid::bigint)=hashtextextended('mikka-workspace-deletion-job:' || job::text,0)
+  )
+$$;
+
+CREATE OR REPLACE FUNCTION mikka_workspace_keyless_child_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  parent_column text := TG_ARGV[0];
+  parent_table text := TG_ARGV[1];
+  parent_value text;
+  old_parent_value text;
+  scope uuid;
+  old_scope uuid;
+  job uuid;
+BEGIN
+  parent_value := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD)->>parent_column ELSE to_jsonb(NEW)->>parent_column END;
+  IF parent_value IS NOT NULL THEN
+    EXECUTE format('SELECT %I::uuid FROM %I WHERE id=$1', 'workspaceId', parent_table) INTO scope USING parent_value::uuid;
+  END IF;
+  job := mikka_workspace_deletion_job_for_scope(scope);
+  IF job IS NOT NULL THEN
+    IF TG_OP='DELETE' AND mikka_workspace_deletion_consumer_owns(job) THEN RETURN OLD; END IF;
+    RAISE EXCEPTION 'account_deletion_pending' USING ERRCODE='55000';
+  END IF;
+  IF TG_OP='UPDATE' THEN
+    old_parent_value := to_jsonb(OLD)->>parent_column;
+    IF old_parent_value IS DISTINCT FROM parent_value AND old_parent_value IS NOT NULL THEN
+      EXECUTE format('SELECT %I::uuid FROM %I WHERE id=$1', 'workspaceId', parent_table) INTO old_scope USING old_parent_value::uuid;
+      IF mikka_workspace_deletion_job_for_scope(old_scope) IS NOT NULL THEN
+        RAISE EXCEPTION 'account_deletion_pending' USING ERRCODE='55000';
+      END IF;
+    END IF;
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $$;
+
 CREATE OR REPLACE FUNCTION mikka_account_guard_workspace_write() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   row_data jsonb;
@@ -25,6 +83,11 @@ BEGIN
   IF TG_OP='UPDATE' THEN previous_scope := COALESCE(to_jsonb(OLD)->>'workspaceId', to_jsonb(OLD)->>'workspace_id');
   ELSE previous_scope := workspace_scope; END IF;
   IF workspace_scope IS NULL THEN
+    IF TG_OP='UPDATE' AND previous_scope IS DISTINCT FROM workspace_scope
+       AND previous_scope ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       AND mikka_workspace_deletion_job_for_scope(previous_scope::uuid) IS NOT NULL THEN
+      RAISE EXCEPTION 'account_deletion_pending' USING ERRCODE='55000';
+    END IF;
     IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
   END IF;
   IF TG_TABLE_NAME = 'operation_ledger'
@@ -151,5 +214,34 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+-- Historical issue child tables predate tenant keys and parent FKs. Fence them
+-- through their parent issue while a deletion is frozen; the NOT VALID FK keeps
+-- existing orphan evidence without validating it, while enforcing every new row.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='issue_documents_issue_fk' AND conrelid='issue_documents'::regclass) THEN
+    ALTER TABLE issue_documents ADD CONSTRAINT issue_documents_issue_fk
+      FOREIGN KEY ("issueId") REFERENCES issues(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='issue_versions_issue_fk' AND conrelid='issue_versions'::regclass) THEN
+    ALTER TABLE issue_versions ADD CONSTRAINT issue_versions_issue_fk
+      FOREIGN KEY ("issueId") REFERENCES issues(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='issue_members_issue_fk' AND conrelid='issue_members'::regclass) THEN
+    ALTER TABLE issue_members ADD CONSTRAINT issue_members_issue_fk
+      FOREIGN KEY ("issueId") REFERENCES issues(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED NOT VALID;
+  END IF;
+END $$;
+
+DROP TRIGGER IF EXISTS workspace_deletion_keyless_child_guard ON issue_documents;
+CREATE TRIGGER workspace_deletion_keyless_child_guard BEFORE INSERT OR UPDATE OR DELETE ON issue_documents
+  FOR EACH ROW EXECUTE FUNCTION mikka_workspace_keyless_child_guard('issueId','issues');
+DROP TRIGGER IF EXISTS workspace_deletion_keyless_child_guard ON issue_versions;
+CREATE TRIGGER workspace_deletion_keyless_child_guard BEFORE INSERT OR UPDATE OR DELETE ON issue_versions
+  FOR EACH ROW EXECUTE FUNCTION mikka_workspace_keyless_child_guard('issueId','issues');
+DROP TRIGGER IF EXISTS workspace_deletion_keyless_child_guard ON issue_members;
+CREATE TRIGGER workspace_deletion_keyless_child_guard BEFORE INSERT OR UPDATE OR DELETE ON issue_members
+  FOR EACH ROW EXECUTE FUNCTION mikka_workspace_keyless_child_guard('issueId','issues');
 
 COMMIT;
