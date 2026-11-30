@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { EVE_WRITE_RECEIPT_CAPABILITIES, recoverEveApprovedWrite } from './approval-recovery'
 import type { ApprovalCall, ApprovalRecord } from './approval-bridge'
+import { writeBindingSchema } from '../operations/write-binding'
+import { snapshotDigest as digest } from '../operations/write-target'
 
 
 test('the seven outer write receipt capabilities are explicit', () => {
@@ -28,4 +30,26 @@ test('an ambiguous deterministic intent resolves nothing and never reads or invo
   })
   assert.equal(result, undefined)
   assert.equal(reads, 0)
+})
+
+test('the caller signal reaches the personal write runtime operation context', async () => {
+  const runId = randomUUID(), botId = randomUUID(), workspaceId = randomUUID(), actionId = randomUUID()
+  const input = { channel: 'C12345678', text: 'hello' }, context = { target: 'channel' }
+  const call: ApprovalCall = { ownerId: 'owner', botId, workspaceId, surface: 'web', sessionId: 'session', turnId: 'turn', callId: 'call', executionId: runId, name: 'send_slack_message', input }
+  const binding = writeBindingSchema.parse({ provider: 'fixture', accountId: 'account', version: 'v1', payloadDigest: digest(input), contextDigest: digest(context),
+    run: { runId, botId, workspaceId, policyVersion: 'direct', decision: 'allow' } })
+  const native = { ownerId: call.ownerId, botId, action: call.name, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+  const record: ApprovalRecord = { callDigest: 'call', planDigest: digest(['allow', native]), decision: 'allow', status: 'done', output: { actionId } }
+  const row = { id: actionId, action: call.name, input, operationBinding: binding, context }
+  const controller = new AbortController()
+  let received: AbortSignal | undefined
+  const result = await recoverEveApprovedWrite(call, record, controller.signal, {
+    pool: { query: async () => ({ rows: [row], rowCount: 1, command: 'SELECT', oid: 0, fields: [] }) } as never,
+    operations: (_action, operationContext) => {
+      received = operationContext?.signal
+      return { readback: async () => ({ status: 'done', error: null, outcome: { id: 'provider-object' } }) }
+    },
+  })
+  assert.equal(received, controller.signal)
+  assert.equal(result?.kind, 'converged')
 })

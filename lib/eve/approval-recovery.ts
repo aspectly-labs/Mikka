@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { snapshotDigest as digest } from '../operations/write-target'
 import { writeBindingSchema } from '../operations/write-binding'
 import type { WriteActionName } from '../operations/write-contract'
+import type { WriteRequestContext } from '../operations/write-transaction'
 import { personalWriteCallIntent } from '../operations/write-runtime'
 import type { ApprovalCall, ApprovalRecord, ApprovalRecoveryResult } from './approval-bridge'
 
@@ -47,7 +48,7 @@ function validatedPending(row: PendingRow | undefined, call: ApprovalCall, recor
  * authorized readback/reconcile path. */
 export interface EveApprovalRecoveryDeps {
   pool?: Pick<Pool, 'query'>
-  operations?: (action: WriteActionName) => { readback(ownerId: string, id: string): Promise<unknown> }
+  operations?: (action: WriteActionName, context?: WriteRequestContext) => { readback(ownerId: string, id: string): Promise<unknown> }
 }
 
 export async function recoverEveApprovedWrite(call: ApprovalCall, record: ApprovalRecord, signal?: AbortSignal, deps: EveApprovalRecoveryDeps = {}): Promise<ApprovalRecoveryResult | undefined> {
@@ -68,7 +69,8 @@ export async function recoverEveApprovedWrite(call: ApprovalCall, record: Approv
   }
   const pending = validatedPending(row, call, record)
   if (!pending) return undefined
-  const service = deps.operations ? deps.operations(call.name as WriteActionName) : (await import('../operations/write-runtime')).personalWriteRuntime().operations(call.name as WriteActionName)
+  const operations = deps.operations ?? (await import('../operations/write-runtime')).personalWriteRuntime().operations
+  const service = operations(call.name as WriteActionName, { signal })
   const result = await service.readback(call.ownerId, pending.id) as { status?: string; error?: string | null }
   if (result.status === 'running' || result.error === 'operationUncertain' || result.error === 'writeUnconfirmed') {
     return { kind: 'uncertain', output: { status: 'running', error: 'operationUncertain', actionId: pending.id } }

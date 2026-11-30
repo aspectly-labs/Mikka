@@ -5,13 +5,19 @@ import { readFile } from 'node:fs/promises'
 import { Pool } from 'pg'
 import { callAppTool, type AppToolDeps } from '../app-tools'
 import { createApprovedWrites } from '../operations/approved-writes'
+import { writeTarget, type WriteProvider } from '../operations/write-contract'
+import type { WriteRequestContext } from '../operations/write-transaction'
+import { writeBindingSchema } from '../operations/write-binding'
+import { snapshotDigest } from '../operations/write-target'
 import { makeSnapshot,digest } from '../agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
-import { createEveApprovalBridge,type ApprovalCall } from './approval-bridge'
+import { createEveApprovalBridge,type ApprovalCall,type ApprovalRecord } from './approval-bridge'
 import { recoverEveApprovedWrite } from './approval-recovery'
 import { personalWriteCallIntent } from '../operations/write-runtime'
 import { eveApprovalStore } from './approval-store'
 import { isE2eTarget,E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
+
+const defer=<T>()=>{let resolve!:(value:T)=>void;let reject!:(error:unknown)=>void;const promise=new Promise<T>((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}}
 
 const url=process.env.E2E_DATABASE_URL
 if(url)assert.ok(isE2eTarget(url),E2E_DB_RULE)
@@ -173,6 +179,53 @@ test('product writes run without approval: one durable replay record and the exi
       assert.equal((tampered as {error?:string}).error,'operationUncertain','a caller-visible actionId is never trusted without full ownership and plan validation')
       assert.equal(providerLookups,lookupBefore)
       assert.equal(providerSends,1)
+    })
+
+    await t.test('caller cancellation aborts recovery readback provider lookup without a long-tail transaction', async () => {
+      const cancelRun=randomUUID(),cancelCallId='cancel-recovery-call',cancelAction='append_notion_paragraph' as const,cancelActionId=randomUUID()
+      await pool.query('INSERT INTO agent_kit_executions VALUES($1,$2,$3,$4,$5,$6)',[owner,bot,cancelRun,'failed',snapshot,revision])
+      const cancelInput={page_id:randomUUID(),text:'Cancel readback paragraph'},cancelContext={target:'cancel-page'}
+      const cancelCall:ApprovalCall={...personal,callId:cancelCallId,executionId:cancelRun,name:cancelAction,input:cancelInput}
+      const cancelBinding=writeBindingSchema.parse({provider:'fixture-cancel',accountId:'cancel-account',version:'v-cancel',payloadDigest:snapshotDigest(cancelInput),contextDigest:snapshotDigest(cancelContext),
+        run:{runId:cancelRun,botId:bot,workspaceId:workspace,policyVersion:'direct',decision:'allow'}})
+      const native={ownerId:owner,botId:bot,action:cancelAction,input:cancelInput,accountId:cancelBinding.accountId,version:cancelBinding.version,context:cancelContext,policy:cancelBinding}
+      const cancelRecord:ApprovalRecord={callDigest:'cancel-call',planDigest:snapshotDigest(['allow',native]),decision:'allow',status:'done',output:{status:'running',error:'operationUncertain',actionId:cancelActionId}}
+      await pool.query('INSERT INTO pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) VALUES ($1,$2,$3,$4,$5,$6,$7,\'running\')',
+        [cancelActionId,owner,cancelAction,cancelInput,personalWriteCallIntent(cancelRun,cancelCallId),cancelBinding,cancelContext])
+      const ledgerBinding={operationId:cancelActionId,ownerId:owner,workspaceId:`personal:${owner}`,provider:cancelBinding.provider,accountId:cancelBinding.accountId,action:cancelAction,
+        target:writeTarget(cancelAction,cancelInput),approvalId:cancelActionId,proposalDigest:snapshotDigest([cancelAction,cancelBinding]),payloadDigest:cancelBinding.payloadDigest,
+        executionRunId:cancelRun,policyScope:{botId:bot,workspaceId:workspace,version:cancelBinding.run!.policyVersion}}
+      await pool.query('INSERT INTO operation_ledger ("operationId","ownerId","workspaceId",binding,"idempotencyKey",status,"attemptToken","runId","invokedAt") VALUES ($1,$2,$3,$4,$5,\'executing\',$6,$7,clock_timestamp())',
+        [cancelActionId,owner,`personal:${owner}`,ledgerBinding,randomUUID(),randomUUID(),cancelRun])
+      const lookupStarted=defer<void>(),cancelReceipt={providerObjectId:'late-paragraph',evidenceDigest:'c'.repeat(64)}
+      let cancellationLookups=0,lookupAborts=0,lateCompletions=0
+      const cancelProvider:WriteProvider={name:'fixture-cancel',
+        prepare:async()=>{throw Error('unexpected prepare')},
+        execute:async()=>{throw Error('unexpected execute')},
+        lookup:async({signal})=>{
+          cancellationLookups++
+          return await new Promise((resolve,reject)=>{
+            lookupStarted.resolve()
+            const timer=setTimeout(()=>{lateCompletions++;resolve(cancelReceipt)},700)
+            const abort=()=>{lookupAborts++;clearTimeout(timer);reject(Error('provider lookup aborted'))}
+            if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true})
+          })
+        }}
+      const guard=async(_tx:unknown,signal:AbortSignal)=>({signal,check:async()=>{},close:async()=>{}})
+      const cancellationService=(context:WriteRequestContext={})=>createApprovedWrites(pool,cancelProvider,cancelAction,{...context,modelRun:{ownerId:owner,botId:bot,workspaceId:workspace,runId:cancelRun},guard,readbackAuthority:async()=>({})})
+      const controller=new AbortController()
+      const recovery=recoverEveApprovedWrite(cancelCall,cancelRecord,controller.signal,{pool,operations:(_action,context)=>cancellationService(context)})
+      const rejection=assert.rejects(recovery,(error)=>error instanceof Error&&error.message==='writeTransactionCancelled')
+      await lookupStarted.promise
+      controller.abort()
+      await rejection
+      assert.equal(cancellationLookups,1)
+      assert.equal(lookupAborts,1,'the provider lookup receives and honors the caller cancellation')
+      assert.equal(lateCompletions,0,'recovery does not wait for the uncancelled provider answer')
+      const ledger=(await pool.query('SELECT status,receipt FROM operation_ledger WHERE "operationId"=$1',[cancelActionId])).rows[0]
+      assert.equal(ledger.status,'executing')
+      assert.equal(ledger.receipt,null)
+      assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1',[cancelActionId])).rows[0].status,'running')
     })
   } finally {await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end()}
 })
