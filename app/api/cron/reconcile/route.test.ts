@@ -96,3 +96,18 @@ test('a failure answers a bounded error without its text', async () => {
   assert.equal(response.status, 502)
   assert.doesNotMatch(await response.text(), /private/)
 })
+
+test('one due domain failure degrades the pass but independent due domains still run', async () => {
+  due = { ...idle, wakes: true, schedules: true, recovery: true }
+  wakesThrow = true
+  const response = await call()
+  assert.equal(response.status, 502)
+  const body = await response.json()
+  assert.equal(body.error, 'reconcileDegraded')
+  assert.equal(body.domainOutcomes.wakes, 'failed')
+  assert.equal(body.domainOutcomes.schedules, 'completed')
+  assert.equal(body.domainOutcomes.recovery, 'completed')
+  assert.doesNotMatch(JSON.stringify(body), /private/)
+  assert.deepEqual(ran, ['check', 'wakes', 'schedules', 'arm:schedules', 'recovery', 'arm:run-recovery'])
+})
+
