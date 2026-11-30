@@ -23,7 +23,7 @@ async function readMonitorState(pool: Pool): Promise<StoredState> {
 }
 
 async function alertReceipt(sink: string | undefined) {
-  const empty = { active: new Set<string>(), resolved: new Map<string, number>() }
+  const empty = { active: new Set<string>(), activeSince: new Map<string, number>(), resolved: new Map<string, number[]>() }
   if (!sink) return empty
   try {
     const response = await fetch(internalSink(sink), { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
@@ -34,14 +34,21 @@ async function alertReceipt(sink: string | undefined) {
     const receipt = await response.json()
     if (receipt?.version !== 1 || !Array.isArray(receipt.activeAlerts)) return empty
     const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id)
-    const resolved = new Map<string, number>()
-    if (receipt.resolvedAlerts && typeof receipt.resolvedAlerts === 'object') {
-      for (const [id, value] of Object.entries(receipt.resolvedAlerts)) {
-        const resolvedAt = typeof value === 'string' ? Date.parse(value) : NaN
-        if (validId(id) && Number.isFinite(resolvedAt)) resolved.set(id, resolvedAt)
+    const activeSince = new Map<string, number>()
+    if (receipt.activeAlertDetails && typeof receipt.activeAlertDetails === 'object') {
+      for (const [id, detail] of Object.entries(receipt.activeAlertDetails)) {
+        const startedAt = typeof detail === 'object' && detail !== null && 'activeSince' in detail && typeof detail.activeSince === 'string' ? Date.parse(detail.activeSince) : NaN
+        if (validId(id) && Number.isFinite(startedAt)) activeSince.set(id, startedAt)
       }
     }
-    return { active: new Set(receipt.activeAlerts.filter(validId)), resolved }
+    const resolved = new Map<string, number[]>()
+    if (receipt.resolvedAlerts && typeof receipt.resolvedAlerts === 'object') {
+      for (const [id, value] of Object.entries(receipt.resolvedAlerts)) {
+        const values = (Array.isArray(value) ? value : [value]).map(item => typeof item === 'string' ? Date.parse(item) : NaN).filter(Number.isFinite).sort((a, b) => a - b)
+        if (validId(id) && values.length > 0) resolved.set(id, values)
+      }
+    }
+    return { active: new Set(receipt.activeAlerts.filter(validId)), activeSince, resolved }
   } catch { return empty }
 }
 
@@ -110,15 +117,19 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
   if (signals.databaseAvailable === 1 && !alerts.some(alert => alert.id === 'database-unavailable')) {
     const receipt = await alertReceipt(options.sink)
     if (receipt.active.has('database-unavailable')) {
-      if (!transitions.some(transition => transition.id === 'database-unavailable'))
+      const old = state['database-unavailable'], startedAt = receipt.activeSince.get('database-unavailable')
+      const alreadyRecorded = startedAt !== undefined && (old?.lastRecordedAt ?? 0) >= startedAt && old?.active === false
+      if (!alreadyRecorded && !transitions.some(transition => transition.id === 'database-unavailable'))
         transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
       state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true }
     } else {
-      const resolvedAt = receipt.resolved.get('database-unavailable')
+      const resolvedAts = receipt.resolved.get('database-unavailable') ?? []
       const old = state['database-unavailable']
-      if (resolvedAt !== undefined && resolvedAt > (old?.lastRecordedAt ?? 0) && !transitions.some(transition => transition.id === 'database-unavailable')) {
-        transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: new Date(resolvedAt).toISOString() })
-        state['database-unavailable'] = { ...old, active: false, lastRecordedAt: resolvedAt }
+      const missing = resolvedAts.filter(resolvedAt => resolvedAt > (old?.lastRecordedAt ?? 0))
+      if (missing.length > 0 && !transitions.some(transition => transition.id === 'database-unavailable')) {
+        for (const resolvedAt of missing)
+          transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: new Date(resolvedAt).toISOString() })
+        state['database-unavailable'] = { ...old, active: false, lastRecordedAt: missing[missing.length - 1] }
       }
     }
   }

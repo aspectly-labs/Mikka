@@ -67,23 +67,34 @@ function record(event, entry, receivedAt) {
       lastFiringAt: Number.isFinite(previousFiringAt) && previousFiringAt > Date.parse(observedAt) ? entry.lastFiringAt : observedAt,
       lastFiringReceivedAt: receivedAt }
   }
-  return { ...entry, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt }
+  const history = Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory.filter(value => typeof value === 'string') : []
+  return { ...entry, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt,
+    resolvedHistory: [...history, observedAt].slice(-32) }
 }
 
-function receipts(state) {
+function receipts(state, pending) {
+  const alerts = { ...state.alerts }
+  for (const [id, entry] of pending) alerts[id] = entry
   return {
     version: 1,
-    activeAlerts: Object.entries(state.alerts).filter(([, entry]) => entry?.active).map(([id]) => id).sort(),
-    resolvedAlerts: Object.fromEntries(Object.entries(state.alerts)
-      .filter(([, entry]) => !entry?.active && typeof entry?.lastResolvedAt === 'string')
-      .map(([id, entry]) => [id, entry.lastResolvedAt])),
+    activeAlerts: Object.entries(alerts).filter(([, entry]) => entry?.active).map(([id]) => id).sort(),
+    activeAlertDetails: Object.fromEntries(Object.entries(alerts).filter(([, entry]) => entry?.active)
+      .map(([id, entry]) => [id, { ...(typeof entry.activeSince === 'string' ? { activeSince: entry.activeSince } : {}),
+        ...(typeof entry.lastFiringAt === 'string' ? { lastFiringAt: entry.lastFiringAt } : {}) }])),
+    resolvedAlerts: Object.fromEntries(Object.entries(alerts)
+      .map(([id, entry]) => {
+        const history = Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory.filter(value => typeof value === 'string') : []
+        if (typeof entry?.lastResolvedAt === 'string' && !history.includes(entry.lastResolvedAt)) history.push(entry.lastResolvedAt)
+        return [id, [...new Set(history)].sort()]
+      })
+      .filter(([, history]) => history.length > 0)),
   }
 }
 
 async function forward(request, webhook, path, stateFile, serialize, pending) {
   if (request.url !== path) return { status: 404 }
   if (request.method === 'GET') {
-    return serialize(async () => ({ status: 200, body: `${JSON.stringify(receipts(await readState(stateFile)))}\n` }))
+    return serialize(async () => ({ status: 200, body: `${JSON.stringify(receipts(await readState(stateFile), pending))}\n` }))
   }
   if (request.method !== 'POST') return { status: 405 }
   if (request.headers['content-type'] !== 'application/json') return { status: 415 }
@@ -110,7 +121,8 @@ async function forward(request, webhook, path, stateFile, serialize, pending) {
       }
       if (pendingEntry || nextEntry !== entry) {
         state.alerts[event.id] = nextEntry
-        if (pendingEntry) pending.set(event.id, nextEntry)
+        if (!pending.has(event.id) && pending.size >= 1024) pending.delete(pending.keys().next().value)
+        pending.set(event.id, nextEntry)
         await writeState(stateFile, state)
         pending.delete(event.id)
       }
