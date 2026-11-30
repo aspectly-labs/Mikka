@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { pool } from '@/lib/db'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { readRunChain } from '@/lib/run-chain'
+import { THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
 import { runOutsideToken } from '@/lib/tokens/scope'
 import { runListChanged } from '@/lib/live/lists'
 import { issueThreadsChanged, runChanged } from '@/lib/live/panels'
@@ -25,7 +26,6 @@ import { workerDefinitionDigest } from './agent-kit/worker-digest'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHARE_PREFIX = 'mkt_'
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
-export const THREAD_RECOVERY_DAYS = 30
 export const SPAWN_MESSAGE_COPY_LIMIT = 500
 export const SPAWN_CHUNK_COPY_LIMIT = 5_000
 
@@ -453,7 +453,7 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
   return run ?? null
 }
 
-/** Soft-delete: gone from every list for RECOVERY_DAYS days, then permanent. */
+/** Soft-delete: gone from every list until restored or the recovery period ends. */
 export async function deleteThread(user: ApiUser, runId: string): Promise<boolean | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
@@ -471,11 +471,14 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
 export async function restoreThread(user: ApiUser, runId: string): Promise<boolean | null> {
   const source = await ownedRun(user, runId, { includeDeleted: true })
   if (!source) return null
-  const root = await rootRunId(user, runId)
-  if (!root) return null
+  const chain = await readRunChain(pool, user.id, runId)
+  if (!chain) return null
   const { rowCount } = await pool.query(
-    `${CHAIN_SQL} UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL WHERE id IN (SELECT id FROM chain) AND "deletedAt" > now() - interval '1 day' * ${THREAD_RECOVERY_DAYS}`, [root])
-  await runListChanged(pool, root); await runChanged(pool, root)
+    `UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL
+     WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
+       AND "deletedAt" > now()-make_interval(days => $4)`,
+    [chain.attempts.map(attempt => attempt.runId), user.id, source.workspaceId, THREAD_RESTORE_DAYS])
+  await runListChanged(pool, chain.rootRunId); await runChanged(pool, chain.rootRunId)
   return Boolean(rowCount)
 }
 
