@@ -32,7 +32,7 @@ export function operationsInput(env) {
     'runtime-native-alert': ['prepare', 'enable', 'disable'],
     'product-task-canary': ['verify', 'run'],
     'production-daemon-qualification': ['verify', 'run'],
-    'hosted-ui-ci-workers': ['verify', 'deploy'],
+    'hosted-ui-ci-workers': ['verify', 'deploy', 'deploy-hosted-ui-ci'],
     'open-artifact-host': ['inspect', 'provision', 'deploy', 'verify', 'enable'],
   }
   check(Object.hasOwn(actions, operation) && actions[operation].includes(action), 'PUBLIC_OPERATIONS_INPUT_REQUIRED')
