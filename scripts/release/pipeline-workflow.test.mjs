@@ -40,26 +40,38 @@ test('only actual successful same-repository main pushes or explicit recovery ac
   assert.doesNotMatch(source, /GITHUB_EVENT_NAME:\s|GITHUB_REF:\s|GITHUB_ACTOR_ID:\s/)
 })
 
-test('automatic staging accepts the merge queue pair but manual recovery is promoter-only', () => {
+for (const [id, login] of [['118344674', 'github-merge-queue[bot]'], ['37929162', 'mergify[bot]']])
+test(`automatic staging accepts the ${login} pair but manual recovery is promoter-only`, () => {
   const allowed = (github, inputs) => evaluate(workflow.jobs.pipeline.if, { github, inputs })
   const github = { repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main',
-    actor_id: '118344674', actor: 'github-merge-queue[bot]', triggering_actor: 'github-merge-queue[bot]', event_name: 'workflow_run', event: {
-      repository: { id: 1427517699 }, workflow_run: { event: 'push', head_branch: 'main', conclusion: 'success', head_repository: { id: 1427517699 } } } }
+    actor_id: id, actor: login, triggering_actor: login, event_name: 'workflow_run', event: {
+      repository: { id: 1427517699 }, workflow_run: { actor: { id: Number(id) },
+        event: 'push', head_branch: 'main', conclusion: 'success', head_repository: { id: 1427517699 } } } }
   assert.equal(allowed(github, {}), true)
   assert.equal(allowed({ ...github, triggering_actor: 'alexj11324' }, {}), true)
   assert.equal(allowed({ ...github, actor_id: '183887963', actor: 'alexj11324' }, {}), true)
   for (const patch of [{ actor_id: '7' }, { actor: 'outsider' }, { actor_id: undefined }, { triggering_actor: 'outsider' },
-    { ref: 'refs/heads/feature' }, { repository_id: '7' }, { repository_owner_id: '7' }])
+    { ref: 'refs/heads/feature' }, { repository_id: '7' }, { repository_owner_id: '7' },
+    { actor_id: id === '37929162' ? '118344674' : '37929162' },
+    { triggering_actor: login === 'mergify[bot]' ? 'github-merge-queue[bot]' : 'mergify[bot]' }])
     assert.equal(allowed({ ...github, ...patch }, {}), false)
   for (const patch of [{ event: 'workflow_dispatch' }, { head_branch: 'feature' }, { conclusion: 'failure' }, { head_repository: { id: 7 } }])
     assert.equal(allowed({ ...github, event: { ...github.event, workflow_run: { ...github.event.workflow_run, ...patch } } }, {}), false)
   for (const phase of ['pipeline-stage', 'pipeline-rollback']) {
-    // Manual recovery is promoter-only: the merge queue cannot dispatch it, the owner and Devin can.
+    // Manual recovery is promoter-only: merge automation cannot dispatch it, the owner and Devin can.
     assert.equal(allowed({ ...github, event_name: 'workflow_dispatch' }, { phase }), false)
     const owner = { actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }
     assert.equal(allowed({ ...github, ...owner, event_name: 'workflow_dispatch' }, { phase }), true)
     assert.equal(allowed({ ...github, actor_id: '158243242', actor: 'devin-ai-integration[bot]', triggering_actor: 'devin-ai-integration[bot]', event_name: 'workflow_dispatch' }, { phase }), true)
     assert.equal(allowed({ ...github, ...owner, event_name: 'workflow_dispatch' }, { phase: 'stage-all' }), false)
+  }
+  const needs = { pipeline: { result: 'success', outputs: { selected: 'selected', 'production-enabled': 'false' } },
+    'pipeline-record': { result: 'success' } }
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github, inputs: {}, needs }), false)
+  needs.pipeline.outputs['production-enabled'] = 'true'
+  for (const triggering_actor of [login, 'alexj11324']) {
+    assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: { ...github, triggering_actor }, inputs: {}, needs }),
+      login === 'github-merge-queue[bot]')
   }
 })
 
@@ -206,11 +218,16 @@ test('the private autoProduction switch in manual mode leaves production to an o
   const bot = { actor_id: '118344674', actor: 'github-merge-queue[bot]', triggering_actor: 'github-merge-queue[bot]' }
   const github = { repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main', ...bot,
     event_name: 'workflow_run', event: { repository: { id: 1427517699 },
-      workflow_run: { event: 'push', head_branch: 'main', conclusion: 'success', head_repository: { id: 1427517699 } } } }
+      workflow_run: { actor: { id: Number(bot.actor_id) }, event: 'push', head_branch: 'main',
+        conclusion: 'success', head_repository: { id: 1427517699 } } } }
   const staged = enabled => ({ pipeline: { result: 'success', outputs: { selected: 'selected', 'production-enabled': enabled } },
     'pipeline-record': { result: 'success' } })
   // Automatic promotion after a merge happens only while the switch reads true.
   assert.equal(evaluate(production, { github, needs: staged('true') }), true)
+  const rerun = { ...github, actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324',
+    event: { ...github.event, workflow_run: { ...github.event.workflow_run, actor: { id: 37929162 } } } }
+  assert.equal(evaluate(workflow.jobs.pipeline.if, { github: rerun }), true)
+  assert.equal(evaluate(production, { github: rerun, needs: staged('true') }), false)
   assert.equal(evaluate(production, { github, needs: staged('false') }), false)
   assert.equal(evaluate(production, { github, needs: staged('') }), false)
   assert.equal(evaluate(production, { github, needs: { ...staged('true'), pipeline: { result: 'failure', outputs: { 'production-enabled': 'true' } } } }), false)
@@ -276,6 +293,7 @@ test('every manual deployment job is gated on the committed promoters list befor
       { actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'outsider' },
       { actor_id: '183887963', actor: 'renamed', triggering_actor: 'renamed' },
       { actor_id: '118344674', actor: 'github-merge-queue[bot]', triggering_actor: 'github-merge-queue[bot]' },
+      { actor_id: '37929162', actor: 'mergify[bot]', triggering_actor: 'mergify[bot]' },
       { actor_id: '41898282', actor: 'github-actions[bot]', triggering_actor: 'github-actions[bot]' }])
       assert.equal(run(github), false, name + phase + JSON.stringify(github))
   }
