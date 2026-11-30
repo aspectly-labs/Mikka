@@ -187,7 +187,7 @@ test('Eve migration and maintenance check out the Eve publication source and oth
     await writeFile(join(directory, 'docs/operations/releases/service-release.json'), JSON.stringify({ service: 'litellm', publicSource: service }))
     const trial = 'd'.repeat(40)
     await writeFile(join(directory, 'docs/operations/releases/eve-postgres-trial.json'), JSON.stringify({ publicSource: trial }))
-    for (const phase of ['production-eve-postgres', 'production-eve-maintenance', 'production-api', 'stage-all', 'stage-eve', 'stage-eve-trial', 'stage-eve-trial-api', 'stage-eve-trial-sessions', 'service-stage', 'service-production']) {
+    for (const phase of ['production-eve-postgres', 'production-eve-maintenance', 'production-api', 'stage-all', 'stage-eve', 'stage-eve-trial', 'stage-eve-trial-api', 'stage-eve-trial-sessions', 'stage-eve-trial-retire', 'service-stage', 'service-production']) {
       const output = join(directory, 'output')
       await writeFile(output, '')
       const child = spawnSync(process.execPath, ['--input-type=module'], { input: script, cwd: directory,
