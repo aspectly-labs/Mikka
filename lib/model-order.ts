@@ -142,8 +142,10 @@ export async function orderCandidates(query: Query, scope: OrderScope, cached: M
   const { ExecutionSettings } = await import('./execution-settings')
   const { usableApiKeys } = await import('./model-api-keys')
   const settings = new ExecutionSettings(query as Pool)
-  const gatewayCatalogPromise = liveCatalogIndex()
   const rows = cached.rows ?? await settings.modelCandidates(scope, query)
+  // Only candidates can use Gateway metadata. Start the read once a scoped
+  // subscription is known, while its account metadata and keys are loaded.
+  const gatewayCatalogRead = rows.length ? liveCatalogIndex() : undefined
   // A subscription serves its owner only (decision 2026-11-17): no teammate's account is a candidate.
   // Each account's models in the order the account listed them (its catalogue): the default takes the first Codex model.
   const connectionIds = [...new Set(rows.map(row => String(row.connectionId)))]
@@ -154,7 +156,9 @@ export async function orderCandidates(query: Query, scope: OrderScope, cached: M
     `SELECT id::text AS id,"modelCatalog"->'models' AS models,epoch::text AS epoch,"modelCatalog"->>'revision' AS revision,"modelCatalog"->'prioritySupport' AS "prioritySupport","modelCatalog"->'ultrafastSupport' AS "ultrafastSupport","modelCatalog"->'fastSupport' AS "fastSupport" FROM byos_connections WHERE id::text = ANY($1) AND "ownerId"=ANY($2::text[])`,
     [connectionIds, [...new Set(rows.map(row => String(row.ownerId)))]])).rows : []
   const usableKeys = cached.keys ?? await usableApiKeys(query, scope.ownerId, scope.workspaceId)
-  const gatewayCatalog = await gatewayCatalogPromise
+  const gatewayCatalog = await (gatewayCatalogRead ?? (
+    usableKeys.some(key => key.models.length) ? liveCatalogIndex() : new Map<string, CatalogModel>()
+  ))
   const listed = new Map(catalogRows.map(row => [row.id, Array.isArray(row.models) ? row.models.map(String) : []]))
   const currentEpochCatalog = new Map(catalogRows.map(row => [
     row.id,
@@ -512,11 +516,11 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   }
   if (projection === 'context') return context
   // Settings › Models adapts its level and speed controls to each model, from the same resolver the chat uses.
-  const capabilityOf = await (await import('./model-capabilities-server')).modelCapabilityReader(query,
-    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : []))
-  const settingsCandidates = menuCandidates.map(candidate => ({ ...candidate, capabilities: candidate.source.kind === 'subscription'
+  const capabilityOf = candidates.length ? await (await import('./model-capabilities-server')).modelCapabilityReader(query,
+    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : [])) : undefined
+  const settingsCandidates = capabilityOf ? menuCandidates.map(candidate => ({ ...candidate, capabilities: candidate.source.kind === 'subscription'
     ? capabilityOf({ source: 'subscription', connectionId: candidate.source.connectionId, provider: candidate.provider, modelId: candidate.model })
-    : capabilityOf({ source: 'byok', provider: candidate.provider, responsesApi: candidate.responsesApi, modelId: candidate.model, ...(candidate.speedModes ? { advertisedSpeedModes: candidate.speedModes } : {}) }) }))
+    : capabilityOf({ source: 'byok', provider: candidate.provider, responsesApi: candidate.responsesApi, modelId: candidate.model, ...(candidate.speedModes ? { advertisedSpeedModes: candidate.speedModes } : {}) }) })) : []
   return {
     dispatchOrder: deviceSchedulingView({ location: order.location, entries: runnable, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] }),
     location: order.location,
