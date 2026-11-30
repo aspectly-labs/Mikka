@@ -58,15 +58,38 @@ export async function accountApi(request: Request, scope: ApiScope, work: (manag
   }, status)
 }
 
-/** A JSON body, bounded; anything else is `interop_invalid_request`. */
+/**
+ * At most `max` octets of a request body, cancelling the source the moment the
+ * count is exceeded: the byte limit does not depend on a truthful, present or
+ * numeric Content-Length. The same transport bound as the credential and secret
+ * delivery readers, mapped by the caller to its own error contract. `null`
+ * covers over-limit, missing and broken bodies alike; a caller that accepts an
+ * empty body must not treat `null` as one.
+ */
+async function boundedBytes(request: Request, max: number): Promise<Buffer | null> {
+  if (Number(request.headers.get('content-length')) > max) return null
+  const reader = request.body?.getReader()
+  if (!reader) return null
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      size += chunk.value.byteLength
+      if (size > max) return null
+      chunks.push(chunk.value)
+    }
+    return Buffer.concat(chunks)
+  } catch { return null } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+}
+
+/** A JSON body, bounded in bytes; anything else is `interop_invalid_request`. */
 export async function interopBody(request: Request): Promise<Record<string, unknown>> {
-  const length = Number(request.headers.get('content-length') ?? '0')
-  if (length > BODY_LIMIT) throw new InteropError('interop_invalid_request')
-  let text: string
-  try { text = await request.text() } catch (error) { throw new InteropError('interop_invalid_request', { cause: error }) }
-  if (text.length > BODY_LIMIT) throw new InteropError('interop_invalid_request')
+  const bytes = await boundedBytes(request, BODY_LIMIT)
+  if (!bytes) throw new InteropError('interop_invalid_request')
   let value: unknown
-  try { value = JSON.parse(text) } catch (error) { throw new InteropError('interop_invalid_request', { cause: error }) }
+  try { value = JSON.parse(bytes.toString('utf8')) } catch (error) { throw new InteropError('interop_invalid_request', { cause: error }) }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InteropError('interop_invalid_request')
   return value as Record<string, unknown>
 }
