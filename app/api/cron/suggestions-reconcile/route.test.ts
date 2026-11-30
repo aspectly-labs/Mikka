@@ -274,8 +274,13 @@ type DiagnosticCase = {
   factoryThrows?: boolean
   relay?: ReturnType<typeof relayResult>
   relayThrows?: boolean
+  relayExpected?: Record<string, string | number | boolean>
   status: number
   expected: Record<string, string | number | boolean>
+}
+const successfulRelayDiagnostics = {
+  relay_settlement: 'fulfilled', relay_enabled: true, relay_claimed: 0,
+  relay_delivered: 0, relay_failed: 0, relay_deferred: 0, relay_expired: 0, relay_purged: 0,
 }
 const successfulDiagnostics = {
   result: 'ok', suggestions_settlement: 'fulfilled', suggestions_failed: false,
@@ -295,12 +300,17 @@ const diagnostics: DiagnosticCase[] = [
   { name: 'an unrecognized source without its name', suggestions: { ...result(), failed: { PRIVATE_SOURCE_NAME: 1 } }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, other_source_failed: true } },
   { name: 'reconnect and deferred work', suggestions: { ...result(), reconnect: { notion: 1 }, deferred: 4, overran: 1 }, status: 200, expected: successfulDiagnostics },
   { name: 'Factory partial failure', factory: { ...sweepResult(), failed: 1 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', factory_failed: 1 } },
-  { name: 'relay partial failure without fabricated telemetry counts', relay: { ...relayResult(), failed: 2 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
-  { name: 'relay rejection without fallback telemetry counts', relayThrows: true, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'relay partial failure is distinct from another branch failure', relay: { ...relayResult(), failed: 2 }, relayExpected: { ...successfulRelayDiagnostics, relay_failed: 2 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'relay rejection without fallback telemetry counts', relayThrows: true, relayExpected: { relay_settlement: 'rejected' }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'successful relay recovery remains visible when Gmail fails', suggestions: { ...result(), failed: { gmail: 1 } }, relay: { ...relayResult(), claimed: 1, delivered: 1 }, relayExpected: { ...successfulRelayDiagnostics, relay_claimed: 1, relay_delivered: 1 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, failed_gmail: 1 } },
+  { name: 'relay delivery, retry and retention counts remain independent', relay: { ...relayResult(), claimed: 4, delivered: 2, failed: 1, deferred: 1, expired: 2, purged: 3 }, relayExpected: { relay_settlement: 'fulfilled', relay_enabled: true, relay_claimed: 4, relay_delivered: 2, relay_failed: 1, relay_deferred: 1, relay_expired: 2, relay_purged: 3 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'disabled relay does not look like an unobserved branch', relay: { ...relayResult(), enabled: false }, relayExpected: { ...successfulRelayDiagnostics, relay_enabled: false }, status: 200, expected: successfulDiagnostics },
+  { name: 'invalid relay counters are omitted without altering its response', relay: { ...relayResult(), claimed: -1, delivered: 0.5, deferred: Number.MAX_SAFE_INTEGER + 1, expired: 1, purged: 2 }, relayExpected: { relay_settlement: 'fulfilled', relay_enabled: true, relay_failed: 0, relay_expired: 1, relay_purged: 2 }, status: 200, expected: successfulDiagnostics },
   { name: 'disabled Factory', factory: { enabled: false, scopes: 0, observed: 0, failed: 0, deferred: 0 }, status: 200, expected: { ...successfulDiagnostics, factory_enabled: false } },
   { name: 'suggestions rejection without invented counts', suggestionsThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0 } },
   { name: 'Factory rejection without fallback counts', factoryThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'fulfilled', suggestions_failed: false, github_configured: true, github_errors: 0, other_source_failed: false, factory_settlement: 'rejected' } },
   { name: 'both rejected', suggestionsThrows: true, factoryThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'rejected' } },
+  { name: 'all three branches rejected without invented work counts', suggestionsThrows: true, factoryThrows: true, relayThrows: true, relayExpected: { relay_settlement: 'rejected' }, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'rejected' } },
   { name: 'independent partial failures', suggestions: { ...result(), failed: { gmail: 1, notion: 2 } }, factory: { ...sweepResult(), failed: 3 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, failed_gmail: 1, failed_notion: 2, factory_failed: 3 } },
 ]
 
@@ -344,7 +354,7 @@ for (const item of diagnostics) test(`cron outcome OTLP: ${item.name}`, async ()
     assert.equal(job.traceId, parent.traceId)
     assert.equal(job.status, 0, 'business diagnostics do not change generic job span status')
     assert.equal(parent.status, item.status >= 500 ? 2 : 0)
-    assert.deepEqual(Object.fromEntries(Object.entries(job.attributes).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), item.expected)
+    assert.deepEqual(Object.fromEntries(Object.entries(job.attributes).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), { ...item.expected, ...(item.relayExpected ?? successfulRelayDiagnostics) })
     assert.equal(Object.keys(parent.attributes).some(key => key.startsWith(prefix)), false, 'do not duplicate the job result on its parent')
     const payload = Buffer.concat(wire).toString('utf8')
     assert.doesNotMatch(payload, /PRIVATE_|alice@example|user-private-account|source-only-cron-test-secret/)

@@ -420,7 +420,7 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
   const prefix = 'mikka.cron.suggestions_reconcile.'
   const enums = {
     result: ['ok', 'failed', 'unconfigured'],
-    suggestions_settlement: ['fulfilled', 'rejected'], factory_settlement: ['fulfilled', 'rejected'],
+    suggestions_settlement: ['fulfilled', 'rejected'], factory_settlement: ['fulfilled', 'rejected'], relay_settlement: ['fulfilled', 'rejected'],
   }
   for (const [field, values] of Object.entries(enums)) {
     const key = prefix + field
@@ -429,12 +429,12 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
       assert.equal(sanitizeAttributes({ [key]: value })[key], undefined, `${field} rejects ${typeof value}`)
     }
   }
-  for (const field of ['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed']) {
+  for (const field of ['suggestions_failed', 'github_configured', 'factory_enabled', 'relay_enabled', 'other_source_failed']) {
     const key = prefix + field
     for (const value of [true, false]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
     for (const value of ['PRIVATE_VALUE', 'false', 0, 1, [true], undefined]) assert.equal(sanitizeAttributes({ [key]: value })[key], undefined)
   }
-  for (const field of ['github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion']) {
+  for (const field of ['github_errors', 'factory_failed', 'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion']) {
     const key = prefix + field
     for (const value of [0, 1, Number.MAX_SAFE_INTEGER]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
     for (const value of [-1, 0.1, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, 'PRIVATE_VALUE', '2', true, [1], undefined]) {
@@ -446,7 +446,7 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
 test('cron outcome export drops unknown fields and malformed values without exporting content', () => {
   const prefix = 'mikka.cron.suggestions_reconcile.'
   const fields = ['result', 'suggestions_settlement', 'suggestions_failed', 'github_configured', 'github_errors',
-    'factory_settlement', 'factory_enabled', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion', 'other_source_failed']
+    'factory_settlement', 'factory_enabled', 'factory_failed', 'relay_settlement', 'relay_enabled', 'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion', 'other_source_failed']
   for (const field of fields) for (const value of [null, { token: 'PRIVATE_TOKEN', user: 'alice@example.test' }]) {
     const invalid = { [prefix + field]: value } as unknown as Attributes
     assert.deepEqual(sanitizeAttributes(invalid), {})
@@ -455,6 +455,8 @@ test('cron outcome export drops unknown fields and malformed values without expo
     [prefix + 'source']: 'PRIVATE_SOURCE_NAME', [prefix + 'token']: 'PRIVATE_TOKEN',
     [prefix + 'owner']: 'user-private-account', [prefix + 'url']: 'https://private.test/?token=PRIVATE_TOKEN',
     [prefix + 'message']: 'alice@example.test PRIVATE_ERROR_BODY', [prefix.slice(0, -1)]: 'PRIVATE_TOKEN',
+    [prefix + 'relay_receipt_id']: 'PRIVATE_RECEIPT', [prefix + 'relay_target']: 'https://private.test/?token=PRIVATE_TOKEN',
+    [prefix + 'relay_error']: 'PRIVATE_RELAY_ERROR',
     'mikka.http.outcome': 'completed',
   })
   assert.deepEqual(clean, { 'mikka.http.outcome': 'completed' })
