@@ -1,3 +1,4 @@
+import type { Pool } from 'pg'
 import { z } from 'zod'
 import { snapshotDigest as digest } from '../operations/write-target'
 import { writeBindingSchema } from '../operations/write-binding'
@@ -35,10 +36,15 @@ function validatedPending(row: PendingRow | undefined, call: ApprovalCall, recor
  * reserves, claims, invokes or sends again: it only resolves the existing
  * pending action, validates the immutable outer plan, and uses the existing
  * authorized readback/reconcile path. */
-export async function recoverEveApprovedWrite(call: ApprovalCall, record: ApprovalRecord, signal?: AbortSignal): Promise<unknown | undefined> {
+export interface EveApprovalRecoveryDeps {
+  pool?: Pick<Pool, 'query'>
+  operations?: (action: WriteActionName) => { readback(ownerId: string, id: string): Promise<unknown> }
+}
+
+export async function recoverEveApprovedWrite(call: ApprovalCall, record: ApprovalRecord, signal?: AbortSignal, deps: EveApprovalRecoveryDeps = {}): Promise<unknown | undefined> {
   if (!supported.has(call.name) || !call.executionId) return undefined
   signal?.throwIfAborted()
-  const { pool } = await import('../db')
+  const pool = deps.pool ?? (await import('../db')).pool
   const columns = 'id,action,input,"operationBinding",context'
   let row: PendingRow | undefined
   const stored = record.output && typeof record.output === 'object' ? (record.output as { actionId?: unknown }).actionId : undefined
@@ -53,7 +59,7 @@ export async function recoverEveApprovedWrite(call: ApprovalCall, record: Approv
   }
   const pending = validatedPending(row, call, record)
   if (!pending) return undefined
-  const service = (await import('../operations/write-runtime')).personalWriteRuntime().operations(call.name as WriteActionName)
+  const service = deps.operations ? deps.operations(call.name as WriteActionName) : (await import('../operations/write-runtime')).personalWriteRuntime().operations(call.name as WriteActionName)
   const result = await service.readback(call.ownerId, pending.id) as { status?: string; error?: string | null }
   if (result.status === 'running' || result.error === 'operationUncertain' || result.error === 'writeUnconfirmed') return undefined
   const { maskDeep, credentialMasker } = await import('../secrets/mask')

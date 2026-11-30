@@ -8,6 +8,8 @@ import { createApprovedWrites } from '../operations/approved-writes'
 import { makeSnapshot,digest } from '../agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 import { createEveApprovalBridge,type ApprovalCall } from './approval-bridge'
+import { recoverEveApprovedWrite } from './approval-recovery'
+import { personalWriteCallIntent } from '../operations/write-runtime'
 import { eveApprovalStore } from './approval-store'
 import { isE2eTarget,E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
 
@@ -93,5 +95,76 @@ test('product writes run without approval: one durable replay record and the exi
     await pool.query("UPDATE eve_tool_approvals SET created_at=clock_timestamp()-interval '8 days' WHERE status='prepared'")
     await assert.rejects(bridge.execute(expired),/pendingActionUnavailable/)
     assert.equal(sends,1)
+
+    await t.test('read-only convergence repairs unknown deliveries without another provider invocation', async () => {
+      const recoveryRun=randomUUID(), recoveryCallId='recovery-call', recoveryAction='append_notion_paragraph'
+      await pool.query('INSERT INTO agent_kit_executions VALUES($1,$2,$3,$4,$5,$6)',[owner,bot,recoveryRun,'running',snapshot,revision])
+      const recoveryInput={page_id:randomUUID(),text:'Recovered paragraph'}
+      const recoveryCall:ApprovalCall={...personal,callId:recoveryCallId,executionId:recoveryRun,name:recoveryAction,input:recoveryInput}
+      let providerSends=0, providerLookups=0, authority=true
+      const receipt={providerObjectId:'recovered-paragraph',evidenceDigest:'b'.repeat(64)}
+      const provider={name:'fixture',
+        prepare:async()=>({accountId:'account',version:'v1',context:{target:'page'}}),
+        execute:async({beforeSend}:{beforeSend:()=>Promise<void>})=>{await beforeSend();providerSends++;throw new Error('synthetic response loss')},
+        lookup:async()=>{providerLookups++;return receipt}}
+      const guard=async(_tx:unknown,signal:AbortSignal)=>({signal,check:async()=>{},close:async()=>{}})
+      const service=(review?:import('../operations/native-write-review').NativeWriteReview)=>createApprovedWrites(pool,provider,recoveryAction,{modelRun:{ownerId:owner,botId:bot,workspaceId:workspace,runId:recoveryRun},guard,readbackAuthority:async()=>authority?{}:null,nativeWriteReview:review})
+      const recoveryBridge=createEveApprovalBridge({store,
+        recover:(c,record,signal)=>recoverEveApprovedWrite(c,record,signal,{pool,operations:()=>service()}),
+        async run(c,review){
+          const bound=service(review)
+          try{return await bound.writeFromRun(c.input,personalWriteCallIntent(recoveryRun,c.callId))}catch(error){if(error instanceof Error&&error.message==='writeDenied')return {error:'writeDenied'};throw error}
+        }})
+      assert.equal((await recoveryBridge.review(recoveryCall))?.status,'not-applicable')
+      assert.equal(providerSends,0)
+      const uncertain=await recoveryBridge.execute(recoveryCall) as {status:string;error:string;actionId:string}
+      assert.equal(uncertain.status,'running')
+      assert.equal(uncertain.error,'operationUncertain')
+      assert.equal(providerSends,1,'the first execute reaches the provider once before its response is lost')
+      await pool.query('UPDATE agent_kit_executions SET status=$2 WHERE id=$1',[recoveryRun,'failed'])
+
+      const recovered=await recoveryBridge.execute(recoveryCall) as {status:string;outcome:{id:string};actionId:string}
+      assert.equal(recovered.status,'done')
+      assert.equal(recovered.actionId,uncertain.actionId)
+      assert.equal(recovered.outcome.id,'recovered-paragraph')
+      assert.equal(providerSends,1,'recovery reconciles the existing receipt and never invokes again')
+      assert.equal(providerLookups,1)
+      authority=false
+      assert.equal((await recoveryBridge.execute(recoveryCall) as {status:string}).status,'done')
+      assert.equal(providerLookups,1,'a converged historical receipt remains readable after revocation without another provider read')
+      authority=true
+
+      const correctOutput=(await pool.query('SELECT output FROM eve_tool_approvals WHERE owner_id=$1 AND bot_id=$2 AND status=$3 ORDER BY created_at DESC LIMIT 1',[owner,bot,'done'])).rows[0].output
+      const actionId=uncertain.actionId
+      const original=(await pool.query('SELECT input,"operationBinding",context FROM pending_actions WHERE id=$1',[actionId])).rows[0]
+      const lookupBefore=providerLookups
+      const expectNoRecovery=async(label:string,mutate:()=>Promise<void>,restore:()=>Promise<void>)=>{
+        await mutate()
+        const output=await recoveryBridge.execute(recoveryCall)
+        assert.equal((output as {error?:string}).error,'operationUncertain',label)
+        assert.equal(providerLookups,lookupBefore,label+' does not read the provider')
+        assert.equal(providerSends,1,label+' never invokes')
+        await restore()
+      }
+      const outputRow=(await pool.query('SELECT call_key AS key,output FROM eve_tool_approvals WHERE owner_id=$1 AND bot_id=$2 AND output::text LIKE $3',[owner,bot,'%'+actionId+'%'])).rows[0]
+      await pool.query('UPDATE eve_tool_approvals SET output=$2 WHERE call_key=$1',[outputRow.key,{...correctOutput,status:'running',error:'operationUncertain',actionId}])
+      for(const [label,sql,values] of [
+        ['tampered input','UPDATE pending_actions SET input=$2 WHERE id=$1',[actionId,{...recoveryInput,text:'Tampered'}]],
+        ['tampered owner','UPDATE pending_actions SET "userId"=$2 WHERE id=$1',[actionId,'other-owner']],
+        ['tampered account',"UPDATE pending_actions SET \"operationBinding\"=jsonb_set(\"operationBinding\",'{accountId}',$2::jsonb) WHERE id=$1",[actionId,JSON.stringify('other-account')]],
+        ['tampered version',"UPDATE pending_actions SET \"operationBinding\"=jsonb_set(\"operationBinding\",'{version}',$2::jsonb) WHERE id=$1",[actionId,JSON.stringify('v2')]],
+        ['tampered context','UPDATE pending_actions SET context=$2 WHERE id=$1',[actionId,{target:'other'}]],
+        ['tampered run',"UPDATE pending_actions SET \"operationBinding\"=jsonb_set(\"operationBinding\",'{run,runId}',$2::jsonb) WHERE id=$1",[actionId,JSON.stringify(randomUUID())]],
+        ['tampered bot',"UPDATE pending_actions SET \"operationBinding\"=jsonb_set(\"operationBinding\",'{run,botId}',$2::jsonb) WHERE id=$1",[actionId,JSON.stringify(randomUUID())]],
+        ['tampered workspace',"UPDATE pending_actions SET \"operationBinding\"=jsonb_set(\"operationBinding\",'{run,workspaceId}',$2::jsonb) WHERE id=$1",[actionId,JSON.stringify(randomUUID())]],
+      ] as const) {
+        await expectNoRecovery(label,async()=>{await pool.query(sql,[...values] as unknown[])},async()=>{await pool.query('UPDATE pending_actions SET "userId"=$2,input=$3,"operationBinding"=$4,context=$5 WHERE id=$1',[actionId,owner,original.input,original.operationBinding,original.context])})
+      }
+      await pool.query("UPDATE eve_tool_approvals SET output=jsonb_set(output,'{actionId}',$2::jsonb) WHERE call_key=$1",[outputRow.key,JSON.stringify(randomUUID())])
+      const tampered=await recoveryBridge.execute(recoveryCall)
+      assert.equal((tampered as {error?:string}).error,'operationUncertain','a caller-visible actionId is never trusted without full ownership and plan validation')
+      assert.equal(providerLookups,lookupBefore)
+      assert.equal(providerSends,1)
+    })
   } finally {await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end()}
 })
