@@ -101,14 +101,20 @@ test('merge queue identity cannot select a manual stage or rollback, and an unkn
     /pipeline_actor_untrusted/)
 })
 
-test('Mergify cannot dispatch a production promotion even before policy or artifact reads', async () => {
+test('Mergify cannot initiate production promotion even before policy or artifact reads', async () => {
   const env = { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id), GITHUB_REPOSITORY_OWNER_ID: '183887963',
     GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', MIKKA_DEPLOYMENT_PHASE: 'pipeline-promote',
     GITHUB_ACTOR_ID: '37929162', GITHUB_ACTOR: 'mergify[bot]', GITHUB_TRIGGERING_ACTOR: 'mergify[bot]',
     GITHUB_RUN_ID: '201', GITHUB_RUN_ATTEMPT: '1', INPUT_PIPELINE_RUN: '199', INPUT_PROMOTE_SOURCE: source,
     GITHUB_SHA: source, GITHUB_WORKFLOW_SHA: source,
     GITHUB_WORKFLOW_REF: repo.full_name + '/.github/workflows/cloudflare-app-deploy.yml@refs/heads/main' }
-  await assert.rejects(selectPromotion({ env, api: async () => assert.fail('Mergify dispatch must not read GitHub') }), /pipeline_actor_untrusted/)
+  const api = async () => assert.fail('Mergify promotion must not read GitHub')
+  await assert.rejects(selectPromotion({ env, api }), /pipeline_actor_untrusted/)
+  for (const triggering of ['mergify[bot]', 'alexj11324']) {
+    const automatic = { ...env, GITHUB_EVENT_NAME: 'workflow_run', GITHUB_TRIGGERING_ACTOR: triggering,
+      INPUT_STAGE_ARTIFACT: '203', INPUT_OPERATIONS_SOURCE: source }
+    await assert.rejects(selectPromotion({ env: automatic, api }), /pipeline_actor_untrusted/)
+  }
 })
 
 test('failed builds, fork PRs, branches and different actors never become deployable candidates', () => {
@@ -424,7 +430,8 @@ async function automaticPromotion(t, change = {}) {
     GITHUB_EVENT_PATH: join(directory, 'event.json'), GITHUB_ENV: join(directory, 'env'), RUNNER_TEMP: directory,
     GITHUB_STEP_SUMMARY: join(directory, 'summary.md'),
     GITHUB_RUN_ID: '201', GITHUB_RUN_ATTEMPT: '1', INPUT_STAGE_ARTIFACT: '401', INPUT_OPERATIONS_SOURCE: 'f'.repeat(40) }
-  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify(event(run())))
+  const producer = { ...run(), ...change.producerRun }
+  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify(event(producer)))
   await writeFile(env.GITHUB_ENV, '')
   await writeFile(env.GITHUB_STEP_SUMMARY, '')
   const manifest = manifestFixture()
@@ -439,7 +446,7 @@ async function automaticPromotion(t, change = {}) {
       digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'), workflow_run: {
         id: origin.id, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } } }
   }
-  const release = packet(run(), 301, 'release-manifest', { 'release-manifest.json': manifest })
+  const release = packet(producer, 301, 'release-manifest', { 'release-manifest.json': manifest })
   const stage = packet(current, 401, 'deploy-pipeline', { 'release-manifest.json': manifest,
     'pipeline-summary.json': { status: 'passed', target: 'staging' } })
   const qualification = packet(qualified, 601, 'cloud-services-ci-receipt', { 'receipt.json': {} })
@@ -453,7 +460,7 @@ async function automaticPromotion(t, change = {}) {
   const state = { scanned: false, calls: [] }
   const api = async path => {
     state.calls.push(path)
-    if (path.endsWith('/runs/101/attempts/2')) return run()
+    if (path.endsWith('/runs/101/attempts/2')) return producer
     if (path.endsWith('/runs/201/attempts/1')) return current
     for (const [id, value] of [[101, release], [201, stage], [501, qualification]]) {
       if (path.includes(`/runs/${id}/artifacts?`)) return { total_count: 1, artifacts: [value.artifact] }
@@ -478,6 +485,15 @@ async function automaticPromotion(t, change = {}) {
   return { env, api, state, bot, read: () => readFile(env.GITHUB_ENV, 'utf8'), summary: () => readFile(env.GITHUB_STEP_SUMMARY, 'utf8'),
     npmLatest: async () => '0.0.500' }
 }
+
+test('an owner rerun of a Mergify build can supply staging evidence only', async t => {
+  const bot = { id: 37929162, login: 'mergify[bot]' }
+  const owner = { id: 183887963, login: 'alexj11324' }
+  const f = await automaticPromotion(t, { producerRun: { actor: bot, triggering_actor: owner } })
+  await assert.rejects(selectPromotion({ env: f.env, api: f.api, npmLatest: f.npmLatest }), /pipeline_actor_untrusted/)
+  assert.equal(f.state.calls.some(path => path.includes('/runs/201/')), false)
+  assert.equal(await f.read(), '')
+})
 
 test('promotion by the owner or the merge queue scans staging history and selects the staged release', async t => {
   for (const production of [undefined, { name: 'pipeline-production', conclusion: 'skipped' }]) {

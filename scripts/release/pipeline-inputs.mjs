@@ -532,8 +532,10 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   assert.equal(env.GITHUB_REF, 'refs/heads/main', 'pipeline_main_ref_required')
   const manual = env.GITHUB_EVENT_NAME === 'workflow_dispatch'
   if (!manual) assert.equal(env.GITHUB_EVENT_NAME, 'workflow_run', 'pipeline_workflow_run_event_required')
-  // A merge through the merge queue promotes like the owner's own push (Alex 2026-11-24).
-  if (!manual) assert.ok(trustedActor({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }, true), 'pipeline_actor_untrusted')
+  if (!manual) {
+    const actor = { id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }
+    assert.ok(trustedActor(actor, true) && actor.id !== trustedActors.mergify.id, 'pipeline_actor_untrusted')
+  }
   for (const key of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', ...(manual ? [] : ['INPUT_STAGE_ARTIFACT'])])
     assert.match(env[key] ?? '', number, 'pipeline_promotion_input_required')
   if (!manual) assert.match(env.INPUT_OPERATIONS_SOURCE ?? '', sha, 'pipeline_operations_source_required')
@@ -542,6 +544,7 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   else {
     const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
     selected = await release(api, event.workflow_run?.id, event.workflow_run?.run_attempt)
+    assert.notEqual(String(selected.run.actor?.id), trustedActors.mergify.id, 'pipeline_actor_untrusted')
     stageRun = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
     assert.ok(String(stageRun.id) === env.GITHUB_RUN_ID && String(stageRun.run_attempt) === env.GITHUB_RUN_ATTEMPT, 'pipeline_stage_run_mismatch')
     stage = await members(api, stageRun, 'deploy-pipeline')
