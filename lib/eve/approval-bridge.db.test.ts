@@ -388,7 +388,7 @@ test('product writes run without approval: one durable replay record and the exi
       const execute = () => handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', signal: executeController.signal,
         body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
         authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {},
-        run: async (_scope, _input, signal) => bridge.execute(call, signal),
+        run: async () => bridge.execute(call, executeController.signal),
       })
       const executePromise = execute()
       await contextRead.promise
