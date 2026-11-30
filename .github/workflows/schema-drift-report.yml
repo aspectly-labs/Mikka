@@ -1,0 +1,115 @@
+name: Schema drift report
+
+# Phase 0 is evidence, not a merge gate: the job writes a stable machine-readable
+# report and compares it with the checked-in ratchet baseline, but it does not
+# fail on either old debt or newly reported drift. `--fail-on-new` exists in the
+# script for the later ratchet enforcement phase.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'drizzle/**'
+      - 'lib/db/schema.ts'
+      - 'scripts/schema-drift-*'
+      - 'docs/schema-drift/**'
+      - '.github/workflows/schema-drift-report.yml'
+  pull_request:
+    paths:
+      - 'drizzle/**'
+      - 'lib/db/schema.ts'
+      - 'scripts/schema-drift-*'
+      - 'docs/schema-drift/**'
+      - '.github/workflows/schema-drift-report.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: schema-drift-report-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  report:
+    name: Migration result vs schema.ts report
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    services:
+      app-postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: e2e
+          POSTGRES_PASSWORD: e2e-local-only
+          POSTGRES_DB: mikka_app_e2e
+          POSTGRES_INITDB_ARGS: --set=max_locks_per_transaction=512
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U e2e -d mikka_app_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      workspace-postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: e2e
+          POSTGRES_PASSWORD: e2e-local-only
+          POSTGRES_DB: mikka_workspace_e2e
+          POSTGRES_INITDB_ARGS: --set=max_locks_per_transaction=512
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U e2e -d mikka_workspace_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MIKKA_DATABASE_URL: postgresql://e2e:e2e-local-only@127.0.0.1:5432/mikka_app_e2e
+      DATABASE_URL: postgresql://e2e:e2e-local-only@127.0.0.1:5433/mikka_workspace_e2e
+      MIGRATE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pnpm-install
+        with:
+          node-version: 24
+      - name: Run the pure comparison and negative-fixture tests
+        run: pnpm test:schema-drift
+      - name: Apply every tracked migration to the isolated targets
+        run: node scripts/migrate.mjs
+      - name: Produce the machine-readable drift report
+        run: |
+          node --import tsx scripts/schema-drift-report.mjs \
+            --output artifacts/schema-drift-report.json \
+            --baseline docs/schema-drift/ratchet-baseline.json | tee artifacts/schema-drift-summary.json
+      - name: Summarize the report without hiding existing debt
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFile } from 'node:fs/promises'
+          const report = JSON.parse(await readFile('artifacts/schema-drift-report.json', 'utf8'))
+          const lines = [
+            '## Schema drift report',
+            '',
+            `- Declared tables: ${report.declared.tableCount}`,
+            `- Migrated tables: ${report.migrated.tableCount}`,
+            `- Reported differences: ${report.summary.total}`,
+            `- Ratchet-new differences: ${report.ratchet?.newCount ?? 'not enabled'}`,
+            `- Ratchet-resolved fingerprints: ${report.ratchet?.resolvedCount ?? 'not enabled'}`,
+            '',
+            'Phase 0 records these values; it does not gate on the checked-in debt or on new entries yet.',
+          ]
+          console.log(lines.join('\n'))
+          await import('node:fs/promises').then(fs => fs.appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n'))
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: schema-drift-report-${{ github.sha }}
+          path: |
+            artifacts/schema-drift-report.json
+            artifacts/schema-drift-summary.json
+          if-no-files-found: error
+          retention-days: 30
