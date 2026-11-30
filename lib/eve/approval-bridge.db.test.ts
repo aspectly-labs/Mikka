@@ -381,7 +381,7 @@ test('product writes run without approval: one durable replay record and the exi
         return (await createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), signal })).readback(ownerId, actionId)
       }
       const bridge = createEveApprovalBridge({ store,
-        recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: () => ({ readback: runningRead }) }),
+        recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: (_name, operationContext) => ({ readback: (ownerId, actionId) => runningRead(ownerId, actionId, operationContext?.signal) }) }),
         run: async () => { throw new Error('E3 recovery must not execute a provider write') },
       })
       const executeController = new AbortController()
