@@ -3,6 +3,7 @@ import type { Attributes, AttributeValue, Link, SpanStatus } from '@opentelemetr
 import type { ReadableSpan, TimedEvent } from '@opentelemetry/sdk-trace-base'
 import { scrubString } from '@mikka/protocol/tracing'
 import { telemetryId } from '@mikka/protocol/trace-context'
+import { DECISION_FAILURE_REASONS } from '../coordinator/decision-failure'
 import { shortName } from './labels'
 
 export { scrubString }
@@ -60,6 +61,7 @@ const RECONCILE_COUNTS = new Set([
 ])
 const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed', 'relay_enabled'])
 const RECONCILE_SETTLEMENTS = new Set(['suggestions_settlement', 'factory_settlement', 'relay_settlement'])
+const GMAIL_INGEST_FLAGS = new Set(['failed', 'invalid_response', ...DECISION_FAILURE_REASONS].map(reason => 'gmail_ingest_' + reason))
 
 function allowed(key: string): boolean {
   if (key.startsWith('mikka.')) return true
@@ -83,6 +85,7 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
       if (field === 'result' && (value === 'ok' || value === 'failed' || value === 'unconfigured')
         || RECONCILE_SETTLEMENTS.has(field) && (value === 'fulfilled' || value === 'rejected')
         || RECONCILE_FLAGS.has(field) && typeof value === 'boolean'
+        || GMAIL_INGEST_FLAGS.has(field) && value === true
         || RECONCILE_COUNTS.has(field) && typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) clean[key] = value
       continue
     }

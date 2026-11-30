@@ -3,6 +3,7 @@ import { runComposioAction } from '@/lib/composio'
 import { fullSource } from './source'
 import { decide } from '@/lib/coordinator/decide'
 import { decisionInput } from '@/lib/coordinator/decision'
+import { observeDecisionFailure } from '@/lib/coordinator/decision-failure'
 import type { ExternalNotification } from '@/lib/suggestions/notification'
 import { judgeAttention, type AttentionJudge, type AttentionScore, type MatterContext } from './judgment'
 
@@ -14,7 +15,10 @@ export type Score = AttentionScore
 const decisionsJudge: AttentionJudge = async (notification, state, questions) => {
   const { hostedBillingScope } = await import('@/lib/abuse/context')
   const { executionWorkspace } = await import('@/lib/execution-settings')
-  return hostedBillingScope.run({ workspaceId: await executionWorkspace(notification.userId, null), ownerId: notification.userId }, () => decide('attention', decisionInput(state), questions))
+  const answers = await hostedBillingScope.run({ workspaceId: await executionWorkspace(notification.userId, null), ownerId: notification.userId }, () => decide('attention', decisionInput(state), questions))
+  // A valid Decisions envelope may omit or refuse the required attention level.
+  if (answers && !answers.has('level')) observeDecisionFailure('attention', 'invalid_response')
+  return answers
 }
 
 /**
