@@ -89,3 +89,24 @@ test('speculative reads start before cache hydration finishes', async () => {
   await Promise.all([hydration, transientRead, durableRead])
   assert.deepEqual(cache.get(unstable_serialize(settingsKeys.issuePrefix()))?.data, { prefix: 'MIK' })
 })
+
+
+test('a fresh prefetch response wins over a concurrently restored disk snapshot', async () => {
+  const gate = deferred<never[]>()
+  const key = settingsKeys.issuePrefix(), id = unstable_serialize(key)
+  const cache = new PersistentReadCache(scope, {
+    activate: async () => gate.promise.then(() => [{ key: id, rawKey: key, data: { prefix: 'DISK' }, savedAt: 1 }]),
+    write: async () => {},
+    remove: async () => {},
+    clear: async () => {},
+  })
+  const hydration = cache.hydrate()
+  const network = deferred<{ prefix: string }>()
+  const request = prefetchScopedRead(cache, scopedMutate(cache), key, () => network.promise)
+  gate.resolve([])
+  await hydration
+  assert.deepEqual(cache.get(id)?.data, { prefix: 'DISK' })
+  network.resolve({ prefix: 'NETWORK' })
+  await request
+  assert.deepEqual(cache.get(id)?.data, { prefix: 'NETWORK' })
+})
