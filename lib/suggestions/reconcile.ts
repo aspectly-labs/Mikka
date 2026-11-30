@@ -1,4 +1,5 @@
 import 'server-only'
+import { trace } from '@opentelemetry/api'
 import { and, eq, gte, isNull, lt, or } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { suggestions, suggestionTriggerChecks } from '@/lib/db/schema'
@@ -10,6 +11,7 @@ import { ensureComposioTriggers } from './sources'
 import { TRIGGER_CHECK_INTERVAL_MS } from './triggers'
 import { ingestNotifications } from './store'
 import { clearComposioNeedsReconnect, markComposioNeedsReconnect } from '@/lib/composio-account-store'
+import { decisionFailureScope, type ObservedDecisionFailure } from '@/lib/coordinator/decision-failure'
 
 // The hourly backfill behind the webhooks (app/api/cron/suggestions-reconcile).
 // It reads what each source holds now and ingests it like a webhook delivery;
@@ -111,6 +113,24 @@ export interface ReconcileResult {
   overran?: number
 }
 
+async function ingestGmail(notifications: ExternalNotification[]): Promise<void> {
+  const reasons = new Set<ObservedDecisionFailure>()
+  try {
+    await decisionFailureScope.run({ onFailure: (purpose, reason) => {
+      if (purpose === 'attention') reasons.add(reason)
+    } }, () => ingestNotifications(notifications))
+  } catch (error) {
+    // Record all observed reasons without overwriting concurrent Gmail passes.
+    try {
+      const span = trace.getActiveSpan()
+      const prefix = 'mikka.cron.suggestions_reconcile.gmail_ingest_'
+      span?.setAttribute(prefix + 'failed', true)
+      for (const reason of reasons) span?.setAttribute(prefix + reason, true)
+    } catch { /* tracing never changes the failed pass */ }
+    throw error
+  }
+}
+
 /** Returns how many provider reads failed; the caller only stamps a clean pass as reconciled. */
 async function reconcilePerson(userId: string, toolkits: readonly string[], since: Date, result: ReconcileResult): Promise<number> {
   let failedReads = 0
@@ -127,7 +147,8 @@ async function reconcilePerson(userId: string, toolkits: readonly string[], sinc
       // It works again (or was reconnected in place): it no longer needs reconnection.
       if (readThroughAccount) await clearComposioNeedsReconnect(userId, readThroughAccount)
         .catch((error: unknown) => console.error('Could not clear a reconnect mark', error instanceof Error ? error.name : 'unknown'))
-      await ingestNotifications(notifications)
+      if (toolkit === 'gmail') await ingestGmail(notifications)
+      else await ingestNotifications(notifications)
       result.read[toolkit] = (result.read[toolkit] ?? 0) + notifications.length
       // The fetched pages are in; the failed tail still counts the pass as failed.
       if (partialError) throw partialError
