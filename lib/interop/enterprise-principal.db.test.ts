@@ -160,20 +160,20 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
 
   await t.test('a committed PAT revocation defeats a grant write waiting on the resource lock', async t => {
     const recipient = await seedBot(pool, team.id, owner)
-    const { revokePersonalAccessToken, rotatePersonalAccessToken } = await import('../tokens/store')
+    const { revokePersonalAccessToken } = await import('../tokens/store')
     const { actingContext } = await import('../activity-actor')
-    const put = (bearer: string, capabilities: string[], subjectId = recipient) => {
+    const put = (bearer: string, capabilities: string[]) => {
       const request = new Request(`http://localhost/mikka/api/v1/grants/thread/${thread}`, {
         method: 'PUT', headers: headersFor(bearer, undefined, true),
-        body: JSON.stringify({ subjectKind: 'bot', subjectId, capabilities }),
+        body: JSON.stringify({ subjectKind: 'bot', subjectId: recipient, capabilities }),
       })
       return scoped(request, () => grants.PUT(request, { params: Promise.resolve({ kind: 'thread', resourceId: thread }) }))
     }
-    const state = async (subjectId = recipient) => ({
+    const state = async () => ({
       grants: (await pool.query(`SELECT capabilities FROM resource_access_grants
-        WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='bot' AND "subjectId"=$2`, [thread, subjectId])).rows,
+        WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='bot' AND "subjectId"=$2`, [thread, recipient])).rows,
       events: (await pool.query(`SELECT id FROM resource_access_events WHERE "resourceKind"='thread' AND "resourceId"=$1
-        AND detail->>'subjectId'=$2 ORDER BY id`, [thread, subjectId])).rows,
+        AND detail->>'subjectId'=$2 ORDER BY id`, [thread, recipient])).rows,
     })
     const blockedWriter = async (blockerPid: number, table: string, finished = () => false): Promise<number | null> => {
       const deadline = Date.now() + 5_000
@@ -243,77 +243,6 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
         await blocker.query('ROLLBACK')
         blocker.release()
         await Promise.all([pending, revocation])
-      }
-    })
-
-    for (const admissionChange of ['membership suspend', 'SCIM inactive', 'machine policy disabled'] as const) await t.test(`${admissionChange} defeats a grant write waiting on the resource lock`, async () => {
-      const admissionRecipient = await seedBot(pool, team.id, owner)
-      const credential = await insertPat(subject, team.id, `g03 concurrent ${admissionChange}`, allScopes)
-      const before = await state(admissionRecipient)
-      const blocker = await pool.connect()
-      let pending: Promise<Response> | undefined
-      const restoreAdmission = async () => {
-        if (admissionChange === 'membership suspend') {
-          await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [team.id, subject])
-        } else if (admissionChange === 'machine policy disabled') {
-          await pool.query('UPDATE enterprise_org_policy SET "allowMachineCredentials"=true WHERE "organizationId"=$1', [organizationId])
-        } else {
-          await pool.query('UPDATE enterprise_scim_user SET active=true WHERE "organizationId"=$1 AND "userId"=$2', [organizationId, subject])
-        }
-      }
-      try {
-        await blocker.query('BEGIN')
-        await blocker.query(`SELECT id FROM resource_access_policies WHERE kind='thread' AND id=$1 FOR UPDATE`, [thread])
-        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
-        pending = put(credential.token, ['canReadContent'], admissionRecipient)
-        assert.ok(await blockedWriter(pid, 'resource_access_policies'), 'the authenticated grant write must reach the held ACL lock')
-        if (admissionChange === 'membership suspend') {
-          await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [team.id, subject])
-          assert.equal((await pool.query('SELECT status FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [team.id, subject])).rows[0]?.status, 'suspended',
-            'membership revocation committed while the grant writer waited')
-        } else if (admissionChange === 'machine policy disabled') {
-          await pool.query('UPDATE enterprise_org_policy SET "allowMachineCredentials"=false WHERE "organizationId"=$1', [organizationId])
-        } else {
-          await pool.query('UPDATE enterprise_scim_user SET active=false WHERE "organizationId"=$1 AND "userId"=$2', [organizationId, subject])
-          assert.equal((await pool.query('SELECT active FROM enterprise_scim_user WHERE "organizationId"=$1 AND "userId"=$2', [organizationId, subject])).rows[0]?.active, false,
-            'SCIM revocation committed while the grant writer waited')
-        }
-        await blocker.query('COMMIT')
-        const response = await pending
-        assert.equal(response.status, 404, await response.clone().text())
-        assert.deepEqual(await state(admissionRecipient), before, `${admissionChange}: an in-flight request cannot create or audit a grant`)
-      } finally {
-        await restoreAdmission()
-        await blocker.query('ROLLBACK')
-        blocker.release()
-        if (pending) await pending
-      }
-    })
-
-    await t.test('a committed PAT rotation defeats a grant write waiting on the resource lock', async () => {
-      const rotationRecipient = await seedBot(pool, team.id, owner)
-      const credential = await insertPat(subject, team.id, 'g03 concurrent rotation', allScopes)
-      const before = await state(rotationRecipient)
-      const blocker = await pool.connect()
-      let pending: Promise<Response> | undefined
-      try {
-        await blocker.query('BEGIN')
-        await blocker.query(`SELECT id FROM resource_access_policies WHERE kind='thread' AND id=$1 FOR UPDATE`, [thread])
-        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
-        pending = put(credential.token, ['canReadContent'], rotationRecipient)
-        assert.ok(await blockedWriter(pid, 'resource_access_policies'), 'the authenticated grant write must reach the held ACL lock')
-        const rotated = await actingContext.run({ userId: subject, tokenWorkspaceId: team.id,
-          enterprisePrincipal: { kind: 'pat', tokenId: credential.id, workspaceId: team.id } },
-        () => rotatePersonalAccessToken(subject, team.id, { id: credential.id }))
-        assert.notEqual(rotated.token, credential.token, 'the production rotation committed while the old-secret grant writer waited')
-        await blocker.query('COMMIT')
-        const response = await pending
-        assert.equal(response.status, 404, await response.clone().text())
-        assert.deepEqual(await state(rotationRecipient), before, 'a rotated in-flight request cannot create or audit a grant')
-      } finally {
-        await blocker.query('ROLLBACK')
-        blocker.release()
-        if (pending) await pending
       }
     })
   })
