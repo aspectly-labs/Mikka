@@ -29,3 +29,12 @@ priority_rules:
     conditions:
       - 'label = 优先级: Low'
     priority: low
+
+# Adding the `queue` label queues a pull request, same as `@mergifyio queue`.
+# Mergify's Workflow Automation (pull_request_rules) is sunset, so this uses
+# Merge Protections auto-merge: a labeled pull request enters the queue once
+# its merge protections and the queue_conditions above pass, and merges only
+# when the merge_conditions pass. No required check changes.
+merge_protections_settings:
+  auto_merge_conditions:
+    - label = queue

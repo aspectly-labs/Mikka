@@ -24,9 +24,12 @@ server and its health route requires an isolated PostgreSQL World; this command
 does not establish live model or Stop acceptance.
 
 Use the protected public GitHub Actions Eve image workflow for publication. Its
-Node build selects `NITRO_PRESET=node-server` and
-`WORKFLOW_TARGET_WORLD=@workflow/world-postgres`, then packages the compiled output with
-`node scripts/package-cf-eve-host.mjs`. The image starts that output with
+Node build selects `NITRO_PRESET=node-server` and the `workflow_world` input as
+`WORKFLOW_TARGET_WORLD`: `@mikka/eve-cloudflare-world` by default, or
+`@workflow/world-postgres` for the staged engine trial. A Postgres World image
+carries `world` in its receipt, a `-postgres-world` tag suffix and the
+`com.mikka.workflow-world` label, and cannot maintain an owner release. The build
+then packages the compiled output with `node scripts/package-cf-eve-host.mjs`. The image starts that output with
 `node eve/server/index.mjs` on port `8080`.
 
 Before the first start and each Postgres World package upgrade, run the official
@@ -73,7 +76,13 @@ Keep the concurrency at 50: the package documents a deadlock at 10.
   Graphile worker owns due-job delivery inside the live process, so a sleeping
   host would stall timers, retries and queued turns. External hosts behind the
   relay keep their own residency; this flag only covers this worker's
-  container.
+  container. `onStop` only restarts a server that was already running, and a
+  deploy or an eviction leaves no server at all until some request arrives, so
+  a Postgres World release is deployed with a one-minute cron: the Worker's
+  `scheduled` handler calls `EveRuntime.ensureResident`, which starts the
+  container when it is not running. It never starts an on-demand host or a
+  release its owner stopped, and a failure logs only
+  `CF_EVE_KEEPALIVE_UNAVAILABLE`.
 - `on-demand`: the container sleeps after `MIKKA_EVE_IDLE_TIMEOUT` (default
   `15m`) once the SDK reports no in-flight request, stream or WebSocket.
   `onStop` never self-restarts; the next request or queued delivery starts the
