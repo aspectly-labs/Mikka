@@ -17,7 +17,7 @@ if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Reconcile tests r
 
 const TABLES = ['coordinator_events', 'coordinator_sessions', 'user_schedules', 'schedule_occurrences', 'inbox_snoozes', 'inbox_conversation_snoozes', 'agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage',
   'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns', 'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events',
-  'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments',
+  'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'account_storage_retirements', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments',
   'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions']
 
 test('the safety-net check names exactly the jobs with work already due', { skip: !valid }, async t => {
@@ -33,12 +33,23 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   const pool = new Pool({ connectionString: target, options: `-c search_path=${schema}`, max: 2 })
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   const due = (factoryLifecycle = true) => reconcileDue(pool, { factoryLifecycle, workspace: pool })
-  const none = { wakes: false, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  const none = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
   const clear = async () => { for (const table of TABLES) await pool.query(`DELETE FROM ${table}`) }
   const event = (values: string) => pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"nextWakeAt","wakeLeaseUntil",tier,"deliveredAt") VALUES ($1,'owner',$2,'user_message',$3,'{}',${values})`, [randomUUID(), randomUUID(), randomUUID()])
 
   await t.test('idle: nothing is due, so the sweep does nothing else', async () => {
     assert.deepEqual(await due(), none)
+  })
+
+  await t.test('artifact retirement only selects a due typed key for a writable account', async () => {
+    await pool.query(`INSERT INTO account_storage_retirements ("userId","storageKey","artifactRetryAt") VALUES
+      ('owner','legacy',NULL),('owner','future',now()+interval '1 hour'),('guarded','current',now()-interval '1 minute')`)
+    await pool.query(`INSERT INTO account_deletion_guards ("subjectId","jobId","requestedAt") VALUES ('guarded',$1,now())`, [randomUUID()])
+    assert.deepEqual(await due(), none)
+    await pool.query(`INSERT INTO account_storage_retirements ("userId","storageKey","artifactRetryAt")
+      VALUES ('owner','due',now()-interval '1 minute')`)
+    assert.deepEqual(await due(), { ...none, artifactRetirements: true })
+    await clear()
   })
 
   await t.test('a pending wake whose start was lost is due; one leased, delivered, background or in the future is not', async () => {
