@@ -32,8 +32,12 @@ function slackMessage(event) {
 async function readState(file) {
   try {
     const parsed = JSON.parse(await readFile(file, 'utf8'))
-    return parsed?.version === 1 && parsed.alerts && typeof parsed.alerts === 'object' ? parsed : { version: 1, alerts: {} }
-  } catch { return { version: 1, alerts: {} } }
+    if (parsed?.version !== 1 || !parsed.alerts || typeof parsed.alerts !== 'object') throw Error('opsAlertReceiptStateInvalid')
+    return parsed
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { version: 1, alerts: {} }
+    throw error
+  }
 }
 
 async function writeState(file, state) {
@@ -67,9 +71,10 @@ function record(event, entry, receivedAt) {
       lastFiringAt: Number.isFinite(previousFiringAt) && previousFiringAt > Date.parse(observedAt) ? entry.lastFiringAt : observedAt,
       lastFiringReceivedAt: receivedAt }
   }
-  const history = Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory.filter(value => typeof value === 'string') : []
+  const history = Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory : []
+  const incidentSince = typeof entry?.activeSince === 'string' ? entry.activeSince : observedAt
   return { ...entry, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt,
-    resolvedHistory: [...history, observedAt].slice(-32) }
+    resolvedHistory: [...history, { incidentSince, resolvedAt: observedAt }].slice(-32) }
 }
 
 function receipts(state, pending) {
@@ -83,9 +88,12 @@ function receipts(state, pending) {
         ...(typeof entry.lastFiringAt === 'string' ? { lastFiringAt: entry.lastFiringAt } : {}) }])),
     resolvedAlerts: Object.fromEntries(Object.entries(alerts)
       .map(([id, entry]) => {
-        const history = Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory.filter(value => typeof value === 'string') : []
-        if (typeof entry?.lastResolvedAt === 'string' && !history.includes(entry.lastResolvedAt)) history.push(entry.lastResolvedAt)
-        return [id, [...new Set(history)].sort()]
+        const history = (Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory : [])
+          .map(value => typeof value === 'string' ? { incidentSince: value, resolvedAt: value } : value)
+          .filter(value => value && typeof value.incidentSince === 'string' && typeof value.resolvedAt === 'string')
+        if (typeof entry?.lastResolvedAt === 'string' && !history.some(value => value.resolvedAt === entry.lastResolvedAt))
+          history.push({ incidentSince: typeof entry.activeSince === 'string' ? entry.activeSince : entry.lastResolvedAt, resolvedAt: entry.lastResolvedAt })
+        return [id, history.sort((a, b) => Date.parse(a.resolvedAt) - Date.parse(b.resolvedAt))]
       })
       .filter(([, history]) => history.length > 0)),
   }
@@ -94,7 +102,17 @@ function receipts(state, pending) {
 async function forward(request, webhook, path, stateFile, serialize, pending) {
   if (request.url !== path) return { status: 404 }
   if (request.method === 'GET') {
-    return serialize(async () => ({ status: 200, body: `${JSON.stringify(receipts(await readState(stateFile), pending))}\n` }))
+    return serialize(async () => {
+      const state = await readState(stateFile)
+      if (pending.size > 0) {
+        for (const [id, entry] of pending) state.alerts[id] = entry
+        try {
+          await writeState(stateFile, state)
+          for (const id of pending.keys()) pending.delete(id)
+        } catch { /* Keep the overlay visible; a later POST or GET retries the durable write. */ }
+      }
+      return { status: 200, body: `${JSON.stringify(receipts(state, pending))}\n` }
+    })
   }
   if (request.method !== 'POST') return { status: 405 }
   if (request.headers['content-type'] !== 'application/json') return { status: 415 }
