@@ -383,6 +383,34 @@ test('standalone counter-examples prove 100% prefilter recall and describe-scope
   }
 })
 
+
+test('no-direct-tenant-sql negative probes catch comment insertion, indirect names, spec builders, and new files', () => {
+  withTempWorkspace(
+    {
+      'lib/comment-probe.ts': "export const q = 'select * from /* hidden */ agent_runs'\n",
+      'lib/indirect-probe.ts': [
+        "const table = 'agent' + '_runs'",
+        "export const q = 'select * from ' + table",
+      ].join('\n'),
+      'lib/spec-probe.ts': [
+        "const table = 'agent_runs'",
+        "const spec = { select: 'id', from: table, where: 'true', order: ['id'] }",
+        "export const q = `SELECT ${'${spec.select}'} FROM ${'${spec.from}'}`",
+      ].join('\n'),
+      'lib/new-file-probe.ts': "export const q = 'UPDATE chat_attachments SET state = $1'\n",
+    },
+    dir => {
+      for (const file of ['lib/comment-probe.ts', 'lib/indirect-probe.ts', 'lib/spec-probe.ts', 'lib/new-file-probe.ts']) {
+        const report = runSemanticLint({ root: path.join(dir, file), rules: ['no-direct-tenant-sql'], mode: 'error' })
+        assert.ok(report.totalFindings >= 1, `${file} must fail closed`)
+        assert.equal(report.findings[0].rule, 'no-direct-tenant-sql')
+      }
+      const spec = runSemanticLint({ root: path.join(dir, 'lib/spec-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
+      assert.ok(spec.findings.some(f => f.message.includes('Dynamic select/from/where/order')))
+    },
+  )
+})
+
 test('per-rule allowlists, excluded directories, TSX files, and mixed unit/stub tests behave accurately', () => {
   withTempWorkspace(
     {

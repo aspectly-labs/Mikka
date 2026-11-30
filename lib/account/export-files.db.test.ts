@@ -41,7 +41,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     return response.body
   } } })
   const { streamExportFiles } = await import('./export-files')
-  const { scopedAccountExportFileRows } = await import('../tenant-data/export-readers')
+  const { scopedAccountExportFileRows, startExportAuthorization } = await import('../tenant-data/export-readers')
   const { createTenantScope } = await import('../tenant-scope')
   const { claimExport, isExportCurrent, releaseExport, reserveExport, streamAccountExport } = await import('./export')
   const { pool } = await import('../db')
@@ -62,8 +62,10 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   // generator return value is the manifest the full export serializes.
   type Manifest = { complete: boolean; files: number; exported: number; unavailable: number; bytes: number }
   async function collectFiles(userId: string, options: { assertCurrent?: () => Promise<void>; signal?: AbortSignal } = {}) {
-    const generator = streamExportFiles(createTenantScope({ id: userId }, 'account-export'), database, {
-      assertCurrent: options.assertCurrent ?? (async () => {}),
+    const scope = createTenantScope({ id: userId }, 'account-export')
+    const authorization = await startExportAuthorization(scope, database, options.assertCurrent ?? (async () => {}))
+    const generator = streamExportFiles(scope, database, {
+      authorization,
       signal: options.signal ?? new AbortController().signal,
     })
     const parts: Uint8Array[] = []
@@ -138,7 +140,9 @@ test('portable account files preserve owned bytes/versions and abort missing, al
 
   await t.test('all owned versions, binary capture and masked checkpoint round-trip; peer object IDs never reach storage', async () => {
     const rows: Array<{ id: string }> = []
-    for await (const row of scopedAccountExportFileRows(createTenantScope({ id: owner }, 'account-export'), database, new AbortController().signal)) rows.push(row)
+    const scope = createTenantScope({ id: owner }, 'account-export')
+    const authorization = await startExportAuthorization(scope, database, async () => {})
+    for await (const row of scopedAccountExportFileRows(scope, database, authorization)) rows.push(row)
     assert.equal(rows.length, 4)
     assert.equal(rows.some(file => foreign.versionIds.includes(file.id)), false)
     assert.equal(rows.some(file => file.id === peerRun), false)
@@ -183,7 +187,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     await assert.rejects(collectFiles(owner), /integrity mismatch/)
     objects.set(key, saved)
   })
-  await t.test('current owner is checked again after storage I/O; changed ownership never finishes the file', async () => {
+  await t.test('canonical access is checked again after storage I/O; revoked access never finishes the file', async () => {
     // One tenant-bound artifact on a fresh account keeps the checkpoint count exact:
     // open recheck is call 1, the completion recheck call 2 mutates ownership before
     // the completion ownership verification reads it.
@@ -192,9 +196,9 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     const soloArtifact = await artifact(solo, soloPersonal, [Buffer.from('solo bytes')], true)
     let checks = 0
     await assert.rejects(collectFiles(solo, { assertCurrent: async () => {
-      if (++checks === 2) await database.query('UPDATE artifacts SET "userId"=$1 WHERE id=$2', [peer, soloArtifact.id])
-    } }), /ownership changed/)
-    await database.query('UPDATE artifacts SET "userId"=$1 WHERE id=$2', [solo, soloArtifact.id])
+      if (++checks === 2) await database.query("UPDATE resource_access_policies SET visibility='quarantined' WHERE kind='artifact' AND id=$1", [soloArtifact.id])
+    } }), /authorization changed|resource access revoked/)
+    await database.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='artifact' AND id=$1", [soloArtifact.id])
   })
 
   await t.test('link/session authority revocation during a large file and consumer cancellation stop without a completion manifest', async () => {
@@ -233,10 +237,11 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     assert.equal(checkpoint.files, 1)
     assert.equal(checkpoint.takenAt, takenAt.toISOString())
     assert.equal(checkpoint.updatedAt, updatedAt.toISOString())
-    // Ownership revocation of the capture row removes it from enumeration entirely:
-    // tenant-authorized rows are selected live, never re-checked into existence.
-    await database.query('UPDATE run_captures SET "userId"=$1 WHERE id=$2', [peer, captureId])
+    // Capture row ownership is not an independent authority. Revoking the
+    // canonical parent-thread ACL is what removes it from enumeration.
+    await database.query("UPDATE resource_access_policies SET visibility='quarantined' WHERE kind='thread' AND id=$1", [ownerRun])
     const after = await collectFiles(owner)
     assert.equal(after.files.some(file => file.id === captureId), false)
+    await database.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='thread' AND id=$1", [ownerRun])
   })
 })

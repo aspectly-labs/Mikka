@@ -5,7 +5,11 @@ import type { Pool } from 'pg'
 import { db, pool } from '@/lib/db'
 import { accountDataExports } from '@/lib/db/schema'
 import { workspacePool } from '@/lib/workspace-db'
-import { tenantScopeWorkspaceIds, type TenantScope } from '@/lib/tenant-scope'
+import type { TenantScope } from '@/lib/tenant-scope'
+import {
+  scopedAccountExportArtifacts, scopedAccountExportBotMessages, scopedAccountExportBots, scopedAccountExportTasks,
+  scopedAccountExportThreadMessages, scopedAccountExportThreads, startExportAuthorization,
+} from '@/lib/tenant-data/export-readers'
 import { ACCOUNT_EXPORT_PAGE_SIZE, streamExportFiles } from './export-files'
 
 /** How long an emailed download link works. */
@@ -85,11 +89,14 @@ async function* pages<T extends Row>(
   query: (cursor: Cursor | null) => Promise<T[]>,
   cursorOf: (row: T) => Cursor,
   signal: AbortSignal,
+  checkpoint?: () => Promise<void>,
 ): AsyncGenerator<T> {
   let cursor: Cursor | null = null
   for (;;) {
     signal.throwIfAborted()
+    await checkpoint?.()
     const rows = await query(cursor)
+    await checkpoint?.()
     for (const row of rows) yield row
     if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return
     cursor = cursorOf(rows[rows.length - 1]!)
@@ -133,11 +140,12 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
   const database = options.database ?? pool
   const abort = new AbortController()
   const signal = AbortSignal.any([options.signal, abort.signal])
-  const tenantsOf = () => tenantScopeWorkspaceIds(scope)
   const encode = (text: string) => encoder.encode(text)
 
   async function* generate() {
-    const checkpoint = async () => { await options.assertCurrent(); signal.throwIfAborted() }
+    await options.assertCurrent()
+    const authorization = await startExportAuthorization(scope, database, options.assertCurrent)
+    const checkpoint = async () => { await authorization.checkpoint(); signal.throwIfAborted() }
     await checkpoint()
     const rows = async (text: string, values: unknown[]) => (await database.query<Row>(text, values)).rows
 
@@ -152,18 +160,12 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
       }
       yield encode(']')
     }
-    // Tenant-bound sections: keyset pagination with the tenant filter re-read per page.
-    const tenanted = (spec: { select: string; from: string; where: string; order: [string, string] | [string] }, cursorOf: (row: Row) => Cursor) =>
-      pages<Row>(async cursor => {
-        const query = keysetText(spec, cursor, 3)
-        return (await database.query<Row>(query.text, [userId, await tenantsOf(), ...query.cursorValues])).rows
-      }, cursorOf, signal)
     // Account-data sections: the same bounded pagination; the tenant list is unused.
     const owned = (spec: { select: string; from: string; where: string; order: [string, string] | [string] }, cursorOf: (row: Row) => Cursor) =>
       pages<Row>(async cursor => {
         const query = keysetText(spec, cursor, 2)
         return (await database.query<Row>(query.text, [userId, ...query.cursorValues])).rows
-      }, cursorOf, signal)
+      }, cursorOf, signal, checkpoint)
 
     yield encode('{"format":"mikka-account-export","version":1,"exportedAt":')
     yield encode(JSON.stringify(now.toISOString()))
@@ -196,9 +198,7 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
       }
     })(), ['workspaceId'])
 
-    yield* section('bots', tenanted({
-      select: 'id, "workspaceId", name, color, shape, "createdAt"', from: 'bots', where: '"ownerId"=$1 and "workspaceId"=ANY($2::uuid[])', order: ['"createdAt"', 'id'],
-    }, row => [row.createdAt, row.id]))
+    yield* section('bots', scopedAccountExportBots(scope, database, authorization))
 
     yield* section('agents', owned({
       select: 'id, name, harness, description, instructions, "createdAt"', from: 'agents', where: '"userId"=$1', order: ['"createdAt"', 'id'],
@@ -209,22 +209,14 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
     yield encode(',"threads":[')
     {
       let firstThread = true
-      const threads = tenanted({
-        select: 'id, "botId", "issueId", kind, status, prompt, "lastReply", "createdAt", "finishedAt"', from: 'agent_runs',
-        where: '"userId"=$1 and "workspaceId"=ANY($2::uuid[])', order: ['"createdAt"', 'id'],
-      }, row => [row.createdAt, row.id])
-      for await (const thread of threads) {
+      const threads = scopedAccountExportThreads(scope, database, authorization)
+      for await (const tenantThread of threads) {
         if (!firstThread) yield encode(',')
         firstThread = false
+        const { workspaceId: threadTenant, ...thread } = tenantThread
         yield encode(`${JSON.stringify(thread).slice(0, -1)},"messages":[`)
         let firstMessage = true
-        const messages = pages<Row>(async cursor => {
-          const values: unknown[] = [thread.id, userId]
-          let text = 'select text, "createdAt", id from run_messages where "runId"=$1 and "userId"=$2'
-          if (cursor) { text += ' and ("createdAt",id) > (($3),($4))'; values.push(...cursor) }
-          text += ` order by "createdAt", id limit ${ACCOUNT_EXPORT_PAGE_SIZE}`
-          return (await database.query<Row>(text, values)).rows
-        }, row => [row.createdAt, row.id], signal)
+        const messages = scopedAccountExportThreadMessages(scope, database, authorization, { id: tenantThread.id as string, workspaceId: threadTenant as string })
         for await (const message of messages) {
           if (!firstMessage) yield encode(',')
           firstMessage = false
@@ -235,25 +227,16 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
       yield encode(']')
     }
 
-    yield* section('botMessages', tenanted({
-      select: 'm."botId", m.position, m.message, m."createdAt"', from: 'coordinator_messages m join bots b on b.id = m."botId"',
-      where: 'm."userId"=$1 and b."workspaceId"=ANY($2::uuid[])', order: ['m."botId"', 'm.position'],
-    }, row => [row.botId, row.position]))
+    yield* section('botMessages', scopedAccountExportBotMessages(scope, database, authorization))
 
-    yield* section('tasks', tenanted({
-      select: 'id, title, content, status, priority, scope, "createdAt", "updatedAt"', from: 'issues',
-      where: '"userId"=$1 and "workspaceId"=ANY($2::uuid[])', order: ['"createdAt"', 'id'],
-    }, row => [row.createdAt, row.id]))
+    yield* section('tasks', scopedAccountExportTasks(scope, database, authorization))
 
     yield* section('memory', owned({
       select: 'kind, subject, repository, value, confidence, state, "userEdited", "firstSeenAt", "lastSeenAt", "expiresAt", id', from: 'user_facts',
       where: '"userId"=$1 and state <> \'deleted\'', order: ['"firstSeenAt"', 'id'],
     }, row => [row.firstSeenAt, row.id]), ['id'])
 
-    yield* section('artifacts', tenanted({
-      select: 'id, title, kind, "latestVersion", "createdAt", "updatedAt"', from: 'artifacts',
-      where: '"userId"=$1 and "workspaceId"=ANY($2::uuid[])', order: ['"createdAt"', 'id'],
-    }, row => [row.createdAt, row.id]))
+    yield* section('artifacts', scopedAccountExportArtifacts(scope, database, authorization))
 
     yield* section('savedLogins', owned({
       select: 'origin, alt_origins as "altOrigins", username, auth_kind as "authKind", created_at as "createdAt", last_used_at as "lastUsedAt", id', from: 'credentials',
@@ -324,7 +307,7 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
     // Files: metadata and bytes carry their tenant reference, and every
     // checkpoint re-reads both the grant and the tenant before more bytes move.
     yield encode(',"files":[')
-    const manifest = yield* streamExportFiles(scope, database, { assertCurrent: options.assertCurrent, signal })
+    const manifest = yield* streamExportFiles(scope, database, { authorization, signal })
     yield encode(`],"fileManifest":${JSON.stringify(manifest)}}`)
     await checkpoint()
   }

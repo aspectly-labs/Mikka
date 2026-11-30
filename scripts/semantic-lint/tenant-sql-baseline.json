@@ -1,422 +1,3405 @@
 {
-  "app/actions/agents.ts": 15,
-  "app/actions/collaboration.ts": 1,
-  "app/actions/onboarding.ts": 1,
-  "app/actions/task-runs.ts": 4,
-  "app/api/bots/[botId]/computer/runtimes/route.ts": 1,
-  "app/api/mentions/route.ts": 4,
-  "app/api/mobile/threads/[id]/route.ts": 6,
-  "app/v1/devices/[deviceId]/runs/[runId]/attachments/[id]/route.ts": 2,
-  "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 2,
-  "app/v1/devices/[deviceId]/runs/[runId]/credentials/login/route.ts": 2,
-  "app/v1/devices/[deviceId]/runs/route.ts": 1,
-  "app/v1/runs/[runId]/checkpoint/route.ts": 2,
-  "app/v1/runs/[runId]/events/route.ts": 1,
-  "apps/desktop/test/parity-fixtures.mjs": 1,
-  "apps/desktop/test/parity-reads.mjs": 1,
-  "lib/account-deletions-due.ts": 2,
-  "lib/account/cloud-cleanup.ts": 1,
-  "lib/account/delete.ts": 24,
-  "lib/account/export-files.ts": 7,
-  "lib/account/export.ts": 2,
-  "lib/activity-actor.ts": 1,
-  "lib/agent-kit/live-eval.ts": 1,
-  "lib/agent-kit/service.ts": 1,
-  "lib/agent-kit/store.ts": 1,
-  "lib/agent-runs.ts": 2,
-  "lib/agent-tool-approval/local-cloud-issuer.ts": 1,
-  "lib/agent-tool-approval/policy-store.ts": 7,
-  "lib/agent-tool-approval/store.ts": 6,
-  "lib/artifacts/run-submissions.ts": 5,
-  "lib/billing/management.ts": 1,
-  "lib/bot-access.ts": 2,
-  "lib/bot-instructions-store.ts": 2,
-  "lib/bot-lifecycle.ts": 4,
-  "lib/bot-model-menu.ts": 1,
-  "lib/bot-settings-store.ts": 3,
-  "lib/captures/bootstrap-evidence.ts": 2,
-  "lib/captures/poster-store.ts": 7,
-  "lib/captures/private-download.ts": 2,
-  "lib/captures/publication.ts": 3,
-  "lib/captures/run-end.ts": 2,
-  "lib/captures/screen.ts": 2,
-  "lib/captures/store.ts": 1,
-  "lib/chat-attachments/store.ts": 20,
-  "lib/chat-preferences.ts": 2,
-  "lib/cloud-computer/browser-authority.ts": 1,
-  "lib/cloud-computer/e2b-compute-billing.ts": 1,
-  "lib/cloud-computer/machine-billing.ts": 1,
-  "lib/cloud-computer/retained-deliverable.ts": 1,
-  "lib/cloud-computer/sponsored-lifecycle.ts": 7,
-  "lib/cloud-computer/sponsored-task.ts": 3,
-  "lib/cloud-computer/subagent-browser.ts": 2,
-  "lib/cloud-computer/subagents.ts": 1,
-  "lib/cloud-computer/suggestions.ts": 4,
-  "lib/cloud-computer/task-compute-provider.ts": 2,
-  "lib/cloud-computer/task-workspace-archive-store.ts": 3,
-  "lib/cloud-computer/thread-files.ts": 1,
-  "lib/cloud-computer/thread-lifecycle-due.ts": 2,
-  "lib/cloud-computer/thread-lifecycle.ts": 10,
-  "lib/cloud-computer/thread-machine-detail.ts": 2,
-  "lib/cloud-computer/thread-machine-sessions.ts": 4,
-  "lib/cloud-computer/thread-machines.ts": 44,
-  "lib/cloud-computer/thread-registration.ts": 1,
-  "lib/cloud-computer/thread-terminal.ts": 1,
-  "lib/cloud-computer/thread-uploads.ts": 2,
-  "lib/cloud-computer/thread-worker-logs.ts": 1,
-  "lib/cloud-computer/workspace-teardown.ts": 1,
-  "lib/code-review/auto-merge.ts": 1,
-  "lib/code-review/request-authority.ts": 2,
-  "lib/coding-workspace/authority.ts": 6,
-  "lib/coding-workspace/diff/agent-delivery.ts": 3,
-  "lib/coding-workspace/diff/authority.ts": 2,
-  "lib/coding-workspace/diff/feedback-brief.ts": 3,
-  "lib/coding-workspace/diff/feedback-continuation.ts": 2,
-  "lib/coding-workspace/diff/feedback-factory.ts": 1,
-  "lib/coding-workspace/diff/github.ts": 2,
-  "lib/coding-workspace/diff/service.ts": 1,
-  "lib/coding-workspace/git/restore.ts": 1,
-  "lib/coding-workspace/git/service.ts": 1,
-  "lib/coding-workspace/identity.ts": 2,
-  "lib/coding-workspace/review-authority.ts": 5,
-  "lib/coding-workspace/review-machine.ts": 4,
-  "lib/coding-workspace/review-sessions.ts": 3,
-  "lib/coding-workspace/submit.ts": 4,
-  "lib/coding-workspace/task-review/read.ts": 1,
-  "lib/coding-workspace/task-review/summaries.ts": 2,
-  "lib/coding-workspace/task-review/summary-selection.ts": 1,
-  "lib/computer/auto-runtime.ts": 3,
-  "lib/computer/bot-runtime-records.ts": 1,
-  "lib/computer/bot-runtime.ts": 1,
-  "lib/computer/claim.ts": 8,
-  "lib/computer/cloud-device.ts": 1,
-  "lib/computer/cloud-task-target.ts": 3,
-  "lib/computer/local-authority.ts": 2,
-  "lib/computer/provision.ts": 1,
-  "lib/computer/queue-run.ts": 6,
-  "lib/computer/run-binding.ts": 2,
-  "lib/computer/run-model.ts": 2,
-  "lib/computer/store.ts": 8,
-  "lib/computer/task-runtime.ts": 1,
-  "lib/context-usage.ts": 3,
-  "lib/conversation-directory.ts": 10,
-  "lib/conversation-organization.ts": 2,
-  "lib/conversation-reads-store.ts": 7,
-  "lib/coordinator/coordinator-bot.ts": 14,
-  "lib/coordinator/display-projection.ts": 1,
-  "lib/coordinator/github-context.ts": 3,
-  "lib/coordinator/group-factory.ts": 3,
-  "lib/coordinator/group-member-catalog.ts": 1,
-  "lib/coordinator/group-turns.ts": 4,
-  "lib/coordinator/issue-team.ts": 2,
-  "lib/coordinator/overview.ts": 3,
-  "lib/coordinator/repository-resolution.ts": 1,
-  "lib/coordinator/run-completion-delivery.ts": 3,
-  "lib/coordinator/run-completion-observation.ts": 7,
-  "lib/coordinator/schedule-result-projection.ts": 1,
-  "lib/coordinator/stop-before-turn.ts": 2,
-  "lib/coordinator/store.ts": 2,
-  "lib/coordinator/telegram-replies.ts": 2,
-  "lib/coordinator/tool-call-read.ts": 2,
-  "lib/coordinator/turn-revisions.ts": 6,
-  "lib/coordinator/wake.ts": 1,
-  "lib/credentials/observed-cdp-db.fixture.mjs": 1,
-  "lib/credentials/route.ts": 1,
-  "lib/credentials/store.ts": 2,
-  "lib/demo-device-cleanup.ts": 2,
-  "lib/device-capacity.ts": 1,
-  "lib/device-gateway-notify.ts": 3,
-  "lib/device-link.ts": 6,
-  "lib/device-mailbox-notices.ts": 4,
-  "lib/device-removal.ts": 1,
-  "lib/device-revocation.ts": 3,
-  "lib/device-session.ts": 3,
-  "lib/dispatch-target.ts": 1,
-  "lib/enterprise/access.ts": 2,
-  "lib/enterprise/execution-authority.ts": 5,
-  "lib/enterprise/lifecycle.ts": 1,
-  "lib/eve/factory/adapter.ts": 6,
-  "lib/eve/factory/channel.ts": 2,
-  "lib/eve/factory/machine.ts": 1,
-  "lib/eve/factory/sandbox.ts": 1,
-  "lib/eve/history.ts": 1,
-  "lib/eve/outcome-delivery.ts": 3,
-  "lib/eve/pending.ts": 1,
-  "lib/eve/projection.ts": 3,
-  "lib/eve/retry-source.ts": 3,
-  "lib/eve/retry.ts": 2,
-  "lib/eve/runtime.ts": 1,
-  "lib/eve/scheduled-read.ts": 1,
-  "lib/eve/scope.ts": 1,
-  "lib/eve/settlement.ts": 1,
-  "lib/eve/submission.ts": 2,
-  "lib/execution-identity.ts": 3,
-  "lib/execution-settings.ts": 6,
-  "lib/factory/acceptance-report.ts": 8,
-  "lib/factory/activity-artifacts.ts": 5,
-  "lib/factory/activity-live.ts": 1,
-  "lib/factory/activity.ts": 3,
-  "lib/factory/automatic-dispatch.ts": 8,
-  "lib/factory/background-workspace.ts": 7,
-  "lib/factory/candidate-recheck.ts": 2,
-  "lib/factory/check-independence.ts": 1,
-  "lib/factory/check-recovery-evidence.ts": 4,
-  "lib/factory/check-start-recovery.ts": 8,
-  "lib/factory/checks.ts": 25,
-  "lib/factory/claim.ts": 3,
-  "lib/factory/cloud-stage-handoff.ts": 6,
-  "lib/factory/completion-recovery.ts": 2,
-  "lib/factory/deliverable-recovery.ts": 5,
-  "lib/factory/deliverable-snapshot.ts": 2,
-  "lib/factory/dispatch-recovery.ts": 3,
-  "lib/factory/dispatch.ts": 9,
-  "lib/factory/evidence-folder-index.ts": 6,
-  "lib/factory/evidence.ts": 7,
-  "lib/factory/execution-kind.ts": 1,
-  "lib/factory/execution-view.ts": 1,
-  "lib/factory/handoff.ts": 5,
-  "lib/factory/inherited-command-observations.ts": 3,
-  "lib/factory/lifecycle.db-cases.ts": 28,
-  "lib/factory/merge.ts": 3,
-  "lib/factory/monitor-dispatch.ts": 2,
-  "lib/factory/monitor-evidence.ts": 1,
-  "lib/factory/monitor-incidents.ts": 2,
-  "lib/factory/monitor-issue-links.ts": 3,
-  "lib/factory/monitor-lifecycle.ts": 3,
-  "lib/factory/monitor-probe.ts": 1,
-  "lib/factory/monitor.ts": 6,
-  "lib/factory/prior-review-observations.ts": 2,
-  "lib/factory/profile-admission.ts": 5,
-  "lib/factory/profile-watchdog.ts": 2,
-  "lib/factory/public-flow.ts": 4,
-  "lib/factory/questions/execution-continuation.ts": 17,
-  "lib/factory/questions/queue-continuation.ts": 4,
-  "lib/factory/questions/queue-local-continuation.ts": 1,
-  "lib/factory/questions/retry.ts": 4,
-  "lib/factory/questions/store.ts": 15,
-  "lib/factory/questions/wake.ts": 5,
-  "lib/factory/queue-local.ts": 2,
-  "lib/factory/reconcile-check.ts": 1,
-  "lib/factory/reconcile-pending.ts": 1,
-  "lib/factory/reconcile.ts": 5,
-  "lib/factory/repository-selection.ts": 3,
-  "lib/factory/request-epoch.ts": 7,
-  "lib/factory/resumed-command-observations.ts": 3,
-  "lib/factory/run-scope.ts": 1,
-  "lib/factory/runtime.ts": 3,
-  "lib/factory/server.ts": 3,
-  "lib/factory/spec-approval.ts": 1,
-  "lib/factory/spec-artifact-backfill.ts": 1,
-  "lib/factory/spec-artifact.ts": 6,
-  "lib/factory/stage-progress.ts": 2,
-  "lib/factory/store.ts": 21,
-  "lib/factory/task-detail.ts": 2,
-  "lib/factory/task-dispatch.ts": 4,
-  "lib/factory/task-media.ts": 4,
-  "lib/factory/watchdog.ts": 9,
-  "lib/github/ci-suite-wake.ts": 1,
-  "lib/github/desktop-token-authority.ts": 2,
-  "lib/github/publication-webhook.ts": 6,
-  "lib/github/pull-request-wake.ts": 3,
-  "lib/github/workflow-result-store.ts": 3,
-  "lib/governance/member-outbox.ts": 1,
-  "lib/governance/resource-policy.ts": 1,
-  "lib/governance/usage.ts": 4,
-  "lib/group-participants.ts": 3,
-  "lib/inbox/live.ts": 1,
-  "lib/inbox/store.ts": 5,
-  "lib/interop/artifacts.ts": 3,
-  "lib/interop/bots.ts": 3,
-  "lib/interop/drive.ts": 2,
-  "lib/interop/grants.ts": 4,
-  "lib/interop/principal.ts": 2,
-  "lib/interop/threads.ts": 7,
-  "lib/issue-search.ts": 2,
-  "lib/issue-states-store.ts": 1,
-  "lib/issue-summary-columns.ts": 1,
-  "lib/issue-threads.ts": 1,
-  "lib/live/artifacts.ts": 1,
-  "lib/live/chats.ts": 2,
-  "lib/live/computer-state.ts": 1,
-  "lib/live/coordinator-session.ts": 1,
-  "lib/live/factory.ts": 3,
-  "lib/live/issue-detail.ts": 2,
-  "lib/live/lists.ts": 5,
-  "lib/live/panels.ts": 13,
-  "lib/live/project-map.ts": 2,
-  "lib/mobile-attachments.ts": 2,
-  "lib/mobile-message-search.ts": 4,
-  "lib/mobile-threads.ts": 1,
-  "lib/mobile-web-scope.ts": 1,
-  "lib/model-admission/store.ts": 2,
-  "lib/model-api-key-runs.ts": 1,
-  "lib/model-api-keys.ts": 3,
-  "lib/model-gateway/handler.ts": 1,
-  "lib/model-gateway/token.ts": 1,
-  "lib/model-order.ts": 1,
-  "lib/model-provider-health.ts": 2,
-  "lib/model-routing-outcome.ts": 1,
-  "lib/needs-you.ts": 4,
-  "lib/operations/github-call-policy.ts": 1,
-  "lib/personal-mailbox-fence.ts": 3,
-  "lib/personal-mailbox-runtime.ts": 4,
-  "lib/personal-policy.ts": 1,
-  "lib/plugins/run-mcp.ts": 1,
-  "lib/plugins/store.ts": 1,
-  "lib/project-decision-warnings.ts": 3,
-  "lib/project-lifecycle.ts": 2,
-  "lib/project-map/read-sql.ts": 6,
-  "lib/project-map/source-access.ts": 9,
-  "lib/project-map/source-read.ts": 4,
-  "lib/project-map/source-scope.ts": 3,
-  "lib/project-map/sources.ts": 8,
-  "lib/project-resources/cloudflare-environment-snapshot.ts": 1,
-  "lib/project-resources/store.ts": 1,
-  "lib/reactions.ts": 2,
-  "lib/resource-access/store.ts": 1,
-  "lib/rule-dispatch.ts": 1,
-  "lib/run-admission-store.ts": 6,
-  "lib/run-authority-stop.ts": 5,
-  "lib/run-bot-name.ts": 7,
-  "lib/run-chain.ts": 11,
-  "lib/run-leases.ts": 5,
-  "lib/run-outcome-judge.ts": 2,
-  "lib/run-policy-stop.ts": 3,
-  "lib/run-provider-fallback.ts": 10,
-  "lib/run-publications.ts": 1,
-  "lib/run-quota-view.ts": 3,
-  "lib/run-quota.ts": 9,
-  "lib/run-recovery-due.ts": 6,
-  "lib/run-repository-retry.ts": 5,
-  "lib/schedules/runtime.ts": 7,
-  "lib/schedules/standing-task.ts": 2,
-  "lib/schedules/store.ts": 6,
-  "lib/secrets/egress-binding.ts": 1,
-  "lib/secrets/run-events.ts": 1,
-  "lib/secrets/run-invalidation.ts": 2,
-  "lib/secrets/runtime.ts": 2,
-  "lib/self-improvement/activation.ts": 3,
-  "lib/self-improvement/assignments.ts": 6,
-  "lib/self-improvement/comparison-collector.ts": 5,
-  "lib/self-improvement/evaluations.ts": 10,
-  "lib/self-improvement/factory-bridge.ts": 1,
-  "lib/self-improvement/registry.ts": 3,
-  "lib/self-improvement/server.ts": 2,
-  "lib/self-improvement/skill-mounts.ts": 3,
-  "lib/self-improvement/store.ts": 5,
-  "lib/self-improvement/team-skills.ts": 7,
-  "lib/session-mailbox.ts": 24,
-  "lib/settings/activity.ts": 2,
-  "lib/settings/delete-threads.ts": 2,
-  "lib/settings/device-detail.ts": 4,
-  "lib/settings/device-policy.ts": 3,
-  "lib/settings/ops-metrics.ts": 9,
-  "lib/settings/saved-logins.ts": 3,
-  "lib/settings/work-creation.ts": 2,
-  "lib/settings/workspace-activity.ts": 6,
-  "lib/slack/eve-channel.ts": 1,
-  "lib/slack/thread-bots.ts": 2,
-  "lib/standalone-chat-controls.ts": 1,
-  "lib/subagent-run-read.ts": 11,
-  "lib/subscription-access-snapshot.ts": 1,
-  "lib/subscription-repository.ts": 1,
-  "lib/subscription-runtime.ts": 1,
-  "lib/subscription-service.ts": 2,
-  "lib/task-dispatch-receipt.ts": 1,
-  "lib/task-identity-store.ts": 4,
-  "lib/task-list-filters.ts": 1,
-  "lib/task-resource-registration.ts": 1,
-  "lib/task-status-advance.ts": 6,
-  "lib/tenant-data/export-readers.ts": 3,
-  "lib/thread-commands.ts": 6,
-  "lib/thread-continue.ts": 14,
-  "lib/thread-cost.ts": 1,
-  "lib/thread-delivery-queue.ts": 8,
-  "lib/thread-dispatch.ts": 6,
-  "lib/thread-fork-context.ts": 4,
-  "lib/thread-history-read.ts": 2,
-  "lib/thread-lifecycle-owner.ts": 12,
-  "lib/thread-lifecycle.ts": 52,
-  "lib/thread-machine-view.ts": 1,
-  "lib/thread-model-menu.ts": 1,
-  "lib/thread-panel.ts": 2,
-  "lib/thread-plan-read.ts": 1,
-  "lib/thread-preview.ts": 2,
-  "lib/thread-reference-search.ts": 2,
-  "lib/thread-references-server.ts": 5,
-  "lib/thread-reply-versions.ts": 10,
-  "lib/thread-steps.ts": 1,
-  "lib/thread-submission.ts": 6,
-  "lib/thread-summary-read.ts": 1,
-  "lib/thread-summary.ts": 1,
-  "lib/thread-title-server.ts": 3,
-  "lib/thread-title.ts": 2,
-  "lib/thread-workspace-read.ts": 6,
-  "lib/thread-workspace.ts": 3,
-  "lib/tokens/scope.ts": 12,
-  "lib/usage-limits.ts": 1,
-  "lib/usage/read.ts": 1,
-  "lib/workspace-admin/members.ts": 1,
-  "lib/workspace-admin/teams.ts": 1,
-  "packages/protocol/src/plan.ts": 2,
-  "tests/coordinator-task-binding.db.ts": 1,
-  "tests/e2e/active-agents.spec.ts": 3,
-  "tests/e2e/artifact-share-lifecycle.spec.ts": 4,
-  "tests/e2e/artifact-share.spec.ts": 4,
-  "tests/e2e/board-layout.spec.ts": 3,
-  "tests/e2e/bot-image-read.spec.ts": 1,
-  "tests/e2e/bot-list-groups.spec.ts": 2,
-  "tests/e2e/chat-block-widths.spec.ts": 3,
-  "tests/e2e/coordinator-chat-lines.spec.ts": 3,
-  "tests/e2e/coordinator-choice-card.spec.ts": 1,
-  "tests/e2e/coordinator-working-line.spec.ts": 1,
-  "tests/e2e/e2b-machine-name.spec.ts": 1,
-  "tests/e2e/factory-api.spec.ts": 5,
-  "tests/e2e/factory-check-api.spec.ts": 7,
-  "tests/e2e/factory-evidence-viewer.spec.ts": 2,
-  "tests/e2e/factory-execution-claim.spec.ts": 8,
-  "tests/e2e/fixtures.ts": 4,
-  "tests/e2e/github-integration.spec.ts": 1,
-  "tests/e2e/global-search-scope.spec.ts": 5,
-  "tests/e2e/group-chat-send.spec.ts": 1,
-  "tests/e2e/group-chat-stop.spec.ts": 1,
-  "tests/e2e/invalid-issue-content.spec.ts": 3,
-  "tests/e2e/issue-page-overlap.spec.ts": 2,
-  "tests/e2e/issue-threads.spec.ts": 10,
-  "tests/e2e/navigation-model.spec.ts": 8,
-  "tests/e2e/profile.spec.ts": 6,
-  "tests/e2e/question-card.spec.ts": 1,
-  "tests/e2e/search-threads-new-task-bot.spec.ts": 2,
-  "tests/e2e/self-improvement-api.spec.ts": 7,
-  "tests/e2e/settings-background-polling.spec.ts": 3,
-  "tests/e2e/site-search.spec.ts": 10,
-  "tests/e2e/suggestions-rail.spec.ts": 1,
-  "tests/e2e/support/seed-thread-question.ts": 3,
-  "tests/e2e/thread-author-marks.spec.ts": 5,
-  "tests/e2e/thread-cards.spec.ts": 9,
-  "tests/e2e/thread-groups.spec.ts": 1,
-  "tests/e2e/thread-projection.spec.ts": 3,
-  "tests/e2e/thread-question.spec.ts": 1,
-  "tests/e2e/thread-quota.spec.ts": 4,
-  "tests/e2e/thread-stop.spec.ts": 2,
-  "tests/epic3076-delegation-http.mts": 4,
-  "tests/epic3076-delegation-loop.mts": 8,
-  "tests/fixtures/claim-response-runtime.mjs": 2,
-  "tests/helpers/factory-execution-claim.ts": 4,
-  "tests/helpers/factory-legacy.ts": 1,
-  "tests/helpers/factory-visual-evidence.ts": 4,
-  "tests/helpers/factory194.ts": 3,
-  "tests/helpers/historical-linear-task.ts": 1,
-  "tests/helpers/run-project-resources.ts": 3,
-  "tests/issue-threads.integration.ts": 14,
-  "tests/local-runtime.integration.ts": 7,
-  "tests/mvp/coordinator-streaming.spec.ts": 1,
-  "tests/mvp/core-loop.spec.ts": 7,
-  "tests/mvp/trace-chain.mjs": 3,
-  "tests/support/coding-workspace-http-daemon.ts": 16,
-  "tests/support/factory-recovery-entry-fixture.ts": 2,
-  "tests/support/legacy-coordinator-store.ts": 3,
-  "tests/support/thread-project-resources-fixture.ts": 1,
-  "tests/support/workspace-admin-db.ts": 4,
-  "workflows/coordinator/steps.ts": 8
+  "app/actions/agents.ts": {
+    "fingerprints": {
+      "369e74f4b7c674f46ac9498a": 1,
+      "53cf3f1985c3458d2ad8febe": 1,
+      "5e2a4eb1698caff76b4e53c1": 1,
+      "81d8a8918b46d503f44eab66": 1,
+      "85cc85d1ade9d7d62a170923": 1,
+      "a4b282d2100712174d67518e": 1,
+      "bb5ae9b8137a61f665d32843": 2,
+      "bf15813a149482d03f5effcb": 1,
+      "c1ff96855ee2e40363d333d4": 1,
+      "df36245a8082446d7dd7ecfc": 1,
+      "e351e436093c0947b1775af7": 1,
+      "f3319b67a7cdfeb92021638f": 1
+    }
+  },
+  "app/actions/artifacts.ts": {
+    "fingerprints": {
+      "2c8c3a7d7d593ea016ddfc4b": 1,
+      "40e6c86d92c7ad607a0161d8": 1
+    }
+  },
+  "app/actions/bots.ts": {
+    "fingerprints": {
+      "4006ff91cab025eee0927eca": 1
+    }
+  },
+  "app/actions/coordinator.ts": {
+    "fingerprints": {
+      "40e6c86d92c7ad607a0161d8": 1
+    }
+  },
+  "app/actions/issues.ts": {
+    "fingerprints": {
+      "199c62d5db79b82bfb5b1ea2": 2,
+      "65f826d12a5f9d82c46d6f8d": 2,
+      "aa0ba66aa740e921e587de29": 1,
+      "b2c51876fb3ceef4d6fbb0f2": 1,
+      "dcd2f35b955962443d22770d": 1
+    }
+  },
+  "app/actions/onboarding.ts": {
+    "fingerprints": {
+      "f90187d68f4491d90df4b722": 1
+    }
+  },
+  "app/actions/task-runs.ts": {
+    "fingerprints": {
+      "0bedaf0a9037ab3d0616a608": 1
+    }
+  },
+  "app/api/artifacts/[artifactId]/versions/[version]/download/route.ts": {
+    "fingerprints": {
+      "3e0d23aa2c2eb63561d5b5ac": 1,
+      "855896266782ff598efb0d48": 1,
+      "db9eeb53291668d7fb6ca2da": 1
+    }
+  },
+  "app/api/artifacts/[artifactId]/versions/[version]/frame/route.ts": {
+    "fingerprints": {
+      "d9109b7bc55da5e34af2a5e9": 1,
+      "db9eeb53291668d7fb6ca2da": 1
+    }
+  },
+  "app/api/artifacts/open-artifact/bridge/route.ts": {
+    "fingerprints": {
+      "2e6f30a7ca9f8d35f6773508": 1,
+      "b66ecc30c3ecc0daa03ed66e": 1
+    }
+  },
+  "app/api/artifacts/open-artifact/config/route.ts": {
+    "fingerprints": {
+      "605c38e98d63da15e169c685": 1,
+      "df96b95e726c63796b6616e0": 1
+    }
+  },
+  "app/api/artifacts/open-artifact/wake/route.ts": {
+    "fingerprints": {
+      "b66ecc30c3ecc0daa03ed66e": 1,
+      "e592c23275d80d8382589f61": 1
+    }
+  },
+  "app/api/artifacts/shared/[token]/frame/route.ts": {
+    "fingerprints": {
+      "30d87a41194c8f1d22bb6ec1": 1,
+      "40e6c86d92c7ad607a0161d8": 1,
+      "7a5a10df7469adecce4c1d77": 1
+    }
+  },
+  "app/api/artifacts/shared/[token]/route.ts": {
+    "fingerprints": {
+      "40e6c86d92c7ad607a0161d8": 1,
+      "7a5a10df7469adecce4c1d77": 1,
+      "b2e05baaf4bebf377a063532": 1
+    }
+  },
+  "app/api/bots/[botId]/computer/runtimes/route.ts": {
+    "fingerprints": {
+      "92a8438d9b3ffc4c66639d35": 1
+    }
+  },
+  "app/api/bots/[botId]/instructions/route.ts": {
+    "fingerprints": {
+      "7059ee39c6f01499101a4546": 2
+    }
+  },
+  "app/api/cron/reconcile/route.ts": {
+    "fingerprints": {
+      "07f8d2bc2b8460def397665e": 1
+    }
+  },
+  "app/api/issues/search/route.ts": {
+    "fingerprints": {
+      "31277c6dab340a93253b2226": 1
+    }
+  },
+  "app/api/mcp/route.ts": {
+    "fingerprints": {
+      "1f1f96052afe3240a0719457": 1,
+      "23fe1e1c01c3f12cad85a853": 1,
+      "3e0d23aa2c2eb63561d5b5ac": 1,
+      "4a3dd815f12dd1b80557e2ba": 1,
+      "80c18e42b5aba27799637b18": 1,
+      "93b53fa53ccf87ed79bbf0f9": 1,
+      "d0461d89071e8e338124cc66": 1,
+      "efcae5e8a35ae4cdd6f883c1": 1
+    }
+  },
+  "app/api/mentions/route.ts": {
+    "fingerprints": {
+      "58c5ec36fb0f848483fcb351": 1,
+      "61d3264c3518d07707c3dd3e": 1,
+      "a945e5594acafa06f34aeba5": 1
+    }
+  },
+  "app/api/mobile/artifacts/[id]/route.ts": {
+    "fingerprints": {
+      "1f5d040de3476c2e5b6ed6c5": 1,
+      "df665dfb5a8c5c74fa5cdd6e": 1
+    }
+  },
+  "app/api/mobile/bots/[id]/route.ts": {
+    "fingerprints": {
+      "79e23f6dcb8d468453308a5e": 2
+    }
+  },
+  "app/api/mobile/bots/route.ts": {
+    "fingerprints": {
+      "7a254ef212fc1b4655da6f57": 1
+    }
+  },
+  "app/api/mobile/open/route.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1
+    }
+  },
+  "app/api/mobile/tasks/route.ts": {
+    "fingerprints": {
+      "bb5ae9b8137a61f665d32843": 1
+    }
+  },
+  "app/api/mobile/threads/[id]/artifacts/route.ts": {
+    "fingerprints": {
+      "3cff621432a1ea720d76fa45": 1,
+      "59bd01f9e6db4b30d784e2a3": 1
+    }
+  },
+  "app/api/mobile/threads/[id]/route.ts": {
+    "fingerprints": {
+      "61e1c6417c2a352303d3c5f1": 1,
+      "e61a2f2e642615f53a50f924": 1
+    }
+  },
+  "app/api/settings/[read]/route.ts": {
+    "fingerprints": {
+      "85170608d41b8bc1c3f52d2c": 1,
+      "d87d9d8e2e804f433d3908c3": 1
+    }
+  },
+  "app/api/v1/artifacts/[artifactId]/route.ts": {
+    "fingerprints": {
+      "2cb48b67cf868d04e6dcd303": 1,
+      "7306d7bbe4480dd083ecadc6": 1,
+      "d147677a607fd17e01d4d853": 1
+    }
+  },
+  "app/api/v1/artifacts/route.ts": {
+    "fingerprints": {
+      "7306d7bbe4480dd083ecadc6": 1,
+      "b8e8cefabfec9b25920b5220": 1,
+      "d147677a607fd17e01d4d853": 1
+    }
+  },
+  "app/api/v1/bots/[botId]/messages/route.ts": {
+    "fingerprints": {
+      "0a39a04125b9b8feb616be9a": 1,
+      "17fce0014432b7759ec89f78": 1,
+      "798f151feab01bb67ec8220a": 2,
+      "eb0cde00b13670bdd8124f1f": 1
+    }
+  },
+  "app/api/v1/bots/route.ts": {
+    "fingerprints": {
+      "0a39a04125b9b8feb616be9a": 1,
+      "895534469cc886864a0a9476": 1,
+      "eb0cde00b13670bdd8124f1f": 1
+    }
+  },
+  "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": {
+    "fingerprints": {
+      "31604906146668493ca4f52a": 1,
+      "a5d6e608612625dec3066946": 1
+    }
+  },
+  "app/v1/devices/[deviceId]/runs/[runId]/credentials/login/route.ts": {
+    "fingerprints": {
+      "f6f9225d15ca51fbbb301717": 1
+    }
+  },
+  "app/v1/runs/[runId]/events/route.ts": {
+    "fingerprints": {
+      "29fb9861c4841c1a48ea8742": 1
+    }
+  },
+  "apps/api/src/application.ts": {
+    "fingerprints": {
+      "2cb48b67cf868d04e6dcd303": 1,
+      "798f151feab01bb67ec8220a": 1,
+      "895534469cc886864a0a9476": 1,
+      "b8e8cefabfec9b25920b5220": 1
+    }
+  },
+  "apps/desktop/src/renderer/read-batch.ts": {
+    "fingerprints": {
+      "79a950fce4598ae672b6760b": 1
+    }
+  },
+  "apps/desktop/src/renderer/saved-tabs.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 3
+    }
+  },
+  "apps/desktop/test/account-release-observer.mjs": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "0f50505ce224077f07404b3e": 1,
+      "10b8ecc0d7ffa69355fc2ad9": 1,
+      "4df6f44c825ba2401aca4c58": 1,
+      "56b177fb8e450264205eb110": 1,
+      "83d9b06a257da648d88e62af": 1,
+      "a96478a5ee1eb33cab82cd0c": 1
+    }
+  },
+  "apps/desktop/test/lifecycle.mjs": {
+    "fingerprints": {
+      "954d9dd479e7fc5b0ee3fa69": 4
+    }
+  },
+  "apps/desktop/test/native-auth-diagnostics.mjs": {
+    "fingerprints": {
+      "c3ee8af07b0cceff87cb2008": 1
+    }
+  },
+  "apps/desktop/test/parity-fixtures.mjs": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 3,
+      "0f50505ce224077f07404b3e": 4,
+      "10b8ecc0d7ffa69355fc2ad9": 6,
+      "2d2bc19414da23547830f145": 1,
+      "56b177fb8e450264205eb110": 3,
+      "83d9b06a257da648d88e62af": 3,
+      "8849678691671cf6534358f3": 1,
+      "8d576a92755890089b587de3": 8,
+      "954d9dd479e7fc5b0ee3fa69": 1,
+      "a96478a5ee1eb33cab82cd0c": 4,
+      "ad601ac990f55a6013752745": 1,
+      "b2d26e8cb4e9e035b1631e9a": 2,
+      "cd20706790add2fac5edd9b0": 1
+    }
+  },
+  "apps/desktop/test/parity-page-ready.mjs": {
+    "fingerprints": {
+      "470ddde10f3dc639d9e31882": 1,
+      "8849678691671cf6534358f3": 1,
+      "954d9dd479e7fc5b0ee3fa69": 1,
+      "b2d26e8cb4e9e035b1631e9a": 2,
+      "cd20706790add2fac5edd9b0": 1,
+      "d86661215118f694a259c195": 1
+    }
+  },
+  "apps/desktop/test/parity-reads.mjs": {
+    "fingerprints": {
+      "a8692e5377215560364847a8": 1
+    }
+  },
+  "apps/desktop/test/parity.mjs": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 2,
+      "208d0e9f24decd26ff79bf59": 1,
+      "562c11a0192365390b7f3014": 1,
+      "624e434d42fd2431b1096e89": 1,
+      "954d9dd479e7fc5b0ee3fa69": 2,
+      "ad601ac990f55a6013752745": 1,
+      "b2d26e8cb4e9e035b1631e9a": 2,
+      "cd20706790add2fac5edd9b0": 1
+    }
+  },
+  "apps/desktop/test/self-hosted-conversations.mjs": {
+    "fingerprints": {
+      "10b8ecc0d7ffa69355fc2ad9": 1
+    }
+  },
+  "apps/desktop/test/self-hosted-drive.mjs": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1
+    }
+  },
+  "apps/desktop/test/self-hosted.mjs": {
+    "fingerprints": {
+      "474b0b2b96f2971600764842": 1
+    }
+  },
+  "lib/account/avatar.ts": {
+    "fingerprints": {
+      "c6adb81bbe40d81030b0865d": 1
+    }
+  },
+  "lib/account/cloud-cleanup.ts": {
+    "fingerprints": {
+      "800fe2079ad7a4e7bc1466b0": 1
+    }
+  },
+  "lib/account/delete.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 3,
+      "0f50505ce224077f07404b3e": 2,
+      "10b8ecc0d7ffa69355fc2ad9": 2,
+      "1ca8881182f7a7915e3ebe4e": 1,
+      "250c753ea2cdea1da3d4760c": 1,
+      "2773bb55aacf5bfde055b60f": 1,
+      "47203311ab42d8329782297c": 1,
+      "4df6f44c825ba2401aca4c58": 1,
+      "5b56bd1e9fd717008d56a71c": 1,
+      "6c2329e3ffdcdbd57e80d935": 1,
+      "6cfffdd4d4297b0d2d973810": 1,
+      "83d9b06a257da648d88e62af": 4,
+      "94b0b0854ec80f037b957e46": 1,
+      "ad427b4bd70376f77b5a023d": 1,
+      "adf127669440d6bef53bb951": 1,
+      "bb3ad4c8600f70c13ef67f5f": 1,
+      "f517f93bf242021c15e04169": 1,
+      "f7fe063fa5c2b74daadb36c5": 1,
+      "f94231d588c98afe1ce1c6b6": 1
+    }
+  },
+  "lib/account/deletion-jobs.ts": {
+    "fingerprints": {
+      "c6adb81bbe40d81030b0865d": 1
+    }
+  },
+  "lib/account/export-files.ts": {
+    "fingerprints": {
+      "c6adb81bbe40d81030b0865d": 1
+    }
+  },
+  "lib/account/export.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1,
+      "10b8ecc0d7ffa69355fc2ad9": 1
+    }
+  },
+  "lib/account-deletions-due.ts": {
+    "fingerprints": {
+      "9729df3db4d00bea8c55fbe8": 2
+    }
+  },
+  "lib/agent-kit/live-eval.ts": {
+    "fingerprints": {
+      "8d1929cb32aceb3eb68b7a8e": 1
+    }
+  },
+  "lib/agent-kit/service.ts": {
+    "fingerprints": {
+      "23903c8707ffce932f95d28a": 1
+    }
+  },
+  "lib/agent-kit/store.ts": {
+    "fingerprints": {
+      "18d0e53104f60613da6ec0a3": 1
+    }
+  },
+  "lib/agent-runs.ts": {
+    "fingerprints": {
+      "18593ab3b61aa0bbcba7996b": 1,
+      "8d1929cb32aceb3eb68b7a8e": 1,
+      "a3282419869a6cfa2e966882": 1
+    }
+  },
+  "lib/agent-tool-approval/local-cloud-issuer.ts": {
+    "fingerprints": {
+      "d4b9a8d8c8eeacaf489ede03": 1
+    }
+  },
+  "lib/agent-tool-approval/policy-store.ts": {
+    "fingerprints": {
+      "1693afab7ab7024ace23b414": 1,
+      "223ea9ad65d4673e96acf941": 1,
+      "23903c8707ffce932f95d28a": 1,
+      "2ebd390659b4c79f5c60bb9d": 1,
+      "5dad4e8a412bbc8f1b05da10": 1,
+      "e51a94161e56807558ff57c0": 1
+    }
+  },
+  "lib/agent-tool-approval/store.ts": {
+    "fingerprints": {
+      "13266000453a2bc37b06544a": 2,
+      "38633de0d7dc27f49da99c91": 1,
+      "83ba86f1caf46b0294bdd51e": 1,
+      "f7bb835159e0ff2313ad3817": 1,
+      "fcf70c00c5b2dc8770fa5865": 1
+    }
+  },
+  "lib/agent-welcome.ts": {
+    "fingerprints": {
+      "8b646211643c16e0b900a737": 1
+    }
+  },
+  "lib/artifacts/delete.ts": {
+    "fingerprints": {
+      "d1454ebfea13e04f9b36dec6": 1
+    }
+  },
+  "lib/artifacts/open-artifact-bridge.ts": {
+    "fingerprints": {
+      "3e0d23aa2c2eb63561d5b5ac": 1,
+      "936aabb6ff5082c6644fda3d": 1,
+      "d1454ebfea13e04f9b36dec6": 1,
+      "df96b95e726c63796b6616e0": 1
+    }
+  },
+  "lib/artifacts/route.ts": {
+    "fingerprints": {
+      "40e6c86d92c7ad607a0161d8": 1
+    }
+  },
+  "lib/artifacts/run-submissions.ts": {
+    "fingerprints": {
+      "1996363214f5ce787fc24183": 1
+    }
+  },
+  "lib/artifacts/storage.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 6,
+      "9c5c80d9c3691ee300b82ae3": 1
+    }
+  },
+  "lib/artifacts/store.ts": {
+    "fingerprints": {
+      "351a89da310fe95e588c63db": 1,
+      "3e0d23aa2c2eb63561d5b5ac": 1,
+      "428acb716dc956dd72e87b22": 2,
+      "c6adb81bbe40d81030b0865d": 1,
+      "d1454ebfea13e04f9b36dec6": 1
+    }
+  },
+  "lib/audit/events.ts": {
+    "fingerprints": {
+      "0a39a04125b9b8feb616be9a": 1,
+      "17fce0014432b7759ec89f78": 1,
+      "d147677a607fd17e01d4d853": 1
+    }
+  },
+  "lib/auth-return.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1,
+      "1e1436112a4057bf949d73ae": 1,
+      "aeb2086c6be500f10625ec0c": 1
+    }
+  },
+  "lib/billing/management.ts": {
+    "fingerprints": {
+      "4a287bce6ddf052018554ed5": 1
+    }
+  },
+  "lib/bot-create.ts": {
+    "fingerprints": {
+      "4006ff91cab025eee0927eca": 1
+    }
+  },
+  "lib/bot-lifecycle.ts": {
+    "fingerprints": {
+      "2910403bcc8e00dc9519f820": 1,
+      "4ca3d29c3542717d25aa5904": 1,
+      "54c543dcb6c2da810b7026cd": 1,
+      "f2f6faa1d75da4cbc848a821": 1
+    }
+  },
+  "lib/bot-model-menu.ts": {
+    "fingerprints": {
+      "36170acdc04c6a8c82014520": 1
+    }
+  },
+  "lib/bot-settings-store.ts": {
+    "fingerprints": {
+      "7c47ac669dbb7313fc977f90": 1,
+      "d698b78b4f5320f6ac316195": 1
+    }
+  },
+  "lib/bot-work-tree.ts": {
+    "fingerprints": {
+      "bb5ae9b8137a61f665d32843": 1
+    }
+  },
+  "lib/captures/bootstrap-evidence.ts": {
+    "fingerprints": {
+      "3daed0dfd0acee74be849c99": 1
+    }
+  },
+  "lib/captures/poster-store.ts": {
+    "fingerprints": {
+      "9d1f3265ee3a61a7fbbd5cfb": 1,
+      "a9a5e7a5d58dc3c5ad241661": 1,
+      "be2b29bc047cf61862de0f1e": 1,
+      "cb4c258c6fa2d3a3a1fe2811": 1,
+      "ead1dcf5ecd7a2d4b57b9537": 1
+    }
+  },
+  "lib/captures/private-download.ts": {
+    "fingerprints": {
+      "9bcf02609b26566aeff80a36": 1,
+      "ead1dcf5ecd7a2d4b57b9537": 1
+    }
+  },
+  "lib/captures/publication.ts": {
+    "fingerprints": {
+      "34bcb3e52a70b9741f433d11": 1
+    }
+  },
+  "lib/captures/run-end.ts": {
+    "fingerprints": {
+      "3acaa10c2e4d6c64f4329e1a": 1
+    }
+  },
+  "lib/captures/screen.ts": {
+    "fingerprints": {
+      "b4d3b735f39e63704d92d70b": 1,
+      "d0af3c3a66e6da9d81afb4c9": 1
+    }
+  },
+  "lib/captures/store.ts": {
+    "fingerprints": {
+      "c6adb81bbe40d81030b0865d": 1,
+      "ee46b3db3233291f94b55f8e": 1
+    }
+  },
+  "lib/chat-attachments/store.ts": {
+    "fingerprints": {
+      "1e40d757c5387cea9323211d": 1,
+      "33d1df3fb069465717c43f0d": 1,
+      "35d897668b093bc6f87df62f": 1,
+      "686d565887fb78455fee4c77": 1,
+      "6a5b0d2e94b8f6539aadb819": 1,
+      "811b8dcdbbf60f547b6644aa": 1,
+      "894e23199f9ea7d22f720146": 1,
+      "8d1929cb32aceb3eb68b7a8e": 1,
+      "9729df3db4d00bea8c55fbe8": 1,
+      "bc4b9b2a903198059cc2f984": 1,
+      "c6adb81bbe40d81030b0865d": 1,
+      "c6ba1b774a54c060cfdaa9c7": 1,
+      "da043754e5dcfa92effa5731": 1,
+      "e0910ea50bb7c8b71f311bd6": 1,
+      "e5a5061b04b8ffcaf2764c83": 1,
+      "f39b4c85f9909ceda00813ec": 1
+    }
+  },
+  "lib/chat-preferences.ts": {
+    "fingerprints": {
+      "423dfa76b475b9ebe5bf5e9e": 1,
+      "c9221b2f5ce66be13f3a26cf": 1
+    }
+  },
+  "lib/cloud-computer/browser-authority.ts": {
+    "fingerprints": {
+      "0932d0038ebccecc3b770f2c": 1
+    }
+  },
+  "lib/cloud-computer/e2b-compute-billing.ts": {
+    "fingerprints": {
+      "33b24eee674271e2af151ea4": 1
+    }
+  },
+  "lib/cloud-computer/e2b-task-workspace-archive.ts": {
+    "fingerprints": {
+      "ead1dcf5ecd7a2d4b57b9537": 1
+    }
+  },
+  "lib/cloud-computer/machine-billing.ts": {
+    "fingerprints": {
+      "849e91650701c477f5adb8df": 1
+    }
+  },
+  "lib/cloud-computer/retained-deliverable.ts": {
+    "fingerprints": {
+      "606f3a47486d16809979f25f": 1
+    }
+  },
+  "lib/cloud-computer/sponsored-lifecycle.ts": {
+    "fingerprints": {
+      "2246db4b0e9c9f3ddae0e209": 1,
+      "6dc2b0326214b8920c4b6cae": 1,
+      "7afc32bbad0f6890f243c157": 1,
+      "8edce5a892689fc64c0bc14d": 1,
+      "db9d2e44a1d109e84734c06d": 1,
+      "ff7f118b0456e2f7a7edc489": 1
+    }
+  },
+  "lib/cloud-computer/sponsored-task.ts": {
+    "fingerprints": {
+      "f9642e7af6f4dabe92310658": 1
+    }
+  },
+  "lib/cloud-computer/subagent-browser.ts": {
+    "fingerprints": {
+      "6a06fb5e35530efa4b2c527b": 1,
+      "ceab7710a5eb775cf027f36f": 1
+    }
+  },
+  "lib/cloud-computer/subagents.ts": {
+    "fingerprints": {
+      "125c0d4afd0cef49301bb1f1": 1
+    }
+  },
+  "lib/cloud-computer/suggestions.ts": {
+    "fingerprints": {
+      "5bab7384c726e27a0ac5143e": 1,
+      "62ef58d3a3098df008e46d19": 1,
+      "8d1929cb32aceb3eb68b7a8e": 1,
+      "9285ad1d6a288623dc1e5b49": 1
+    }
+  },
+  "lib/cloud-computer/task-compute-provider.ts": {
+    "fingerprints": {
+      "220a97bc888d95ce2ba87ee4": 1
+    }
+  },
+  "lib/cloud-computer/task-workspace-archive-store.ts": {
+    "fingerprints": {
+      "83e586f9446646568e1a4a65": 1,
+      "c6adb81bbe40d81030b0865d": 1,
+      "cd882591182f5908364df7f3": 1
+    }
+  },
+  "lib/cloud-computer/thread-files.ts": {
+    "fingerprints": {
+      "9427200f777369c9cca1cb1e": 1
+    }
+  },
+  "lib/cloud-computer/thread-lifecycle.ts": {
+    "fingerprints": {
+      "215a072ed9106102f381ea56": 1,
+      "2b21492cc040a79eb6848c50": 1,
+      "5896c4e5a1f296496518cebe": 1,
+      "926407a36a87815972338580": 1,
+      "a38cb9594c12bdee46ad81d2": 1,
+      "a5d6e608612625dec3066946": 1,
+      "b95ad25b08a28a7dc1be5e04": 1
+    }
+  },
+  "lib/cloud-computer/thread-machine-detail.ts": {
+    "fingerprints": {
+      "6a8193a12a4a95a8ea807efe": 1,
+      "bed747c74eee03da7665ffbe": 1
+    }
+  },
+  "lib/cloud-computer/thread-machine-sessions.ts": {
+    "fingerprints": {
+      "9fe603ac42f5619776096894": 1,
+      "b29eb7f221f2c35dc2a82d14": 5
+    }
+  },
+  "lib/cloud-computer/thread-machines.ts": {
+    "fingerprints": {
+      "097f95e667541281a396468a": 1,
+      "1e71b85f016e7fc7e1280091": 1,
+      "20d4fb730b451a766dabf393": 1,
+      "2b596307fe2f7d59a654635a": 1,
+      "2b8fe1c396f45a771aa76b50": 1,
+      "338a37dd8714c2176e908bee": 1,
+      "38ad943fae3437ea2ced88b3": 1,
+      "40319c4a63aac7e45d36ee2e": 1,
+      "429bd5b195d22758da681edc": 1,
+      "45b61ff6a9066ea7fa835312": 1,
+      "4d2cd3d03e5b39101be22ffd": 1,
+      "4e0cda083b0d68287ada4680": 1,
+      "4f8040f52a19f00ecb6ef9e3": 1,
+      "60d29d1ed075e5ce0cefc4ba": 1,
+      "74a777a66c3bc3ec064c8439": 1,
+      "81069cc9a416b94f0c62a6d1": 1,
+      "882dd80ab51bfd563c733df9": 1,
+      "883bcd3bd7840971d6b7247e": 1,
+      "91269ec7e5ebd91ac6ffd620": 3,
+      "94ebd63fa0a2c3d956698a8f": 1,
+      "a1837b31734f6adf67ecb688": 1,
+      "a5610e8ba8582d5c8e540b4c": 1,
+      "aca516214306702e427e8288": 1,
+      "af4768f27edca86c1f3070ac": 1,
+      "b17bcbbff3c8efb0f873dbcd": 1,
+      "b3ce89bbbdbef5421e418008": 1,
+      "b492c189c5bc1aef1b0eb8f2": 1,
+      "c044f7456fff3370b067da5e": 1,
+      "c66344064bab9f34793b5866": 1,
+      "d0705fbc75fdfeff3fcc3f26": 1,
+      "dfdbeb95577de74dce0fda9a": 1,
+      "eb13efea350458c5a93bb3b7": 1,
+      "eb90655c356cef354e1574e9": 1,
+      "f480d67126dd257a6539b546": 1,
+      "f7e79ab5556d6428738a7512": 1
+    }
+  },
+  "lib/cloud-computer/thread-registration.ts": {
+    "fingerprints": {
+      "e249e7413acda8ee769a14f3": 1,
+      "eb09932f462517926e5ac8d3": 4
+    }
+  },
+  "lib/cloud-computer/thread-terminal.ts": {
+    "fingerprints": {
+      "2889eba18363653a5a3a6845": 1
+    }
+  },
+  "lib/cloud-computer/thread-uploads.ts": {
+    "fingerprints": {
+      "07673b029502b92521c9cd91": 1,
+      "7371282aa331fdaacc14aff4": 1
+    }
+  },
+  "lib/cloud-computer/thread-worker-logs.ts": {
+    "fingerprints": {
+      "89bd25b0e9595392fc6a8127": 1
+    }
+  },
+  "lib/cloud-computer/workspace-teardown.ts": {
+    "fingerprints": {
+      "ea13f229f05a5fe0586a109c": 1
+    }
+  },
+  "lib/code-review/auto-merge.ts": {
+    "fingerprints": {
+      "f520eb04a19e694ffbf768fe": 1
+    }
+  },
+  "lib/code-review/automation.ts": {
+    "fingerprints": {
+      "4006ff91cab025eee0927eca": 1
+    }
+  },
+  "lib/code-review/repositories.ts": {
+    "fingerprints": {
+      "4006ff91cab025eee0927eca": 1
+    }
+  },
+  "lib/code-review/request-authority.ts": {
+    "fingerprints": {
+      "4006ff91cab025eee0927eca": 1,
+      "5fd073757e5cbec7bc3289a0": 1
+    }
+  },
+  "lib/coding-workspace/authority.ts": {
+    "fingerprints": {
+      "07188cda1fa628fdc7070048": 1,
+      "0b50f0cdb05c08031d580314": 1,
+      "143ff70c061c27da5b43810c": 1,
+      "32f020e41f40db4149d4ba23": 1,
+      "b63471c3989b73a168129e97": 1,
+      "e942096140c825341e0cd6ae": 1
+    }
+  },
+  "lib/coding-workspace/diff/agent-delivery.ts": {
+    "fingerprints": {
+      "2ab18d630ceb4998fe3d3ac1": 1,
+      "2cfd17f9141b9290b6ff6c06": 1,
+      "65bf6e8eafb70817a4152fd9": 1
+    }
+  },
+  "lib/coding-workspace/diff/authority.ts": {
+    "fingerprints": {
+      "30e9b2cdbb5b92d7b3d819aa": 1,
+      "467e47fc7e290dec0dbb843a": 1
+    }
+  },
+  "lib/coding-workspace/diff/feedback-brief.ts": {
+    "fingerprints": {
+      "0a950642df12069430281322": 1,
+      "22147c011c08928f43cee3be": 1
+    }
+  },
+  "lib/coding-workspace/diff/feedback-continuation.ts": {
+    "fingerprints": {
+      "bc4412abc8965862d7586059": 1,
+      "e731681ba767057fe6090404": 1
+    }
+  },
+  "lib/coding-workspace/diff/feedback-factory.ts": {
+    "fingerprints": {
+      "a674d914e8964011a4ea31a5": 1
+    }
+  },
+  "lib/coding-workspace/diff/github.ts": {
+    "fingerprints": {
+      "3b18356afc5bf529682403e7": 1,
+      "ee6f9c0edd22759ad0ef88d4": 1
+    }
+  },
+  "lib/coding-workspace/diff/service.ts": {
+    "fingerprints": {
+      "40756e367c90d28776439993": 1
+    }
+  },
+  "lib/coding-workspace/git/restore.ts": {
+    "fingerprints": {
+      "e029fbd3416fd664499ea0de": 1
+    }
+  },
+  "lib/coding-workspace/git/service.ts": {
+    "fingerprints": {
+      "b9d7ca4ccdbe3799d64d569b": 1
+    }
+  },
+  "lib/coding-workspace/identity.ts": {
+    "fingerprints": {
+      "b6899ecef60b90814ca319f1": 1,
+      "cd6695db14f4b47dbdef494b": 1
+    }
+  },
+  "lib/coding-workspace/review-authority.ts": {
+    "fingerprints": {
+      "a457b5f27721e7126a3cadd1": 4
+    }
+  },
+  "lib/coding-workspace/review-machine.ts": {
+    "fingerprints": {
+      "40a75d6f457e11a0c5380730": 1,
+      "6d6035442aea0b639dda2fdf": 1,
+      "dd7083b436bd9aa261e2c3ce": 1,
+      "e942096140c825341e0cd6ae": 1
+    }
+  },
+  "lib/coding-workspace/submit.ts": {
+    "fingerprints": {
+      "143ff70c061c27da5b43810c": 1,
+      "14cd4bb5cbd7c86dfcba7771": 1,
+      "4e0cda083b0d68287ada4680": 1,
+      "8c25dd7133d6aab343110a5c": 1
+    }
+  },
+  "lib/coding-workspace/task-review/read.ts": {
+    "fingerprints": {
+      "7f00fe679ef8be4364e57838": 1
+    }
+  },
+  "lib/coding-workspace/task-review/summaries.ts": {
+    "fingerprints": {
+      "fb1e707ef3a312b9c5330fa6": 1
+    }
+  },
+  "lib/coding-workspace/task-review/summary-selection.ts": {
+    "fingerprints": {
+      "9887d167251d78cd0c5a5368": 1
+    }
+  },
+  "lib/computer/auto-runtime.ts": {
+    "fingerprints": {
+      "26875575d99cf21d0f3729c8": 1,
+      "a548392c1a5eed7e02695f5e": 1,
+      "edcc5b348487f3f94ed58b08": 1
+    }
+  },
+  "lib/computer/bot-runtime-records.ts": {
+    "fingerprints": {
+      "c5aecc221677376417fc03c5": 1
+    }
+  },
+  "lib/computer/bot-runtime.ts": {
+    "fingerprints": {
+      "8c7b5552207c6da46d227c40": 1
+    }
+  },
+  "lib/computer/claim.ts": {
+    "fingerprints": {
+      "23a08a1e444a49477ea30535": 1,
+      "35d7858fde6293ab2d82618a": 1,
+      "371b09eaa90b8a93785edc9c": 1,
+      "4fafac534272900efba0c508": 1,
+      "533cd8ca14a030b1c498f1e7": 1,
+      "ca3f086c1140fed12d20b1db": 2,
+      "d5a3de1ba3f6d5cb4414df75": 1
+    }
+  },
+  "lib/computer/client.ts": {
+    "fingerprints": {
+      "611848b5a9303b3dce39f53f": 1
+    }
+  },
+  "lib/computer/cloud-device.ts": {
+    "fingerprints": {
+      "1e3e08c48934506d749bc0cf": 1
+    }
+  },
+  "lib/computer/cloud-task-target.ts": {
+    "fingerprints": {
+      "16bd5f34ba54e1445328b4e4": 1,
+      "8b49dea9cc60d9f6a73306f3": 1
+    }
+  },
+  "lib/computer/provision.ts": {
+    "fingerprints": {
+      "edb736e31e547574d2730578": 1
+    }
+  },
+  "lib/computer/queue-run.ts": {
+    "fingerprints": {
+      "758df5cdc1fe9c602d048764": 1,
+      "9887a17813aac4efe4b9bb4c": 1,
+      "9a0bca80762a1567eec55665": 1,
+      "a7e991ff2beaaad24a00cfc0": 1,
+      "dc95da7950caf0318817ae3b": 1
+    }
+  },
+  "lib/computer/run-binding.ts": {
+    "fingerprints": {
+      "baa9cbb90423e0ebc9ef1e88": 1,
+      "eb042e36b5631e606efe5117": 1
+    }
+  },
+  "lib/computer/run-model.ts": {
+    "fingerprints": {
+      "44761633961b07a29e18d872": 1,
+      "a6d29e5d5732291e4a9fe5ca": 1
+    }
+  },
+  "lib/computer/store.ts": {
+    "fingerprints": {
+      "27fe9a9cac6083a63b2e5311": 1,
+      "4f58e76cadbf3debf59eaa0b": 1,
+      "66eaf7f614ea0ebac52e817d": 1,
+      "674c432d45482c783846d3f3": 1,
+      "6cbab2786de2189fa792eb48": 1,
+      "9defa061c87417d5c995c17f": 1,
+      "c9d79331b6c36fb11a296ea7": 1,
+      "f00aaf8bfad568c42b041759": 1
+    }
+  },
+  "lib/computer/task-runtime.ts": {
+    "fingerprints": {
+      "10ebd8f064a5048fc5dd9430": 1
+    }
+  },
+  "lib/context-usage.ts": {
+    "fingerprints": {
+      "a245ada7167f7f4bd3da03a6": 2
+    }
+  },
+  "lib/conversation-organization.ts": {
+    "fingerprints": {
+      "7c2e614b7b7bb3c25a67ae88": 1,
+      "7ddba15fab8001d627ebe89e": 1,
+      "8a7258fb18d672d37d643820": 1
+    }
+  },
+  "lib/conversation-reads-store.ts": {
+    "fingerprints": {
+      "16db4021cccb2ab980f3460d": 1,
+      "1c71dbb8ee750d1c29195c21": 1,
+      "b6b0dda39670aaad4584c463": 1,
+      "ed153de4603d21f03826b2f7": 1
+    }
+  },
+  "lib/coordinator/chat-poll.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 5
+    }
+  },
+  "lib/coordinator/context.ts": {
+    "fingerprints": {
+      "506b969230d37fe72f8f364d": 1
+    }
+  },
+  "lib/coordinator/coordinator-bot.ts": {
+    "fingerprints": {
+      "54b3ce664532d7e33a9eba02": 1,
+      "a447a387bdbde79b5fed9cfd": 1,
+      "a8b3d465a34dc5fe7f2d1ddc": 1,
+      "b6621f848605b5b99cdffee4": 1,
+      "d2ef3824a779fbf63e5d7a66": 1,
+      "e6cb6b78b90bdd3de09d49d8": 1,
+      "fc18cedc3f39bd7e9546643f": 1
+    }
+  },
+  "lib/coordinator/github-context.ts": {
+    "fingerprints": {
+      "cef1149256cb0023a7826464": 1
+    }
+  },
+  "lib/coordinator/group-factory.ts": {
+    "fingerprints": {
+      "3b2c76d763502aad0489c7a0": 1,
+      "c4c3d26264e2ab334ecf8ace": 1,
+      "eb9bb098e574439e24346a46": 1,
+      "ee46b3db3233291f94b55f8e": 1
+    }
+  },
+  "lib/coordinator/group-member-catalog.ts": {
+    "fingerprints": {
+      "27f44fa18c3e3767c231c7f0": 1
+    }
+  },
+  "lib/coordinator/group-runtime.ts": {
+    "fingerprints": {
+      "4006ff91cab025eee0927eca": 1
+    }
+  },
+  "lib/coordinator/group-turns.ts": {
+    "fingerprints": {
+      "81804e556973531ef4b0132a": 1,
+      "9dbc4941a194388bc47843a5": 1,
+      "a17dc79fcdd903692e852bb0": 1,
+      "b765bdd531697fe613717bb9": 1
+    }
+  },
+  "lib/coordinator/issue-team.ts": {
+    "fingerprints": {
+      "f5912f58a6ed2828c7cc263a": 2
+    }
+  },
+  "lib/coordinator/repository-resolution.ts": {
+    "fingerprints": {
+      "411707ba4ed497ebabce0b9e": 1,
+      "a0216b5865e57477f68f1474": 1,
+      "d38acfe1c6137e58432ed690": 4
+    }
+  },
+  "lib/coordinator/run-completion-delivery.ts": {
+    "fingerprints": {
+      "8d1929cb32aceb3eb68b7a8e": 1,
+      "e80574cff310fd9045a22029": 1
+    }
+  },
+  "lib/coordinator/store.ts": {
+    "fingerprints": {
+      "40e6c86d92c7ad607a0161d8": 1,
+      "83d9b06a257da648d88e62af": 1,
+      "843716dae5daadff44dfa14b": 1,
+      "93aa2c63e34691dea46dd424": 1
+    }
+  },
+  "lib/coordinator/telegram-replies.ts": {
+    "fingerprints": {
+      "a4c459a2dad3dc4726486045": 1
+    }
+  },
+  "lib/coordinator/tool-detail.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "lib/coordinator/turn-revisions.ts": {
+    "fingerprints": {
+      "0599f2398d35023becfe4b17": 1
+    }
+  },
+  "lib/coordinator/wake.ts": {
+    "fingerprints": {
+      "3e59243e2bc4907b33bf8684": 1
+    }
+  },
+  "lib/credentials/observed-cdp-db.fixture.mjs": {
+    "fingerprints": {
+      "3cca0743bad56154d33cbc11": 1,
+      "a756f61160b2218f17cd01f6": 1
+    }
+  },
+  "lib/credentials/route.ts": {
+    "fingerprints": {
+      "c6af1ecf1db8650743bc6dd9": 1
+    }
+  },
+  "lib/credentials/store.ts": {
+    "fingerprints": {
+      "125c0d4afd0cef49301bb1f1": 1,
+      "5a2b8273eaa47ec2a4793ad7": 1
+    }
+  },
+  "lib/db/schema.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "0f50505ce224077f07404b3e": 1,
+      "10b8ecc0d7ffa69355fc2ad9": 1,
+      "47203311ab42d8329782297c": 1,
+      "4df6f44c825ba2401aca4c58": 1,
+      "56b177fb8e450264205eb110": 1,
+      "83d9b06a257da648d88e62af": 1,
+      "a96478a5ee1eb33cab82cd0c": 1,
+      "adf127669440d6bef53bb951": 1
+    }
+  },
+  "lib/demo-device-cleanup.ts": {
+    "fingerprints": {
+      "2f3a848b95653ceccc503a05": 1,
+      "bce429bfbbe24b39ff1b18a0": 1
+    }
+  },
+  "lib/desktop-rpc/read-batch-contract.ts": {
+    "fingerprints": {
+      "79a950fce4598ae672b6760b": 1,
+      "c9d87d070f486bc447ddf8d1": 3
+    }
+  },
+  "lib/desktop-rpc/registry.ts": {
+    "fingerprints": {
+      "00fc8e9a3e20e17db9495979": 1,
+      "0ae6d7dc2f09f935c49e691e": 1,
+      "0bc2937e00d8b406a9c29088": 1,
+      "1055c59189a61bdc41df33a9": 1,
+      "121c3655b7310a36691e538c": 1,
+      "14a30700709c1977715360cb": 1,
+      "14d77c789e432f91c7d881dd": 1,
+      "1c0527202cc69d811c27c75e": 1,
+      "1d22b02582622d99f58418ee": 1,
+      "23ddaed3dd8ac7a5fd964411": 1,
+      "3230388526622c8fa4973fa2": 1,
+      "47eeef69a409adc5f072cc73": 1,
+      "48bcd39dc8fca0b3877ac421": 1,
+      "4be149561c42114942fca7c3": 1,
+      "4daf90368625040313124513": 1,
+      "5051ba4f147addfc59a0b73b": 1,
+      "61dd5ab67df72e733f7918ca": 1,
+      "6a7ee12d3395b6ba8713b4d2": 1,
+      "6dbe1d461e46c90c8411cc2c": 1,
+      "72b78a8398050d7368abfff4": 1,
+      "79a950fce4598ae672b6760b": 1,
+      "8a80a2abc0eabd62246b6a54": 1,
+      "8fb3ebc996cd702995539bd9": 1,
+      "943fd3deafd875af60227102": 1,
+      "9eda3da2a03029d79da61a83": 1,
+      "9f381e3554ee6396a6db8063": 1,
+      "a657e8eb9fb03d190dd878c2": 1,
+      "a8e877013bfdd408224a4fab": 1,
+      "ac019c67659d3548d7fd1ea6": 1,
+      "b1007928213dfdd769fd831b": 1,
+      "b40e36f2fc3eacc59b6ea770": 1,
+      "b85583b93585b92ff54bc7b2": 1,
+      "bb5ae9b8137a61f665d32843": 1,
+      "bd05732fc5305e9580641413": 1,
+      "be4fb8fb6d5bad2ea8f7f24a": 1,
+      "c001e47603b8943d209c8af6": 1,
+      "c7b53519590b60495c52d3f3": 1,
+      "c9d87d070f486bc447ddf8d1": 1,
+      "c9ffb8926f4228eccb734cf4": 1,
+      "d87d9d8e2e804f433d3908c3": 1,
+      "dae12c1eafad30ccb4740e94": 1,
+      "db3916bae5062fcaacd865e3": 1,
+      "decb74b2f251c760e2a2268e": 1,
+      "e0c43a87cd50903bfc632c2f": 1,
+      "ebaf9b4ca2eca3a41addf7de": 1,
+      "f4e42697f85d0ff777431bfc": 1,
+      "f594a0ac0176f5e664861abe": 1,
+      "fd4042c103d9faa4c2e683eb": 1
+    }
+  },
+  "lib/desktop-rpc/schemas.ts": {
+    "fingerprints": {
+      "00fc8e9a3e20e17db9495979": 1,
+      "0ae6d7dc2f09f935c49e691e": 1,
+      "0bc2937e00d8b406a9c29088": 1,
+      "1055c59189a61bdc41df33a9": 1,
+      "121c3655b7310a36691e538c": 1,
+      "14a30700709c1977715360cb": 1,
+      "14d77c789e432f91c7d881dd": 1,
+      "1c0527202cc69d811c27c75e": 1,
+      "1d22b02582622d99f58418ee": 1,
+      "23ddaed3dd8ac7a5fd964411": 1,
+      "2c8c3a7d7d593ea016ddfc4b": 1,
+      "3230388526622c8fa4973fa2": 1,
+      "47eeef69a409adc5f072cc73": 1,
+      "48bcd39dc8fca0b3877ac421": 1,
+      "4be149561c42114942fca7c3": 1,
+      "4daf90368625040313124513": 1,
+      "5051ba4f147addfc59a0b73b": 1,
+      "61dd5ab67df72e733f7918ca": 1,
+      "6a7ee12d3395b6ba8713b4d2": 1,
+      "6dbe1d461e46c90c8411cc2c": 1,
+      "72b78a8398050d7368abfff4": 1,
+      "79a950fce4598ae672b6760b": 1,
+      "8a80a2abc0eabd62246b6a54": 1,
+      "8fb3ebc996cd702995539bd9": 1,
+      "943fd3deafd875af60227102": 1,
+      "9eda3da2a03029d79da61a83": 1,
+      "9f381e3554ee6396a6db8063": 1,
+      "a657e8eb9fb03d190dd878c2": 1,
+      "a8e877013bfdd408224a4fab": 1,
+      "ac019c67659d3548d7fd1ea6": 1,
+      "b1007928213dfdd769fd831b": 1,
+      "b40e36f2fc3eacc59b6ea770": 1,
+      "b85583b93585b92ff54bc7b2": 1,
+      "bd05732fc5305e9580641413": 1,
+      "be4fb8fb6d5bad2ea8f7f24a": 1,
+      "c001e47603b8943d209c8af6": 1,
+      "c7b53519590b60495c52d3f3": 1,
+      "c9d87d070f486bc447ddf8d1": 1,
+      "c9ffb8926f4228eccb734cf4": 1,
+      "dae12c1eafad30ccb4740e94": 1,
+      "db3916bae5062fcaacd865e3": 1,
+      "decb74b2f251c760e2a2268e": 1,
+      "ebaf9b4ca2eca3a41addf7de": 1,
+      "f4e42697f85d0ff777431bfc": 1,
+      "f594a0ac0176f5e664861abe": 1,
+      "fd4042c103d9faa4c2e683eb": 1
+    }
+  },
+  "lib/device-gateway-notify.ts": {
+    "fingerprints": {
+      "452e09c2ce21c34de92e3d4d": 1,
+      "6c9eb45e55a3cec3087ca1a7": 1
+    }
+  },
+  "lib/device-link.ts": {
+    "fingerprints": {
+      "0abb189e96ee789408b91a3d": 1,
+      "547841fb412bc56b0be8b164": 1,
+      "5c446c7e45058d239a957d6a": 1,
+      "d24fbb0f865f19de3bf2b506": 1,
+      "e64e79f289bea50e2c6b9915": 1
+    }
+  },
+  "lib/device-mailbox-notices.ts": {
+    "fingerprints": {
+      "2e06c22c5e09989b0b00925e": 1,
+      "9717ba5f0920627e7b2d03f2": 1
+    }
+  },
+  "lib/device-removal.ts": {
+    "fingerprints": {
+      "b95146b607c9fccba061ee44": 1
+    }
+  },
+  "lib/device-revocation.ts": {
+    "fingerprints": {
+      "01979946bd4c4a5ed8bcd14f": 1,
+      "7badaaaaa02830e8987f5cf4": 1,
+      "d0102917887b0342036c5756": 1
+    }
+  },
+  "lib/device-session.ts": {
+    "fingerprints": {
+      "83ddcdd0e8e4af1c9ac09d57": 1,
+      "86b1e2a3083038b3fce371bf": 1
+    }
+  },
+  "lib/dispatch-target.ts": {
+    "fingerprints": {
+      "87e985cf09c9a7ab538d2d53": 1
+    }
+  },
+  "lib/drive/blobs.ts": {
+    "fingerprints": {
+      "c6adb81bbe40d81030b0865d": 1
+    }
+  },
+  "lib/enterprise/access.ts": {
+    "fingerprints": {
+      "880c08263f158afd7e548008": 1,
+      "c28f1059e84292f17dca2910": 1
+    }
+  },
+  "lib/enterprise/execution-authority.ts": {
+    "fingerprints": {
+      "141d8a075d86568b7af32213": 1,
+      "461a50090c431f1498d1fc7d": 1
+    }
+  },
+  "lib/enterprise/lifecycle.ts": {
+    "fingerprints": {
+      "cc8ba1ef17c400c810051e4b": 1
+    }
+  },
+  "lib/eve/factory/adapter.ts": {
+    "fingerprints": {
+      "2b7e2b5b9611ee6181192afc": 1,
+      "2ff62505bb6a77b0a91aac96": 1,
+      "75d208598467f72dd8829a83": 1,
+      "bcc6e6bb26e07cc599cfd186": 1,
+      "f8d0cfffe038b520df9116ad": 1,
+      "fb6031ff697d74c9bebcc068": 1
+    }
+  },
+  "lib/eve/factory/channel.ts": {
+    "fingerprints": {
+      "707d0dfb04ad7de0ac2abd3a": 1,
+      "96ad18000a3db71bf27dd74b": 1
+    }
+  },
+  "lib/eve/factory/sandbox.ts": {
+    "fingerprints": {
+      "a9d3fa1dc02064f9edfbac3e": 1
+    }
+  },
+  "lib/eve/history.ts": {
+    "fingerprints": {
+      "95eb44ffa96bbd741b12a241": 1
+    }
+  },
+  "lib/eve/outcome-delivery.ts": {
+    "fingerprints": {
+      "dfe5004d218ce029203735c8": 1
+    }
+  },
+  "lib/eve/retry-source.ts": {
+    "fingerprints": {
+      "51234d1f1acbe74f34385332": 1,
+      "cc0b96419ba3b8e97396178d": 1
+    }
+  },
+  "lib/eve/retry.ts": {
+    "fingerprints": {
+      "8341bf0fedc5f3c88e6c8fa1": 1,
+      "8d1929cb32aceb3eb68b7a8e": 1
+    }
+  },
+  "lib/eve/runtime.ts": {
+    "fingerprints": {
+      "08e766b1b8c245ff40ed87f8": 1
+    }
+  },
+  "lib/eve/scheduled-read.ts": {
+    "fingerprints": {
+      "511ccf66bfa4b7711684afd3": 1
+    }
+  },
+  "lib/eve/scope.ts": {
+    "fingerprints": {
+      "92a8438d9b3ffc4c66639d35": 1
+    }
+  },
+  "lib/eve/settlement.ts": {
+    "fingerprints": {
+      "75c2fbaf5db9ee0302b90cdc": 1
+    }
+  },
+  "lib/eve/submission.ts": {
+    "fingerprints": {
+      "0599f2398d35023becfe4b17": 1
+    }
+  },
+  "lib/execution-identity.ts": {
+    "fingerprints": {
+      "307b63a839ed0e94861e8467": 1,
+      "5c77790400ffbaf8c8dac854": 1,
+      "7e0141497072c2c2a657dba8": 1
+    }
+  },
+  "lib/execution-settings.ts": {
+    "fingerprints": {
+      "031d5bc4e49b0c90eeab9877": 1,
+      "10ebd8f064a5048fc5dd9430": 1,
+      "89b08f76e29849e968cae36a": 1,
+      "d3f331891b85c9bb8e912430": 1,
+      "e9ab4e58bfc67333343e4d6f": 1,
+      "f5912f58a6ed2828c7cc263a": 1
+    }
+  },
+  "lib/factory/acceptance-report.ts": {
+    "fingerprints": {
+      "1645ea749e4ead13986c21a7": 1,
+      "3b5ac317dc69b00cc5dd20f7": 1,
+      "7585a5d3b8a2265445506f27": 1,
+      "9fda6ed3ac6fdbc2aac1b45d": 1,
+      "a02bce99211bb890431daba4": 1,
+      "e0e7fbfd949afe6260b11ec9": 1,
+      "ead1dcf5ecd7a2d4b57b9537": 1
+    }
+  },
+  "lib/factory/activity-artifacts.ts": {
+    "fingerprints": {
+      "6963ce72f47a9388e752c1bd": 1
+    }
+  },
+  "lib/factory/activity-live.ts": {
+    "fingerprints": {
+      "8ad92e6567380eb0449c2b17": 1
+    }
+  },
+  "lib/factory/activity.ts": {
+    "fingerprints": {
+      "42d60e959f9a93b8239f8cf6": 1,
+      "7e339ab6df1764d35fac9ab5": 1,
+      "90834667a0d1af78a937953e": 1,
+      "f7bc55ef6a6e7978cce3be34": 1
+    }
+  },
+  "lib/factory/automatic-dispatch.ts": {
+    "fingerprints": {
+      "1981efe006ce0f5f7411c90a": 3,
+      "59f1ea05b44320673b582752": 1,
+      "65815f688a833a485a9699a9": 1,
+      "70dcc0725898df5931af89ff": 1,
+      "bc4412abc8965862d7586059": 1,
+      "cb706dacd4a91b1583987a2d": 1
+    }
+  },
+  "lib/factory/background-workspace.ts": {
+    "fingerprints": {
+      "24b39a30792b3dc831f058c3": 1,
+      "49c77baa1c0a7b7de9a550be": 1,
+      "85cc85d1ade9d7d62a170923": 1,
+      "f5912f58a6ed2828c7cc263a": 1
+    }
+  },
+  "lib/factory/candidate-recheck.ts": {
+    "fingerprints": {
+      "cd9d721ef05011a116485de0": 1
+    }
+  },
+  "lib/factory/check-independence.ts": {
+    "fingerprints": {
+      "260f4f6d4b9ad59887bf2c62": 1
+    }
+  },
+  "lib/factory/check-recovery-evidence.ts": {
+    "fingerprints": {
+      "4b6e71426ea2c2654c10cde6": 1,
+      "f007138f3184b4977ff5078f": 1
+    }
+  },
+  "lib/factory/check-start-recovery.ts": {
+    "fingerprints": {
+      "963a02276fcdbc93d3bb2f3d": 1,
+      "b025233162f04c4de9cb734c": 1
+    }
+  },
+  "lib/factory/checks.ts": {
+    "fingerprints": {
+      "1dd8268deb730b4b1f61e560": 1,
+      "1f9d16de1347075130810a08": 2,
+      "7dbc4b74417dc27bcc34b34a": 1,
+      "adb05b6e501476ad44dcf2b1": 1,
+      "b2fef9af001980c166f05db3": 1,
+      "d3f6ac107951226691d36b7a": 1,
+      "ddefa418254f16a09d6abd3a": 1,
+      "df24e59f08fd7b0dccb81f50": 1,
+      "e7f2f98ef1a0371d44de4b8f": 1,
+      "f007138f3184b4977ff5078f": 1,
+      "f65a70606c450efcd0851754": 1
+    }
+  },
+  "lib/factory/claim.ts": {
+    "fingerprints": {
+      "23fca4935f5041a523c7c648": 1,
+      "45398b679abe06d2fe73d9af": 1
+    }
+  },
+  "lib/factory/cloud-stage-handoff.ts": {
+    "fingerprints": {
+      "22dbcfebd39a07f025d321ad": 1,
+      "37c8a2f36f330ff5f6a7bcd0": 1,
+      "5490a650a1a1da43ee18196d": 1,
+      "58426d62accd2f966754aa70": 1
+    }
+  },
+  "lib/factory/deliverable-recovery.ts": {
+    "fingerprints": {
+      "816aa366cb0d3daeab8f1166": 1
+    }
+  },
+  "lib/factory/deliverable-snapshot.ts": {
+    "fingerprints": {
+      "5c2d41f508e2c227feba31f8": 1,
+      "d8d78d453b2dd54daf2f6de3": 1
+    }
+  },
+  "lib/factory/dispatch-recovery.ts": {
+    "fingerprints": {
+      "832e8cde0be22a37f3cec22c": 1,
+      "9ab5f2ca202debc6d4f684ab": 1,
+      "bc0fbf09b2e23db93e7e4b15": 3
+    }
+  },
+  "lib/factory/dispatch.ts": {
+    "fingerprints": {
+      "00fe59d582f08ac6d77f4d5a": 1,
+      "0b1cb460ff302c26c7e11008": 1,
+      "23fca4935f5041a523c7c648": 1,
+      "2745ddcba69e653798684be9": 1,
+      "8844b2cf88031860b6e64de7": 1,
+      "d1d2cf366d92ac83a5dc1568": 2,
+      "fe9bb8a7bc2402ad019ddcd0": 2
+    }
+  },
+  "lib/factory/evidence-folder-index.ts": {
+    "fingerprints": {
+      "664e744b02f9b231aa67ca08": 1
+    }
+  },
+  "lib/factory/evidence.ts": {
+    "fingerprints": {
+      "47957618d6aabcb2873b108c": 1,
+      "54d50d68205d3536c14ef124": 1,
+      "65c4bc147118628ed4b067ee": 1,
+      "9eabee8dd963ec7d5805587a": 1,
+      "9f57d1bacabe599a1fae9786": 1,
+      "e1d7c825b11e90fe3699d721": 1
+    }
+  },
+  "lib/factory/execution-kind.ts": {
+    "fingerprints": {
+      "96db393683f0718c33379b25": 1
+    }
+  },
+  "lib/factory/execution-view.ts": {
+    "fingerprints": {
+      "d1c2d748f85ecadafd0fb0dd": 1
+    }
+  },
+  "lib/factory/handoff.ts": {
+    "fingerprints": {
+      "0766ad5879ff897efbe3a41b": 1,
+      "57073cfc7846036d2472621a": 1
+    }
+  },
+  "lib/factory/inherited-command-observations.ts": {
+    "fingerprints": {
+      "af168e75b4ddc49eb3952b6c": 1
+    }
+  },
+  "lib/factory/lifecycle.db-cases.ts": {
+    "fingerprints": {
+      "0bee2f4b6b32eddd7d430aa4": 1,
+      "0c489b1190cc26d36c03a5de": 1,
+      "0cd6233a3add0193e332d29d": 1,
+      "0f3092861ebcb28469a5f510": 1,
+      "12c2a65113432d8d28987544": 1,
+      "19b920e33164104781b89ed3": 1,
+      "1d2532d5b464e805981d5abe": 1,
+      "271ea6572fa3aaa2a7dae412": 1,
+      "2c56a82814decf8915d2371b": 1,
+      "476636e9ee329bed84568d8e": 1,
+      "4e631e029a2bb0cda4f24124": 1,
+      "553fe83e4e01730ba8bf576b": 1,
+      "573930838a51994e254c517e": 1,
+      "7d8caa49cb1954bf048ac5ef": 2,
+      "9e005b157f4952d6a29c8575": 1,
+      "a5c912d7076cee1203c5ef81": 1,
+      "b1583160ee07d64fc14b6fbf": 1,
+      "c18e8d5b0dc6779ae99cbaf5": 1,
+      "d4b53cb15f9e60c86feeebbb": 4,
+      "d55720a8ee7ed818071b502b": 1,
+      "dc16f9b6c534d2eb25848a4b": 1,
+      "e8f7c4ec807d3c713014a662": 1,
+      "ebc9eef57a6008a5b01fbba0": 1,
+      "fb6031ff697d74c9bebcc068": 2,
+      "fdacc355d17cbe03087e0a2e": 1
+    }
+  },
+  "lib/factory/merge.ts": {
+    "fingerprints": {
+      "113d0d5bb2292357000ff53e": 1,
+      "5ebe29542a1b626c894e19b5": 1,
+      "d7a9e9bf05163b8be1a7870a": 1
+    }
+  },
+  "lib/factory/monitor-dispatch.ts": {
+    "fingerprints": {
+      "6b414d1792e047d36a9b0c78": 1,
+      "df24e59f08fd7b0dccb81f50": 1
+    }
+  },
+  "lib/factory/monitor-evidence.ts": {
+    "fingerprints": {
+      "7385584a746d386021692207": 1
+    }
+  },
+  "lib/factory/monitor-incidents.ts": {
+    "fingerprints": {
+      "41b93d13589169bc958c838e": 1,
+      "687db979368157fabbcd0237": 1
+    }
+  },
+  "lib/factory/monitor-issue-links.ts": {
+    "fingerprints": {
+      "533096d545da19023b01953e": 1,
+      "bb4a44a9d5b349ac243e6863": 1,
+      "c2fde4e3116012349a8f7d67": 1
+    }
+  },
+  "lib/factory/monitor-lifecycle.ts": {
+    "fingerprints": {
+      "79a9cc1cab32c1b4d7ef09b3": 1,
+      "aefd3fc98cb8ed73a4679cd2": 1,
+      "c1a03e1b306b6db9934c15d4": 1
+    }
+  },
+  "lib/factory/monitor-probe.ts": {
+    "fingerprints": {
+      "f007138f3184b4977ff5078f": 1
+    }
+  },
+  "lib/factory/monitor.ts": {
+    "fingerprints": {
+      "074622cf1c4b78042cd193ca": 1,
+      "1c18e4fe11e4377931b60d71": 1,
+      "5ebe29542a1b626c894e19b5": 1,
+      "8985f1f267018ec50f5a4391": 1,
+      "fa45457cb807dcdcd776d578": 1
+    }
+  },
+  "lib/factory/prior-review-observations.ts": {
+    "fingerprints": {
+      "9f19d3f633005363c1b69341": 1
+    }
+  },
+  "lib/factory/profile-admission.ts": {
+    "fingerprints": {
+      "3df7c344172be7c263e446f6": 1,
+      "6b10a27b16e70f7de2ac6cb8": 1,
+      "73ab8f72e5d8e56a7258ba9e": 1,
+      "83fbd701bb4dcda7681a9d48": 1,
+      "982eceb3f52b23cb7402683e": 1
+    }
+  },
+  "lib/factory/profile-watchdog.ts": {
+    "fingerprints": {
+      "8a64aad1d97cab3304eb9c0a": 1,
+      "982eceb3f52b23cb7402683e": 1
+    }
+  },
+  "lib/factory/public-flow.ts": {
+    "fingerprints": {
+      "97e2580417cf9b1715e83b74": 2,
+      "f1b365e6b395150f6d7af5ed": 1
+    }
+  },
+  "lib/factory/questions/execution-continuation.ts": {
+    "fingerprints": {
+      "93a35a8c028ff069e101ee8b": 1,
+      "b0378e42a3031db8a1d2e984": 1,
+      "c7c2fd8d1e7ca4db24e003e5": 1
+    }
+  },
+  "lib/factory/questions/queue-continuation.ts": {
+    "fingerprints": {
+      "1993bae5f8ca8e3818b962a8": 1
+    }
+  },
+  "lib/factory/questions/queue-local-continuation.ts": {
+    "fingerprints": {
+      "0515af1c1344e61aef6d3569": 1
+    }
+  },
+  "lib/factory/questions/retry.ts": {
+    "fingerprints": {
+      "5ed60bdb88f77a73fb9e8969": 1
+    }
+  },
+  "lib/factory/questions/store.ts": {
+    "fingerprints": {
+      "0527cffdc290460f4de57434": 1,
+      "2053d6d16959a356515fe0ac": 1,
+      "2ddbcf5ad7437f8824c28d17": 1,
+      "33b0b87c68e4f7b395203063": 1,
+      "50fbfe40765687e7ae5f4a95": 1,
+      "71adbd403b9a5dd3d9b2ed5f": 1,
+      "91269ec7e5ebd91ac6ffd620": 2,
+      "982eceb3f52b23cb7402683e": 1,
+      "e13f540f2c6994c5cf7eb300": 1,
+      "ed55bc74beac259264fba6a3": 1,
+      "f007138f3184b4977ff5078f": 3
+    }
+  },
+  "lib/factory/questions/wake.ts": {
+    "fingerprints": {
+      "268d6dd87b861bbca35d9a15": 1,
+      "c7d97f54feaae5deae6122ad": 1,
+      "ed055263f48790186ad94a5f": 1
+    }
+  },
+  "lib/factory/queue-local.ts": {
+    "fingerprints": {
+      "5f81ab21973644d3c6d68f29": 1,
+      "8db08684b8d22a66ff83984c": 1
+    }
+  },
+  "lib/factory/reconcile-check.ts": {
+    "fingerprints": {
+      "51942e8525d02c15d9a185df": 1
+    }
+  },
+  "lib/factory/reconcile-pending.ts": {
+    "fingerprints": {
+      "1e5e6c72d796e4e95c13a307": 3,
+      "f39b40eb50789139c348c50c": 1
+    }
+  },
+  "lib/factory/reconcile.ts": {
+    "fingerprints": {
+      "4342dbc7d72e53fea5f6c759": 1,
+      "6466f208a8ab5e6d54ba5221": 1,
+      "7ab87acf968b451226b3cc97": 1,
+      "de30aa7c8ee5ace29fa2dfaf": 1
+    }
+  },
+  "lib/factory/repository-selection.ts": {
+    "fingerprints": {
+      "6f5d08b79b78a824fb981f28": 1,
+      "bc4412abc8965862d7586059": 1,
+      "d65a548d1426c86ed15720f4": 1
+    }
+  },
+  "lib/factory/request-epoch.ts": {
+    "fingerprints": {
+      "3642ee3c80bbc1060d39befe": 1,
+      "3938c165db1ee1f53234a952": 1,
+      "3d66373c2970e09202adb9c7": 1,
+      "62649a6586110b252218c10f": 1,
+      "6aad7fa87d8afce3e2c88171": 1,
+      "87d454add47e20101934d1d2": 1,
+      "8acd6838684fff914b634ddd": 1
+    }
+  },
+  "lib/factory/resumed-command-observations.ts": {
+    "fingerprints": {
+      "f6572bc5663a64742c87a331": 1
+    }
+  },
+  "lib/factory/run-scope.ts": {
+    "fingerprints": {
+      "91486a69e83ce431211f3391": 1
+    }
+  },
+  "lib/factory/runtime.ts": {
+    "fingerprints": {
+      "00fe59d582f08ac6d77f4d5a": 1,
+      "0b1cb460ff302c26c7e11008": 1,
+      "fb6031ff697d74c9bebcc068": 1
+    }
+  },
+  "lib/factory/server.ts": {
+    "fingerprints": {
+      "0f27039ad45ba7c650a35eb1": 1,
+      "16df94fe8971eea0fb626dcd": 1,
+      "a9fce59eea8451fd6e502f50": 1
+    }
+  },
+  "lib/factory/spec-approval.ts": {
+    "fingerprints": {
+      "eecca99d6bcf28fbd819712b": 1
+    }
+  },
+  "lib/factory/spec-artifact-backfill.ts": {
+    "fingerprints": {
+      "739d695a73b059634d6b0c78": 1
+    }
+  },
+  "lib/factory/spec-artifact.ts": {
+    "fingerprints": {
+      "1645ea749e4ead13986c21a7": 1,
+      "305d850388e2d7a6295f5568": 1,
+      "70a29e29e877e392e14fce0a": 1,
+      "b68d9d91225fbe7455ed3a49": 1,
+      "e494927e98574e72b9685954": 1,
+      "ead1dcf5ecd7a2d4b57b9537": 1,
+      "f1330ae593c6f105c7595379": 1
+    }
+  },
+  "lib/factory/stage-progress.ts": {
+    "fingerprints": {
+      "6fd155b76b21e2f285e675a1": 1,
+      "b704c657d0b2e6455477f98a": 1
+    }
+  },
+  "lib/factory/store.ts": {
+    "fingerprints": {
+      "178b562881f9f7f0d00e22a2": 1,
+      "1a4f81a0cf161158c949a7d5": 1,
+      "256bc89341f6957a935f8796": 1,
+      "2ea24952cf17c190c0c32205": 1,
+      "3e74984c16a9bc469e4e90df": 1,
+      "574d64da9e1ea0034474fcdf": 1,
+      "7225f17cabff66fdef95da57": 2,
+      "75cbda1631528487bb76c9a3": 1,
+      "78f89fec92267be048c6896a": 1,
+      "a6456fd5fd2bbd4a1c9d1e3a": 1,
+      "a7991b643f31090a02c807c0": 1,
+      "b5e0e1814d095a43e50c2de1": 1,
+      "b7eb080d460238d87352b00e": 1,
+      "bca238e311616db3a53f7ee6": 1,
+      "cd9ec4666c67e671ea07200c": 1,
+      "ce9e301f8f656a772963dd0a": 1,
+      "e87053d5e057adc9be271933": 1,
+      "f007138f3184b4977ff5078f": 1,
+      "ff2842a98a4518a208de494c": 1
+    }
+  },
+  "lib/factory/task-detail.ts": {
+    "fingerprints": {
+      "9e22770ed20318dc733dce7a": 1,
+      "a2d7397bc9aabdb1606d0305": 1
+    }
+  },
+  "lib/factory/task-dispatch.ts": {
+    "fingerprints": {
+      "0f5399132b324ae58313a431": 1,
+      "724aaa81639caf2e177ee270": 1,
+      "b0bc723dbce5edae0393c67c": 1,
+      "d65a548d1426c86ed15720f4": 1
+    }
+  },
+  "lib/factory/task-media.ts": {
+    "fingerprints": {
+      "66ae88ede956e34acd03a23f": 1,
+      "75d48c239c42f706b6a891de": 1
+    }
+  },
+  "lib/factory/watchdog.ts": {
+    "fingerprints": {
+      "7dca77102b9b6f72cb348fb7": 1,
+      "87891dd7efc9d5df5107ac5c": 1,
+      "c1588f0cf875b3d632ddfb89": 1
+    }
+  },
+  "lib/github/ci-suite-wake.ts": {
+    "fingerprints": {
+      "54791dc77acf7f000af33719": 1
+    }
+  },
+  "lib/github/desktop-token-authority.ts": {
+    "fingerprints": {
+      "743eaf238ac1682fa43777ca": 1,
+      "b1abd413f98f7f71340ffe72": 1
+    }
+  },
+  "lib/github/manifest-template.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 2
+    }
+  },
+  "lib/github/publication-webhook.ts": {
+    "fingerprints": {
+      "97b983cc25120e576b7bec36": 3,
+      "9b50105aed3d80339b74c3be": 1,
+      "dce4f050f8c11eb5b76c4fe8": 1
+    }
+  },
+  "lib/github/pull-request-wake.ts": {
+    "fingerprints": {
+      "e09ed7fc18cd12c1cd07a775": 1
+    }
+  },
+  "lib/github/user-access.ts": {
+    "fingerprints": {
+      "49b49626effc63f1e4bc6313": 1
+    }
+  },
+  "lib/governance/member-outbox.ts": {
+    "fingerprints": {
+      "2248f1a07827aea88a3efb29": 1
+    }
+  },
+  "lib/governance/resource-policy.ts": {
+    "fingerprints": {
+      "eb3aec3a5ddaf3b31cbfb048": 1
+    }
+  },
+  "lib/governance/usage.ts": {
+    "fingerprints": {
+      "29eb488d7e11343f0227ac2d": 1,
+      "532d141c7841e30a9b85d380": 1,
+      "b398f80467f93d2db50a710c": 1
+    }
+  },
+  "lib/group-participants.ts": {
+    "fingerprints": {
+      "55f6e7ca2770eb2472ef4a9c": 1,
+      "98364109661718464643bfae": 2
+    }
+  },
+  "lib/inbox/live.ts": {
+    "fingerprints": {
+      "8d1929cb32aceb3eb68b7a8e": 1
+    }
+  },
+  "lib/interop/artifacts.ts": {
+    "fingerprints": {
+      "c6adb81bbe40d81030b0865d": 1,
+      "c7e776789dff28012223aa98": 1,
+      "e1b014234db8e5a54a6c0e79": 1
+    }
+  },
+  "lib/interop/bots.ts": {
+    "fingerprints": {
+      "052eac7e288429770ecd6154": 1,
+      "34d8c94ab4ef58837e9260d2": 1
+    }
+  },
+  "lib/interop/drive.ts": {
+    "fingerprints": {
+      "109ab23f8b1dd8cf4a421167": 1,
+      "21b103cb79511668a6ee3179": 1
+    }
+  },
+  "lib/interop/grants.ts": {
+    "fingerprints": {
+      "17253098c8a7080b5f495e90": 1,
+      "76cfbe6537017a9f333680d5": 1,
+      "9d5c27b89cd9aa675095a5b7": 1,
+      "c9a8a8f5db584c5e189083a5": 1
+    }
+  },
+  "lib/interop/principal.ts": {
+    "fingerprints": {
+      "85cc85d1ade9d7d62a170923": 1,
+      "f5912f58a6ed2828c7cc263a": 1
+    }
+  },
+  "lib/interop/threads.ts": {
+    "fingerprints": {
+      "45912f6436ba34cf7fc48ca6": 1,
+      "76cfbe6537017a9f333680d5": 1,
+      "9789ae08e78dbc651646ccbd": 1,
+      "faaefda894e7b7da44896cd2": 1
+    }
+  },
+  "lib/interop/tool-schemas.ts": {
+    "fingerprints": {
+      "dc6a8979e9d281edd3484043": 1
+    }
+  },
+  "lib/interop/tools.ts": {
+    "fingerprints": {
+      "bdd2846cbe6847838f739bcd": 1,
+      "eee03907842296155ba1c26f": 1
+    }
+  },
+  "lib/issue-search.ts": {
+    "fingerprints": {
+      "d54db6d4e575ac8957ffd7ce": 1,
+      "de3c636b07ee12ec77efdd8b": 1
+    }
+  },
+  "lib/issue-summary-columns.ts": {
+    "fingerprints": {
+      "6b39f928f68949523f887d8c": 1
+    }
+  },
+  "lib/kanban-board-data.ts": {
+    "fingerprints": {
+      "bb5ae9b8137a61f665d32843": 1
+    }
+  },
+  "lib/live/artifacts.ts": {
+    "fingerprints": {
+      "c226c41f1f0dfc487c78ba3d": 1
+    }
+  },
+  "lib/live/chats.ts": {
+    "fingerprints": {
+      "cc7f2c1eaa32f631eb382643": 1
+    }
+  },
+  "lib/live/computer-state.ts": {
+    "fingerprints": {
+      "1df48463755ca194039b47ed": 1
+    }
+  },
+  "lib/live/coordinator-session.ts": {
+    "fingerprints": {
+      "8d1929cb32aceb3eb68b7a8e": 1
+    }
+  },
+  "lib/live/factory.ts": {
+    "fingerprints": {
+      "4e123635ecdec58e8bbcdae5": 1,
+      "efc29c27ba8bc92e74017f43": 1
+    }
+  },
+  "lib/live/issue-detail.ts": {
+    "fingerprints": {
+      "540bd7f3ecbe687ca587c2d3": 1
+    }
+  },
+  "lib/live/list-read.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "10b8ecc0d7ffa69355fc2ad9": 2
+    }
+  },
+  "lib/live/lists.ts": {
+    "fingerprints": {
+      "5792348bf7957c2c1b43642d": 1,
+      "7d74d22cddc8f5c57b0c5ee5": 1,
+      "8c87794eeb0dc18b0ebfe502": 1,
+      "988c229409189281f281df6b": 1,
+      "9d5c27b89cd9aa675095a5b7": 1
+    }
+  },
+  "lib/live/panels.ts": {
+    "fingerprints": {
+      "0ae360b7a40da6c719ac6b02": 1,
+      "0b50f0cdb05c08031d580314": 1,
+      "4794ea71efdc391d86dee3a2": 1,
+      "83ae77e32d213e2fd4b0d9c3": 1,
+      "9122596aef18f73697769b4b": 1,
+      "fb80ec97a7a74483d54d3b0c": 1
+    }
+  },
+  "lib/live/project-map.ts": {
+    "fingerprints": {
+      "2263b86689aa5b77200e599f": 1,
+      "c040a7f8dcedb06ae214d5e5": 1
+    }
+  },
+  "lib/live/telemetry.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "10b8ecc0d7ffa69355fc2ad9": 1
+    }
+  },
+  "lib/mcp/actions.ts": {
+    "fingerprints": {
+      "bb5ae9b8137a61f665d32843": 1
+    }
+  },
+  "lib/mcp/artifacts.ts": {
+    "fingerprints": {
+      "40e6c86d92c7ad607a0161d8": 1
+    }
+  },
+  "lib/mobile-attachments.ts": {
+    "fingerprints": {
+      "018bfd63ae8c43566bdbd292": 1
+    }
+  },
+  "lib/mobile-task-edit.ts": {
+    "fingerprints": {
+      "bb5ae9b8137a61f665d32843": 2
+    }
+  },
+  "lib/mobile-thread-artifacts.ts": {
+    "fingerprints": {
+      "40e6c86d92c7ad607a0161d8": 1,
+      "98dc860c242393fe388ebb4b": 1
+    }
+  },
+  "lib/mobile-threads.ts": {
+    "fingerprints": {
+      "199a2c0f0f0f74094bb73662": 1
+    }
+  },
+  "lib/mobile-web-scope.ts": {
+    "fingerprints": {
+      "8d1929cb32aceb3eb68b7a8e": 1
+    }
+  },
+  "lib/mobile-web-target.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 2
+    }
+  },
+  "lib/model-admission/store.ts": {
+    "fingerprints": {
+      "f7f88d2023b5c1fb06cfdc5b": 1
+    }
+  },
+  "lib/model-api-key-runs.ts": {
+    "fingerprints": {
+      "c0040128754af84164ecb0b6": 1
+    }
+  },
+  "lib/model-api-keys.ts": {
+    "fingerprints": {
+      "92a8438d9b3ffc4c66639d35": 1,
+      "c922397a447588035a37c36f": 1
+    }
+  },
+  "lib/model-gateway/handler.ts": {
+    "fingerprints": {
+      "7bafa4963ee20758ebabd9bf": 1
+    }
+  },
+  "lib/model-gateway/token.ts": {
+    "fingerprints": {
+      "00ad08b3e27ffa71113bcd1f": 1
+    }
+  },
+  "lib/model-order.ts": {
+    "fingerprints": {
+      "8ba36032b02bb9e1f2e85134": 1
+    }
+  },
+  "lib/model-routing-outcome.ts": {
+    "fingerprints": {
+      "e83f07cc83fa35c77c198fc1": 1
+    }
+  },
+  "lib/needs-you.ts": {
+    "fingerprints": {
+      "885ccf72ba441fa0a3a203f6": 1
+    }
+  },
+  "lib/personal-mailbox-fence.ts": {
+    "fingerprints": {
+      "363b9ac933559f6a634b3b10": 1,
+      "ef2c7336270139e19e195127": 2
+    }
+  },
+  "lib/personal-mailbox-instructions.ts": {
+    "fingerprints": {
+      "221109fd5762c0945875d53e": 1
+    }
+  },
+  "lib/personal-mailbox-runtime.ts": {
+    "fingerprints": {
+      "8d1929cb32aceb3eb68b7a8e": 1,
+      "aad4a3f75914cf88259ab979": 1,
+      "ef2c7336270139e19e195127": 1
+    }
+  },
+  "lib/personal-policy.ts": {
+    "fingerprints": {
+      "fd5a6f7cab860cfb499611ba": 1
+    }
+  },
+  "lib/plugins/run-mcp.ts": {
+    "fingerprints": {
+      "0d3bbbae6162cb73988c3589": 1
+    }
+  },
+  "lib/plugins/store.ts": {
+    "fingerprints": {
+      "c24b4dd961fb0a12e3f46ccd": 1
+    }
+  },
+  "lib/project-decision-warnings.ts": {
+    "fingerprints": {
+      "242f99c5d72e168a42ac738b": 1,
+      "8bd25cca5d9575d7e47cd290": 1,
+      "c7ab234c51e6fd8461c02e38": 2,
+      "e7071293f0e12b3abbb8292b": 1
+    }
+  },
+  "lib/project-map/read-http.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1,
+      "e01ead48b5fc9fd5824decb7": 1
+    }
+  },
+  "lib/project-map/read-sql.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "05ff8d192df1fe92c4ae24b0": 1,
+      "675ac1caf6d76f50009a1425": 1,
+      "8d73d0520c6c28e7de6dd2e8": 1,
+      "b2ec09e3517a906883207176": 1
+    }
+  },
+  "lib/project-map/read-store.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 2,
+      "0f50505ce224077f07404b3e": 2
+    }
+  },
+  "lib/project-map/read-transport.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "lib/project-map/response-contracts.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1
+    }
+  },
+  "lib/project-map/source-read.ts": {
+    "fingerprints": {
+      "0c3e4b9f7f6744609e4a0b47": 1,
+      "75e91efe4ea96ed9a17bfd8c": 1,
+      "7dbac205ffc683261d88163a": 1,
+      "8db2c3ff4427f21718ba495c": 1
+    }
+  },
+  "lib/project-map/source-scope.ts": {
+    "fingerprints": {
+      "487eadbd5b19252fec1d7e2d": 1,
+      "8d8fe7d175ee3131b037e5eb": 1,
+      "bc44250f0c677694613f8788": 1
+    }
+  },
+  "lib/project-map/sources.ts": {
+    "fingerprints": {
+      "1d74975808c8f6da55b8a64a": 1,
+      "3e0d23aa2c2eb63561d5b5ac": 1,
+      "60da7a511f131544f84828ce": 1,
+      "8e61362a4887aed616b89c15": 1,
+      "90affff37ac1c3fce1bae156": 1,
+      "c6adb81bbe40d81030b0865d": 1,
+      "d7f38b44f475c696435af16e": 1,
+      "df40e213d955b797d5c3fe98": 1
+    }
+  },
+  "lib/reactions.ts": {
+    "fingerprints": {
+      "8880eda9cb0bac87153706ec": 1,
+      "98357da45a64ec251d95d819": 1
+    }
+  },
+  "lib/reconcile-due.ts": {
+    "fingerprints": {
+      "eb96978d5b393315f3b9b364": 1
+    }
+  },
+  "lib/run-admission-store.ts": {
+    "fingerprints": {
+      "9a40854129b13862565ce1fa": 1,
+      "cf8ea11435189e27233e2909": 1,
+      "dc95da7950caf0318817ae3b": 1,
+      "e42b2bf7631bc3848391c274": 1
+    }
+  },
+  "lib/run-authority-stop.ts": {
+    "fingerprints": {
+      "3c8b95a41d4ac5c92212fde4": 1,
+      "9d3d6354e6f67506b804702f": 1
+    }
+  },
+  "lib/run-chain.ts": {
+    "fingerprints": {
+      "cba55877bca24b229e1caa6e": 1
+    }
+  },
+  "lib/run-leases.ts": {
+    "fingerprints": {
+      "0c15df3d1b5de257be96100a": 1,
+      "354eba4436716d99921eab27": 1
+    }
+  },
+  "lib/run-provider-fallback.ts": {
+    "fingerprints": {
+      "15da3fcc3a7cbf260b30c961": 1,
+      "22f8a90b27af79f521d7e482": 1,
+      "4408f1e39b2f7c0a5c1adaf1": 1,
+      "6a960017f88a009cb7a2f2ea": 1,
+      "6fc1af890c3e4a3946572d7e": 1,
+      "7385584a746d386021692207": 1,
+      "91269ec7e5ebd91ac6ffd620": 1,
+      "c9c7714f8e16b2c60345e393": 1
+    }
+  },
+  "lib/run-publications.ts": {
+    "fingerprints": {
+      "e37117c1d213ac41dd44403c": 1
+    }
+  },
+  "lib/run-quota-view.ts": {
+    "fingerprints": {
+      "28cb91f7b39b3ca65169701a": 1,
+      "e19ebe33e7e28d1be74cdbaa": 1
+    }
+  },
+  "lib/run-quota.ts": {
+    "fingerprints": {
+      "05d920ebe11ccf7a7a6f2cd2": 1,
+      "704c26e4718e3d8bd2876979": 1,
+      "85cc85d1ade9d7d62a170923": 1
+    }
+  },
+  "lib/run-repository-retry.ts": {
+    "fingerprints": {
+      "4f24566536ba0a073cdefdcf": 1,
+      "85cc85d1ade9d7d62a170923": 1,
+      "91269ec7e5ebd91ac6ffd620": 1,
+      "a752434e0f6fb485685304cb": 1,
+      "f13cb257008b550a66be8eac": 1
+    }
+  },
+  "lib/schedules/github-events.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "lib/schedules/runtime.ts": {
+    "fingerprints": {
+      "005c0b5635d348c21ea96133": 1,
+      "02d68a514609934b525efb90": 1,
+      "091335dd081d35f4ff88776d": 1,
+      "4006ff91cab025eee0927eca": 2,
+      "44e6a1b6fd21d1e9b94310aa": 1,
+      "8d1929cb32aceb3eb68b7a8e": 1,
+      "e942096140c825341e0cd6ae": 1
+    }
+  },
+  "lib/schedules/store.ts": {
+    "fingerprints": {
+      "2061e947c3f9c9915f024300": 1,
+      "9846818af513a2b0d14ea406": 1,
+      "af45c21d777eb8ea0be54949": 1,
+      "ef2c7336270139e19e195127": 1
+    }
+  },
+  "lib/secrets/run-events.ts": {
+    "fingerprints": {
+      "f1b5116f88e87900265a56ec": 1
+    }
+  },
+  "lib/secrets/runtime.ts": {
+    "fingerprints": {
+      "6ac9d85beb047ddab5841d25": 1,
+      "7c6ffbdd586d3be29aeceb16": 1
+    }
+  },
+  "lib/self-improvement/activation.ts": {
+    "fingerprints": {
+      "b00ed3ec7b01f7afe3cd791e": 1,
+      "e942096140c825341e0cd6ae": 2
+    }
+  },
+  "lib/self-improvement/assignments.ts": {
+    "fingerprints": {
+      "8e64f0154ec0daa7c20c339b": 1,
+      "bf10a50723cbe24a8e2796fa": 1,
+      "e942096140c825341e0cd6ae": 1,
+      "fa499485c4273b6ed2a29f5f": 1
+    }
+  },
+  "lib/self-improvement/comparison-collector.ts": {
+    "fingerprints": {
+      "0b51136c99d5c208f122504d": 1,
+      "1597e0e9fdd1730df9b1ed85": 1,
+      "b1c6e394827c8a25120fbb6d": 1
+    }
+  },
+  "lib/self-improvement/evaluations.ts": {
+    "fingerprints": {
+      "0b51136c99d5c208f122504d": 1,
+      "1dbc2c6f2ca5aa12928ec6a2": 1,
+      "3edba0c75b71ef245e13d69c": 1,
+      "4e0cda083b0d68287ada4680": 1,
+      "4e424689a6cc201a8b8570bd": 1,
+      "e1a5d8d2914f21abf30aa944": 1,
+      "e942096140c825341e0cd6ae": 2
+    }
+  },
+  "lib/self-improvement/factory-bridge.ts": {
+    "fingerprints": {
+      "75142ad2ad50997eed6ffcdf": 1
+    }
+  },
+  "lib/self-improvement/registry.ts": {
+    "fingerprints": {
+      "3156f2f7807367655e1dc0b5": 1,
+      "7fed4ec82aa96ab453ff04a4": 1,
+      "e942096140c825341e0cd6ae": 1
+    }
+  },
+  "lib/self-improvement/server.ts": {
+    "fingerprints": {
+      "93c284d540528f27f588dfac": 1,
+      "d7427181b8ec10bdb5a9e406": 1,
+      "ead1dcf5ecd7a2d4b57b9537": 1
+    }
+  },
+  "lib/self-improvement/skill-mounts.ts": {
+    "fingerprints": {
+      "8e64f0154ec0daa7c20c339b": 1,
+      "8fd590011a19ca7d98289404": 1,
+      "e942096140c825341e0cd6ae": 1
+    }
+  },
+  "lib/self-improvement/store.ts": {
+    "fingerprints": {
+      "1a06100b49ae6460416e1e7d": 1,
+      "4e0cda083b0d68287ada4680": 1,
+      "cb2c0db9e735c457968b8e2b": 1,
+      "d3db44630ee77255ca47768d": 1,
+      "e942096140c825341e0cd6ae": 1
+    }
+  },
+  "lib/self-improvement/team-skills.ts": {
+    "fingerprints": {
+      "20236e78f64f5cd189eaadf7": 1,
+      "23903c8707ffce932f95d28a": 1,
+      "4c669c29506a60509dac1db2": 1,
+      "734d31948112d40e2b538fea": 1,
+      "c93929f88c2c879f20974c3c": 1,
+      "e5743f60e04397b8f3e38cf2": 1
+    }
+  },
+  "lib/session-mailbox.ts": {
+    "fingerprints": {
+      "05e3e9b43273c7937c61b53e": 1,
+      "10957a05c2789b0ab1ec7e8e": 1,
+      "16f5522c7f9c15641245f6ab": 1,
+      "1a11ca4ced523657c71e0985": 1,
+      "1a20419ad322ac1e493a85a5": 1,
+      "255eca0c9106f89f86a61d7b": 1,
+      "341dbfe7931e5c4a00e54127": 1,
+      "3c25da22b45ddd4370d150c3": 1,
+      "3d4d60570987819786cb6aaf": 1,
+      "4baced6a14c0b60faddfa3b4": 1,
+      "4c92ac341eda2464dd2f13f0": 5,
+      "596837ceb53348d8a7ebe326": 1,
+      "6fc1af890c3e4a3946572d7e": 1,
+      "92a8438d9b3ffc4c66639d35": 2,
+      "a6abb1637f3d155794e0d728": 1,
+      "ac55a0afe5b8088a8dbdc2af": 1,
+      "d46adeaf3da9bfd23a0dd19d": 1,
+      "def72ae625d1d7e3e23e6fed": 1,
+      "ec4457e7ca2946ff3d4e3875": 1
+    }
+  },
+  "lib/settings/delete-threads.ts": {
+    "fingerprints": {
+      "3812ab128a30e96ec531a0f1": 1
+    }
+  },
+  "lib/settings/device-detail.ts": {
+    "fingerprints": {
+      "15f10b91004279093710f324": 1,
+      "999904036809816d662613f7": 1,
+      "bf9a2189f805545aac55275f": 1
+    }
+  },
+  "lib/settings/device-policy.ts": {
+    "fingerprints": {
+      "072951f434ea79e412a3b3ec": 1,
+      "110d8875cdd449fca802bcd9": 1
+    }
+  },
+  "lib/settings/saved-logins.ts": {
+    "fingerprints": {
+      "909f0ff69d88fc631403f37d": 1
+    }
+  },
+  "lib/settings/work-creation.ts": {
+    "fingerprints": {
+      "b8a538c4aada60bf5e03d132": 1
+    }
+  },
+  "lib/settings/workspace-activity.ts": {
+    "fingerprints": {
+      "5546d05cd03d24612bba5188": 1
+    }
+  },
+  "lib/settings-read.ts": {
+    "fingerprints": {
+      "10b8ecc0d7ffa69355fc2ad9": 1,
+      "85170608d41b8bc1c3f52d2c": 1
+    }
+  },
+  "lib/slack/eve-channel.ts": {
+    "fingerprints": {
+      "a355c8e2376194bf4cf2de3f": 1,
+      "cf561a0a01b8c93482d36a1b": 2
+    }
+  },
+  "lib/slack/thread-bots.ts": {
+    "fingerprints": {
+      "f56daa515b8651c46a027cc0": 1
+    }
+  },
+  "lib/standalone-chat-controls.ts": {
+    "fingerprints": {
+      "b49a30b7ea66919659474d66": 1
+    }
+  },
+  "lib/subagent-run-read.ts": {
+    "fingerprints": {
+      "1a97b78f85ed5dac19e9bae7": 1,
+      "692d152f03bca358f6b50756": 1,
+      "85cc85d1ade9d7d62a170923": 1,
+      "c4d25d6f67172ff68a71edc2": 1
+    }
+  },
+  "lib/subscription-repository.ts": {
+    "fingerprints": {
+      "7de6baf11c032f8e2cd5fc58": 1
+    }
+  },
+  "lib/subscription-runtime.ts": {
+    "fingerprints": {
+      "268610acad493787d53bc19d": 1
+    }
+  },
+  "lib/suggestions/github-redelivery.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "lib/suggestions/notification.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 2
+    }
+  },
+  "lib/swr/cache-policy.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 2,
+      "10b8ecc0d7ffa69355fc2ad9": 1
+    }
+  },
+  "lib/swr/keys.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "10b8ecc0d7ffa69355fc2ad9": 2,
+      "6db6c8d58f55d38797d85e4b": 1
+    }
+  },
+  "lib/task-attachments/store.ts": {
+    "fingerprints": {
+      "c6adb81bbe40d81030b0865d": 1
+    }
+  },
+  "lib/task-collection.ts": {
+    "fingerprints": {
+      "bb5ae9b8137a61f665d32843": 1
+    }
+  },
+  "lib/task-status-advance.ts": {
+    "fingerprints": {
+      "c9b9405bacc3646ad9157ce1": 2
+    }
+  },
+  "lib/telegram/handler.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "lib/tenant-data/export-readers.ts": {
+    "fingerprints": {
+      "045ae79c2e8c0449ce180233": 1,
+      "32d990f60293c1e86006db68": 1,
+      "3798510f4252532c7d4c9ae7": 3,
+      "3e0d23aa2c2eb63561d5b5ac": 1,
+      "540ef173c6fa4cc27ed7ce0b": 1,
+      "5c041e9b8e5cba9683dd7f38": 11,
+      "a8b24b4b9c967532f3635417": 1,
+      "b1e54545e3d231a91434c26d": 1,
+      "b4bd4984cc598e60182610b3": 1,
+      "b76efd3c731ee8a7bd3355ab": 1,
+      "ee81c73c363d04bb78b1220f": 1,
+      "fa350d0d3edc0a3a66722335": 1
+    }
+  },
+  "lib/thread-commands.ts": {
+    "fingerprints": {
+      "1aebea68941919bb1060efae": 1,
+      "85a0ef5c2215eeb454b8d63b": 1,
+      "ad2c914d6388f4030042ff38": 1,
+      "f4b2e7eba2f5cc734fe32400": 1
+    }
+  },
+  "lib/thread-continue.ts": {
+    "fingerprints": {
+      "0a722faa119133a3ba8061a0": 1,
+      "136d11b76c0400608eb8eb22": 1,
+      "1947f882f72c5b893f33b120": 1,
+      "1aa81a4385f1d09ae468d2e8": 1,
+      "1ba53d8d9aefcbe75d636a47": 1,
+      "42505e9ec958374c27420737": 1,
+      "45f9db34755d7dbc83fef5ae": 1,
+      "7e14208b7de4a01d0e4d4a77": 1,
+      "92991ac3b8d111feda02db95": 1,
+      "a0566907498a1ac98e1dfd96": 1,
+      "f4b2e7eba2f5cc734fe32400": 1,
+      "f8f01389877b2109b4c08ca5": 1
+    }
+  },
+  "lib/thread-cost.ts": {
+    "fingerprints": {
+      "12dbd94d85916367e3efa365": 1
+    }
+  },
+  "lib/thread-delivery-queue.ts": {
+    "fingerprints": {
+      "0bc0e12f172fe3fe8b5442e8": 1,
+      "22d23b4ea88d6a84085712d4": 1,
+      "a70f12ddb8136483009e7454": 1,
+      "b9299ead7ece554a95780ac1": 1,
+      "dec68bf3022eb36524f7c534": 1,
+      "f18de7a67a0856f1c4fa0568": 1
+    }
+  },
+  "lib/thread-dispatch.ts": {
+    "fingerprints": {
+      "58833d1514b3fb2a9a86832c": 1
+    }
+  },
+  "lib/thread-fork-context.ts": {
+    "fingerprints": {
+      "1c55b94f0b202b1cbdb513bf": 1,
+      "777232c987da8a2c68a195bc": 1,
+      "7e8db74e66e20458e0a1d4a9": 1
+    }
+  },
+  "lib/thread-history-read.ts": {
+    "fingerprints": {
+      "e2a66130a6fab7f8d1dc9338": 1
+    }
+  },
+  "lib/thread-lifecycle-owner.ts": {
+    "fingerprints": {
+      "0026f9b1322bf804768bb9eb": 1,
+      "0bfa4cd7565d00e70464898f": 1,
+      "12dbd94d85916367e3efa365": 1,
+      "19c8edeb1b795288468f583e": 1,
+      "34edeec06544324507c7400c": 1,
+      "5bcb21d7ae415b13cc7ff280": 1,
+      "6d4c88542bc2fdcd61579045": 1,
+      "998369f502a87b41fbc39fe5": 1,
+      "a52f5c482efb993c4908934d": 1,
+      "b997bf19ce7cd53059009abd": 1
+    }
+  },
+  "lib/thread-lifecycle.ts": {
+    "fingerprints": {
+      "0a09dc12759d443485df3c5c": 1,
+      "0a96f6b8d256219131d0ce22": 1,
+      "0bdfcdc104d3ebf34f32e829": 2,
+      "0f7567f69eb4df1347a877a7": 1,
+      "1563db40e6dfd1d4a45f058f": 1,
+      "15c4fcd7768ddb4d022ab2eb": 2,
+      "19d731add8fac8f9e1d41df9": 1,
+      "1f9368c0e215e9f3b299d764": 1,
+      "23589f9cb2964f176f6c650b": 1,
+      "255504b1595da23dbebfc163": 1,
+      "364a17d62cacf20267411aa7": 1,
+      "3834a391ef81820149fc595a": 1,
+      "418a58af5bf4008477b83e16": 1,
+      "55e8980eef2fa472aa9c8e65": 1,
+      "5b323fc07ab7dc72355350be": 1,
+      "5efbdb90cb061b906f394913": 1,
+      "6d3d2ac8f474f062181fac01": 1,
+      "73ab8f72e5d8e56a7258ba9e": 1,
+      "78c756fa887114c56745bfa9": 1,
+      "8730fa8dfdc92162ea6a3347": 1,
+      "87f0757ea19ab0778c5a4fff": 1,
+      "89fecdde0ed993eb601313b2": 1,
+      "a63ff156d1fde8c4dc07af51": 2,
+      "b17e0471b2659df872ab2752": 1,
+      "ccd3fe8791367bbdefde8789": 1,
+      "d0a4a01d74291d143d80ea55": 3,
+      "d42331763600cf129d9f64b5": 1,
+      "df8eab4c6d2cd42fe9592947": 18,
+      "eefaf8496bd73e2d0bf86976": 1,
+      "f134f2dfe382763d1f065ca4": 1,
+      "f15a7bc8fae650b12731191c": 2,
+      "f4ec0fd4c0b10de82fabab9a": 1,
+      "fb6031ff697d74c9bebcc068": 2
+    }
+  },
+  "lib/thread-machine-view.ts": {
+    "fingerprints": {
+      "a83e1c1ae76323a8867436a9": 1
+    }
+  },
+  "lib/thread-model-menu.ts": {
+    "fingerprints": {
+      "7bb048a663c68bb4005b9908": 1
+    }
+  },
+  "lib/thread-panel.ts": {
+    "fingerprints": {
+      "74746fe97065688e4a66ba30": 1,
+      "adac8e3dbcf7532257d3f457": 1
+    }
+  },
+  "lib/thread-plan-read.ts": {
+    "fingerprints": {
+      "b8919b4b7c5bc0a4492164e0": 1
+    }
+  },
+  "lib/thread-preview.ts": {
+    "fingerprints": {
+      "3617b5ce5228638db18dea25": 1
+    }
+  },
+  "lib/thread-reference-search.ts": {
+    "fingerprints": {
+      "8085db49a38abe4f661998f9": 1,
+      "c015f82069b32ef0d873a7ad": 1
+    }
+  },
+  "lib/thread-references-server.ts": {
+    "fingerprints": {
+      "2054093d2b6a09964ef3dc93": 1,
+      "3cc253a76fc6cb388be6d319": 1,
+      "6e89a25b952396e60910005e": 1,
+      "e42de82e8d4f51dcc4832646": 1
+    }
+  },
+  "lib/thread-reply-versions.ts": {
+    "fingerprints": {
+      "09686b864edf2caa8a152857": 1,
+      "350dac32eaa5fe711f7dd7aa": 1,
+      "85cc85d1ade9d7d62a170923": 1,
+      "b76fb4df75102dad7f630917": 1,
+      "d3e22c5dfc1fdce130bf26a4": 1
+    }
+  },
+  "lib/thread-steps.ts": {
+    "fingerprints": {
+      "6ac9d85beb047ddab5841d25": 1
+    }
+  },
+  "lib/thread-submission.ts": {
+    "fingerprints": {
+      "2944beb6d38ed811e8c09f85": 1,
+      "38f2084ce8fdea5c8f03ad3f": 1,
+      "b20b58ad8330d3b9edd2dbb8": 1,
+      "d26ac94ac406d09a7be733e8": 1
+    }
+  },
+  "lib/thread-summary-read.ts": {
+    "fingerprints": {
+      "cbcefd951d48cfbde385437a": 1
+    }
+  },
+  "lib/thread-summary.ts": {
+    "fingerprints": {
+      "2f86ad2fcecab038e8141c63": 1
+    }
+  },
+  "lib/thread-title-server.ts": {
+    "fingerprints": {
+      "599d7c960ffad97136add151": 3,
+      "85cc85d1ade9d7d62a170923": 1,
+      "c99680090ccecc239c2e739a": 4
+    }
+  },
+  "lib/thread-title.ts": {
+    "fingerprints": {
+      "365e122f08dfd84b7b1a5e30": 2,
+      "84cc982ffe3ba757fad53b7b": 2
+    }
+  },
+  "lib/thread-workspace-read.ts": {
+    "fingerprints": {
+      "0514611472431b83375588c0": 1,
+      "07673b029502b92521c9cd91": 2,
+      "4ac3f477e4689d86126debfb": 1,
+      "6f21b58d5ba9b633cee95378": 1,
+      "a13a93aad7b57d7e96d4b53e": 1
+    }
+  },
+  "lib/thread-workspace.ts": {
+    "fingerprints": {
+      "7f1a35a2cb147052a3330f4b": 1,
+      "bcac5d9113fd876160e33ba2": 1,
+      "dfd9e251fc1c9d70d30bddb4": 1
+    }
+  },
+  "lib/tokens/format.ts": {
+    "fingerprints": {
+      "0a39a04125b9b8feb616be9a": 2,
+      "17fce0014432b7759ec89f78": 1,
+      "d147677a607fd17e01d4d853": 2
+    }
+  },
+  "lib/tokens/scope.ts": {
+    "fingerprints": {
+      "114ecc29e8d0502a0dca6b25": 1,
+      "12b2f730920e3e62caa32097": 1,
+      "181d2d3ec21aa745f2183ec1": 1,
+      "275422701e8d7523e78e8492": 1,
+      "a2faaf7d7e793c1a35bed12f": 1,
+      "c68dd11e97da79c8a6b5111b": 1,
+      "d91241b9aa1b5dcff6233077": 1,
+      "dc1b57ba11ba8fe5065979a1": 1,
+      "faa75af7841b0513810df0e2": 1
+    }
+  },
+  "lib/ui-preferences.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1
+    }
+  },
+  "lib/usage/read.ts": {
+    "fingerprints": {
+      "fc333ea620da34e9ca3c2a99": 1
+    }
+  },
+  "lib/usage-limits.ts": {
+    "fingerprints": {
+      "4b3bd24fab06338fd97d045a": 1
+    }
+  },
+  "lib/workspace-admin/members.ts": {
+    "fingerprints": {
+      "ce6d9f88f0b017f19a787ef6": 1
+    }
+  },
+  "lib/workspace-navigation.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 2,
+      "1e1436112a4057bf949d73ae": 5,
+      "58e96dd1ebe339128f550f46": 1,
+      "aeb2086c6be500f10625ec0c": 4,
+      "d1a0df8ab5ba4f4e4d42f77c": 2
+    }
+  },
+  "packages/config/check-inert-controls.mjs": {
+    "fingerprints": {
+      "ea4fee7231a56c682a9d6104": 1
+    }
+  },
+  "packages/daemon/src/adapters/codex.ts": {
+    "fingerprints": {
+      "e3b0c44298fc1c149afbf4c8": 1
+    }
+  },
+  "packages/daemon/src/agents/mikka-mcp-backend.mjs": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "3aeaad69f4d6b7a55df84328": 1
+    }
+  },
+  "packages/daemon/src/agents/mikka-mcp.mjs": {
+    "fingerprints": {
+      "e3b0c44298fc1c149afbf4c8": 1
+    }
+  },
+  "packages/daemon/src/agents/run-context.ts": {
+    "fingerprints": {
+      "b83fe1fc7fea9bdd266b9cf9": 1,
+      "e3b0c44298fc1c149afbf4c8": 1
+    }
+  },
+  "packages/daemon/src/rpc/server.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "packages/daemon/test/fakes/fake-claude-commands.mjs": {
+    "fingerprints": {
+      "5bd8c8a7d4485c6b0c2f802a": 1
+    }
+  },
+  "packages/daemon/test/fixtures/released-0.0.299/http-link.js": {
+    "fingerprints": {
+      "f84f259d1feb4a0d8e9f5cf0": 3
+    }
+  },
+  "packages/daemon/test/fixtures/released-0.0.456/http-link.js": {
+    "fingerprints": {
+      "f84f259d1feb4a0d8e9f5cf0": 3
+    }
+  },
+  "packages/protocol/src/api.ts": {
+    "fingerprints": {
+      "96166b1c996e0db6ff0759c2": 1
+    }
+  },
+  "packages/protocol/src/export.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "packages/protocol/src/skill-artifact.ts": {
+    "fingerprints": {
+      "f84f259d1feb4a0d8e9f5cf0": 2
+    }
+  },
+  "packages/protocol/src/skill-presets/planner.ts": {
+    "fingerprints": {
+      "1d629e853936190135b9f645": 2
+    }
+  },
+  "packages/protocol/src/skill-presets/researcher.ts": {
+    "fingerprints": {
+      "ac62193624501c6e61f52953": 2
+    }
+  },
+  "packages/protocol/src/skill-presets/reviewer.ts": {
+    "fingerprints": {
+      "8ac46e195950275594243bdf": 2
+    }
+  },
+  "packages/protocol/src/skill-presets/security-reviewer.ts": {
+    "fingerprints": {
+      "d38b348281e28e5eedd7cfff": 2
+    }
+  },
+  "tests/coordinator-task-binding.db.ts": {
+    "fingerprints": {
+      "82b947e7b9571a3836a86716": 1
+    }
+  },
+  "tests/e2e/active-agents.spec.ts": {
+    "fingerprints": {
+      "3c8a4de4ee2edc3c268a6df9": 1,
+      "476f1b29f76e6bb28cca66c3": 1,
+      "568fd32ae2a6d76ab9b044a3": 1
+    }
+  },
+  "tests/e2e/artifact-share-lifecycle.spec.ts": {
+    "fingerprints": {
+      "2807e9c5246bed50fc9af29e": 1,
+      "6e0e23632892f4f3bfd22d0e": 1,
+      "8dd490484c6f188f3c47d611": 1,
+      "e5348e447b02ad1fc2e8058a": 1
+    }
+  },
+  "tests/e2e/artifact-share.spec.ts": {
+    "fingerprints": {
+      "2807e9c5246bed50fc9af29e": 1,
+      "6e0e23632892f4f3bfd22d0e": 1,
+      "8dd490484c6f188f3c47d611": 1,
+      "e5348e447b02ad1fc2e8058a": 1
+    }
+  },
+  "tests/e2e/board-layout.spec.ts": {
+    "fingerprints": {
+      "08424b3733d7f5fb23f7bc8c": 1,
+      "0c81d66c3000b26daae170cf": 1,
+      "208d0e9f24decd26ff79bf59": 1,
+      "4536f689cf01be1c21afcf28": 1
+    }
+  },
+  "tests/e2e/bot-computer-tab.spec.ts": {
+    "fingerprints": {
+      "327b6d1ab961736d08cc9c14": 1,
+      "c23ac6a818817814bba3fb37": 1
+    }
+  },
+  "tests/e2e/bot-image-read.spec.ts": {
+    "fingerprints": {
+      "1bc618780af3acd950caf6aa": 1
+    }
+  },
+  "tests/e2e/bot-list-groups.spec.ts": {
+    "fingerprints": {
+      "1669239b5372255e8440a817": 1,
+      "423aaeed78eeb43dfa409c0a": 1
+    }
+  },
+  "tests/e2e/chat-block-widths.spec.ts": {
+    "fingerprints": {
+      "a81c0ef524c5ce2d960a9b50": 1,
+      "dbf00c914ae19eb9d50421a7": 1
+    }
+  },
+  "tests/e2e/computer-viewer.spec.ts": {
+    "fingerprints": {
+      "1cc8593c8b6ac7905c022cb5": 1,
+      "439a1e178a72828123d06daf": 1,
+      "4cefb2fad222044cfee24bd8": 1,
+      "c23ac6a818817814bba3fb37": 1
+    }
+  },
+  "tests/e2e/coordinator-chat-lines.spec.ts": {
+    "fingerprints": {
+      "b2168ec22f9034c45a68c8b9": 1,
+      "dbf00c914ae19eb9d50421a7": 1
+    }
+  },
+  "tests/e2e/coordinator-choice-card.spec.ts": {
+    "fingerprints": {
+      "2807e9c5246bed50fc9af29e": 1
+    }
+  },
+  "tests/e2e/coordinator-working-line.spec.ts": {
+    "fingerprints": {
+      "f4f721be1ca08ad7fbc4cf85": 1
+    }
+  },
+  "tests/e2e/e2b-machine-name.spec.ts": {
+    "fingerprints": {
+      "2807e9c5246bed50fc9af29e": 1,
+      "c23ac6a818817814bba3fb37": 2
+    }
+  },
+  "tests/e2e/factory-api.spec.ts": {
+    "fingerprints": {
+      "0dfacc987dfcf7f403545ef8": 1,
+      "0f124e1a3c1edae7f6da447e": 1,
+      "3583b9a1e9242dd580fb22d5": 1,
+      "9efefcc648625d953ae9c221": 1,
+      "e70960bc420832d417b350f3": 1
+    }
+  },
+  "tests/e2e/factory-check-api.spec.ts": {
+    "fingerprints": {
+      "4f67c5cd7b46dd271bb1370e": 1,
+      "73ab8f72e5d8e56a7258ba9e": 1,
+      "7d69813b70dd4e2a0e28a3ab": 1,
+      "9674ac9e7b40cb38fd51b910": 1,
+      "c47dd22bbcfbecb0e1662ef8": 1,
+      "c86f9962f703af034c09ae6a": 1,
+      "dbf5ee6f14bd064abb198b73": 1
+    }
+  },
+  "tests/e2e/factory-evidence-viewer.spec.ts": {
+    "fingerprints": {
+      "26323d0f41831853a58a0203": 1,
+      "abdea8fbe313039180b19a13": 1
+    }
+  },
+  "tests/e2e/factory-execution-claim.spec.ts": {
+    "fingerprints": {
+      "219c0cf386823014b5c3aa3b": 1,
+      "271ea6572fa3aaa2a7dae412": 1,
+      "79712c52a19de3eff3df5592": 1,
+      "7d69813b70dd4e2a0e28a3ab": 1,
+      "9674ac9e7b40cb38fd51b910": 1,
+      "9e005b157f4952d6a29c8575": 1,
+      "ec87aa5cb1e659ef4f7ca225": 1,
+      "ff5fefb5198f9da410ef3121": 1
+    }
+  },
+  "tests/e2e/fixtures.ts": {
+    "fingerprints": {
+      "7b69d0bfd34225a7402471be": 1,
+      "c6a45cfd3b96f5d6a6365563": 1,
+      "cc0a2ee03e437908edcbcc5d": 1
+    }
+  },
+  "tests/e2e/github-integration.spec.ts": {
+    "fingerprints": {
+      "8a29fb02d17e6d4cb8570485": 1
+    }
+  },
+  "tests/e2e/global-search-scope.spec.ts": {
+    "fingerprints": {
+      "0b8a6c5bf74dee49ff93f397": 1,
+      "1436ae4dd2e6abfe18282aa2": 1,
+      "78d654dc3e270261dd2afa2e": 1,
+      "9baa5be2bd85d182073ba6ab": 1,
+      "f7eb75748cb253921735cddb": 1
+    }
+  },
+  "tests/e2e/group-chat-send.spec.ts": {
+    "fingerprints": {
+      "106c70d9fe50b2918cc891ef": 1,
+      "423aaeed78eeb43dfa409c0a": 1
+    }
+  },
+  "tests/e2e/group-chat-stop.spec.ts": {
+    "fingerprints": {
+      "423aaeed78eeb43dfa409c0a": 1
+    }
+  },
+  "tests/e2e/invalid-issue-content.spec.ts": {
+    "fingerprints": {
+      "88fd629b41db376fa586c9a2": 1,
+      "95d85bd9818bb6e3b4793427": 1,
+      "fa651ad74c48e41b72447223": 1
+    }
+  },
+  "tests/e2e/issue-page-overlap.spec.ts": {
+    "fingerprints": {
+      "c979d7c190a49e1c62a4067a": 1,
+      "f7bca857594178352ce2fb1d": 1
+    }
+  },
+  "tests/e2e/issue-threads.spec.ts": {
+    "fingerprints": {
+      "1d07400f11df232ffcabbb56": 3,
+      "3e80de97ba5f0a9377b39f3d": 1,
+      "6b28999aafee373a3b62c970": 1,
+      "9c1d5eadade13612d99a915b": 1,
+      "abdea8fbe313039180b19a13": 3,
+      "f378d7657a2bd21039c705e8": 1
+    }
+  },
+  "tests/e2e/navigation-model.spec.ts": {
+    "fingerprints": {
+      "08424b3733d7f5fb23f7bc8c": 1,
+      "08697c9ff646e4f9ad360f16": 1,
+      "0f50505ce224077f07404b3e": 4,
+      "1e1436112a4057bf949d73ae": 2,
+      "208d0e9f24decd26ff79bf59": 3,
+      "2807e9c5246bed50fc9af29e": 1,
+      "624e434d42fd2431b1096e89": 2,
+      "6e0e23632892f4f3bfd22d0e": 1,
+      "79e35df2cbb9c96ccaf05a27": 1,
+      "8dd490484c6f188f3c47d611": 1,
+      "abdea8fbe313039180b19a13": 1,
+      "ba7878c68b057e2ddd7f3de5": 1
+    }
+  },
+  "tests/e2e/profile.spec.ts": {
+    "fingerprints": {
+      "181473dc83a39a1df6b427c7": 1,
+      "36974df6b114aca48da4fe38": 1,
+      "6a1ee8c487002f8c6f3d493f": 1,
+      "9713d3e46fba88d15dca80b8": 1,
+      "c2bc79c726cc85b121532acc": 1,
+      "d1076aa597e02dbaea74d4d2": 1
+    }
+  },
+  "tests/e2e/question-card.spec.ts": {
+    "fingerprints": {
+      "f4f721be1ca08ad7fbc4cf85": 1
+    }
+  },
+  "tests/e2e/relations.spec.ts": {
+    "fingerprints": {
+      "31277c6dab340a93253b2226": 1
+    }
+  },
+  "tests/e2e/search-threads-new-task-bot.spec.ts": {
+    "fingerprints": {
+      "10d3297d12669bfd1369e011": 1,
+      "78354e5d9652a801bfb2c335": 1
+    }
+  },
+  "tests/e2e/self-improvement-api.spec.ts": {
+    "fingerprints": {
+      "1ae1321650cc0b7d52f7d6a9": 1,
+      "271ea6572fa3aaa2a7dae412": 1,
+      "5610a8d5345baac7027068f3": 1,
+      "7762911db89f629eaed5cc10": 1,
+      "bf5de8e985c07df8b612b30d": 1,
+      "c26a3f5f6bc7b2bd8f1eda65": 1,
+      "d32947b9e32dfdcff7f653a0": 1
+    }
+  },
+  "tests/e2e/settings-background-polling.spec.ts": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1,
+      "0f50505ce224077f07404b3e": 2,
+      "1e1436112a4057bf949d73ae": 1,
+      "208d0e9f24decd26ff79bf59": 1,
+      "2524b134cfef33a863b65765": 1,
+      "88cf44eeab8c2ac6cb6655cf": 1,
+      "9041a9af27c9180de02116a7": 1,
+      "b1a8a8f0aa89ccf55dc5b394": 1
+    }
+  },
+  "tests/e2e/settings.spec.ts": {
+    "fingerprints": {
+      "056e81a2c9ac54e17539d455": 1
+    }
+  },
+  "tests/e2e/side-panel-resize.spec.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1,
+      "208d0e9f24decd26ff79bf59": 1,
+      "624e434d42fd2431b1096e89": 1
+    }
+  },
+  "tests/e2e/site-search.spec.ts": {
+    "fingerprints": {
+      "0c1fcc884f18f2bb52419ba6": 1,
+      "30c50133c95b16eb9fa0904b": 1,
+      "3b822c6d879dc2de02dc2bfb": 3,
+      "811aee3d0a265aceeca891b0": 2,
+      "947db055aa3dcd388a03d84b": 1,
+      "98ab0b2f3582747c9f650902": 1,
+      "c17bfc7a10fc2a5bd6edc87e": 1,
+      "c1ccd853dbc7bb8799e7a428": 1,
+      "cfe827d97953bf1abb24c504": 1
+    }
+  },
+  "tests/e2e/subagent-login-needs.spec.ts": {
+    "fingerprints": {
+      "31b1b63582f68224cb409fba": 1,
+      "4c44dfb5fec0071f65d352e3": 8,
+      "6d42abecd28e4ff9ef87b01f": 2,
+      "ee4031e77c23c7fba8325a29": 2
+    }
+  },
+  "tests/e2e/suggestions-rail.spec.ts": {
+    "fingerprints": {
+      "9acd03c5e3f11fda4ada7b08": 1
+    }
+  },
+  "tests/e2e/support/seed-thread-question.ts": {
+    "fingerprints": {
+      "0f124e1a3c1edae7f6da447e": 1,
+      "b6cf2e1303ecd5ede7b320b6": 1,
+      "c2dc50edd5ded2cf3ba9f3cc": 1
+    }
+  },
+  "tests/e2e/thread-author-marks.spec.ts": {
+    "fingerprints": {
+      "3d4bec85898b0c9b858b3010": 1,
+      "423aaeed78eeb43dfa409c0a": 1,
+      "dbf00c914ae19eb9d50421a7": 1,
+      "ef252d747c210e95e98b91da": 1
+    }
+  },
+  "tests/e2e/thread-cards.spec.ts": {
+    "fingerprints": {
+      "2807e9c5246bed50fc9af29e": 2,
+      "3e027c9d8c8ddb229c71f667": 1,
+      "6e0e23632892f4f3bfd22d0e": 1,
+      "7a18ec3a0f0b0f92efc81689": 1,
+      "9c1d5eadade13612d99a915b": 1,
+      "a71e445faffc0465b26b328a": 1,
+      "abdea8fbe313039180b19a13": 1,
+      "f9ddeab048977b835bebc7c2": 1
+    }
+  },
+  "tests/e2e/thread-groups.spec.ts": {
+    "fingerprints": {
+      "f94ed9b2c67fb94e3640e30e": 1
+    }
+  },
+  "tests/e2e/thread-projection.spec.ts": {
+    "fingerprints": {
+      "334ad3ac81674b78c173345b": 1,
+      "448bf61f4425fead7a81cfec": 1,
+      "5600e289da70870bad06484d": 1
+    }
+  },
+  "tests/e2e/thread-question.spec.ts": {
+    "fingerprints": {
+      "e11dfa74cf336748a94012d0": 1
+    }
+  },
+  "tests/e2e/thread-quota.spec.ts": {
+    "fingerprints": {
+      "93973e521d60d9e4f8e2ab84": 1,
+      "aa8b00a97e7430aed20fcd38": 1,
+      "abdea8fbe313039180b19a13": 1,
+      "c2a992ba0895a0a33b5c3b43": 1
+    }
+  },
+  "tests/e2e/thread-stop.spec.ts": {
+    "fingerprints": {
+      "413d410b727e2519c96e3d02": 1,
+      "abdea8fbe313039180b19a13": 1
+    }
+  },
+  "tests/e2e/workspace.spec.ts": {
+    "fingerprints": {
+      "1e1436112a4057bf949d73ae": 1
+    }
+  },
+  "tests/epic3076-delegation-http.mts": {
+    "fingerprints": {
+      "2003a6e664c774f7881e6cc1": 1,
+      "33bc600d5119c768b9ab2761": 1,
+      "466aceed2d8cd702154addbc": 1,
+      "8d6c0570c8791c2c1bff0c83": 1
+    }
+  },
+  "tests/epic3076-delegation-loop.mts": {
+    "fingerprints": {
+      "2003a6e664c774f7881e6cc1": 1,
+      "271ea6572fa3aaa2a7dae412": 1,
+      "275a8b4829ca467691467422": 2,
+      "2917abb738c04ef05e2778bf": 1,
+      "6696c28b5716c68dab5cbaab": 1,
+      "8befa19a08fab272be5675e9": 1,
+      "8d6c0570c8791c2c1bff0c83": 1
+    }
+  },
+  "tests/fixtures/claim-response-runtime.mjs": {
+    "fingerprints": {
+      "033ad94e0aefda0dd4f4dde7": 1
+    }
+  },
+  "tests/fixtures/scope-store-runtime.mjs": {
+    "fingerprints": {
+      "02e3fe5aad80ca85ace4db35": 1
+    }
+  },
+  "tests/helpers/factory-execution-claim.ts": {
+    "fingerprints": {
+      "32f020e41f40db4149d4ba23": 1,
+      "60075d46fbce1c01b3d12ff7": 1,
+      "77d0ed0edb126a14af3d6464": 1
+    }
+  },
+  "tests/helpers/factory-legacy.ts": {
+    "fingerprints": {
+      "57255a00d217d7911ca3b179": 1
+    }
+  },
+  "tests/helpers/factory-visual-evidence.ts": {
+    "fingerprints": {
+      "174ead51865154e026a5b78f": 1,
+      "7c67e678bdf667af85c67a5a": 1,
+      "988c229409189281f281df6b": 1,
+      "eeeacbcca081043af9ab04b7": 1
+    }
+  },
+  "tests/helpers/factory194.ts": {
+    "fingerprints": {
+      "94798143a5596a9ce5a64e7e": 1,
+      "b7140bd90f572103d8b9198a": 1,
+      "bba1313813171d0a210f9369": 1,
+      "bd3e7951ebe0071eea9082f7": 1
+    }
+  },
+  "tests/helpers/historical-linear-task.ts": {
+    "fingerprints": {
+      "d548613082b4a2316d67c6e4": 1
+    }
+  },
+  "tests/helpers/run-project-resources.ts": {
+    "fingerprints": {
+      "317205f4d18ec971ae9f361b": 1,
+      "77a48054d6656df510ccaa65": 2
+    }
+  },
+  "tests/issue-threads.integration.ts": {
+    "fingerprints": {
+      "009265862145fcf313e868f1": 1,
+      "086876e66e2025d7390a3a6c": 1,
+      "0ba701854c7708ae6eb7e269": 1,
+      "0dfacc987dfcf7f403545ef8": 3,
+      "12b7aab51f2b0415ee6da3cb": 1,
+      "20fe108544262a1cafe32498": 1,
+      "26875575d99cf21d0f3729c8": 2,
+      "3774aee51bb2612255067440": 1,
+      "77a48054d6656df510ccaa65": 1,
+      "9fd6d5cd6f780d3d9e2acbf7": 1,
+      "b3d5624b6de4f76e9d1b0b62": 1,
+      "d1d4e1ddbbc2d10ca4c177ee": 1
+    }
+  },
+  "tests/local-runtime.integration.ts": {
+    "fingerprints": {
+      "526756f62c295eea850858de": 1,
+      "568fd32ae2a6d76ab9b044a3": 1,
+      "576f3a8d2ae0c35c9e824255": 1,
+      "9cbbf1b03bc02aa5b7e3a71e": 1,
+      "d3094556b89a4191a5cdf260": 1,
+      "dbf5ee6f14bd064abb198b73": 1,
+      "e92020e8d132b868a938d932": 1
+    }
+  },
+  "tests/mvp/coordinator-streaming.spec.ts": {
+    "fingerprints": {
+      "c8519a5e5b10450957df6087": 1
+    }
+  },
+  "tests/mvp/core-loop.spec.ts": {
+    "fingerprints": {
+      "077bd05e3ad57b84838dfe59": 1,
+      "0a2735ace4326061f7ad8b04": 1,
+      "51e1a4d05f4d25af85eeaafc": 1,
+      "7f98525683e67d7406310c52": 1,
+      "abdea8fbe313039180b19a13": 1,
+      "fd353a1bdbe87d5f17e22340": 1
+    }
+  },
+  "tests/mvp/trace-chain.mjs": {
+    "fingerprints": {
+      "48bec0dff3eafcbe10aa2b28": 1,
+      "dfeb54f81d280e716be72960": 1
+    }
+  },
+  "tests/support/coding-workspace-http-daemon.ts": {
+    "fingerprints": {
+      "1ae565359e47485794e133da": 1,
+      "1d8615fc74bb46ae6dd090c9": 1,
+      "23f4a59cae8f2ceb4347597a": 1,
+      "271ea6572fa3aaa2a7dae412": 1,
+      "27d12f540172e8d0d7c48468": 1,
+      "368b4da1405e83ff8fc2a59c": 1,
+      "573930838a51994e254c517e": 3,
+      "7762911db89f629eaed5cc10": 1,
+      "9e35924e162a461b89f7a312": 1,
+      "a5419b349e69be3fe72e1cc6": 1,
+      "d32947b9e32dfdcff7f653a0": 1,
+      "e537daee2e0cc2f180040b6a": 1,
+      "f7ea987309800255aa652143": 1
+    }
+  },
+  "tests/support/factory-recovery-entry-fixture.ts": {
+    "fingerprints": {
+      "1cc9cab74eff621e52b51229": 1,
+      "8d1929cb32aceb3eb68b7a8e": 1
+    }
+  },
+  "tests/support/thread-project-resources-fixture.ts": {
+    "fingerprints": {
+      "aca516214306702e427e8288": 3
+    }
+  },
+  "tests/support/workspace-admin-db.ts": {
+    "fingerprints": {
+      "3ce631eec2e201f0322cb3a3": 1,
+      "87012d728de42f66ca6e9e43": 1,
+      "c7545e55dbac5847eaac7fc4": 1,
+      "d6874d8860be1c63380d2a64": 1
+    }
+  },
+  "workflows/coordinator/steps.ts": {
+    "fingerprints": {
+      "8d1929cb32aceb3eb68b7a8e": 4,
+      "941114d40b5f96e359d75f14": 1,
+      "a2d472ba7bd75fafb1771605": 1,
+      "a6519ac2624958ef14d1194b": 1,
+      "f5912f58a6ed2828c7cc263a": 1
+    }
+  },
+  "workflows/coordinator/tools.ts": {
+    "fingerprints": {
+      "5e19a12f5dc94551228893fe": 1,
+      "93e3bc95790f01eda7a5023e": 1,
+      "e35be0fcb871a3118790a5c1": 1
+    }
+  }
 }
