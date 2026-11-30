@@ -198,14 +198,18 @@ describe("outbox batch sharding", () => {
     const link: ServerLink = {
       ...memory,
       appendRunChunks: async (runId, batch) => {
+        if (!server.online) throw new ServerUnreachableError()
         runEventBatchSchema.parse(batch)
         batches.push(batch.chunks.length)
         return memory.appendRunChunks(runId, batch)
       },
     }
+    server.online = false
     const outbox = new Outbox(dir, link, log, 10_000)
     for (const item of chunks(1001)) outbox.push("run-1", item)
     outbox.push("run-1", COMPLETE)
+    await outbox.flush("run-1")
+    server.online = true
     await outbox.flush("run-1")
     expect(batches).toEqual([1000, 1])
     expect(server.chunksFor("run-1")).toHaveLength(1001)
@@ -229,8 +233,11 @@ describe("outbox batch sharding", () => {
           return memory.appendRunChunks(runId, batch)
         },
       }
+      server.online = false
       const outbox = new Outbox(dir, link, log, 10_000)
       for (const item of chunks(1001)) outbox.push("run-1", item)
+      await outbox.flush("run-1")
+      server.online = true
       await outbox.flush("run-1")
       expect(outbox.ack("run-1").lines).toBe(1000)
       expect(server.chunksFor("run-1")).toHaveLength(1000)
@@ -262,8 +269,11 @@ describe("outbox batch sharding", () => {
         return accepted
       },
     }
+    server.online = false
     const outbox = new Outbox(dir, link, log, 10_000)
     for (const item of chunks(1001)) outbox.push("run-1", item)
+    await outbox.flush("run-1")
+    server.online = true
     await outbox.flush("run-1")
     expect(outbox.ack("run-1").lines).toBe(1000)
     expect(server.chunksFor("run-1")).toHaveLength(1001)
@@ -281,20 +291,24 @@ describe("outbox batch sharding", () => {
     const link: ServerLink = {
       ...memory,
       appendRunChunks: async (runId, batch) => {
-        if (batch.chunks.some((entry) => entry.type === "invalid-for-test")) throw new DaemonError(400, "bad chunk")
+        if (!server.online) throw new ServerUnreachableError()
+        if (batch.chunks.some((entry) => (entry as { type: string }).type === "invalid-for-test")) throw new DaemonError(400, "bad chunk")
         return memory.appendRunChunks(runId, batch)
       },
     }
+    server.online = false
     const outbox = new Outbox(dir, link, log, 10_000)
     outbox.push("run-1", chunk(1))
-    outbox.push("run-1", { kind: "chunk", seq: 2, chunk: { type: "invalid-for-test" } })
+    outbox.push("run-1", { kind: "chunk", seq: 2, chunk: { type: "invalid-for-test" } as never })
     outbox.push("run-1", chunk(3))
     outbox.push("run-1", COMPLETE)
     await outbox.flush("run-1")
-    expect(server.chunksFor("run-1").map((entry) => entry.delta)).toEqual(["step 1", "step 3"])
+    server.online = true
+    await outbox.flush("run-1")
+    expect(server.chunksFor("run-1").map((entry) => (entry as { delta?: string }).delta)).toEqual(["step 1", "step 3"])
     const quarantine = readFileSync(join(dir, "run-1.quarantine"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
     expect(quarantine).toHaveLength(1)
-    expect(quarantine[0].item.seq).toBe(2)
+    expect(quarantine[0].seq).toBe(2)
     expect(quarantine[0].error.status).toBe(400)
     expect(existsSync(join(dir, "run-1.jsonl"))).toBe(false)
     await outbox.close()
