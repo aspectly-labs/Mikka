@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { connect as connectTcp, createServer as createTcpServer, type Server as TcpServer, type Socket } from 'node:net'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
@@ -14,6 +15,7 @@ import { MAX_WAKE_ATTEMPTS } from '../coordinator/wake-recovery'
 import { repairDrillFaults } from '../../scripts/ops/drill-state.mjs'
 import { CLEANUP_DUE_SQL } from '../subscription-acquire-expiry'
 import { databaseSignals } from '../../scripts/ops/monitor.mjs'
+import { configureOpsAlertForwarder } from '../../cloudflare/api/ops-alert-forwarder.mjs'
 
 test('failed database probes retain closed diagnostics for real PostgreSQL errors without changing recovery', { skip: !dbUrl }, async t => {
   const admin = new Pool({ connectionString: dbUrl }), suffix = randomUUID().replaceAll('-', '')
@@ -371,3 +373,90 @@ test('database and monitor persistence failures still reach the independent sink
   const recovered = await collectOperationalSignals(pool, { sink })
   assert.equal(recovered.persisted, true); assert.equal(recovered.databaseAvailable, true)
 })
+
+test('a database-down firing receipt resolves exactly once after PostgreSQL recovery and suppresses duplicate recovery', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_recovery_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const target = new URL(dbUrl!)
+  const sockets = new Set<Socket>()
+  let proxy: TcpServer | undefined
+  const startProxy = async (port = 0) => {
+    const server = createTcpServer(socket => {
+      const upstream = connectTcp(Number(target.port || 5432), target.hostname)
+      sockets.add(socket); sockets.add(upstream)
+      const closeBoth = () => { socket.destroy(); upstream.destroy() }
+      socket.on('data', chunk => { if (!upstream.destroyed) upstream.write(chunk) })
+      upstream.on('data', chunk => { if (!socket.destroyed) socket.write(chunk) })
+      socket.on('error', closeBoth); upstream.on('error', closeBoth)
+      socket.on('close', () => { sockets.delete(socket); sockets.delete(upstream); closeBoth() })
+      upstream.on('close', () => { sockets.delete(socket); sockets.delete(upstream); closeBoth() })
+    })
+    server.listen(port, '127.0.0.1'); await once(server, 'listening')
+    return server
+  }
+  const stopProxy = async () => {
+    const current = proxy; proxy = undefined
+    for (const socket of sockets) socket.destroy()
+    if (current?.listening) await new Promise<void>(resolve => current.close(() => resolve()))
+  }
+  proxy = await startProxy()
+  const proxyAddress = proxy.address(); assert.ok(proxyAddress && typeof proxyAddress !== 'string')
+  const proxyPort = proxyAddress.port
+  const proxied = new URL(dbUrl!); proxied.hostname = '127.0.0.1'; proxied.port = String(proxyPort)
+  const pools: Pool[] = []
+  const newPool = () => {
+    const created = new Pool({ connectionString: proxied.href, options: `-c search_path=${schema},public`, max: 2, connectionTimeoutMillis: 300 })
+    created.on('error', () => {}); pools.push(created)
+    return created
+  }
+  let pool = newPool()
+  t.after(async () => {
+    await stopProxy(); await Promise.all(pools.map(item => item.end().catch(() => {})))
+    await admin.query(`DROP SCHEMA "${schema}" CASCADE`).catch(() => {}); await admin.end()
+  })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/RECOVERY_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const stateFile = `/tmp/ops-alert-forwarder-recovery-${process.pid}-${randomUUID()}.json`
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const forwarder = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+
+  const at = Date.parse('2026-11-30T15:00:00Z')
+  const healthy = await collectOperationalSignals(pool, { sink, now: new Date(at) })
+  assert.equal(healthy.databaseAvailable, true); assert.equal(healthy.persisted, true)
+  assert.equal(outbound.length, 0)
+
+  await pool.end()
+  await stopProxy()
+  pool = newPool()
+  const down = await collectOperationalSignals(pool, { sink, now: new Date(at + 15 * 60_000) })
+  assert.equal(down.databaseAvailable, false); assert.equal(down.persisted, false); assert.equal(down.notificationStatus, 'delivered')
+  assert.equal(outbound.length, 1); assert.match(outbound[0].text ?? '', /FIRING.*database-unavailable/)
+
+  await pool.end()
+  proxy = await startProxy(proxyPort)
+  pool = newPool()
+  const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.equal(recovered.databaseAvailable, true); assert.equal(recovered.persisted, true); assert.equal(recovered.notificationStatus, 'delivered')
+  assert.equal(outbound.length, 2); assert.match(outbound[1].text ?? '', /RESOLVED.*database-unavailable/)
+
+  await collectOperationalSignals(pool, { sink, now: new Date(at + 45 * 60_000) })
+  assert.equal(outbound.length, 2, 'the next healthy collection must not duplicate the recovery')
+  const duplicate = await realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 46 * 60_000).toISOString() }) })
+  assert.equal(duplicate.status, 204)
+  assert.equal(outbound.length, 2, 'the receiver must suppress duplicate resolved events')
+})
+
