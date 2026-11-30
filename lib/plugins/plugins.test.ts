@@ -363,7 +363,7 @@ test('MCP transport uses the current routing policy across reused requests', asy
         resolve: async () => [{ address: '8.8.8.8' }], proxy: row.initialProxy,
         env: development as Readonly<Record<string, string | undefined>>,
         // Keep the policy URL/resolver stable, then exercise its actual dispatcher
-        // against a controlled HTTP fixture; no external socket or TLS bypass.
+        // against a controlled HTTP fixture. This fixture covers routing only.
         send: async (_url: unknown, init: unknown) => {
           const { fetch: send } = await import('undici')
           return send(`http://127.0.0.1:${directPort}/rpc`, init as Parameters<typeof send>[1])

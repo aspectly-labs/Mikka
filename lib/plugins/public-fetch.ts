@@ -29,7 +29,8 @@ export function publicMcpFetch(origin: string, signal: AbortSignal, options: {
     // Only an explicit development deployment may use one; every other runtime fails closed.
     const env = options.env ?? runtimeEnv()
     if (proxy && deploymentStage(env) !== 'development') throw new Error('mcpProxyNotAllowed')
-    const key = `${url.hostname}:${address}`
+    // Reuse only the route selected and checked for this request.
+    const key = JSON.stringify([url.hostname, address, proxy || null])
     let dispatcher = dispatchers.get(key)
     if (!dispatcher) {
       dispatcher = proxy ? new ProxyAgent({ uri: proxy }) : new Agent({ connect: { lookup: pinnedLookup(address) } })
