@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { connect as connectTcp, createServer as createTcpServer, type Server as TcpServer, type Socket } from 'node:net'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
@@ -14,6 +15,7 @@ import { MAX_WAKE_ATTEMPTS } from '../coordinator/wake-recovery'
 import { repairDrillFaults } from '../../scripts/ops/drill-state.mjs'
 import { CLEANUP_DUE_SQL } from '../subscription-acquire-expiry'
 import { databaseSignals } from '../../scripts/ops/monitor.mjs'
+import { configureOpsAlertForwarder } from '../../cloudflare/api/ops-alert-forwarder.mjs'
 
 test('failed database probes retain closed diagnostics for real PostgreSQL errors without changing recovery', { skip: !dbUrl }, async t => {
   const admin = new Pool({ connectionString: dbUrl }), suffix = randomUUID().replaceAll('-', '')
@@ -200,7 +202,10 @@ test('minute collector persists real SQL signals without a sink and keeps delive
   assert.equal(result.notificationStatus, 'not_configured'); assert.equal(result.persisted, true); assert.equal(result.signals.databaseAvailable, 1)
   await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,"createdAt") VALUES(gen_random_uuid(),'ops-fixture','user_message',gen_random_uuid()::text,'{}',now()-interval '10 minutes')`)
   let refuse = true, delivered = 0
-  const server = createServer((_request, response) => { delivered++; response.writeHead(refuse ? 503 : 204); response.end() })
+  const server = createServer((request, response) => {
+    if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"version":1,"activeAlerts":[]}\n'); return }
+    delivered++; response.writeHead(refuse ? 503 : 204); response.end()
+  })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
   const address = server.address()
@@ -281,6 +286,7 @@ test('fault matrix preserves failed SLO history while live wake, lease, uncertai
       VALUES(gen_random_uuid(),gen_random_uuid(),1,$4::timestamptz-interval '8 minutes','{}',$1,$2,gen_random_uuid(),$4,CASE WHEN $3::boolean THEN $4::timestamptz-interval '7 minutes' END)`, [status, decision, finished, at])
   const received: string[] = []
   const server = createServer(async (request, response) => {
+    if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"version":1,"activeAlerts":[]}\n'); return }
     let body = ''; for await (const chunk of request) body += chunk
     received.push(body); response.writeHead(204); response.end()
   })
@@ -323,4 +329,317 @@ test('fault matrix preserves failed SLO history while live wake, lease, uncertai
   assert.deepEqual(observed.transitions.map(event => [event.id, event.state]), [['due-on-time', 'resolved'], ['dispatch-start', 'resolved']])
   assert.equal(received.length, 14)
   assert.ok(!JSON.stringify([fired, repaired, afterWindow, observed, received]).includes(privateMarker))
+})
+
+test('database and monitor persistence failures still reach the independent sink', { skip: !dbUrl }, async t => {
+  const received: Array<{ id?: string; state?: string }> = []
+  const server = createServer(async (request, response) => {
+    if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"version":1,"activeAlerts":[]}\n'); return }
+    let body = ''; for await (const chunk of request) body += chunk
+    received.push(JSON.parse(body)); response.writeHead(204); response.end()
+  })
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  const address = server.address(); assert.ok(address && typeof address !== 'string')
+  const sink = `http://127.0.0.1:${address.port}/alerts`
+
+  const refused = new Pool({ connectionString: 'postgres://e2e:e2e@127.0.0.1:1/mikka_e2e', max: 1, connectionTimeoutMillis: 300 })
+  t.after(() => refused.end().catch(() => {}))
+  const down = await collectOperationalSignals(refused, { sink })
+  assert.equal(down.databaseAvailable, false); assert.equal(down.persisted, false); assert.equal(down.notificationStatus, 'delivered')
+  assert.deepEqual(received.map(event => [event.id, event.state]), [['database-unavailable', 'firing']])
+
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_faultdomain_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 5, connectionTimeoutMillis: 500 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,"createdAt") VALUES
+    (gen_random_uuid(),'ops-fixture','run_finished',gen_random_uuid()::text,'{}',now()-interval '10 minutes')`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+  await pool.query(`CREATE FUNCTION block_ops_monitor_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'ops persistence fixture failure'; END $$`)
+  await pool.query('CREATE TRIGGER block_ops_monitor_insert BEFORE INSERT ON ops_monitor_observations FOR EACH ROW EXECUTE FUNCTION block_ops_monitor_insert()')
+  const failedPersistence = await collectOperationalSignals(pool, { sink })
+  assert.equal(failedPersistence.databaseAvailable, true); assert.equal(failedPersistence.persisted, false); assert.equal(failedPersistence.notificationStatus, 'delivered')
+  assert.ok(received.some(event => event.id === 'staleWake' && event.state === 'firing'))
+  await pool.query('DROP TRIGGER block_ops_monitor_insert ON ops_monitor_observations')
+
+  const blocker = await pool.connect()
+  await blocker.query("SELECT pg_advisory_lock(hashtextextended('mikka-ops-monitor',0))")
+  const started = Date.now()
+  const locked = await collectOperationalSignals(pool, { sink })
+  assert.equal(locked.databaseAvailable, true); assert.equal(locked.persisted, false); assert.equal(locked.notificationStatus, 'delivered')
+  assert.ok(Date.now() - started < 8_000, 'the state lock wait is bounded')
+  assert.equal(pool.waitingCount, 0)
+  await blocker.query("SELECT pg_advisory_unlock(hashtextextended('mikka-ops-monitor',0))")
+  blocker.release()
+  const recovered = await collectOperationalSignals(pool, { sink })
+  assert.equal(recovered.persisted, true); assert.equal(recovered.databaseAvailable, true)
+})
+
+test('a database-down firing receipt resolves exactly once after PostgreSQL recovery and suppresses duplicate recovery', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_recovery_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const target = new URL(dbUrl!)
+  const sockets = new Set<Socket>()
+  let proxy: TcpServer | undefined
+  const startProxy = async (port = 0) => {
+    const server = createTcpServer(socket => {
+      const upstream = connectTcp(Number(target.port || 5432), target.hostname)
+      sockets.add(socket); sockets.add(upstream)
+      const closeBoth = () => { socket.destroy(); upstream.destroy() }
+      socket.on('data', chunk => { if (!upstream.destroyed) upstream.write(chunk) })
+      upstream.on('data', chunk => { if (!socket.destroyed) socket.write(chunk) })
+      socket.on('error', closeBoth); upstream.on('error', closeBoth)
+      socket.on('close', () => { sockets.delete(socket); sockets.delete(upstream); closeBoth() })
+      upstream.on('close', () => { sockets.delete(socket); sockets.delete(upstream); closeBoth() })
+    })
+    server.listen(port, '127.0.0.1'); await once(server, 'listening')
+    return server
+  }
+  const stopProxy = async () => {
+    const current = proxy; proxy = undefined
+    for (const socket of sockets) socket.destroy()
+    if (current?.listening) await new Promise<void>(resolve => current.close(() => resolve()))
+  }
+  proxy = await startProxy()
+  const proxyAddress = proxy.address(); assert.ok(proxyAddress && typeof proxyAddress !== 'string')
+  const proxyPort = proxyAddress.port
+  const proxied = new URL(dbUrl!); proxied.hostname = '127.0.0.1'; proxied.port = String(proxyPort)
+  const pools: Pool[] = []
+  const newPool = () => {
+    const created = new Pool({ connectionString: proxied.href, options: `-c search_path=${schema},public`, max: 2, connectionTimeoutMillis: 300 })
+    created.on('error', () => {}); pools.push(created)
+    return created
+  }
+  let pool = newPool()
+  t.after(async () => {
+    await stopProxy(); await Promise.all(pools.map(item => item.end().catch(() => {})))
+    await admin.query(`DROP SCHEMA "${schema}" CASCADE`).catch(() => {}); await admin.end()
+  })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/RECOVERY_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const stateFile = `/tmp/ops-alert-forwarder-recovery-${process.pid}-${randomUUID()}.json`
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+
+  const at = Date.parse('2026-11-30T15:00:00Z')
+  const healthy = await collectOperationalSignals(pool, { sink, now: new Date(at) })
+  assert.equal(healthy.databaseAvailable, true); assert.equal(healthy.persisted, true)
+  assert.equal(outbound.length, 0)
+
+  await pool.end()
+  await stopProxy()
+  pool = newPool()
+  const down = await collectOperationalSignals(pool, { sink, now: new Date(at + 15 * 60_000) })
+  assert.equal(down.databaseAvailable, false); assert.equal(down.persisted, false); assert.equal(down.notificationStatus, 'delivered')
+  assert.equal(outbound.length, 1); assert.match(outbound[0].text ?? '', /FIRING.*database-unavailable/)
+  assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, ['database-unavailable'])
+
+  await pool.end()
+  proxy = await startProxy(proxyPort)
+  pool = newPool()
+  const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.equal(recovered.databaseAvailable, true); assert.equal(recovered.persisted, true); assert.equal(recovered.notificationStatus, 'delivered')
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state]), [['database-unavailable', 'resolved']])
+  assert.equal(outbound.length, 2); assert.match(outbound[1].text ?? '', /RESOLVED.*database-unavailable/)
+  assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
+
+  await collectOperationalSignals(pool, { sink, now: new Date(at + 45 * 60_000) })
+  assert.equal(outbound.length, 2, 'the next healthy collection must not duplicate the recovery')
+  const duplicate = await realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 46 * 60_000).toISOString() }) })
+  assert.equal(duplicate.status, 204)
+  assert.equal(outbound.length, 2, 'the receiver must suppress duplicate resolved events')
+})
+
+test('a persisted database firing without delivery metadata still resolves from the independent active receipt', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_legacy_receipt_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/LEGACY_RECEIPT_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-legacy-${process.pid}-${randomUUID()}.json` }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+  const at = Date.parse('2026-11-30T16:00:00Z')
+  const firing = { version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 }
+  assert.equal((await realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(firing) })).status, 204)
+  assert.equal(outbound.length, 1)
+  await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [randomUUID(), new Date(at), '{}', '[]', '[]', JSON.stringify({ 'database-unavailable': { active: true, lastRecordedAt: at } }), 'delivered'])
+
+  const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 15 * 60_000) })
+  assert.equal(recovered.persisted, true)
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state]), [['database-unavailable', 'resolved']])
+  assert.equal(outbound.length, 2)
+  assert.match(outbound[1].text ?? '', /RESOLVED.*database-unavailable/)
+  assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
+})
+
+test('receipt reconciliation never contacts a sink rejected by the internal destination policy', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_sink_policy_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', () => { calls++; return Promise.resolve(new Response('{}', { status: 200 })) })
+  await assert.rejects(collectOperationalSignals(pool, { sink: 'http://192.0.2.1/alerts' }), { message: 'opsInternalSinkRequired' })
+  assert.equal(calls, 0)
+})
+
+test('an upgraded monitor recovery is accepted when the receiver has no pre-upgrade incident entry', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_upgrade_receipt_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/UPGRADE_RECEIPT_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-upgrade-monitor-${process.pid}-${randomUUID()}.json` }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+  const at = Date.parse('2026-11-30T16:30:00Z')
+  await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [randomUUID(), new Date(at), '{}', '[]', '[]', JSON.stringify({ 'database-unavailable': { active: true, lastRecordedAt: at, notifiedActive: true } }), 'delivered'])
+
+  const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 15 * 60_000) })
+  assert.equal(recovered.persisted, true)
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state]), [['database-unavailable', 'resolved']])
+  assert.equal(outbound.length, 1)
+  assert.match(outbound[0].text ?? '', /RESOLVED.*database-unavailable/)
+  const next = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.deepEqual(next.transitions, [], 'the receiver receipt must not duplicate the recorded upgrade recovery')
+  assert.equal(outbound.length, 1, 'the recorded upgrade recovery remains idempotent')
+})
+
+test('an inactive recovery receipt backfills the missed durable transition without another provider delivery', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_receipt_audit_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/RECEIPT_AUDIT_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-audit-${process.pid}-${randomUUID()}.json` }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+  const at = Date.parse('2026-11-30T17:00:00Z')
+  const post = (event: unknown) => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 })).status, 204)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 15 * 60_000).toISOString() })).status, 204)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at + 20 * 60_000).toISOString(), value: 1 })).status, 204)
+  assert.equal(outbound.length, 3)
+  await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [randomUUID(), new Date(at - 60_000), '{}', '[]', '[]', JSON.stringify({ 'database-unavailable': { active: false, lastRecordedAt: at - 60_000, notifiedActive: false } }), 'delivered'])
+
+  const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.equal(recovered.persisted, true)
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state, event.observedAt]), [
+    ['database-unavailable', 'resolved', new Date(at + 15 * 60_000).toISOString()],
+    ['database-unavailable', 'resolved', new Date(at + 30 * 60_000).toISOString()],
+  ])
+  assert.equal(outbound.length, 4, 'the missed receipt is backfilled while the active incident receives one current recovery')
+  const next = await collectOperationalSignals(pool, { sink, now: new Date(at + 45 * 60_000) })
+  assert.deepEqual(next.transitions, [])
+  assert.equal(outbound.length, 4)
+})
+
+test('an active receipt retry does not persist a second recovery transition for the same incident', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_receipt_retry_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/RECEIPT_RETRY_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-retry-${process.pid}-${randomUUID()}.json` }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+  const at = Date.parse('2026-11-30T18:00:00Z')
+  const post = (event: unknown) => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 })).status, 204)
+  assert.equal(outbound.length, 1)
+  await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [randomUUID(), new Date(at + 15 * 60_000), '{}', '[]', JSON.stringify([{ id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 15 * 60_000).toISOString() }]),
+      JSON.stringify({ 'database-unavailable': { active: false, lastRecordedAt: at + 15 * 60_000, notifiedActive: true } }), 'delivered'])
+
+  const retry = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.equal(retry.persisted, true)
+  assert.deepEqual(retry.transitions, [], 'the incident already has its durable recovery transition')
+  assert.equal(outbound.length, 2, 'delivery may retry, but it is suppressed after the receiver accepts one recovery')
+  assert.match(outbound[1].text ?? '', /RESOLVED/)
 })
