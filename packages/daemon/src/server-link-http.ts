@@ -520,6 +520,9 @@ export class HttpServerLink implements ServerLink {
   /** Straight to object storage with the signed headers, or to the server when it has no bucket. */
   async sendCapture(runId: string, captureId: string, upload: CaptureUploadResponse["upload"], bytes: Uint8Array, contentType: string, signal?: AbortSignal) {
     const server = upload.target === "server"
+    const body = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes as Uint8Array<ArrayBuffer>
+      : new Uint8Array(bytes)
     let response: Response
     try {
       response = await this.taskFetch(runId, server ? "task_data" : "storage_transfer", server ? serverUrl(this.baseUrl, capturePaths.upload(checkId(runId), checkId(captureId))) : upload.url, {
@@ -527,7 +530,7 @@ export class HttpServerLink implements ServerLink {
         headers: server
           ? { "content-type": contentType, [CLIENT_VERSION_HEADER]: this.clientVersion, ...deviceSessionHeaders, ...(this.credential ? { authorization: `Bearer ${this.credential}` } : {}), ...(this.protectionBypass ? { 'x-vercel-protection-bypass': this.protectionBypass } : {}) }
           : upload.headers,
-        body: bytes,
+        body,
         redirect: "error",
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000),
       })
