@@ -65,6 +65,7 @@ test('authenticated Gmail backfill retains closed decision failures on the Cron 
       await pool.query('DELETE FROM suggestion_trigger_checks WHERE "userId"=$1', [userId])
       await pool.query('DELETE FROM "user" WHERE id=$1', [userId])
     }
+    await (await import('@/lib/builtin-gateway/runtime')).builtinGateway()?.stop()
     await Promise.all([pool.end(), workspacePool.end()])
   })
   userId = await seedUser(pool, 'gmail-cron-trace')
