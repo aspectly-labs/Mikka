@@ -230,6 +230,7 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
       eq(agentRuns.deviceId, deviceId),
       skipUuids.length ? notInArray(agentRuns.id, skipUuids) : undefined,
       or(inArray(agentRuns.status, [...LIVE_RUN_STATUSES]), sql.raw(takenBackExpr)),
+      sql`(${agentRuns.status} <> 'queued' OR ${agentRuns.deletedAt} IS NULL)`,
     ))
     .orderBy(
       sql`CASE WHEN ${agentRuns.stopRequestedAt} IS NOT NULL OR ${sql.raw(takenBackExpr)} THEN 0 WHEN ${agentRuns.status} IN ('preparing','running','paused','waiting_input','finishing') THEN 1 ELSE 2 END`,

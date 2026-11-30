@@ -39,10 +39,10 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
     await tx.query('BEGIN')
     const result = await withDatabaseClient(tx, async () => {
       if (!original.issueId) throw new ActionFailureError('runInvalid', { reason: 'issueUnavailable' })
-      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', original.userId, original.issueId])])
       const scope = await lockCliTaskScope(tx, original.userId, original.issueId)
       for (const agentId of [...new Set([original.agentId, target.agentId])].sort())
         await lockCliAgentPolicy(tx, original.userId, agentId, original.botId, scope)
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', original.userId, original.issueId])])
       const { factoryClaimTask } = await import('./factory/claim')
       const identity = await factoryClaimTask(tx, original.id)
       let requestEpoch: string | undefined
