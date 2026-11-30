@@ -82,6 +82,7 @@ test('interopBody rejects one byte over the limit even when content-length lies 
   const honest = streamedRequest(LIMIT + CHUNK, { headers: { 'content-length': String(LIMIT + CHUNK) } })
   await invalid(honest.request)
   assert.ok(honest.stats.pulled <= CHUNK, `declared over-limit body is not consumed (pulled ${honest.stats.pulled})`)
+  assert.ok(honest.stats.cancelled >= 1, 'the declared over-limit source stream is cancelled')
   // Missing length: the stream itself must stop at the limit, not buffer in full.
   const missing = streamedRequest(LIMIT + CHUNK)
   await invalid(missing.request)

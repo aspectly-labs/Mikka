@@ -67,12 +67,12 @@ export async function accountApi(request: Request, scope: ApiScope, work: (manag
  * empty body must not treat `null` as one.
  */
 async function boundedBytes(request: Request, max: number): Promise<Buffer | null> {
-  if (Number(request.headers.get('content-length')) > max) return null
   const reader = request.body?.getReader()
   if (!reader) return null
   const chunks: Uint8Array[] = []
   let size = 0
   try {
+    if (Number(request.headers.get('content-length')) > max) return null
     for (;;) {
       const chunk = await reader.read()
       if (chunk.done) break
