@@ -345,9 +345,13 @@ async function prepareWorkspaceDeletion(job: WorkspaceDeletionJob) {
     return await workspaceDb.transaction(async tx => {
       const { workspace } = await requireWorkspace(tx, job.workspaceId, job.requestedBy, true)
       if (workspace.kind === 'personal') throw new WorkspaceError('workspacePersonalDelete')
+      // Freezing Team/Project identity must not race an already-open writer:
+      // SHARE ROW EXCLUSIVE waits for ROW EXCLUSIVE writers and blocks later ones
+      // until the durable barrier commits in this same transaction.
+      await tx.execute(sql`LOCK TABLE mikka_teams, workspace_projects IN SHARE ROW EXCLUSIVE MODE`)
       const teamRows = await tx.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, job.workspaceId)).for('update')
       const teamIds = teamRows.map(row => row.id)
-      const projectRows = await tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, job.workspaceId))
+      const projectRows = await tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, job.workspaceId)).for('update')
       const projectIds = [...new Set(projectRows.map(row => row.id))]
       const [billing] = await db.select({ status: workspaceBilling.status }).from(workspaceBilling).where(eq(workspaceBilling.workspaceId, job.workspaceId)).limit(1)
       if (billing?.status && (BILLING_LIVE_STATUSES as readonly string[]).includes(billing.status)) throw new WorkspaceError('workspaceHasActiveSubscription')

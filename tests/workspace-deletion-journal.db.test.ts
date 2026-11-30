@@ -135,6 +135,31 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
     assert.equal((await job(fixture.workspaceId)).stage, 'completed')
   })
 
+  await t.test('a committed Team racing the freeze is included in the frozen scope instead of surviving as an orphan', async () => {
+    const fixture = await seed('freeze-race')
+    const writer = await ws.connect()
+    const racingTeamId = randomUUID()
+    await writer.query('BEGIN')
+    await writer.query('insert into mikka_teams (id,"workspaceId","userId",name,identifier) values ($1,$2,$3,$4,$5)',
+      [racingTeamId, fixture.workspaceId, fixture.admin, 'Racing team', `R${randomUUID().replaceAll('-', '').slice(0, 5).toUpperCase()}`])
+    const deletion = general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name)
+    const deadline = Date.now() + 5_000
+    for (;;) {
+      const waiting = await ws.query(`SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid=l.relation
+        WHERE c.relname='mikka_teams' AND l.mode='ShareRowExclusiveLock' AND NOT l.granted LIMIT 1`)
+      if (waiting.rows.length) break
+      if (Date.now() > deadline) throw new Error('deletion did not wait for the racing Team writer')
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    await writer.query('COMMIT')
+    writer.release()
+    const result = await deletion
+    assert.equal(result.deleted.teams, 2, 'the freeze retook the committed scope after waiting for the writer')
+    assert.equal(await count(ws, 'mikka_teams where "workspaceId"=$1', [fixture.workspaceId]), 0)
+    const row = await job(fixture.workspaceId)
+    assert.deepEqual((row.teamIds as string[]).sort(), [fixture.teamId, racingTeamId].sort())
+  })
+
   await t.test('WS commit followed by APP journal failure is repaired from the WS receipt, never zero recounts', async () => {
     const fixture = await seed('app-journal-failure')
     const suffix = randomUUID().replaceAll('-', ''), fn = `workspace_journal_fail_${suffix}`
