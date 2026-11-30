@@ -23,7 +23,7 @@ async function readMonitorState(pool: Pool): Promise<StoredState> {
 }
 
 async function alertReceipt(sink: string | undefined) {
-  const empty = { active: new Set<string>(), activeSince: new Map<string, number>(), resolved: new Map<string, Array<{ key: string; resolvedAt: number }>>() }
+  const empty = { active: new Set<string>(), activeSince: new Map<string, number>(), activeIncidents: new Map<string, string>(), resolved: new Map<string, Array<{ key: string; resolvedAt: number }>>() }
   if (!sink) return empty
   try {
     const response = await fetch(internalSink(sink), { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
@@ -34,11 +34,15 @@ async function alertReceipt(sink: string | undefined) {
     const receipt = await response.json()
     if (receipt?.version !== 1 || !Array.isArray(receipt.activeAlerts)) return empty
     const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id)
-    const activeSince = new Map<string, number>()
+    const activeSince = new Map<string, number>(), activeIncidents = new Map<string, string>()
     if (receipt.activeAlertDetails && typeof receipt.activeAlertDetails === 'object') {
       for (const [id, detail] of Object.entries(receipt.activeAlertDetails)) {
-        const startedAt = typeof detail === 'object' && detail !== null && 'activeSince' in detail && typeof detail.activeSince === 'string' ? Date.parse(detail.activeSince) : NaN
-        if (validId(id) && Number.isFinite(startedAt)) activeSince.set(id, startedAt)
+        if (!validId(id) || typeof detail !== 'object' || detail === null) continue
+        if ('activeSince' in detail && typeof detail.activeSince === 'string') {
+          const startedAt = Date.parse(detail.activeSince)
+          if (Number.isFinite(startedAt)) activeSince.set(id, startedAt)
+        }
+        if ('incidentId' in detail && typeof detail.incidentId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(detail.incidentId)) activeIncidents.set(id, detail.incidentId)
       }
     }
     const resolved = new Map<string, Array<{ key: string; resolvedAt: number }>>()
@@ -46,14 +50,16 @@ async function alertReceipt(sink: string | undefined) {
       for (const [id, value] of Object.entries(receipt.resolvedAlerts)) {
         const values = (Array.isArray(value) ? value : [value]).map(item => {
           if (typeof item === 'string') return { key: item, resolvedAt: Date.parse(item) }
-          if (item && typeof item === 'object' && 'incidentSince' in item && 'resolvedAt' in item && typeof item.incidentSince === 'string' && typeof item.resolvedAt === 'string')
-            return { key: item.incidentSince, resolvedAt: Date.parse(item.resolvedAt) }
+          if (item && typeof item === 'object' && 'incidentSince' in item && 'resolvedAt' in item && typeof item.incidentSince === 'string' && typeof item.resolvedAt === 'string') {
+            const key = 'incidentId' in item && typeof item.incidentId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(item.incidentId) ? item.incidentId : item.incidentSince
+            return { key, resolvedAt: Date.parse(item.resolvedAt) }
+          }
           return { key: '', resolvedAt: NaN }
         }).filter(item => item.key && Number.isFinite(item.resolvedAt)).sort((a, b) => a.resolvedAt - b.resolvedAt)
         if (validId(id) && values.length > 0) resolved.set(id, values)
       }
     }
-    return { active: new Set(receipt.activeAlerts.filter(validId)), activeSince, resolved }
+    return { active: new Set(receipt.activeAlerts.filter(validId)), activeSince, activeIncidents, resolved }
   } catch { return empty }
 }
 
@@ -136,7 +142,7 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
     }
     if (receipt.active.has('database-unavailable')) {
       const startedAt = receipt.activeSince.get('database-unavailable')
-      const incidentKey = startedAt === undefined ? undefined : new Date(startedAt).toISOString()
+      const incidentKey = receipt.activeIncidents.get('database-unavailable') ?? (startedAt === undefined ? undefined : new Date(startedAt).toISOString())
       const alreadyRecorded = incidentKey !== undefined && processed.has(incidentKey)
       const legacyRecorded = startedAt !== undefined && (old?.lastRecordedAt ?? 0) >= startedAt && old?.active === false
       if (!alreadyRecorded && !legacyRecorded && !transitions.some(transition => transition.id === 'database-unavailable'))

@@ -67,14 +67,16 @@ function record(event, entry, receivedAt) {
   if (event.state === 'firing') {
     const previousFiringAt = Date.parse(entry?.lastFiringAt)
     return { ...entry, active: true,
+      incidentId: entry?.active ? entry.incidentId ?? randomUUID() : randomUUID(),
       activeSince: entry?.active ? entry.activeSince : observedAt,
       lastFiringAt: Number.isFinite(previousFiringAt) && previousFiringAt > Date.parse(observedAt) ? entry.lastFiringAt : observedAt,
       lastFiringReceivedAt: receivedAt }
   }
   const history = Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory : []
   const incidentSince = typeof entry?.activeSince === 'string' ? entry.activeSince : observedAt
-  return { ...entry, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt,
-    resolvedHistory: [...history, { incidentSince, resolvedAt: observedAt }].slice(-32) }
+  const incidentId = typeof entry?.incidentId === 'string' ? entry.incidentId : randomUUID()
+  return { ...entry, incidentId, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt,
+    resolvedHistory: [...history, { incidentId, incidentSince, resolvedAt: observedAt }].slice(-32) }
 }
 
 function receipts(state, pending) {
@@ -84,13 +86,14 @@ function receipts(state, pending) {
     version: 1,
     activeAlerts: Object.entries(alerts).filter(([, entry]) => entry?.active).map(([id]) => id).sort(),
     activeAlertDetails: Object.fromEntries(Object.entries(alerts).filter(([, entry]) => entry?.active)
-      .map(([id, entry]) => [id, { ...(typeof entry.activeSince === 'string' ? { activeSince: entry.activeSince } : {}),
+      .map(([id, entry]) => [id, { ...(typeof entry.incidentId === 'string' ? { incidentId: entry.incidentId } : {}), ...(typeof entry.activeSince === 'string' ? { activeSince: entry.activeSince } : {}),
         ...(typeof entry.lastFiringAt === 'string' ? { lastFiringAt: entry.lastFiringAt } : {}) }])),
     resolvedAlerts: Object.fromEntries(Object.entries(alerts)
       .map(([id, entry]) => {
         const history = (Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory : [])
           .map(value => typeof value === 'string' ? { incidentSince: value, resolvedAt: value } : value)
           .filter(value => value && typeof value.incidentSince === 'string' && typeof value.resolvedAt === 'string')
+          .map(value => typeof value.incidentId === 'string' ? value : { ...value, incidentId: value.incidentSince })
         if (typeof entry?.lastResolvedAt === 'string' && !history.some(value => value.resolvedAt === entry.lastResolvedAt))
           history.push({ incidentSince: typeof entry.activeSince === 'string' ? entry.activeSince : entry.lastResolvedAt, resolvedAt: entry.lastResolvedAt })
         return [id, history.sort((a, b) => Date.parse(a.resolvedAt) - Date.parse(b.resolvedAt))]

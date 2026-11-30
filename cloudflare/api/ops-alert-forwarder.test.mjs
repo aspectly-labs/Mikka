@@ -108,10 +108,12 @@ test('existing receiver deduplicates repeated firing and ignores out-of-order re
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 240_000).toISOString() })).status, 204)
   assert.equal(sent.length, 4)
   const receipt = await (await realFetch(sink)).json()
-  assert.deepEqual(receipt.resolvedAlerts['database-unavailable'], [
+  const history = receipt.resolvedAlerts['database-unavailable']
+  assert.deepEqual(history.map(({ incidentSince, resolvedAt }) => ({ incidentSince, resolvedAt })), [
     { incidentSince: new Date(at).toISOString(), resolvedAt: new Date(at + 120_000).toISOString() },
     { incidentSince: new Date(at + 180_000).toISOString(), resolvedAt: new Date(at + 240_000).toISOString() },
   ], 'later incidents must not hide earlier recovery receipts')
+  assert.notEqual(history[0].incidentId, history[1].incidentId, 'each incident has an independent identity')
 })
 
 test('first valid recovery without receiver state is forwarded once and then deduplicated', async t => {
