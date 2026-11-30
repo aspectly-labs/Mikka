@@ -14,7 +14,9 @@ Source: `lib/feature-flags.ts`.
 | `computerBilling` | `mikka-computer-billing` | — |
 | `memory` | `mikka-memory` | — |
 
-No release flags.
+| Release flag | Owner | Added | 100% at | removeBy | Staged rollout of |
+| --- | --- | --- | --- | --- | --- |
+| `mikka-workspace-deletion-journal` | workspace-governance | 2026-11-30 | — | 2027-01-29 | Journal-backed workspace deletion production, enabled only after the consumer/resumer deployment is the rollback floor. |
 
 | Production default key | Default when PostHog is absent |
 | --- | --- |
@@ -33,4 +35,5 @@ No release flags.
 | `mikka-upcoming-integrations` | `false` |
 | `mikka-upcoming-administration` | `false` |
 | `mikka-upcoming-team-settings` | `false` |
+| `mikka-workspace-deletion-journal` | `false` |
 <!-- /generated:feature-flags -->
