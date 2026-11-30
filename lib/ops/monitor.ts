@@ -168,8 +168,8 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
       transitions.sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt))
     }
     if (missing.length > 0 || receipt.active.has('database-unavailable') || processed.size > 0) {
-      const incidents = new Set([...(old?.receiptIncidents ?? []), ...missing.map(item => item.key)])
-      const resolutions = new Set([...(old?.recordedResolutions ?? []), ...missing.map(item => item.resolvedAt)])
+      const incidents = new Set([...(state['database-unavailable']?.receiptIncidents ?? old?.receiptIncidents ?? []), ...missing.map(item => item.key)])
+      const resolutions = new Set([...(state['database-unavailable']?.recordedResolutions ?? old?.recordedResolutions ?? []), ...missing.map(item => item.resolvedAt)])
       state['database-unavailable'] = { ...state['database-unavailable'], ...(staleActiveReceipt ? {} : { active: false }), receiptIncidents: [...incidents].slice(-32), recordedResolutions: [...resolutions].filter(Number.isFinite).slice(-32) }
     }
     if (receipt.active.has('database-unavailable')) {
