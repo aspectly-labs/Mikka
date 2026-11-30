@@ -76,7 +76,13 @@ Keep the concurrency at 50: the package documents a deadlock at 10.
   Graphile worker owns due-job delivery inside the live process, so a sleeping
   host would stall timers, retries and queued turns. External hosts behind the
   relay keep their own residency; this flag only covers this worker's
-  container.
+  container. `onStop` only restarts a server that was already running, and a
+  deploy or an eviction leaves no server at all until some request arrives, so
+  a Postgres World release is deployed with a one-minute cron: the Worker's
+  `scheduled` handler calls `EveRuntime.ensureResident`, which starts the
+  container when it is not running. It never starts an on-demand host or a
+  release its owner stopped, and a failure logs only
+  `CF_EVE_KEEPALIVE_UNAVAILABLE`.
 - `on-demand`: the container sleeps after `MIKKA_EVE_IDLE_TIMEOUT` (default
   `15m`) once the SDK reports no in-flight request, stream or WebSocket.
   `onStop` never self-restarts; the next request or queued delivery starts the
