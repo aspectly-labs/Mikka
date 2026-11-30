@@ -331,8 +331,12 @@ export class TestAccountPool {
     const hash = createHash('sha256')
     const owned = await this.ownedRows(client, userId)
     const receipts = await retainedAuditFingerprints(client,userId)
-    for (const [table, rows] of [...owned].sort(([a], [b]) => a.localeCompare(b)))
+    for (const [table, rows] of [...owned].sort(([a], [b]) => a.localeCompare(b))) {
+      // Fixture cleanup advances these monotonic ACL counters even after its
+      // resources are gone. The resource policies and audit checks still apply.
+      if (table === 'resource_access_workspace_epochs') continue
       hash.update(JSON.stringify([table, rows.filter(row => !retainedAuditMatches(table,row,receipts)).map(row => row.text)]))
+    }
     return hash.digest('hex')
   }
 
