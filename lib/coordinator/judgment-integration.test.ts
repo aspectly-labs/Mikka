@@ -15,6 +15,7 @@ let dueScopes: Array<{ userId: string; botId: string }> = []
 const requests: Array<Record<string,unknown>>=[]
 const failures: Array<{id:string;reason:string}>=[]
 let response:unknown
+let stallSweepSend=false
 const stub=(path:string,namedExports:Record<string,unknown>)=>mock.module(new URL(path,import.meta.url).href,{namedExports})
 stub('../execution-settings.ts',{executionWorkspace:async()=> 'fixture-workspace'})
 stub('../abuse/runtime.ts',{canUseMikkaPaid:async()=>({verified:true,free:1000000,purchased:0}),hostedUsage:{reserve:async()=>{},settle:async()=>{}}})
@@ -45,10 +46,19 @@ stub('../db/index.ts',{pool:{query:async(sql:string,parameters?:unknown[])=>{
  if(sql.includes('SELECT e.id, b."workspaceId" FROM coordinator_events e'))return {rows:events.filter(e=>e.tier!==null&&e.tier!=='background'&&(e.botId??null)===parameters?.[1]&&(!parameters?.[2]||e.id===parameters[2])).map(e=>({id:e.id,workspaceId:'fixture-workspace'}))}
  throw new Error('Unexpected SQL in decision boundary fixture')
 }}})
-stub('../eve/server-client.ts',{sendEveEvent:async(scope:unknown,id:string)=>{
+stub('../eve/server-client.ts',{sendEveEvent:async(scope:unknown,id:string,budget?:{signal?:AbortSignal})=>{
  const event=events.find(event=>event.id===id)
  assert.ok(event)
  assert.deepEqual(scope,{ownerId:'synthetic',botId:event.botId??null,workspaceId:'fixture-workspace',surface:'web'})
+ if(stallSweepSend&&id==='stalled-delivery') {
+  const signal=budget?.signal
+  if(!signal)throw new Error('missing sweep delivery signal')
+  await new Promise((_resolve,reject)=>{
+   if(signal.aborted)reject(signal.reason)
+   else signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+  })
+  return
+ }
  sentEvents.push(id);starts++
 }})
 let wake:typeof import('./wake'),group:typeof import('./route-group'),transport:typeof import('./decide')
@@ -57,7 +67,7 @@ before(async()=>{
  globalThis.fetch=async(input,init)=>{assert.equal(String(input),'https://litellm.example/v1/decisions');requests.push(JSON.parse(String(init?.body)));return Response.json({model:DECISION_MODEL,...(response as object)},{headers:{'x-litellm-call-id':'synthetic-generation','x-litellm-response-cost':'0'}})}
  wake=await import('./wake');group=await import('./route-group');transport=await import('./decide')
 })
-beforeEach(()=>{process.env.MIKKA_LITELLM_URL='https://litellm.example';process.env.MIKKA_LITELLM_MASTER_KEY='synthetic-no-provider';events=[];dueScopes=[];starts=0;backfill=undefined;sentEvents.length=0;requests.length=0;failures.length=0;response={answers:[{type:'choice',name:'tier',choice:'result'}]}})
+beforeEach(()=>{process.env.MIKKA_LITELLM_URL='https://litellm.example';process.env.MIKKA_LITELLM_MASTER_KEY='synthetic-no-provider';events=[];dueScopes=[];starts=0;backfill=undefined;stallSweepSend=false;sentEvents.length=0;requests.length=0;failures.length=0;response={answers:[{type:'choice',name:'tier',choice:'result'}]}})
 after(()=>{if(priorUrl===undefined)delete process.env.MIKKA_LITELLM_URL;else process.env.MIKKA_LITELLM_URL=priorUrl;globalThis.fetch=priorFetch;console.error=priorConsole;if(priorKey===undefined)delete process.env.MIKKA_LITELLM_MASTER_KEY;else process.env.MIKKA_LITELLM_MASTER_KEY=priorKey})
 test('every runtime event reaches the actual model adapter instead of failed/blocked heuristics',async()=>{
  events=['run_finished','run_question','run_blocked','issue_done'].map((kind,i)=>({id:String(i),kind:kind as 'run_finished',payload:{status:'failed',reason:'already recoverable'},tier:null}))
@@ -164,6 +174,29 @@ test('the bounded sweep processes multiple distinct fast chats, and handles an e
   else process.env.MIKKA_DECISION_TIMEOUT_MS = timeout
  }
 })
+
+test('a stalled first chat consumes only its own bounded signal and later scopes remain deferred for recovery', async () => {
+ const timeout = process.env.MIKKA_DECISION_TIMEOUT_MS
+ try {
+  process.env.MIKKA_DECISION_TIMEOUT_MS = '30000'
+  stallSweepSend = true
+  dueScopes = [{ userId: 'synthetic', botId: 'stalled-bot' }, { userId: 'synthetic', botId: 'later-bot' }]
+  events = [
+   { id: 'stalled-delivery', botId: 'stalled-bot', kind: 'run_blocked', payload: {}, tier: 'result' },
+   { id: 'later-delivery', botId: 'later-bot', kind: 'run_blocked', payload: {}, tier: 'result' },
+  ]
+  const result = await wake.retryCoordinatorWakes(Date.now() + 40)
+  assert.equal(result.due, 2)
+  assert.equal(result.started, 0)
+  assert.equal(result.deferred, 2)
+  assert.equal(result.failed, 0)
+  assert.deepEqual(sentEvents, [])
+ } finally {
+  if (timeout === undefined) delete process.env.MIKKA_DECISION_TIMEOUT_MS
+  else process.env.MIKKA_DECISION_TIMEOUT_MS = timeout
+ }
+})
+
 test('a replay cancelled before processing does not claim success', async () => {
  const controller = new AbortController()
  controller.abort()

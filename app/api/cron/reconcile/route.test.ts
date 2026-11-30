@@ -12,12 +12,13 @@ stub('../../../../lib/db/index.ts', { pool: {} })
 stub('../../../../lib/factory/runtime.ts', { factoryLifecycleEnabled: () => true })
 stub('../../../../lib/reconcile-due.ts', { reconcileDue: async () => { ran.push('check'); return due } })
 let wakeBatch: unknown = 'unset'
+let recoveryFailedSweeps: string[] = []
 stub('../../../../lib/coordinator/wake.ts', { retryCoordinatorWakes: async () => {
   ran.push('wakes'); wakeBatch = (await import('../../../../lib/abuse/context.ts')).decisionBatchCache.getStore()
   if (wakesThrow) throw new Error('private database text'); return { due: 1 }
 } })
 stub('../../../../lib/schedules/runtime.ts', { sweepSchedules: async () => { ran.push('schedules'); return { executed: 1 } } })
-stub('../../../../lib/run-recovery.ts', { recoverRuns: async (groupTurns: (work: () => Promise<unknown>) => unknown) => { ran.push('recovery'); groupTurns(async () => {}); return { owners: 1 } } })
+stub('../../../../lib/run-recovery.ts', { recoverRuns: async (groupTurns: (work: () => Promise<unknown>) => unknown) => { ran.push('recovery'); groupTurns(async () => {}); return { owners: 1, ...(recoveryFailedSweeps.length ? { failedSweeps: recoveryFailedSweeps } : {}) } } })
 stub('../../../../lib/account/deletion-jobs.ts', { sweepAccountDeletions: async () => { ran.push('deletions'); return { scanned: 1, completed: 1, pending: 0 } } })
 stub('../../../../lib/workspace-admin/general.ts', { sweepWorkspaceDeletions: async () => { ran.push('workspaceDeletions'); return { scanned: 1, completed: 1, pending: 0, expired: 0 } } })
 stub('../../../../lib/artifacts/retirement.ts', { sweepArtifactRetirements: async () => { ran.push('artifactRetirements'); return { scanned: 1, removed: 1 } } })
@@ -32,7 +33,7 @@ stub('../../../../lib/due-timer.ts', { armDueTimer: async (kind: string) => { ra
 mock.module('@/lib/server-runtime/server', { namedExports: { after: () => {} } })
 let GET: typeof import('./route')['GET']
 before(async () => { ({ GET } = await import('./route')) })
-beforeEach(() => { process.env.CRON_SECRET = secret; due = idle; ran.length = 0; wakesThrow = false })
+beforeEach(() => { process.env.CRON_SECRET = secret; due = idle; ran.length = 0; wakesThrow = false; recoveryFailedSweeps = [] })
 const call = (token: string | null = secret) => GET(new Request('http://127.0.0.1/mikka/api/cron/reconcile', { headers: token ? { authorization: `Bearer ${token}` } : {} }))
 
 test('only the cron bearer can run it', async () => {
@@ -96,4 +97,31 @@ test('a failure answers a bounded error without its text', async () => {
   const response = await call()
   assert.equal(response.status, 502)
   assert.doesNotMatch(await response.text(), /private/)
+})
+
+test('a degraded recovery pass fails its domain but independent due domains still run', async () => {
+  due = { ...idle, recovery: true, writeReceipts: true }
+  recoveryFailedSweeps = ['leases']
+  const response = await call()
+  assert.equal(response.status, 502)
+  const body = await response.json()
+  assert.equal(body.error, 'reconcileDegraded')
+  assert.equal(body.domainOutcomes.recovery, 'failed')
+  assert.equal(body.domainOutcomes.writeReceipts, 'completed')
+  assert.deepEqual(ran, ['check', 'recovery', 'arm:run-recovery', 'writeReceipts'])
+})
+
+
+test('one due domain failure degrades the pass but independent due domains still run', async () => {
+  due = { ...idle, wakes: true, schedules: true, recovery: true }
+  wakesThrow = true
+  const response = await call()
+  assert.equal(response.status, 502)
+  const body = await response.json()
+  assert.equal(body.error, 'reconcileDegraded')
+  assert.equal(body.domainOutcomes.wakes, 'failed')
+  assert.equal(body.domainOutcomes.schedules, 'completed')
+  assert.equal(body.domainOutcomes.recovery, 'completed')
+  assert.doesNotMatch(JSON.stringify(body), /private/)
+  assert.deepEqual(ran, ['check', 'wakes', 'schedules', 'arm:schedules', 'recovery', 'arm:run-recovery'])
 })
