@@ -457,14 +457,16 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
 export async function deleteThread(user: ApiUser, runId: string): Promise<boolean | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
-  if (!root) return null
+  const chain = await readRunChain(pool, user.id, runId)
+  if (!chain) return null
   // Deleting marks the whole chain, so no continuation stays dispatchable.
   // Drop the dispatch key so an idempotent retry can mint a new live child
   // instead of replaying this tombstone (unique index is live+deleted).
   const { rowCount } = await pool.query(
-    `${CHAIN_SQL} UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL WHERE id IN (SELECT id FROM chain) AND "deletedAt" IS NULL`, [root, user.id])
-  await runListChanged(pool, root); await runChanged(pool, root)
+    `UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL
+     WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL`,
+    [chain.attempts.map(attempt => attempt.runId), user.id, source.workspaceId])
+  await runListChanged(pool, chain.rootRunId); await runChanged(pool, chain.rootRunId)
   return Boolean(rowCount)
 }
 
