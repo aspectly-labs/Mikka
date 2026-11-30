@@ -146,7 +146,7 @@ try {
     const traceparent = `00-${traceId}-${randomBytes(8).toString('hex')}-01`
     const privatePrompt = `trace-private-prompt-${randomUUID()}`, privateFailure = `trace-private-error-${randomUUID()}`
     collector.forbid(privatePrompt); collector.forbid(privateFailure)
-    const scenario = await service('/scenario', { marker, title: `Trace ${kind}`, githubAccountId, harness: 'synthetic-codex' })
+    const scenario = await service('/scenario', { marker, title: `Trace ${kind}`, githubAccountId, harness: 'synthetic-codex', destinationMode: 'structured' })
     const caseDirectory = join(directory, kind), fixtureDirectory = join(caseDirectory, 'fixtures'), daemonDirectory = join(caseDirectory, 'daemon')
     peerDirectories.push({ kind, directory: daemonDirectory })
     await mkdir(fixtureDirectory, { recursive: true, mode: 0o700 })
