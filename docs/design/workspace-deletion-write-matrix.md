@@ -2,10 +2,12 @@
 
 本文面向 #3439 的审查者，逐类列出 workspace-keyed 表与关键 keyless 子表在
 `prepared` 屏障建立后的写入口和允许/拒绝判定。屏障由 `20261130144744`
-（APP/共享）与 `20261130144745`（Workspace/共享）安装。普通租户表在
+（APP/共享）与 `20261130144745`（Workspace/共享）安装，
+`20261130210214/15` 追加修正删除消费者的事务能力。普通租户表在
 INSERT/UPDATE/DELETE 前执行 `mikka_account_guard_workspace_write()`；DELETE 也设防，
-因为回滚/legacy writer 不得绕过 journal 提前消费 frozen scope。只有当前物理后端持有
-对应 `mikka-workspace-deletion-job:` advisory lock 的 journal consumer 能执行内部拆除。
+因为回滚/legacy writer 不得绕过 journal 提前消费 frozen scope。内部拆除要求当前物理后端持有与 barrier job 精确匹配的消费者锁。独占 job session
+继续串行化恢复者；APP/WS 清理事务取得单独的共享事务能力，因此真正同库时不会
+相互等待同一把排他锁。既有账号删除也只在自己的清理事务内取得对应能力。
 
 ## 判定分类
 
@@ -19,16 +21,17 @@ INSERT/UPDATE/DELETE 前执行 `mikka_account_guard_workspace_write()`；DELETE 
 | 审计证据 | `workspace_audit_events`（APP） | 投递后的只追加事件 | INSERT 允许、UPDATE 拒绝（保留 append-only evidence 形状） |
 | 删除消费者内部清理 | `agent_runs`、`thread_machines`、`cloud_machines`、`coding_review_sessions` | `markReviewSessionsRevoked`、`teardownWorkspaceMachines` 等 | 仅当当前物理 session 持有该 job lock 时允许不迁移 scope 的 **UPDATE**；INSERT 仍拒绝。内部 DELETE 由同一 job lock 例外覆盖 |
 | 纯内部归档 | `mikka_task_identifier_aliases` | 仅 DB trigger `record_team_task_identifier_alias`（无应用写入口） | 豁免 guard。split 部署的 WS 库没有 journal 可查、session 例外不适用，纯内部表豁免是唯一正确解 |
-| 账户托管（既有） | `byos_connections`、`byos_bindings`、`byos_secret_artifacts`、`byos_enrollment_transfers`、`byos_oauth_attempts` | BYOS 清理 grant | 沿用既有 companion-lock 形状，新 migration 不改变 |
+| 账户托管（既有） | `byos_connections`、`byos_bindings`、`byos_secret_artifacts`、`byos_enrollment_transfers`、`byos_oauth_attempts` | BYOS 清理 grant | `20261130211428` 恢复既有 companion-lock/UPDATE 形状条件，INSERT/DELETE 仍设防 |
 | 计费证据（保留） | `hosted_card_claims`、`hosted_usage` | 既有保留清单 | 豁免，与 #3444 保留语义一致 |
 | 只追加事件 | `resource_access_events`、`improvement_team_skill_metadata`、`improvement_team_skill_reviews` | 事件追加 | INSERT 允许、UPDATE 拒绝（另有既有 immutable 触发器） |
 
 ## 已入账但尚未关闭的分类缺口
 
-- `billing_entitlement_outbox`（APP）：Webhook 证据行的 INSERT 与 `deliveredAt` 回写
-  属于持久证据，但现行动态删除清单会删除该表。屏障不丢行（投递写被拒即持久 pending
-  的前提）。保留/投递分类需要与 billing 所有者单独确认，本 PR 不擅自扩大保留范围，
-  在 PR 验收中列为 Unverified。
+- `billing_entitlement_outbox`（APP）：Webhook/refund 事务写入，投递器先提交 WS
+  entitlement，再回写 APP `deliveredAt`。目标 Workspace 不存在时投递器不重建租户，
+  随后确认 receipt。该表不在 `KEPT_WITH_WORKSPACE`，动态清理会删除包括未投递在内的
+  receipt；不能声称屏障保证这些行一直 pending 或保留。是否应保留及如何投递，需要
+  billing 所有者确认；此政策仍为 Unverified，本 PR 不自行改变保留范围。
 - 逐表 inventory 以迁移后的实际库为准：`information_schema.columns` 中
   `workspaceId`/`workspace_id` 非空且不在上表豁免清单的每张 BASE TABLE 都由动态
   DO 块安装 INSERT/UPDATE/DELETE guard；审查时可用同一查询重放核对，不依赖静态清单过期。
@@ -38,3 +41,8 @@ INSERT/UPDATE/DELETE 前执行 `mikka_account_guard_workspace_write()`；DELETE 
 split 部署中 APP 库没有 `account_deletion_workspace_guards`，屏障以本库的活跃
 journal（`prepared/main_deleted/workspace_deleted`）为 fence；WS 库没有 journal，
 屏障以 barrier 行本身为 fence。共享部署两者一致。任一形状都不做跨库查询。
+
+APP prepare 在 WS 范围与 barrier 提交之后，按真实 APP 清理 inventory 排空在途写；
+排空锁与 `prepared` 在同一 APP 事务提交。回归分别记录 split 与真正同库的数据库
+名称/OID，普通 owning script 顺序执行两种拓扑。旧 suite 总创建第二个 WS 库；
+以往标为 shared 的该 suite 结果只能证明 split，不能作为同库行为证据。

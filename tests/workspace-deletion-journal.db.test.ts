@@ -249,6 +249,25 @@ test(`workspace deletion journal: ${shared ? 'same database, separate pools' : '
       const options = { mainPool: app, workspacePool: ws, externalCleanup: async () => [] }
       const requested = await requestAccountDeletion(fixture.admin, `${fixture.admin}@example.invalid`, randomUUID(), options)
       assert.ok('id' in requested)
+      const fail = `account_delete_fail_${randomUUID().replaceAll('-', '')}`
+      await ws.query(`CREATE FUNCTION ${fail}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated_account_workspace_failure'; END $$`)
+      await ws.query(`CREATE TRIGGER ${fail} BEFORE DELETE ON mikka_workspaces FOR EACH ROW EXECUTE FUNCTION ${fail}()`)
+      try {
+        await assert.rejects(resumeAccountDeletion(requested.id, options), (error: unknown) => String((error as { cause?: unknown }).cause).includes('simulated_account_workspace_failure'))
+        assert.equal((await app.query('SELECT stage FROM account_deletion_jobs WHERE id=$1', [requested.id])).rows[0].stage, 'main_deleted')
+        assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0, 'account APP deletion committed')
+        assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 1, 'account WS deletion rolled back')
+        await assert.rejects(ws.query('DELETE FROM mikka_team_members WHERE "teamId"=$1', [fixture.teamId]), /account_deletion_pending/)
+        const impostor = await ws.connect()
+        try {
+          await impostor.query('BEGIN')
+          await impostor.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))', [`mikka-deletion-scope:${randomUUID()}`])
+          await assert.rejects(impostor.query('DELETE FROM mikka_teams WHERE id=$1', [fixture.teamId]), /account_deletion_pending/, 'a different cleanup job grants no authority')
+        } finally { await impostor.query('ROLLBACK'); impostor.release() }
+      } finally {
+        await ws.query(`DROP TRIGGER IF EXISTS ${fail} ON mikka_workspaces`)
+        await ws.query(`DROP FUNCTION IF EXISTS ${fail}()`)
+      }
       const result = await resumeAccountDeletion(requested.id, options)
       assert.equal(result.stage, 'completed')
       assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0)
