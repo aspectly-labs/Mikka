@@ -201,30 +201,58 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     await database.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='artifact' AND id=$1", [soloArtifact.id])
   })
 
-  await t.test('the final manifest waits for its last authorization checkpoint', async () => {
+  await t.test('the final manifest waits for its last authorization checkpoint', async t => {
     const solo = await seedUser(database, 'portable-manifest')
     const soloPersonal = await seedPersonalWorkspace(database, solo)
-    await artifact(solo, soloPersonal, [Buffer.from('manifest-protected-bytes')], true)
-    let revokeBeforeNextPull = false, text = '', error: unknown
-    const body = streamAccountExport(createTenantScope({ id: solo }, 'account-export'), new Date(), {
-      database, signal: new AbortController().signal, assertCurrent: async () => {
-        if (revokeBeforeNextPull) throw Error('final authorization revoked')
-      },
+    const bytes = Buffer.from('manifest-protected-bytes')
+    await artifact(solo, soloPersonal, [bytes], true)
+    const grant = await reserveExport(solo)
+    assert.ok(grant.ok)
+    t.after(() => releaseExport(solo, grant.id))
+    const readExport = async (assertCurrent: () => Promise<void>) => {
+      const body = streamAccountExport(createTenantScope({ id: solo }, 'account-export'), new Date(), {
+        database, signal: new AbortController().signal, assertCurrent,
+      })
+      const reader = body.getReader()
+      let text = '', error: unknown
+      try {
+        for (;;) {
+          const next = await reader.read()
+          if (next.done) break
+          text += Buffer.from(next.value).toString('utf8')
+        }
+      } catch (caught) { error = caught } finally { reader.releaseLock() }
+      return { text, error }
+    }
+    // Measure the final callback with the same real fixture, rather than
+    // guessing from an output chunk: file enumeration still checks after the
+    // last file, and ReadableStream may pull ahead of its consumer.
+    let controlChecks = 0
+    const control = await readExport(async () => {
+      controlChecks++
+      assert.ok(await isExportCurrent(solo, grant.token))
     })
-    const reader = body.getReader()
-    try {
-      for (;;) {
-        const next = await reader.read()
-        if (next.done) break
-        const chunk = Buffer.from(next.value).toString('utf8')
-        text += chunk
-        // streamExportFiles emits the closing quote as its own chunk after the
-        // final file checkpoint. The following pull is the outer manifest gate.
-        if (chunk === '"}') revokeBeforeNextPull = true
+    assert.equal(control.error, undefined)
+    const completed = JSON.parse(control.text)
+    assert.equal(completed.fileManifest.complete, true)
+    assert.deepEqual(completed.files.map((file: { content: string }) => file.content), [bytes.toString('base64')])
+    assert.ok(controlChecks > 0)
+
+    let checks = 0, revoked = false
+    const result = await readExport(async () => {
+      if (++checks === controlChecks) {
+        await releaseExport(solo, grant.id)
+        revoked = true
       }
-    } catch (caught) { error = caught } finally { reader.releaseLock() }
-    assert.match(String(error ?? ''), /final authorization revoked/)
-    assert.equal(text.includes('"fileManifest"'), false, 'a revoked export cannot send a complete manifest')
+      // The real async store read also lets an incorrectly pre-enqueued
+      // manifest reach the consumer before this callback rejects.
+      if (!await isExportCurrent(solo, grant.token)) throw Error('final authorization revoked')
+    })
+    assert.equal(revoked, true, 'the fixture must revoke at the final authorization callback')
+    assert.equal(checks, controlChecks, 'no earlier checkpoint may cause the refusal')
+    assert.equal(await isExportCurrent(solo, grant.token), false, 'grant removal must persist')
+    assert.match(String(result.error ?? ''), /final authorization revoked/)
+    assert.equal(result.text.includes('"fileManifest"'), false, 'a revoked export cannot send a complete manifest')
   })
 
   await t.test('link/session authority revocation during a large file and consumer cancellation stop without a completion manifest', async () => {
