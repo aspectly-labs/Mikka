@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { chmod, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { internalSink, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
 import { applicationEnvironment } from './ingress/environment.mjs'
 import { configureOpsAlertForwarder } from './ops-alert-forwarder.mjs'
@@ -53,7 +56,7 @@ test('relay is opt-in and rejects an invalid destination without retaining it in
 })
 
 test('only bounded JSON at the private loopback path reaches the provider', async t => {
-  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook }
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-bounded-${process.pid}-${Math.random().toString(16).slice(2)}.json` }
   const realFetch = globalThis.fetch
   const outbound = t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response('ok')))
   const server = await configureOpsAlertForwarder(env)
@@ -64,7 +67,7 @@ test('only bounded JSON at the private loopback path reaches the provider', asyn
   assert.equal((await realFetch(new URL('/alerts', sink), { method: 'POST', headers, body: JSON.stringify(event) })).status, 404)
   const emptyReceipt = await realFetch(sink)
   assert.equal(emptyReceipt.status, 200)
-  assert.deepEqual(await emptyReceipt.json(), { version: 1, activeAlerts: [] })
+  assert.deepEqual(await emptyReceipt.json(), { version: 1, activeAlerts: [], resolvedAlerts: {} })
   assert.equal((await realFetch(sink, { method: 'POST', headers, body: '{' })).status, 400)
   assert.equal((await realFetch(sink, { method: 'POST', headers, body: JSON.stringify(event) })).status, 400)
   const chunks = new ReadableStream({ start(c) { c.enqueue(Buffer.alloc(4097, 32)); c.close() } })
@@ -124,4 +127,34 @@ test('first valid recovery without receiver state is forwarded once and then ded
   assert.equal(sent.length, 1, 'the recorded recovery remains idempotent')
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at + 120_000).toISOString(), value: 1 })).status, 204)
   assert.equal(sent.length, 2, 'a later firing is a new incident')
+})
+
+test('an accepted recovery is not sent again while its receipt write is retrying', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ops-alert-forwarder-write-'))
+  const stateFile = join(directory, 'state.json')
+  t.after(async () => { await chmod(directory, 0o700).catch(() => {}); await rm(directory, { recursive: true, force: true }) })
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const realFetch = globalThis.fetch, sent = []
+  t.mock.method(globalThis, 'fetch', () => {
+    sent.push(true)
+    return Promise.resolve(new Response('ok', { status: 200 }))
+  })
+  const server = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  const post = event => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  const at = Date.parse('2026-11-30T12:00:00Z')
+  const firing = { version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 }
+  const resolved = { version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 60_000).toISOString() }
+  assert.equal((await post(firing)).status, 204)
+  assert.equal(sent.length, 1)
+  await chmod(directory, 0o500)
+  assert.equal((await post(resolved)).status, 502, 'Slack accepted the recovery but the receipt write failed')
+  assert.equal(sent.length, 2)
+  assert.equal((await post(resolved)).status, 502, 'the same recovery remains unpersisted while writes fail')
+  assert.equal(sent.length, 2, 'retrying persistence must not send the accepted recovery again')
+  await chmod(directory, 0o700)
+  assert.equal((await post(resolved)).status, 204)
+  assert.equal(sent.length, 2)
+  assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
 })

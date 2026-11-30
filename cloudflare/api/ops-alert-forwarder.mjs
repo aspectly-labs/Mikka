@@ -71,10 +71,16 @@ function record(event, entry, receivedAt) {
 }
 
 function receipts(state) {
-  return { version: 1, activeAlerts: Object.entries(state.alerts).filter(([, entry]) => entry?.active).map(([id]) => id).sort() }
+  return {
+    version: 1,
+    activeAlerts: Object.entries(state.alerts).filter(([, entry]) => entry?.active).map(([id]) => id).sort(),
+    resolvedAlerts: Object.fromEntries(Object.entries(state.alerts)
+      .filter(([, entry]) => !entry?.active && typeof entry?.lastResolvedAt === 'string')
+      .map(([id, entry]) => [id, entry.lastResolvedAt])),
+  }
 }
 
-async function forward(request, webhook, path, stateFile, serialize) {
+async function forward(request, webhook, path, stateFile, serialize, accepted) {
   if (request.url !== path) return { status: 404 }
   if (request.method === 'GET') {
     return serialize(async () => ({ status: 200, body: `${JSON.stringify(receipts(await readState(stateFile)))}\n` }))
@@ -93,6 +99,8 @@ async function forward(request, webhook, path, stateFile, serialize) {
   if (!event) return { status: 400 }
   return serialize(async () => {
     const receivedAt = Date.now(), state = await readState(stateFile), entry = state.alerts[event.id]
+    const deliveryKey = JSON.stringify([event.id, event.state, event.observedAt])
+    const alreadyAccepted = accepted.has(deliveryKey)
     if (duplicate(event, entry, receivedAt)) {
       if (event.state === 'firing' && entry?.active) {
         const observedAt = new Date(event.observedAt).toISOString()
@@ -101,6 +109,13 @@ async function forward(request, webhook, path, stateFile, serialize) {
           await writeState(stateFile, state)
         }
       }
+      accepted.delete(deliveryKey)
+      return { status: 204 }
+    }
+    if (alreadyAccepted) {
+      state.alerts[event.id] = record(event, entry, receivedAt)
+      await writeState(stateFile, state)
+      accepted.delete(deliveryKey)
       return { status: 204 }
     }
     const response = await fetch(webhook, {
@@ -110,8 +125,11 @@ async function forward(request, webhook, path, stateFile, serialize) {
     void response.body?.cancel().catch(() => {})
     // Acknowledge only after Slack accepts the event; the monitor owns retries.
     if (response.status !== 200) return { status: 502 }
+    if (accepted.size >= 1024) accepted.delete(accepted.keys().next().value)
+    accepted.add(deliveryKey)
     state.alerts[event.id] = record(event, entry, receivedAt)
     await writeState(stateFile, state)
+    accepted.delete(deliveryKey)
     return { status: 204 }
   })
 }
@@ -126,6 +144,7 @@ export async function configureOpsAlertForwarder(env) {
   const stateFile = env.OPS_ALERT_FORWARDER_STATE_FILE ?? defaultStateFile
   delete env.OPS_ALERT_FORWARDER_STATE_FILE
   const path = '/ops-alerts/' + randomUUID()
+  const accepted = new Set()
   let chain = Promise.resolve()
   const serialize = work => {
     const result = chain.then(work, work)
@@ -134,7 +153,7 @@ export async function configureOpsAlertForwarder(env) {
   }
   const server = createServer(async (request, response) => {
     let result
-    try { result = await forward(request, webhook, path, stateFile, serialize) } catch { result = { status: 502 } }
+    try { result = await forward(request, webhook, path, stateFile, serialize, accepted) } catch { result = { status: 502 } }
     response.writeHead(result.status, { connection: 'close', ...(result.body ? { 'content-type': 'application/json' } : {}) }).end(result.body)
   })
   server.setTimeout(2_500, socket => socket.destroy())
