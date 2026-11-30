@@ -76,6 +76,22 @@ test('with every switch on, one call writes facts and leaves generation capture 
   assert.deepEqual(hostedCalls,['mikka-default'])
 })
 
+test('a provider failure logs safe diagnostics and writes no facts', async t => {
+  const log = t.mock.method(console, 'error', () => {})
+  const factWrites = store.recordFacts.mock.callCount()
+  const tokenWrites = store.recordExtractionTokens.mock.callCount()
+  generateText.mock.mockImplementationOnce(async () => {
+    throw Object.assign(new Error('Synthetic notification body from the provider'), { code: 'provider_unavailable' })
+  })
+
+  assert.equal(await extractFacts(mail, 's1'), 0)
+  assert.equal(store.recordFacts.mock.callCount(), factWrites)
+  assert.equal(store.recordExtractionTokens.mock.callCount(), tokenWrites)
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ['Fact extraction failed', { 'error.type': 'Error', 'mikka.error.code': 'provider_unavailable' }],
+  ])
+})
+
 test('a denied organization route sends nothing and does not consume the extraction daily cap',async t=>{
   t.mock.method(console,'error',()=>{})
   policyAllowed=false
