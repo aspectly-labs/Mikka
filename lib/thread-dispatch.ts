@@ -9,6 +9,7 @@ import { sendOwnedRunMessage } from '@/lib/run-control'
 import { continuationNote } from '@/lib/thread-continuation'
 import { withTaskDispatchLock } from '@/lib/task-dispatch-lock'
 import { jsonbFlagIsTrueSql } from './primitives/jsonb-predicates'
+import { currentTaskThreadRunSql } from './task-thread-run'
 export { continuationNote } from '@/lib/thread-continuation'
 
 // One task, one thread (decision 2026-11-01-1330-one-thread-per-task, R-81).
@@ -56,8 +57,7 @@ export async function latestTaskRun(query: Query, userId: string, issueId: strin
     FROM agent_runs r JOIN agents a ON a.id=r."agentId"
     LEFT JOIN device_repos d ON d.id=r."deviceRepoId"
     LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-    WHERE r."userId"=$1 AND r."issueId"=$2 AND r.kind<>'group_chat' AND r."threadRelation" IS DISTINCT FROM 'side' AND r."deletedAt" IS NULL
-      AND NOT EXISTS (SELECT 1 FROM factory_attempts fa WHERE fa."runId"=r.id AND fa.stage IN ('review','verify','monitor'))
+    WHERE r."userId"=$1 AND r."issueId"=$2 AND ${currentTaskThreadRunSql}
     ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [userId, issueId])
   if (!run) return null
   const { cloudWorkspaceId, cloudBotId, ...rest } = run

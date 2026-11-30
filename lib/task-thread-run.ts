@@ -6,3 +6,7 @@ export function taskThreadRunPredicate(alias: 'r' | 'newer') {
   return `${alias}.kind<>'group_chat'
     AND NOT EXISTS (SELECT 1 FROM factory_attempts fa WHERE fa."runId"=${alias}.id AND fa.stage IN ('review','verify','monitor'))`
 }
+
+/** Direct and batched current Task reads share the Run alias `r`. */
+export const currentTaskThreadRunSql = `${taskThreadRunPredicate('r')}
+  AND r."threadRelation" IS DISTINCT FROM 'side' AND r."deletedAt" IS NULL`
