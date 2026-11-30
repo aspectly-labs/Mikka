@@ -2,7 +2,7 @@ import 'server-only'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { pool } from '@/lib/db'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain, RUN_CHAIN_MAX_DEPTH, selectedChainSql } from '@/lib/run-chain'
 import { THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
 import { runOutsideToken } from '@/lib/tokens/scope'
 import { runListChanged } from '@/lib/live/lists'
@@ -457,17 +457,25 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
 export async function deleteThread(user: ApiUser, runId: string): Promise<boolean | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const chain = await readRunChain(pool, user.id, runId)
-  if (!chain) return null
   // Deleting marks the whole chain, so no continuation stays dispatchable.
   // Drop the dispatch key so an idempotent retry can mint a new live child
   // instead of replaying this tombstone (unique index is live+deleted).
-  const { rowCount } = await pool.query(
-    `UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL
-     WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL`,
-    [chain.attempts.map(attempt => attempt.runId), user.id, source.workspaceId])
-  await runListChanged(pool, chain.rootRunId); await runChanged(pool, chain.rootRunId)
-  return Boolean(rowCount)
+  const { rows: [removed] } = await pool.query<{ root: string; depthExceeded: boolean; deleted: boolean }>(
+    `WITH RECURSIVE ${selectedChainSql()}, target AS (
+       SELECT s.root, EXISTS (SELECT 1 FROM selected WHERE "depthExceeded") AS "depthExceeded"
+       FROM selected s JOIN start ON start."workspaceId"=$4 AND start."issueId" IS NOT DISTINCT FROM $5::uuid
+       WHERE s.id=$1
+     ), tombstones AS (
+       UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL
+       WHERE id IN (SELECT id FROM selected) AND EXISTS (SELECT 1 FROM target WHERE NOT "depthExceeded")
+         AND "userId"=$2 AND "workspaceId"=$4 AND "issueId" IS NOT DISTINCT FROM $5::uuid AND "deletedAt" IS NULL
+       RETURNING id
+     ) SELECT root::text,"depthExceeded",EXISTS(SELECT 1 FROM tombstones) AS deleted FROM target`,
+    [runId, user.id, RUN_CHAIN_MAX_DEPTH, source.workspaceId, source.issueId])
+  if (!removed) return null
+  if (removed.depthExceeded) throw new Error('runChainDepthExceeded')
+  await runListChanged(pool, removed.root); await runChanged(pool, removed.root)
+  return removed.deleted
 }
 
 export async function restoreThread(user: ApiUser, runId: string): Promise<boolean | null> {

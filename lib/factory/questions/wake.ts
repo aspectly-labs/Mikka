@@ -47,7 +47,7 @@ async function scope(tx: PoolClient, task: FactoryTask, runId: string, unclaimed
     WHERE t.id=$1 AND t."userId"=$2 AND t."sourceEventId"=$3 AND t."attemptId"=$4 AND r.id=$5
       AND t.status='running' AND a.status='running' AND t.stage='execute' AND t."candidateId" IS NULL AND q."candidateId" IS NULL
       AND q.status='resuming' AND q."answerId" IS NOT NULL AND (q."expiresAt" IS NULL OR q."expiresAt">clock_timestamp())
-      AND r."stopRequestedAt" IS NULL AND r."questionContinuation"->>'requireSessionResume'='true'
+      AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL AND r."questionContinuation"->>'requireSessionResume'='true'
       AND r."questionContinuation"->>'questionId'=q.id::text AND r."questionContinuation"->>'originSessionId'=q."originSessionId"
       AND m."sandboxId"=r."questionContinuation"->>'requiredSandboxId' AND m.state IN ('paused','running','starting','error')
       AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL

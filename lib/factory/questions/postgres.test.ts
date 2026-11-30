@@ -541,6 +541,9 @@ test(
           await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1',[result.continuationRunId,f.runId]);
           await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
           await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1',[result.continuationRunId,f.first.continuationRunId]);
+          await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1',[result.continuationRunId]);
+          await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
+          await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1',[result.continuationRunId]);
           await f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString());
           await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`,[result.continuationRunId,f.q.originSessionId]);
           await f.service.settle(userId,result.continuationRunId);

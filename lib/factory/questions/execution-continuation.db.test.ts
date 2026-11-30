@@ -226,6 +226,9 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.equal(await claim(),null,'frozen role cannot override credential revocation')
       await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [f.connectionId])
       await assertRunProfileClaim(pool,child.runId)
+      await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [child.runId])
+      assert.equal(await claim(), null, 'a tombstoned unstarted run cannot acquire a cloud lease')
+      await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [child.runId])
       assert.equal((await claim())?.ownerId,'owner')
       const claimed = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [child.runId])).rows[0]
       assert.equal(claimed.status,'preparing'); assert.equal(claimed.sessionId,null)
@@ -380,6 +383,30 @@ test('real PG: question receipts preserve one execution without opening a repair
         assert.equal(await wake.questionWakeOwnsWorkflow(pool, actor, child.runId, unknown.wake, unknown.workflowRunId), true, 'late failure cannot rewrite already completed work')
         await pool.query(`UPDATE factory_tasks SET status='cancelled' WHERE id=$1`, [child.task.id])
         assert.equal((await wake.wakeQueuedQuestionContinuation(pool, 'owner', child.runId)).launched, false)
+      } finally { Object.assign(wake.questionWakeRuntime, originals) }
+    })
+
+    await t.test('a soft-deleted queued question cannot submit or claim a wake generation', async () => {
+      const wake = await import('./wake')
+      const f = await fixture({ native: true, separateChat: true }), child = await f.createContinuation()
+      const sandboxId = `original-${child.runId}`
+      await pool.query(`UPDATE agent_runs SET "questionContinuation"="questionContinuation" || jsonb_build_object('requiredSandboxId',$2::text),"deletedAt"=now() WHERE id=$1`, [child.runId, sandboxId])
+      await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId")
+        SELECT id,$2,'owner',$3,"issueId",$4,'synthetic-snapshot',$5,'paused',"deviceId","deviceRepoId" FROM agent_runs WHERE id=$1`,
+      [child.runId, f.workspaceId, f.runtimeBotId, sandboxId, randomUUID()])
+      const originals = { ...wake.questionWakeRuntime }
+      let enqueued: import('./wake').QuestionWake | undefined
+      wake.questionWakeRuntime.store = async () => f.store
+      wake.questionWakeRuntime.enqueue = async (_actor, _runId, intent) => { enqueued = intent; return 'fixture-workflow' }
+      try {
+        const actor = { userId: 'owner', workspaceId: f.workspaceId }
+        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, actor.userId, child.runId)).launched, false)
+        assert.equal(enqueued, undefined)
+        await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [child.runId])
+        assert.equal((await wake.wakeQueuedQuestionContinuation(pool, actor.userId, child.runId)).launched, true)
+        assert.ok(enqueued)
+        await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [child.runId])
+        assert.equal(await wake.claimQuestionWake(pool, actor, child.runId, enqueued, 'fixture-workflow'), false)
       } finally { Object.assign(wake.questionWakeRuntime, originals) }
     })
 

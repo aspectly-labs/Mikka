@@ -133,8 +133,9 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     assert.equal((await restore(unbound)).status, 404)
     assert.ok((await deletedAt([unbound]))[0].deletedAt)
 
-    await t.test('DELETE tombstones the question attempt and clears its dispatch receipt', async () => {
+    await t.test('DELETE tombstones the question attempt and clears its dispatch receipt', async t => {
       const { latestTaskRun } = await import('../lib/thread-dispatch')
+      const { pool: appPool } = await import('../lib/db')
       const task = await seedIssue(pool, owner, workspace.id)
       const input = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task }
       const parent = await seedRun(pool, input)
@@ -144,14 +145,43 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       assert.equal((await call('DELETE', parent, teammateSession.token)).status, 404)
       assert.equal((await call('DELETE', parent, ownerToken, elsewhere.id)).status, 404)
       assert.ok((await deletedAt([parent, questionAttempt])).every(row => row.deletedAt === null))
+      let later: string | undefined
+      const query = appPool.query.bind(appPool)
+      const interleave = t.mock.method(appPool, 'query', async (sql: string, values: unknown[]) => {
+        if (!later && typeof sql === 'string' && sql.includes('SET "deletedAt"=now(),"deletedBy"=$2')) {
+          later = await seedRun(pool, input)
+          await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [later, questionAttempt])
+        }
+        return query(sql, values)
+      })
       const removed = await call('DELETE', parent)
+      interleave.mock.restore()
       assert.equal(removed.status, 200)
       assert.deepEqual(await removed.json(), { deleted: true, recoveryDays: 30 })
       assert.ok((await deletedAt([parent, questionAttempt])).every(row => row.deletedAt !== null), 'DELETE must tombstone the question attempt')
+      assert.ok(later && (await deletedAt([later]))[0].deletedAt, 'A continuation committed before the DELETE statement must also be tombstoned')
       const { rows: [attempt] } = await pool.query('SELECT status,"dispatchKey","dispatchFingerprint" FROM agent_runs WHERE id=$1', [questionAttempt])
       assert.deepEqual(attempt, { status: 'running', dispatchKey: null, dispatchFingerprint: null })
       assert.equal(await latestTaskRun(pool, owner, task), null)
       assert.equal((await call('DELETE', parent)).status, 404)
+    })
+
+    await t.test('DELETE does not follow a concurrently retargeted thread', async t => {
+      const { pool: appPool } = await import('../lib/db')
+      const { root, next } = await thread()
+      const movedTo = await seedIssue(pool, owner, workspace.id)
+      let moved = false
+      const query = appPool.query.bind(appPool)
+      t.mock.method(appPool, 'query', async (sql: string, values: unknown[]) => {
+        if (!moved && typeof sql === 'string' && sql.includes('SET "deletedAt"=now(),"deletedBy"=$2')) {
+          moved = true
+          await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo])
+        }
+        return query(sql, values)
+      })
+      assert.equal((await call('DELETE', root)).status, 404)
+      assert.equal(moved, true)
+      assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
     })
   })
 
