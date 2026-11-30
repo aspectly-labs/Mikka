@@ -64,7 +64,7 @@ test('transport rejects private DNS and origin changes before sending, pins DNS 
   })
   try {
     assert.equal(await (await transport.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
-    await assert.rejects(transport.fetch('https://other.acme.dev/rpc'))
+    await assert.rejects(transport.fetch('https://other.acme.dev/rpc'), /mcpOriginChanged/)
     assert.equal(sent, 1)
   } finally { await transport.close() }
   const privateDns = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve: async () => [{ address: '10.0.0.1' }], send: async () => { throw Error('must not send') } })
@@ -222,18 +222,26 @@ test('store lists every Composio toolkit but local ones and own integrations, in
   assert.deepEqual(await executeComposioAction('owner', 'GOOGLEDRIVE_DELETE_FILE', {}, client), { error: 'integrationActionNotAllowed' })
 })
 
-test('the pinned lookup connects to the checked address while Host keeps the site name', async () => {
+test('the pinned lookup connects to the checked address while Host keeps the site name and redirects stay denied', async () => {
   const { createServer } = await import('node:http')
   const { Agent, fetch: undiciFetch } = await import('undici')
   const hosts: string[] = []
-  const server = createServer((request, response) => { hosts.push(String(request.headers.host)); response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"ok":true}') })
+  let finalHits = 0
+  const server = createServer((request, response) => {
+    hosts.push(String(request.headers.host))
+    if (request.url === '/redirect') { response.writeHead(302, { location: '/final' }); response.end(); return }
+    if (request.url === '/final') finalHits++
+    response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"ok":true}')
+  })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
   const agent = new Agent({ connect: { lookup: pinnedLookup('127.0.0.1') } })
   try {
     const response = await undiciFetch(`http://mcp.acme.dev:${port}/rpc`, { dispatcher: agent })
     assert.deepEqual(await response.json(), { ok: true })
-    assert.deepEqual(hosts, [`mcp.acme.dev:${port}`])
+    await assert.rejects(undiciFetch(`http://mcp.acme.dev:${port}/redirect`, { dispatcher: agent, redirect: 'error' }))
+    assert.equal(finalHits, 0)
+    assert.deepEqual(hosts, [`mcp.acme.dev:${port}`, `mcp.acme.dev:${port}`])
   } finally { await agent.close(); await new Promise(resolve => server.close(resolve)) }
 })
 
@@ -312,6 +320,24 @@ test('explicit development deployment stages may use an MCP proxy; production wi
     assert.equal(await (await legacyDevelopment.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
   } finally { await direct.close(); await development.close(); await legacyDevelopment.close() }
   assert.equal(sent, 3)
+})
+
+test('MCP transport keeps the one megabyte response cap', async () => {
+  for (const [size, allowed] of [[1_000_000, true], [1_000_001, false]] as const) {
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => [{ address: '8.8.8.8' }], proxy: '', env: { MIKKA_DEPLOYMENT_STAGE: 'production' },
+      send: async () => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(new Uint8Array(600_000))
+        controller.enqueue(new Uint8Array(size - 600_000))
+        controller.close()
+      } })) as never,
+    })
+    try {
+      const response = await transport.fetch('https://mcp.acme.dev/rpc')
+      if (allowed) assert.equal((await response.text()).length, size)
+      else await assert.rejects(response.text(), /mcpResponseTooLarge/)
+    } finally { await transport.close() }
+  }
 })
 
 test('MCP DNS policy rejects private or mixed IPv4/IPv6 answers before sending and accepts public answers', async () => {
