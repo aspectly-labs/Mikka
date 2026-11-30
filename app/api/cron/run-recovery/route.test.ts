@@ -81,7 +81,13 @@ test('recovery returns bounded counts and no private database error or cached re
   fail = true
   const failed = await call()
   assert.equal(failed.status, 502)
-  assert.doesNotMatch(await failed.text(), /private-database-error/)
+  const failureBody = await failed.json()
+  assert.equal(failureBody.error, 'runRecoveryDegraded')
+  assert.deepEqual(failureBody.failedSweeps, ['leases'])
+  assert.doesNotMatch(JSON.stringify(failureBody), /private-database-error/)
+  assert.equal(taskSweeps, 2, 'an isolated lease failure does not starve the independent task watchdog')
+  assert.equal(reconciled, 2, 'machine reconciliation still runs')
+  assert.equal(judged, 2, 'outcome judgment still runs')
 })
 
 test('lost runs are reclaimed by this sweep only, not by the task-run poll, a device report or a session report', async () => {
