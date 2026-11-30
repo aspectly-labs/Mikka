@@ -91,6 +91,8 @@ test('existing receiver deduplicates repeated firing and ignores out-of-order re
   assert.equal((await post({ ...firing, observedAt: new Date(at + 60_000).toISOString() })).status, 204)
   assert.equal(sent.length, 1, 'the repeated active incident is acknowledged without a second provider incident')
   assert.deepEqual(await activeAlerts(), ['database-unavailable'])
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 30_000).toISOString() })).status, 204)
+  assert.equal(sent.length, 1, 'a recovery older than the latest firing observation cannot close the incident')
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at - 1).toISOString() })).status, 204)
   assert.equal(sent.length, 1, 'an out-of-order recovery cannot close the active incident')
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 120_000).toISOString() })).status, 204)
@@ -100,4 +102,26 @@ test('existing receiver deduplicates repeated firing and ignores out-of-order re
   assert.equal(sent.length, 2, 'duplicate recovery is idempotent')
   assert.equal((await post({ ...firing, observedAt: new Date(at + 180_000).toISOString() })).status, 204)
   assert.equal(sent.length, 3, 'a new firing after a valid recovery is a new incident')
+})
+
+test('first valid recovery without receiver state is forwarded once and then deduplicated', async t => {
+  const stateFile = `/tmp/ops-alert-forwarder-upgrade-${process.pid}-${Math.random().toString(16).slice(2)}.json`
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const realFetch = globalThis.fetch, sent = []
+  t.mock.method(globalThis, 'fetch', () => {
+    sent.push(true)
+    return Promise.resolve(new Response('ok', { status: 200 }))
+  })
+  const server = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  const post = event => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  const at = Date.parse('2026-11-30T11:00:00Z')
+  const resolved = { version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at).toISOString() }
+  assert.equal((await post(resolved)).status, 204)
+  assert.equal(sent.length, 1, 'an upgraded receiver must not drop the first valid recovery')
+  assert.equal((await post({ ...resolved, observedAt: new Date(at + 1_000).toISOString() })).status, 204)
+  assert.equal(sent.length, 1, 'the recorded recovery remains idempotent')
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at + 120_000).toISOString(), value: 1 })).status, 204)
+  assert.equal(sent.length, 2, 'a later firing is a new incident')
 })

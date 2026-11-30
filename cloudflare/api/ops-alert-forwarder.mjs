@@ -45,22 +45,28 @@ async function writeState(file, state) {
 
 function duplicate(event, entry, receivedAt) {
   const observedAt = Date.parse(event.observedAt)
-  if (!entry) return event.state === 'resolved'
+  if (!entry) return false
   if (event.state === 'firing') {
     if (Number.isFinite(Date.parse(entry.lastResolvedAt)) && observedAt < Date.parse(entry.lastResolvedAt)) return true
     if (!entry.active) return false
     if (Number.isFinite(Date.parse(entry.activeSince)) && observedAt < Date.parse(entry.activeSince)) return true
+    if (Number.isFinite(Date.parse(entry.lastFiringAt)) && observedAt < Date.parse(entry.lastFiringAt)) return true
     return Number.isFinite(entry.lastFiringReceivedAt) && receivedAt - entry.lastFiringReceivedAt < dedupeWindowMs
   }
   if (!entry.active) return true
-  return Number.isFinite(Date.parse(entry.activeSince)) && observedAt < Date.parse(entry.activeSince)
+  if (Number.isFinite(Date.parse(entry.activeSince)) && observedAt < Date.parse(entry.activeSince)) return true
+  return Number.isFinite(Date.parse(entry.lastFiringAt)) && observedAt < Date.parse(entry.lastFiringAt)
 }
 
 function record(event, entry, receivedAt) {
   const observedAt = new Date(event.observedAt).toISOString()
-  if (event.state === 'firing') return { ...entry, active: true,
-    activeSince: entry?.active ? entry.activeSince : observedAt,
-    lastFiringAt: observedAt, lastFiringReceivedAt: receivedAt }
+  if (event.state === 'firing') {
+    const previousFiringAt = Date.parse(entry?.lastFiringAt)
+    return { ...entry, active: true,
+      activeSince: entry?.active ? entry.activeSince : observedAt,
+      lastFiringAt: Number.isFinite(previousFiringAt) && previousFiringAt > Date.parse(observedAt) ? entry.lastFiringAt : observedAt,
+      lastFiringReceivedAt: receivedAt }
+  }
   return { ...entry, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt }
 }
 
@@ -87,7 +93,16 @@ async function forward(request, webhook, path, stateFile, serialize) {
   if (!event) return { status: 400 }
   return serialize(async () => {
     const receivedAt = Date.now(), state = await readState(stateFile), entry = state.alerts[event.id]
-    if (duplicate(event, entry, receivedAt)) return { status: 204 }
+    if (duplicate(event, entry, receivedAt)) {
+      if (event.state === 'firing' && entry?.active) {
+        const observedAt = new Date(event.observedAt).toISOString()
+        if (!Number.isFinite(Date.parse(entry.lastFiringAt)) || Date.parse(entry.lastFiringAt) < Date.parse(observedAt)) {
+          state.alerts[event.id] = { ...entry, lastFiringAt: observedAt }
+          await writeState(stateFile, state)
+        }
+      }
+      return { status: 204 }
+    }
     const response = await fetch(webhook, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(slackMessage(event)),
       signal: AbortSignal.timeout(2000), redirect: 'error',

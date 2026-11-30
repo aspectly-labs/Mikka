@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { databaseSignals, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
+import { databaseSignals, internalSink, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
 
 type State = Record<string, { active?: boolean; lastSent?: number; lastFailed?: number; lastRecordedAt?: number; notifiedActive?: boolean }>
 type NotificationStatus = 'not_configured' | 'delivered' | 'failed'
@@ -26,7 +26,7 @@ async function activeReceiptAlertIds(sink: string | undefined) {
   const empty = new Set<string>()
   if (!sink) return empty
   try {
-    const response = await fetch(sink, { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
+    const response = await fetch(internalSink(sink), { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
     if (!response.ok) {
       void response.body?.cancel().catch(() => {})
       return empty
@@ -66,10 +66,12 @@ async function persistObservation(pool: Pool, input: {
     await client.query('BEGIN')
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'")
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mikka-ops-monitor',0))")
-    const latest = (await client.query('SELECT id FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0]
+    const latest = (await client.query('SELECT id,state->\'__providerEgressCollector\' AS collector FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0]
     if ((latest?.id ?? null) !== input.expectedRowId) throw Error('opsMonitorStateConflict')
+    const state = structuredClone(input.state)
+    if (latest?.collector) state.__providerEgressCollector = latest.collector
     await client.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
-      [input.id, input.now, JSON.stringify(input.signals), JSON.stringify(input.alerts), JSON.stringify(input.transitions), JSON.stringify(input.state), input.notificationStatus])
+      [input.id, input.now, JSON.stringify(input.signals), JSON.stringify(input.alerts), JSON.stringify(input.transitions), JSON.stringify(state), input.notificationStatus])
     await client.query('COMMIT')
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {})
