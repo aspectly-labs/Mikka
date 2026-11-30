@@ -24,9 +24,12 @@ server and its health route requires an isolated PostgreSQL World; this command
 does not establish live model or Stop acceptance.
 
 Use the protected public GitHub Actions Eve image workflow for publication. Its
-Node build selects `NITRO_PRESET=node-server` and
-`WORKFLOW_TARGET_WORLD=@workflow/world-postgres`, then packages the compiled output with
-`node scripts/package-cf-eve-host.mjs`. The image starts that output with
+Node build selects `NITRO_PRESET=node-server` and the `workflow_world` input as
+`WORKFLOW_TARGET_WORLD`: `@mikka/eve-cloudflare-world` by default, or
+`@workflow/world-postgres` for the staged engine trial. A Postgres World image
+carries `world` in its receipt, a `-postgres-world` tag suffix and the
+`com.mikka.workflow-world` label, and cannot maintain an owner release. The build
+then packages the compiled output with `node scripts/package-cf-eve-host.mjs`. The image starts that output with
 `node eve/server/index.mjs` on port `8080`.
 
 Before the first start and each Postgres World package upgrade, run the official
