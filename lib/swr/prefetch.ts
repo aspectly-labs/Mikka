@@ -21,7 +21,7 @@ export async function prefetchScopedRead(cache: Cache, mutate: ScopedMutate, key
     const current = cache.get(id)
     // A concurrently restored disk snapshot is older than this response, while
     // fresh mounted/server data or an optimistic write must still win.
-    const restoredSnapshot = cache instanceof PersistentReadCache && current?.data !== undefined && !cache.hasFreshData(id)
+    const restoredSnapshot = cache instanceof PersistentReadCache && current?.data !== undefined && current.isValidating !== true && !cache.hasFreshData(id)
     if (!blocksPrefetch(current) || restoredSnapshot) {
       const state: ReadCacheState = { _k: key }
       cache.set(id, state)

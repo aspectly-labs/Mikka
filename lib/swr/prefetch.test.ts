@@ -110,3 +110,25 @@ test('a fresh prefetch response wins over a concurrently restored disk snapshot'
   await request
   assert.deepEqual(cache.get(id)?.data, { prefix: 'NETWORK' })
 })
+
+
+test('a mounted read in flight still wins over prefetch after a disk restore', async () => {
+  const gate = deferred<never[]>()
+  const key = settingsKeys.issuePrefix(), id = unstable_serialize(key)
+  const cache = new PersistentReadCache(scope, {
+    activate: async () => gate.promise.then(() => [{ key: id, rawKey: key, data: { prefix: 'DISK' }, savedAt: 1 }]),
+    write: async () => {},
+    remove: async () => {},
+    clear: async () => {},
+  })
+  const hydration = cache.hydrate()
+  const network = deferred<{ prefix: string }>()
+  const request = prefetchScopedRead(cache, scopedMutate(cache), key, () => network.promise)
+  cache.set(id, { ...cache.get(id), isValidating: true })
+  gate.resolve([])
+  await hydration
+  network.resolve({ prefix: 'PREFETCH' })
+  await request
+  assert.deepEqual(cache.get(id)?.data, { prefix: 'DISK' })
+  assert.equal(cache.get(id)?.isValidating, true)
+})
