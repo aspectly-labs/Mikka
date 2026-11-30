@@ -34,7 +34,9 @@ import { sendOwnedRunMessage, stopOwnedRun } from '@/lib/run-control'
 import { resolveStopTargets } from '@/lib/run-chain'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { runBotName, threadNameHead } from '@/lib/run-bot-name'
-import { requireTaskWorkspace } from '@/lib/task-workspace'
+import { activeWorkspaceShareIssuer, requireTaskWorkspace, withTaskWorkspace } from '@/lib/task-workspace'
+import { enterprisePrincipal, type EnterpriseReader } from '@/lib/enterprise/principal'
+import { tokenWorkspace } from '@/lib/tokens/principal'
 import { resolveRunOrigin, type RunOrigin, type RunOriginRef } from '@/lib/run-origin'
 
 /** Which entry asked for the run. `source` keeps its own legacy meaning
@@ -525,10 +527,15 @@ export async function readRun(
 }
 
 /** A message to the running agent; the daemon delivers it. */
+export type AccountPeerMessageAdmission = {
+  reader: EnterpriseReader & { [tokenWorkspace]: string }
+  workspaceId: string
+}
+
 export async function addRunMessage(
   userId: string,
   input: { runId: string; text: string },
-  source:'user'|'peer'|{source:'human';sessionId:string}|{source:'orchestrator'}='user',
+  source: 'user' | 'peer' | { source: 'human'; sessionId: string } | { source: 'orchestrator' } | { source: 'peer'; admission: AccountPeerMessageAdmission } = 'user',
   messageId?: string,
 ): Promise<void> {
   const parsed = z
@@ -538,6 +545,18 @@ export async function addRunMessage(
   const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .where(and(eq(agentRuns.id, parsed.data.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!authorized?.workspaceId) throw new ActionFailureError('runNotFound')
+  if (typeof source === 'object' && source.source === 'peer') {
+    const { reader, workspaceId } = source.admission
+    const credential = reader[enterprisePrincipal]
+    if (authorized.workspaceId !== workspaceId || reader[tokenWorkspace] !== workspaceId
+      || reader.id === userId || credential?.kind !== 'pat' || credential.workspaceId !== workspaceId)
+      throw new ActionFailureError('runNotFound')
+    // The peer authorizes the request. The active recipient still owns the run.
+    return withTaskWorkspace(reader, workspaceId, async () => {
+      if (!await activeWorkspaceShareIssuer(userId, workspaceId)) throw new ActionFailureError('runNotFound')
+      await sendOwnedRunMessage(db, userId, { ...parsed.data, ...(messageId ? { messageId } : {}) }, 'peer')
+    })
+  }
   await requireTaskWorkspace(userId, authorized.workspaceId)
   // Ordinary user/peer traffic keeps main's single locked owner/state check.
   // Only a host-attested browser session may enter ended Factory questions.
