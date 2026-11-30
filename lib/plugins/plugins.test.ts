@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { connect, type AddressInfo } from 'node:net'
 import { createMcpSchema, updateMcpSchema } from './contracts'
 import { fetchSkillSource } from './skill-source'
 import { pinnedLookup, publicMcpFetch } from './public-fetch'
@@ -320,6 +320,75 @@ test('explicit development deployment stages may use an MCP proxy; production wi
     assert.equal(await (await legacyDevelopment.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
   } finally { await direct.close(); await development.close(); await legacyDevelopment.close() }
   assert.equal(sent, 3)
+})
+
+test('MCP transport uses the current routing policy across reused requests', async t => {
+  const servers: ReturnType<typeof createServer>[] = []
+  const listen = async (server: ReturnType<typeof createServer>) => {
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    return (server.address() as AddressInfo).port
+  }
+  const target = (route: string) => listen(createServer((_request, response) => response.end(route)))
+  const directPort = await target('direct')
+  const proxy = async (route: string) => {
+    const targetPort = await target(route)
+    const server = createServer()
+    server.on('connect', (_request, socket, head) => {
+      // Each fixture proxy tunnels only to its own loopback target. The target's
+      // response identifies the actual route, including reuse of an old tunnel.
+      const upstream = connect(targetPort, '127.0.0.1', () => {
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length) upstream.write(head)
+        upstream.pipe(socket).pipe(upstream)
+      })
+      socket.on('error', () => upstream.destroy())
+      upstream.on('error', () => socket.destroy())
+      socket.on('close', () => upstream.destroy())
+    })
+    return `http://127.0.0.1:${await listen(server)}`
+  }
+  const proxyA = await proxy('proxy-a'), proxyB = await proxy('proxy-b')
+  const development = { MIKKA_DEPLOYMENT_STAGE: 'development' }
+  const cases = [
+    { name: 'changed proxy', initialProxy: proxyA, nextProxy: proxyB, env: development, expected: 'proxy-b' },
+    ...[...proxyDeniedEnvironments, ['invalid stage', { MIKKA_DEPLOYMENT_STAGE: 'prod' }] as const].map(([name, env]) => ({
+      name: `proxy removed in ${name}`, initialProxy: proxyA, nextProxy: '', env, expected: 'direct',
+    })),
+    { name: 'proxy enabled', initialProxy: '', nextProxy: proxyA, env: development, expected: 'proxy-a' },
+  ]
+  try {
+    for (const row of cases) await t.test(row.name, async () => {
+      const options = {
+        resolve: async () => [{ address: '8.8.8.8' }], proxy: row.initialProxy,
+        env: development as Readonly<Record<string, string | undefined>>,
+        // Keep the policy URL/resolver stable, then exercise its actual dispatcher
+        // against a controlled HTTP fixture; no external socket or TLS bypass.
+        send: async (_url: unknown, init: unknown) => {
+          const { fetch: send } = await import('undici')
+          return send(`http://127.0.0.1:${directPort}/rpc`, init as Parameters<typeof send>[1])
+        },
+      }
+      const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), options)
+      try {
+        const read = async () => (await transport.fetch('https://mcp.acme.dev/rpc')).text()
+        assert.equal(await read(), row.initialProxy ? 'proxy-a' : 'direct')
+        options.proxy = row.nextProxy
+        options.env = row.env
+        assert.equal(await read(), row.expected)
+        assert.equal(await read(), row.expected)
+        // A cached allowed route cannot bypass a later policy refusal.
+        options.proxy = proxyB
+        options.env = { MIKKA_DEPLOYMENT_STAGE: 'production' }
+        await assert.rejects(read(), /mcpProxyNotAllowed/)
+      } finally { await transport.close() }
+    })
+  } finally {
+    await Promise.all(servers.map(server => new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve())
+      server.closeAllConnections()
+    })))
+  }
 })
 
 test('MCP transport keeps the one megabyte response cap', async () => {
