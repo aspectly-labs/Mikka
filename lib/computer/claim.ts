@@ -60,7 +60,7 @@ async function lockDeviceCapacity(tx: PoolClient, deviceId: string) {
 export async function claimLocalRun(pool: Pool, runId: string, deviceId: string, leaseExpiresAt: Date, subscriptionBindingId?: string, beforeClaim?: (tx: PoolClient) => Promise<boolean | void>, afterClaim?: (tx: PoolClient) => Promise<void>): Promise<'claimed' | 'unavailable' | 'cloud-required'> {
   const { rows: [stored] } = await pool.query<{ userId: string; workspaceId: string | null }>(
     `SELECT r."userId",r."workspaceId" FROM agent_runs r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
-      WHERE r.id=$1 AND r."deviceId"=$2`, [runId, deviceId])
+      WHERE r.id=$1 AND r."deviceId"=$2 AND r."deletedAt" IS NULL`, [runId, deviceId])
   if (!stored?.workspaceId) return 'unavailable'
   return await withRunWorkspace<'claimed' | 'unavailable' | 'cloud-required'>(stored.userId, stored.workspaceId, async () => {
   const client = await connectForCommitEffects(pool)
@@ -70,7 +70,7 @@ export async function claimLocalRun(pool: Pool, runId: string, deviceId: string,
     await client.query('SELECT id FROM devices WHERE id=$1 FOR SHARE', [deviceId])
     await executionIdentityForRun(client, runId)
     if (beforeClaim && (await beforeClaim(client)) === false) { await client.query('ROLLBACK'); return 'unavailable' }
-    const run = (await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND status=$3 AND "stopRequestedAt" IS NULL AND "workspaceId"=$4 AND "userId"=$5 FOR UPDATE', [runId, deviceId, 'queued', stored.workspaceId, stored.userId])).rows[0]
+    const run = (await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND status=$3 AND "stopRequestedAt" IS NULL AND "deletedAt" IS NULL AND "workspaceId"=$4 AND "userId"=$5 FOR UPDATE', [runId, deviceId, 'queued', stored.workspaceId, stored.userId])).rows[0]
     if (!run) { await client.query('COMMIT'); return 'unavailable' }
     // The device's saved concurrency limit is enforced here, where the claim commits.
     if (await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return 'unavailable' }

@@ -115,7 +115,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   const [run] = await db
     .select()
     .from(agentRuns)
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.status, 'queued'), eq(agentRuns.userId, caller.userId), isNull(agentRuns.stopRequestedAt)))
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.status, 'queued'), eq(agentRuns.userId, caller.userId),
+      isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
     .limit(1)
   if (!run) return RouteResponse.json({ error: 'Run is not queued for this device.' }, { status: 409 })
   const taskMcpVersion = request.headers.get(TASK_MCP_HEADER)

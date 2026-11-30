@@ -66,7 +66,7 @@ export async function prepareRunPublication(run: Pick<Run, 'id' | 'userId' | 'is
   if (!run.issueId) throw new PublicationError('issue_unavailable')
   const issueId = run.issueId
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
-    .where(and(eq(agentRuns.id, run.id), eq(agentRuns.userId, run.userId), eq(agentRuns.issueId, issueId))).limit(1)
+    .where(and(eq(agentRuns.id, run.id), eq(agentRuns.userId, run.userId), eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt))).limit(1)
   if (!stored?.workspaceId) throw new PublicationError('issue_unavailable')
   const key = remoteKey(remoteUrl)
   const admission = run.agentDefinition?.repositoryAdmission
@@ -80,7 +80,8 @@ export async function prepareRunPublication(run: Pick<Run, 'id' | 'userId' | 'is
   const row = await withPublicationWorkspace(run.userId, stored.workspaceId, () => db.transaction(async tx => {
     const [task] = await tx.select({ id: issues.id, userId: issues.userId, workspaceId: issues.workspaceId, ownershipState: issues.ownershipState, scope: issues.scope, scopeVersion: issues.scopeVersion, title: issues.title, issuedIdentifier: issues.issuedIdentifier, content: issueAttrsContent }).from(issues).where(eq(issues.id, issueId)).for('update')
     if (!task || !await mayCompleteIssue(task, run.userId, stored.workspaceId)) throw new PublicationError('issue_unavailable')
-    const [currentRun] = await tx.select({ id: agentRuns.id, workspaceId: agentRuns.workspaceId }).from(agentRuns).where(and(eq(agentRuns.id, run.id), eq(agentRuns.userId, run.userId), eq(agentRuns.issueId, issueId))).for('update')
+    const [currentRun] = await tx.select({ id: agentRuns.id, workspaceId: agentRuns.workspaceId }).from(agentRuns)
+      .where(and(eq(agentRuns.id, run.id), eq(agentRuns.userId, run.userId), eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt))).for('update')
     if (!currentRun || currentRun.workspaceId !== stored.workspaceId) throw new PublicationError('issue_unavailable')
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'issue-publication:' + issueId}, 0))`)
     const [existing] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, run.id), eq(runPublications.userId, run.userId)))
