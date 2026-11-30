@@ -11,6 +11,7 @@ import * as projectSchema from '../lib/db/project-schema'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 
 const mainURL = process.env.E2E_DATABASE_URL
+const shared = process.env.WORKSPACE_DELETION_TEST_TOPOLOGY === 'shared'
 function isolated(value: string) {
   const target = new URL(value)
   if (!['postgres:', 'postgresql:'].includes(target.protocol) || target.hostname !== '127.0.0.1' || !target.pathname.endsWith('_e2e') || target.search || target.hash) throw new Error('workspace deletion journal tests require isolated loopback *_e2e targets')
@@ -54,21 +55,26 @@ async function prepareWorkspace(database: Pool) {
   ]) await database.query(await readFile(new URL(`../drizzle/${name}`, import.meta.url), 'utf8'))
 }
 
-test('workspace deletion journal recovers across real APP/WS commit boundaries', { skip: !mainURL }, async t => {
+test(`workspace deletion journal: ${shared ? 'same database, separate pools' : 'split APP/WS databases'}`, { skip: !mainURL }, async t => {
   const admin = new Pool({ connectionString: mainURL, max: 2 })
   const previousWorkspace = process.env.DATABASE_URL
   const databaseName = `workspace_delete_${randomUUID().replaceAll('-', '')}_e2e`
   const target = new URL(mainURL!)
-  await createTestDatabase(admin, databaseName)
-  target.pathname = `/${databaseName}`
+  if (!shared) {
+    await createTestDatabase(admin, databaseName)
+    target.pathname = `/${databaseName}`
+  }
   const workspaceURL = target.href
   isolated(workspaceURL)
-  assert.notEqual(new URL(workspaceURL).pathname, new URL(mainURL!).pathname)
+  assert.equal(workspaceURL === new URL(mainURL!).href, shared)
   process.env.MIKKA_DATABASE_URL = mainURL!
   process.env.DATABASE_URL = workspaceURL
   const app = new Pool({ connectionString: mainURL, max: 4 })
   const ws = new Pool({ connectionString: workspaceURL, max: 4 })
-  await prepareWorkspace(ws)
+  if (!shared) await prepareWorkspace(ws)
+  const identity = async (database: Pool) => (await database.query('SELECT current_database() AS name, oid FROM pg_database WHERE datname=current_database()')).rows[0]
+  assert.equal((await identity(app)).oid === (await identity(ws)).oid, shared)
+  console.log(JSON.stringify({ topology: shared ? 'same-database' : 'split', app: await identity(app), workspace: await identity(ws) }))
   process.env.NODE_ENV = 'test'
   process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-workspace-deletion-journal': true })
   const [general, { pool: moduleAppPool }, { workspacePool: moduleWorkspacePool }] = await Promise.all([
@@ -77,7 +83,8 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
   t.after(async () => {
     process.env.DATABASE_URL = previousWorkspace
     await app.end()
-    await dropTestDatabase(admin, databaseName, ws, moduleWorkspacePool)
+    if (shared) await Promise.all([ws.end(), moduleWorkspacePool.end()])
+    else await dropTestDatabase(admin, databaseName, ws, moduleWorkspacePool)
     await moduleAppPool.end()
     await admin.end()
   })
@@ -230,6 +237,59 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
     assert.equal(await count(app, 'issue_members where "issueId"=$1', [issueId]), 0)
   })
 
+
+  await t.test('account deletion with the producer flag off retains its scoped cleanup authority', async () => {
+    const previous = process.env.MIKKA_FLAG_OVERRIDES
+    process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-workspace-deletion-journal': false })
+    try {
+      const fixture = await seed('account-compatibility')
+      await ws.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [fixture.workspaceId, fixture.member])
+      const { requestAccountDeletion, resumeAccountDeletion } = await import('../lib/account/deletion-jobs')
+      const options = { mainPool: app, workspacePool: ws, externalCleanup: async () => [] }
+      const requested = await requestAccountDeletion(fixture.admin, `${fixture.admin}@example.invalid`, randomUUID(), options)
+      assert.ok('id' in requested)
+      const result = await resumeAccountDeletion(requested.id, options)
+      assert.equal(result.stage, 'completed')
+      assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0)
+      assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 0)
+      assert.equal(await count(ws, 'mikka_team_members where "teamId"=$1', [fixture.teamId]), 0)
+      assert.equal(await count(app, '"user" where id=$1', [fixture.member]), 1, 'another account remains')
+      assert.equal(await count(app, 'workspace_deletion_jobs where "workspaceId"=$1', [fixture.workspaceId]), 0)
+    } finally { process.env.MIKKA_FLAG_OVERRIDES = previous }
+  })
+
+  await t.test('prepare drains an APP INSERT transaction before publishing its durable fence', async () => {
+    const fixture = await seed('app-inflight')
+    const writer = await app.connect()
+    const botId = randomUUID()
+    let deletion: Promise<Awaited<ReturnType<typeof general.deleteWorkspaceData>>> | undefined
+    try {
+      await writer.query('BEGIN')
+      const pid = (await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      await writer.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,$4)', [botId, fixture.admin, fixture.workspaceId, 'In-flight bot'])
+      let settled = false
+      deletion = general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name)
+      void deletion.then(() => { settled = true }, () => { settled = true })
+      const deadline = Date.now() + 5_000
+      for (;;) {
+        const blockers = await app.query('SELECT 1 FROM pg_stat_activity WHERE $1=any(pg_blocking_pids(pid))', [pid])
+        if (blockers.rows.length) break
+        assert.equal(settled, false, 'deletion must wait for the already-inserted APP transaction')
+        if (Date.now() > deadline) throw new Error('APP deletion never drained the in-flight writer')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      await writer.query('COMMIT')
+      const result = await deletion
+      assert.equal(result.deleted.bots, 2, 'the committed in-flight row is included in the receipt')
+      assert.equal(await count(app, 'bots where "workspaceId"=$1', [fixture.workspaceId]), 0)
+      assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 0)
+      assert.equal((await job(fixture.workspaceId)).stage, 'completed')
+    } finally {
+      await writer.query('ROLLBACK')
+      writer.release()
+      await deletion?.catch(() => undefined)
+    }
+  })
   await t.test('mixed legacy and journal producers serialize into one safe winner without an empty receipt', async () => {
     const fixture = await seed('mixed-producer')
     const enabled = process.env.MIKKA_FLAG_OVERRIDES
