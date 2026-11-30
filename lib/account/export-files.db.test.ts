@@ -224,7 +224,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
       }
     } catch (caught) { error = caught } finally { reader.releaseLock() }
     assert.match(String(error ?? ''), /final authorization revoked/)
-    assert.equal(text.includes('\"fileManifest\"'), false, 'a revoked export cannot send a complete manifest')
+    assert.equal(text.includes('"fileManifest"'), false, 'a revoked export cannot send a complete manifest')
   })
 
   await t.test('link/session authority revocation during a large file and consumer cancellation stop without a completion manifest', async () => {
