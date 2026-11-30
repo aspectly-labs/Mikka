@@ -90,3 +90,11 @@ export async function drainBillingEntitlements(eventIds?: readonly string[]): Pr
     console.warn('[billing] entitlement delivery backlog', { pending: rows.length })
   }
 }
+
+/** The oldest unacknowledged APP receipt makes the existing durable timer due;
+ * an empty outbox lets that timer sleep instead of polling forever. */
+export async function billingEntitlementNextDue(): Promise<number | null> {
+  const [row] = await db.select({ createdAt: billingEntitlementOutbox.createdAt }).from(billingEntitlementOutbox)
+    .where(isNull(billingEntitlementOutbox.deliveredAt)).orderBy(asc(billingEntitlementOutbox.createdAt)).limit(1)
+  return row?.createdAt.getTime() ?? null
+}
