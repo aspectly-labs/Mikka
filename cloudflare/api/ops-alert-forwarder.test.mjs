@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { chmod, mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { internalSink, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
@@ -94,9 +94,9 @@ test('existing receiver deduplicates repeated firing and ignores out-of-order re
   assert.equal((await post({ ...firing, observedAt: new Date(at + 60_000).toISOString() })).status, 204)
   assert.equal(sent.length, 1, 'the repeated active incident is acknowledged without a second provider incident')
   assert.deepEqual(await activeAlerts(), ['database-unavailable'])
-  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 30_000).toISOString() })).status, 204)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 30_000).toISOString() })).status, 409)
   assert.equal(sent.length, 1, 'a recovery older than the latest firing observation cannot close the incident')
-  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at - 1).toISOString() })).status, 204)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at - 1).toISOString() })).status, 409)
   assert.equal(sent.length, 1, 'an out-of-order recovery cannot close the active incident')
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 120_000).toISOString() })).status, 204)
   assert.equal(sent.length, 2)
@@ -220,9 +220,66 @@ test('a failed suppressed-firing watermark write still rejects older recovery', 
   assert.equal((await post({ ...firing, observedAt: new Date(at + 120_000).toISOString() })).status, 502)
   assert.equal(sent.length, 1)
   const stale = { version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 60_000).toISOString() }
-  assert.equal((await post(stale)).status, 502)
+  assert.equal((await post(stale)).status, 409)
   assert.equal(sent.length, 1, 'the in-memory watermark prevents stale recovery while its write retries')
   await chmod(directory, 0o700)
-  assert.equal((await post(stale)).status, 204)
+  assert.equal((await post(stale)).status, 409)
   assert.equal(sent.length, 1)
+})
+
+test('malformed receipt state fails closed instead of erasing dedupe state', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ops-alert-forwarder-invalid-'))
+  const stateFile = join(directory, 'state.json')
+  t.after(async () => { await rm(directory, { recursive: true, force: true }) })
+  await writeFile(stateFile, '{"version":1,"alerts":[]}\n')
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const realFetch = globalThis.fetch, sent = []
+  t.mock.method(globalThis, 'fetch', () => { sent.push(true); return Promise.resolve(new Response('ok', { status: 200 })) })
+  const server = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const post = event => realFetch(env.OPS_INTERNAL_ALERT_SINK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  const firing = { version: 1, id: 'database-unavailable', state: 'firing', observedAt: '2026-11-30T15:00:00.000Z', value: 1 }
+  assert.equal((await post(firing)).status, 502)
+  assert.equal((await post(firing)).status, 502)
+  assert.equal(sent.length, 0, 'invalid durable state cannot bypass incident dedupe')
+})
+
+test('a later POST flushes every pending accepted receipt once storage recovers', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ops-alert-forwarder-flush-'))
+  const stateFile = join(directory, 'state.json')
+  t.after(async () => { await chmod(directory, 0o700).catch(() => {}); await rm(directory, { recursive: true, force: true }) })
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const realFetch = globalThis.fetch, sent = []
+  t.mock.method(globalThis, 'fetch', () => { sent.push(true); return Promise.resolve(new Response('ok', { status: 200 })) })
+  const server = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const post = event => realFetch(env.OPS_INTERNAL_ALERT_SINK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  const firingA = { version: 1, id: 'database-unavailable', state: 'firing', observedAt: '2026-11-30T16:00:00.000Z', value: 1 }
+  const firingB = { version: 1, id: 'requests-elevated', state: 'firing', observedAt: '2026-11-30T16:01:00.000Z', value: 2 }
+  assert.equal((await post(firingA)).status, 204)
+  await chmod(directory, 0o500)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: '2026-11-30T16:02:00.000Z' })).status, 502)
+  assert.equal((await post(firingB)).status, 502)
+  assert.equal(sent.length, 3)
+  await chmod(directory, 0o700)
+  assert.equal((await post(firingB)).status, 204)
+  assert.equal(sent.length, 3, 'the retry is deduplicated while flushing pending receipts')
+  const state = JSON.parse(await readFile(stateFile, 'utf8'))
+  assert.equal(state.alerts['database-unavailable'].active, false)
+  assert.equal(state.alerts['requests-elevated'].active, true)
+})
+
+test('receipt output exposes only validated incident fields', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ops-alert-forwarder-schema-'))
+  const stateFile = join(directory, 'state.json')
+  t.after(async () => { await rm(directory, { recursive: true, force: true }) })
+  await writeFile(stateFile, JSON.stringify({ version: 1, alerts: { 'database-unavailable': { active: false,
+    resolvedHistory: [{ incidentId: 'not valid!', incidentSince: '2026-11-30T17:00:00.000Z', resolvedAt: '2026-11-30T17:01:00.000Z', extra: 'drop-me' }] } } }))
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', input => String(input) === webhook ? Promise.resolve(new Response('ok', { status: 200 })) : realFetch(input))
+  const server = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const receipt = await (await realFetch(env.OPS_INTERNAL_ALERT_SINK)).json()
+  assert.deepEqual(receipt.resolvedAlerts['database-unavailable'], [{ incidentSince: '2026-11-30T17:00:00.000Z', resolvedAt: '2026-11-30T17:01:00.000Z' }])
 })

@@ -555,7 +555,8 @@ test('an upgraded monitor recovery is accepted when the receiver has no pre-upgr
   assert.deepEqual(recovered.transitions.map(event => [event.id, event.state]), [['database-unavailable', 'resolved']])
   assert.equal(outbound.length, 1)
   assert.match(outbound[0].text ?? '', /RESOLVED.*database-unavailable/)
-  await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  const next = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.deepEqual(next.transitions, [], 'the receiver receipt must not duplicate the recorded upgrade recovery')
   assert.equal(outbound.length, 1, 'the recorded upgrade recovery remains idempotent')
 })
 
