@@ -6,6 +6,7 @@ import { workspacePool } from '@/lib/workspace-db'
 import { ActionFailureError } from '@/lib/action-error'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
+import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { readRunChain } from '@/lib/run-chain'
 import { botChatResourceId, lockResourceAccess } from '@/lib/resource-access/store'
 import { SHARING_GRANT_ACTIONS, type ResourceAction, type ResourceKind } from '@/lib/resource-access/contract'
@@ -30,7 +31,7 @@ export const agentGrantInput = z.object({
 }).strict()
 
 export interface AgentGrant { subjectKind: AgentGrantSubject; subjectId: string; capabilities: ResourceAction[]; expiresAt: string | null; createdAt: string }
-type Manager = { userId: string; workspaceId: string }
+type Manager = { userId: string; workspaceId: string; enterprise?: EnterprisePrincipal }
 type Target = { kind: ResourceKind; id: string; workspaceId: string; ownerId: string | null }
 
 function notFound(cause?: unknown): never {
@@ -44,7 +45,13 @@ function notFound(cause?: unknown): never {
 async function target(manager: Manager, rawKind: string, rawId: string): Promise<Target> {
   const kind = z.enum(GRANT_RESOURCE_KINDS).safeParse(rawKind)
   if (!kind.success || !z.uuid().safeParse(rawId).success) notFound()
-  try { await requireTaskWorkspace({ id: manager.userId, [tokenWorkspace]: manager.workspaceId }, manager.workspaceId) }
+  try {
+    await requireTaskWorkspace({
+      id: manager.userId,
+      [tokenWorkspace]: manager.workspaceId,
+      ...(manager.enterprise ? { [enterprisePrincipal]: manager.enterprise } : {}),
+    }, manager.workspaceId)
+  }
   catch (error) { if (error instanceof ActionFailureError) notFound(error); throw error }
   let id = rawId
   if (kind.data === 'thread') {
