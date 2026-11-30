@@ -9,10 +9,9 @@ import { pool } from '@/lib/db';
 import { factoryAuthorize } from './authorize';
 import { queueFactoryRun } from '@/lib/agent-runs';
 import { lockCliAgentPolicy } from '@/lib/agent-tool-approval/policy-store';
-import { freezeWorkerDefinition, retryWorkerDefinition } from '@/lib/agent-kit/worker';
 import { factoryCheckIndependent } from './check-independence';
 import { createFactoryReconciler } from './reconcile';
-import { configureFactoryCheck, factoryCheckAssignment, factoryCheckGates, factoryRepairBrief } from './checks';
+import { factoryCheckAssignment, factoryCheckGates } from './checks';
 import { reconcileFactoryCheck } from './reconcile-check';
 import { createFactoryCheckRecovery, type FactoryCheckRecoveryDependencies } from './check-recovery';
 import { observeFactoryCheckDispatch } from './check-dispatch';
@@ -45,20 +44,9 @@ export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLif
       replay: defaultFactoryDispatchAdapters.replay,
       configure: {
         ...defaultFactoryDispatchAdapters.configure,
-        execute: factoryRepairBrief,
-        review: configureFactoryCheck,
-        verify: configureFactoryCheck,
-        spec: async (tx,_task,id) => { await tx.query("UPDATE agent_runs SET kind='plan' WHERE id=$1",[id]); },
         ...configure,
       },
-      freeze: async (tx,task,id) => {
-        const {rows:[run]}=await tx.query('SELECT r.*,a.harness,a.instructions FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId" WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF r FOR SHARE OF a',[id,task.userId]);
-        if (!run) throw new FactoryError('factoryRunMismatch');
-        const snapshot=run.agentDefinition
-          ? retryWorkerDefinition(run.agentDefinition,run.prompt)
-          : freezeWorkerDefinition({harness:run.harness,instructions:run.instructions,prompt:run.prompt,parent:null,executionId:null});
-        await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1',[id,JSON.stringify(snapshot)]);
-      },
+      freeze: defaultFactoryDispatchAdapters.freeze,
     });
   const questions = bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool,factoryAuthorize,store,dispatch,validate,questionSkillAssignments,
     (userId,result)=>wakeCloudQuestionContinuation(pool,userId,result),
