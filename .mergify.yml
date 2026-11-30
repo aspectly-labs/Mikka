@@ -29,3 +29,15 @@ priority_rules:
     conditions:
       - 'label = 优先级: Low'
     priority: low
+
+# Adding the `queue` label queues a pull request, same as `@mergifyio queue`.
+# It enters the queue only once the queue_conditions above pass and merges only
+# when the merge_conditions pass; no required check changes.
+pull_request_rules:
+  - name: Queue pull requests labeled queue
+    conditions:
+      - base = main
+      - -draft
+      - label = queue
+    actions:
+      queue:
