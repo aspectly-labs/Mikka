@@ -76,10 +76,6 @@ test('portable account files preserve owned bytes/versions and abort missing, al
       parts.push(next.value)
     }
   }
-  async function collectFilesRejects(userId: string, options: Parameters<typeof collectFiles>[1] = {}) {
-    await assert.rejects(collectFiles(userId, options))
-  }
-
   await t.test('stream rechecks preserve the download timestamp and row version until the grant expires or is removed', async () => {
     const start = new Date('2026-01-11T12:00:00Z')
     const grant = await reserveExport(owner, start)
@@ -204,7 +200,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   await t.test('link/session authority revocation during a large file and consumer cancellation stop without a completion manifest', async () => {
     const solo = await seedUser(database, 'portable-large')
     const soloPersonal = await seedPersonalWorkspace(database, solo)
-    const large = await artifact(solo, soloPersonal, [Buffer.alloc(2 * 1024 * 1024 + 7, 97)], true)
+    await artifact(solo, soloPersonal, [Buffer.alloc(2 * 1024 * 1024 + 7, 97)], true)
     // Open recheck is call 1, the two in-file 1 MiB rechecks calls 2 and 3:
     // the revocation lands deterministically with 7 bytes still unread.
     let checks = 0

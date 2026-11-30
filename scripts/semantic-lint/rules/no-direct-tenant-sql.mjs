@@ -12,7 +12,7 @@ export const ALLOWLIST = Object.freeze([])
 
 const baselinePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'tenant-sql-baseline.json')
 const BASELINE = Object.freeze(JSON.parse(fs.readFileSync(baselinePath, 'utf8')))
-const TENANT_SQL_RE = /\b(?:from|join|update|into)\s+(?:only\s+)?(?:[\"']?[a-zA-Z_$][\w$]*[\"']?\.)?[\"']?(artifacts|artifact_versions|agent_runs|run_messages|run_captures|run_checkpoints|issues|bots|coordinator_messages|chat_attachments)[\"']?\b/gi
+const TENANT_SQL_RE = /\b(?:from|join|update|into)\s+(?:only\s+)?(?:["']?[a-zA-Z_$][\w$]*["']?\.)?["']?(artifacts|artifact_versions|agent_runs|run_messages|run_captures|run_checkpoints|issues|bots|coordinator_messages|chat_attachments)["']?\b/gi
 const PRE_FILTER_RE = /(?:artifacts|artifact_versions|agent_runs|run_messages|run_captures|run_checkpoints|issues|bots|coordinator_messages|chat_attachments)/i
 const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/
 

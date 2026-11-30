@@ -1,7 +1,6 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
-import { artifactFileName } from '@/lib/artifacts/limits'
 import { getArtifactObjectStream } from '@/lib/artifacts/storage'
 import { scopedAccountExportFileRows } from '@/lib/tenant-data/export-readers'
 import { tenantScopeAllows, type TenantScope } from '@/lib/tenant-scope'

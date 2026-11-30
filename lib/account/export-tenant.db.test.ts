@@ -113,7 +113,7 @@ test('account export follows live tenant authority: revocation removes team cont
   await database.query('UPDATE artifacts SET title=$2 WHERE id=$1', [personalArtifact.id, `${SENTINEL_PERSONAL} artifact title`])
   const personalRun = await seedRun(database, { userId: owner, agentId: agent, workspaceId: personal })
   await database.query('INSERT INTO run_messages (id,"runId","userId",text,"createdAt") VALUES (gen_random_uuid(),$1,$2,$3,now())', [personalRun, owner, `${SENTINEL_PERSONAL} thread message`])
-  const legacyArtifact = await artifactIn(null, `${SENTINEL_LEGACY} artifact`, [Buffer.from(`${SENTINEL_LEGACY} body`)])
+  await artifactIn(null, `${SENTINEL_LEGACY} artifact`, [Buffer.from(`${SENTINEL_LEGACY} body`)])
 
   await t.test('while a member, team and personal content both export', async () => {
     const before = fetched.length
