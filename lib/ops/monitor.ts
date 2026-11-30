@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { databaseSignals, internalSink, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
 
-type State = Record<string, { active?: boolean; lastSent?: number; lastFailed?: number; lastRecordedAt?: number; notifiedActive?: boolean; receiptIncidents?: string[] }>
+type State = Record<string, { active?: boolean; lastSent?: number; lastFailed?: number; lastRecordedAt?: number; notifiedActive?: boolean; incidentId?: string; receiptIncidents?: string[]; recordedResolutions?: number[] }>
 type NotificationStatus = 'not_configured' | 'delivered' | 'failed'
 type StoredState = { rowId: string | null; state: State }
 
@@ -23,7 +23,7 @@ async function readMonitorState(pool: Pool): Promise<StoredState> {
 }
 
 async function alertReceipt(sink: string | undefined) {
-  const empty = { active: new Set<string>(), activeSince: new Map<string, number>(), activeIncidents: new Map<string, string>(), resolved: new Map<string, Array<{ key: string; resolvedAt: number }>>() }
+  const empty = { active: new Set<string>(), activeSince: new Map<string, number>(), activeIncidents: new Map<string, string>(), activeLastFiring: new Map<string, number>(), resolved: new Map<string, Array<{ key: string; resolvedAt: number }>>() }
   if (!sink) return empty
   try {
     const response = await fetch(internalSink(sink), { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
@@ -34,7 +34,7 @@ async function alertReceipt(sink: string | undefined) {
     const receipt = await response.json()
     if (receipt?.version !== 1 || !Array.isArray(receipt.activeAlerts)) return empty
     const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id)
-    const activeSince = new Map<string, number>(), activeIncidents = new Map<string, string>()
+    const activeSince = new Map<string, number>(), activeIncidents = new Map<string, string>(), activeLastFiring = new Map<string, number>()
     if (receipt.activeAlertDetails && typeof receipt.activeAlertDetails === 'object') {
       for (const [id, detail] of Object.entries(receipt.activeAlertDetails)) {
         if (!validId(id) || typeof detail !== 'object' || detail === null) continue
@@ -43,6 +43,10 @@ async function alertReceipt(sink: string | undefined) {
           if (Number.isFinite(startedAt)) activeSince.set(id, startedAt)
         }
         if ('incidentId' in detail && typeof detail.incidentId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(detail.incidentId)) activeIncidents.set(id, detail.incidentId)
+        if ('lastFiringAt' in detail && typeof detail.lastFiringAt === 'string') {
+          const lastFiringAt = Date.parse(detail.lastFiringAt)
+          if (Number.isFinite(lastFiringAt)) activeLastFiring.set(id, lastFiringAt)
+        }
       }
     }
     const resolved = new Map<string, Array<{ key: string; resolvedAt: number }>>()
@@ -59,7 +63,7 @@ async function alertReceipt(sink: string | undefined) {
         if (validId(id) && values.length > 0) resolved.set(id, values)
       }
     }
-    return { active: new Set(receipt.activeAlerts.filter(validId)), activeSince, activeIncidents, resolved }
+    return { active: new Set(receipt.activeAlerts.filter(validId)), activeSince, activeIncidents, activeLastFiring, resolved }
   } catch { return empty }
 }
 
@@ -70,7 +74,10 @@ function assessedState(previous: State, alerts: Array<{ id: string }>, assessed:
     const old = state[id] ?? {}, isActive = active.has(id)
     if (isActive !== Boolean(old.active) || isActive && now.getTime() - (old.lastRecordedAt ?? 0) >= 30 * 60_000) {
       transitions.push({ id, state: isActive ? 'firing' : 'resolved', observedAt: now.toISOString() })
-      state[id] = { ...old, active: isActive, lastRecordedAt: now.getTime() }
+      const incidentId = isActive ? old.active ? old.incidentId ?? randomUUID() : randomUUID() : old.incidentId ?? randomUUID()
+      const recordedResolutions = isActive ? old.recordedResolutions ?? [] : [...old.recordedResolutions ?? [], now.getTime()].slice(-32)
+      const receiptIncidents = isActive ? old.receiptIncidents ?? [] : [...old.receiptIncidents ?? [], incidentId].slice(-32)
+      state[id] = { ...old, active: isActive, incidentId, lastRecordedAt: now.getTime(), receiptIncidents, recordedResolutions }
     }
   }
   return { state, transitions }
@@ -127,30 +134,48 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
   const { state, transitions } = assessedState(stored.state, alerts, assessed, now)
   if (signals.databaseAvailable === 1 && !alerts.some(alert => alert.id === 'database-unavailable')) {
     const receipt = await alertReceipt(options.sink)
-    const old = state['database-unavailable']
-    const processed = new Set(old?.receiptIncidents ?? [])
-    const missing = (receipt.resolved.get('database-unavailable') ?? []).filter(item => !processed.has(item.key))
-    if (missing.length > 0) {
+    const old = stored.state['database-unavailable']
+    const startedAt = receipt.activeSince.get('database-unavailable')
+    const lastFiringAt = receipt.activeLastFiring.get('database-unavailable')
+    const activeWatermark = Math.max(startedAt ?? Number.NEGATIVE_INFINITY, lastFiringAt ?? Number.NEGATIVE_INFINITY)
+    const staleActiveReceipt = receipt.active.has('database-unavailable') && Number.isFinite(activeWatermark) && now.getTime() < activeWatermark
+    if (staleActiveReceipt) {
       for (let index = transitions.length - 1; index >= 0; index -= 1)
-        if (transitions[index].id === 'database-unavailable' && transitions[index].state === 'resolved') transitions.splice(index, 1)
+        if (transitions[index].id === 'database-unavailable' && transitions[index].state === 'resolved' && transitions[index].observedAt === now.toISOString()) transitions.splice(index, 1)
+      if (old) state['database-unavailable'] = { ...old }
+      else delete state['database-unavailable']
+    }
+    const processed = new Set(old?.receiptIncidents ?? [])
+    const recordedTimes = new Set((old?.recordedResolutions ?? (old?.active === false && typeof old?.lastRecordedAt === 'number' ? [old.lastRecordedAt] : [])).filter(Number.isFinite))
+    const currentResolutionExists = transitions.some(transition => transition.id === 'database-unavailable' && transition.state === 'resolved' && transition.observedAt === now.toISOString())
+    const currentResolvedTimes = new Set(transitions.filter(transition => transition.id === 'database-unavailable' && transition.state === 'resolved').map(transition => Date.parse(transition.observedAt)))
+    const missing = (receipt.resolved.get('database-unavailable') ?? [])
+      .filter(item => !processed.has(item.key) && !recordedTimes.has(item.resolvedAt) && !currentResolvedTimes.has(item.resolvedAt))
+    if (missing.length > 0) {
       for (const item of missing)
         transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: new Date(item.resolvedAt).toISOString() })
+      transitions.sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt))
     }
     if (missing.length > 0 || receipt.active.has('database-unavailable') || processed.size > 0) {
       const incidents = new Set([...(old?.receiptIncidents ?? []), ...missing.map(item => item.key)])
-      state['database-unavailable'] = { ...state['database-unavailable'], active: false, receiptIncidents: [...incidents].slice(-32) }
+      const resolutions = new Set([...(old?.recordedResolutions ?? []), ...missing.map(item => item.resolvedAt)])
+      state['database-unavailable'] = { ...state['database-unavailable'], ...(staleActiveReceipt ? {} : { active: false }), receiptIncidents: [...incidents].slice(-32), recordedResolutions: [...resolutions].filter(Number.isFinite).slice(-32) }
     }
     if (receipt.active.has('database-unavailable')) {
-      const startedAt = receipt.activeSince.get('database-unavailable')
       const incidentKey = receipt.activeIncidents.get('database-unavailable') ?? (startedAt === undefined ? undefined : new Date(startedAt).toISOString())
-      const alreadyRecorded = incidentKey !== undefined && processed.has(incidentKey)
-      const legacyRecorded = startedAt !== undefined && (old?.lastRecordedAt ?? 0) >= startedAt && old?.active === false
-      const currentTransitionRecorded = missing.length === 0 && transitions.some(transition => transition.id === 'database-unavailable')
-      if (!alreadyRecorded && !legacyRecorded && !currentTransitionRecorded)
-        transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
-      const incidents = new Set(state['database-unavailable']?.receiptIncidents ?? [])
-      if (incidentKey) incidents.add(incidentKey)
-      state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true, receiptIncidents: [...incidents].slice(-32) }
+      if (!staleActiveReceipt) {
+        const alreadyRecorded = incidentKey !== undefined && processed.has(incidentKey)
+        const legacyRecorded = startedAt !== undefined && (old?.lastRecordedAt ?? 0) >= startedAt && old?.active === false
+        const currentTransitionRecorded = currentResolutionExists
+        if (!alreadyRecorded && !legacyRecorded && !currentTransitionRecorded) {
+          transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
+          const resolutions = new Set([...(state['database-unavailable']?.recordedResolutions ?? []), now.getTime()])
+          state['database-unavailable'] = { ...state['database-unavailable'], recordedResolutions: [...resolutions].filter(Number.isFinite).slice(-32) }
+        }
+        const incidents = new Set(state['database-unavailable']?.receiptIncidents ?? [])
+        if (incidentKey) incidents.add(incidentKey)
+        state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true, receiptIncidents: [...incidents].slice(-32) }
+      }
     }
   }
   const delivered = await deliverAlerts(alerts, state, assessed, options.sink, now)

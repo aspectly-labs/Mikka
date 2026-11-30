@@ -15,6 +15,7 @@ function parseEvent(body) {
   if (event?.version !== 1 || typeof event.id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(event.id)
       || !['firing', 'resolved'].includes(event.state) || typeof event.observedAt !== 'string'
       || !Number.isFinite(Date.parse(event.observedAt))
+      || (event.incidentId !== undefined && (typeof event.incidentId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(event.incidentId)))
       || (event.state === 'firing' && !Number.isFinite(event.value))) return null
   return event
 }
@@ -32,7 +33,9 @@ function slackMessage(event) {
 async function readState(file) {
   try {
     const parsed = JSON.parse(await readFile(file, 'utf8'))
-    if (parsed?.version !== 1 || !parsed.alerts || typeof parsed.alerts !== 'object') throw Error('opsAlertReceiptStateInvalid')
+    if (parsed?.version !== 1 || !parsed.alerts || typeof parsed.alerts !== 'object' || Array.isArray(parsed.alerts)) throw Error('opsAlertReceiptStateInvalid')
+    for (const [id, entry] of Object.entries(parsed.alerts))
+      if (!/^[a-zA-Z0-9-]{1,64}$/.test(id) || !entry || typeof entry !== 'object' || Array.isArray(entry)) throw Error('opsAlertReceiptStateInvalid')
     return parsed
   } catch (error) {
     if (error?.code === 'ENOENT') return { version: 1, alerts: {} }
@@ -67,16 +70,28 @@ function record(event, entry, receivedAt) {
   if (event.state === 'firing') {
     const previousFiringAt = Date.parse(entry?.lastFiringAt)
     return { ...entry, active: true,
-      incidentId: entry?.active ? entry.incidentId ?? randomUUID() : randomUUID(),
+      incidentId: entry?.active ? entry.incidentId ?? event.incidentId ?? randomUUID() : event.incidentId ?? randomUUID(),
       activeSince: entry?.active ? entry.activeSince : observedAt,
       lastFiringAt: Number.isFinite(previousFiringAt) && previousFiringAt > Date.parse(observedAt) ? entry.lastFiringAt : observedAt,
       lastFiringReceivedAt: receivedAt }
   }
   const history = Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory : []
   const incidentSince = typeof entry?.activeSince === 'string' ? entry.activeSince : observedAt
-  const incidentId = typeof entry?.incidentId === 'string' ? entry.incidentId : randomUUID()
+  const incidentId = typeof entry?.incidentId === 'string' ? entry.incidentId : typeof event.incidentId === 'string' ? event.incidentId : randomUUID()
   return { ...entry, incidentId, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt,
     resolvedHistory: [...history, { incidentId, incidentSince, resolvedAt: observedAt }].slice(-32) }
+}
+
+function validTime(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value))
+}
+
+function validIncidentId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(value)
+}
+
+function canonicalTime(value) {
+  return new Date(Date.parse(value)).toISOString()
 }
 
 function receipts(state, pending) {
@@ -86,16 +101,20 @@ function receipts(state, pending) {
     version: 1,
     activeAlerts: Object.entries(alerts).filter(([, entry]) => entry?.active).map(([id]) => id).sort(),
     activeAlertDetails: Object.fromEntries(Object.entries(alerts).filter(([, entry]) => entry?.active)
-      .map(([id, entry]) => [id, { ...(typeof entry.incidentId === 'string' ? { incidentId: entry.incidentId } : {}), ...(typeof entry.activeSince === 'string' ? { activeSince: entry.activeSince } : {}),
-        ...(typeof entry.lastFiringAt === 'string' ? { lastFiringAt: entry.lastFiringAt } : {}) }])),
+      .map(([id, entry]) => [id, { ...(validIncidentId(entry.incidentId) ? { incidentId: entry.incidentId } : {}), ...(validTime(entry.activeSince) ? { activeSince: canonicalTime(entry.activeSince) } : {}),
+        ...(validTime(entry.lastFiringAt) ? { lastFiringAt: canonicalTime(entry.lastFiringAt) } : {}) }])),
     resolvedAlerts: Object.fromEntries(Object.entries(alerts)
       .map(([id, entry]) => {
         const history = (Array.isArray(entry?.resolvedHistory) ? entry.resolvedHistory : [])
           .map(value => typeof value === 'string' ? { incidentSince: value, resolvedAt: value } : value)
-          .filter(value => value && typeof value.incidentSince === 'string' && typeof value.resolvedAt === 'string')
-          .map(value => typeof value.incidentId === 'string' ? value : { ...value, incidentId: value.incidentSince })
-        if (typeof entry?.lastResolvedAt === 'string' && !history.some(value => value.resolvedAt === entry.lastResolvedAt))
-          history.push({ incidentSince: typeof entry.activeSince === 'string' ? entry.activeSince : entry.lastResolvedAt, resolvedAt: entry.lastResolvedAt })
+          .filter(value => value && validTime(value.incidentSince) && validTime(value.resolvedAt))
+          .map(value => ({ ...(validIncidentId(value.incidentId) ? { incidentId: value.incidentId } : {}),
+            incidentSince: canonicalTime(value.incidentSince), resolvedAt: canonicalTime(value.resolvedAt) }))
+        if (validTime(entry?.lastResolvedAt) && !history.some(value => value.resolvedAt === canonicalTime(entry.lastResolvedAt))) {
+          const resolvedAt = canonicalTime(entry.lastResolvedAt)
+          history.push({ ...(validIncidentId(entry.incidentId) ? { incidentId: entry.incidentId } : {}),
+            incidentSince: validTime(entry.activeSince) ? canonicalTime(entry.activeSince) : resolvedAt, resolvedAt })
+        }
         return [id, history.sort((a, b) => Date.parse(a.resolvedAt) - Date.parse(b.resolvedAt))]
       })
       .filter(([, history]) => history.length > 0)),
@@ -133,6 +152,11 @@ async function forward(request, webhook, path, stateFile, serialize, pending) {
     const receivedAt = Date.now(), state = await readState(stateFile)
     const pendingEntry = pending.get(event.id)
     const entry = pendingEntry ?? state.alerts[event.id]
+    const observedAt = Date.parse(event.observedAt)
+    const staleResolution = event.state === 'resolved' && entry?.active
+      && ((Number.isFinite(Date.parse(entry.activeSince)) && observedAt < Date.parse(entry.activeSince))
+        || (Number.isFinite(Date.parse(entry.lastFiringAt)) && observedAt < Date.parse(entry.lastFiringAt)))
+    if (staleResolution) return { status: 409 }
     if (duplicate(event, entry, receivedAt)) {
       let nextEntry = entry
       if (event.state === 'firing' && entry?.active) {
@@ -141,11 +165,13 @@ async function forward(request, webhook, path, stateFile, serialize, pending) {
           nextEntry = { ...entry, lastFiringAt: observedAt }
       }
       if (pendingEntry || nextEntry !== entry) {
-        state.alerts[event.id] = nextEntry
         if (!pending.has(event.id) && pending.size >= 1024) pending.delete(pending.keys().next().value)
         pending.set(event.id, nextEntry)
+      }
+      if (pending.size > 0) {
+        for (const [id, pendingState] of pending) state.alerts[id] = pendingState
         await writeState(stateFile, state)
-        pending.delete(event.id)
+        pending.clear()
       }
       return { status: 204 }
     }
@@ -159,9 +185,9 @@ async function forward(request, webhook, path, stateFile, serialize, pending) {
     const nextEntry = record(event, entry, receivedAt)
     if (!pending.has(event.id) && pending.size >= 1024) pending.delete(pending.keys().next().value)
     pending.set(event.id, nextEntry)
-    state.alerts[event.id] = nextEntry
+    for (const [id, pendingState] of pending) state.alerts[id] = pendingState
     await writeState(stateFile, state)
-    pending.delete(event.id)
+    pending.clear()
     return { status: 204 }
   })
 }
