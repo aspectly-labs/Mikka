@@ -29,10 +29,11 @@ export type RunRecoverySweep = typeof RUN_RECOVERY_SWEEPS[number]
 /** Each run-recovery due time, as rows of `at` and the `sweep` that does it; parameters $1-$3 come from runRecoveryDueParams. */
 export const RUN_RECOVERY_DUE_SQL = `
     -- sweepExpiredRunLeases: a lease is lost once leaseExpiresAt < now (a closed device session ends it at once).
-    SELECT min("leaseExpiresAt") + interval '1 millisecond' AS at, 'leases' AS sweep FROM agent_runs WHERE status = ANY($1::text[]) AND "leaseExpiresAt" IS NOT NULL
+    -- Tombstones stay unrestored until the person restores them; recovery must not arm or retry them.
+    SELECT min("leaseExpiresAt") + interval '1 millisecond' AS at, 'leases' AS sweep FROM agent_runs WHERE status = ANY($1::text[]) AND "leaseExpiresAt" IS NOT NULL AND "deletedAt" IS NULL
     -- ... and a queued retry whose device has no open session: due at once (reclaimLostRuns moves or ends it).
     UNION ALL SELECT min(now()), 'leases'
-      FROM agent_runs r LEFT JOIN devices d ON d.id = r."deviceId" WHERE r.status = 'queued' AND r."retryOf" IS NOT NULL
+      FROM agent_runs r LEFT JOIN devices d ON d.id = r."deviceId" WHERE r.status = 'queued' AND r."retryOf" IS NOT NULL AND r."deletedAt" IS NULL
         AND NOT coalesce(${deviceSessionOpenSql('d')}, false)
     -- reconcileCloudMachines: a running machine is checked with E2B once idle for an hour, then every MACHINE_RECHECK.
     UNION ALL SELECT min(CASE WHEN greatest("lastActiveAt" + interval '1 hour', "provisionLeaseUntil") > now()
