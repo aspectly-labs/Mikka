@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { liteLlmRequest } from '../../api/ingress/services.mjs'
 import { productRequest } from '../runtime/product.mjs'
-import { singletonContainerName } from '../runtime/config.mjs'
+import { hostConfiguration, onDemandHost, singletonContainerName } from '../runtime/config.mjs'
 import { consumeEveWake, eveServiceDelivery, eveWorkflowDelivery } from '../runtime/delivery.mjs'
 import { eveWorldRequest } from '../runtime/world.mjs'
 export { EveRuntime } from './index.mjs'
@@ -71,4 +71,17 @@ export default {
   /** Private EVE_WAKE consumer. Delivery is acked only after the container
    * accepted it; everything else retries with bounded backoff to the DLQ. */
   async queue(batch, env, ctx) { await consumeEveWake(batch, env, ctx) },
+  /** Resident keepalive. Only Postgres World releases are deployed with a cron;
+   * an on-demand release never starts a container from here. */
+  async scheduled(_controller, env) {
+    if (onDemandHost(env, hostConfiguration(env).runtimeEnv)) return
+    const { EVE_RELEASE_ID: name = singletonContainerName } = env
+    try {
+      await env.EVE_RUNTIME.getByName(name).ensureResident(env.EVE_RELEASE_ID)
+    } catch {
+      // Provider errors can carry configuration; report only the stable code.
+      console.error('CF_EVE_KEEPALIVE_UNAVAILABLE')
+      throw new Error('CF_EVE_KEEPALIVE_UNAVAILABLE')
+    }
+  },
 }
