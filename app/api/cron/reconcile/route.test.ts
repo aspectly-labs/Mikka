@@ -3,7 +3,8 @@ import { before, beforeEach, mock, test } from 'node:test'
 
 // The single safety-net sweep (#1371): it runs only the jobs the one check says have work due.
 const secret = 'isolated-reconcile-cron-fixture'
-let due = { wakes: false, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+const idle = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+let due = idle
 const ran: string[] = []
 let wakesThrow = false
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
@@ -18,6 +19,7 @@ stub('../../../../lib/coordinator/wake.ts', { retryCoordinatorWakes: async () =>
 stub('../../../../lib/schedules/runtime.ts', { sweepSchedules: async () => { ran.push('schedules'); return { executed: 1 } } })
 stub('../../../../lib/run-recovery.ts', { recoverRuns: async (groupTurns: (work: () => Promise<unknown>) => unknown) => { ran.push('recovery'); groupTurns(async () => {}); return { owners: 1 } } })
 stub('../../../../lib/account/deletion-jobs.ts', { sweepAccountDeletions: async () => { ran.push('deletions'); return { scanned: 1, completed: 1, pending: 0 } } })
+stub('../../../../lib/artifacts/retirement.ts', { sweepArtifactRetirements: async () => { ran.push('artifactRetirements'); return { scanned: 1, removed: 1 } } })
 stub('../../../../lib/chat-attachments/store.ts', { cleanupChatFiles: async () => { ran.push('files'); return { retired: 0 } } })
 stub('../../../../lib/workspace-db.ts', { workspacePool: {} })
 stub('../../../../lib/audit/delivery.ts', { deliverWorkspaceAudits: async () => { ran.push('delivery'); return { delivered: 1, failed: 0 } } })
@@ -29,7 +31,7 @@ stub('../../../../lib/due-timer.ts', { armDueTimer: async (kind: string) => { ra
 mock.module('@/lib/server-runtime/server', { namedExports: { after: () => {} } })
 let GET: typeof import('./route')['GET']
 before(async () => { ({ GET } = await import('./route')) })
-beforeEach(() => { process.env.CRON_SECRET = secret; due = { wakes: false, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }; ran.length = 0; wakesThrow = false })
+beforeEach(() => { process.env.CRON_SECRET = secret; due = idle; ran.length = 0; wakesThrow = false })
 const call = (token: string | null = secret) => GET(new Request('http://127.0.0.1/mikka/api/cron/reconcile', { headers: token ? { authorization: `Bearer ${token}` } : {} }))
 
 test('only the cron bearer can run it', async () => {
@@ -43,44 +45,52 @@ test('an idle check runs nothing else and arms no timer', async () => {
   assert.deepEqual(ran, ['check'])
 })
 
+test('artifact retirement runs without account, billing, or timer work', async () => {
+  due = { ...idle, artifactRetirements: true }
+  const response = await call()
+  assert.equal(response.status, 200)
+  assert.deepEqual((await response.json()).artifactCleanup, { scanned: 1, removed: 1 })
+  assert.deepEqual(ran, ['check', 'artifactRetirements'])
+})
+
 test('each job with lost work runs, and its due timer is re-armed', async () => {
-  due = { wakes: true, schedules: false, recovery: true, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  due = { ...idle, wakes: true, recovery: true }
   assert.equal((await call()).status, 200)
   assert.deepEqual(ran, ['check', 'wakes', 'recovery', 'arm:run-recovery'])
   ran.length = 0
-  due = { wakes: false, schedules: true, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  due = { ...idle, schedules: true }
   await call()
   assert.deepEqual(ran, ['check', 'schedules', 'arm:schedules'])
   ran.length = 0
-  due = { wakes: false, schedules: false, recovery: false, deletions: true, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  due = { ...idle, deletions: true }
   await call()
   assert.deepEqual(ran, ['check', 'deletions', 'files', 'arm:account-deletions'])
   ran.length = 0
-  due = { wakes: false, schedules: false, recovery: false, deletions: false, audit: true, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  due = { ...idle, audit: true }
   await call()
   assert.deepEqual(ran, ['check', 'delivery', 'retention', 'arm:audit-retention'])
   ran.length = 0
-  due = { wakes: false, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: true, workspaceEphemera: false, writeReceipts: false }
+  due = { ...idle, pushReceipts: true }
   await call()
   assert.deepEqual(ran, ['check', 'pushReceipts'])
   ran.length = 0
-  due = { wakes: false, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: true, writeReceipts: false }
+  due = { ...idle, workspaceEphemera: true }
   await call()
   assert.deepEqual(ran, ['check', 'workspaceEphemera'])
   ran.length = 0
-  due = { wakes: false, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: true }
+  due = { ...idle, writeReceipts: true }
   await call()
   assert.deepEqual(ran, ['check', 'writeReceipts'])
 })
 
 test('due wakes share one decision batch, so their admission and payer reads are not repeated per event', async () => {
-  due = { wakes: true, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  due = { ...idle, wakes: true }
   assert.equal((await call()).status, 200)
   assert.ok(wakeBatch instanceof Map, 'retryCoordinatorWakes runs inside decisionBatchCache')
 })
 
 test('a failure answers a bounded error without its text', async () => {
-  due = { wakes: true, schedules: false, recovery: false, deletions: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  due = { ...idle, wakes: true }
   wakesThrow = true
   const response = await call()
   assert.equal(response.status, 502)
