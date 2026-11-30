@@ -37,7 +37,7 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
     logCodedError(new CodedError('run_recovery_sweep_failed', { cause: error }), { sweep: 'sessions' })
     return null
   })
-  const leases = runs('leases') ? await sweepExpiredRunLeases() : null
+  const leases = runs('leases') ? await swept('leases', sweepExpiredRunLeases()) : null
   // Bot computers whose sandbox E2B no longer has stop claiming to run.
   const machines = runs('machines') ? await swept('machines', reconcileCloudMachines(pool)) : null
   // Ended runs never judged (any end path, and the last week before outcomes existed) get their outcome (R-52).
