@@ -4,7 +4,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
 import { trace, type Attributes } from '@opentelemetry/api'
 import { reconcileSuggestions, type ReconcileResult } from '@/lib/suggestions/reconcile'
 import { runFactoryMonitorCron } from '@/lib/factory/monitor-cron'
-import { reconcileOfficialGitHubRelays } from '@/lib/github/official-relay-recovery'
+import { reconcileOfficialGitHubRelays, type OfficialRelayRecoveryResult } from '@/lib/github/official-relay-recovery'
 
 export const maxDuration = 60
 
@@ -42,7 +42,7 @@ const handleGET = defineRoute(
     const outcome = { suggestions: suggestions.status === 'fulfilled' ? 'ok' : 'failed', factoryMonitor: sweep.status === 'fulfilled' ? 'ok' : 'failed', officialGitHubRelay: relay.status === 'fulfilled' ? 'ok' : 'failed' }
     const failed = !result || Object.values(result.failed).some(Boolean) || result.github?.errors || factoryMonitor.failed || officialGitHubRelay.failed
     const status = failed ? 502 : !result.github?.configured ? 503 : 200
-    recordOutcome(suggestions, sweep, status)
+    recordOutcome(suggestions, sweep, relay, status)
     return Response.json({ ...result, factoryMonitor, officialGitHubRelay, outcome }, {
       status,
       headers: { 'Cache-Control': 'no-store' },
@@ -54,6 +54,7 @@ const handleGET = defineRoute(
 function recordOutcome(
   suggestions: PromiseSettledResult<ReconcileResult>,
   sweep: PromiseSettledResult<Awaited<ReturnType<typeof runFactoryMonitorCron>>>,
+  relay: PromiseSettledResult<OfficialRelayRecoveryResult>,
   status: 200 | 502 | 503,
 ): void {
   try {
@@ -64,6 +65,7 @@ function recordOutcome(
       [prefix + 'result']: status === 502 ? 'failed' : status === 503 ? 'unconfigured' : 'ok',
       [prefix + 'suggestions_settlement']: suggestions.status,
       [prefix + 'factory_settlement']: sweep.status,
+      [prefix + 'relay_settlement']: relay.status,
     }
     if (suggestions.status === 'fulfilled') {
       const { failed, github } = suggestions.value
@@ -79,10 +81,17 @@ function recordOutcome(
         if (Number.isSafeInteger(github.errors) && github.errors >= 0) attributes[prefix + 'github_errors'] = github.errors
       }
     }
-    // Rejection's response fallback is not a measurement of failed scopes.
+    // Response fallbacks for rejected work do not measure completed work.
     if (sweep.status === 'fulfilled') {
       if (typeof sweep.value.enabled === 'boolean') attributes[prefix + 'factory_enabled'] = sweep.value.enabled
       if (Number.isSafeInteger(sweep.value.failed) && sweep.value.failed >= 0) attributes[prefix + 'factory_failed'] = sweep.value.failed
+    }
+    if (relay.status === 'fulfilled') {
+      if (typeof relay.value.enabled === 'boolean') attributes[prefix + 'relay_enabled'] = relay.value.enabled
+      for (const field of ['claimed', 'delivered', 'failed', 'deferred', 'expired', 'purged'] as const) {
+        const count = relay.value[field]
+        if (Number.isSafeInteger(count) && count >= 0) attributes[`${prefix}relay_${field}`] = count
+      }
     }
     span.setAttributes(attributes)
   } catch { /* Observing a result never changes the completed work or its response. */ }
