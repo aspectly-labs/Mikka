@@ -97,11 +97,11 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
   }
 
   const { state, transitions } = assessedState(stored.state, alerts, assessed, now)
-  if (signals.databaseAvailable === 1 && !alerts.some(alert => alert.id === 'database-unavailable')
-      && !transitions.some(transition => transition.id === 'database-unavailable')) {
+  if (signals.databaseAvailable === 1 && !alerts.some(alert => alert.id === 'database-unavailable')) {
     const activeReceipts = await activeReceiptAlertIds(options.sink)
     if (activeReceipts.has('database-unavailable')) {
-      transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
+      if (!transitions.some(transition => transition.id === 'database-unavailable'))
+        transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
       state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true }
     }
   }
