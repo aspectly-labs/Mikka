@@ -1,11 +1,21 @@
 // Real isolated PostgreSQL (#2936): a thread's owner deletes and restores it, tags it, seeds an automation from it and
 // reads where a fork's context ends; nobody else does, and a deleted thread leaves the thread directory.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('thread lifecycle: delete, restore, tags, automation seed, fork context', { skip: !dbUrl }, async t => {
+  const origin = 'http://127.0.0.1:3199'
+  const fixtureEnv = { MIKKA_EDITION: 'cloud', BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex') }
+  const previousEnv = Object.keys(fixtureEnv).map(key => [key, process.env[key]] as const)
+  Object.assign(process.env, fixtureEnv)
+  t.after(() => {
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const lifecycle = await import('../lib/thread-lifecycle-owner')
@@ -64,6 +74,61 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '31 days' WHERE id=ANY($1::uuid[])`, [[root, next]])
     assert.equal(await lifecycle.restoreThread(pool, actor(root)), null)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+  })
+
+  await t.test('the HTTP restore includes a cloud question continuation and preserves legacy responses', async () => {
+    const { POST } = await import('../app/api/threads/[runId]/restore/route')
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { auth } = await import('../lib/auth')
+    const authContext = await auth.$context
+    const ownerSession = await authContext.internalAdapter.createSession(owner)
+    const teammateSession = await authContext.internalAdapter.createSession(teammate)
+    assert.ok(ownerSession?.token && teammateSession?.token)
+    const ownerToken = ownerSession.token
+    const restore = async (runId: string, token = ownerToken, workspaceId = workspace.id) => {
+      const request = new Request(`${origin}/mikka/api/threads/${runId}/restore`, {
+        method: 'POST', headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
+      })
+      const scope = createRequestScope(request)
+      try { return await runRequestScope(scope, () => POST(request, { params: Promise.resolve({ runId }) })) }
+      finally { await scope.after.finish() }
+    }
+    const { root, next } = await thread()
+    await pool.query('UPDATE agent_runs SET "continuesRunId"=NULL,"questionContinuation"=$2 WHERE id=$1', [next, {
+      questionId: randomUUID(), originRunId: root, originSessionId: randomUUID(), followUp: 'Continue after the answer', requireSessionResume: true,
+    }])
+    const deleted = await lifecycle.deleteThread(pool, actor(root))
+    assert.ok(deleted && deleted !== 'working')
+    assert.equal(deleted.threadId, root)
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+    assert.equal((await restore(root, teammateSession.token)).status, 404)
+    assert.equal((await restore(root, ownerToken, elsewhere.id)).status, 404)
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+    const restored = await restore(root)
+    assert.equal(restored.status, 200)
+    assert.deepEqual(await restored.json(), { restored: true })
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null), 'The resumed attempt must come back with the thread')
+    const repeated = await restore(root)
+    assert.equal(repeated.status, 200)
+    assert.deepEqual(await repeated.json(), { restored: false })
+    await lifecycle.deleteThread(pool, actor(root))
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now()-interval \'31 days\' WHERE id=ANY($1::uuid[])', [[root, next]])
+    const expired = await restore(root)
+    assert.equal(expired.status, 200)
+    assert.deepEqual(await expired.json(), { restored: false })
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [next])
+    const partiallyExpired = await restore(root)
+    assert.equal(partiallyExpired.status, 200)
+    assert.deepEqual(await partiallyExpired.json(), { restored: true })
+    const remainingTombstones = new Map((await deletedAt([root, next])).map(row => [row.id, row.deletedAt]))
+    assert.ok(remainingTombstones.get(root))
+    assert.equal(remainingTombstones.get(next), null)
+
+    const unbound = randomUUID()
+    await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"deletedAt") VALUES ($1,$2,$3,\'succeeded\',now())', [unbound, owner, agent])
+    assert.equal((await restore(unbound)).status, 404)
+    assert.ok((await deletedAt([unbound]))[0].deletedAt)
   })
 
   await t.test('a deleted thread leaves the thread directory and comes back when restored', async () => {
