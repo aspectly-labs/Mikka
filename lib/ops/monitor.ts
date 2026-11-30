@@ -145,7 +145,8 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
       const incidentKey = receipt.activeIncidents.get('database-unavailable') ?? (startedAt === undefined ? undefined : new Date(startedAt).toISOString())
       const alreadyRecorded = incidentKey !== undefined && processed.has(incidentKey)
       const legacyRecorded = startedAt !== undefined && (old?.lastRecordedAt ?? 0) >= startedAt && old?.active === false
-      if (!alreadyRecorded && !legacyRecorded && !transitions.some(transition => transition.id === 'database-unavailable'))
+      const currentTransitionRecorded = missing.length === 0 && transitions.some(transition => transition.id === 'database-unavailable')
+      if (!alreadyRecorded && !legacyRecorded && !currentTransitionRecorded)
         transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
       const incidents = new Set(state['database-unavailable']?.receiptIncidents ?? [])
       if (incidentKey) incidents.add(incidentKey)

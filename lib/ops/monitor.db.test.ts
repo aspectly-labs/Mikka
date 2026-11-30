@@ -588,8 +588,7 @@ test('an inactive recovery receipt backfills the missed durable transition witho
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 })).status, 204)
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 15 * 60_000).toISOString() })).status, 204)
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at + 20 * 60_000).toISOString(), value: 1 })).status, 204)
-  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 25 * 60_000).toISOString() })).status, 204)
-  assert.equal(outbound.length, 4)
+  assert.equal(outbound.length, 3)
   await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
     [randomUUID(), new Date(at - 60_000), '{}', '[]', '[]', JSON.stringify({ 'database-unavailable': { active: false, lastRecordedAt: at - 60_000, notifiedActive: false } }), 'delivered'])
 
@@ -597,9 +596,9 @@ test('an inactive recovery receipt backfills the missed durable transition witho
   assert.equal(recovered.persisted, true)
   assert.deepEqual(recovered.transitions.map(event => [event.id, event.state, event.observedAt]), [
     ['database-unavailable', 'resolved', new Date(at + 15 * 60_000).toISOString()],
-    ['database-unavailable', 'resolved', new Date(at + 25 * 60_000).toISOString()],
+    ['database-unavailable', 'resolved', new Date(at + 30 * 60_000).toISOString()],
   ])
-  assert.equal(outbound.length, 4, 'rebuilding missed durable transitions must not resend recovery')
+  assert.equal(outbound.length, 4, 'the missed receipt is backfilled while the active incident receives one current recovery')
   const next = await collectOperationalSignals(pool, { sink, now: new Date(at + 45 * 60_000) })
   assert.deepEqual(next.transitions, [])
   assert.equal(outbound.length, 4)
