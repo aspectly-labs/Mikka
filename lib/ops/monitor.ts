@@ -150,8 +150,9 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
     const recordedTimes = new Set((old?.recordedResolutions ?? (old?.active === false && typeof old?.lastRecordedAt === 'number' ? [old.lastRecordedAt] : [])).filter(Number.isFinite))
     const currentResolutionExists = transitions.some(transition => transition.id === 'database-unavailable' && transition.state === 'resolved' && transition.observedAt === now.toISOString())
     const currentResolvedTimes = new Set(transitions.filter(transition => transition.id === 'database-unavailable' && transition.state === 'resolved').map(transition => Date.parse(transition.observedAt)))
+    const currentIncidentId = currentResolutionExists ? state['database-unavailable']?.incidentId : undefined
     const missing = (receipt.resolved.get('database-unavailable') ?? [])
-      .filter(item => !processed.has(item.key) && !recordedTimes.has(item.resolvedAt) && !currentResolvedTimes.has(item.resolvedAt))
+      .filter(item => !processed.has(item.key) && !recordedTimes.has(item.resolvedAt) && !currentResolvedTimes.has(item.resolvedAt) && item.key !== currentIncidentId)
     if (missing.length > 0) {
       for (const item of missing)
         transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: new Date(item.resolvedAt).toISOString() })
@@ -175,7 +176,7 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
         }
         const incidents = new Set(state['database-unavailable']?.receiptIncidents ?? [])
         if (incidentKey) incidents.add(incidentKey)
-        state['database-unavailable'] = { ...state['database-unavailable'], active: false, incidentId: incidentKey ?? state['database-unavailable']?.incidentId, lastRecordedAt: now.getTime(), notifiedActive: true, receiptIncidents: [...incidents].slice(-32) }
+        state['database-unavailable'] = { ...state['database-unavailable'], active: false, incidentId: receipt.activeIncidents.get('database-unavailable') ?? state['database-unavailable']?.incidentId, lastRecordedAt: now.getTime(), notifiedActive: true, receiptIncidents: [...incidents].slice(-32) }
       }
     }
   }

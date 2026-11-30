@@ -35,7 +35,7 @@ async function readState(file) {
     const parsed = JSON.parse(await readFile(file, 'utf8'))
     if (parsed?.version !== 1 || !parsed.alerts || typeof parsed.alerts !== 'object' || Array.isArray(parsed.alerts)) throw Error('opsAlertReceiptStateInvalid')
     for (const [id, entry] of Object.entries(parsed.alerts))
-      if (!/^[a-zA-Z0-9-]{1,64}$/.test(id) || !entry || typeof entry !== 'object' || Array.isArray(entry)) throw Error('opsAlertReceiptStateInvalid')
+      if (!/^[a-zA-Z0-9-]{1,64}$/.test(id) || !entry || typeof entry !== 'object' || Array.isArray(entry) || ('active' in entry && typeof entry.active !== 'boolean') || ('resolvedHistory' in entry && !Array.isArray(entry.resolvedHistory))) throw Error('opsAlertReceiptStateInvalid')
     return parsed
   } catch (error) {
     if (error?.code === 'ENOENT') return { version: 1, alerts: {} }
@@ -156,7 +156,17 @@ async function forward(request, webhook, path, stateFile, serialize, pending) {
     const staleResolution = event.state === 'resolved' && entry?.active
       && ((Number.isFinite(Date.parse(entry.activeSince)) && observedAt < Date.parse(entry.activeSince))
         || (Number.isFinite(Date.parse(entry.lastFiringAt)) && observedAt < Date.parse(entry.lastFiringAt)))
-    if (staleResolution) return { status: 409 }
+    if (staleResolution) {
+      if (pending.size > 0) {
+        for (const [id, pendingState] of pending) state.alerts[id] = pendingState
+        try {
+          await writeState(stateFile, state)
+          pending.clear()
+        } catch { /* The overlay remains visible and a later read or write retries it. */ }
+      }
+      return { status: 409 }
+    }
+    if (event.incidentId !== undefined && entry?.active && typeof entry.incidentId === 'string' && entry.incidentId !== event.incidentId) return { status: 409 }
     if (duplicate(event, entry, receivedAt)) {
       let nextEntry = entry
       if (event.state === 'firing' && entry?.active) {
