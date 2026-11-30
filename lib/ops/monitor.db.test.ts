@@ -508,3 +508,53 @@ test('a persisted database firing without delivery metadata still resolves from 
   assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
 })
 
+test('receipt reconciliation never contacts a sink rejected by the internal destination policy', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_sink_policy_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', () => { calls++; return Promise.resolve(new Response('{}', { status: 200 })) })
+  await assert.rejects(collectOperationalSignals(pool, { sink: 'http://192.0.2.1/alerts' }), { message: 'opsInternalSinkRequired' })
+  assert.equal(calls, 0)
+})
+
+test('an upgraded monitor recovery is accepted when the receiver has no pre-upgrade incident entry', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_upgrade_receipt_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/UPGRADE_RECEIPT_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-upgrade-monitor-${process.pid}-${randomUUID()}.json` }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+  const at = Date.parse('2026-11-30T16:30:00Z')
+  await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [randomUUID(), new Date(at), '{}', '[]', '[]', JSON.stringify({ 'database-unavailable': { active: true, lastRecordedAt: at, notifiedActive: true } }), 'delivered'])
+
+  const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 15 * 60_000) })
+  assert.equal(recovered.persisted, true)
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state]), [['database-unavailable', 'resolved']])
+  assert.equal(outbound.length, 1)
+  assert.match(outbound[0].text ?? '', /RESOLVED.*database-unavailable/)
+  await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.equal(outbound.length, 1, 'the recorded upgrade recovery remains idempotent')
+})
