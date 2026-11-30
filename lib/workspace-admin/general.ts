@@ -13,7 +13,7 @@ import { workspaceInvitations, workspaceMembers, workspaceSlugRedirects, workspa
 import { workspaceDb, workspacePool } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError, type WorkspaceTransaction } from '@/lib/workspace-access'
 import { enqueueWorkspaceAudit, type AuditRequestContext } from '@/lib/audit/delivery'
-import { deleteWorkspaceRows } from '@/lib/workspace-rows'
+import { deleteWorkspaceRows, workspaceDeletionStatements } from '@/lib/workspace-rows'
 import { teardownWorkspaceMachines, teardownWorkspaceMachinesWithClient } from '@/lib/cloud-computer/workspace-teardown'
 import { parseWorkspaceIcon } from './icon'
 import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
@@ -449,9 +449,10 @@ async function deleteWorkspaceScope(job: WorkspaceDeletionJob, app: Pick<Workspa
   const teamIds = job.teamIds ?? []
   const projectIds = job.projectIds ?? []
   return await workspaceDb.transaction(async tx => {
-    // The write fence is fail-closed for rolled-back binaries: only the backend
-    // running this journaled consumer may delete rows in the frozen workspace.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`mikka-workspace-deletion-job:${job.id}`},0))`)
+    // The exclusive APP job lease serializes resumers. This transaction holds
+    // only the scoped cleanup capability, so a consolidated WS connection never
+    // waits on that same lease. The fence still checks this physical backend.
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(${`mikka-deletion-scope:${job.id}`},0))`)
     const before = await workspaceListScopesBeforeChange(tx, job.workspaceId)
     const [scope] = await tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, job.workspaceId)).limit(1)
     const [requester] = await tx.select({ name: workspaceMembers.name }).from(workspaceMembers)
@@ -515,8 +516,18 @@ export async function resumeWorkspaceDeletion(id: string): Promise<WorkspaceDele
       const prepared = await prepareWorkspaceDeletion(job)
       assertHeld()
       if (!prepared) throw new Error('workspaceDeletionCancelled')
-      await pool.query(`UPDATE workspace_deletion_jobs SET stage='prepared',"preparedAt"=now(),"teamIds"=$2::uuid[],"projectIds"=$3::uuid[],"nextAttemptAt"=now(),"updatedAt"=now()
-        WHERE id=$1 AND stage='requested'`, [id, prepared.teamIds, prepared.projectIds])
+      const workspaceId = job.workspaceId
+      await drizzle(lease, { schema: appSchema }).transaction(async main => {
+        // WS scope/barrier commits first, preserving WS -> APP lock order.
+        // A trigger alone cannot see an INSERT that has not committed yet.
+        // Drain every table the real APP cleanup owns (including FK children),
+        // then publish prepared in this same commit before queued writers run.
+        const statements = await workspaceDeletionStatements(rawQuery(main), workspaceId)
+        const tables = [...new Set([...statements.map(statement => statement.table), 'coding_review_sessions'])].sort()
+        await main.execute(sql`LOCK TABLE ${sql.join(tables.map(table => sql.identifier(table)), sql`, `)} IN SHARE ROW EXCLUSIVE MODE`)
+        await main.execute(sql`UPDATE workspace_deletion_jobs SET stage='prepared',"preparedAt"=now(),"teamIds"=${sql.param(prepared.teamIds)}::uuid[],"projectIds"=${sql.param(prepared.projectIds)}::uuid[],"nextAttemptAt"=now(),"updatedAt"=now()
+          WHERE id=${id}::uuid AND stage='requested'`)
+      })
       job = { ...job, stage: 'prepared', teamIds: prepared.teamIds, projectIds: prepared.projectIds }
     }
     if (job.stage === 'prepared') {
