@@ -434,6 +434,13 @@ test('cron outcome export permits only fixed enums, booleans and nonnegative int
     for (const value of [true, false]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
     for (const value of ['PRIVATE_VALUE', 'false', 0, 1, [true], undefined]) assert.equal(sanitizeAttributes({ [key]: value })[key], undefined)
   }
+  for (const reason of ['failed', 'admission_refused', 'billing_refused', 'decision_unavailable', 'invalid_response']) {
+    const key = prefix + 'gmail_ingest_' + reason
+    assert.equal(sanitizeAttributes({ [key]: true })[key], true)
+    for (const value of ['PRIVATE_VALUE', false, 0, 1, [true], undefined]) {
+      assert.equal(sanitizeAttributes({ [key]: value })[key], undefined)
+    }
+  }
   for (const field of ['github_errors', 'factory_failed', 'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion']) {
     const key = prefix + field
     for (const value of [0, 1, Number.MAX_SAFE_INTEGER]) assert.equal(sanitizeAttributes({ [key]: value })[key], value)
@@ -457,6 +464,7 @@ test('cron outcome export drops unknown fields and malformed values without expo
     [prefix + 'message']: 'alice@example.test PRIVATE_ERROR_BODY', [prefix.slice(0, -1)]: 'PRIVATE_TOKEN',
     [prefix + 'relay_receipt_id']: 'PRIVATE_RECEIPT', [prefix + 'relay_target']: 'https://private.test/?token=PRIVATE_TOKEN',
     [prefix + 'relay_error']: 'PRIVATE_RELAY_ERROR',
+    [prefix + 'gmail_ingest_PRIVATE_ACCOUNT']: true, [prefix + 'gmail_ingest_failure_reason']: 'PRIVATE_ERROR_BODY',
     'mikka.http.outcome': 'completed',
   })
   assert.deepEqual(clean, { 'mikka.http.outcome': 'completed' })
