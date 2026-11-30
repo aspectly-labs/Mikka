@@ -110,4 +110,3 @@ test('one due domain failure degrades the pass but independent due domains still
   assert.doesNotMatch(JSON.stringify(body), /private/)
   assert.deepEqual(ran, ['check', 'wakes', 'schedules', 'arm:schedules', 'recovery', 'arm:run-recovery'])
 })
-
