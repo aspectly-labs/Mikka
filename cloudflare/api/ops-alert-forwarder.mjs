@@ -80,7 +80,7 @@ function receipts(state) {
   }
 }
 
-async function forward(request, webhook, path, stateFile, serialize, accepted) {
+async function forward(request, webhook, path, stateFile, serialize, pending) {
   if (request.url !== path) return { status: 404 }
   if (request.method === 'GET') {
     return serialize(async () => ({ status: 200, body: `${JSON.stringify(receipts(await readState(stateFile)))}\n` }))
@@ -98,24 +98,22 @@ async function forward(request, webhook, path, stateFile, serialize, accepted) {
   const event = parseEvent(Buffer.concat(chunks, bytes))
   if (!event) return { status: 400 }
   return serialize(async () => {
-    const receivedAt = Date.now(), state = await readState(stateFile), entry = state.alerts[event.id]
-    const deliveryKey = JSON.stringify([event.id, event.state, event.observedAt])
-    const alreadyAccepted = accepted.has(deliveryKey)
+    const receivedAt = Date.now(), state = await readState(stateFile)
+    const pendingEntry = pending.get(event.id)
+    const entry = pendingEntry ?? state.alerts[event.id]
     if (duplicate(event, entry, receivedAt)) {
+      let nextEntry = entry
       if (event.state === 'firing' && entry?.active) {
         const observedAt = new Date(event.observedAt).toISOString()
-        if (!Number.isFinite(Date.parse(entry.lastFiringAt)) || Date.parse(entry.lastFiringAt) < Date.parse(observedAt)) {
-          state.alerts[event.id] = { ...entry, lastFiringAt: observedAt }
-          await writeState(stateFile, state)
-        }
+        if (!Number.isFinite(Date.parse(entry.lastFiringAt)) || Date.parse(entry.lastFiringAt) < Date.parse(observedAt))
+          nextEntry = { ...entry, lastFiringAt: observedAt }
       }
-      accepted.delete(deliveryKey)
-      return { status: 204 }
-    }
-    if (alreadyAccepted) {
-      state.alerts[event.id] = record(event, entry, receivedAt)
-      await writeState(stateFile, state)
-      accepted.delete(deliveryKey)
+      if (pendingEntry || nextEntry !== entry) {
+        state.alerts[event.id] = nextEntry
+        if (pendingEntry) pending.set(event.id, nextEntry)
+        await writeState(stateFile, state)
+        pending.delete(event.id)
+      }
       return { status: 204 }
     }
     const response = await fetch(webhook, {
@@ -125,11 +123,12 @@ async function forward(request, webhook, path, stateFile, serialize, accepted) {
     void response.body?.cancel().catch(() => {})
     // Acknowledge only after Slack accepts the event; the monitor owns retries.
     if (response.status !== 200) return { status: 502 }
-    if (accepted.size >= 1024) accepted.delete(accepted.keys().next().value)
-    accepted.add(deliveryKey)
-    state.alerts[event.id] = record(event, entry, receivedAt)
+    const nextEntry = record(event, entry, receivedAt)
+    if (!pending.has(event.id) && pending.size >= 1024) pending.delete(pending.keys().next().value)
+    pending.set(event.id, nextEntry)
+    state.alerts[event.id] = nextEntry
     await writeState(stateFile, state)
-    accepted.delete(deliveryKey)
+    pending.delete(event.id)
     return { status: 204 }
   })
 }
@@ -144,7 +143,7 @@ export async function configureOpsAlertForwarder(env) {
   const stateFile = env.OPS_ALERT_FORWARDER_STATE_FILE ?? defaultStateFile
   delete env.OPS_ALERT_FORWARDER_STATE_FILE
   const path = '/ops-alerts/' + randomUUID()
-  const accepted = new Set()
+  const pending = new Map()
   let chain = Promise.resolve()
   const serialize = work => {
     const result = chain.then(work, work)
@@ -153,7 +152,7 @@ export async function configureOpsAlertForwarder(env) {
   }
   const server = createServer(async (request, response) => {
     let result
-    try { result = await forward(request, webhook, path, stateFile, serialize, accepted) } catch { result = { status: 502 } }
+    try { result = await forward(request, webhook, path, stateFile, serialize, pending) } catch { result = { status: 502 } }
     response.writeHead(result.status, { connection: 'close', ...(result.body ? { 'content-type': 'application/json' } : {}) }).end(result.body)
   })
   server.setTimeout(2_500, socket => socket.destroy())

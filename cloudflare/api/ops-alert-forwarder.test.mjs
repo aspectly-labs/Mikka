@@ -151,10 +151,11 @@ test('an accepted recovery is not sent again while its receipt write is retrying
   await chmod(directory, 0o500)
   assert.equal((await post(resolved)).status, 502, 'Slack accepted the recovery but the receipt write failed')
   assert.equal(sent.length, 2)
-  assert.equal((await post(resolved)).status, 502, 'the same recovery remains unpersisted while writes fail')
+  const retryResolved = { ...resolved, observedAt: new Date(at + 120_000).toISOString() }
+  assert.equal((await post(retryResolved)).status, 502, 'the same logical recovery remains unpersisted while writes fail')
   assert.equal(sent.length, 2, 'retrying persistence must not send the accepted recovery again')
   await chmod(directory, 0o700)
-  assert.equal((await post(resolved)).status, 204)
+  assert.equal((await post({ ...retryResolved, observedAt: new Date(at + 180_000).toISOString() })).status, 204)
   assert.equal(sent.length, 2)
   assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
 })
