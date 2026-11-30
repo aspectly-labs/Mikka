@@ -62,7 +62,9 @@ test('only bounded JSON at the private loopback path reaches the provider', asyn
   const headers = { 'content-type': 'application/json' }
   const event = { version: 1, id: 'bad id <@channel>', state: 'firing', observedAt: new Date(now).toISOString(), value: 1 }
   assert.equal((await realFetch(new URL('/alerts', sink), { method: 'POST', headers, body: JSON.stringify(event) })).status, 404)
-  assert.equal((await realFetch(sink)).status, 405)
+  const emptyReceipt = await realFetch(sink)
+  assert.equal(emptyReceipt.status, 200)
+  assert.deepEqual(await emptyReceipt.json(), { version: 1, activeAlerts: [] })
   assert.equal((await realFetch(sink, { method: 'POST', headers, body: '{' })).status, 400)
   assert.equal((await realFetch(sink, { method: 'POST', headers, body: JSON.stringify(event) })).status, 400)
   const chunks = new ReadableStream({ start(c) { c.enqueue(Buffer.alloc(4097, 32)); c.close() } })
@@ -82,15 +84,18 @@ test('existing receiver deduplicates repeated firing and ignores out-of-order re
   t.after(() => new Promise(resolve => server.close(resolve)))
   const sink = env.OPS_INTERNAL_ALERT_SINK
   const post = event => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  const activeAlerts = async () => (await (await realFetch(sink)).json()).activeAlerts
   const at = Date.parse('2026-11-30T10:00:00Z')
   const firing = { version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 }
   assert.equal((await post(firing)).status, 204)
   assert.equal((await post({ ...firing, observedAt: new Date(at + 60_000).toISOString() })).status, 204)
   assert.equal(sent.length, 1, 'the repeated active incident is acknowledged without a second provider incident')
+  assert.deepEqual(await activeAlerts(), ['database-unavailable'])
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at - 1).toISOString() })).status, 204)
   assert.equal(sent.length, 1, 'an out-of-order recovery cannot close the active incident')
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 120_000).toISOString() })).status, 204)
   assert.equal(sent.length, 2)
+  assert.deepEqual(await activeAlerts(), [])
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 121_000).toISOString() })).status, 204)
   assert.equal(sent.length, 2, 'duplicate recovery is idempotent')
   assert.equal((await post({ ...firing, observedAt: new Date(at + 180_000).toISOString() })).status, 204)

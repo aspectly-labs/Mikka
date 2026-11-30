@@ -49,7 +49,7 @@ test('durable fallback survives concurrent ticks, respects due/retry times and n
   await pool.query(`UPDATE ops_monitor_observations SET state=jsonb_set(state,'{__providerEgressCollector,active}','true')`)
   const originalFetch = globalThis.fetch
   let deliveries = 0
-  globalThis.fetch = async () => { deliveries++; return new Response(null, { status: 204 }) }
+  globalThis.fetch = async (_input, init) => { if (init?.method === 'POST') deliveries++; return new Response(null, { status: 204 }) }
   let operational: Awaited<ReturnType<typeof collectOperationalSignals>>
   try { operational = await collectOperationalSignals(pool, { sink: 'http://127.0.0.1:1/alerts' }) }
   finally { globalThis.fetch = originalFetch }

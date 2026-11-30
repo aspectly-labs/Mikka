@@ -22,6 +22,21 @@ async function readMonitorState(pool: Pool): Promise<StoredState> {
   } finally { client.release() }
 }
 
+async function activeReceiptAlertIds(sink: string | undefined) {
+  const empty = new Set<string>()
+  if (!sink) return empty
+  try {
+    const response = await fetch(sink, { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {})
+      return empty
+    }
+    const receipt = await response.json()
+    if (receipt?.version !== 1 || !Array.isArray(receipt.activeAlerts)) return empty
+    return new Set(receipt.activeAlerts.filter((id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id)))
+  } catch { return empty }
+}
+
 function assessedState(previous: State, alerts: Array<{ id: string }>, assessed: string[], now: Date) {
   const state: State = structuredClone(previous), active = new Set(alerts.map(alert => alert.id))
   const transitions = []
@@ -82,7 +97,15 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
   }
 
   const { state, transitions } = assessedState(stored.state, alerts, assessed, now)
-  const delivered = await deliverAlerts(alerts, stored.state, assessed, options.sink, now)
+  if (signals.databaseAvailable === 1 && !alerts.some(alert => alert.id === 'database-unavailable')
+      && !transitions.some(transition => transition.id === 'database-unavailable')) {
+    const activeReceipts = await activeReceiptAlertIds(options.sink)
+    if (activeReceipts.has('database-unavailable')) {
+      transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
+      state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true }
+    }
+  }
+  const delivered = await deliverAlerts(alerts, state, assessed, options.sink, now)
   const deliveryState = structuredClone(state)
   if (delivered.deliveryState) {
     for (const [alertId, value] of Object.entries(delivered.deliveryState)) {
