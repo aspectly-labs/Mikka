@@ -11,7 +11,9 @@ import { join } from "node:path"
 
 import { afterEach, describe, expect, it } from "vitest"
 
-import { DaemonError } from "./errors"
+import { runEventBatchSchema } from "@mikka/protocol/device"
+
+import { DaemonError, ServerUnreachableError } from "./errors"
 import { createLogger } from "./log"
 import { Outbox, type OutboxItem } from "./outbox"
 import { MemoryServer, type ServerLink } from "./server-link"
@@ -174,5 +176,127 @@ describe("outbox delivery", () => {
     outbox.push("run-1", chunk(4))
     expect(outbox.lastChunkSeq("run-1")).toBe(4)
     expect(outbox.lastChunkSeq("run-2")).toBe(0)
+  })
+})
+
+describe("outbox batch sharding", () => {
+  const chunks = (count: number, start = 1) => Array.from({ length: count }, (_, index) => chunk(start + index))
+
+  it("the memory server applies the shared batch contract instead of accepting unbounded batches", async () => {
+    const server = new MemoryServer("d")
+    await expect(server.link().appendRunChunks("run-1", {
+      fromSeq: 1,
+      chunks: chunks(1001).map((item) => (item as Extract<OutboxItem, { kind: "chunk" }>).chunk),
+    })).rejects.toThrow()
+  })
+
+  it("splits a 1001-chunk offline backlog at the shared protocol limit", async () => {
+    const dir = tempDir()
+    const server = new MemoryServer("d")
+    const batches: number[] = []
+    const memory = server.link()
+    const link: ServerLink = {
+      ...memory,
+      appendRunChunks: async (runId, batch) => {
+        runEventBatchSchema.parse(batch)
+        batches.push(batch.chunks.length)
+        return memory.appendRunChunks(runId, batch)
+      },
+    }
+    const outbox = new Outbox(dir, link, log, 10_000)
+    for (const item of chunks(1001)) outbox.push("run-1", item)
+    outbox.push("run-1", COMPLETE)
+    await outbox.flush("run-1")
+    expect(batches).toEqual([1000, 1])
+    expect(server.chunksFor("run-1")).toHaveLength(1001)
+    expect(existsSync(join(dir, "run-1.jsonl"))).toBe(false)
+    await outbox.close()
+  })
+
+  it("persists acknowledgement only through the successful shard across a retryable second-shard failure", async () => {
+    for (const failure of [503, 429]) {
+      const dir = tempDir()
+      const server = new MemoryServer("d")
+      const memory = server.link()
+      let failSecond = true
+      const link: ServerLink = {
+        ...memory,
+        appendRunChunks: async (runId, batch) => {
+          if (failSecond && batch.fromSeq === 1001) {
+            failSecond = false
+            throw new ServerUnreachableError(failure)
+          }
+          return memory.appendRunChunks(runId, batch)
+        },
+      }
+      const outbox = new Outbox(dir, link, log, 10_000)
+      for (const item of chunks(1001)) outbox.push("run-1", item)
+      await outbox.flush("run-1")
+      expect(outbox.ack("run-1").lines).toBe(1000)
+      expect(server.chunksFor("run-1")).toHaveLength(1000)
+
+      // A daemon restart rereads only the durable ack: the first shard is not
+      // sent again, and the retryable second shard still lands exactly once.
+      const restarted = new Outbox(dir, link, log, 10_000)
+      await restarted.flush("run-1")
+      expect(server.chunksFor("run-1")).toHaveLength(1001)
+      expect(new Set(server.chunksFor("run-1").map((entry) => JSON.stringify(entry))).size).toBe(1001)
+      await restarted.close()
+      await outbox.close()
+    }
+  })
+
+  it("keeps a response-lost second shard retry idempotent", async () => {
+    const dir = tempDir()
+    const server = new MemoryServer("d")
+    const memory = server.link()
+    let loseResponse = true
+    const link: ServerLink = {
+      ...memory,
+      appendRunChunks: async (runId, batch) => {
+        const accepted = await memory.appendRunChunks(runId, batch)
+        if (loseResponse && batch.fromSeq === 1001) {
+          loseResponse = false
+          throw new ServerUnreachableError(new Error("response lost"))
+        }
+        return accepted
+      },
+    }
+    const outbox = new Outbox(dir, link, log, 10_000)
+    for (const item of chunks(1001)) outbox.push("run-1", item)
+    await outbox.flush("run-1")
+    expect(outbox.ack("run-1").lines).toBe(1000)
+    expect(server.chunksFor("run-1")).toHaveLength(1001)
+    const restarted = new Outbox(dir, link, log, 10_000)
+    await restarted.flush("run-1")
+    expect(server.chunksFor("run-1")).toHaveLength(1001)
+    await restarted.close()
+    await outbox.close()
+  })
+
+  it("quarantines only an illegal single chunk and preserves the valid remainder", async () => {
+    const dir = tempDir()
+    const server = new MemoryServer("d")
+    const memory = server.link()
+    const link: ServerLink = {
+      ...memory,
+      appendRunChunks: async (runId, batch) => {
+        if (batch.chunks.some((entry) => entry.type === "invalid-for-test")) throw new DaemonError(400, "bad chunk")
+        return memory.appendRunChunks(runId, batch)
+      },
+    }
+    const outbox = new Outbox(dir, link, log, 10_000)
+    outbox.push("run-1", chunk(1))
+    outbox.push("run-1", { kind: "chunk", seq: 2, chunk: { type: "invalid-for-test" } })
+    outbox.push("run-1", chunk(3))
+    outbox.push("run-1", COMPLETE)
+    await outbox.flush("run-1")
+    expect(server.chunksFor("run-1").map((entry) => entry.delta)).toEqual(["step 1", "step 3"])
+    const quarantine = readFileSync(join(dir, "run-1.quarantine"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    expect(quarantine).toHaveLength(1)
+    expect(quarantine[0].item.seq).toBe(2)
+    expect(quarantine[0].error.status).toBe(400)
+    expect(existsSync(join(dir, "run-1.jsonl"))).toBe(false)
+    await outbox.close()
   })
 })
