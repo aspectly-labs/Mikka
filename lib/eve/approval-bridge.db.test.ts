@@ -254,7 +254,7 @@ test('product writes run without approval: one durable replay record and the exi
           const intentKey = personalWriteCallIntent(runId, callId)
           const binding = writeBindingSchema.parse({ provider: `matrix-${action}`, accountId: `account-${action}`, version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context),
             run: { runId, botId: bot, workspaceId: workspace, policyVersion: 'direct', decision: 'allow' } })
-          const native = { ownerId: owner, botId, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+          const native = { ownerId: owner, botId: bot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
           const rowId = randomUUID()
           const insertPending = async (id: string, key = intentKey, rowBinding = binding) => {
             await pool.query('INSERT INTO pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) VALUES ($1,$2,$3,$4,$5,$6,$7,\'running\')',
