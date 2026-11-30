@@ -40,11 +40,16 @@ test('sendEveEvent cancellation and absolute deadline cover stalled headers and 
     await pool.end()
   })
 
-  let stall: 'headers' | 'body' = 'headers'
+  let stall: 'headers' | 'body' | '401' | '403' = 'headers'
   const sockets = new Set<Socket>()
   const requests: string[] = []
   const server: Server = createServer((request, response) => {
     requests.push(request.url ?? '')
+    if (stall === '401' || stall === '403') {
+      response.writeHead(Number(stall), { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: 'synthetic denial' }))
+      return
+    }
     if (stall === 'body') {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.write('{"sessionId":"stalled"')
@@ -92,5 +97,9 @@ test('sendEveEvent cancellation and absolute deadline cover stalled headers and 
   await expectSettled('headers', 'deadline')
   await expectSettled('body', 'caller')
   await expectSettled('body', 'deadline')
-  assert.equal(requests.length, 4, 'each probe reached the real HTTP server once; no hidden retry layer')
+  for (const status of ['401', '403'] as const) {
+    stall = status
+    await assert.rejects(send(scope, randomUUID(), { deadline: Date.now() + 2_000 }), /coordinatorUnavailable/)
+  }
+  assert.equal(requests.length, 6, 'each probe reached the real HTTP server once; 401/403 and stalls have no hidden retry layer')
 })
