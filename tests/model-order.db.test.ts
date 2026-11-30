@@ -6,6 +6,7 @@
 // Model ids are fixtures standing for what an account or CLI reported.
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
@@ -120,6 +121,51 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(projected, ordinary)
     assert.equal(projected.devices, 1)
     assert.equal((await order.orderView(pool, scope, async () => [])).devices, 0, 'the supplied display snapshot is the one consumed')
+  })
+
+  await t.test('the empty Settings order never waits on gateway metadata and a usable model still receives its capabilities', async t => {
+    const scope = await person('order-catalogue-http')
+    const provider = await import('../lib/model-catalog-server')
+    const env = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
+    let requests = 0, serveCatalogue = false
+    const upstream = createServer((request, response) => {
+      requests++
+      assert.equal(request.method, 'GET')
+      assert.equal(request.url, '/v1/mikka/catalog')
+      assert.equal(request.headers.authorization, 'Bearer order-catalogue-fixture')
+      if (serveCatalogue) {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ id: 'anthropic/claude-haiku-5.5', owned_by: 'anthropic', type: 'language', tags: ['tool-use'], context_window: 85_000 }] }))
+      }
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    const address = upstream.address()
+    assert.ok(address && typeof address !== 'string')
+    process.env.MIKKA_LITELLM_URL = `http://127.0.0.1:${address.port}`
+    process.env.MIKKA_LITELLM_MASTER_KEY = 'order-catalogue-fixture'
+    provider.resetModelCatalogForTests()
+    try {
+      const started = performance.now()
+      const empty = await order.orderView(pool, scope, async () => [])
+      t.diagnostic(`empty model order elapsed ${Math.round(performance.now() - started)}ms, catalogue HTTP requests ${requests}`)
+      assert.deepEqual([empty.credentials, empty.entries, empty.candidates], [0, [], []])
+      assert.equal(requests, 0, 'the authenticated credential projection has no model to enrich')
+
+      serveCatalogue = true
+      await subscribe(scope, 'claude', ['claude-haiku-5-5'])
+      const connected = await order.orderView(pool, scope, async () => [])
+      assert.equal(connected.credentials, 1)
+      assert.equal(connected.candidates[0]?.capabilities?.contextWindow, 85_000)
+      assert.equal(requests, 1, 'the usable candidate shares the existing catalogue read')
+    } finally {
+      for (const [name, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      provider.resetModelCatalogForTests()
+      upstream.closeAllConnections()
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
+    }
   })
 
   for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when member sharing is ${allowed}`, async t => {
