@@ -5,7 +5,7 @@ import type { Pool } from 'pg'
 import { db, pool } from '@/lib/db'
 import { accountDataExports } from '@/lib/db/schema'
 import { workspacePool } from '@/lib/workspace-db'
-import { activeTaskWorkspaces } from '@/lib/task-workspace'
+import { tenantScopeWorkspaceIds, type TenantScope } from '@/lib/tenant-scope'
 import { ACCOUNT_EXPORT_PAGE_SIZE, streamExportFiles } from './export-files'
 
 /** How long an emailed download link works. */
@@ -73,16 +73,6 @@ export async function claimExport(userId: string, token: string, now = new Date(
 type Row = Record<string, unknown>
 const encoder = new TextEncoder()
 
-/**
- * The workspaces this account may read tenant content in, re-read at every
- * page and file checkpoint. Membership, suspension and Enterprise gates are
- * evaluated live: a revocation mid-export removes the tenant's rows from the
- * next page on and stops its protected file bytes at the next checkpoint.
- */
-export async function exportTenantIds(userId: string): Promise<string[]> {
-  return (await activeTaskWorkspaces(userId)).map(workspace => workspace.id)
-}
-
 type Cursor = readonly unknown[]
 
 /**
@@ -136,13 +126,14 @@ function keysetText(spec: {
  * substitute for membership. Rows without a trustworthy tenant binding are
  * quarantined out rather than guessed into a tenant.
  */
-export function streamAccountExport(userId: string, now: Date, options: {
+export function streamAccountExport(scope: TenantScope, now: Date, options: {
   assertCurrent: () => Promise<void>; signal: AbortSignal; database?: Pool
 }): ReadableStream<Uint8Array> {
+  const userId = scope.userId
   const database = options.database ?? pool
   const abort = new AbortController()
   const signal = AbortSignal.any([options.signal, abort.signal])
-  const tenantsOf = () => exportTenantIds(userId)
+  const tenantsOf = () => tenantScopeWorkspaceIds(scope)
   const encode = (text: string) => encoder.encode(text)
 
   async function* generate() {
@@ -333,7 +324,7 @@ export function streamAccountExport(userId: string, now: Date, options: {
     // Files: metadata and bytes carry their tenant reference, and every
     // checkpoint re-reads both the grant and the tenant before more bytes move.
     yield encode(',"files":[')
-    const manifest = yield* streamExportFiles(userId, database, { tenantsOf, assertCurrent: options.assertCurrent, signal })
+    const manifest = yield* streamExportFiles(scope, database, { assertCurrent: options.assertCurrent, signal })
     yield encode(`],"fileManifest":${JSON.stringify(manifest)}}`)
     await checkpoint()
   }

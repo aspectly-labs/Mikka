@@ -1,3 +1,6 @@
+// Portable account files, migrated to the streaming export seam (G08-001/G10-002):
+// rows enumerate only through the tenant-authorized generator, byte fidelity,
+// integrity, ownership TOCTOU, revocation and cancellation assertions unchanged.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -9,12 +12,15 @@ import { join } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import test, { mock } from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedAgent, seedRun, seedUser } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedPersonalWorkspace, seedRun, seedUser } from '../../tests/support/workspace-admin-db'
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
 test('portable account files preserve owned bytes/versions and abort missing, altered, revoked or cancelled exports', { skip: !dbUrl, timeout: 30000 }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 4 })
   const owner = await seedUser(database, 'portable-owner'), peer = await seedUser(database, 'portable-peer')
+  const ownerPersonal = await seedPersonalWorkspace(database, owner)
+  const peerPersonal = await seedPersonalWorkspace(database, peer)
   const ownerAgent = await seedAgent(database, owner), peerAgent = await seedAgent(database, peer)
   const ownerRun = await seedRun(database, { userId: owner, agentId: ownerAgent }), peerRun = await seedRun(database, { userId: peer, agentId: peerAgent })
   const objects = new Map<string, Buffer>(), fetched: string[] = []
@@ -34,19 +40,46 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     if (!response.ok || !response.body) throw Error('Object fixture unavailable')
     return response.body
   } } })
-  const { accountExportFiles, accountExportBody } = await import('./export-files')
-  const { buildAccountExport, claimExport, isExportCurrent, releaseExport, reserveExport } = await import('./export')
+  const { streamExportFiles } = await import('./export-files')
+  const { scopedAccountExportFileRows } = await import('../tenant-data/export-readers')
+  const { createTenantScope } = await import('../tenant-scope')
+  const { claimExport, isExportCurrent, releaseExport, reserveExport, streamAccountExport } = await import('./export')
   const { pool } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
   const artifactIds: string[] = []
   t.after(async () => {
-    await database.query('DELETE FROM artifacts WHERE id=ANY($1::uuid[])', [artifactIds])
-    await database.query('DELETE FROM agent_runs WHERE "userId"=ANY($1::text[])', [[owner, peer]])
+    await database.query('DELETE FROM artifacts WHERE "userId" LIKE $1', ['portable-%'])
+    await database.query('DELETE FROM agent_runs WHERE "userId" LIKE $1', ['portable-%'])
     await database.query('DELETE FROM agents WHERE id=ANY($1::uuid[])', [[ownerAgent, peerAgent]])
-    await database.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [[owner, peer]])
+    await database.query('DELETE FROM mikka_workspace_members WHERE "userId" LIKE $1', ['portable-%'])
+    await database.query('DELETE FROM mikka_workspaces WHERE "userId" LIKE $1', ['portable-%'])
+    await database.query('DELETE FROM "user" WHERE id LIKE $1', ['portable-%'])
     await Promise.all([database.end(), pool.end(), workspacePool.end()])
     server.closeAllConnections(); server.close()
   })
+
+  // Drive the files generator directly: contents parse as one JSON array, the
+  // generator return value is the manifest the full export serializes.
+  type Manifest = { complete: boolean; files: number; exported: number; unavailable: number; bytes: number }
+  async function collectFiles(userId: string, options: { assertCurrent?: () => Promise<void>; signal?: AbortSignal } = {}) {
+    const generator = streamExportFiles(createTenantScope({ id: userId }, 'account-export'), database, {
+      assertCurrent: options.assertCurrent ?? (async () => {}),
+      signal: options.signal ?? new AbortController().signal,
+    })
+    const parts: Uint8Array[] = []
+    for (;;) {
+      const next = await generator.next()
+      if (next.done) {
+        const text = Buffer.concat(parts.map(part => Buffer.from(part))).toString('utf8')
+        return { files: JSON.parse(`[${text}]`) as Array<Record<string, unknown>>, manifest: next.value as Manifest }
+      }
+      parts.push(next.value)
+    }
+  }
+  async function collectFilesRejects(userId: string, options: Parameters<typeof collectFiles>[1] = {}) {
+    await assert.rejects(collectFiles(userId, options))
+  }
+
   await t.test('stream rechecks preserve the download timestamp and row version until the grant expires or is removed', async () => {
     const start = new Date('2026-01-11T12:00:00Z')
     const grant = await reserveExport(owner, start)
@@ -63,17 +96,18 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     await releaseExport(owner, grant.id)
     assert.equal(await isExportCurrent(owner, grant.token, later), false)
   })
-  async function artifact(userId: string, versions: Buffer[], remote = false) {
+  async function artifact(userId: string, personal: string, versions: Buffer[], remote = false) {
     const id = randomUUID(); artifactIds.push(id)
-    await database.query('INSERT INTO artifacts(id,"userId",kind,title,"latestVersion") VALUES($1,$2,\'markdown\',\'Portable document\',$3)', [id, userId, versions.length])
+    await database.query(`INSERT INTO artifacts(id,"userId","workspaceId",kind,title,"latestVersion") VALUES($1,$2,$3,'markdown','Portable document',$4)`, [id, userId, personal, versions.length])
     const versionIds = []
     for (let index = 0; index < versions.length; index++) {
       const versionId = randomUUID(), key = `owned-object-${versionId}`, bytes = versions[index]
       objects.set(key, bytes); versionIds.push(versionId)
-      await database.query('INSERT INTO artifact_versions(id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName") VALUES($1,$2,$3,$4,$5,$6,$7,\'Fixture\')', [versionId, id, index + 1, key, remote ? null : bytes.toString('utf8'), hash(bytes), bytes.length])
+      await database.query(`INSERT INTO artifact_versions(id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName") VALUES($1,$2,$3,$4,$5,$6,$7,'Fixture')`, [versionId, id, index + 1, key, remote ? null : bytes.toString('utf8'), hash(bytes), bytes.length])
     }
     return { id, versionIds }
   }
+
   const repo = mkdtempSync(join(tmpdir(), 'mikka-export-checkpoint-'))
   t.after(() => rmSync(repo, { recursive: true, force: true }))
   const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', repo, ...args])
@@ -86,8 +120,8 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   writeFileSync(join(repo, 'file'), source)
   const first = Buffer.from('first version — 原文'), second = Buffer.from('second version 😀\n'), patch = gzipSync(git('diff', '--binary', baseCommit))
   const takenAt = new Date('2026-10-31T12:00:00.000Z'), updatedAt = new Date('2026-10-31T12:00:30.000Z')
-  const own = await artifact(owner, [first, second], true)
-  const foreign = await artifact(peer, [Buffer.from('peer private file')], true)
+  const own = await artifact(owner, ownerPersonal, [first, second], true)
+  const foreign = await artifact(peer, peerPersonal, [Buffer.from('peer private file')], true)
   const captureId = randomUUID(), capture = Buffer.from([0, 1, 2, 253, 254, 255, 7])
   const captureKey = `capture-object-${captureId}`; objects.set(captureKey, capture)
   await database.query(`INSERT INTO run_captures(id,"userId","runId",kind,"contentType",source,status,title,"storageKey",sha256,size) VALUES($1,$2,$3,'image','image/png','local','ready','Owned capture',$4,$5,$6)`, [captureId, owner, ownerRun, captureKey, hash(capture), capture.length])
@@ -97,23 +131,28 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   await database.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt") VALUES
     (gen_random_uuid(),$1,$3,'second','2026-01-01T00:01Z'), (gen_random_uuid(),$1,$3,'first','2026-01-01T00:00Z'),
     (gen_random_uuid(),$2,$4,'peer','2026-01-01T00:00Z')`, [ownerRun, peerRun, owner, peer])
-  const data = await buildAccountExport(owner)
-  const thread = (id: string) => data.threads.find(row => 'id' in row && row.id === id)
-  assert.deepEqual(thread(ownerRun)?.messages.map(row => row.text), ['first', 'second'])
+
+  // The metadata seam the account sections already share: one streaming parse.
+  const exportOptions = { database, signal: new AbortController().signal, assertCurrent: async () => {} }
+  const data = JSON.parse(await new Response(streamAccountExport(createTenantScope({ id: owner }, 'account-export'), new Date(), exportOptions)).text())
+  const thread = (id: string) => data.threads.find((row: { id?: string }) => row.id === id)
+  assert.deepEqual(thread(ownerRun)?.messages.map((row: { text: string }) => row.text), ['first', 'second'])
   assert.deepEqual(thread(emptyRun)?.messages, [])
   assert.equal(thread(peerRun), undefined)
-  const options = { database, signal: new AbortController().signal, assertCurrent: async () => {} }
+
   await t.test('all owned versions, binary capture and masked checkpoint round-trip; peer object IDs never reach storage', async () => {
-    const files = await accountExportFiles(owner, database)
-    assert.equal(files.length, 4)
-    assert.equal(files.some(file => foreign.versionIds.includes(file.id)), false)
-    assert.equal(files.some(file => file.id === peerRun), false)
-    const result = await new Response(accountExportBody(data, files, owner, options)).json()
-    assert.deepEqual(result.fileManifest, { complete: true, files: 4, exported: 4, unavailable: 0, bytes: first.length + second.length + capture.length + patch.length })
-    const actual = (id: string) => Buffer.from(result.files.find((file: { id: string }) => file.id === id).content, 'base64')
+    const rows: Array<{ id: string }> = []
+    for await (const row of scopedAccountExportFileRows(createTenantScope({ id: owner }, 'account-export'), database, new AbortController().signal)) rows.push(row)
+    assert.equal(rows.length, 4)
+    assert.equal(rows.some(file => foreign.versionIds.includes(file.id)), false)
+    assert.equal(rows.some(file => file.id === peerRun), false)
+    const before = fetched.length
+    const result = await collectFiles(owner)
+    assert.deepEqual(result.manifest, { complete: true, files: 4, exported: 4, unavailable: 0, bytes: first.length + second.length + capture.length + patch.length })
+    const actual = (id: string) => Buffer.from((result.files.find((file) => file.id === id) as { content: string }).content, 'base64')
     assert.deepEqual(actual(own.versionIds[0]), first); assert.deepEqual(actual(own.versionIds[1]), second)
     assert.deepEqual(actual(captureId), capture); assert.deepEqual(actual(ownerRun), patch)
-    const checkpoint = result.files.find((file: { id: string }) => file.id === ownerRun)
+    const checkpoint = result.files.find((file) => file.id === ownerRun) as Record<string, unknown>
     assert.equal(checkpoint.baseCommit, baseCommit)
     assert.equal(checkpoint.files, 1)
     assert.equal(checkpoint.takenAt, takenAt.toISOString())
@@ -123,60 +162,85 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     git('reset', '--hard', checkpoint.baseCommit)
     execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', repo, 'apply', '--binary', '-'], { input: gunzipSync(actual(ownerRun)) })
     assert.equal(readFileSync(join(repo, 'file'), 'utf8'), source)
-    assert.equal(result.files.find((file: { id: string }) => file.id === own.versionIds[1]).version, 2)
-    assert.equal(JSON.stringify(result).includes('storageKey'), false)
-    assert.ok(fetched.every(key => !foreign.versionIds.some(id => key.includes(id))))
+    assert.equal((result.files.find((file) => file.id === own.versionIds[1]) as { version: number }).version, 2)
+    assert.equal(JSON.stringify(result.files).includes('storageKey'), false)
+    assert.equal(JSON.stringify(result.files).includes('workspaceId'), false, 'the tenant reference is never serialized')
+    assert.ok(fetched.slice(before).every(key => !foreign.versionIds.some(id => key.includes(id))))
   })
-  await t.test('a foreign file descriptor still fails ownership when explicitly supplied to the stream', async () => {
-    const files = await accountExportFiles(peer, database), before = fetched.length
-    assert.equal(files.length, 2)
-    for (const file of files) await assert.rejects(new Response(accountExportBody(data, [file], owner, options)).text(), /no longer available/)
-    assert.equal(fetched.length, before)
+
+  await t.test('peer files export only in the peer direction; owner storage keys never cross over', async () => {
+    // The v1 seam allowed injecting a foreign file descriptor into the body;
+    // the streaming seam enumerates rows live, so a foreign file can never be
+    // supplied at all. What remains provable: each account sees exactly its
+    // own files and the other account's object keys are never read.
+    const before = fetched.length
+    const result = await collectFiles(peer)
+    assert.equal(result.manifest.files, 2)
+    assert.ok(result.files.every(file => file.id === foreign.versionIds[0] || file.id === peerRun))
+    assert.ok(fetched.slice(before).every(key => !own.versionIds.some(id => key.includes(id)) && key !== captureKey))
   })
   await t.test('missing or corrupt object bytes cannot become a complete valid JSON export', async () => {
-    const [file] = (await accountExportFiles(owner, database)).filter(file => file.id === own.versionIds[0])
-    const key = `owned-object-${file.id}`, saved = objects.get(key)!
+    const key = `owned-object-${own.versionIds[0]}`, saved = objects.get(key)!
     objects.delete(key)
-    await assert.rejects(new Response(accountExportBody(data, [file], owner, options)).text(), /Object fixture unavailable/)
+    await assert.rejects(collectFiles(owner), /Object fixture unavailable/)
     objects.set(key, Buffer.from('altered'))
-    await assert.rejects(new Response(accountExportBody(data, [file], owner, options)).text(), /integrity mismatch/)
+    await assert.rejects(collectFiles(owner), /integrity mismatch/)
     objects.set(key, saved)
   })
   await t.test('current owner is checked again after storage I/O; changed ownership never finishes the file', async () => {
-    const [file] = (await accountExportFiles(owner, database)).filter(file => file.id === own.versionIds[0])
+    // One tenant-bound artifact on a fresh account keeps the checkpoint count exact:
+    // open recheck is call 1, the completion recheck call 2 mutates ownership before
+    // the completion ownership verification reads it.
+    const solo = await seedUser(database, 'portable-solo')
+    const soloPersonal = await seedPersonalWorkspace(database, solo)
+    const soloArtifact = await artifact(solo, soloPersonal, [Buffer.from('solo bytes')], true)
     let checks = 0
-    await assert.rejects(new Response(accountExportBody(data, [file], owner, { ...options, assertCurrent: async () => {
-      if (++checks === 3) await database.query('UPDATE artifacts SET "userId"=$1 WHERE id=$2', [peer, own.id])
-    } })).text(), /ownership changed/)
-    await database.query('UPDATE artifacts SET "userId"=$1 WHERE id=$2', [owner, own.id])
+    await assert.rejects(collectFiles(solo, { assertCurrent: async () => {
+      if (++checks === 2) await database.query('UPDATE artifacts SET "userId"=$1 WHERE id=$2', [peer, soloArtifact.id])
+    } }), /ownership changed/)
+    await database.query('UPDATE artifacts SET "userId"=$1 WHERE id=$2', [solo, soloArtifact.id])
   })
+
   await t.test('link/session authority revocation during a large file and consumer cancellation stop without a completion manifest', async () => {
-    const large = await artifact(owner, [Buffer.alloc(2 * 1024 * 1024 + 7, 97)], true)
-    const [file] = (await accountExportFiles(owner, database)).filter(file => file.id === large.versionIds[0])
+    const solo = await seedUser(database, 'portable-large')
+    const soloPersonal = await seedPersonalWorkspace(database, solo)
+    const large = await artifact(solo, soloPersonal, [Buffer.alloc(2 * 1024 * 1024 + 7, 97)], true)
+    // Open recheck is call 1, the two in-file 1 MiB rechecks calls 2 and 3:
+    // the revocation lands deterministically with 7 bytes still unread.
     let checks = 0
-    await assert.rejects(new Response(accountExportBody(data, [file], owner, { ...options, assertCurrent: async () => {
+    await assert.rejects(collectFiles(solo, { assertCurrent: async () => {
       if (++checks === 3) throw Error('Export link revoked')
-    } })).text(), /Export link revoked/)
-    const controller = new AbortController(), body = accountExportBody(data, [file], owner, { ...options, signal: controller.signal })
-    const reader = body.getReader(); await reader.read(); controller.abort()
-    await assert.rejects(reader.read(), { name: 'AbortError' }); reader.releaseLock()
-    const cancelled = accountExportBody(data, [file], owner, options).getReader()
-    await cancelled.read(); await cancelled.cancel()
+    } }), /Export link revoked/)
+    // Consumer-side abortion and cancellation travel the same signal the route
+    // wires to the browser connection.
+    const controller = new AbortController()
+    const aborting = collectFiles(solo, { signal: controller.signal })
+    controller.abort()
+    await assert.rejects(aborting, { name: 'AbortError' })
+    // The Response wrapper around the full export stream honours reader cancellation.
+    const body = streamAccountExport(createTenantScope({ id: solo }, 'account-export'), new Date(), { database, signal: new AbortController().signal, assertCurrent: async () => {} })
+    const cancelled = body.getReader()
+    await cancelled.read()
+    await cancelled.cancel()
     assert.equal((await cancelled.read()).done, true)
+    cancelled.releaseLock()
   })
   await t.test('recordings not ready and oversized checkpoints are explicitly incomplete, never empty successful files', async () => {
-    await database.query('UPDATE run_captures SET status=\'failed\' WHERE id=$1', [captureId])
-    await database.query('UPDATE run_checkpoints SET "unavailableReason"=\'too_large\' WHERE "runId"=$1', [ownerRun])
-    const files = (await accountExportFiles(owner, database)).filter(file => file.id === captureId || file.id === ownerRun)
-    const result = await new Response(accountExportBody(data, files, owner, options)).json()
-    assert.deepEqual(result.fileManifest, { complete: false, files: 2, exported: 0, unavailable: 2, bytes: 0 })
-    assert.ok(result.files.every((file: { content: unknown; unavailable: string }) => file.content === null && file.unavailable))
-    const checkpoint = result.files.find((file: { id: string }) => file.id === ownerRun)
+    await database.query(`UPDATE run_captures SET status='failed' WHERE id=$1`, [captureId])
+    await database.query(`UPDATE run_checkpoints SET "unavailableReason"='too_large' WHERE "runId"=$1`, [ownerRun])
+    const result = await collectFiles(owner)
+    assert.deepEqual(result.manifest, { complete: false, files: 4, exported: 2, unavailable: 2, bytes: first.length + second.length })
+    const unavailableRows = result.files.filter(file => file.id === captureId || file.id === ownerRun)
+    assert.ok(unavailableRows.every(file => file.content === null && typeof file.unavailable === 'string'))
+    const checkpoint = result.files.find(file => file.id === ownerRun) as Record<string, unknown>
     assert.equal(checkpoint.baseCommit, baseCommit)
     assert.equal(checkpoint.files, 1)
     assert.equal(checkpoint.takenAt, takenAt.toISOString())
     assert.equal(checkpoint.updatedAt, updatedAt.toISOString())
+    // Ownership revocation of the capture row removes it from enumeration entirely:
+    // tenant-authorized rows are selected live, never re-checked into existence.
     await database.query('UPDATE run_captures SET "userId"=$1 WHERE id=$2', [peer, captureId])
-    await assert.rejects(new Response(accountExportBody(data, files.filter(file => file.id === captureId), owner, options)).text(), /no longer available/)
+    const after = await collectFiles(owner)
+    assert.equal(after.files.some(file => file.id === captureId), false)
   })
 })

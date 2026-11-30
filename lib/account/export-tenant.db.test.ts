@@ -48,6 +48,7 @@ test('account export follows live tenant authority: revocation removes team cont
     return response.body
   } } })
   const exportModule = await import('./export')
+  const { createTenantScope } = await import('../tenant-scope')
   const { pool } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
   t.after(async () => {
@@ -65,9 +66,9 @@ test('account export follows live tenant authority: revocation removes team cont
 
   // One seam the two implementations share: the red run drives the legacy
   // materializing reader, the fixed run the streaming one. Assertions never change.
-  const runExport = async (userId: string): Promise<{ text: string; json: Record<string, never> | null }> => {
+  const runExport = async (userId: string): Promise<{ text: string; json: unknown }> => {
     const options = { database, signal: new AbortController().signal, assertCurrent: async () => {} }
-    const text = await new Response(exportModule.streamAccountExport(userId, new Date(), options)).text()
+    const text = await new Response(exportModule.streamAccountExport(createTenantScope({ id: userId }, 'account-export'), new Date(), options)).text()
     try { return { text, json: JSON.parse(text) } } catch { return { text, json: null } }
   }
 
@@ -120,7 +121,7 @@ test('account export follows live tenant authority: revocation removes team cont
     assert.ok(json, 'valid complete export')
     assert.ok(text.includes(SENTINEL_TEAM), 'team sentinel present while membership is active')
     assert.ok(text.includes(SENTINEL_PERSONAL), 'personal sentinel present')
-    assert.equal((json as { fileManifest: { complete: boolean } }).fileManifest.complete, true)
+    assert.equal((json as unknown as { fileManifest: { complete: boolean } }).fileManifest.complete, true)
     const teamFetches = fetched.slice(before).filter(key => teamArtifact.versionIds.some(id => key.includes(id)))
     assert.ok(teamFetches.length >= 2, 'team artifact object bytes are read for a member')
   })
@@ -140,11 +141,11 @@ test('account export follows live tenant authority: revocation removes team cont
     assert.ok(json, 'the personal export still completes')
     assert.equal(text.includes(SENTINEL_TEAM), false, 'no team sentinel anywhere in the export')
     assert.ok(text.includes(SENTINEL_PERSONAL), 'personal content keeps exporting')
-    assert.equal((json as { fileManifest: { complete: boolean } }).fileManifest.complete, true)
+    assert.equal((json as unknown as { fileManifest: { complete: boolean } }).fileManifest.complete, true)
     const teamFetches = fetched.slice(before).filter(key =>
       teamArtifact.versionIds.some(id => key.includes(id)) || key === teamRunFiles.captureKey)
     assert.equal(teamFetches.length, 0, 'zero object reads for the revoked tenant')
-    const parsed = json as { threads: { id: string }[]; tasks: { id: string }[]; artifacts: { id: string }[]; bots: { id: string }[] }
+    const parsed = json as unknown as { threads: { id: string }[]; tasks: { id: string }[]; artifacts: { id: string }[]; bots: { id: string }[] }
     assert.equal(parsed.threads.some(row => row.id === teamRun), false)
     assert.equal(parsed.tasks.some(row => row.id === teamIssue), false)
     assert.equal(parsed.artifacts.some(row => row.id === teamArtifact.id), false)
@@ -161,7 +162,7 @@ test('account export follows live tenant authority: revocation removes team cont
     const before = fetched.length
     const { text, json } = await runExport(owner)
     assert.equal(text.includes(SENTINEL_TEAM), false)
-    assert.ok(json && (json as { fileManifest: { complete: boolean } }).fileManifest.complete === true, 'the reduced personal export still completes honestly')
+    assert.ok(json && (json as unknown as { fileManifest: { complete: boolean } }).fileManifest.complete === true, 'the reduced personal export still completes honestly')
     assert.equal(fetched.slice(before).filter(key => teamArtifact.versionIds.some(id => key.includes(id))).length, 0)
     await database.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [team.id, owner])
   })

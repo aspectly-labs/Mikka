@@ -1,6 +1,8 @@
 import { auth } from '@/lib/auth'
 import { claimExport, isExportCurrent, streamAccountExport } from '@/lib/account/export'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { enterprisePrincipal } from '@/lib/enterprise/principal'
+import { createTenantScope } from '@/lib/tenant-scope'
 
 
 const privateHeaders = { 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }
@@ -24,7 +26,8 @@ export const GET = defineRoute<'public', 'none', { token: string }>(
       const current = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
       if (current?.user.id !== session.user.id || !await isExportCurrent(session.user.id, token)) throw new Error('Account export authorization expired')
     }
-    return new Response(streamAccountExport(session.user.id, now, { assertCurrent, signal: request.signal }), {
+    const tenantScope = createTenantScope({ id: session.user.id, [enterprisePrincipal]: { kind: 'session', sessionId: session.session.id } }, 'account-export')
+    return new Response(streamAccountExport(tenantScope, now, { assertCurrent, signal: request.signal }), {
       headers: {
         ...privateHeaders,
         'content-type': 'application/json; charset=utf-8',

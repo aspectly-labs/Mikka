@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import { artifactFileName } from '@/lib/artifacts/limits'
 import { getArtifactObjectStream } from '@/lib/artifacts/storage'
+import { scopedAccountExportFileRows } from '@/lib/tenant-data/export-readers'
+import { tenantScopeAllows, type TenantScope } from '@/lib/tenant-scope'
 
 /** Rows stay within one page of memory however long the account's history is. */
 export const ACCOUNT_EXPORT_PAGE_SIZE = 200
@@ -17,75 +19,6 @@ export interface ExportFile {
 }
 const CHUNK_BYTES = 64 * 1024
 const RECHECK_BYTES = 1024 * 1024
-
-type FileRow = Record<string, unknown> & { tenant: string | null }
-
-/**
- * File metadata in the v1 order — artifact versions, captures, checkpoints,
- * attachments — keyset-paginated per kind, filtered to rows whose tenant the
- * account may read right now. Rows without a trustworthy tenant binding are
- * quarantined out, never guessed into one.
- */
-export async function* accountExportFileRows(userId: string, database: Pool,
-  tenantsOf: () => Promise<string[]>, signal: AbortSignal): AsyncGenerator<ExportFile> {
-  async function* filePages<T extends FileRow>(spec: {
-    select: string; from: string; where: string; order: [string, string] | [string]
-  }, project: (row: T) => ExportFile, cursorOf: (row: T) => readonly unknown[]): AsyncGenerator<ExportFile> {
-    let cursor: readonly unknown[] | null = null
-    for (;;) {
-      signal.throwIfAborted()
-      const tenants = await tenantsOf()
-      const values: unknown[] = [userId, tenants]
-      let text = `SELECT ${spec.select} FROM ${spec.from} WHERE ${spec.where}`
-      if (cursor) {
-        const [first, second] = spec.order
-        text += second ? ` AND (${first},${second}) > (($${values.length + 1}),($${values.length + 2}))` : ` AND ${first} > ($${values.length + 1})`
-        values.push(...cursor)
-      }
-      text += ` ORDER BY ${spec.order.join(',')} LIMIT ${ACCOUNT_EXPORT_PAGE_SIZE}`
-      const rows = (await database.query<T>(text, values)).rows
-      for (const row of rows) yield project(row)
-      if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return
-      cursor = cursorOf(rows[rows.length - 1]!)
-    }
-  }
-
-  yield* filePages<FileRow & { id: string; artifactId: string; kind: 'html' | 'markdown'; title: string; version: number; size: number; sha256: string }>({
-    select: 'v.id,v."artifactId",a.kind,a.title,v.version,v.size,v.sha256,a."workspaceId" AS tenant',
-    from: 'artifact_versions v JOIN artifacts a ON a.id=v."artifactId"',
-    where: 'a."userId"=$1 AND a."workspaceId"=ANY($2::uuid[])',
-    order: ['v."artifactId"', 'v.version'],
-  }, row => ({ kind: 'artifact', id: row.id, artifactId: row.artifactId, version: row.version, workspaceId: row.tenant,
-    name: artifactFileName(row.title, row.kind, row.version), contentType: row.kind === 'html' ? 'text/html' : 'text/markdown', size: row.size, sha256: row.sha256 }),
-  row => [row.artifactId, row.version])
-
-  yield* filePages<FileRow & { id: string; runId: string; status: string; contentType: string; size: number | null; sha256: string | null }>({
-    select: 'c.id,c."runId",c.status,c."contentType",c.size,c.sha256,c."createdAt",r."workspaceId" AS tenant',
-    from: 'run_captures c JOIN agent_runs r ON r.id=c."runId"',
-    where: 'c."userId"=$1 AND r."userId"=$1 AND r."workspaceId"=ANY($2::uuid[])',
-    order: ['c."createdAt"', 'c.id'],
-  }, row => ({ kind: 'capture', id: row.id, runId: row.runId, workspaceId: row.tenant, name: `capture-${row.id}`, contentType: row.contentType,
-    size: row.size, sha256: row.sha256, ...(row.status === 'ready' ? {} : { unavailable: `capture_${row.status}` }) }),
-  row => [row.createdAt, row.id])
-
-  yield* filePages<FileRow & { id: string; size: number; sha256: string; baseCommit: string; files: number; takenAt: Date; updatedAt: Date; unavailableReason: string | null }>({
-    select: 'c."runId" AS id,octet_length(c.patch)::int AS size,encode(sha256(c.patch),\'hex\') AS sha256,c."baseCommit",c.files,c."takenAt",c."updatedAt",c."unavailableReason",r."workspaceId" AS tenant',
-    from: 'run_checkpoints c JOIN agent_runs r ON r.id=c."runId"',
-    where: 'c."userId"=$1 AND r."userId"=$1 AND r."workspaceId"=ANY($2::uuid[])',
-    order: ['c."runId"'],
-  }, row => ({ kind: 'checkpoint', id: row.id, runId: row.id, workspaceId: row.tenant, name: `run-${row.id}.patch.gz`, contentType: 'application/gzip',
-    baseCommit: row.baseCommit, files: row.files, takenAt: row.takenAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
-    size: row.size, sha256: row.sha256, ...(row.unavailableReason ? { unavailable: `checkpoint_${row.unavailableReason}` } : {}) }),
-  row => [row.id])
-
-  yield* filePages<FileRow & { id: string; name: string; size: number; sha256: string; mediaType: string }>({
-    select: 'id,name,size,sha256,"mediaType","workspaceId" AS tenant,"createdAt"',
-    from: 'chat_attachments',
-    where: '"userId"=$1 AND state=\'ready\' AND "removedAt" IS NULL AND "workspaceId"=ANY($2::uuid[])',
-    order: ['"createdAt"', 'id'],
-  }, row => ({ kind: 'attachment', id: row.id, workspaceId: row.tenant, name: row.name, contentType: row.mediaType, size: row.size, sha256: row.sha256 }),
-  row => [row.createdAt, row.id])
-}
 
 async function ownedFile(database: Pool, userId: string, file: ExportFile, content: boolean, includeUnavailable = false) {
   if (file.kind === 'attachment') return (await database.query<{ storageKey?: string | null; inlineContent?: Buffer | null }>(`SELECT id${content ? ',"storageKey","inlineData" AS "inlineContent"' : ''} FROM chat_attachments WHERE id=$1 AND "userId"=$2 AND state='ready' AND "removedAt" IS NULL`, [file.id, userId])).rows[0]
@@ -111,8 +44,8 @@ async function openFile(database: Pool, userId: string, file: ExportFile, signal
 }
 
 /** The tenant check every protected byte is behind: live membership, never the export-start snapshot. */
-async function assertFileTenant(file: ExportFile, tenantsOf: () => Promise<string[]>): Promise<void> {
-  if (!file.workspaceId || !(await tenantsOf()).includes(file.workspaceId)) throw new Error('Account export workspace access revoked')
+async function assertFileTenant(scope: TenantScope, file: ExportFile): Promise<void> {
+  if (!file.workspaceId || !await tenantScopeAllows(scope, file.workspaceId)) throw new Error('Account export workspace access revoked')
 }
 
 export interface ExportFileManifest { complete: boolean; files: number; exported: number; unavailable: number; bytes: number }
@@ -125,16 +58,17 @@ export interface ExportFileManifest { complete: boolean; files: number; exported
  * completion manifest. Missing/changed files still abort; unavailable ones are
  * explicitly incomplete, never empty successful files.
  */
-export async function* streamExportFiles(userId: string, database: Pool, options: {
-  tenantsOf: () => Promise<string[]>; assertCurrent: () => Promise<void>; signal: AbortSignal
+export async function* streamExportFiles(scope: TenantScope, database: Pool, options: {
+  assertCurrent: () => Promise<void>; signal: AbortSignal
 }): AsyncGenerator<Uint8Array, ExportFileManifest, unknown> {
+  const userId = scope.userId
   const encoder = new TextEncoder()
   const checkpoint = async (file?: ExportFile) => {
     await options.assertCurrent(); options.signal.throwIfAborted()
-    if (file) await assertFileTenant(file, options.tenantsOf)
+    if (file) await assertFileTenant(scope, file)
   }
   let files = 0, exported = 0, unavailable = 0, bytes = 0, first = true
-  for await (const file of accountExportFileRows(userId, database, options.tenantsOf, options.signal)) {
+  for await (const file of scopedAccountExportFileRows(scope, database, options.signal)) {
     await checkpoint(file)
     if (!first) yield encoder.encode(',')
     first = false; files++

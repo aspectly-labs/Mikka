@@ -97,6 +97,8 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
   t.after(async () => {
     // user_facts has no foreign key to "user": remove them explicitly so later suites see none.
     await scope.run(() => pool.query('delete from user_facts where "userId" = any($1::text[])', [[alice, bob]]))
+    await scope.run(() => pool.query('delete from mikka_workspace_members where "userId" = any($1::text[])', [[alice, bob]]))
+    await scope.run(() => pool.query('delete from mikka_workspaces where "userId" = any($1::text[])', [[alice, bob]]))
     await scope.run(() => pool.query('delete from "user" where id = any($1::text[])', [[alice, bob]]))
     await scope.run(() => pool.query('delete from artifacts where "userId" = any($1::text[])', [[alice, bob]]))
     await scope.close()
@@ -123,8 +125,12 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     assert.equal(await sessions.sessionTokenFor(alice, `${bob}-laptop`), null)
 
     // 已共享的链接: live links on the person's own artifacts, one row per artifact.
+    // Tenant-bound rows are the only exportable ones: alice's artifacts live in her personal workspace.
+    const alicePersonal = randomUUID()
+    await pool.query(`insert into mikka_workspaces (id, "userId", name, slug, kind) values ($1, $2, 'Personal', $3, 'personal')`, [alicePersonal, alice, `personal-${alicePersonal}`])
+    await pool.query(`insert into mikka_workspace_members ("workspaceId", "userId", name, email, role, status) values ($1, $2, $2, $3, 'admin', 'active')`, [alicePersonal, alice, `${alice}@example.com`])
     const shared = randomUUID(), stopped = randomUUID(), bobs = randomUUID()
-    await pool.query(`insert into artifacts (id, "userId", kind, title) values ($1, $4, 'markdown', 'Plan'), ($2, $4, 'markdown', 'Old'), ($3, $5, 'markdown', 'Bob')`, [shared, stopped, bobs, alice, bob])
+    await pool.query(`insert into artifacts (id, "userId", "workspaceId", kind, title) values ($1, $4, $6, 'markdown', 'Plan'), ($2, $4, $6, 'markdown', 'Old'), ($3, $5, null, 'markdown', 'Bob')`, [shared, stopped, bobs, alice, bob, alicePersonal])
     const share = (artifact: string, by: string, revoked: boolean, at: string) => pool.query(
       `insert into artifact_shares (id, "artifactId", "tokenHash", "createdBy", "revokedAt", "createdAt") values ($1, $2, $3, $4, ${revoked ? 'now()' : 'null'}, $5)`,
       [randomUUID(), artifact, randomUUID(), by, at])
@@ -157,7 +163,10 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     await pool.query(`insert into linear_connections ("userId", "linearUserId", "organizationId", "organizationName", "accessToken", "refreshToken", "expiresAt") values ($1, 'l1', 'o1', 'Acme', 'SECRET-linear', 'SECRET-linear-refresh', now())`, [alice])
     await pool.query(`insert into credentials (id, user_id, origin, username) values ($1, $2, 'https://example.com', 'alice')`, [randomUUID(), alice])
     await pool.query(`insert into user_facts (id, "userId", kind, subject, "subjectKey", confidence, "firstSeenAt", "lastSeenAt") values ($1, $2, 'interest', '川菜', '川菜', 0.5, now(), now())`, [randomUUID(), alice])
-    const data = await exportStore.buildAccountExport(alice, now)
+    const data = JSON.parse(await new Response(exportStore.streamAccountExport((await import('../tenant-scope')).createTenantScope({ id: alice }, 'account-export'), now, { assertCurrent: async () => {}, signal: new AbortController().signal })).text()) as {
+      profile?: { email: string }; signInMethods: Array<{ provider: string }>; memory: unknown[]; savedLogins: unknown[]
+      connections: { linear: Array<{ organizationName: string }> }; artifacts: unknown[]
+    }
     const text = JSON.stringify(data)
     assert.equal(data.profile?.email, `${alice}@example.com`)
     assert.deepEqual(data.signInMethods.map(row => row.provider), ['credential'])
