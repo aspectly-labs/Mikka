@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock, test } from 'node:test'
+import { emptyRunReport } from '@mikka/protocol'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MIN_DAEMON_VERSION, RUN_EVENT_BATCH_MAX_CHUNKS } from '@mikka/protocol/device'
 import { dbUrl, seedBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
@@ -86,7 +87,7 @@ test('daemon outbox shards a 1001-chunk offline backlog through real HTTP and Po
   const outbox = new Outbox(outboxDir, link, createLogger(), 30_000)
   const count = RUN_EVENT_BATCH_MAX_CHUNKS + 1
   for (let seq = 1; seq <= count; seq++) outbox.push(runId, { kind: 'chunk', seq, chunk: { type: 'text-delta', delta: `x${seq}` } as never })
-  outbox.push(runId, { kind: 'complete', completion: { stopReason: 'cancelled' } })
+  outbox.push(runId, { kind: 'complete', completion: { stopReason: 'cancelled', report: emptyRunReport('cancelled') } })
   // The pushes were appended synchronously. One reconnect flush is the offline recovery under test.
   await outbox.flush(runId)
   await outbox.close()
