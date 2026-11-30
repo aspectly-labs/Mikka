@@ -169,6 +169,10 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
       await assert.rejects(app.query('insert into bots (id,"ownerId","workspaceId",name) values ($1,$2,$3,$4)', [randomUUID(), fixture.admin, fixture.workspaceId, 'Late bot']), /account_deletion_pending/,
         'the split APP store rejects a new tenant row after the deletion barrier')
       await app.query('insert into bots (id,"ownerId","workspaceId",name) values ($1,$2,$3,$4)', [randomUUID(), fixture.admin, randomUUID(), 'Other workspace bot'])
+      await assert.rejects(ws.query('UPDATE mikka_teams SET "workspaceId"=$1 WHERE id=$2', [randomUUID(), fixture.teamId]), /account_deletion_pending/,
+        'a tenant UPDATE cannot move a frozen row out of the deletion scope')
+      await assert.rejects(ws.query('DELETE FROM mikka_teams WHERE id=$1', [fixture.teamId]), /account_deletion_pending/,
+        'a rolled-back/direct writer cannot DELETE frozen rows without the journal consumer lock')
     } finally {
       await ws.query(`DROP TRIGGER IF EXISTS ${fn} ON mikka_workspaces`)
       await ws.query(`DROP FUNCTION IF EXISTS ${fn}()`)

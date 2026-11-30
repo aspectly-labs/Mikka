@@ -84,11 +84,13 @@ PostHog release flag `mikka-workspace-deletion-journal`；不新增第二套调�
 
 1. 部署本 PR 时保持 flag 关闭。验证 service/action、cron、reconcile、split 与 shared
    PostgreSQL 17 后，这个不可变构建成为最低回滚地板。
-2. owner 在 PostHog 中显式打开 `mikka-workspace-deletion-journal`（可先小范围再 100%）。
-   打开后的新删除请求先写 `requested` journal，再进入同一恢复路径。
+2. owner 在 PostHog 中显式把 `mikka-workspace-deletion-journal` 打开为**全局 boolean true**。
+   不得按人/百分比灰度：legacy direct-delete 与 journaled delete 不是同一互斥域，混合 producer
+   会产生并发删除语义。激活后的新删除请求先写 `requested` journal，再进入同一恢复路径。
 3. 一旦环境可能已有非终态 journal，不得回滚到不包含本恢复器的构建。旧二进制不会仅因
-   未知 journal 行崩溃或主动误删；在保留规则存在时它只是忽略这些行，但也无法完成
-   journal，且已提交的写入 barrier 会继续保护目标工作区。紧急回滚必须先关闭 flag、
+   未知 journal 行崩溃或主动扩大删除；在保留规则存在时它只是忽略这些行，但也无法完成
+   journal。已提交的写入 barrier 同时拦 INSERT/UPDATE/DELETE，会让旧二进制在 frozen scope
+   上失败关闭；只有持有同一后端 journal consumer lock 的恢复事务能执行内部拆除。紧急回滚必须先关闭 flag、
    让非终态 journal drain 到终态；若必须应急回退，随后只能向前修复/重新升级到含
    consumer 的构建，由 resumer 接管未完成行。
 4. 代码回滚不撤销任何已执行迁移。100% 激活并稳定后，按 `lib/feature-flags.ts` 的

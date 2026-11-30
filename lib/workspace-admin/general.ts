@@ -444,6 +444,9 @@ async function deleteWorkspaceScope(job: WorkspaceDeletionJob, app: Pick<Workspa
   const teamIds = job.teamIds ?? []
   const projectIds = job.projectIds ?? []
   return await workspaceDb.transaction(async tx => {
+    // The write fence is fail-closed for rolled-back binaries: only the backend
+    // running this journaled consumer may delete rows in the frozen workspace.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`mikka-workspace-deletion-job:${job.id}`},0))`)
     const before = await workspaceListScopesBeforeChange(tx, job.workspaceId)
     const [scope] = await tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, job.workspaceId)).limit(1)
     const [requester] = await tx.select({ name: workspaceMembers.name }).from(workspaceMembers)
