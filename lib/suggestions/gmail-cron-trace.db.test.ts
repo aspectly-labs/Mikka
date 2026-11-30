@@ -25,7 +25,14 @@ test('authenticated Gmail backfill retains closed decision failures on the Cron 
     response.writeHead(status, { 'content-type': 'application/json', 'x-litellm-call-id': 'synthetic-invalid', 'x-litellm-response-cost': '0.000001' })
     response.end(JSON.stringify({ model: 'mikka-decision', answers: [], privateMarker }))
   })
-  await new Promise<void>(resolve => decision.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    decision.closeAllConnections()
+    if (decision.listening) await new Promise<void>(resolve => decision.close(() => resolve()))
+  })
+  await new Promise<void>((resolve, reject) => {
+    decision.once('error', reject)
+    decision.listen(0, '127.0.0.1', resolve)
+  })
   const address = decision.address()
   assert.ok(address && typeof address === 'object')
   const env = t.mock.method(console, 'error', () => {})
@@ -52,8 +59,6 @@ test('authenticated Gmail backfill retains closed decision failures on the Cron 
   const provider = createTracerProvider({ exporter: new SafeExporter(memory), sampleRate: 1, environment: 'dev', serverless: false })
   provider.register()
   t.after(async () => {
-    decision.closeAllConnections()
-    await new Promise<void>(resolve => decision.close(() => resolve()))
     await provider.shutdown()
     trace.disable(); context.disable(); propagation.disable()
     if (userId) {
