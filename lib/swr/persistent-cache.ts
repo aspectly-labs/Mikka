@@ -41,6 +41,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
   private removedIssues = new Set<string>()
   private freshData = new Set<string>()
   private startupReads = new Map<string | RevalidateHydratedRead, Set<RevalidateHydratedRead>>()
+  private recoveredHydrationReads = new Set<string | RevalidateHydratedRead>()
   private pending: Promise<unknown> = Promise.resolve()
   private invalidated?: (documentNavigation: boolean) => void
   private channel?: BroadcastChannel
@@ -65,9 +66,12 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
       // Hydration may finish before a slow mount registers its paused startup
       // read. Registration after that one-shot resume must recover itself.
       queueMicrotask(() => {
-        if (!this.enabled || this.startupReads.get(registration)?.has(revalidate) !== true) return
+        if (!this.enabled || this.recoveredHydrationReads.has(registration)) return
+        const current = this.startupReads.get(registration)?.values().next().value
+        if (!current) return
         if (typeof registration === 'string' && this.hasFreshData(registration)) return
-        void revalidate().catch(() => undefined)
+        this.recoveredHydrationReads.add(registration)
+        void current().catch(() => undefined)
       })
     }
     return () => {
@@ -79,11 +83,15 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
   resumeHydrationReads() {
     if (!this.hydrationComplete || !this.enabled) return
     for (const [key, readers] of this.startupReads) {
+      if (this.recoveredHydrationReads.has(key)) continue
       if (typeof key === 'string' && this.hasFreshData(key)) continue
       // The bound hook knows its actual SWR key. In particular, an infinite
       // hook revalidates its aggregate key rather than an ordinary page key.
       const revalidate = readers.values().next().value
-      if (revalidate) void revalidate().catch(() => undefined)
+      if (revalidate) {
+        this.recoveredHydrationReads.add(key)
+        void revalidate().catch(() => undefined)
+      }
     }
   }
 
