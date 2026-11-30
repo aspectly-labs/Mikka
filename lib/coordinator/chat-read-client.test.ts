@@ -79,6 +79,20 @@ test('concurrent identical reads share one server action', async () => {
   assert.equal(calls.length, 1)
 })
 
+test('a hydration-independent preload does not join a read already waiting for hydration', async () => {
+  const cache: Cache = new Map()
+  let releaseHydration!: () => void
+  hydration = new Promise(resolve => { releaseHydration = resolve })
+  answer = async () => ({ chat: chat() })
+  const waiting = readCachedCoordinatorChat(cache, botId)
+  const cold = readCachedCoordinatorChat(cache, botId, { waitForHydration: false })
+  await cold
+  assert.equal(calls.length, 1)
+  releaseHydration()
+  await waiting
+  assert.equal(calls.length, 2)
+})
+
 test('a newer cache write wins over the response to an older cursor', async () => {
   const cache: Cache = new Map([[key, { data: chat() }]])
   let release!: () => void

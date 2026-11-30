@@ -17,7 +17,7 @@ const inFlight = new WeakMap<Cache, Map<string, Promise<CachedCoordinatorChat>>>
  * the transcript's delta reader with a full snapshot on every refresh. */
 export function readCachedCoordinatorChat(cache: Cache, botId: string | null = null, options: { refreshMetadata?: boolean; waitForHydration?: boolean } = {}): Promise<CachedCoordinatorChat> {
   const id = unstable_serialize(chatKeys.detail(botId))
-  const key = `${id}:${options.refreshMetadata === true ? 'metadata' : 'read'}`
+  const key = `${id}:${options.refreshMetadata === true ? 'metadata' : 'read'}:${options.waitForHydration === false ? 'cold' : 'hydrated'}`
   let reads = inFlight.get(cache)
   if (!reads) { reads = new Map(); inFlight.set(cache, reads) }
   const current = reads.get(key)
