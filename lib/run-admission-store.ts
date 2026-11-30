@@ -8,7 +8,7 @@ import { requestedRunSettings } from './task-run-settings'
 import { runChanged } from './live/panels'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { PoolClient } from 'pg'
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { db, pool, withDatabaseClient } from './db'
 import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, devices, issues, runPublications } from './db/schema'
 import { ActionFailureError } from './action-error'
@@ -179,7 +179,7 @@ export async function acceptLocalRun(input: {
     // 2026-11-02-1600): every run works with its owner's own GitHub
     // credential. A read-only run gets no task branch; it is still the
     // owner's run with the owner's credential.
-    const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), isNull(agentRuns.deletedAt)))
+    const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued'))))
     // Delegation admits only while the declared parent is this task's one live
     // run (docs/factory/3089-run-delegation.md). Validate the caller's declared
     // parent first: a parent on another task, an ended run or a delegated child
