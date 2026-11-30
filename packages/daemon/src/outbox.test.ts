@@ -313,4 +313,72 @@ describe("outbox batch sharding", () => {
     expect(existsSync(join(dir, "run-1.jsonl"))).toBe(false)
     await outbox.close()
   })
+
+  it("splits a 2501-chunk offline backlog into three protocol-sized slices in order", async () => {
+    const dir = tempDir()
+    const server = new MemoryServer("d")
+    const batches: Array<{ fromSeq: number; count: number; first?: string; last?: string }> = []
+    const memory = server.link()
+    const link: ServerLink = {
+      ...memory,
+      appendRunChunks: async (runId, batch) => {
+        if (!server.online) throw new ServerUnreachableError()
+        runEventBatchSchema.parse(batch)
+        batches.push({
+          fromSeq: batch.fromSeq,
+          count: batch.chunks.length,
+          first: (batch.chunks[0] as { delta?: string }).delta,
+          last: (batch.chunks.at(-1) as { delta?: string }).delta,
+        })
+        return memory.appendRunChunks(runId, batch)
+      },
+    }
+    server.online = false
+    const outbox = new Outbox(dir, link, log, 10_000)
+    for (const item of chunks(2501)) outbox.push("run-1", item)
+    outbox.push("run-1", COMPLETE)
+    await outbox.flush("run-1")
+    server.online = true
+    await outbox.flush("run-1")
+    expect(batches).toEqual([
+      { fromSeq: 1, count: 1000, first: "step 1", last: "step 1000" },
+      { fromSeq: 1001, count: 1000, first: "step 1001", last: "step 2000" },
+      { fromSeq: 2001, count: 501, first: "step 2001", last: "step 2501" },
+    ])
+    expect(server.chunksFor("run-1")).toHaveLength(2501)
+    expect((server.chunksFor("run-1").at(-1) as { delta?: string }).delta).toBe("step 2501")
+    await outbox.close()
+  })
+
+  it("keeps metadata-only quarantine evidence when authorization is permanently revoked", async () => {
+    const dir = tempDir()
+    const memory = new MemoryServer("d").link()
+    const undeliverable: string[] = []
+    const link: ServerLink = {
+      ...memory,
+      appendRunChunks: async () => {
+        throw new DaemonError(403, "device authorization revoked")
+      },
+      completeRun: async () => {
+        throw new DaemonError(403, "device authorization revoked")
+      },
+    }
+    const outbox = new Outbox(dir, link, log, 10_000, (_runId, item) => undeliverable.push(item.kind))
+    outbox.push("run-1", { kind: "chunk", seq: 7, chunk: { type: "text-delta", id: "t", delta: "revoked-secret-payload" } as never })
+    outbox.push("run-1", COMPLETE)
+    await outbox.flush("run-1")
+    expect(undeliverable).toEqual(["complete"])
+    expect(existsSync(join(dir, "run-1.jsonl"))).toBe(false)
+    const quarantineText = readFileSync(join(dir, "run-1.quarantine"), "utf8")
+    const rows = quarantineText.trim().split("\n").map((line) => JSON.parse(line))
+    expect(rows).toHaveLength(1)
+    expect(Object.keys(rows[0]).sort()).toEqual(["at", "bytes", "chunkType", "error", "seq"])
+    expect(rows[0].seq).toBe(7)
+    expect(rows[0].chunkType).toBe("text-delta")
+    expect(rows[0].bytes).toBeGreaterThan(0)
+    expect(rows[0].error.status).toBe(403)
+    expect(rows[0].error.message).toContain("revoked")
+    expect(quarantineText).not.toContain("revoked-secret-payload")
+    await outbox.close()
+  })
 })
