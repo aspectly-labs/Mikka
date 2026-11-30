@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { connect, type AddressInfo } from 'node:net'
 import { createMcpSchema, updateMcpSchema } from './contracts'
 import { fetchSkillSource } from './skill-source'
 import { pinnedLookup, publicMcpFetch } from './public-fetch'
@@ -64,7 +64,7 @@ test('transport rejects private DNS and origin changes before sending, pins DNS 
   })
   try {
     assert.equal(await (await transport.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
-    await assert.rejects(transport.fetch('https://other.acme.dev/rpc'))
+    await assert.rejects(transport.fetch('https://other.acme.dev/rpc'), /mcpOriginChanged/)
     assert.equal(sent, 1)
   } finally { await transport.close() }
   const privateDns = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve: async () => [{ address: '10.0.0.1' }], send: async () => { throw Error('must not send') } })
@@ -222,18 +222,26 @@ test('store lists every Composio toolkit but local ones and own integrations, in
   assert.deepEqual(await executeComposioAction('owner', 'GOOGLEDRIVE_DELETE_FILE', {}, client), { error: 'integrationActionNotAllowed' })
 })
 
-test('the pinned lookup connects to the checked address while Host keeps the site name', async () => {
+test('the pinned lookup connects to the checked address while Host keeps the site name and redirects stay denied', async () => {
   const { createServer } = await import('node:http')
   const { Agent, fetch: undiciFetch } = await import('undici')
   const hosts: string[] = []
-  const server = createServer((request, response) => { hosts.push(String(request.headers.host)); response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"ok":true}') })
+  let finalHits = 0
+  const server = createServer((request, response) => {
+    hosts.push(String(request.headers.host))
+    if (request.url === '/redirect') { response.writeHead(302, { location: '/final' }); response.end(); return }
+    if (request.url === '/final') finalHits++
+    response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"ok":true}')
+  })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
   const agent = new Agent({ connect: { lookup: pinnedLookup('127.0.0.1') } })
   try {
     const response = await undiciFetch(`http://mcp.acme.dev:${port}/rpc`, { dispatcher: agent })
     assert.deepEqual(await response.json(), { ok: true })
-    assert.deepEqual(hosts, [`mcp.acme.dev:${port}`])
+    await assert.rejects(undiciFetch(`http://mcp.acme.dev:${port}/redirect`, { dispatcher: agent, redirect: 'error' }))
+    assert.equal(finalHits, 0)
+    assert.deepEqual(hosts, [`mcp.acme.dev:${port}`, `mcp.acme.dev:${port}`])
   } finally { await agent.close(); await new Promise(resolve => server.close(resolve)) }
 })
 
@@ -254,20 +262,183 @@ for (const contentType of ['text/event-stream', 'application/json; charset=utf-8
   })
 }
 
-test('a Vercel deployment never sends MCP requests through a proxy; development may', async () => {
-  const sent: unknown[] = []
-  const send = async (_url: unknown, options?: { dispatcher?: unknown }) => { sent.push(options?.dispatcher); return new Response('ok') as never }
-  const resolve = async () => [{ address: '8.8.8.8' }]
-  for (const env of [{ VERCEL: '1' }, { VERCEL_ENV: 'production' }]) {
-    const vercel = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve, send: send as never, proxy: 'http://proxy.dev:8080', env })
-    try { await assert.rejects(vercel.fetch('https://mcp.acme.dev/rpc'), /mcpProxyNotAllowed/) } finally { await vercel.close() }
+const proxyDeniedEnvironments: [string, Readonly<Record<string, string | undefined>>][] = [
+  ['Vercel production', { VERCEL: '1', VERCEL_ENV: 'production', NODE_ENV: 'production' }],
+  ['Cloudflare production', { MIKKA_DEPLOYMENT_STAGE: 'production', MIKKA_DEPLOYMENT_ENVIRONMENT: 'production', NODE_ENV: 'production', NITRO_PRESET: 'node-server' }],
+  ['ordinary Node production', { NODE_ENV: 'production' }],
+  ['preview', { MIKKA_DEPLOYMENT_STAGE: 'preview', NODE_ENV: 'production' }],
+  ['an unlabelled runtime', {}],
+]
+
+for (const [name, env] of proxyDeniedEnvironments) {
+  test(`MCP proxy use is refused before sending in ${name}`, async () => {
+    let sent = 0
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => [{ address: '8.8.8.8' }],
+      send: async () => { sent++; return new Response('must not send') as never },
+      proxy: 'http://proxy.dev:8080', env,
+    })
+    try { await assert.rejects(transport.fetch('https://mcp.acme.dev/rpc'), /mcpProxyNotAllowed/) }
+    finally { await transport.close() }
+    assert.equal(sent, 0)
+  })
+}
+
+test('MCP proxy use fails closed on an invalid deployment stage', async () => {
+  let sent = 0
+  const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve: async () => [{ address: '8.8.8.8' }],
+    send: async () => { sent++; return new Response('must not send') as never },
+    proxy: 'http://proxy.dev:8080', env: { MIKKA_DEPLOYMENT_STAGE: 'prod' },
+  })
+  try { await assert.rejects(transport.fetch('https://mcp.acme.dev/rpc'), /MIKKA_DEPLOYMENT_STAGE_INVALID/) }
+  finally { await transport.close() }
+  assert.equal(sent, 0)
+})
+
+test('explicit development deployment stages may use an MCP proxy; production without one still sends directly', async () => {
+  let sent = 0
+  const send = async (_url: unknown, options?: { dispatcher?: unknown; redirect?: string }) => {
+    sent++
+    assert.ok(options?.dispatcher)
+    assert.equal(options?.redirect, 'error')
+    return new Response('ok') as never
   }
-  assert.equal(sent.length, 0)
-  const deployed = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve, send: send as never, proxy: '', env: { VERCEL: '1' } })
-  const development = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve, send: send as never, proxy: 'http://proxy.dev:8080', env: {} })
+  const resolve = async () => [{ address: '8.8.8.8' }]
+  const direct = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve, send: send as never, proxy: '', env: { MIKKA_DEPLOYMENT_STAGE: 'production', NODE_ENV: 'production' },
+  })
+  const development = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve, send: send as never, proxy: 'http://proxy.dev:8080', env: { MIKKA_DEPLOYMENT_STAGE: 'development' },
+  })
+  const legacyDevelopment = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve, send: send as never, proxy: 'http://proxy.dev:8080', env: { MIKKA_DEPLOYMENT_ENVIRONMENT: 'development' },
+  })
   try {
-    assert.equal(await (await deployed.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
+    assert.equal(await (await direct.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
     assert.equal(await (await development.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
-  } finally { await deployed.close(); await development.close() }
-  assert.equal(sent.length, 2)
+    assert.equal(await (await legacyDevelopment.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
+  } finally { await direct.close(); await development.close(); await legacyDevelopment.close() }
+  assert.equal(sent, 3)
+})
+
+test('MCP transport uses the current routing policy across reused requests', async t => {
+  const servers: ReturnType<typeof createServer>[] = []
+  const listen = async (server: ReturnType<typeof createServer>) => {
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    return (server.address() as AddressInfo).port
+  }
+  const target = (route: string) => listen(createServer((_request, response) => response.end(route)))
+  const directPort = await target('direct')
+  const proxy = async (route: string) => {
+    const targetPort = await target(route)
+    const server = createServer()
+    server.on('connect', (_request, socket, head) => {
+      // Each fixture proxy tunnels only to its own loopback target. The target's
+      // response identifies the actual route, including reuse of an old tunnel.
+      const upstream = connect(targetPort, '127.0.0.1', () => {
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length) upstream.write(head)
+        upstream.pipe(socket).pipe(upstream)
+      })
+      socket.on('error', () => upstream.destroy())
+      upstream.on('error', () => socket.destroy())
+      socket.on('close', () => upstream.destroy())
+    })
+    return `http://127.0.0.1:${await listen(server)}`
+  }
+  const proxyA = await proxy('proxy-a'), proxyB = await proxy('proxy-b')
+  const development = { MIKKA_DEPLOYMENT_STAGE: 'development' }
+  const cases = [
+    { name: 'changed proxy', initialProxy: proxyA, nextProxy: proxyB, env: development, expected: 'proxy-b' },
+    ...[...proxyDeniedEnvironments, ['invalid stage', { MIKKA_DEPLOYMENT_STAGE: 'prod' }] as const].map(([name, env]) => ({
+      name: `proxy removed in ${name}`, initialProxy: proxyA, nextProxy: '', env, expected: 'direct',
+    })),
+    { name: 'proxy enabled', initialProxy: '', nextProxy: proxyA, env: development, expected: 'proxy-a' },
+  ]
+  try {
+    for (const row of cases) await t.test(row.name, async () => {
+      const options = {
+        resolve: async () => [{ address: '8.8.8.8' }], proxy: row.initialProxy,
+        env: development as Readonly<Record<string, string | undefined>>,
+        // Keep the policy URL/resolver stable, then exercise its actual dispatcher
+        // against a controlled HTTP fixture. This fixture covers routing only.
+        send: async (_url: unknown, init: unknown) => {
+          const { fetch: send } = await import('undici')
+          return send(`http://127.0.0.1:${directPort}/rpc`, init as Parameters<typeof send>[1])
+        },
+      }
+      const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), options)
+      try {
+        const read = async () => (await transport.fetch('https://mcp.acme.dev/rpc')).text()
+        assert.equal(await read(), row.initialProxy ? 'proxy-a' : 'direct')
+        options.proxy = row.nextProxy
+        options.env = row.env
+        assert.equal(await read(), row.expected)
+        assert.equal(await read(), row.expected)
+        // A cached allowed route cannot bypass a later policy refusal.
+        options.proxy = proxyB
+        options.env = { MIKKA_DEPLOYMENT_STAGE: 'production' }
+        await assert.rejects(read(), /mcpProxyNotAllowed/)
+      } finally { await transport.close() }
+    })
+  } finally {
+    await Promise.all(servers.map(server => new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve())
+      server.closeAllConnections()
+    })))
+  }
+})
+
+test('MCP transport keeps the one megabyte response cap', async () => {
+  for (const [size, allowed] of [[1_000_000, true], [1_000_001, false]] as const) {
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => [{ address: '8.8.8.8' }], proxy: '', env: { MIKKA_DEPLOYMENT_STAGE: 'production' },
+      send: async () => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(new Uint8Array(600_000))
+        controller.enqueue(new Uint8Array(size - 600_000))
+        controller.close()
+      } })) as never,
+    })
+    try {
+      const response = await transport.fetch('https://mcp.acme.dev/rpc')
+      if (allowed) assert.equal((await response.text()).length, size)
+      else await assert.rejects(response.text(), /mcpResponseTooLarge/)
+    } finally { await transport.close() }
+  }
+})
+
+test('MCP DNS policy rejects private or mixed IPv4/IPv6 answers before sending and accepts public answers', async () => {
+  const deniedAnswers: [string, { address: string }[]][] = [
+    ['empty', []],
+    ['private IPv4', [{ address: '10.0.0.1' }]],
+    ['loopback IPv4', [{ address: '127.0.0.1' }]],
+    ['non-global IPv6', [{ address: 'fd00::1' }]],
+    ['documentation IPv6', [{ address: '2001:db8::1' }]],
+    ['mixed public IPv4 and private IPv4', [{ address: '8.8.8.8' }, { address: '192.168.1.1' }]],
+    ['mixed public IPv6 and private IPv4', [{ address: '2606:4700:4700::1111' }, { address: '172.16.0.1' }]],
+  ]
+  for (const [name, answers] of deniedAnswers) {
+    let sent = 0
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => answers,
+      send: async () => { sent++; return new Response('must not send') as never }, proxy: '',
+      env: { MIKKA_DEPLOYMENT_STAGE: 'production' },
+    })
+    try { await assert.rejects(transport.fetch('https://mcp.acme.dev/rpc'), /mcpPrivateAddress/, name) }
+    finally { await transport.close() }
+    assert.equal(sent, 0, name)
+  }
+  for (const answers of [[{ address: '8.8.8.8' }], [{ address: '2606:4700:4700::1111' }], [{ address: '2606:4700:4700::1111' }, { address: '8.8.8.8' }]]) {
+    let sent = 0
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => answers,
+      send: async () => { sent++; return new Response('ok') as never }, proxy: '',
+      env: { MIKKA_DEPLOYMENT_STAGE: 'production' },
+    })
+    try { assert.equal(await (await transport.fetch('https://mcp.acme.dev/rpc')).text(), 'ok') }
+    finally { await transport.close() }
+    assert.equal(sent, 1)
+  }
 })

@@ -52,6 +52,8 @@ const fixtureModules = new Map([
   ...fixtureEntries(['@hosted/core/components/posthog-analytics', '@hosted/features/observability/posthog-analytics', '@hosted/shared/observability/posthog-analytics'], 'export const PostHogAnalytics = () => null;'),
   ...fixtureEntries(['@hosted/core/components/plugins/github-settings', '@hosted/features/plugins/github-settings'], `import { createElement, useLayoutEffect } from 'react'; export const GitHubSettings = () => { useLayoutEffect(() => { ${stateAccess}.githubMounts++; }, []); return createElement('div', { 'data-github-handoff': true }); };`),
   ['@/lib/posthog-config', 'export const posthogConfig = { token: "" };'],
+  ['@/lib/coordinator/chat-read-client', 'export {};'],
+  ['@hosted/routes/page-loaders', 'export const loadCoordinator = async () => null;'],
   ['@/lib/auth-client', `export const authClient = { $store: { atoms: { session: { subscribe: listener => ${stateAccess}.subscribe(listener) } } } }; export const cloudAuthClient = authClient; export const endSession = async () => ({ error: null });`],
   ['@/lib/swr/persistent-cache', `export const clearPersistentReadCaches = async () => { ${stateAccess}.cacheClears++; }; export class PersistentReadCache extends Map {} export const readCacheShareNamespace = () => null;`],
 ])

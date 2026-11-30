@@ -109,6 +109,10 @@ reviewed `mikka-hosted-ui` commit. Legacy 1.x `apps/mobile/**`,
 `mobile-update.yml`, `mobile-native.yml`, and `mobile-screenshots.yml` were
 deleted on 2026-11-25.
 
+## Schema drift report
+
+`schema-drift-report.yml` is a phase-0 non-required reporting lane for migration/schema drift. On relevant pushes and pull requests it starts two disposable PostgreSQL 18 services, applies the unchanged hand-written migration inventory through `scripts/migrate.mjs`, compares the resulting tables, columns, defaults, indexes and constraints with `lib/db/schema.ts`, and uploads `artifacts/schema-drift-report.json`. The checked-in `docs/schema-drift/ratchet-baseline.json` makes newly introduced differences attributable in the report; phase 0 does not fail on old debt or on new entries. `scripts/schema-drift-report.mjs --fail-on-new` is the later enforcement switch. This lane does not change `pnpm build`, migration ownership, or the required `CI OK` aggregate.
+
 ## Draft pull requests
 
 `pr-acceptance.yml` separately checks the PR's `## Acceptance` declaration on
