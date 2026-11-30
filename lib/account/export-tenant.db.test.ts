@@ -29,12 +29,14 @@ test('account export follows live tenant authority: revocation removes team cont
     fetched.push(key)
     if (!bytes) { response.writeHead(404).end(); return }
     response.writeHead(200)
-    // Serve in two parts with an async gate in the middle, so a test can perform
-    // a real revocation while the object bytes are in flight.
-    const half = Math.max(1, Math.floor(bytes.length / 2))
-    response.write(bytes.subarray(0, half), async () => {
-      try { await onServe?.(key, half) } finally {
-        response.end(bytes.subarray(half))
+    // Serve with an async gate before the export reader's 1 MiB recheck
+    // boundary, so a test can commit a real revocation while the object bytes
+    // are in flight: no further byte reaches the consumer until the gate's
+    // work has committed, which makes the next recheck deterministic.
+    const gate = Math.min(512 * 1024, bytes.length)
+    response.write(bytes.subarray(0, gate), async () => {
+      try { await onServe?.(key, gate) } finally {
+        response.end(bytes.subarray(gate))
       }
     })
   })
@@ -46,7 +48,6 @@ test('account export follows live tenant authority: revocation removes team cont
     return response.body
   } } })
   const exportModule = await import('./export')
-  const filesModule = await import('./export-files')
   const { pool } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
   t.after(async () => {
@@ -66,9 +67,7 @@ test('account export follows live tenant authority: revocation removes team cont
   // materializing reader, the fixed run the streaming one. Assertions never change.
   const runExport = async (userId: string): Promise<{ text: string; json: Record<string, never> | null }> => {
     const options = { database, signal: new AbortController().signal, assertCurrent: async () => {} }
-    const data = await exportModule.buildAccountExport(userId)
-    const files = await filesModule.accountExportFiles(userId, database)
-    const text = await new Response(filesModule.accountExportBody(data, files, userId, options)).text()
+    const text = await new Response(exportModule.streamAccountExport(userId, new Date(), options)).text()
     try { return { text, json: JSON.parse(text) } } catch { return { text, json: null } }
   }
 
