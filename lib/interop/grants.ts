@@ -151,7 +151,16 @@ async function withGrantWrite<T>(manager: Manager, resource: Target, source: Gra
 
           await db.execute(sql`select set_config('mikka.acl_actor',${manager.userId},true),set_config('mikka.acl_source',${source},true)`)
           return write()
-        }))
+        }), {
+          async authorizeCommit(app) {
+            // The row lease pins revocation and rotation. Expiry still advances during the write.
+            const { rows } = await app.query(`select 1 from personal_access_tokens
+              where id=$1::uuid and "userId"=$2 and "workspaceId"=$3::uuid
+              and ("expiresAt" is null or "expiresAt">clock_timestamp())`,
+            [credential.tokenId, manager.userId, resource.workspaceId])
+            if (!rows.length) notFound()
+          },
+        })
       } finally {
         await membership.close()
       }
