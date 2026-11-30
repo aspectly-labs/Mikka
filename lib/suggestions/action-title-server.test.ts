@@ -25,6 +25,21 @@ test('an allowed action-title route uses the managed title alias',async()=>{
   assert.equal(generateText.mock.callCount(),1)
   assert.deepEqual(writes,[{actionTitle:'Review the change'}])
 })
+
+test('a provider failure logs safe diagnostics and preserves the original title', async t => {
+  const log = t.mock.method(console, 'error', () => {})
+  generateText.mock.mockImplementationOnce(async () => {
+    throw Object.assign(new Error('Synthetic suggestion excerpt from the provider'), { code: 'provider_unavailable' })
+  })
+
+  await writeActionTitles('owner', items)
+  assert.equal(generateText.mock.callCount(), 1)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ['Action titles failed', { 'error.type': 'Error', 'mikka.error.code': 'provider_unavailable' }],
+  ])
+})
+
 test('a denied action-title route cannot generate or update titles',async t=>{
   t.mock.method(console,'error',()=>{});allowed=false
   await writeActionTitles('owner',items)
