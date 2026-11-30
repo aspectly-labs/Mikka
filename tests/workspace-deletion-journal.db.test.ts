@@ -459,4 +459,34 @@ test(`workspace deletion journal: ${shared ? 'same database, separate pools' : '
     assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
     assert.equal((await job(fixture.workspaceId)).stage, 'completed')
   })
+
+  await t.test('ACL backfill skips a frozen Project and still registers an active Workspace', async () => {
+    const frozen = await seed('backfill-frozen')
+    const active = await seed('backfill-active')
+    const fn = `workspace_backfill_fail_${randomUUID().replaceAll('-', '')}`
+    await ws.query(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated_workspace_failure'; END $$`)
+    await ws.query(`CREATE TRIGGER ${fn} BEFORE DELETE ON mikka_workspaces FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+    try {
+      await assert.rejects(general.deleteWorkspaceData(frozen.admin, frozen.workspaceId, frozen.name),
+        (error: unknown) => String((error as { cause?: unknown }).cause).includes('simulated_workspace_failure'))
+    } finally {
+      await ws.query(`DROP TRIGGER IF EXISTS ${fn} ON mikka_workspaces`)
+      await ws.query(`DROP FUNCTION IF EXISTS ${fn}()`)
+    }
+    const before = await job(frozen.workspaceId)
+    assert.equal(before.stage, 'main_deleted')
+    const barrier = (await ws.query('SELECT * FROM account_deletion_workspace_guards WHERE "workspaceId"=$1', [frozen.workspaceId])).rows[0]
+    const project = (await ws.query('SELECT * FROM workspace_projects WHERE id=$1', [frozen.projectId])).rows[0]
+    const { backfillProjectResourceAccess } = await import('../scripts/resource-acl-backfill.mjs')
+    await backfillProjectResourceAccess(app, ws)
+    assert.equal(await count(app, 'resource_access_policies where kind=$1 and id=$2', ['project', frozen.projectId]), 0)
+    assert.equal(await count(app, 'resource_access_policies where kind=$1 and id=$2 and "workspaceId"=$3', ['project', active.projectId, active.workspaceId]), 1)
+    assert.deepEqual(await job(frozen.workspaceId), before, 'backfill must not consume the journal')
+    assert.deepEqual((await ws.query('SELECT * FROM account_deletion_workspace_guards WHERE "workspaceId"=$1', [frozen.workspaceId])).rows[0], barrier)
+    assert.deepEqual((await ws.query('SELECT * FROM workspace_projects WHERE id=$1', [frozen.projectId])).rows[0], project)
+    await assert.rejects(ws.query('UPDATE workspace_projects SET "workspaceId"=NULL WHERE id=$1', [frozen.projectId]), /account_deletion_pending/)
+    const resumed = await general.resumeWorkspaceDeletion(before.id)
+    assert.equal(resumed.deleted.projects, 1)
+    assert.equal((await job(frozen.workspaceId)).stage, 'completed')
+  })
 })
