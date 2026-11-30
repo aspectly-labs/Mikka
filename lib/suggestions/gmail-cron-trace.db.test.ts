@@ -82,7 +82,7 @@ test('authenticated Gmail backfill retains closed decision failures on the Cron 
     const result = await response.json()
     assert.deepEqual(result.failed, { gmail: 1 })
     assert.doesNotMatch(JSON.stringify(result), /gmail_ingest_|decision_unavailable|invalid_response/)
-    const state = await pool.query<{ reconciledAt: Date | null; stored: number }>(
+    const state: { rows: { reconciledAt: Date | null; stored: number }[] } = await pool.query(
       `SELECT "reconciledAt", (SELECT count(*)::int FROM suggestions WHERE "userId"=$1) AS stored
         FROM suggestion_trigger_checks WHERE "userId"=$1`, [userId])
     assert.deepEqual(state.rows, [{ reconciledAt: null, stored: 0 }])
