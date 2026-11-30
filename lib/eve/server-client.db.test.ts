@@ -14,7 +14,6 @@ const valid = disposableDatabase() && process.env.E2E_DATABASE_URL === process.e
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Eve HTTP deadline tests require matching isolated loopback _e2e databases')
 
 type Scope = { ownerId: string; botId: string; workspaceId: string; surface: 'web' }
-type DesiredSend = (scope: Scope, eventId: string, options: { signal?: AbortSignal; deadline?: number }) => Promise<unknown>
 
 test('sendEveEvent cancellation and absolute deadline cover stalled headers and body', { skip: !valid, timeout: 20_000 }, async t => {
   const priorSecret = process.env.BETTER_AUTH_SECRET
@@ -41,10 +40,21 @@ test('sendEveEvent cancellation and absolute deadline cover stalled headers and 
   })
 
   let stall: 'headers' | 'body' | '401' | '403' = 'headers'
+  let recordRequest: ((at: number) => void) | undefined
+  let recordBodyRead: ((at: number) => void) | undefined
+  const readJson = Response.prototype.json
+  // Observe the real fetch response entering its body read before aborting it.
+  t.mock.method(Response.prototype, 'json', function (this: Response) {
+    const result = readJson.call(this)
+    recordBodyRead?.(Date.now())
+    return result
+  })
+
   const sockets = new Set<Socket>()
   const requests: string[] = []
   const server: Server = createServer((request, response) => {
     requests.push(request.url ?? '')
+    recordRequest?.(Date.now())
     if (stall === '401' || stall === '403') {
       response.writeHead(Number(stall), { 'content-type': 'application/json' })
       response.end(JSON.stringify({ error: 'synthetic denial' }))
@@ -70,27 +80,49 @@ test('sendEveEvent cancellation and absolute deadline cover stalled headers and 
 
   const { sendEveEvent } = await import('./server-client')
   const { assertEveScope } = await import('./scope')
-  const send = sendEveEvent as unknown as DesiredSend
   const scope: Scope = { ownerId, botId, workspaceId, surface: 'web' }
-  await assertEveScope(scope) // warm isolated PG scope validation; probes measure transport cleanup
+  await assertEveScope(scope)
 
   async function expectSettled(mode: 'headers' | 'body', cancellation: 'caller' | 'deadline') {
     stall = mode
+    const probe = `${mode}/${cancellation}`
+    const requestCount = requests.length
+    const received = Promise.withResolvers<number>()
+    const readingBody = Promise.withResolvers<number>()
+    recordRequest = received.resolve
+    recordBodyRead = readingBody.resolve
+    const ready = mode === 'headers'
+      ? received.promise
+      : Promise.all([received.promise, readingBody.promise]).then(([, at]) => at)
+
     const controller = new AbortController()
-    const started = Date.now()
-    const options = cancellation === 'caller'
-      ? { signal: controller.signal, deadline: started + 10_000 }
-      : { signal: controller.signal, deadline: started + 120 }
-    const controlAt = cancellation === 'caller' ? started + 100 : options.deadline
-    let outcome: 'pending' | 'resolved' | Error = 'pending'
-    const promise = send(scope, randomUUID(), options)
-    promise.then(() => { outcome = 'resolved' }, error => { outcome = error instanceof Error ? error : new Error(String(error)) })
-    if (cancellation === 'caller') setTimeout(() => controller.abort(), 100).unref()
-    const limit = started + 1_500
-    while (outcome === 'pending' && Date.now() < limit) await delay(10)
-    assert.notEqual(outcome, 'pending', `${mode}/${cancellation} delivery is still in flight after its cancellation`)
-    assert.notEqual(outcome, 'resolved', `${mode}/${cancellation} delivery cannot succeed while the server stalls`)
-    assert.ok(Date.now() - controlAt < 1_000, `${mode}/${cancellation} cleanup exceeded the approved one-second tolerance`)
+    // Leave room for the real PG checks and loopback connection on loaded CI
+    // runners. The absolute budget still starts before either operation.
+    const deadline = Date.now() + (cancellation === 'caller' ? 10_000 : 1_000)
+    const settled = sendEveEvent(scope, randomUUID(), { signal: controller.signal, deadline }).then(
+      () => ({ name: 'resolved', at: Date.now() }),
+      (error: unknown) => ({ name: error instanceof Error ? error.name : 'non-Error rejection', at: Date.now() }),
+    )
+    const readyAt = await Promise.race([
+      ready,
+      settled.then(({ name }) => assert.fail(`${probe} settled as ${name} before reaching its stall`)),
+    ])
+    assert.ok(readyAt < deadline, `${probe} must reach its stall before the deadline`)
+    recordRequest = undefined
+    recordBodyRead = undefined
+
+    const controlAt = cancellation === 'caller' ? Date.now() : deadline
+    if (cancellation === 'caller') controller.abort()
+    const result = await Promise.race([
+      settled,
+      delay(Math.max(0, controlAt + 1_000 - Date.now()), undefined, { ref: false }),
+    ])
+    assert.ok(result, `${probe} delivery is still in flight after its cancellation`)
+    assert.equal(result.name, cancellation === 'caller' ? 'AbortError' : 'TimeoutError', probe)
+    // Account for wall clock and timer rounding while rejecting early expiry.
+    assert.ok(result.at >= controlAt - 20 && result.at < controlAt + 1_000,
+      `${probe} settled ${result.at - controlAt}ms from cancellation`)
+    assert.equal(requests.length, requestCount + 1, `${probe} must reach the real server exactly once`)
   }
 
   await expectSettled('headers', 'caller')
@@ -99,7 +131,9 @@ test('sendEveEvent cancellation and absolute deadline cover stalled headers and 
   await expectSettled('body', 'deadline')
   for (const status of ['401', '403'] as const) {
     stall = status
-    await assert.rejects(send(scope, randomUUID(), { deadline: Date.now() + 2_000 }), /coordinatorUnavailable/)
+    const requestCount = requests.length
+    await assert.rejects(sendEveEvent(scope, randomUUID(), { deadline: Date.now() + 2_000 }), /coordinatorUnavailable/)
+    assert.equal(requests.length, requestCount + 1, `HTTP ${status} must reach the real server exactly once`)
   }
   assert.equal(requests.length, 6, 'each probe reached the real HTTP server once; 401/403 and stalls have no hidden retry layer')
 })
