@@ -274,7 +274,7 @@ test('product writes run without approval: one durable replay record and the exi
               lookup: async () => { lookups++; return null },
             }
             const guard = async (_tx: unknown, signal: AbortSignal) => ({ signal, check: async () => {}, close: async () => {} })
-            const service = createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}) })
+            const service = createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}) })
             const first = await service.writeFromRun(input, intentKey) as { actionId: string; error: string }
             assert.equal(first.error, 'operationUncertain')
             assert.equal(sends, 1)
