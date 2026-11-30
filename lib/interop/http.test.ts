@@ -35,7 +35,7 @@ function streamedRequest(total: number, options: { headers?: Record<string, stri
   })
   const request = new Request('https://interop.example.invalid/api/v1/test', {
     method: 'POST', body: stream, duplex: 'half', headers: options.headers,
-  })
+  } as RequestInit)
   return { request, stats }
 }
 
@@ -56,12 +56,12 @@ function byteStreamRequest(bytes: Buffer, options: { headers?: Record<string, st
   })
   const request = new Request('https://interop.example.invalid/api/v1/test', {
     method: 'POST', body: stream, duplex: 'half', headers: options.headers,
-  })
+  } as RequestInit)
   return { request, stats }
 }
 
 function jsonRequest(text: string | Buffer, headers: Record<string, string> = {}) {
-  return new Request('https://interop.example.invalid/api/v1/test', { method: 'POST', body: text, headers })
+  return new Request('https://interop.example.invalid/api/v1/test', { method: 'POST', body: text as BodyInit, headers })
 }
 
 async function invalid(request: Request) {
@@ -104,14 +104,14 @@ test('interopBody measures the limit in bytes, not UTF-16 units', async () => {
   assert.ok(text.length <= LIMIT, `fixture is under the UTF-16 limit (${text.length})`)
   const { request, stats } = byteStreamRequest(Buffer.from(text, 'utf8'))
   await invalid(request)
-  assert.ok(stats.pulled <= LIMIT + 2 * CHUNK, `pulled ${stats.pulled} of ${bytes.length}`)
+  assert.ok(stats.pulled <= LIMIT + 2 * CHUNK, `pulled ${stats.pulled} of ${bytes} bytes`)
 })
 
 test('interopBody rejects a body that dies mid-stream, empty input and non-object JSON', async () => {
   const died = new ReadableStream<Uint8Array>({
     pull(controller) { controller.enqueue(Buffer.alloc(16, 0x61)); controller.error(new Error('connection reset')) },
   })
-  await invalid(new Request('https://interop.example.invalid/api/v1/test', { method: 'POST', body: died, duplex: 'half' }))
+  await invalid(new Request('https://interop.example.invalid/api/v1/test', { method: 'POST', body: died, duplex: 'half' } as RequestInit))
   await invalid(jsonRequest(''))
   await invalid(jsonRequest('not json'))
   await invalid(jsonRequest('[1,2]'))
