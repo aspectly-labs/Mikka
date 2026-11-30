@@ -31,7 +31,7 @@ export async function retireArtifactObject(userId: string, storageKey: string,
       }
       await db.execute(sql`DELETE FROM account_storage_retirements WHERE ${key}`)
       return true
-    })
+    }, reconcileSignal ? () => false : undefined)
   } catch {
     console.warn('artifact_object_cleanup_failed')
     return false

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { dbUrl, seedAgent, seedBot, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { enterprisePrincipal } from '../lib/enterprise/principal'
 
@@ -14,6 +15,7 @@ let selectedWorkspace: string | undefined
 mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: (key: string) => key === 'mikka-workspace' && selectedWorkspace ? { value: selectedWorkspace } : undefined }) } })
 const removed: string[] = []
 let failRemoval = false
+let holdRemoval: ((signal: AbortSignal) => Promise<void>) | undefined
 mock.module(new URL('../lib/mobile-api.ts', import.meta.url).href, { namedExports: {
   mobileUser: async () => caller ? { ...caller, name: 'Artifact fixture', email: `${caller.id}@example.invalid`, image: null, [enterprisePrincipal]: { kind: 'session', sessionId: 'artifact-delete-fixture' } } : null,
   writeAllowed: () => true,
@@ -21,7 +23,11 @@ mock.module(new URL('../lib/mobile-api.ts', import.meta.url).href, { namedExport
   forbiddenOrigin: () => Response.json({ error: 'originNotAllowed' }, { status: 403 }),
 } })
 mock.module(new URL('../lib/artifacts/storage.ts', import.meta.url).href, { namedExports: {
-  deleteArtifactObject: async (key: string) => { if (failRemoval) throw new Error('storage down'); removed.push(key) },
+  deleteArtifactObject: async (key: string, signal: AbortSignal) => {
+    if (failRemoval) throw new Error('storage down')
+    await holdRemoval?.(signal)
+    removed.push(key)
+  },
 } })
 
 mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => 'en', getTranslations: async () => Object.assign((code: string) => code, { has: () => true }) } })
@@ -135,6 +141,62 @@ test('only the owner deletes an artifact; anything else is 404', { skip: !dbUrl 
     try { assert.equal((await send(another)).status, 204) } finally { failRemoval = false }
     assert.deepEqual(await sweepArtifactRetirements(), { scanned: 1, removed: 1 })
     assert.ok(removed.includes(`${owner}/${another}/v2.md`))
+    assert.equal(removed.includes(key), false)
+  })
+
+  await t.test('an in-progress account deletion fence does not stall another account’s artifact', async () => {
+    const { sweepArtifactRetirements } = await import('../lib/artifacts/retirement')
+    const nextOwner = await person()
+    const nextHome = await seedWorkspace(pool, nextOwner, [{ userId: nextOwner, role: 'admin' }])
+    const busyId = await artifact(owner, home.id), nextId = await artifact(nextOwner, nextHome.id)
+    const busyKey = `${owner}/${busyId}/v2.md`, nextKey = `${nextOwner}/${nextId}/v2.md`
+    failRemoval = true
+    try {
+      caller = { id: owner }
+      assert.equal((await send(busyId)).status, 204)
+      caller = { id: nextOwner }
+      selectedWorkspace = nextHome.id
+      assert.equal((await send(nextId)).status, 204)
+    } finally { failRemoval = false; selectedWorkspace = home.id }
+    await pool.query(`UPDATE account_storage_retirements SET "artifactRetryAt"=now()-interval '1 minute'
+      WHERE "userId"=$1 AND "storageKey"=$2`, [owner, busyKey])
+    const erasing = await pool.connect()
+    await erasing.query('BEGIN')
+    await erasing.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`mikka-account-write:${owner}`])
+    const before = removed.length, sweep = sweepArtifactRetirements()
+    let outcome
+    try { outcome = await Promise.race([sweep, delay(1000, 'waiting', { ref: false })]) }
+    finally { await erasing.query('ROLLBACK'); erasing.release(); await sweep }
+    assert.deepEqual(outcome, { scanned: 2, removed: 1 })
+    assert.deepEqual(removed.slice(before), [nextKey])
+    assert.deepEqual(await sweepArtifactRetirements(), { scanned: 1, removed: 1 })
+    assert.deepEqual(removed.slice(before), [nextKey, busyKey])
+  })
+
+  await t.test('a held object request honors cancellation and a concurrent sweep skips its locked key', async () => {
+    const { sweepArtifactRetirements } = await import('../lib/artifacts/retirement')
+    const id = await artifact(owner, home.id), key = `${owner}/${id}/v2.md`
+    caller = { id: owner }
+    failRemoval = true
+    try { assert.equal((await send(id)).status, 204) } finally { failRemoval = false }
+
+    const entered = Promise.withResolvers<void>(), cancel = new AbortController()
+    let attempts = 0
+    holdRemoval = signal => {
+      attempts++
+      entered.resolve()
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
+    const running = sweepArtifactRetirements(cancel.signal)
+    try {
+      assert.equal(await Promise.race([entered.promise, delay(1000, 'not-started', { ref: false })]), undefined)
+      assert.deepEqual(await sweepArtifactRetirements(), { scanned: 1, removed: 0 })
+      assert.equal(attempts, 1)
+      cancel.abort()
+      assert.deepEqual(await Promise.race([running, delay(1000, 'not-cancelled', { ref: false })]), { scanned: 1, removed: 0 })
+    } finally { cancel.abort(); holdRemoval = undefined; await running }
     assert.equal(removed.includes(key), false)
   })
 
