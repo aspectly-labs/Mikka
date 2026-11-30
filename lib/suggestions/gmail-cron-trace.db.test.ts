@@ -82,13 +82,15 @@ test('authenticated Gmail backfill retains closed decision failures on the Cron 
     const result = await response.json()
     assert.deepEqual(result.failed, { gmail: 1 })
     assert.doesNotMatch(JSON.stringify(result), /gmail_ingest_|decision_unavailable|invalid_response/)
-    const { rows: [state] } = await pool.query(`SELECT "reconciledAt", (SELECT count(*)::int FROM suggestions WHERE "userId"=$1) AS stored
-      FROM suggestion_trigger_checks WHERE "userId"=$1`, [userId])
-    assert.deepEqual(state, { reconciledAt: null, stored: 0 })
+    const state = await pool.query<{ reconciledAt: Date | null; stored: number }>(
+      `SELECT "reconciledAt", (SELECT count(*)::int FROM suggestions WHERE "userId"=$1) AS stored
+        FROM suggestion_trigger_checks WHERE "userId"=$1`, [userId])
+    assert.deepEqual(state.rows, [{ reconciledAt: null, stored: 0 }])
     await provider.forceFlush()
     const spans = memory.getFinishedSpans()
     const job = spans.find(span => span.name === 'cron:suggestions-reconcile')
-    assert.equal(job?.attributes[prefix + 'failed_gmail'], 1)
+    assert.ok(job)
+    assert.equal(job.attributes[prefix + 'failed_gmail'], 1)
     observed.push(Object.entries(job.attributes).filter(([key]) => key.startsWith(prefix + 'gmail_ingest_')).sort())
     assert.ok(spans.every(span => !JSON.stringify(span.attributes).includes(privateMarker)))
   }
