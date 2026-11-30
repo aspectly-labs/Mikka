@@ -46,6 +46,15 @@ test('mounted reads and optimistic writes win over late speculative results', as
   }
 })
 
+test('a shell entry left by a paused mounted read does not block speculative recovery', async () => {
+  const cache: Cache = new Map(), key = settingsKeys.issuePrefix()
+  cache.set(key, { _k: key } as never)
+  let reads = 0
+  await prefetchScopedRead(cache, scopedMutate(cache), key, async () => { reads++; return { prefix: 'READ' } })
+  assert.equal(reads, 1)
+  assert.deepEqual(cache.get(key)?.data, { prefix: 'READ' })
+})
+
 test('failed intent reads can be attempted by later user intent and do not loop on their own', async () => {
   const cache: Cache = new Map(), key = settingsKeys.issuePrefix()
   let reads = 0
