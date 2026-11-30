@@ -227,5 +227,191 @@ test('product writes run without approval: one durable replay record and the exi
       assert.equal(ledger.receipt,null)
       assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1',[cancelActionId])).rows[0].status,'running')
     })
+
+    await t.test('service entry matrix preserves unknown writes for every convergent action', async matrix => {
+      const { handleEveProductRequest } = await import('./product-gateway')
+      const actions = ['append_notion_paragraph', 'send_slack_message', 'cancel_calendar_event'] as const
+      const cases = ['no-receipt', 'ambiguous-intent', 'tampered-binding', 'no-readback'] as const
+      const branches = ['E1-executing', 'E2-done-unknown'] as const
+      const actionInput = (action: typeof actions[number]) => action === 'append_notion_paragraph'
+        ? { page_id: randomUUID(), text: 'Matrix paragraph' }
+        : action === 'send_slack_message'
+          ? { channel: 'C12345678', text: 'Matrix message' }
+          : { event_id: `matrix-${randomUUID()}`, send_updates: 'none' as const }
+
+      for (const branch of branches) for (const action of actions) for (const scenario of cases) {
+        await matrix.test(`${branch} × ${action} × ${scenario}`, async () => {
+          const ledgerBefore = Number((await pool.query('SELECT count(*) FROM operation_ledger')).rows[0].count)
+          const runId = randomUUID(), revision = randomUUID(), callId = `matrix-${branch}-${action}-${scenario}`
+          const sessionId = `matrix-session-${runId}`, turnId = `matrix-turn-${action}-${scenario}`
+          const input = actionInput(action), context = { target: action }
+          const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
+          const runSnapshot = makeSnapshot(revision, 1, definition, 'matrix fixture', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
+          await pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,workspace_id,active_version) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,bot_key) DO UPDATE SET workspace_id=EXCLUDED.workspace_id,active_version=EXCLUDED.active_version', [owner, bot, workspace, revision])
+          await pool.query('INSERT INTO agent_kit_versions VALUES($1,$2,$3,$4,$5)', [owner, bot, revision, definition, digest(definition)])
+          await pool.query('INSERT INTO agent_kit_executions VALUES($1,$2,$3,$4,$5,$6)', [owner, bot, runId, 'running', runSnapshot, revision])
+          const call: ApprovalCall = { ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web', sessionId, turnId, callId, executionId: runId, name: action, input }
+          const intentKey = personalWriteCallIntent(runId, callId)
+          const binding = writeBindingSchema.parse({ provider: `matrix-${action}`, accountId: `account-${action}`, version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context),
+            run: { runId, botId: bot, workspaceId: workspace, policyVersion: 'direct', decision: 'allow' } })
+          const native = { ownerId: owner, botId: bot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+          const rowId = randomUUID()
+          const insertPending = async (id: string, key = intentKey, rowBinding = binding) => {
+            await pool.query('INSERT INTO pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) VALUES ($1,$2,$3,$4,$5,$6,$7,\'running\')',
+              [id, owner, action, input, key, rowBinding, context])
+          }
+          if (scenario === 'ambiguous-intent') {
+            await insertPending(rowId)
+            await insertPending(randomUUID(), intentKey.toUpperCase())
+          } else if (scenario === 'tampered-binding') {
+            await insertPending(rowId, intentKey, { ...binding, accountId: `tampered-${action}` })
+          } else if (scenario === 'no-readback') {
+            let sends = 0, lookups = 0
+            const provider: WriteProvider = {
+              name: binding.provider,
+              prepare: async () => ({ accountId: binding.accountId, version: binding.version, context }),
+              execute: async ({ beforeSend }) => { await beforeSend(); sends++; throw new Error('matrix response lost') },
+              lookup: async () => { lookups++; return null },
+            }
+            const guard = async (_tx: unknown, signal: AbortSignal) => ({ signal, check: async () => {}, close: async () => {} })
+            const service = createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}) })
+            const first = await service.writeFromRun(input, intentKey) as { actionId: string; error: string }
+            assert.equal(first.error, 'operationUncertain')
+            assert.equal(sends, 1)
+            const inserted = (await pool.query('SELECT id,"operationBinding" FROM pending_actions WHERE "intentKey"=$1', [intentKey])).rows[0]
+            assert.equal(inserted.id, first.actionId)
+            await pool.query('UPDATE agent_kit_executions SET status=\'failed\' WHERE id=$1', [runId])
+            const record: ApprovalRecord = { callDigest: digest(call), planDigest: digest(['allow', { ...native, accountId: inserted.operationBinding.accountId }]), decision: 'allow', status: branch === 'E1-executing' ? 'executing' : 'done',
+              output: { status: 'running', error: 'operationUncertain', actionId: first.actionId } }
+            const key = digest([owner, sessionId, turnId, callId])
+            await store.prepare(key, record)
+            const bridge = createEveApprovalBridge({ store,
+              recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: (_name, operationContext) => createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), ...(operationContext ?? {}) }) }),
+              run: async () => { throw new Error('matrix recovery must not execute a provider write') },
+            })
+            const response = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
+              authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {}, run: async (_scope, _input, signal) => bridge.execute(call, signal),
+            })
+            assert.equal(response.status, 200)
+            assert.deepEqual(await response.json(), { status: 'running', error: 'operationUncertain', actionId: first.actionId })
+            assert.equal(lookups, 1, 'the no-readback case reaches one provider lookup')
+            assert.equal((await pool.query('SELECT status,receipt FROM operation_ledger WHERE "operationId"=$1', [first.actionId])).rows[0].status, 'executing')
+            assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1', [first.actionId])).rows[0].status, 'running')
+            return
+          } else {
+            // The missing receipt case intentionally leaves no pending row.
+          }
+          const actionId = scenario === 'no-receipt' ? randomUUID() : rowId
+          const output = { status: 'running', error: 'operationUncertain', actionId }
+          const record: ApprovalRecord = { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: branch === 'E1-executing' ? 'executing' : 'done',
+            ...(branch === 'E2-done-unknown' || scenario !== 'no-receipt' ? { output } : {}) }
+          const key = digest([owner, sessionId, turnId, callId])
+          await store.prepare(key, record)
+          const bridge = createEveApprovalBridge({ store,
+            recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: scenario === 'ambiguous-intent'
+              ? (_name, operationContext) => {
+                const provider: WriteProvider = { name: binding.provider, prepare: async () => ({ accountId: binding.accountId, version: binding.version, context }), execute: async () => { throw new Error('matrix provider write must not occur') }, lookup: async () => { throw new Error('matrix provider read must not occur') } }
+                const guard = async (_tx: unknown, leaseSignal: AbortSignal) => ({ signal: leaseSignal, check: async () => {}, close: async () => {} })
+                return createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), ...(operationContext ?? {}) })
+              }
+              : () => ({ readback: async () => { throw new Error('provider read must not occur in this scenario') } }) }),
+            run: async () => { throw new Error('matrix recovery must not execute a provider write') },
+          })
+          const response = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
+            authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {}, run: async (_scope, _input, signal) => bridge.execute(call, signal),
+          })
+          assert.equal(response.status, 200)
+          const actual = await response.json() as Record<string, unknown>
+          assert.equal(actual.error, 'operationUncertain')
+          if (branch === 'E2-done-unknown') assert.equal(actual.actionId, actionId)
+          assert.equal(Number((await pool.query('SELECT count(*) FROM operation_ledger')).rows[0].count), ledgerBefore, 'matrix refusal does not create an operation ledger row')
+        })
+      }
+    })
+
+    await t.test('E3 finish races a running-context read before provider lookup and preserves unknown state', async () => {
+      const { handleEveProductRequest } = await import('./product-gateway')
+      const action = 'append_notion_paragraph' as const
+      const runId = randomUUID(), revision = randomUUID(), callId = `e3-${randomUUID()}`
+      const sessionId = `e3-session-${runId}`, turnId = 'e3-turn'
+      const input = { page_id: randomUUID(), text: 'E3 cancellation paragraph' }, context = { target: 'e3-page' }
+      const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
+      const runSnapshot = makeSnapshot(revision, 1, definition, 'E3 fixture', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
+      await pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,workspace_id,active_version) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,bot_key) DO UPDATE SET workspace_id=EXCLUDED.workspace_id,active_version=EXCLUDED.active_version', [owner, bot, workspace, revision])
+      await pool.query('INSERT INTO agent_kit_versions VALUES($1,$2,$3,$4,$5)', [owner, bot, revision, definition, digest(definition)])
+      await pool.query('INSERT INTO agent_kit_executions VALUES($1,$2,$3,\'running\',$4,$5)', [owner, bot, runId, runSnapshot, revision])
+      const call: ApprovalCall = { ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web', sessionId, turnId, callId, executionId: runId, name: action, input }
+      const intentKey = personalWriteCallIntent(runId, callId)
+      const binding = writeBindingSchema.parse({ provider: 'e3-fixture', accountId: 'e3-account', version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context),
+        run: { runId, botId: bot, workspaceId: workspace, policyVersion: 'direct', decision: 'allow' } })
+      const native = { ownerId: owner, botId: bot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+      let sends = 0, lookupAborts = 0, lateCompletions = 0, lookupStatus: string | undefined
+      let lookupStarted!: () => void
+      const lookupReady = new Promise<void>(resolve => { lookupStarted = resolve })
+      let finishReleased!: () => void
+      const finishDone = new Promise<void>(resolve => { finishReleased = resolve })
+      const contextRead = defer<void>()
+      const receipt = { providerObjectId: 'e3-late-receipt', evidenceDigest: 'd'.repeat(64) }
+      const provider: WriteProvider = {
+        name: binding.provider,
+        prepare: async () => ({ accountId: binding.accountId, version: binding.version, context }),
+        execute: async ({ beforeSend }) => { await beforeSend(); sends++; throw new Error('E3 response lost') },
+        lookup: async ({ signal }) => {
+          lookupStatus = (await pool.query('SELECT status FROM agent_kit_executions WHERE id=$1', [runId])).rows[0].status
+          lookupStarted()
+          return await new Promise< typeof receipt >((_resolve, reject) => {
+            const timer = setTimeout(() => { lateCompletions++; _resolve(receipt) }, 700)
+            const abort = () => { lookupAborts++; clearTimeout(timer); reject(new Error('E3 provider lookup aborted')) }
+            if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true })
+          })
+        },
+      }
+      const guard = async (_tx: unknown, signal: AbortSignal) => ({ signal, check: async () => {}, close: async () => {} })
+      const writer = createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}) })
+      const first = await writer.writeFromRun(input, intentKey) as { actionId: string; error: string }
+      assert.equal(first.error, 'operationUncertain')
+      assert.equal(sends, 1)
+      const approvalKey = digest([owner, sessionId, turnId, callId])
+      await store.prepare(approvalKey, { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: 'done', output: { status: 'running', error: 'operationUncertain', actionId: first.actionId } })
+      const runningRead = async (ownerId: string, actionId: string, signal?: AbortSignal) => {
+        const status = (await pool.query('SELECT status FROM agent_kit_executions WHERE id=$1', [runId])).rows[0].status
+        assert.equal(status, 'running', 'recovery first observes the live execution context')
+        contextRead.resolve()
+        await finishDone
+        return (await createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), signal })).readback(ownerId, actionId)
+      }
+      const bridge = createEveApprovalBridge({ store,
+        recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: (_name, operationContext) => ({ readback: (ownerId, actionId) => runningRead(ownerId, actionId, operationContext?.signal) }) }),
+        run: async () => { throw new Error('E3 recovery must not execute a provider write') },
+      })
+      const executeController = new AbortController()
+      const execute = () => handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', signal: executeController.signal,
+        body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
+        authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {},
+        run: async () => bridge.execute(call, executeController.signal),
+      })
+      const executePromise = execute()
+      await contextRead.promise
+      const finish = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST',
+        body: JSON.stringify({ operation: 'finish', sessionId, turnId, executionId: runId, outcome: 'failed' }) }), {
+        authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {},
+        run: async () => { await pool.query('UPDATE agent_kit_executions SET status=\'failed\' WHERE id=$1', [runId]); finishReleased(); return { status: 'accepted' } },
+      })
+      assert.equal(finish.status, 200)
+      assert.deepEqual(await finish.json(), { status: 'accepted' })
+      await lookupReady
+      assert.equal(lookupStatus, 'failed', 'provider lookup begins only after finish reaches terminal state')
+      executeController.abort()
+      const response = await executePromise
+      assert.equal(response.status, 503)
+      assert.deepEqual(await response.json(), { error: 'failed' })
+      assert.equal(lookupAborts, 1)
+      assert.equal(lateCompletions, 0)
+      assert.equal(sends, 1)
+      const ledger = (await pool.query('SELECT status,receipt FROM operation_ledger WHERE "operationId"=$1', [first.actionId])).rows[0]
+      assert.equal(ledger.status, 'executing')
+      assert.equal(ledger.receipt, null)
+      assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1', [first.actionId])).rows[0].status, 'running')
+    })
   } finally {await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end()}
 })

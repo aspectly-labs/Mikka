@@ -5,6 +5,7 @@ import { writeBindingSchema } from '../operations/write-binding'
 import type { WriteActionName } from '../operations/write-contract'
 import type { WriteRequestContext } from '../operations/write-transaction'
 import { personalWriteCallIntent } from '../operations/write-runtime'
+import { OperationError } from '../operations/write-error'
 import type { ApprovalCall, ApprovalRecord, ApprovalRecoveryResult } from './approval-bridge'
 
 export const EVE_WRITE_RECEIPT_CAPABILITIES = {
@@ -71,7 +72,19 @@ export async function recoverEveApprovedWrite(call: ApprovalCall, record: Approv
   if (!pending) return undefined
   const operations = deps.operations ?? (await import('../operations/write-runtime')).personalWriteRuntime().operations
   const service = operations(call.name as WriteActionName, { signal })
-  const result = await service.readback(call.ownerId, pending.id) as { status?: string; error?: string | null }
+  let result: { status?: string; error?: string | null; actionId?: string; outcome?: unknown }
+  try {
+    result = await service.readback(call.ownerId, pending.id) as typeof result
+  } catch (error) {
+    // An actionId can still point at more than one canonical intent after a
+    // legacy alias migration. Preserve the existing unknown projection while
+    // keeping cancellation, infrastructure and binding errors visible to the
+    // gateway as failures.
+    if (error instanceof OperationError && error.message === 'operationIntentAmbiguous') {
+      return { kind: 'uncertain', output: { status: 'running', error: 'operationUncertain', actionId: pending.id } }
+    }
+    throw error
+  }
   if (result.status === 'running' || result.error === 'operationUncertain' || result.error === 'writeUnconfirmed') {
     return { kind: 'uncertain', output: { status: 'running', error: 'operationUncertain', actionId: pending.id } }
   }
