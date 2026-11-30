@@ -1,17 +1,25 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 
 const maxEventBytes = 4096
+const dedupeWindowMs = 30 * 60_000
+const defaultStateFile = '/tmp/mikka-ops-alert-forwarder-state.json'
 const runbook = 'https://github.com/aspectly-labs/mikka-cloud/blob/main/docs/operations/observability.md'
 
-function slackMessage(body) {
+function parseEvent(body) {
   let event
   try { event = JSON.parse(body) } catch { return null }
   if (event?.version !== 1 || typeof event.id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(event.id)
       || !['firing', 'resolved'].includes(event.state) || typeof event.observedAt !== 'string'
       || !Number.isFinite(Date.parse(event.observedAt))
       || (event.state === 'firing' && !Number.isFinite(event.value))) return null
+  return event
+}
+
+function slackMessage(event) {
   const time = new Date(event.observedAt).toISOString()
   const value = event.state === 'firing' ? ` (value: ${event.value})` : ''
   return {
@@ -21,7 +29,42 @@ function slackMessage(body) {
   }
 }
 
-async function forward(request, webhook, path) {
+async function readState(file) {
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'))
+    return parsed?.version === 1 && parsed.alerts && typeof parsed.alerts === 'object' ? parsed : { version: 1, alerts: {} }
+  } catch { return { version: 1, alerts: {} } }
+}
+
+async function writeState(file, state) {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = `${file}.${randomUUID()}.tmp`
+  await writeFile(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 })
+  await rename(temporary, file)
+}
+
+function duplicate(event, entry, receivedAt) {
+  const observedAt = Date.parse(event.observedAt)
+  if (!entry) return event.state === 'resolved'
+  if (event.state === 'firing') {
+    if (Number.isFinite(Date.parse(entry.lastResolvedAt)) && observedAt < Date.parse(entry.lastResolvedAt)) return true
+    if (!entry.active) return false
+    if (Number.isFinite(Date.parse(entry.activeSince)) && observedAt < Date.parse(entry.activeSince)) return true
+    return Number.isFinite(entry.lastFiringReceivedAt) && receivedAt - entry.lastFiringReceivedAt < dedupeWindowMs
+  }
+  if (!entry.active) return true
+  return Number.isFinite(Date.parse(entry.activeSince)) && observedAt < Date.parse(entry.activeSince)
+}
+
+function record(event, entry, receivedAt) {
+  const observedAt = new Date(event.observedAt).toISOString()
+  if (event.state === 'firing') return { ...entry, active: true,
+    activeSince: entry?.active ? entry.activeSince : observedAt,
+    lastFiringAt: observedAt, lastFiringReceivedAt: receivedAt }
+  return { ...entry, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt }
+}
+
+async function forward(request, webhook, path, stateFile, serialize) {
   if (request.url !== path) return 404
   if (request.method !== 'POST') return 405
   if (request.headers['content-type'] !== 'application/json') return 415
@@ -33,15 +76,22 @@ async function forward(request, webhook, path) {
     if (bytes > maxEventBytes) return 413
     chunks.push(chunk)
   }
-  const message = slackMessage(Buffer.concat(chunks, bytes))
-  if (!message) return 400
-  const response = await fetch(webhook, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(message),
-    signal: AbortSignal.timeout(2000), redirect: 'error',
+  const event = parseEvent(Buffer.concat(chunks, bytes))
+  if (!event) return 400
+  return serialize(async () => {
+    const receivedAt = Date.now(), state = await readState(stateFile), entry = state.alerts[event.id]
+    if (duplicate(event, entry, receivedAt)) return 204
+    const response = await fetch(webhook, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(slackMessage(event)),
+      signal: AbortSignal.timeout(2000), redirect: 'error',
+    })
+    void response.body?.cancel().catch(() => {})
+    // Acknowledge only after Slack accepts the event; the monitor owns retries.
+    if (response.status !== 200) return 502
+    state.alerts[event.id] = record(event, entry, receivedAt)
+    await writeState(stateFile, state)
+    return 204
   })
-  void response.body?.cancel().catch(() => {})
-  // Acknowledge only after Slack accepts the event; the monitor owns retries.
-  return response.status === 200 ? 204 : 502
 }
 
 export async function configureOpsAlertForwarder(env) {
@@ -51,10 +101,18 @@ export async function configureOpsAlertForwarder(env) {
     throw Error('opsAlertSlackWebhookInvalid')
   }
   delete env.OPS_ALERT_SLACK_WEBHOOK_URL
+  const stateFile = env.OPS_ALERT_FORWARDER_STATE_FILE ?? defaultStateFile
+  delete env.OPS_ALERT_FORWARDER_STATE_FILE
   const path = '/ops-alerts/' + randomUUID()
+  let chain = Promise.resolve()
+  const serialize = work => {
+    const result = chain.then(work, work)
+    chain = result.then(() => {}, () => {})
+    return result
+  }
   const server = createServer(async (request, response) => {
     let status
-    try { status = await forward(request, webhook, path) } catch { status = 502 }
+    try { status = await forward(request, webhook, path, stateFile, serialize) } catch { status = 502 }
     response.writeHead(status, { connection: 'close' }).end()
   })
   server.setTimeout(2_500, socket => socket.destroy())
