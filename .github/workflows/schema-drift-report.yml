@@ -78,6 +78,8 @@ jobs:
           node-version: 24
       - name: Run the pure comparison and negative-fixture tests
         run: pnpm test:schema-drift
+      - name: Verify unique NULL semantics against a real PostgreSQL catalog
+        run: node --test scripts/schema-drift-report.pg.test.mjs
       - name: Apply every tracked migration to the isolated targets
         run: node scripts/migrate.mjs
       - name: Produce the machine-readable drift report

@@ -73,16 +73,21 @@ async function introspectDatabase(connectionString, target) {
 
     const constraintRows = (await pool.query(`select c.relname as table_name, con.conname as name, con.contype as kind,
       con.conkey::text as columns, con.confkey::text as foreign_columns, ft.relname as foreign_table,
-      con.confupdtype as on_update, con.confdeltype as on_delete, pg_get_constraintdef(con.oid) as definition
+      con.confupdtype as on_update, con.confdeltype as on_delete, pg_get_constraintdef(con.oid) as definition,
+      ix.indnullsnotdistinct as nulls_not_distinct
       from pg_constraint con join pg_class c on c.oid=con.conrelid join pg_namespace n on n.oid=c.relnamespace
       left join pg_class ft on ft.oid=con.confrelid
+      left join pg_index ix on ix.indexrelid=con.conindid
       where n.nspname='public' and c.relkind='r' order by c.relname,con.conname`)).rows
     for (const row of constraintRows) {
       const table = tables[row.table_name]
       if (!table) continue
       const columns = parsePgArray(row.columns).map(attnum => attributeNames.get(`${row.table_name}:${attnum}`) ?? `#${attnum}`)
       if (row.kind === 'p' || row.kind === 'u') {
-        table.constraints[constraintKey(row.kind, columns)] = { kind: row.kind, name: row.name, columns }
+        table.constraints[constraintKey(row.kind, columns)] = {
+          kind: row.kind, name: row.name, columns,
+          ...(row.kind === 'u' ? { nullsNotDistinct: Boolean(row.nulls_not_distinct) } : {}),
+        }
       } else if (row.kind === 'f') {
         const foreignColumns = parsePgArray(row.foreign_columns).map(attnum => attributeNames.get(`${row.foreign_table}:${attnum}`) ?? `#${attnum}`)
         const key = constraintKey('f', columns, `${row.foreign_table}(${foreignColumns.join(',')})`)

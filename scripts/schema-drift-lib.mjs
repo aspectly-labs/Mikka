@@ -215,6 +215,8 @@ function compareConstraints(expectedTable, actualTable, table, out) {
       for (const property of ['onUpdate', 'onDelete']) {
         if (item[property] !== actual[key][property]) problems.push({ property, expected: item[property], actual: actual[key][property] })
       }
+    } else if (item.kind === 'u' && Boolean(item.nullsNotDistinct) !== Boolean(actual[key].nullsNotDistinct)) {
+      problems.push({ property: 'nullsNotDistinct', expected: Boolean(item.nullsNotDistinct), actual: Boolean(actual[key].nullsNotDistinct) })
     } else if (item.kind === 'c' && normalizePredicate(item.expression) !== normalizePredicate(actual[key].expression)) {
       problems.push({ property: 'expression', expected: item.expression, actual: actual[key].expression })
     }
