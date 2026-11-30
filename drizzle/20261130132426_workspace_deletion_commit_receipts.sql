@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3656 Add nullable workspace deletion receipt columns; existing barrier rows keep NULL and no rows are rewritten, backfilled or deleted.
 -- target: DATABASE_URL
 -- The workspace-side deletion barrier already commits with the Workspace
 -- cleanup. Keep the original deletion counts on that durable receipt so the

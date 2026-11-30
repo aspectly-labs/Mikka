@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3656 Drop only the misplaced guard trigger from the application-owned deletion journal in shared deployments; no rows are rewritten, backfilled or deleted.
 -- target: DATABASE_URL
 -- In a shared/self-hosted database the workspace write barrier must never
 -- fence the application-owned deletion journal itself: its stage updates are
