@@ -7,7 +7,6 @@ export type ReadCacheState = State<unknown, unknown> & { _k?: unknown }
 export const readCacheNamespace = (scope: ReadCacheScope) => JSON.stringify(scope.server
   ? [2, scope.server, scope.userId, scope.workspaceId, scope.build, scope.role]
   : [1, scope.userId, scope.workspaceId, scope.build, scope.role])
-type Restore = (key: string, data: unknown) => Promise<unknown>
 type RevalidateHydratedRead = () => Promise<unknown>
 const activeCaches = new Set<PersistentReadCache>()
 const issueResourceId = (key: unknown): string | undefined => Array.isArray(key) && ['issue', 'issue-activity-versions', 'versions'].includes(key[0]) && typeof key[1] === 'string' ? key[1] : undefined
@@ -26,8 +25,9 @@ export function readAccessFailure(error: unknown): 'session' | 'workspace' | 're
 }
 
 /** SWR still reads synchronously from memory; IndexedDB is only the durable
- * backing. Every startup fetch waits for hydration, then uses the restored
- * cursor. Hydration never overwrites a newer server result or optimistic write. */
+ * backing. Cold reads start in parallel with hydration; readers that need a
+ * restored cursor explicitly wait for it. Hydration never overwrites a newer
+ * server result or optimistic write. */
 export class PersistentReadCache extends Map<string, ReadCacheState> {
   readonly namespace: string | null
   readonly ownerId: string | undefined
@@ -135,7 +135,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
     return super.delete(key)
   }
 
-  async hydrate(restore: Restore): Promise<void> {
+  async hydrate(): Promise<void> {
     if (this.started) return this.hydrated
     this.started = true
     const initial = new Map(this.revisions)
@@ -145,17 +145,23 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
       // a slow database open, rather than letting activation resurrect its scope.
       const values = await this.enqueue(() => this.enabled ? this.storage.activate(this.namespace!, () => this.enabled) : Promise.resolve([]))
       if (!this.enabled) return
+      const { SWRGlobalState } = await import('swr/_internal')
       for (const value of values) {
         const issueId = issueResourceId(value.rawKey)
         if (issueId && this.removedIssues.has(issueId)) { this.delete(value.key); continue }
         if (!this.enabled || !persistentReadKey(value.rawKey) || this.get(value.key)?.data !== undefined || this.revisions.get(value.key) !== initial.get(value.key)) continue
         const data = persistentReadData(value.rawKey, value.data)
         if (data === undefined) continue
-        // Preserve SWR's mounted key/validation bookkeeping; only its data is restored.
+        // A disk restore is not a mutation: it must notify mounted hooks without
+        // touching SWR's mutation timestamps, or a network read that started in
+        // parallel would be discarded as older than the restore.
         this.restoring = true
         try {
-          super.set(value.key, { ...this.get(value.key), _k: value.rawKey })
-          await restore(value.key, data)
+          const previous = this.get(value.key)
+          const next = { ...previous, _k: value.rawKey, data }
+          const state = SWRGlobalState.get(this)
+          if (state) state[5](value.key, next, previous ?? {})
+          else this.set(value.key, next)
         } finally { this.restoring = false }
       }
     } catch {

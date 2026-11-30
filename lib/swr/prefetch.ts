@@ -1,5 +1,5 @@
 import { unstable_serialize, type Cache, type Key, type useSWRConfig } from 'swr'
-import { PersistentReadCache, readAccessFailure, waitForCacheHydration, type ReadCacheState } from './persistent-cache'
+import { PersistentReadCache, readAccessFailure, type ReadCacheState } from './persistent-cache'
 
 type ScopedMutate = ReturnType<typeof useSWRConfig>['mutate']
 const inFlight = new WeakMap<Cache, Map<string, Promise<void>>>()
@@ -8,7 +8,6 @@ const blocksPrefetch = (state: ReadCacheState | undefined) => state?.data !== un
 /** Intent reads belong to the current provider. A mounted/server read or an
  * optimistic write that starts meanwhile always wins over this prefetch. */
 export async function prefetchScopedRead(cache: Cache, mutate: ScopedMutate, key: Key, read: () => Promise<unknown>): Promise<void> {
-  await waitForCacheHydration(cache)
   if (cache instanceof PersistentReadCache && !cache.isEnabled) return
   const id = unstable_serialize(key)
   if (!id || blocksPrefetch(cache.get(id))) return
@@ -19,7 +18,11 @@ export async function prefetchScopedRead(cache: Cache, mutate: ScopedMutate, key
   const requests = pending
   const request = Promise.resolve().then(read).then(async value => {
     if (cache instanceof PersistentReadCache && !cache.isEnabled) return
-    if (!blocksPrefetch(cache.get(id))) {
+    const current = cache.get(id)
+    // A concurrently restored disk snapshot is older than this response, while
+    // fresh mounted/server data or an optimistic write must still win.
+    const restoredSnapshot = cache instanceof PersistentReadCache && current?.data !== undefined && current.isValidating !== true && !cache.hasFreshData(id)
+    if (!blocksPrefetch(current) || restoredSnapshot) {
       const state: ReadCacheState = { _k: key }
       cache.set(id, state)
       await mutate(key, value, { revalidate: false })
