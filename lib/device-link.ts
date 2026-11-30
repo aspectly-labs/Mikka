@@ -202,6 +202,7 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
   const { readUnderDeviceAuthority } = await import('@/lib/db')
   const [work, deviceCommand] = await readUnderDeviceAuthority<[boolean, { id: string; kind: DeviceCommandKind } | null]>(`json_build_array(EXISTS (SELECT 1 FROM agent_runs r WHERE r."deviceId"=$1 AND NOT (r.id = ANY($3::uuid[]))
     AND (r.status = ANY($2::text[]) OR ${takenBackSql('r')})
+    AND (r.status <> 'queued' OR r."deletedAt" IS NULL)
     AND (r."stopRequestedAt" IS NOT NULL OR ${takenBackSql('r')} OR ($4 AND r.status='queued' AND r."deletedAt" IS NULL)
       OR ($5 AND r.status IN ('preparing','running','waiting_input'))
       OR EXISTS (SELECT 1 FROM run_messages m WHERE m."runId"=r.id AND m."deliveredAt" IS NULL AND m.failure IS NULL
