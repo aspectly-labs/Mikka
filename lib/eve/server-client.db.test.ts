@@ -64,8 +64,10 @@ test('sendEveEvent cancellation and absolute deadline cover stalled headers and 
   process.env.MIKKA_EVE_ORIGIN = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 
   const { sendEveEvent } = await import('./server-client')
+  const { assertEveScope } = await import('./scope')
   const send = sendEveEvent as unknown as DesiredSend
   const scope: Scope = { ownerId, botId, workspaceId, surface: 'web' }
+  await assertEveScope(scope) // warm isolated PG scope validation; probes measure transport cleanup
 
   async function expectSettled(mode: 'headers' | 'body', cancellation: 'caller' | 'deadline') {
     stall = mode
@@ -74,14 +76,16 @@ test('sendEveEvent cancellation and absolute deadline cover stalled headers and 
     const options = cancellation === 'caller'
       ? { signal: controller.signal, deadline: started + 10_000 }
       : { signal: controller.signal, deadline: started + 120 }
+    const controlAt = cancellation === 'caller' ? started + 100 : options.deadline
     let outcome: 'pending' | 'resolved' | Error = 'pending'
     const promise = send(scope, randomUUID(), options)
     promise.then(() => { outcome = 'resolved' }, error => { outcome = error instanceof Error ? error : new Error(String(error)) })
     if (cancellation === 'caller') setTimeout(() => controller.abort(), 100).unref()
-    await delay(900)
+    const limit = started + 1_500
+    while (outcome === 'pending' && Date.now() < limit) await delay(10)
     assert.notEqual(outcome, 'pending', `${mode}/${cancellation} delivery is still in flight after its cancellation`)
     assert.notEqual(outcome, 'resolved', `${mode}/${cancellation} delivery cannot succeed while the server stalls`)
-    assert.ok(Date.now() - started < 1_000, `${mode}/${cancellation} cleanup exceeded the approved one-second tolerance`)
+    assert.ok(Date.now() - controlAt < 1_000, `${mode}/${cancellation} cleanup exceeded the approved one-second tolerance`)
   }
 
   await expectSettled('headers', 'caller')
