@@ -97,7 +97,7 @@ const compiled = needsOfficialUi ? null : await build({
     builder.onResolve({ filter: /^@\/apps\/desktop\/src\/renderer\/(?:auth-client|open-settings)$/ }, args => ({ path: args.path.split('/').at(-1), namespace: 'live-fixture' }))
     builder.onResolve({ filter: /^\.\// }, args => {
       const target = resolve(dirname(args.importer), args.path)
-      for (const name of ['offline', 'deep-link-routes', 'auth-form', 'cold-coordinator']) {
+      for (const name of ['offline', 'deep-link-routes', 'auth-form']) {
         if (target !== resolve(official, name)) continue
         return { path: name, namespace: 'live-fixture' }
       }
@@ -106,8 +106,7 @@ const compiled = needsOfficialUi ? null : await build({
       args.path === 'workspace' ? workspaceSource
         : args.path === 'offline' ? 'import { createElement } from "react"; export const Offline = () => createElement("div", { "data-offline": true });'
           : args.path === 'deep-link-routes' ? 'export const SharedArtifactRoute = () => null; export const WorkspaceLinkRoute = () => null;'
-            : args.path === 'cold-coordinator' ? 'export const coldCoordinatorOpen = () => false;'
-              : args.path === 'auth-form' ? 'import { createElement } from "react"; export const AuthForm = () => createElement("div", { "data-auth": true });'
+            : args.path === 'auth-form' ? 'import { createElement } from "react"; export const AuthForm = () => createElement("div", { "data-auth": true });'
               : args.path === 'auth-client' ? 'export const setSession = () => {};'
                 : args.path === 'open-settings' ? 'export const openCurrentPageInBrowser = async () => "desktop";'
                   : fixtureModules.get(args.path) }))
