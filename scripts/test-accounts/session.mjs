@@ -108,7 +108,7 @@ export async function acquireTestAccounts({ database, environment, runId, worker
   async function assertActive() {
     if (closed || closing) fail('LEASE_CLOSED')
     if (lost || performance.now() >= deadline) { lose(); fail('LEASE_LOST') }
-    try { await pool.assertLease(lease) } catch { lose(); fail('LEASE_LOST') }
+    try { await pool.assertLease(lease, { includeSnapshot: false }) } catch { lose(); fail('LEASE_LOST') }
     if (closed || closing) fail('LEASE_CLOSED')
     if (lost || performance.now() >= deadline) { lose(); fail('LEASE_LOST') }
   }

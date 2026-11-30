@@ -185,7 +185,11 @@ async function reauthenticationUnit(scenario, moduleURL) {
     async prepare(value) { assert.deepEqual(value, { pairs: 2 }) }
     async acquire() { return lease }
     async attachSession(value) { assert.equal(value, lease) }
-    async assertLease(value) { assert.equal(value, lease); if (!active) throw new UnitAccountError('LEASE_LOST') }
+    async assertLease(value, options) {
+      assert.equal(value, lease)
+      assert.deepEqual(options, { includeSnapshot: false })
+      if (!active) throw new UnitAccountError('LEASE_LOST')
+    }
     async renew() { return lease }
     async recordResource(value, resource) { assert.equal(value, lease); resources.push(resource) }
     async revokeSessions() { sessions.clear() }

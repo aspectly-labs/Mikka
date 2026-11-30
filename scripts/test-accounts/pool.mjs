@@ -191,8 +191,11 @@ export class TestAccountPool {
     })
   }
 
-  async assertLease(lease) {
-    return this.transaction(async client => this.snapshot(client, await this.current(client, lease, { readOnly: true })), { readOnly: true })
+  async assertLease(lease, { includeSnapshot = true } = {}) {
+    return this.transaction(async client => {
+      const row = await this.current(client, lease, { readOnly: true })
+      if (includeSnapshot) return this.snapshot(client, row)
+    }, { readOnly: true })
   }
 
   async renew(lease, { ttlMs = lease?.ttlMs ?? 90_000 } = {}) {
