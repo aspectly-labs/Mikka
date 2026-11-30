@@ -98,7 +98,16 @@ async function wakeChat(scope: { userId: string; botId: string }, signal?: Abort
   const { sendEveEvent } = await import('../eve/server-client')
   for (const event of events) {
     if (signal?.aborted) return 'deferred' as const
-    await sendEveEvent({ ownerId: scope.userId, botId: scope.botId, workspaceId: event.workspaceId, surface: 'web' }, event.id)
+    try {
+      await sendEveEvent({ ownerId: scope.userId, botId: scope.botId, workspaceId: event.workspaceId, surface: 'web' }, event.id, { signal, deadline })
+    } catch (error) {
+      // A cancelled/expired transport is not a delivery failure of the event:
+      // its durable outbox row is still undelivered and the same eventId is
+      // retried by the existing reconciliation path.
+      const name = error instanceof Error ? error.name : ''
+      if (signal?.aborted || name === 'AbortError' || name === 'TimeoutError') return 'deferred' as const
+      throw error
+    }
   }
   return 'started' as const
 }
