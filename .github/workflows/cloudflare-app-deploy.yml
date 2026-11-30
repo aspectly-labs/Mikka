@@ -14,7 +14,7 @@ on:
         description: Reviewed deployment phase; never compiles product source
         type: choice
         required: true
-        options: [stage-all, stage-verify, stage-worlds, stage-task, stage-eve, stage-litellm, stage-api, stage-web, stage-sessions, production-reserve, production-litellm, production-eve, production-eve-maintenance, production-eve-postgres, production-worlds-prepare, production-api, production-worlds-register, production-web, production-verify, production-migrate-database, production-task, gateway-prepare, gateway-observe, eve-retire, service-stage, service-production, pipeline-stage, pipeline-rollback, pipeline-promote, cloud-services-stage, cloud-services-promote, cloud-services-production]
+        options: [stage-all, stage-verify, stage-worlds, stage-task, stage-eve, stage-eve-trial, stage-litellm, stage-api, stage-web, stage-sessions, production-reserve, production-litellm, production-eve, production-eve-maintenance, production-eve-postgres, production-worlds-prepare, production-api, production-worlds-register, production-web, production-verify, production-migrate-database, production-task, gateway-prepare, gateway-observe, eve-retire, service-stage, service-production, pipeline-stage, pipeline-rollback, pipeline-promote, cloud-services-stage, cloud-services-promote, cloud-services-production]
       database_window:
         description: Existing reviewed database migration window; used only by production-migrate-database
         type: string
@@ -190,7 +190,9 @@ jobs:
           const eve = ['production-eve-postgres', 'production-eve-maintenance'].includes(process.env.MIKKA_DEPLOYMENT_PHASE)
           // A per-service release (service-*) builds from its own request's source.
           const service = process.env.MIKKA_DEPLOYMENT_PHASE.startsWith('service-')
-          const plan = JSON.parse(await readFile('docs/operations/releases/' + (eve ? 'eve-runtime-production.json' : service ? 'service-release.json' : 'hosted-api-staging.json'), 'utf8'))
+          // The isolated Postgres World Eve trial reads its own request and leaves shared staging alone.
+          const trial = process.env.MIKKA_DEPLOYMENT_PHASE === 'stage-eve-trial'
+          const plan = JSON.parse(await readFile('docs/operations/releases/' + (eve ? 'eve-runtime-production.json' : service ? 'service-release.json' : trial ? 'eve-postgres-trial.json' : 'hosted-api-staging.json'), 'utf8'))
           const source = eve ? plan.maintenancePublication.publicSource : plan.publicSource
           assert.match(source, /^[a-f0-9]{40}$/)
           await appendFile(process.env.GITHUB_OUTPUT, 'source=' + source + '\n')
