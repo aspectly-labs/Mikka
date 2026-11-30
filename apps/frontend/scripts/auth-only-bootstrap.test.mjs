@@ -52,6 +52,8 @@ const fixtureModules = new Map([
   ...fixtureEntries(['@hosted/core/components/posthog-analytics', '@hosted/features/observability/posthog-analytics', '@hosted/shared/observability/posthog-analytics'], 'export const PostHogAnalytics = () => null;'),
   ...fixtureEntries(['@hosted/core/components/plugins/github-settings', '@hosted/features/plugins/github-settings'], `import { createElement, useLayoutEffect } from 'react'; export const GitHubSettings = () => { useLayoutEffect(() => { ${stateAccess}.githubMounts++; }, []); return createElement('div', { 'data-github-handoff': true }); };`),
   ['@/lib/posthog-config', 'export const posthogConfig = { token: "" };'],
+  ['@/lib/coordinator/chat-read-client', 'export {};'],
+  ['@hosted/routes/page-loaders', 'export const loadCoordinator = async () => null;'],
   ['@/lib/auth-client', `export const authClient = { $store: { atoms: { session: { subscribe: listener => ${stateAccess}.subscribe(listener) } } } }; export const cloudAuthClient = authClient; export const endSession = async () => ({ error: null });`],
   ['@/lib/swr/persistent-cache', `export const clearPersistentReadCaches = async () => { ${stateAccess}.cacheClears++; }; export class PersistentReadCache extends Map {} export const readCacheShareNamespace = () => null;`],
 ])
@@ -76,11 +78,13 @@ const compiled = needsOfficialUi ? null : await build({
     builder.onResolve({ filter: /^(?:@hosted\/(?:slots|routes|features\/workspace)\/workspace-entry|\.\/workspace-entry)$/ }, args => workspaceLoaders.has(args.importer) ? { path: 'workspace', namespace: 'auth-fixture' } : undefined)
     builder.onResolve({ filter: /^(?:\.\/offline|@hosted\/routes\/offline)$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'offline', namespace: 'auth-fixture' } : undefined)
     builder.onResolve({ filter: /^(?:\.\/deep-link-routes|@hosted\/routes\/deep-link-routes)$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'deep-links', namespace: 'auth-fixture' } : undefined)
+    builder.onResolve({ filter: /^\.\/cold-coordinator$/ }, args => args.importer === resolve(official, 'app.tsx') ? { path: 'cold-coordinator', namespace: 'auth-fixture' } : undefined)
     builder.onResolve({ filter: /^@hosted\// }, args => builder.resolve(`./${args.path.slice('@hosted/'.length)}`, { resolveDir: officialUi.dir, kind: args.kind, importer: args.importer }))
     builder.onLoad({ filter: /.*/, namespace: 'auth-fixture' }, args => ({ loader: 'js', contents:
       args.path === 'workspace' ? `import { createElement, useLayoutEffect } from 'react'; export function Workspace({ user, bootstrap }) { useLayoutEffect(() => { ${stateAccess}.workspaceMounts++; }, []); return createElement('div', { 'data-workspace': true, 'data-owner': user.id, 'data-role': bootstrap.cacheWorkspace?.role ?? 'none' }); }`
         : args.path === 'offline' ? 'import { createElement } from "react"; export const Offline = () => createElement("div", { "data-offline": true });'
           : args.path === 'deep-links' ? 'export const SharedArtifactRoute = () => null; export const WorkspaceLinkRoute = () => null;'
+            : args.path === 'cold-coordinator' ? 'export const coldCoordinatorOpen = () => false;'
           : fixtureModules.get(args.path) }))
   } }],
 })
