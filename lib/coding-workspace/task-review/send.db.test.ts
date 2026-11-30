@@ -588,6 +588,51 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.deepEqual(await f.rows(), before); assert.equal(f.providerRequests().length, calls, 'retained GET readers do no provider I/O')
     })
 
+    await t.test('native HTTP send holds production writes before any preparation and keeps preview and retained readers available', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      await clientHttp(t, f)
+      const names = ['MIKKA_DEPLOYMENT_STAGE', 'MIKKA_DEPLOYMENT_ENVIRONMENT', 'NODE_ENV'] as const
+      const previous = names.map(name => [name, process.env[name]] as const)
+      t.after(() => {
+        for (const [name, value] of previous) {
+          if (value === undefined) delete process.env[name]
+          else process.env[name] = value
+        }
+      })
+      delete process.env.MIKKA_DEPLOYMENT_ENVIRONMENT
+      Object.assign(process.env, { MIKKA_DEPLOYMENT_STAGE: 'production', NODE_ENV: 'production' })
+      const post = () => fetch(`/api/tasks/${f.taskId}/review/send`, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
+      const before = await f.rows(), providerCalls = f.providerRequests().length
+      for (const stage of ['explicit production', 'unlabelled production build']) {
+        if (stage === 'unlabelled production build') delete process.env.MIKKA_DEPLOYMENT_STAGE
+        const refused = await post()
+        assert.equal(refused.status, 409, stage)
+        assert.deepEqual(await refused.json(), { error: 'workspace_review_unavailable' })
+        assert.deepEqual(await f.rows(), before)
+        assert.equal(f.providerRequests().length, providerCalls)
+        assert.equal(f.source.reads, 0)
+      }
+
+      process.env.MIKKA_DEPLOYMENT_STAGE = 'preview'
+      const sent = await post()
+      assert.equal(sent.status, 200, await sent.clone().text())
+      const { submissionId } = z.object({ submissionId: z.uuid() }).parse(await sent.json())
+      assert.equal(f.posts().length, 1)
+      const retained = await f.rows()
+      assert.equal(retained.batches.length, 2)
+      assert.ok(retained.batches.every(row => row.input.version === 2))
+
+      process.env.MIKKA_DEPLOYMENT_STAGE = 'production'
+      const query = new URLSearchParams({ nativeRef: JSON.stringify(input.nativeRef), sourceVersion: input.sourceVersion,
+        history: 'send', submissionId })
+      const history = await fetch(`/api/tasks/${f.taskId}/review?` + query)
+      assert.equal(history.status, 200, await history.clone().text())
+      assert.equal((await history.json()).submissionId, submissionId)
+      assert.deepEqual(await f.rows(), retained)
+      assert.equal(f.posts().length, 1)
+    })
+
     await t.test('native client exact replay and reordered semantic aliases retain one canonical parent and two children', async t => {
       const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission({ comments: [
         { path: 'alpha.txt', line: 1, side: 'new', body: 'Alpha finding.' }, { path: 'beta.txt', line: 1, side: 'old', body: 'Beta old-side finding.' },
