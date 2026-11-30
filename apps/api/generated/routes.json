@@ -4316,7 +4316,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "e49b5a0c14e516f5f378de923f324b04603da43b67ce05ba52568e94a1cae634"
+      "sourceHash": "04fc1a2e833c1ee579c3f1db103ee7754bc3d03690f2a965a52be0ec191e50e5"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/attachments/[id]",
