@@ -254,20 +254,96 @@ for (const contentType of ['text/event-stream', 'application/json; charset=utf-8
   })
 }
 
-test('a Vercel deployment never sends MCP requests through a proxy; development may', async () => {
-  const sent: unknown[] = []
-  const send = async (_url: unknown, options?: { dispatcher?: unknown }) => { sent.push(options?.dispatcher); return new Response('ok') as never }
-  const resolve = async () => [{ address: '8.8.8.8' }]
-  for (const env of [{ VERCEL: '1' }, { VERCEL_ENV: 'production' }]) {
-    const vercel = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve, send: send as never, proxy: 'http://proxy.dev:8080', env })
-    try { await assert.rejects(vercel.fetch('https://mcp.acme.dev/rpc'), /mcpProxyNotAllowed/) } finally { await vercel.close() }
+const proxyDeniedEnvironments: [string, Readonly<Record<string, string | undefined>>][] = [
+  ['Vercel production', { VERCEL: '1', VERCEL_ENV: 'production', NODE_ENV: 'production' }],
+  ['Cloudflare production', { MIKKA_DEPLOYMENT_STAGE: 'production', MIKKA_DEPLOYMENT_ENVIRONMENT: 'production', NODE_ENV: 'production', NITRO_PRESET: 'node-server' }],
+  ['ordinary Node production', { NODE_ENV: 'production' }],
+  ['preview', { MIKKA_DEPLOYMENT_STAGE: 'preview', NODE_ENV: 'production' }],
+  ['an unlabelled runtime', {}],
+]
+
+for (const [name, env] of proxyDeniedEnvironments) {
+  test(`MCP proxy use is refused before sending in ${name}`, async () => {
+    let sent = 0
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => [{ address: '8.8.8.8' }],
+      send: async () => { sent++; return new Response('must not send') as never },
+      proxy: 'http://proxy.dev:8080', env,
+    })
+    try { await assert.rejects(transport.fetch('https://mcp.acme.dev/rpc'), /mcpProxyNotAllowed/) }
+    finally { await transport.close() }
+    assert.equal(sent, 0)
+  })
+}
+
+test('MCP proxy use fails closed on an invalid deployment stage', async () => {
+  let sent = 0
+  const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve: async () => [{ address: '8.8.8.8' }],
+    send: async () => { sent++; return new Response('must not send') as never },
+    proxy: 'http://proxy.dev:8080', env: { MIKKA_DEPLOYMENT_STAGE: 'prod' },
+  })
+  try { await assert.rejects(transport.fetch('https://mcp.acme.dev/rpc'), /MIKKA_DEPLOYMENT_STAGE_INVALID/) }
+  finally { await transport.close() }
+  assert.equal(sent, 0)
+})
+
+test('explicit development deployment stages may use an MCP proxy; production without one still sends directly', async () => {
+  let sent = 0
+  const send = async (_url: unknown, options?: { dispatcher?: unknown; redirect?: string }) => {
+    sent++
+    assert.ok(options?.dispatcher)
+    assert.equal(options?.redirect, 'error')
+    return new Response('ok') as never
   }
-  assert.equal(sent.length, 0)
-  const deployed = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve, send: send as never, proxy: '', env: { VERCEL: '1' } })
-  const development = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), { resolve, send: send as never, proxy: 'http://proxy.dev:8080', env: {} })
+  const resolve = async () => [{ address: '8.8.8.8' }]
+  const direct = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve, send: send as never, proxy: '', env: { MIKKA_DEPLOYMENT_STAGE: 'production', NODE_ENV: 'production' },
+  })
+  const development = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve, send: send as never, proxy: 'http://proxy.dev:8080', env: { MIKKA_DEPLOYMENT_STAGE: 'development' },
+  })
+  const legacyDevelopment = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+    resolve, send: send as never, proxy: 'http://proxy.dev:8080', env: { MIKKA_DEPLOYMENT_ENVIRONMENT: 'development' },
+  })
   try {
-    assert.equal(await (await deployed.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
+    assert.equal(await (await direct.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
     assert.equal(await (await development.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
-  } finally { await deployed.close(); await development.close() }
-  assert.equal(sent.length, 2)
+    assert.equal(await (await legacyDevelopment.fetch('https://mcp.acme.dev/rpc')).text(), 'ok')
+  } finally { await direct.close(); await development.close(); await legacyDevelopment.close() }
+  assert.equal(sent, 3)
+})
+
+test('MCP DNS policy rejects private or mixed IPv4/IPv6 answers before sending and accepts public answers', async () => {
+  const deniedAnswers: [string, { address: string }[]][] = [
+    ['empty', []],
+    ['private IPv4', [{ address: '10.0.0.1' }]],
+    ['loopback IPv4', [{ address: '127.0.0.1' }]],
+    ['non-global IPv6', [{ address: 'fd00::1' }]],
+    ['documentation IPv6', [{ address: '2001:db8::1' }]],
+    ['mixed public IPv4 and private IPv4', [{ address: '8.8.8.8' }, { address: '192.168.1.1' }]],
+    ['mixed public IPv6 and private IPv4', [{ address: '2606:4700:4700::1111' }, { address: '172.16.0.1' }]],
+  ]
+  for (const [name, answers] of deniedAnswers) {
+    let sent = 0
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => answers,
+      send: async () => { sent++; return new Response('must not send') as never }, proxy: '',
+      env: { MIKKA_DEPLOYMENT_STAGE: 'production' },
+    })
+    try { await assert.rejects(transport.fetch('https://mcp.acme.dev/rpc'), /mcpPrivateAddress/, name) }
+    finally { await transport.close() }
+    assert.equal(sent, 0, name)
+  }
+  for (const answers of [[{ address: '8.8.8.8' }], [{ address: '2606:4700:4700::1111' }], [{ address: '2606:4700:4700::1111' }, { address: '8.8.8.8' }]]) {
+    let sent = 0
+    const transport = publicMcpFetch('https://mcp.acme.dev', AbortSignal.timeout(5000), {
+      resolve: async () => answers,
+      send: async () => { sent++; return new Response('ok') as never }, proxy: '',
+      env: { MIKKA_DEPLOYMENT_STAGE: 'production' },
+    })
+    try { assert.equal(await (await transport.fetch('https://mcp.acme.dev/rpc')).text(), 'ok') }
+    finally { await transport.close() }
+    assert.equal(sent, 1)
+  }
 })
