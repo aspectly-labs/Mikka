@@ -239,6 +239,7 @@ async function continueThread(userId: string, text: string, source: Source,
     await addRunMessage(userId, { runId: latest.runId, text }, messageSource, messageId)
     return { runId: latest.runId, continued: false }
   }
+  if (peerAdmission) throw new ActionFailureError('runNotActive')
   // An ended run that asked a Factory question is answered there, as before.
   const { rows: [question] } = await pool.query('SELECT 1 FROM factory_questions WHERE "originRunId"=$1 AND "userId"=$2 LIMIT 1', [latest.runId, userId])
   if (question) {
