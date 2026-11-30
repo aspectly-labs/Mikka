@@ -9,7 +9,7 @@ import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ContinuationGrantRequired, hasExplicitContinuationGrant, type ContinuationSubject } from './continuation-grant'
-import { admitPrincipal, principalOwner, principalSender, principalSubject, requireInterop, type InteropPrincipal } from './principal'
+import { admitPrincipal, principalOwner, principalReader, principalSender, principalSubject, requireInterop, type InteropPrincipal } from './principal'
 
 /** The sender's own subject and, for a run or Bot, the member account behind it. */
 function continuationSubjects(principal: InteropPrincipal): ContinuationSubject[] {
@@ -145,7 +145,7 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
   const parsed = z.object({ runId: z.uuid(), text: z.string().trim().min(1).max(10_000), key: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
     delivery: z.enum(['queue', 'steer']).optional() }).safeParse(input)
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
-  const { ownerId, chain } = await authorizedThread(principal, parsed.data.runId, 'canSteer')
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, parsed.data.runId, 'canSteer')
   const sender = principalSender(principal)
   const text = sender.kind === 'account' && sender.id === ownerId ? parsed.data.text : `[From ${sender.kind} ${sender.id}]\n${parsed.data.text}`
   // Waking an ended thread spends its owner's subscription, quota and machine: a peer needs the owner's explicit grant.
@@ -166,17 +166,21 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
     // An intent without an outcome is never delivered a second time.
     throw new InteropError('interop_send_unavailable', { detail: 'delivery_uncertain' })
   }
+  const peerReader = !ended && principal.kind === 'account' && principal.userId !== ownerId && principal.enterprise?.kind === 'pat'
+    ? principalReader(principal) : null
+  const peerAdmission = peerReader ? { reader: peerReader, workspaceId } : undefined
   const { sendPeerThreadMessage } = await import('@/lib/thread-continue')
   let result: { runId: string; continued: boolean }
   try {
-    result = await sendPeerThreadMessage(ownerId, chain.latestRunId, text, parsed.data.delivery === 'steer' ? 'steer' : undefined)
+    result = await sendPeerThreadMessage(ownerId, chain.latestRunId, text, parsed.data.delivery === 'steer' ? 'steer' : undefined, peerAdmission)
   } catch (error) {
     if (error instanceof ActionFailureError) {
       // A refusal delivered nothing: release the key so a later retry may try again.
       await pool.query(`DELETE FROM interop_thread_sends WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4 AND result IS NULL`, receipt)
       const detail = SEND_FAILURES[error.code]
       if (detail) throw new InteropError('interop_send_unavailable', { detail, cause: error })
-      if (error.code === 'runNotFound') throw new InteropError('interop_not_found', { cause: error })
+      if (error.code === 'runNotFound' || (peerAdmission && error.code === 'workspaceAccessDenied'))
+        throw new InteropError('interop_not_found', { cause: error })
       if (error.code === 'messageRequired' || error.code === 'validationGeneric') throw new InteropError('interop_invalid_request', { cause: error })
     }
     throw error

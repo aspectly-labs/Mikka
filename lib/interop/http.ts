@@ -2,6 +2,8 @@ import 'server-only'
 import { pool } from '@/lib/db'
 import { getApiSession } from '@/lib/api-auth'
 import type { ApiScope } from '@/lib/tokens/format'
+import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
+import { actingContext } from '@/lib/activity-actor'
 import { InteropError } from './errors'
 import { interopFailure } from './tools'
 import type { InteropPrincipal } from './principal'
@@ -35,7 +37,12 @@ export async function interopApiPrincipal(request: Request, scope: ApiScope): Pr
   const session = await getApiSession({ headers: request.headers, audience: 'v1' })
   if (!session?.tokenWorkspaceId) return json({ error: 'authRequired' }, 401)
   if (!session.tokenScopes?.includes(scope)) return json({ error: 'interop_scope_required' }, 403)
-  return { kind: 'account', userId: session.user.id, workspaceId: session.tokenWorkspaceId }
+  return {
+    kind: 'account',
+    userId: session.user.id,
+    workspaceId: session.tokenWorkspaceId,
+    ...(session.user[enterprisePrincipal] ? { enterprise: session.user[enterprisePrincipal] } : {}),
+  }
 }
 
 /** One `/api/v1` interop handler: authenticate, run, and map refusals to their codes. */
@@ -43,7 +50,12 @@ export async function interopApi(request: Request, scope: ApiScope, work: (princ
   try {
     const principal = await interopApiPrincipal(request, scope)
     if (principal instanceof Response) return principal
-    return json(await work(principal), status)
+    if (principal.kind !== 'account') return json(await work(principal), status)
+    return json(await actingContext.run({
+      userId: principal.userId,
+      tokenWorkspaceId: principal.workspaceId,
+      ...(principal.enterprise ? { enterprisePrincipal: principal.enterprise } : {}),
+    }, () => work(principal)), status)
   } catch (error) {
     if (error instanceof InteropError) return failure(error)
     throw error
@@ -51,10 +63,14 @@ export async function interopApi(request: Request, scope: ApiScope, work: (princ
 }
 
 /** A handler only a person's PAT may call, as that person (never a service key). */
-export async function accountApi(request: Request, scope: ApiScope, work: (manager: { userId: string; workspaceId: string }) => Promise<unknown>, status = 200): Promise<Response> {
+export async function accountApi(request: Request, scope: ApiScope, work: (manager: { userId: string; workspaceId: string; enterprise?: EnterprisePrincipal }) => Promise<unknown>, status = 200): Promise<Response> {
   return interopApi(request, scope, async principal => {
     if (principal.kind !== 'account') throw new InteropError('interop_scope_required')
-    return work({ userId: principal.userId, workspaceId: principal.workspaceId })
+    return work({
+      userId: principal.userId,
+      workspaceId: principal.workspaceId,
+      ...(principal.enterprise ? { enterprise: principal.enterprise } : {}),
+    })
   }, status)
 }
 
