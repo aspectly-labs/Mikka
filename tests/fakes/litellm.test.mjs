@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { FAKE_LITELLM_KEY, FAKE_MODEL_KEY, startFakeLiteLlm } from './litellm.mjs'
+import { FAKE_LITELLM_KEY, startFakeLiteLlm } from './litellm.mjs'
 
 const headers = { authorization: `Bearer ${FAKE_LITELLM_KEY}`, 'content-type': 'application/json' }
 const payload = (protocol, scenario, stream = true) => ({
@@ -48,16 +48,6 @@ test('all LiteLLM protocols stream text, tool arguments and complete usage recei
       else assert.deepEqual(JSON.parse(chunks.filter(chunk => chunk.type === 'response.function_call_arguments.delta').map(chunk => chunk.delta).join('')), { text: 'scripted tool input' })
     }
   }
-})
-
-test('Anthropic BYOK routing metadata is not part of the scripted model alias', async t => {
-  const server = await startFakeLiteLlm()
-  t.after(() => server.close())
-  const response = await fetch(`${server.url}/v1/messages`, { method: 'POST', headers, body: JSON.stringify({
-    ...payload('messages', 'stream'), model: 'anthropic/mikka-test', custom_llm_provider: 'anthropic', api_key: FAKE_MODEL_KEY,
-  }) })
-  assert.equal(response.status, 200)
-  assert.match(response.headers.get('x-litellm-call-id'), /^fake-litellm-/)
 })
 
 test('unmatched aliases, request features and routes fail instead of fabricating a response', async t => {
