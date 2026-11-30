@@ -82,6 +82,7 @@ jobs:
         run: node scripts/migrate.mjs
       - name: Produce the machine-readable drift report
         run: |
+          mkdir -p artifacts
           node --import tsx scripts/schema-drift-report.mjs \
             --output artifacts/schema-drift-report.json \
             --baseline docs/schema-drift/ratchet-baseline.json | tee artifacts/schema-drift-summary.json
