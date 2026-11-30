@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3654 Add tenant-local authorization epochs for long-running readers; existing ACL rows are not rewritten and only future restrictive writes receive epoch counters.
 -- target: MIKKA_DATABASE_URL
 -- Export and other long-running authorized readers need a tenant-local
 -- authorization epoch. The epoch is not a second ACL policy: restrictive

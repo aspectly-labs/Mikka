@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3654 Backfill canonical private chat ACL rows for existing coordinator bindings so legacy NULL-bot history remains owner-visible without grants or visibility widening.
 -- target: MIKKA_DATABASE_URL
 -- coordinator_bots is the owning binding for a person's Coordinator chat.
 -- Messages migrated from the historical NULL botId form must be authorized by
