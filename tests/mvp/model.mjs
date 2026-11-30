@@ -71,7 +71,9 @@ export function answerModel(request, scenario, observe = () => {}) {
   const identity = identities.find(row => row.deviceId === selected && row.harness === harness && row.deviceOnline)
   if (!identity) throw fixtureModelError('MODEL_IDENTITY_MISSING', 'list_agents')
   const run = output(messages, 'dispatch_run')
-  if (!run) return call('dispatch_run', { issueId: issue.id, agentId: identity.id, repo: scenario.repo })
+  if (!run) return call('dispatch_run', { issueId: issue.id, agentId: identity.id, repo: scenario.repo,
+    ...(scenario.destinationMode === 'structured' ? { target: { deviceId: selected }, model: { harness } } : {}),
+  })
   if (!run.runId) throw fixtureModelError('MODEL_RUN_NOT_QUEUED', 'dispatch_run')
   observe({ kind: 'dispatched', issueId: issue.id, runId: run.runId, deviceId: selected })
   return text('已在你选择的电脑上启动线程。')

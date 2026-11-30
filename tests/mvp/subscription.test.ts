@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { streamText, stepCountIs, tool } from 'ai'
+import { asSchema, streamText, stepCountIs, tool } from 'ai'
 import { z } from 'zod'
 import { SubscriptionService } from '../../lib/subscription-service'
 import type { SubscriptionRepository } from '../../lib/subscription-repository'
@@ -39,7 +39,7 @@ test('trace subscription fixture supports the catalogue and native metadata ABI,
   await assert.rejects(scoped.call('models', { revision: 2 }), { code: 'subscription_fixture_refused' })
 })
 
-test('trace Coordinator fixture chooses the source-bound Codex identity on the selected device', () => {
+test('trace Coordinator fixture chooses the source-bound Codex identity on the selected device', async () => {
   const marker = `mvp-${randomUUID()}`, deviceId = randomUUID(), issueId = randomUUID(), agentId = randomUUID()
   const toolResult = (toolName: string, value: unknown) => ({ role: 'tool', content: [{ type: 'tool-result', toolName, output: { type: 'json', value } }] })
   const request = { prompt: [
@@ -49,10 +49,25 @@ test('trace Coordinator fixture chooses the source-bound Codex identity on the s
       { id: randomUUID(), deviceId: randomUUID(), harness: 'codex', deviceOnline: true },
       { id: agentId, deviceId, harness: 'codex', deviceOnline: true }]),
   ], tools: [{ name: 'dispatch_run' }] }
-  const answer = answerModel(request, { marker, deviceId, repo: REPOSITORY, harness: 'synthetic-codex' })
+  const scenario = { marker, deviceId, repo: REPOSITORY, harness: 'synthetic-codex' }
+  const answer = answerModel(request, scenario)
   assert.ok(answer, 'The registered request must match the shared model script')
   assert.equal(answer.content[0].toolName, 'dispatch_run')
   assert.deepEqual(JSON.parse(answer.content[0].input), { issueId, agentId, repo: REPOSITORY })
+
+  const nativeRequest = { ...request, prompt: [{ role: 'user', content: marker }, ...request.prompt.slice(1)] }
+  const native = answerModel(nativeRequest, { ...scenario, destinationMode: 'structured' })
+  assert.ok(native)
+  assert.equal(native.content[0].toolName, 'dispatch_run')
+  const dispatch = JSON.parse(native.content[0].input)
+  const { createCoordinatorRegistry } = await import('../../workflows/coordinator/tools')
+  const registry = createCoordinatorRegistry(randomUUID(), randomUUID(), undefined, {
+    switches: { issueTools: true, factoryRouting: false, factoryLifecycle: false },
+  })
+  const validate = asSchema(registry.dispatch_run.inputSchema).validate
+  assert.ok(validate)
+  assert.deepEqual(await validate(dispatch), { success: true, value: dispatch })
+  assert.deepEqual(dispatch, { issueId, agentId, repo: REPOSITORY, target: { deviceId }, model: { harness: 'codex' } })
 })
 
 test('trace completion accepts publication not yet observed while the execute publication gate stays pending', () => {
