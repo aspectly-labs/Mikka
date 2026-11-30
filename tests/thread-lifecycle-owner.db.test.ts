@@ -140,8 +140,13 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       }
       throw new Error(message)
     }
-    const waitForAdvisoryWaiter = () => waitFor(async () =>
-      Boolean((await pool.query(`SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted`)).rowCount),
+    const waitForAdvisoryWaiter = (lockedIssueId: string) => waitFor(async () =>
+      Boolean((await pool.query(`WITH k AS (SELECT hashtextextended($1,0) AS v), parts AS (
+          SELECT (v>>32)::int AS hi,(v-((v>>32)<<32)) AS low FROM k
+        ) SELECT 1 FROM parts WHERE EXISTS (
+          SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted
+            AND classid=parts.hi AND objid=CASE WHEN low>=2147483648 THEN (low-4294967296)::int ELSE low::int END
+        )`, [JSON.stringify(['task-thread', owner, lockedIssueId])])).rowCount),
       'DELETE did not wait for the thread dispatch fence')
     const holdThreadLocks = async (lockedIssueId: string) => {
       const client = await pool.connect()
@@ -189,7 +194,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       const inFlight = await seedRun(pool, input)
       try {
         const removing = call('DELETE', parent)
-        await waitForAdvisoryWaiter()
+        await waitForAdvisoryWaiter(task)
         await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [inFlight, parent])
         await release()
         const removed = await removing
@@ -205,7 +210,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       const release = await holdThreadLocks(issueId)
       try {
         const removing = call('DELETE', root)
-        await waitForAdvisoryWaiter()
+        await waitForAdvisoryWaiter(issueId)
         await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo])
         await release()
         assert.equal((await removing).status, 404)
