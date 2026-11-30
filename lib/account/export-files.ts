@@ -19,7 +19,6 @@ export interface ExportFile {
   resourceId?: string
 }
 const CHUNK_BYTES = 64 * 1024
-const RECHECK_BYTES = 1024 * 1024
 
 function inlineStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
   let offset = 0
@@ -41,8 +40,8 @@ export interface ExportFileManifest { complete: boolean; files: number; exported
 
 /**
  * The `"files"` array of the export, one file at a time. Every file reuses the
- * canonical enumeration predicate when it opens, at each 1 MiB of bytes and
- * when it completes. Losing Workspace/Enterprise membership or resource access
+ * canonical enumeration predicate when it opens, before each protected
+ * 64 KiB byte chunk and when it completes. Losing Workspace/Enterprise membership or resource access
  * after the export-start snapshot fails the export; unavailable content is the
  * only explicitly incomplete successful shape.
  */
@@ -71,7 +70,7 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
     if (file.size === null || !Number.isSafeInteger(file.size) || file.size < 0 || !file.sha256 || !/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error('Account export file integrity metadata is missing')
     const reader = (await openFile(scope, database, file, options.signal)).getReader()
     const hash = createHash('sha256')
-    let seen = 0, sinceCheck = 0, carry = Buffer.alloc(0), ended = false
+    let seen = 0, carry = Buffer.alloc(0), ended = false
     try {
       yield encoder.encode(`${JSON.stringify(metadata).slice(0, -1)},"content":"`)
       while (true) {
@@ -80,12 +79,12 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
         if (next.done) { ended = true; break }
         for (let offset = 0; offset < next.value.length; offset += CHUNK_BYTES) {
           const chunk = next.value.subarray(offset, offset + CHUNK_BYTES)
-          seen += chunk.length; sinceCheck += chunk.length
+          seen += chunk.length
           if (seen > file.size) throw new Error('Account export file integrity mismatch')
-          if (sinceCheck >= RECHECK_BYTES) {
-            await checkpoint(file)
-            sinceCheck = 0
-          }
+          // Re-authorize immediately before encoding and yielding this protected
+          // byte range. A 64 KiB output chunk must never sit behind a 1 MiB
+          // authorization interval.
+          await checkpoint(file)
           options.signal.throwIfAborted(); hash.update(chunk)
           const joined = Buffer.concat([carry, chunk]), length = joined.length - joined.length % 3
           if (length) yield encoder.encode(joined.subarray(0, length).toString('base64'))

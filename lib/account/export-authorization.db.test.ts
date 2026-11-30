@@ -172,3 +172,40 @@ test('historical NULL-bot coordinator history is bound through the canonical mig
   assert.equal((await database.query('SELECT count(*)::text AS n FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL', [owner])).rows[0].n, '0',
     'the canonical Coordinator binding migration must complete before export')
 })
+
+
+test('export-start authorization uses one repeatable-read linearization point for tenant epochs and grants', { skip: !dbUrl, timeout: 120_000 }, async t => {
+  const database = new Pool({ connectionString: dbUrl, max: 3 })
+  const owner = await seedUser(database, 'export-snapshot-owner')
+  const personal = await seedPersonalWorkspace(database, owner)
+  t.after(async () => { await cleanup(database, [owner], [personal]); await database.end() })
+  const observed: string[] = []
+  const instrumented = new Proxy(database, {
+    get(target, property, receiver) {
+      if (property === 'query') return (...args: unknown[]) => { observed.push(String(args[0])); return Reflect.apply(target.query, target, args as never) }
+      if (property === 'connect') return async () => {
+        const client = await target.connect()
+        return new Proxy(client, {
+          get(clientTarget, clientProperty, clientReceiver) {
+            if (clientProperty === 'query') return (...args: unknown[]) => { observed.push(String(args[0])); return Reflect.apply(clientTarget.query, clientTarget, args as never) }
+            if (clientProperty === 'release') return (...args: unknown[]) => Reflect.apply(clientTarget.release, clientTarget, args as never)
+            return Reflect.get(clientTarget, clientProperty, clientReceiver)
+          },
+        })
+      }
+      return Reflect.get(target, property, receiver)
+    },
+  })
+  const { startExportAuthorization } = await import('../tenant-data/export-readers')
+  const { createTenantScope } = await import('../tenant-scope')
+  const authorization = await startExportAuthorization(createTenantScope({ id: owner }, 'account-export'), instrumented as unknown as Pool, async () => {})
+  assert.deepEqual(authorization.tenants, [personal])
+  const begin = observed.findIndex(query => /^BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY$/i.test(query))
+  const timestamp = observed.findIndex(query => /transaction_timestamp\(\)/i.test(query))
+  const epoch = observed.findIndex(query => /resource_access_workspace_epochs/i.test(query))
+  const grant = observed.findIndex(query => /resource_access_grants/i.test(query))
+  const commit = observed.findIndex(query => /^COMMIT$/i.test(query))
+  assert.ok(begin >= 0, 'snapshot must explicitly begin a repeatable-read transaction')
+  assert.ok(begin < timestamp && timestamp < epoch && epoch < grant && grant < commit,
+    `tenant epoch/grant reads must share one ordered snapshot: ${observed.join(' | ')}`)
+})

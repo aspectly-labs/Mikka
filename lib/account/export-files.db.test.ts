@@ -201,12 +201,42 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     await database.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='artifact' AND id=$1", [soloArtifact.id])
   })
 
+  await t.test('the final manifest waits for its last authorization checkpoint', async () => {
+    const solo = await seedUser(database, 'portable-manifest')
+    const soloPersonal = await seedPersonalWorkspace(database, solo)
+    await artifact(solo, soloPersonal, [Buffer.from('manifest-protected-bytes')], true)
+    let revokeBeforeNextPull = false, text = '', error: unknown
+    const body = streamAccountExport(createTenantScope({ id: solo }, 'account-export'), new Date(), {
+      database, signal: new AbortController().signal, assertCurrent: async () => {
+        if (revokeBeforeNextPull) throw Error('final authorization revoked')
+      },
+    })
+    const reader = body.getReader()
+    try {
+      for (;;) {
+        const next = await reader.read()
+        if (next.done) break
+        const chunk = Buffer.from(next.value).toString('utf8')
+        text += chunk
+        // streamExportFiles emits the closing quote as its own chunk after the
+        // final file checkpoint. The following pull is the outer manifest gate.
+        if (chunk === '"}') revokeBeforeNextPull = true
+      }
+    } catch (caught) { error = caught } finally { reader.releaseLock() }
+    assert.match(String(error ?? ''), /final authorization revoked/)
+    assert.equal(text.includes('\"fileManifest\"'), false, 'a revoked export cannot send a complete manifest')
+  })
+
   await t.test('link/session authority revocation during a large file and consumer cancellation stop without a completion manifest', async () => {
     const solo = await seedUser(database, 'portable-large')
     const soloPersonal = await seedPersonalWorkspace(database, solo)
-    await artifact(solo, soloPersonal, [Buffer.alloc(2 * 1024 * 1024 + 7, 97)], true)
-    // Open recheck is call 1, the two in-file 1 MiB rechecks calls 2 and 3:
-    // the revocation lands deterministically with 7 bytes still unread.
+    const largeBytes = Buffer.alloc(2 * 1024 * 1024 + 7, 97)
+    await artifact(solo, soloPersonal, [largeBytes], true)
+    let fullExportChecks = 0
+    await collectFiles(solo, { assertCurrent: async () => { fullExportChecks++ } })
+    assert.ok(fullExportChecks >= Math.ceil(largeBytes.length / (64 * 1024)),
+      `protected output must be checkpointed per 64 KiB chunk (observed ${fullExportChecks})`)
+    // The revocation lands deterministically during the large-file stream.
     let checks = 0
     await assert.rejects(collectFiles(solo, { assertCurrent: async () => {
       if (++checks === 3) throw Error('Export link revoked')

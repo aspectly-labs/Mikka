@@ -308,8 +308,8 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
     // checkpoint re-reads both the grant and the tenant before more bytes move.
     yield encode(',"files":[')
     const manifest = yield* streamExportFiles(scope, database, { authorization, signal })
-    yield encode(`],"fileManifest":${JSON.stringify(manifest)}}`)
     await checkpoint()
+    yield encode(`],"fileManifest":${JSON.stringify(manifest)}}`)
   }
 
   const iterator = generate()

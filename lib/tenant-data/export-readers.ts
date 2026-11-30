@@ -1,11 +1,12 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { artifactFileName } from '@/lib/artifacts/limits'
 import { tenantScopeWorkspaceIds, type TenantScope } from '@/lib/tenant-scope'
 import { ACCOUNT_EXPORT_PAGE_SIZE } from '@/lib/account/export-page'
 import type { ExportFile } from '@/lib/account/export-files'
 
 type Row = Record<string, unknown>
+type QueryExecutor = Pool | PoolClient
 type Cursor = readonly unknown[]
 type ResourceKind = 'task' | 'thread' | 'bot' | 'chat' | 'artifact'
 
@@ -49,7 +50,7 @@ function restrictiveAccessEvent(event: AccessEvent): boolean {
   return false
 }
 
-async function readEpochs(database: Pool, tenants: readonly string[]): Promise<Map<string, number>> {
+async function readEpochs(database: QueryExecutor, tenants: readonly string[]): Promise<Map<string, number>> {
   const epochs = new Map<string, number>()
   if (!tenants.length) return epochs
   const { rows } = await database.query<{ workspaceId: string; epoch: string }>(
@@ -60,7 +61,7 @@ async function readEpochs(database: Pool, tenants: readonly string[]): Promise<M
   return epochs
 }
 
-async function readNextGrantExpiry(database: Pool, scope: TenantScope, tenants: readonly string[], startedAt: Date): Promise<Date | null> {
+async function readNextGrantExpiry(database: QueryExecutor, scope: TenantScope, tenants: readonly string[], startedAt: Date): Promise<Date | null> {
   if (!tenants.length) return null
   const { rows: [row] } = await database.query<{ expiresAt: Date | null }>(
     `SELECT min(g."expiresAt") AS "expiresAt" FROM resource_access_grants g
@@ -74,9 +75,26 @@ async function readNextGrantExpiry(database: Pool, scope: TenantScope, tenants: 
 export async function startExportAuthorization(scope: TenantScope, database: Pool, assertCurrent: () => Promise<void>): Promise<ExportAuthorization> {
   await assertCurrent()
   const tenants = Object.freeze(await tenantScopeWorkspaceIds(scope))
-  const startedAt = new Date()
-  const epochs = await readEpochs(database, tenants)
-  const nextGrantExpiry = await readNextGrantExpiry(database, scope, tenants, startedAt)
+  // Tenant membership is resolved from the workspace authority first. The app
+  // database facts that define the export-start boundary (epoch and grant
+  // expiry) then come from one repeatable-read snapshot, so a revocation cannot
+  // be observed between independent pool statements.
+  let epochs: Map<string, number>
+  let nextGrantExpiry: Date | null
+  const client = await database.connect()
+  try {
+    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    const { rows: [clock] } = await client.query<{ startedAt: Date }>('SELECT transaction_timestamp() AS "startedAt"')
+    const startedAt = clock?.startedAt ?? new Date()
+    epochs = await readEpochs(client, tenants)
+    nextGrantExpiry = await readNextGrantExpiry(client, scope, tenants, startedAt)
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
 
   async function checkpoint(): Promise<void> {
     await assertCurrent()
