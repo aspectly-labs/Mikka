@@ -14,7 +14,8 @@ export async function backfillProjectResourceAccess(application, workspace) {
   const { rows: [shape] } = await workspace.query(`select
     exists(select 1 from information_schema.columns where table_schema=current_schema()
       and table_name='workspace_projects' and column_name='workspaceId') as canonical,
-    to_regclass('workspace_project_tasks') is not null as relations`)
+    to_regclass('workspace_project_tasks') is not null as relations,
+    to_regprocedure('mikka_workspace_deletion_job_for_scope(uuid)') is not null as deletion_fence`)
   const result = { registered: 0, quarantined: 0, tasksBound: 0 }
   let cursor = null
   while (true) {
@@ -73,6 +74,14 @@ export async function backfillProjectResourceAccess(application, workspace) {
           visibility = !bound ? 'quarantined' : links.length ? 'shared' : 'private'
           provenance = !bound ? 'quarantined' : links.length ? 'legacy_shared_project' : 'legacy_private_project'
           if (Array.isArray(project.issueIds)) ids = [...new Set(project.issueIds.filter(value => typeof value === 'string' && uuid.test(value)))]
+        }
+        // A frozen Project belongs to its deletion consumer. Even an INSERT
+        // with ON CONFLICT DO NOTHING executes BEFORE triggers, so an upgrade
+        // skips its ACL writes. The Project row lock blocks workspace deletion
+        // preparation from freezing this project after the check.
+        if (bound && shape.deletion_fence) {
+          const { rows: [scope] } = await tenant.query('select mikka_workspace_deletion_job_for_scope($1::uuid) is not null as frozen', [bound])
+          if (scope.frozen) { await tenant.query('commit'); continue }
         }
         app = await application.connect()
         await app.query('begin')
