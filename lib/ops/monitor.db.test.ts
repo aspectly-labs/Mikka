@@ -587,15 +587,59 @@ test('an inactive recovery receipt backfills the missed durable transition witho
   const post = (event: unknown) => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 })).status, 204)
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 15 * 60_000).toISOString() })).status, 204)
-  assert.equal(outbound.length, 2)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at + 20 * 60_000).toISOString(), value: 1 })).status, 204)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 25 * 60_000).toISOString() })).status, 204)
+  assert.equal(outbound.length, 4)
   await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
     [randomUUID(), new Date(at - 60_000), '{}', '[]', '[]', JSON.stringify({ 'database-unavailable': { active: false, lastRecordedAt: at - 60_000, notifiedActive: false } }), 'delivered'])
 
   const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
   assert.equal(recovered.persisted, true)
-  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state, event.observedAt]), [['database-unavailable', 'resolved', new Date(at + 15 * 60_000).toISOString()]])
-  assert.equal(outbound.length, 2, 'rebuilding the missed durable transition must not resend recovery')
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state, event.observedAt]), [
+    ['database-unavailable', 'resolved', new Date(at + 15 * 60_000).toISOString()],
+    ['database-unavailable', 'resolved', new Date(at + 25 * 60_000).toISOString()],
+  ])
+  assert.equal(outbound.length, 4, 'rebuilding missed durable transitions must not resend recovery')
   const next = await collectOperationalSignals(pool, { sink, now: new Date(at + 45 * 60_000) })
   assert.deepEqual(next.transitions, [])
-  assert.equal(outbound.length, 2)
+  assert.equal(outbound.length, 4)
+})
+
+test('an active receipt retry does not persist a second recovery transition for the same incident', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_receipt_retry_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/RECEIPT_RETRY_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-retry-${process.pid}-${randomUUID()}.json` }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+  const at = Date.parse('2026-11-30T18:00:00Z')
+  const post = (event: unknown) => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 })).status, 204)
+  assert.equal(outbound.length, 1)
+  await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [randomUUID(), new Date(at + 15 * 60_000), '{}', '[]', JSON.stringify([{ id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 15 * 60_000).toISOString() }]),
+      JSON.stringify({ 'database-unavailable': { active: false, lastRecordedAt: at + 15 * 60_000, notifiedActive: true } }), 'delivered'])
+
+  const retry = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
+  assert.equal(retry.persisted, true)
+  assert.deepEqual(retry.transitions, [], 'the incident already has its durable recovery transition')
+  assert.equal(outbound.length, 2, 'delivery may retry, but it is suppressed after the receiver accepts one recovery')
+  assert.match(outbound[1].text ?? '', /RESOLVED/)
 })

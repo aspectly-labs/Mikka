@@ -67,7 +67,7 @@ test('only bounded JSON at the private loopback path reaches the provider', asyn
   assert.equal((await realFetch(new URL('/alerts', sink), { method: 'POST', headers, body: JSON.stringify(event) })).status, 404)
   const emptyReceipt = await realFetch(sink)
   assert.equal(emptyReceipt.status, 200)
-  assert.deepEqual(await emptyReceipt.json(), { version: 1, activeAlerts: [], resolvedAlerts: {} })
+  assert.deepEqual(await emptyReceipt.json(), { version: 1, activeAlerts: [], activeAlertDetails: {}, resolvedAlerts: {} })
   assert.equal((await realFetch(sink, { method: 'POST', headers, body: '{' })).status, 400)
   assert.equal((await realFetch(sink, { method: 'POST', headers, body: JSON.stringify(event) })).status, 400)
   const chunks = new ReadableStream({ start(c) { c.enqueue(Buffer.alloc(4097, 32)); c.close() } })
@@ -105,6 +105,10 @@ test('existing receiver deduplicates repeated firing and ignores out-of-order re
   assert.equal(sent.length, 2, 'duplicate recovery is idempotent')
   assert.equal((await post({ ...firing, observedAt: new Date(at + 180_000).toISOString() })).status, 204)
   assert.equal(sent.length, 3, 'a new firing after a valid recovery is a new incident')
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 240_000).toISOString() })).status, 204)
+  assert.equal(sent.length, 4)
+  const receipt = await (await realFetch(sink)).json()
+  assert.deepEqual(receipt.resolvedAlerts['database-unavailable'], [new Date(at + 120_000).toISOString(), new Date(at + 240_000).toISOString()], 'later incidents must not hide earlier recovery receipts')
 })
 
 test('first valid recovery without receiver state is forwarded once and then deduplicated', async t => {
@@ -158,4 +162,61 @@ test('an accepted recovery is not sent again while its receipt write is retrying
   assert.equal((await post({ ...retryResolved, observedAt: new Date(at + 180_000).toISOString() })).status, 204)
   assert.equal(sent.length, 2)
   assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
+})
+
+test('pending firing receipts remain visible to recovery reconciliation while writes fail', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ops-alert-forwarder-pending-'))
+  const stateFile = join(directory, 'state.json')
+  t.after(async () => { await chmod(directory, 0o700).catch(() => {}); await rm(directory, { recursive: true, force: true }) })
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const realFetch = globalThis.fetch, sent = []
+  t.mock.method(globalThis, 'fetch', () => {
+    sent.push(true)
+    return Promise.resolve(new Response('ok', { status: 200 }))
+  })
+  const server = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  const post = event => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  const receipt = () => realFetch(sink).then(response => response.json())
+  const at = Date.parse('2026-11-30T13:00:00Z')
+  await chmod(directory, 0o500)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 })).status, 502)
+  assert.equal(sent.length, 1)
+  assert.deepEqual((await receipt()).activeAlerts, ['database-unavailable'], 'a provider-accepted firing stays visible while its durable write retries')
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 60_000).toISOString() })).status, 502)
+  assert.equal(sent.length, 2)
+  await chmod(directory, 0o700)
+  assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 120_000).toISOString() })).status, 204)
+  assert.equal(sent.length, 2)
+  assert.deepEqual((await receipt()).activeAlerts, [])
+})
+
+test('a failed suppressed-firing watermark write still rejects older recovery', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ops-alert-forwarder-watermark-'))
+  const stateFile = join(directory, 'state.json')
+  t.after(async () => { await chmod(directory, 0o700).catch(() => {}); await rm(directory, { recursive: true, force: true }) })
+  const env = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
+  const realFetch = globalThis.fetch, sent = []
+  t.mock.method(globalThis, 'fetch', () => {
+    sent.push(true)
+    return Promise.resolve(new Response('ok', { status: 200 }))
+  })
+  const server = await configureOpsAlertForwarder(env)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  const post = event => realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event) })
+  const at = Date.parse('2026-11-30T14:00:00Z')
+  const firing = { version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 }
+  assert.equal((await post(firing)).status, 204)
+  assert.equal(sent.length, 1)
+  await chmod(directory, 0o500)
+  assert.equal((await post({ ...firing, observedAt: new Date(at + 120_000).toISOString() })).status, 502)
+  assert.equal(sent.length, 1)
+  const stale = { version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 60_000).toISOString() }
+  assert.equal((await post(stale)).status, 502)
+  assert.equal(sent.length, 1, 'the in-memory watermark prevents stale recovery while its write retries')
+  await chmod(directory, 0o700)
+  assert.equal((await post(stale)).status, 204)
+  assert.equal(sent.length, 1)
 })
