@@ -158,6 +158,95 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
   const grantList = await scoped(grantRequest, () => grants.GET(grantRequest, { params: Promise.resolve({ kind: 'thread', resourceId: thread }) }))
   assert.equal(grantList.status, 200, await grantList.clone().text())
 
+  await t.test('a committed PAT revocation defeats a grant write waiting on the resource lock', async t => {
+    const recipient = await seedBot(pool, team.id, owner)
+    const { revokePersonalAccessToken } = await import('../tokens/store')
+    const { actingContext } = await import('../activity-actor')
+    const put = (bearer: string, capabilities: string[]) => {
+      const request = new Request(`http://localhost/mikka/api/v1/grants/thread/${thread}`, {
+        method: 'PUT', headers: headersFor(bearer, undefined, true),
+        body: JSON.stringify({ subjectKind: 'bot', subjectId: recipient, capabilities }),
+      })
+      return scoped(request, () => grants.PUT(request, { params: Promise.resolve({ kind: 'thread', resourceId: thread }) }))
+    }
+    const state = async () => ({
+      grants: (await pool.query(`SELECT capabilities FROM resource_access_grants
+        WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='bot' AND "subjectId"=$2`, [thread, recipient])).rows,
+      events: (await pool.query(`SELECT id FROM resource_access_events WHERE "resourceKind"='thread' AND "resourceId"=$1
+        AND detail->>'subjectId'=$2 ORDER BY id`, [thread, recipient])).rows,
+    })
+    const blockedWriter = async (blockerPid: number, table: string, finished = () => false): Promise<number | null> => {
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline && !finished()) {
+        const { rows } = await pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+          AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%'||$2||'%'`, [blockerPid, table])
+        if (rows[0]) return rows[0].pid
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      return null
+    }
+    for (const replace of [false, true]) await t.test(replace ? 'replace existing grant' : 'create new grant', async () => {
+      if (replace) assert.equal((await put(pat.token, ['canReadContent'])).status, 200, 'a current Enterprise PAT can grant access')
+      const credential = await insertPat(subject, team.id, 'g03 concurrent grant', allScopes)
+      const before = await state()
+      const blocker = await pool.connect()
+      let pending: Promise<Response> | undefined
+      try {
+        await blocker.query('BEGIN')
+        await blocker.query(`SELECT id FROM resource_access_policies WHERE kind='thread' AND id=$1 FOR UPDATE`, [thread])
+        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+        pending = put(credential.token, ['canReadContent', 'canSteer'])
+        // Observe the actual database wait, rather than guessing when authentication finished.
+        assert.ok(await blockedWriter(pid, 'resource_access_policies'), 'the authenticated grant write must reach the held ACL lock')
+        await actingContext.run({ userId: subject, tokenWorkspaceId: team.id,
+          enterprisePrincipal: { kind: 'pat', tokenId: credential.id, workspaceId: team.id } },
+        () => revokePersonalAccessToken(subject, team.id, { id: credential.id }))
+        assert.ok((await pool.query('SELECT "revokedAt" FROM personal_access_tokens WHERE id=$1', [credential.id])).rows[0].revokedAt,
+          'the production revocation writer committed before releasing the ACL lock')
+        await blocker.query('COMMIT')
+        const response = await pending
+        assert.equal(response.status, 404, await response.clone().text())
+        assert.deepEqual(await state(), before, 'a revoked in-flight request cannot create, replace or audit a grant')
+      } finally {
+        await blocker.query('ROLLBACK')
+        blocker.release()
+        if (pending) await pending
+      }
+    })
+    await t.test('a grant holding the credential lease commits before a later revocation', async () => {
+      const credential = await insertPat(subject, team.id, 'g03 grant first', allScopes)
+      const blocker = await pool.connect()
+      let pending: Promise<Response> | undefined
+      let revocation: Promise<unknown> | undefined
+      try {
+        await blocker.query('BEGIN')
+        await blocker.query(`SELECT "resourceId" FROM resource_access_grants WHERE "resourceKind"='thread'
+          AND "resourceId"=$1 AND "subjectKind"='bot' AND "subjectId"=$2 FOR UPDATE`, [thread, recipient])
+        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+        pending = put(credential.token, ['canReadContent', 'canSteer'])
+        const writerPid = await blockedWriter(pid, 'insert into resource_access_grants')
+        assert.ok(writerPid, 'the grant writer must reach persistence after its credential check')
+        let revoked = false
+        revocation = actingContext.run({ userId: subject, tokenWorkspaceId: team.id,
+          enterprisePrincipal: { kind: 'pat', tokenId: credential.id, workspaceId: team.id } },
+        () => revokePersonalAccessToken(subject, team.id, { id: credential.id })).then(result => { revoked = true; return result })
+        assert.ok(await blockedWriter(writerPid, 'personal_access_tokens', () => revoked),
+          'revocation must wait for the grant transaction holding its credential lease')
+        assert.equal(revoked, false)
+        await blocker.query('COMMIT')
+        const response = await pending
+        assert.equal(response.status, 200, await response.clone().text())
+        await revocation
+        assert.deepEqual((await state()).grants, [{ capabilities: ['canReadContent', 'canSteer'] }])
+        assert.ok((await pool.query('SELECT "revokedAt" FROM personal_access_tokens WHERE id=$1', [credential.id])).rows[0].revokedAt)
+      } finally {
+        await blocker.query('ROLLBACK')
+        blocker.release()
+        await Promise.all([pending, revocation])
+      }
+    })
+  })
+
   const sameUserCookie = await applicationCookie(subject)
   const unrelatedCookie = await applicationCookie(unrelated)
   for (const cookie of [sameUserCookie, unrelatedCookie]) {

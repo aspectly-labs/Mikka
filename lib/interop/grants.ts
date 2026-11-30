@@ -120,6 +120,20 @@ export async function putAgentGrant(manager: Manager, kind: string, id: string, 
     await db.transaction(tx => withDatabaseTransaction(tx, async () => {
       // Lock the ancestry and recheck canManageAccess under the same lease as content writers.
       await lockResourceAccess(tx, manager.userId, { kind: resource.kind, id: resource.id, workspaceId: resource.workspaceId }, 'canManageAccess', true)
+      if (manager.enterprise?.kind === 'pat') {
+        const credential = manager.enterprise
+        if (credential.workspaceId !== resource.workspaceId) notFound()
+        // Acquire after the ACL wait and hold through commit. Revocation's UPDATE
+        // conflicts with this lease, so it either wins first or waits for this write.
+        await tx.execute(sql`select id from personal_access_tokens where id=${credential.tokenId}::uuid
+          and "userId"=${manager.userId} and "workspaceId"=${resource.workspaceId}::uuid for share`)
+        // A separate post-lock statement also observes expiry after any lock wait;
+        // transaction-start now() would keep an already-expired token alive.
+        const { rows } = await tx.execute(sql`select id from personal_access_tokens where id=${credential.tokenId}::uuid
+          and "userId"=${manager.userId} and "workspaceId"=${resource.workspaceId}::uuid
+          and "revokedAt" is null and ("expiresAt" is null or "expiresAt">clock_timestamp())`)
+        if (!rows.length) notFound()
+      }
       await tx.execute(sql`select set_config('mikka.acl_actor',${manager.userId},true),set_config('mikka.acl_source','agent_access_grant',true)`)
       await tx.execute(sql`insert into resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities,"expiresAt")
         values(${resource.kind},${resource.id}::uuid,${input.subjectKind},${input.subjectId},${sql.param([...new Set(input.capabilities)])}::text[],${input.expiresAt ?? null}::timestamptz)
