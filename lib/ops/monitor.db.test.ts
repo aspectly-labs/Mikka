@@ -469,3 +469,42 @@ test('a database-down firing receipt resolves exactly once after PostgreSQL reco
   assert.equal(outbound.length, 2, 'the receiver must suppress duplicate resolved events')
 })
 
+test('a persisted database firing without delivery metadata still resolves from the independent active receipt', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_legacy_receipt_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 2 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+
+  const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/LEGACY_RECEIPT_FIXTURE'
+  const outbound: Array<{ text?: string }> = [], realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === webhook) {
+      outbound.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response('ok', { status: 200 }))
+    }
+    return realFetch(input, init)
+  }) as typeof fetch)
+  const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: `/tmp/ops-alert-forwarder-legacy-${process.pid}-${randomUUID()}.json` }
+  const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
+  t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
+  const sink = env.OPS_INTERNAL_ALERT_SINK
+  assert.ok(sink)
+  const at = Date.parse('2026-11-30T16:00:00Z')
+  const firing = { version: 1, id: 'database-unavailable', state: 'firing', observedAt: new Date(at).toISOString(), value: 1 }
+  assert.equal((await realFetch(sink, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(firing) })).status, 204)
+  assert.equal(outbound.length, 1)
+  await pool.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [randomUUID(), new Date(at), '{}', '[]', '[]', JSON.stringify({ 'database-unavailable': { active: true, lastRecordedAt: at } }), 'delivered'])
+
+  const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 15 * 60_000) })
+  assert.equal(recovered.persisted, true)
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state]), [['database-unavailable', 'resolved']])
+  assert.equal(outbound.length, 2)
+  assert.match(outbound[1].text ?? '', /RESOLVED.*database-unavailable/)
+  assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
+})
+
