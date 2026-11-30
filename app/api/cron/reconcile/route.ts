@@ -114,7 +114,12 @@ const handleGET = defineRoute(
       }
       if (due.recovery) {
         const recoveryCounts = await runDomain('recovery', 'run-recovery', async () =>
-          withRecoveryCronAuthority(request, async () => (await import('@/lib/run-recovery')).recoverRuns(work => afterJob('cron:reconcile/group-turns', () => withRecoveryCronAuthority(request, work)))))
+          withRecoveryCronAuthority(request, async () => {
+            const recovery = await import('@/lib/run-recovery')
+            const counts = await recovery.recoverRuns(work => afterJob('cron:reconcile/group-turns', () => withRecoveryCronAuthority(request, work)))
+            if ('failedSweeps' in counts) throw new recovery.RunRecoveryDegradedError(counts.failedSweeps)
+            return counts
+          }))
         if (recoveryCounts !== undefined) counts.recoveryCounts = recoveryCounts
       }
       if (due.pushReceipts) {
