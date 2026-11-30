@@ -44,7 +44,7 @@ function withTempWorkspace(files, fn) {
   }
 }
 
-test('all four semantic rules export clean { name, description, allowlist, check } contracts', () => {
+test('all semantic rules export clean { name, description, allowlist, check } contracts', () => {
   assert.deepEqual(
     RULES.map(rule => rule.name),
     [
@@ -52,6 +52,7 @@ test('all four semantic rules export clean { name, description, allowlist, check
       'no-mode-flags',
       'no-provider-or-plan-special-casing',
       'no-constant-stub-tests',
+      'no-direct-tenant-sql',
     ],
   )
   for (const rule of RULES) {
@@ -663,5 +664,6 @@ test('real Mikka repository passes semantic-lint with zero findings', () => {
     'no-mode-flags': 0,
     'no-provider-or-plan-special-casing': 0,
     'no-constant-stub-tests': 0,
+    'no-direct-tenant-sql': 0,
   })
 })
