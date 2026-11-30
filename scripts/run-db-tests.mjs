@@ -193,6 +193,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/run-bot-name.ts', file: 'tests/run-agent-names.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/run-outcome-judge.ts', file: 'tests/run-outcomes.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/service.ts', file: 'tests/billing.db.test.ts', script: 'test:workspace-admin-db' },
+  { marker: 'app/api/billing/stripe/route.ts', file: 'tests/billing-dual-db.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/entitlement-outbox.ts', file: 'tests/billing-entitlement-outbox.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/seat-sync.ts', file: 'lib/billing/seat-sync.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/management.ts', file: 'tests/billing-management.db.test.ts', script: 'test:workspace-admin-db' },
