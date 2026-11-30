@@ -41,8 +41,8 @@ const handleGET = defineRoute(
         await armDueTimer('schedules')
       }
       if (due.deletions) {
-        const [{ sweepAccountDeletions }, { cleanupChatFiles }] = await Promise.all([import('@/lib/account/deletion-jobs'), import('@/lib/chat-attachments/store')])
-        counts.deletionCounts = { ...await sweepAccountDeletions(), attachments: await cleanupChatFiles() }
+        const [{ sweepAccountDeletions }, { cleanupChatFiles }, { sweepWorkspaceDeletions }] = await Promise.all([import('@/lib/account/deletion-jobs'), import('@/lib/chat-attachments/store'), import('@/lib/workspace-admin/general')])
+        counts.deletionCounts = { ...await sweepAccountDeletions(), workspace: await sweepWorkspaceDeletions(), attachments: await cleanupChatFiles() }
         await armDueTimer('account-deletions')
       }
       if (due.audit) {

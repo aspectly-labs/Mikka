@@ -287,8 +287,12 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     const result = await general.deleteWorkspaceData(admin, ws.id, ' Doomed ')
     assert.deepEqual(result.deleted, { bots: 1, threads: 1, tasks: 1, projects: 1, teams: 1, invitations: 1, members: 2 })
     assert.equal(result.nextWorkspaceId, keep.id)
-    assert.deepEqual((await pool.query('SELECT * FROM workspace_deletion_jobs WHERE id=ANY($1::uuid[]) ORDER BY id', [journalIds])).rows, journalsBefore,
-      'the real workspace deletion retains both recovery journals byte-for-byte; it does not pretend to advance an unconnected consumer')
+    const journalsAfter = (await pool.query('SELECT * FROM workspace_deletion_jobs WHERE id=ANY($1::uuid[]) ORDER BY id', [journalIds])).rows
+    const beforeFor = (workspaceId: string) => journalsBefore.find(row => row.workspaceId === workspaceId)
+    const afterFor = (workspaceId: string) => journalsAfter.find(row => row.workspaceId === workspaceId)
+    assert.equal(afterFor(ws.id)?.stage, 'completed', 'the real workspace deletion advances its own connected recovery journal')
+    assert.deepEqual(afterFor(ws.id)?.deletedCounts, result.deleted)
+    assert.deepEqual(afterFor(keep.id), beforeFor(keep.id), 'the other workspace recovery journal remains byte-for-byte untouched')
     for (const [table, id] of [['mikka_workspaces where id=$1', ws.id], ['mikka_workspace_members where "workspaceId"=$1', ws.id], ['mikka_teams where "workspaceId"=$1', ws.id], ['bots where id=$1', doomed.bot], ['agent_runs where id=$1', doomed.run], ['issues where id=$1', doomed.issue], ['workspace_projects where id=$1', doomed.project], ['factory_tasks where id=$1', doomed.factoryTask], ['project_decisions where id=$1', doomed.decision], ['conversations where "workspaceId"=$1', ws.id], ['workspace_settings where "workspaceId"=$1', ws.id], ['workspace_billing where "workspaceId"=$1', ws.id], ['mikka_workspace_invitations where "workspaceId"=$1', ws.id]] as const) {
       assert.equal(await count(pool, table, [id]), 0, table)
     }
