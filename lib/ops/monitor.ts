@@ -74,7 +74,8 @@ function assessedState(previous: State, alerts: Array<{ id: string }>, assessed:
     const old = state[id] ?? {}, isActive = active.has(id)
     if (isActive !== Boolean(old.active) || isActive && now.getTime() - (old.lastRecordedAt ?? 0) >= 30 * 60_000) {
       transitions.push({ id, state: isActive ? 'firing' : 'resolved', observedAt: now.toISOString() })
-      const incidentId = isActive ? old.active ? old.incidentId ?? randomUUID() : randomUUID() : old.incidentId ?? randomUUID()
+      const legacyIncidentId = `legacy-${old.lastRecordedAt ?? now.getTime()}`
+      const incidentId = isActive ? old.active ? old.incidentId ?? legacyIncidentId : randomUUID() : old.incidentId ?? legacyIncidentId
       const recordedResolutions = isActive ? old.recordedResolutions ?? [] : [...old.recordedResolutions ?? [], now.getTime()].slice(-32)
       const receiptIncidents = isActive ? old.receiptIncidents ?? [] : [...old.receiptIncidents ?? [], incidentId].slice(-32)
       state[id] = { ...old, active: isActive, incidentId, lastRecordedAt: now.getTime(), receiptIncidents, recordedResolutions }
@@ -174,7 +175,7 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
         }
         const incidents = new Set(state['database-unavailable']?.receiptIncidents ?? [])
         if (incidentKey) incidents.add(incidentKey)
-        state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true, receiptIncidents: [...incidents].slice(-32) }
+        state['database-unavailable'] = { ...state['database-unavailable'], active: false, incidentId: incidentKey ?? state['database-unavailable']?.incidentId, lastRecordedAt: now.getTime(), notifiedActive: true, receiptIncidents: [...incidents].slice(-32) }
       }
     }
   }
