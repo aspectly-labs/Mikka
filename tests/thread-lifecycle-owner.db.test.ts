@@ -187,10 +187,10 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       const parent = await seedRun(pool, input)
       const release = await holdThreadLocks(task)
       const inFlight = await seedRun(pool, input)
-      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [inFlight, parent])
       try {
         const removing = call('DELETE', parent)
         await waitForAdvisoryWaiter()
+        await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [inFlight, parent])
         await release()
         const removed = await removing
         assert.equal(removed.status, 200)
