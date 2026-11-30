@@ -67,6 +67,8 @@ if (!child) {
       [workspaceId, ownerId, 'Billing dual fixture', `billing-${workspaceId}`])
     await workspace.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'admin\',\'active\')',
       [workspaceId, ownerId, `${ownerId}@example.invalid`])
+    // A paid account's later revision must progress past older foreign receipts.
+    await app.query('INSERT INTO workspace_billing ("workspaceId","billingRevision") VALUES ($1,100)', [workspaceId])
     const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`
     const eventId = id('evt'), subscriptionId = id('sub'), invoiceId = id('in'), paymentId = id('pi'), customer = id('cus')
     const start = Math.floor(Date.now() / 1000) - 86400, end = start + 30 * 86400
@@ -126,8 +128,9 @@ if (!child) {
     await import('../lib/background')
     const { POST } = await import('../app/api/billing/stripe/route')
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    let activeEvent = event
     const signed = (tamper = false) => {
-      const body = JSON.stringify(event), timestamp = Math.floor(Date.now() / 1000)
+      const body = JSON.stringify(activeEvent), timestamp = Math.floor(Date.now() / 1000)
       const signature = createHmac('sha256', process.env.STRIPE_WEBHOOK_SECRET!).update(`${timestamp}.${body}`).digest('hex')
       return new Request('http://127.0.0.1:3000/mikka/api/billing/stripe', { method: 'POST',
         headers: { 'content-type': 'application/json', 'stripe-signature': `t=${timestamp},v1=${signature}` }, body: tamper ? `${body} ` : body })
@@ -166,38 +169,83 @@ if (!child) {
       RAISE EXCEPTION 'synthetic_billing_ws_outage'; END $$;
       CREATE TRIGGER ${outage} BEFORE INSERT OR UPDATE ON mikka_workspace_entitlements FOR EACH ROW EXECUTE FUNCTION ${outage}()`)
     const releaseOutage = () => workspace.query(`DROP TRIGGER IF EXISTS ${outage} ON mikka_workspace_entitlements; DROP FUNCTION IF EXISTS ${outage}()`)
-    try {
-      await t.test('WS outage leaves one committed APP receipt and wakes only after commit', async () => {
-        await assert.rejects(deliver(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
-        assert.deepEqual(await state(), { ...empty, events: 1, receipt: { revision: 1, plan: 'pro', delivered: false }, grants: { n: 1, points: 1000 } })
-        assert.deepEqual(wakes, [{ eventId, revision: 1, delivered: false }], 'committed APP receipt must wake the billing timer')
-        const due = await dueJobs['billing-entitlements'].next()
-        assert.equal(typeof due, 'number')
-        assert.ok(due! <= Date.now())
-        await assert.rejects(dueJobs['billing-entitlements'].run(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
-        assert.deepEqual(await state(), { ...empty, events: 1, receipt: { revision: 1, plan: 'pro', delivered: false }, grants: { n: 1, points: 1000 } })
-      })
-    } finally { await releaseOutage() }
-    const settled = { events: 1, receipt: { revision: 1, plan: 'pro', delivered: true }, entitlement: { plan: 'pro', revision: 1 }, grants: { n: 1, points: 1000 }, audits: 1 }
+    await t.test('WS outage leaves one committed APP receipt and wakes only after commit', async () => {
+      await assert.rejects(deliver(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
+      assert.deepEqual(await state(), { ...empty, events: 1, receipt: { revision: 101, plan: 'pro', delivered: false }, grants: { n: 1, points: 1000 } })
+      assert.deepEqual(wakes, [{ eventId, revision: 101, delivered: false }], 'committed APP receipt must wake the billing timer')
+      const due = await dueJobs['billing-entitlements'].next()
+      assert.equal(typeof due, 'number')
+      assert.ok(due! <= Date.now())
+      await assert.rejects(dueJobs['billing-entitlements'].run(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
+      assert.deepEqual(await state(), { ...empty, events: 1, receipt: { revision: 101, plan: 'pro', delivered: false }, grants: { n: 1, points: 1000 } })
+    })
+    const foreignId = randomUUID(), foreignSubscription = structuredClone(subscription)
+    foreignSubscription.id = id('subforeign')
+    foreignSubscription.metadata.workspaceId = foreignId
+    foreignSubscription.customer = id('cusforeign')
+    foreignSubscription.latest_invoice = { ...invoice, id: id('inforeign'), customer: foreignSubscription.customer,
+      subscription: foreignSubscription.id, payment_intent: id('piforeign') }
+    bodies.set(`/v1/subscriptions/${foreignSubscription.id}`, foreignSubscription)
+    bodies.set(`/v1/payment_intents/${foreignSubscription.latest_invoice.payment_intent}`, {
+      id: foreignSubscription.latest_invoice.payment_intent, amount_received: 2000, currency: 'usd', metadata: {},
+    })
+    const foreignOwner = `billing-foreign-${randomUUID()}`
+    await app.query('INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$2,$3,true,now(),now())',
+      [foreignOwner, 'Foreign outage fixture', `${foreignOwner}@example.invalid`])
+    await workspace.query('INSERT INTO mikka_workspaces (id,"userId",name,slug,kind) VALUES ($1,$2,$3,$4,\'personal\')',
+      [foreignId, foreignOwner, 'Foreign outage fixture', `billing-${foreignId}`])
+    await workspace.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'admin\',\'active\')',
+      [foreignId, foreignOwner, `${foreignOwner}@example.invalid`])
+    const foreignOutage = `billing_foreign_${randomUUID().replaceAll('-', '')}`
+    await workspace.query(`CREATE FUNCTION ${foreignOutage}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF NEW."workspaceId"='${foreignId}'::uuid THEN RAISE EXCEPTION 'synthetic_foreign_outage'; END IF;
+      RETURN NEW; END $$;
+      CREATE TRIGGER ${foreignOutage} BEFORE INSERT OR UPDATE ON mikka_workspace_entitlements FOR EACH ROW EXECUTE FUNCTION ${foreignOutage}()`)
+    // Generate genuine committed receipts through the signed handler, including
+    // its grant fence. No hand-written event/outbox rows or extra recovery webhook.
+    for (let n = 0; n < 100; n++) {
+      activeEvent = { id: id('evtforeign'), type: event.type, data: { object: foreignSubscription } }
+      await assert.rejects(deliver(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
+    }
+    activeEvent = event
+    await releaseOutage()
+    assert.deepEqual((await state()).receipt, { revision: 101, plan: 'pro', delivered: false })
+    const foreignState = async () => ({
+      receipts: (await app.query('SELECT count(*)::int n,min(revision)::int first,max(revision)::int last FROM billing_entitlement_outbox WHERE "workspaceId"=$1 AND "deliveredAt" IS NULL', [foreignId])).rows[0],
+      entitlements: (await workspace.query('SELECT count(*)::int n FROM mikka_workspace_entitlements WHERE "workspaceId"=$1', [foreignId])).rows[0].n,
+      grants: (await app.query('SELECT count(*)::int n,coalesce(sum(points),0)::int points FROM workspace_credit_grants WHERE "workspaceId"=$1', [foreignId])).rows[0],
+      audits: (await workspace.query('SELECT count(*)::int n FROM workspace_audit_outbox WHERE "workspaceId"=$1', [foreignId])).rows[0].n,
+    })
+    const foreignPending = { receipts: { n: 100, first: 1, last: 100 }, entitlements: 0, grants: { n: 1, points: 1000 }, audits: 0 }
+    assert.deepEqual(await foreignState(), foreignPending)
+    const settled = { events: 1, receipt: { revision: 101, plan: 'pro', delivered: true }, entitlement: { plan: 'pro', revision: 101 }, grants: { n: 1, points: 1000 }, audits: 1 }
+    let recovered = false
     await t.test('due job recovers WS and ACKs APP without another webhook or provider request', async () => {
       const before = providerRequests.length
-      assert.equal(await dueJobs['billing-entitlements'].run(), null, 'due job must drain the pending receipt')
+      await assert.rejects(dueJobs['billing-entitlements'].run(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
       assert.deepEqual(await state(), settled, 'due job must project WS entitlement and ACK the APP receipt')
+      assert.deepEqual(await foreignState(), foreignPending, 'foreign failure must remain throughout healthy due-only recovery')
       assert.equal(providerRequests.length, before)
-      assert.equal(await dueJobs['billing-entitlements'].next(), null)
+      assert.equal(typeof await dueJobs['billing-entitlements'].next(), 'number', 'failed foreign receipts keep the timer due')
+      recovered = true
+      t.diagnostic(JSON.stringify({ phase: 'due-only-before-replay', eventId, workspaceId, foreignId,
+        state: await state(), foreignState: await foreignState(), providerRequests: { before, after: providerRequests.length } }))
     })
+    // A failing due-only assertion must not be repaired by later webhooks.
+    if (!recovered) return
     await t.test('concurrent signed replays and repeated due passes never duplicate grants or audit', async () => {
       const before = providerRequests.length
       const replies = await Promise.all(Array.from({ length: 3 }, () => deliver()))
       assert.deepEqual(replies.map(response => response.status), [200, 200, 200])
       for (const response of replies) assert.deepEqual(await response.json(), { received: true })
-      assert.deepEqual(await Promise.all([dueJobs['billing-entitlements'].run(), dueJobs['billing-entitlements'].run()]), [null, null])
+      for (let n = 0; n < 2; n++) await assert.rejects(dueJobs['billing-entitlements'].run(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
       assert.deepEqual(await state(), settled, 'due job must project WS entitlement and ACK the APP receipt')
+      assert.deepEqual(await foreignState(), foreignPending)
       assert.equal(providerRequests.length, before)
-      assert.equal(wakes.length, 1)
+      assert.equal(wakes.length, 101)
       assert.deepEqual(starts, [], 'the existing timer accepts the wake; no replacement starts')
       t.diagnostic(JSON.stringify({ eventId, workspaceId, appDatabase: new URL(appUrl).pathname, workspaceDatabase: new URL(workspaceUrl).pathname,
-        state: settled, wake: wakes[0], providerRequests: providerRequests.length }))
+        state: settled, foreignId, foreignState: await foreignState(), wake: wakes[0], providerRequests: providerRequests.length }))
     })
   })
 }
