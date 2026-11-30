@@ -18,6 +18,8 @@ export interface ApprovalStore {
   prepare(key:string,record:ApprovalRecord):Promise<ApprovalRecord>
   claim(key:string):Promise<boolean>
   finish(key:string,output:unknown):Promise<void>
+  /** Atomically update only the expected delivery projection state. */
+  converge?(key:string,output:unknown,expectedStatus:ApprovalRecord['status']):Promise<boolean>
 }
 const writes = new Set(['call_app_tool','send_email','create_calendar_event','update_calendar_event','append_notion_paragraph','send_slack_message','cancel_calendar_event'])
 const keyOf=(call:ApprovalCall)=>digest([call.ownerId,call.sessionId,call.turnId,call.callId])
@@ -28,7 +30,8 @@ const keyOf=(call:ApprovalCall)=>digest([call.ownerId,call.sessionId,call.turnId
  * stops a call its business gates refuse. Execution replays that record: the
  * same call, the same plan, at most once; every business gate still reads
  * current authority. */
-export function createEveApprovalBridge(deps:{store:ApprovalStore;run(call:ApprovalCall,review:NativeWriteReview,signal?:AbortSignal):Promise<unknown>;beforeExecute?(call:ApprovalCall):Promise<void>;afterExecute?(call:ApprovalCall,output:unknown,failed:boolean):Promise<void>}) {
+export function createEveApprovalBridge(deps:{store:ApprovalStore;run(call:ApprovalCall,review:NativeWriteReview,signal?:AbortSignal):Promise<unknown>;beforeExecute?(call:ApprovalCall):Promise<void>;afterExecute?(call:ApprovalCall,output:unknown,failed:boolean):Promise<void>;/** Read-only convergence with the authoritative operation receipt; never claim/invoke/resend. */
+  recover?(call:ApprovalCall,record:ApprovalRecord,signal?:AbortSignal):Promise<unknown|undefined>}) {
   function sameCall(record:ApprovalRecord,call:ApprovalCall) {
     if(record.callDigest!==digest(call))throw new Error('operationBindingConflict')
   }
@@ -66,9 +69,21 @@ export function createEveApprovalBridge(deps:{store:ApprovalStore;run(call:Appro
       sameCall(record,call)
       // A legacy 'ask' record waited for a person; nothing approves it now.
       if(record.decision!=='allow')throw new Error('integrationActionDenied')
-      if(record.status==='done')return record.output
+      const recover = async () => {
+        if(!deps.recover)return undefined
+        const output=await deps.recover(call,record,signal)
+        if(output===undefined||!deps.store.converge)return undefined
+        return await deps.store.converge(key,output,record.status) ? output : undefined
+      }
+      if(record.status==='done') {
+        if(record.output&&typeof record.output==='object'&&(record.output as {error?:unknown}).error==='operationUncertain') {
+          return await recover() ?? record.output
+        }
+        return record.output
+      }
       signal?.throwIfAborted()
-      if(record.status==='executing'||!await deps.store.claim(key))return {error:'operationUncertain'}
+      if(record.status==='executing')return await recover() ?? {error:'operationUncertain'}
+      if(!await deps.store.claim(key))return {error:'operationUncertain'}
       await deps.beforeExecute?.(call)
       let output:unknown
       try {
