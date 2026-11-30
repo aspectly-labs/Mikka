@@ -166,7 +166,13 @@ async function forward(request, webhook, path, stateFile, serialize, pending) {
       }
       return { status: 409 }
     }
-    if (event.incidentId !== undefined && entry?.active && typeof entry.incidentId === 'string' && entry.incidentId !== event.incidentId) return { status: 409 }
+    if (event.incidentId !== undefined && entry?.active && typeof entry.incidentId === 'string' && entry.incidentId !== event.incidentId) {
+      if (pending.size > 0) {
+        for (const [id, pendingState] of pending) state.alerts[id] = pendingState
+        try { await writeState(stateFile, state); pending.clear() } catch { /* retry remains visible in the overlay */ }
+      }
+      return { status: 409 }
+    }
     if (duplicate(event, entry, receivedAt)) {
       let nextEntry = entry
       if (event.state === 'firing' && entry?.active) {

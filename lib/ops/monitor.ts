@@ -148,8 +148,16 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
     }
     const processed = new Set(old?.receiptIncidents ?? [])
     const recordedTimes = new Set((old?.recordedResolutions ?? (old?.active === false && typeof old?.lastRecordedAt === 'number' ? [old.lastRecordedAt] : [])).filter(Number.isFinite))
-    const currentResolutionExists = transitions.some(transition => transition.id === 'database-unavailable' && transition.state === 'resolved' && transition.observedAt === now.toISOString())
+    let currentResolutionExists = transitions.some(transition => transition.id === 'database-unavailable' && transition.state === 'resolved' && transition.observedAt === now.toISOString())
     const currentResolvedTimes = new Set(transitions.filter(transition => transition.id === 'database-unavailable' && transition.state === 'resolved').map(transition => Date.parse(transition.observedAt)))
+    if (currentResolutionExists) {
+      const latestReceiptResolution = Math.max(...(receipt.resolved.get('database-unavailable') ?? []).map(item => item.resolvedAt), Number.NEGATIVE_INFINITY)
+      if (Number.isFinite(latestReceiptResolution) && latestReceiptResolution >= (old?.lastRecordedAt ?? 0)) {
+        for (let index = transitions.length - 1; index >= 0; index -= 1)
+          if (transitions[index].id === 'database-unavailable' && transitions[index].state === 'resolved' && transitions[index].observedAt === now.toISOString()) transitions.splice(index, 1)
+        currentResolutionExists = false
+      }
+    }
     const currentIncidentId = currentResolutionExists ? state['database-unavailable']?.incidentId : undefined
     const missing = (receipt.resolved.get('database-unavailable') ?? [])
       .filter(item => !processed.has(item.key) && !recordedTimes.has(item.resolvedAt) && !currentResolvedTimes.has(item.resolvedAt) && item.key !== currentIncidentId)
