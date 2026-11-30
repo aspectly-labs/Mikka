@@ -2320,7 +2320,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "f467af83894b31e63e62f3974b1585b0e7eb08cdeb82331192da64d1f2d1fe87"
+      "sourceHash": "5cc9e9609eb3a27b769a87a3c5f26100a3357b3ea4524d135fe6a121cd666902"
     },
     {
       "path": "/mikka/api/organizations/deleted",
