@@ -61,6 +61,15 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
     const readers = this.startupReads.get(registration) ?? new Set<RevalidateHydratedRead>()
     readers.add(revalidate)
     this.startupReads.set(registration, readers)
+    if (this.hydrationComplete && this.enabled) {
+      // Hydration may finish before a slow mount registers its paused startup
+      // read. Registration after that one-shot resume must recover itself.
+      queueMicrotask(() => {
+        if (!this.enabled || this.startupReads.get(registration)?.has(revalidate) !== true) return
+        if (typeof registration === 'string' && this.hasFreshData(registration)) return
+        void revalidate().catch(() => undefined)
+      })
+    }
     return () => {
       readers.delete(revalidate)
       if (!readers.size) this.startupReads.delete(registration)
