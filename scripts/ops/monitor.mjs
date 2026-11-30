@@ -168,6 +168,7 @@ export async function notifyAlerts(alerts, { state = {}, assessed = /** @type {s
     if (!active && !previous.active) continue
     if (active && previous.active && now - (previous.lastSent ?? 0) < 30 * 60_000) continue
     const event = { version: 1, id, state: active ? 'firing' : 'resolved', observedAt: new Date(now).toISOString(),
+      ...(typeof previous.incidentId === 'string' ? { incidentId: previous.incidentId } : {}),
       ...(current.get(id) ?? { owner: 'repository-maintainers', runbook: 'docs/operations/observability.md', action: 'Confirm recovery against the original failing signal.' }) }
     try {
       const response = await fetchImpl(target, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(event), signal: AbortSignal.timeout(3_000), redirect: 'error' })
