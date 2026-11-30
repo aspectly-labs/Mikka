@@ -742,12 +742,14 @@ export type RunPatch = z.infer<typeof runPatchSchema>
  * sequence of the first chunk (1-based, per run), so a batch re-sent after
  * a lost response is applied once.
  */
+export const RUN_EVENT_BATCH_MAX_CHUNKS = 1_000
+
 export const runEventBatchSchema = z.object({
   fromSeq: z.number().int().min(1),
   chunks: z
     .array(z.looseObject({ type: z.string() }))
     .min(1)
-    .max(1_000),
+    .max(RUN_EVENT_BATCH_MAX_CHUNKS),
 })
 export type RunEventBatchInput = z.infer<typeof runEventBatchSchema>
 

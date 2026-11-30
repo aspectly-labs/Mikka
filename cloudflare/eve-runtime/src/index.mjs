@@ -101,6 +101,20 @@ export class EveRuntime extends Container {
     if (!(await this.ctx.storage.get(stateKey))?.stopped) await this.startAndWaitForPorts()
   }
 
+  /** Cron keepalive for a resident release. The Postgres World's worker runs
+   * inside this container, so after a deploy, an eviction or a failed restart
+   * nothing would process due work until some request arrived. Never wakes an
+   * on-demand host or a release its owner stopped. */
+  async ensureResident(expectedReleaseId) {
+    if (expectedReleaseId !== this.configuration.releaseId) throw new Error('CF_EVE_RELEASE_MISMATCH')
+    if (this.#onDemand) return 'on-demand'
+    const current = await this.ctx.storage.get(stateKey)
+    if (current?.stopped || (current?.releaseId && current.releaseId !== this.configuration.releaseId)) return 'stopped'
+    if (this.container?.running === true) return 'running'
+    await this.startAndWaitForPorts()
+    return 'started'
+  }
+
   /** Account/operator RPC only; the public fetch handler never exposes it. */
   async stopForOwner(expectedReleaseId) {
     if (expectedReleaseId !== this.configuration.releaseId) throw new Error('CF_EVE_RELEASE_MISMATCH')

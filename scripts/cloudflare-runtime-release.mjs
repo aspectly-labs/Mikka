@@ -13,6 +13,8 @@ const sha = /^[a-f0-9]{40}$/
 const digest = /^sha256:[a-f0-9]{64}$/
 const workflows = { eve: 'cloudflare-eve-image.yml', task: 'cloudflare-task-sandbox.yml', litellm: 'cloudflare-litellm-image.yml' }
 const repositories = { eve: 'mikka-eve', task: 'mikka-native-task', litellm: 'mikka-litellm' }
+const queueWorld = '@mikka/eve-cloudflare-world'
+const postgresWorld = '@workflow/world-postgres'
 const hash = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
 const output = (bin, args, options) => command(bin, args, { ...options, encoding: 'utf8' }).trim()
 
@@ -21,6 +23,15 @@ function maintenanceRelease(value, apiRelease) {
   assert.match(value, /^[a-f0-9]{7,12}-[1-9][0-9]*-[1-9][0-9]*$/)
   assert.notEqual(value, apiRelease)
   return value
+}
+
+// Eve may be compiled against the official Postgres World for the staged engine trial (mikka-cloud#639).
+// The queue World stays the default and the only World a maintenance owner release may use.
+function eveWorld(env, maintenance) {
+  const world = env.WORKFLOW_TARGET_WORLD || queueWorld
+  assert.ok([queueWorld, postgresWorld].includes(world), 'Unsupported Eve Workflow World')
+  if (world === postgresWorld) assert.ok(!maintenance, 'A maintenance owner release keeps the queue World')
+  return world
 }
 
 export function releaseIdentity(env, workload, api) {
@@ -73,19 +84,23 @@ export function releaseIdentity(env, workload, api) {
   assert.equal(api.offlineVerification, 'buildkit-network-none')
   const maintenance = env.MAINTENANCE_OWNER_RELEASE
   if (maintenance) assert.equal(workload, 'eve')
+  const world = workload === 'eve' ? eveWorld(env, maintenance) : queueWorld
   return { version: 1, provider: 'github-actions', repository: env.GITHUB_REPOSITORY, workload, driverSource:env.GITHUB_SHA,
     publicSha: api.publicSha, overlaySha: api.privateSha, apiProvider: api.provider, apiRunId: api.runId,
     apiRunAttempt: api.runAttempt, apiBuildId: api.buildId, apiImage: api.image,
     release: api.release, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT,
-    ...(maintenance ? { runtimeRelease: maintenanceRelease(maintenance, api.release) } : {}) }
+    ...(maintenance ? { runtimeRelease: maintenanceRelease(maintenance, api.release) } : {}),
+    ...(world === postgresWorld ? { world } : {}) }
 }
 
 export function runtimeImageIdentity(receipt) {
   return {
-    tag: receipt.release + (receipt.runtimeRelease ? '-maintenance-' + receipt.runtimeRelease : ''),
+    tag: receipt.release + (receipt.runtimeRelease ? '-maintenance-' + receipt.runtimeRelease : '')
+      + (receipt.world === postgresWorld ? '-postgres-world' : ''),
     labels: { 'org.opencontainers.image.revision': receipt.publicSha, 'com.mikka.overlay': receipt.overlaySha,
       'com.mikka.release': receipt.release,
-      ...(receipt.runtimeRelease ? { 'com.mikka.runtime-release': receipt.runtimeRelease } : {}) },
+      ...(receipt.runtimeRelease ? { 'com.mikka.runtime-release': receipt.runtimeRelease } : {}),
+      ...(receipt.world === postgresWorld ? { 'com.mikka.workflow-world': receipt.world } : {}) },
   }
 }
 

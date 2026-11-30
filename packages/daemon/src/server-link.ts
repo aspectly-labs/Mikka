@@ -34,6 +34,7 @@ import {
   type RunCheckpoint,
   type RunCheckpointReceipt,
   type DaemonVersions,
+  runEventBatchSchema,
   type DeviceManagementCommand,
   type DeviceRegistered,
 } from "@mikka/protocol"
@@ -46,7 +47,7 @@ import type { RunDrive } from './run-drive'
 import type { WorkspaceReadCommand, WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 import type { ChatFileDownload } from '@mikka/protocol/chat-attachments'
 import type { NativeBrokerContext } from '@mikka/protocol/subscription'
-import { DeviceGatewayRequiredError, DeviceSessionRequiredError, RunNotPinnedHereError, ServerUnreachableError } from "./errors"
+import { DaemonError, DeviceGatewayRequiredError, DeviceSessionRequiredError, RunNotPinnedHereError, ServerUnreachableError } from "./errors"
 import type { DeviceGatewaySocket } from "./device-gateway"
 
 export type {
@@ -509,6 +510,7 @@ export class MemoryServer {
       },
       appendRunChunks: async (runId, batch) => {
         this.check()
+        if (!runEventBatchSchema.safeParse(batch).success) throw new DaemonError(400, "Invalid event batch")
         const stream = this.streams.get(runId) ?? []
         // Idempotent producer: skip chunks already applied.
         // A fresh in-memory server (dev daemon restarted) has no prefix; accept the tail.
