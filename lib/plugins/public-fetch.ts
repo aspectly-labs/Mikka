@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import { Agent, ProxyAgent, fetch as undiciFetch, type Dispatcher } from 'undici'
+import { deploymentStage } from '@/lib/deployment-stage.mjs'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 import { abortable, isPublicWebAddress, type ResolveHost } from '@/lib/search/url-policy'
 import { webUrlSchema } from '@/lib/search/url-schema'
@@ -25,10 +26,11 @@ export function publicMcpFetch(origin: string, signal: AbortSignal, options: {
     const address = addresses.find(row => !row.address.includes(':'))?.address ?? addresses[0].address
     const proxy = options.proxy ?? readEnv('https_proxy') ?? readEnv('HTTPS_PROXY') ?? readEnv('http_proxy') ?? readEnv('HTTP_PROXY')
     // A proxy resolves the name itself, so the checked address would not be the one dialled.
-    // Development may use one; a Vercel deployment never sends through one.
+    // Only an explicit development deployment may use one; every other runtime fails closed.
     const env = options.env ?? runtimeEnv()
-    if (proxy && (env.VERCEL || env.VERCEL_ENV)) throw new Error('mcpProxyNotAllowed')
-    const key = `${url.hostname}:${address}`
+    if (proxy && deploymentStage(env) !== 'development') throw new Error('mcpProxyNotAllowed')
+    // Reuse only the route selected and checked for this request.
+    const key = JSON.stringify([url.hostname, address, proxy || null])
     let dispatcher = dispatchers.get(key)
     if (!dispatcher) {
       dispatcher = proxy ? new ProxyAgent({ uri: proxy }) : new Agent({ connect: { lookup: pinnedLookup(address) } })
