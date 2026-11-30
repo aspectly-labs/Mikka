@@ -202,7 +202,7 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
   const { readUnderDeviceAuthority } = await import('@/lib/db')
   const [work, deviceCommand] = await readUnderDeviceAuthority<[boolean, { id: string; kind: DeviceCommandKind } | null]>(`json_build_array(EXISTS (SELECT 1 FROM agent_runs r WHERE r."deviceId"=$1 AND NOT (r.id = ANY($3::uuid[]))
     AND (r.status = ANY($2::text[]) OR ${takenBackSql('r')})
-    AND (r."stopRequestedAt" IS NOT NULL OR ${takenBackSql('r')} OR ($4 AND r.status='queued')
+    AND (r."stopRequestedAt" IS NOT NULL OR ${takenBackSql('r')} OR ($4 AND r.status='queued' AND r."deletedAt" IS NULL)
       OR ($5 AND r.status IN ('preparing','running','waiting_input'))
       OR EXISTS (SELECT 1 FROM run_messages m WHERE m."runId"=r.id AND m."deliveredAt" IS NULL AND m.failure IS NULL
         AND ($8 OR NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer'))
@@ -224,7 +224,7 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
   const skipUuids = skip.filter(id => z.uuid().safeParse(id).success)
   const takenBackExpr = takenBackSql('"agent_runs"')
   const rows = await db
-    .select({ id: agentRuns.id, status: agentRuns.status, stopRequestedAt: agentRuns.stopRequestedAt, takenBack: sql<boolean>`${sql.raw(takenBackExpr)}` })
+    .select({ id: agentRuns.id, status: agentRuns.status, stopRequestedAt: agentRuns.stopRequestedAt, deletedAt: agentRuns.deletedAt, takenBack: sql<boolean>`${sql.raw(takenBackExpr)}` })
     .from(agentRuns)
     .where(and(
       eq(agentRuns.deviceId, deviceId),
@@ -244,7 +244,7 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
   const live = runs.filter(run => !skipped.has(run.id))
   // A device is offered only as many queued runs as its saved concurrency limit still allows.
   const queuedRuns = options.queued
-    ? live.filter(run => run.status === 'queued').map(run => run.id).slice(0, Math.min(100, await freeDeviceSlots(pool, deviceId)))
+    ? live.filter(run => run.status === 'queued' && !run.deletedAt).map(run => run.id).slice(0, Math.min(100, await freeDeviceSlots(pool, deviceId)))
     : []
   if (live.length === 0) return { commands: takenBack.slice(0, 500), queuedRuns }
   const messages = await db

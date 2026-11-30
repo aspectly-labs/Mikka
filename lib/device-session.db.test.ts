@@ -370,6 +370,10 @@ for (const kind of ['runs', 'repos'] as const) dbTest(`${kind} poll reads curren
       await pool.query(`INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,'Poll agent','codex')`, [agent, owner])
       await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","deviceId","workspaceId",status) VALUES($1,$2,$3,$4,$5,'queued')`, [queued, owner, agent, current.device, workspaceId])
       assert.deepEqual(await (await read()).json(), { runIds: [queued] })
+      await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [queued])
+      assert.deepEqual(await (await read()).json(), { runIds: [] }, 'deleted queued runs are not offered')
+      await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [queued])
+      assert.deepEqual(await (await read()).json(), { runIds: [queued] })
       await pool.query('UPDATE devices SET enabled=false WHERE id=$1', [current.device])
       assert.deepEqual(await (await read()).json(), { runIds: [] }, 'disabled devices receive no queued work')
     } else {
