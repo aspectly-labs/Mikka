@@ -460,18 +460,40 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
   // Deleting marks the whole chain, so no continuation stays dispatchable.
   // Drop the dispatch key so an idempotent retry can mint a new live child
   // instead of replaying this tombstone (unique index is live+deleted).
-  const { rows: [removed] } = await pool.query<{ root: string; depthExceeded: boolean; deleted: boolean }>(
-    `WITH RECURSIVE ${selectedChainSql()}, target AS (
-       SELECT s.root, EXISTS (SELECT 1 FROM selected WHERE "depthExceeded") AS "depthExceeded"
-       FROM selected s JOIN start ON start."workspaceId"=$4 AND start."issueId" IS NOT DISTINCT FROM $5::uuid
-       WHERE s.id=$1
-     ), tombstones AS (
-       UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL
-       WHERE id IN (SELECT id FROM selected) AND EXISTS (SELECT 1 FROM target WHERE NOT "depthExceeded")
-         AND "userId"=$2 AND "workspaceId"=$4 AND "issueId" IS NOT DISTINCT FROM $5::uuid AND "deletedAt" IS NULL
-       RETURNING id
-     ) SELECT root::text,"depthExceeded",EXISTS(SELECT 1 FROM tombstones) AS deleted FROM target`,
-    [runId, user.id, RUN_CHAIN_MAX_DEPTH, source.workspaceId, source.issueId])
+  // Dispatch and question admission hold these locks across their writes; taking
+  // them before the chain read makes a committed in-flight continuation visible
+  // to this statement instead of letting it survive as a live row. Lock order is
+  // the dispatch wrapper's task-thread order, then the admission issue order.
+  const client = await pool.connect()
+  let removed: { root: string; depthExceeded: boolean; deleted: boolean } | undefined
+  try {
+    await client.query('BEGIN')
+    if (source.issueId) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['task-thread', user.id, source.issueId])])
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', user.id, source.issueId])])
+    }
+    const { rows: [current] } = await client.query<{ workspaceId: string | null; issueId: string | null }>(
+      'SELECT "workspaceId","issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL', [runId, user.id])
+    if (current?.workspaceId === source.workspaceId && current.issueId === source.issueId) {
+      const { rows: [row] } = await client.query<{ root: string; depthExceeded: boolean; deleted: boolean }>(
+        `WITH RECURSIVE ${selectedChainSql()}, target AS (
+           SELECT s.root, EXISTS (SELECT 1 FROM selected WHERE "depthExceeded") AS "depthExceeded"
+           FROM selected s JOIN start ON start."workspaceId"=$4 AND start."issueId" IS NOT DISTINCT FROM $5::uuid
+           WHERE s.id=$1
+         ), tombstones AS (
+           UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL
+           WHERE id IN (SELECT id FROM selected) AND EXISTS (SELECT 1 FROM target WHERE NOT "depthExceeded")
+             AND "userId"=$2 AND "workspaceId"=$4 AND "issueId" IS NOT DISTINCT FROM $5::uuid AND "deletedAt" IS NULL
+           RETURNING id
+         ) SELECT root::text,"depthExceeded",EXISTS(SELECT 1 FROM tombstones) AS deleted FROM target`,
+        [runId, user.id, RUN_CHAIN_MAX_DEPTH, source.workspaceId, source.issueId])
+      removed = row
+    }
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally { client.release() }
   if (!removed) return null
   if (removed.depthExceeded) throw new Error('runChainDepthExceeded')
   await runListChanged(pool, removed.root); await runChanged(pool, removed.root)
