@@ -4,9 +4,18 @@ import { snapshotDigest as digest } from '../operations/write-target'
 import { writeBindingSchema } from '../operations/write-binding'
 import type { WriteActionName } from '../operations/write-contract'
 import { personalWriteCallIntent } from '../operations/write-runtime'
-import type { ApprovalCall, ApprovalRecord } from './approval-bridge'
+import type { ApprovalCall, ApprovalRecord, ApprovalRecoveryResult } from './approval-bridge'
 
-const supported = new Set(['append_notion_paragraph', 'send_slack_message', 'cancel_calendar_event'])
+export const EVE_WRITE_RECEIPT_CAPABILITIES = {
+  call_app_tool: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+  send_email: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+  create_calendar_event: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+  update_calendar_event: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+  append_notion_paragraph: { receipt: 'operation_ledger', authoritativeReadback: true, outerConvergence: true },
+  send_slack_message: { receipt: 'operation_ledger', authoritativeReadback: true, outerConvergence: true },
+  cancel_calendar_event: { receipt: 'operation_ledger', authoritativeReadback: true, outerConvergence: true },
+} as const
+const supported = new Set(Object.entries(EVE_WRITE_RECEIPT_CAPABILITIES).filter(([, capability]) => capability.outerConvergence).map(([name]) => name))
 type PendingRow = {
   id: string
   action: string
@@ -41,7 +50,7 @@ export interface EveApprovalRecoveryDeps {
   operations?: (action: WriteActionName) => { readback(ownerId: string, id: string): Promise<unknown> }
 }
 
-export async function recoverEveApprovedWrite(call: ApprovalCall, record: ApprovalRecord, signal?: AbortSignal, deps: EveApprovalRecoveryDeps = {}): Promise<unknown | undefined> {
+export async function recoverEveApprovedWrite(call: ApprovalCall, record: ApprovalRecord, signal?: AbortSignal, deps: EveApprovalRecoveryDeps = {}): Promise<ApprovalRecoveryResult | undefined> {
   if (!supported.has(call.name) || !call.executionId) return undefined
   signal?.throwIfAborted()
   const pool = deps.pool ?? (await import('../db')).pool
@@ -61,7 +70,9 @@ export async function recoverEveApprovedWrite(call: ApprovalCall, record: Approv
   if (!pending) return undefined
   const service = deps.operations ? deps.operations(call.name as WriteActionName) : (await import('../operations/write-runtime')).personalWriteRuntime().operations(call.name as WriteActionName)
   const result = await service.readback(call.ownerId, pending.id) as { status?: string; error?: string | null }
-  if (result.status === 'running' || result.error === 'operationUncertain' || result.error === 'writeUnconfirmed') return undefined
+  if (result.status === 'running' || result.error === 'operationUncertain' || result.error === 'writeUnconfirmed') {
+    return { kind: 'uncertain', output: { status: 'running', error: 'operationUncertain', actionId: pending.id } }
+  }
   const { maskDeep, credentialMasker } = await import('../secrets/mask')
-  return maskDeep(result, credentialMasker)
+  return { kind: 'converged', output: maskDeep(result, credentialMasker) }
 }

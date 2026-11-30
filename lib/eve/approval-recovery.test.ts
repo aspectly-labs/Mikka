@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { recoverEveApprovedWrite } from './approval-recovery'
+import { EVE_WRITE_RECEIPT_CAPABILITIES, recoverEveApprovedWrite } from './approval-recovery'
 import type { ApprovalCall, ApprovalRecord } from './approval-bridge'
+
+
+test('the seven outer write receipt capabilities are explicit', () => {
+  assert.deepEqual(EVE_WRITE_RECEIPT_CAPABILITIES, {
+    call_app_tool: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+    send_email: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+    create_calendar_event: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+    update_calendar_event: { receipt: 'pending_actions', authoritativeReadback: false, outerConvergence: false },
+    append_notion_paragraph: { receipt: 'operation_ledger', authoritativeReadback: true, outerConvergence: true },
+    send_slack_message: { receipt: 'operation_ledger', authoritativeReadback: true, outerConvergence: true },
+    cancel_calendar_event: { receipt: 'operation_ledger', authoritativeReadback: true, outerConvergence: true },
+  })
+})
 
 test('an ambiguous deterministic intent resolves nothing and never reads or invokes', async () => {
   const call: ApprovalCall = { ownerId: 'owner', botId: randomUUID(), workspaceId: randomUUID(), surface: 'web', sessionId: 'session', turnId: 'turn', callId: 'call', executionId: randomUUID(), name: 'send_slack_message', input: { channel: 'C1', text: 'hello' } }

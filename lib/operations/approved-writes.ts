@@ -14,7 +14,7 @@ import { snapshotDigest as digest } from './write-target'
 import { approvedWriteChanged } from '../live/approved-writes'
 import type { ReadbackAuthority } from './write-readback-authority'
 
-export interface StoredWriteProposal { id: string; userId: string; action: string; input: Record<string, unknown>; status: string; error?: string | null; operationBinding: z.infer<typeof bindingSchema>; intentKey: string; context: Record<string, unknown> | null; createdAt: Date }
+export interface StoredWriteProposal { id: string; userId: string; action: string; input: Record<string, unknown>; status: string; error?: string | null; result?: ApprovedWriteOutcome | null; operationBinding: z.infer<typeof bindingSchema>; intentKey: string; context: Record<string, unknown> | null; createdAt: Date }
 type Proposal = StoredWriteProposal
 export interface ApprovedWriteView {
   /** Server read time plus the browser's monotonic request-start time. */
@@ -195,7 +195,7 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
       const p = await transaction(tx => owned(tx, ownerId, id))
       const run = p.operationBinding.run
       if (!run) throw new OperationError('operationAuthorizationRequired')
-      if (p.status !== 'running') return { status: p.status, actionId: p.id }
+      if (p.status !== 'running') return { status: p.status, actionId: p.id, error: p.error ?? null, ...(p.status === 'done' && p.result ? { outcome: p.result } : {}) }
       let binding: { running: boolean }
       try { binding = await transaction(tx => lockWriteRunBinding(tx, { ownerId, botId: run.botId, workspaceId: run.workspaceId, runId: run.runId, action })) }
       catch (error) {

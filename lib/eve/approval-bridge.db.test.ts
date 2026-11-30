@@ -121,6 +121,11 @@ test('product writes run without approval: one durable replay record and the exi
       assert.equal(uncertain.status,'running')
       assert.equal(uncertain.error,'operationUncertain')
       assert.equal(providerSends,1,'the first execute reaches the provider once before its response is lost')
+      const earlyRow=(await pool.query('SELECT call_key AS key FROM eve_tool_approvals WHERE owner_id=$1 AND bot_id=$2 AND output::text LIKE $3',[owner,bot,'%'+uncertain.actionId+'%'])).rows[0]
+      await pool.query("UPDATE eve_tool_approvals SET status='executing',output=NULL WHERE call_key=$1",[earlyRow.key])
+      const executing=await recoveryBridge.execute(recoveryCall) as {status:string;error:string;actionId:string}
+      assert.deepEqual(executing,{status:'running',error:'operationUncertain',actionId:uncertain.actionId},'an outer finish lost after invoke keeps the discovered operation reference')
+      assert.equal((await pool.query('SELECT status FROM eve_tool_approvals WHERE call_key=$1',[earlyRow.key])).rows[0].status,'executing','an uncertain recovery projection is not committed as done')
       await pool.query('UPDATE agent_kit_executions SET status=$2 WHERE id=$1',[recoveryRun,'failed'])
 
       const recovered=await recoveryBridge.execute(recoveryCall) as {status:string;outcome:{id:string};actionId:string}
@@ -130,7 +135,10 @@ test('product writes run without approval: one durable replay record and the exi
       assert.equal(providerSends,1,'recovery reconciles the existing receipt and never invokes again')
       assert.equal(providerLookups,1)
       authority=false
-      assert.equal((await recoveryBridge.execute(recoveryCall) as {status:string}).status,'done')
+      await pool.query("UPDATE eve_tool_approvals SET status='executing',output=NULL WHERE call_key=$1",[earlyRow.key])
+      const reread=await recoveryBridge.execute(recoveryCall) as {status:string;outcome:{id:string}}
+      assert.equal(reread.status,'done')
+      assert.equal(reread.outcome.id,'recovered-paragraph')
       assert.equal(providerLookups,1,'a converged historical receipt remains readable after revocation without another provider read')
       authority=true
 

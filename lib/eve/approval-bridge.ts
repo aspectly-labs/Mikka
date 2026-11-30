@@ -21,6 +21,9 @@ export interface ApprovalStore {
   /** Atomically update only the expected delivery projection state. */
   converge?(key:string,output:unknown,expectedStatus:ApprovalRecord['status']):Promise<boolean>
 }
+export type ApprovalRecoveryResult =
+  | { kind:'converged';output:unknown }
+  | { kind:'uncertain';output:unknown }
 const writes = new Set(['call_app_tool','send_email','create_calendar_event','update_calendar_event','append_notion_paragraph','send_slack_message','cancel_calendar_event'])
 const keyOf=(call:ApprovalCall)=>digest([call.ownerId,call.sessionId,call.turnId,call.callId])
 
@@ -31,7 +34,7 @@ const keyOf=(call:ApprovalCall)=>digest([call.ownerId,call.sessionId,call.turnId
  * same call, the same plan, at most once; every business gate still reads
  * current authority. */
 export function createEveApprovalBridge(deps:{store:ApprovalStore;run(call:ApprovalCall,review:NativeWriteReview,signal?:AbortSignal):Promise<unknown>;beforeExecute?(call:ApprovalCall):Promise<void>;afterExecute?(call:ApprovalCall,output:unknown,failed:boolean):Promise<void>;/** Read-only convergence with the authoritative operation receipt; never claim/invoke/resend. */
-  recover?(call:ApprovalCall,record:ApprovalRecord,signal?:AbortSignal):Promise<unknown|undefined>}) {
+  recover?(call:ApprovalCall,record:ApprovalRecord,signal?:AbortSignal):Promise<ApprovalRecoveryResult|undefined>}) {
   function sameCall(record:ApprovalRecord,call:ApprovalCall) {
     if(record.callDigest!==digest(call))throw new Error('operationBindingConflict')
   }
@@ -71,9 +74,11 @@ export function createEveApprovalBridge(deps:{store:ApprovalStore;run(call:Appro
       if(record.decision!=='allow')throw new Error('integrationActionDenied')
       const recover = async () => {
         if(!deps.recover)return undefined
-        const output=await deps.recover(call,record,signal)
-        if(output===undefined||!deps.store.converge)return undefined
-        return await deps.store.converge(key,output,record.status) ? output : undefined
+        const resolution=await deps.recover(call,record,signal)
+        if(!resolution)return undefined
+        if(resolution.kind==='uncertain')return resolution.output
+        if(!deps.store.converge)return undefined
+        return await deps.store.converge(key,resolution.output,record.status) ? resolution.output : undefined
       }
       if(record.status==='done') {
         if(record.output&&typeof record.output==='object'&&(record.output as {error?:unknown}).error==='operationUncertain') {
