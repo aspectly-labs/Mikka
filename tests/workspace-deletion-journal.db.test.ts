@@ -50,6 +50,7 @@ async function prepareWorkspace(database: Pool) {
     '20261031050732_workspace_deletion_guards.sql',
     '20261130132426_workspace_deletion_commit_receipts.sql',
     '20261130134140_workspace_deletion_journal_guard_exclusion.sql',
+    '20261130144745_workspace_deletion_write_fence_workspace.sql',
   ]) await database.query(await readFile(new URL(`../drizzle/${name}`, import.meta.url), 'utf8'))
 }
 
@@ -111,6 +112,12 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
     assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0)
     assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 0)
     assert.equal(await count(ws, 'account_deletion_workspace_guards where "workspaceId"=$1', [fixture.workspaceId]), 0)
+    const pending = (await ws.query<{ id: string; action: string }>(`select id,payload->>'action' as action from workspace_audit_outbox where "workspaceId"=$1`, [fixture.workspaceId])).rows
+    assert.deepEqual(pending.map(row => row.action), ['workspace.deleted'], 'the final deletion audit intent commits with the WS deletion')
+    const { deliverWorkspaceAudits } = await import('../lib/audit/delivery')
+    assert.deepEqual(await deliverWorkspaceAudits({ main: app, workspace: ws }, 10), { delivered: 1, failed: 0 })
+    assert.equal(await count(app, 'workspace_audit_events where id=$1 and action=$2', [pending[0]!.id, 'workspace.deleted']), 1, 'delivery appends the committed audit evidence after deletion')
+    assert.equal(await count(ws, 'workspace_audit_outbox where id=$1 and "deliveredAt" is not null and payload is null', [pending[0]!.id]), 1, 'the delivery acknowledgement is a legitimate internal write')
   })
 
   await t.test('APP commit followed by WS rollback leaves main_deleted and the durable write barrier', async () => {
@@ -126,6 +133,12 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
       assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0, 'APP deletion really committed')
       assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 1, 'WS deletion rolled back')
       await assert.rejects(ws.query("insert into mikka_teams (id,\"workspaceId\",\"userId\",name,identifier) values ($1,$2,$3,'Late','LATE1')", [randomUUID(), fixture.workspaceId, fixture.admin]), /account_deletion_pending/)
+      await assert.rejects(ws.query(`insert into workspace_projects (id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
+        values ($1,$2,$3,'Late project','','','planned','none','','','','','[]',1)`, [randomUUID(), fixture.admin, fixture.workspaceId]), /account_deletion_pending/,
+        'the barrier covers workspace_projects even though its workspace key was added after the original guard migration')
+      await assert.rejects(app.query('insert into bots (id,"ownerId","workspaceId",name) values ($1,$2,$3,$4)', [randomUUID(), fixture.admin, fixture.workspaceId, 'Late bot']), /account_deletion_pending/,
+        'the split APP store rejects a new tenant row after the deletion barrier')
+      await app.query('insert into bots (id,"ownerId","workspaceId",name) values ($1,$2,$3,$4)', [randomUUID(), fixture.admin, randomUUID(), 'Other workspace bot'])
     } finally {
       await ws.query(`DROP TRIGGER IF EXISTS ${fn} ON mikka_workspaces`)
       await ws.query(`DROP FUNCTION IF EXISTS ${fn}()`)

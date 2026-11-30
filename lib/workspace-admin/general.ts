@@ -4,6 +4,8 @@ import { Pool, type PoolClient } from 'pg'
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import * as appSchema from '@/lib/db/schema'
 import { agentRuns, artifacts, bots, conversations, issues, teamIssueCreateRequests, teamIssuePromotions, workspaceBilling, workspaceCreditGrants, workspaceSettings } from '@/lib/db/schema'
 import { projectEvents, projects } from '@/lib/db/project-schema'
 import { teamIssueCreateReceipts, teamIssuePromotionReceipts, teamIssues, teamMembers, teamProjects, teams } from '@/lib/db/team-schema'
@@ -12,7 +14,7 @@ import { workspaceDb, workspacePool } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError, type WorkspaceTransaction } from '@/lib/workspace-access'
 import { enqueueWorkspaceAudit, type AuditRequestContext } from '@/lib/audit/delivery'
 import { deleteWorkspaceRows } from '@/lib/workspace-rows'
-import { teardownWorkspaceMachines } from '@/lib/cloud-computer/workspace-teardown'
+import { teardownWorkspaceMachinesWithClient } from '@/lib/cloud-computer/workspace-teardown'
 import { parseWorkspaceIcon } from './icon'
 import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
 import { updateWorkspaceInput, type UpdateWorkspaceInput } from './general-input'
@@ -370,17 +372,17 @@ async function prepareWorkspaceDeletion(job: WorkspaceDeletionJob) {
 }
 
 /** APP row deletion and its original count receipt are one application-database commit. */
-async function deleteWorkspaceApplicationData(job: WorkspaceDeletionJob): Promise<Pick<WorkspaceDeletionCounts, 'bots' | 'threads' | 'tasks'>> {
+async function deleteWorkspaceApplicationData(job: WorkspaceDeletionJob, lease: PoolClient): Promise<Pick<WorkspaceDeletionCounts, 'bots' | 'threads' | 'tasks'>> {
   let reviewIds: string[] = []
   try {
-    reviewIds = await markReviewSessionsRevoked(pool, { workspaceId: job.workspaceId }, 'membership_changed')
-    await teardownWorkspaceMachines(pool, job.workspaceId)
-    return await db.transaction(async main => {
+    reviewIds = await markReviewSessionsRevoked(lease, { workspaceId: job.workspaceId }, 'membership_changed')
+    await teardownWorkspaceMachinesWithClient(lease, job.workspaceId)
+    return await drizzle(lease, { schema: appSchema }).transaction(async main => {
       const deleted = await deleteAppData(main, job.workspaceId, job.teamIds ?? [])
       await main.execute(sql`UPDATE workspace_deletion_jobs SET stage='main_deleted',"mainDeletedAt"=now(),"deletedCounts"=${JSON.stringify(deleted)}::jsonb,"nextAttemptAt"=now(),"updatedAt"=now() WHERE id=${job.id}::uuid AND stage='prepared'`)
       return deleted
     })
-  } finally { await drainRevokedReviewSessions(pool, reviewIds) }
+  } finally { await drainRevokedReviewSessions(lease, reviewIds) }
 }
 
 /** Workspace row deletion writes the four original counts onto the barrier receipt in the same commit. */
@@ -392,6 +394,13 @@ async function deleteWorkspaceScope(job: WorkspaceDeletionJob, app: Pick<Workspa
   const projectIds = job.projectIds ?? []
   return await workspaceDb.transaction(async tx => {
     const before = await workspaceListScopesBeforeChange(tx, job.workspaceId)
+    const [scope] = await tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, job.workspaceId)).limit(1)
+    const [requester] = await tx.select({ name: workspaceMembers.name }).from(workspaceMembers)
+      .where(and(eq(workspaceMembers.workspaceId, job.workspaceId), eq(workspaceMembers.userId, job.requestedBy), eq(workspaceMembers.status, 'active'))).limit(1)
+    if (!scope || !requester) throw new Error('workspaceDeletionRequesterMissing')
+    await enqueueWorkspaceAudit(tx, { workspaceId: job.workspaceId,
+      actor: { type: 'user', id: job.requestedBy, name: requester.name }, action: 'workspace.deleted',
+      target: { type: 'workspace', id: job.workspaceId, label: scope.name } })
     await tx.delete(teamIssueCreateReceipts).where(eq(teamIssueCreateReceipts.workspaceId, job.workspaceId))
     await tx.delete(teamIssuePromotionReceipts).where(eq(teamIssuePromotionReceipts.workspaceId, job.workspaceId))
     await tx.delete(teamIssues).where(eq(teamIssues.workspaceId, job.workspaceId))
@@ -453,7 +462,7 @@ export async function resumeWorkspaceDeletion(id: string): Promise<WorkspaceDele
     }
     if (job.stage === 'prepared') {
       assertHeld()
-      const app = await deleteWorkspaceApplicationData(job)
+      const app = await deleteWorkspaceApplicationData(job, lease)
       assertHeld()
       job = { ...job, stage: 'main_deleted', deletedCounts: app }
     }

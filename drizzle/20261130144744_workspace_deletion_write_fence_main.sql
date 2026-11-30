@@ -1,0 +1,105 @@
+-- migrate: reviewed-data #3656 Install the workspace deletion write fence on application tables; no rows are rewritten, backfilled or deleted.
+-- target: MIKKA_DATABASE_URL
+-- Split application databases cannot read the Workspace barrier table. They use
+-- the application-owned deletion journal as the fence; shared databases keep the
+-- existing account/workspace barrier and gain the same narrow deletion-consumer
+-- exception for exact internal teardown updates.
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+
+CREATE OR REPLACE FUNCTION mikka_account_guard_workspace_write() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  row_data jsonb := to_jsonb(NEW);
+  workspace_scope text := COALESCE(row_data->>'workspaceId', row_data->>'workspace_id');
+  ledger_owner text := row_data->>'ownerId';
+  grant_value text := nullif(current_setting('mikka.account_cloud_cleanup_grant',true),'');
+  workspace_job uuid;
+BEGIN
+  IF workspace_scope IS NULL THEN RETURN NEW; END IF;
+  IF TG_TABLE_NAME = 'operation_ledger'
+     AND ledger_owner IS NOT NULL
+     AND workspace_scope = 'personal:' || ledger_owner THEN
+    PERFORM mikka_account_assert_writable(ledger_owner);
+    RETURN NEW;
+  END IF;
+
+  -- In a split deployment the application store has no guard table. Its durable
+  -- fence is the prepared journal. In a shared store this also identifies the
+  -- workspace job represented by account_deletion_workspace_guards.
+  IF to_regclass(format('%I.workspace_deletion_jobs', current_schema())) IS NOT NULL THEN
+    SELECT j.id INTO workspace_job FROM workspace_deletion_jobs j
+      WHERE j."workspaceId"=workspace_scope::uuid
+        AND j.stage IN ('prepared','main_deleted','workspace_deleted')
+      LIMIT 1;
+    -- The deletion consumer owns a dedicated physical session while it fences
+    -- review capabilities and stops machines. Only UPDATEs on those exact
+    -- control-plane tables may pass; INSERTs remain tenant business writes.
+    IF workspace_job IS NOT NULL AND TG_OP='UPDATE'
+       AND TG_TABLE_NAME IN ('agent_runs','thread_machines','cloud_machines','coding_review_sessions')
+       AND EXISTS (
+         SELECT 1 FROM pg_catalog.pg_locks holder
+         WHERE holder.pid=pg_backend_pid()
+           AND holder.locktype='advisory' AND holder.mode='ExclusiveLock' AND holder.granted AND holder.objsubid=1
+           AND ((holder.classid::bigint<<32) | holder.objid::bigint)=hashtextextended('mikka-workspace-deletion-job:' || workspace_job::text,0)
+       ) THEN RETURN NEW; END IF;
+  END IF;
+
+  IF to_regclass(format('%I.account_deletion_workspace_guards', current_schema())) IS NOT NULL THEN
+    -- The companion lock exists only while an account deletion job performs external cleanup.
+    IF grant_value IS NOT NULL AND TG_TABLE_NAME IN ('agent_runs','cloud_machines') AND EXISTS (
+      SELECT 1 FROM account_deletion_workspace_guards w
+      JOIN account_deletion_guards g ON g."jobId"=w."jobId"
+      JOIN pg_catalog.pg_locks holder ON holder.locktype='advisory' AND holder.mode='ExclusiveLock' AND holder.granted AND holder.objsubid=1
+        AND ((holder.classid::bigint<<32) | holder.objid::bigint)=hashtextextended('mikka-account-deletion-job:' || w."jobId"::text,0)
+      JOIN pg_catalog.pg_locks child ON child.pid=holder.pid AND child.database=holder.database AND child.locktype='advisory'
+        AND child.mode='ExclusiveLock' AND child.granted AND child.objsubid=1
+        AND ((child.classid::bigint<<32) | child.objid::bigint)=hashtextextended('mikka-account-cloud-cleanup:' || w."jobId"::text || ':' || grant_value,0)
+      WHERE w."workspaceId"=workspace_scope::uuid
+        AND g."subjectId"=CASE WHEN TG_TABLE_NAME='agent_runs' THEN row_data->>'userId' ELSE ledger_owner END
+    ) THEN RETURN NEW; END IF;
+    IF EXISTS(SELECT 1 FROM account_deletion_workspace_guards WHERE "workspaceId"=workspace_scope::uuid) THEN
+      RAISE EXCEPTION 'account_deletion_pending' USING ERRCODE='55000';
+    END IF;
+  END IF;
+
+  IF workspace_job IS NOT NULL THEN
+    RAISE EXCEPTION 'account_deletion_pending' USING ERRCODE='55000';
+  END IF;
+  RETURN NEW;
+END $$;
+
+-- Cover application tables added after the historical workspace guard. Keep
+-- recovery/evidence ownership explicit: journal and outbox tables have their
+-- own contracts; audit/event ledgers may append evidence but not rewrite it;
+-- account-custody and billing evidence tables are retained outside tenant cleanup.
+DO $$
+DECLARE owned record;
+BEGIN
+  FOR owned IN
+    SELECT DISTINCT c.table_name
+    FROM information_schema.columns c
+    JOIN information_schema.tables t USING(table_schema,table_name)
+    WHERE c.table_schema=current_schema() AND t.table_type='BASE TABLE'
+      AND c.column_name IN ('workspaceId','workspace_id')
+      AND c.table_name NOT IN (
+        'account_deletion_workspace_guards','workspace_deletion_jobs','workspace_audit_outbox',
+        'byos_connections','byos_bindings','byos_secret_artifacts','byos_enrollment_transfers','byos_oauth_attempts',
+        'hosted_card_claims','hosted_usage'
+      )
+    ORDER BY c.table_name
+  LOOP
+    IF EXISTS (
+      SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(format('%I.%I',current_schema(),owned.table_name))
+        AND tgname='account_deletion_workspace_guard' AND NOT tgisinternal
+    ) THEN CONTINUE; END IF;
+    IF owned.table_name IN ('workspace_audit_events','resource_access_events','improvement_team_skill_metadata','improvement_team_skill_reviews') THEN
+      EXECUTE format('CREATE TRIGGER account_deletion_workspace_guard BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION mikka_account_guard_workspace_write()', owned.table_name);
+    ELSE
+      EXECUTE format('CREATE TRIGGER account_deletion_workspace_guard BEFORE INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION mikka_account_guard_workspace_write()', owned.table_name);
+    END IF;
+  END LOOP;
+END $$;
+
+COMMIT;
