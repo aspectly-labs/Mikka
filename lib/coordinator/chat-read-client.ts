@@ -10,12 +10,27 @@ import { mergeChat } from './chat-poll'
 
 export type CachedCoordinatorChat = CoordinatorChat & { requestedAt?: number }
 const checked = new WeakMap<object, Set<string>>()
+const inFlight = new WeakMap<Cache, Map<string, Promise<CachedCoordinatorChat>>>()
 
 /** Components that fetch a chat key use this reader; summary-only sidebars
  * never subscribe to it. This keeps another mounted fetcher from replacing
  * the transcript's delta reader with a full snapshot on every refresh. */
-export async function readCachedCoordinatorChat(cache: Cache, botId: string | null = null, options: { refreshMetadata?: boolean } = {}): Promise<CachedCoordinatorChat> {
-  await waitForCacheHydration(cache)
+export function readCachedCoordinatorChat(cache: Cache, botId: string | null = null, options: { refreshMetadata?: boolean; waitForHydration?: boolean } = {}): Promise<CachedCoordinatorChat> {
+  const id = unstable_serialize(chatKeys.detail(botId))
+  const key = `${id}:${options.refreshMetadata === true ? 'metadata' : 'read'}`
+  let reads = inFlight.get(cache)
+  if (!reads) { reads = new Map(); inFlight.set(cache, reads) }
+  const current = reads.get(key)
+  if (current) return current
+  const read = readCachedCoordinatorRead(cache, botId, options).finally(() => {
+    if (reads.get(key) === read) reads.delete(key)
+  })
+  reads.set(key, read)
+  return read
+}
+
+async function readCachedCoordinatorRead(cache: Cache, botId: string | null, options: { refreshMetadata?: boolean; waitForHydration?: boolean }): Promise<CachedCoordinatorChat> {
+  if (options.waitForHydration !== false) await waitForCacheHydration(cache)
   const key = unstable_serialize(chatKeys.detail(botId))
   const previous = cache.get(key)?.data as CachedCoordinatorChat | undefined
   const restoreToolMetadata = previous?.restoreToolMetadata === true

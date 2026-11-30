@@ -46,6 +46,39 @@ test('startup waits for hydration then sends its saved continuation, never an un
   assert.deepEqual(quiet.items, next.items)
 })
 
+test('a cold preload can start before hydration without overwriting a restored write', async () => {
+  const cache: Cache = new Map()
+  let releaseHydration!: () => void
+  hydration = new Promise(resolve => { releaseHydration = resolve })
+  let releaseRead!: () => void
+  const gate = new Promise<void>(resolve => { releaseRead = resolve })
+  answer = async () => { await gate; return { chat: { ...chat(), items: [{ ...chat().items[1], text: 'Network reply' }] } } }
+  const pending = readCachedCoordinatorChat(cache, botId, { waitForHydration: false })
+  await Promise.resolve()
+  assert.equal(calls.length, 1, 'the full cold read does not wait for whole-cache hydration')
+  assert.deepEqual(calls[0], [botId, undefined, undefined])
+  const restored = chat()
+  cache.set(key, { data: restored })
+  releaseRead()
+  assert.equal(await pending, restored, 'a disk/local write that appears in flight still wins conservatively')
+  releaseHydration()
+})
+
+test('concurrent identical reads share one server action', async () => {
+  const cache: Cache = new Map()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  answer = async () => { await gate; return { chat: chat() } }
+  const first = readCachedCoordinatorChat(cache, botId)
+  const second = readCachedCoordinatorChat(cache, botId)
+  await Promise.resolve()
+  assert.equal(calls.length, 1)
+  release()
+  const [one, two] = await Promise.all([first, second])
+  assert.equal(one, two)
+  assert.equal(calls.length, 1)
+})
+
 test('a newer cache write wins over the response to an older cursor', async () => {
   const cache: Cache = new Map([[key, { data: chat() }]])
   let release!: () => void
