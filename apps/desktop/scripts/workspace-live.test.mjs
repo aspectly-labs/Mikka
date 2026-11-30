@@ -45,6 +45,8 @@ const fixtureModules = new Map([
   ...fixtureEntries(['@hosted/core/components/app-shell/not-found', '@hosted/shared/not-found'], 'export default () => null;'),
   ...fixtureEntries(['@hosted/core/components/mobile-task-handoff', '@hosted/features/auth/mobile-task-handoff'], 'export default () => null;'),
   ['@/lib/swr/persistent-cache', `export const clearPersistentReadCaches = async () => { ${stateAccess}.cacheClears++; }; export class PersistentReadCache extends Map {} export const readCacheShareNamespace = () => null;`],
+  ['@/lib/coordinator/chat-read-client', 'export {};'],
+  ['@hosted/routes/page-loaders', 'export const loadCoordinator = async () => null;'],
   ['@/lib/auth-client', 'export const authClient = {}; export const cloudAuthClient = authClient; export const endSession = async () => ({ error: null });'],
   ['@/lib/live/browser-runtime', `export const browserRuntime = scope => ${stateAccess}.runtime(scope); export const watchPageVisibility = () => () => {};`],
   ['@/lib/platform/public-origin', `export const publicAppOrigin = () => ${stateAccess}.server;`],
