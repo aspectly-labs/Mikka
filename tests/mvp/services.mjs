@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { localShortTitleAnswer } from '../../scripts/dev-local/model.mjs'
 import { answerModel } from './model.mjs'
 import { createLiteLlmRoutes } from '../fakes/litellm.mjs'
 import { answerDecision } from './decisions.mjs'
@@ -57,6 +58,7 @@ export async function startMvpServices(port = 3191, { routes } = {}) {
         stream.started++
         return { content: [{ type: 'text', text: stream.first }], next: stream.held.then(() => ({ content: [{ type: 'text', text: stream.last }] })) }
       }
+      if (scenario?.destinationMode === 'structured' && prompt.model === 'mikka-title') return localShortTitleAnswer(prompt)
       return answerModel(prompt, scenario, observe)
     },
     decision: input => answerDecision(input, observe),

@@ -19,7 +19,15 @@ import { MVP_NATIVE_ACCOUNT, MVP_NATIVE_TOKEN, MVP_SUBSCRIPTION_MODEL } from './
 import { createTraceCodexBinary, createTraceGitHubBinary, checkTracePrerequisites, traceGitCommand } from './trace-codex.mjs'
 import { preflightLocalSubscription } from '../../packages/daemon/src/subscription-preflight'
 import { HARNESS_PINS } from '../../packages/daemon/src/harness-install'
+import { DECISION_MODEL, decisionRequestInput, type DecisionInput, type DecisionQuestion } from '../../lib/coordinator/decision'
+import { COORDINATOR_MODEL, TITLE_MODEL } from '../../lib/coordinator/model'
+import { triageInput, triageQuestions, type TriageEvent } from '../../lib/coordinator/triage'
+import { managedLiteLlmModel } from '../../lib/model-gateway/config'
+import { pushInput, pushQuestions } from '../../lib/push-reasons'
+import { OUTCOME_QUESTIONS, outcomeText } from '../../lib/run-outcome'
+import { SHORT_TITLE_CHARS_MAX, shortTitlePrompt } from '../../lib/short-title'
 import { answerModel, tracePublicationReady } from './model.mjs'
+import { MVP_DECISION_KEY } from './transport.mjs'
 
 test('trace subscription fixture supports the catalogue and native metadata ABI, scoped to a run', async () => {
   const config = { scope: { ownerId: 'mvp-owner', workspaceId: randomUUID(), connectionId: randomUUID(), provider: 'codex' as const },
@@ -68,6 +76,84 @@ test('trace Coordinator fixture chooses the source-bound Codex identity on the s
   assert.ok(validate)
   assert.deepEqual(await validate(dispatch), { success: true, value: dispatch })
   assert.deepEqual(dispatch, { issueId, agentId, repo: REPOSITORY, target: { deviceId }, model: { harness: 'codex' } })
+})
+
+test('native trace model serves dispatch, short title and Decisions in one isolated scenario', async () => {
+  const marker = `mvp-${randomUUID()}`, deviceId = randomUUID(), issueId = randomUUID(), agentId = randomUUID(), runId = randomUUID()
+  const title = 'Add a file'
+  const { createCoordinatorRegistry } = await import('../../workflows/coordinator/tools')
+  const registry = createCoordinatorRegistry(randomUUID(), randomUUID(), undefined, {
+    switches: { issueTools: true, factoryRouting: false, factoryLifecycle: false },
+  })
+  const services = await startMvpServices(0)
+  try {
+    const post = (path: string, body: object) => fetch(`${services.origin}${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${MVP_DECISION_KEY}` },
+      body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(5_000),
+    })
+    const chat = async (body: object) => {
+      const response = await post('/litellm/v1/chat/completions', body)
+      const returned = await response.json()
+      assert.equal(response.status, 200, `scripted chat: ${returned.error?.code ?? response.status}`)
+      return returned.choices[0].message
+    }
+    assert.equal((await post('/scenario', { marker, title, harness: 'synthetic-codex', destinationMode: 'structured' })).status, 200)
+    assert.equal((await post('/scenario/device', { deviceId })).status, 200)
+
+    const messages: object[] = [{ role: 'user', content: marker }]
+    const steps = ([
+      { name: 'create_issue', output: { id: issueId } },
+      { name: 'list_agents', output: [{ id: randomUUID(), deviceId, harness: 'mock', deviceOnline: true },
+        { id: agentId, deviceId, harness: 'codex', deviceOnline: true }] },
+      { name: 'dispatch_run', output: { runId } },
+    ] as const).map(step => {
+      const registered = registry[step.name]
+      assert.ok(registered)
+      return { ...step, schema: asSchema<unknown>(registered.inputSchema) }
+    })
+    const tools = await Promise.all(steps.map(async ({ name, schema }) => ({
+      type: 'function', function: { name, parameters: await schema.jsonSchema },
+    })))
+    const coordinator = () => chat({ model: managedLiteLlmModel(COORDINATOR_MODEL), messages, tools })
+    for (const { name, output, schema } of steps) {
+      const reply = await coordinator()
+      const [call] = reply.tool_calls
+      assert.equal(reply.tool_calls.length, 1)
+      assert.equal(call.function.name, name)
+      const input = JSON.parse(call.function.arguments)
+      const { validate } = schema
+      assert.ok(validate)
+      assert.equal((await validate(input)).success, true, `scripted ${name} schema`)
+      if (name === 'dispatch_run') assert.deepEqual(input, { issueId, agentId, repo: REPOSITORY, target: { deviceId }, model: { harness: 'codex' } })
+      messages.push(reply, { role: 'tool', tool_call_id: call.id, content: JSON.stringify(output) })
+    }
+    const acknowledgement = (await coordinator()).content
+    assert.equal(acknowledgement, '已在你选择的电脑上启动线程。')
+
+    const decide = async (input: DecisionInput, questions: DecisionQuestion[], choice: string) => {
+      const response = await post('/litellm/v1/decisions', { model: DECISION_MODEL, input: decisionRequestInput(input), questions })
+      assert.equal(response.status, 200)
+      assert.deepEqual((await response.json()).answers, [{ type: 'choice', name: questions[0].name, choice }])
+    }
+    await decide(pushInput([{ kind: 'user_message', tier: 'attention', issueId, runId }], acknowledgement), pushQuestions(), 'none')
+    const event: TriageEvent = { id: randomUUID(), userId: randomUUID(), kind: 'run_finished', issueId, runId, payload: {},
+      observedRun: { id: runId, status: 'succeeded', finishedAt: new Date() } }
+    await decide(triageInput(event), triageQuestions(event), 'result')
+    await decide(outcomeText({ status: 'succeeded', stopReason: null, summary: 'Submitted', lastReply: null,
+      issue: { status: 'in_review', title }, pullRequests: [{ state: 'open' }], attempts: 1 }), OUTCOME_QUESTIONS, 'done')
+
+    const { instructions, prompt } = shortTitlePrompt({ title, body: `Synthetic task ${marker}` })
+    const titleModel = managedLiteLlmModel(TITLE_MODEL)
+    const schema = z.object({ title: z.string().max(SHORT_TITLE_CHARS_MAX) })
+    const naming = await chat({ model: titleModel, messages: [{ role: 'system', content: instructions }, { role: 'user', content: prompt }],
+      response_format: { type: 'json_schema', json_schema: { name: 'title', schema: z.toJSONSchema(schema) } } })
+    assert.deepEqual(schema.parse(JSON.parse(naming.content)), { title: '检查本地任务' })
+    assert.deepEqual(services.failureDiagnostics(), [])
+
+    const unrecognized = await post('/litellm/v1/chat/completions', { model: titleModel, messages: [{ role: 'user', content: prompt }] })
+    assert.equal(unrecognized.status, 422)
+    assert.equal((await unrecognized.json()).error.code, 'fixture_unmatched_request')
+  } finally { await services.close() }
 })
 
 test('trace completion accepts publication not yet observed while the execute publication gate stays pending', () => {
