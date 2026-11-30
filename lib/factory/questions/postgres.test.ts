@@ -541,6 +541,9 @@ test(
           await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1',[result.continuationRunId,f.runId]);
           await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
           await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1',[result.continuationRunId,f.first.continuationRunId]);
+          await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1',[result.continuationRunId]);
+          await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
+          await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1',[result.continuationRunId]);
           await f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString());
           await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`,[result.continuationRunId,f.q.originSessionId]);
           await f.service.settle(userId,result.continuationRunId);
@@ -657,9 +660,10 @@ test(
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,2);
           assert.equal((await pool.query('SELECT state,"sandboxId" FROM thread_machines WHERE "runId"=$1',[first.continuationRunId])).rows[0].sandboxId,f.sandboxId);
         });
-        for(const drift of ['workspace','bot','repo','device','model','account','maintenance','owner']) await t.test(drift+' drift rejects without moving original VM',async()=>{
+        for(const drift of ['workspace','bot','repo','device','model','account','maintenance','owner','deleted']) await t.test(drift+' drift rejects without moving original VM',async()=>{
           const f=await cloudFixture();
           if(drift==='workspace')await pool.query('UPDATE thread_machines SET "workspaceId"=$2 WHERE "runId"=$1',[f.runId,randomUUID()]);
+          if(drift==='deleted')await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1',[f.runId]);
           if(drift==='bot')await pool.query('UPDATE thread_machines SET "botId"=NULL WHERE "runId"=$1',[f.runId]);
           if(drift==='repo')await pool.query('UPDATE thread_machines SET "repoId"=$2 WHERE "runId"=$1',[f.runId,repoId]);
           if(drift==='device')await pool.query('UPDATE thread_machines SET "deviceId"=$2 WHERE "runId"=$1',[f.runId,deviceId]);

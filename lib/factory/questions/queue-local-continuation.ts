@@ -15,6 +15,7 @@ export async function queueLocalQuestionContinuation(
   botId: string | null, context: Parameters<FactoryQueue>[4],
 ): Promise<{ runId: string } | null> {
   if (!context.questionOriginRunId) return null
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', userId, input.issueId])])
   const { rows: [origin] } = await tx.query<typeof agentRuns.$inferSelect>(`SELECT r.*
     FROM agent_runs r
     JOIN factory_questions q ON q."originRunId"=r.id AND q."userId"=r."userId" AND q."originSessionId"=r."sessionId"
@@ -26,7 +27,7 @@ export async function queueLocalQuestionContinuation(
     WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND r."agentId"=$4 AND r."deviceRepoId"=$5
       AND r."botId" IS NOT DISTINCT FROM $6::uuid AND t."attemptId"=$7 AND t."sourceEventId"=$8
       AND q.status='answered' AND t.status='pending' AND r.status='stopped'
-      AND r."stopRequestedAt" IS NULL AND NULLIF(r."sessionId",'') IS NOT NULL
+      AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL AND NULLIF(r."sessionId",'') IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id)
     FOR UPDATE OF r FOR SHARE OF e`, [context.questionOriginRunId,userId,input.issueId,input.agentId,input.deviceRepoId,botId,context.attemptId,context.sourceEventId])
   if (!origin?.agentDefinition?.executionIdentity || !origin.deviceId || !origin.deviceRepoId || !origin.issueId)

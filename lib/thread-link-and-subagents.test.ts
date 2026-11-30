@@ -205,6 +205,7 @@ before(async () => {
   mock.module('@/lib/run-chain', {
     namedExports: {
       RUN_CHAIN_MAX_DEPTH: 64,
+      selectedChainSql: () => '',
       runChainSql: (scope: string, depth: string) => `runs AS (SELECT id FROM agent_runs r WHERE ${scope}), assigned AS (SELECT id, id AS root, false AS "depthExceeded" FROM runs WHERE ${depth} > 0)`,
       readRunChain: async (_q: unknown, userId: string, runId: string) => {
         const run = state.runs.get(runId)

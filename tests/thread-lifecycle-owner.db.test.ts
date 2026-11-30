@@ -76,7 +76,8 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
   })
 
-  await t.test('the HTTP restore includes a cloud question continuation and preserves legacy responses', async () => {
+  await t.test('HTTP lifecycle includes cloud question continuations and preserves legacy responses', async t => {
+    const { DELETE } = await import('../app/api/threads/[runId]/route')
     const { POST } = await import('../app/api/threads/[runId]/restore/route')
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
     const { auth } = await import('../lib/auth')
@@ -85,14 +86,16 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const teammateSession = await authContext.internalAdapter.createSession(teammate)
     assert.ok(ownerSession?.token && teammateSession?.token)
     const ownerToken = ownerSession.token
-    const restore = async (runId: string, token = ownerToken, workspaceId = workspace.id) => {
-      const request = new Request(`${origin}/mikka/api/threads/${runId}/restore`, {
-        method: 'POST', headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
+    const call = async (method: 'POST' | 'DELETE', runId: string, token = ownerToken, workspaceId: string = workspace.id) => {
+      const request = new Request(`${origin}/mikka/api/threads/${runId}${method === 'POST' ? '/restore' : ''}`, {
+        method, headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
       })
       const scope = createRequestScope(request)
-      try { return await runRequestScope(scope, () => POST(request, { params: Promise.resolve({ runId }) })) }
+      const handler = method === 'POST' ? POST : DELETE
+      try { return await runRequestScope(scope, () => handler(request, { params: Promise.resolve({ runId }) })) }
       finally { await scope.after.finish() }
     }
+    const restore = (runId: string, token?: string, workspaceId?: string) => call('POST', runId, token, workspaceId)
     const { root, next } = await thread()
     await pool.query('UPDATE agent_runs SET "continuesRunId"=NULL,"questionContinuation"=$2 WHERE id=$1', [next, {
       questionId: randomUUID(), originRunId: root, originSessionId: randomUUID(), followUp: 'Continue after the answer', requireSessionResume: true,
@@ -129,6 +132,91 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"deletedAt") VALUES ($1,$2,$3,\'succeeded\',now())', [unbound, owner, agent])
     assert.equal((await restore(unbound)).status, 404)
     assert.ok((await deletedAt([unbound]))[0].deletedAt)
+
+    const waitFor = async (check: () => Promise<boolean>, message: string) => {
+      for (let i = 0; i < 100; i++) {
+        if (await check()) return
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      throw new Error(message)
+    }
+    const waitForAdvisoryWaiter = (lockedIssueId: string) => waitFor(async () =>
+      Boolean((await pool.query(`WITH k AS (SELECT hashtextextended($1,0) AS v), parts AS (
+          SELECT (v>>32)::int AS hi,(v-((v>>32)<<32)) AS low FROM k
+        ) SELECT 1 FROM parts WHERE EXISTS (
+          SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted
+            AND classid=parts.hi AND objid=CASE WHEN low>=2147483648 THEN (low-4294967296)::int ELSE low::int END
+        )`, [JSON.stringify(['task-thread', owner, lockedIssueId])])).rowCount),
+      'DELETE did not wait for the thread dispatch fence')
+    const holdThreadLocks = async (lockedIssueId: string) => {
+      const client = await pool.connect()
+      await client.query('BEGIN')
+      for (const kind of ['task-thread', 'dispatch-issue'])
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, owner, lockedIssueId])])
+      let held = true
+      return async () => {
+        if (!held) return
+        held = false
+        await client.query('ROLLBACK')
+        client.release()
+      }
+    }
+
+    await t.test('DELETE tombstones the question attempt and clears its dispatch receipt', async () => {
+      const { latestTaskRun } = await import('../lib/thread-dispatch')
+      const task = await seedIssue(pool, owner, workspace.id)
+      const input = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task }
+      const parent = await seedRun(pool, input)
+      const questionAttempt = await seedRun(pool, { ...input, status: 'running' })
+      await pool.query('UPDATE agent_runs SET "questionContinuation"=$2,"dispatchKey"=$3,"dispatchFingerprint"=$4 WHERE id=$1',
+        [questionAttempt, { originRunId: parent, questionId: randomUUID(), originSessionId: randomUUID(), followUp: 'Continue after the answer', requireSessionResume: true }, randomUUID(), 'a'.repeat(64)])
+      assert.equal((await call('DELETE', parent, teammateSession.token)).status, 404)
+      assert.equal((await call('DELETE', parent, ownerToken, elsewhere.id)).status, 404)
+      assert.ok((await deletedAt([parent, questionAttempt])).every(row => row.deletedAt === null))
+      const later = await seedRun(pool, input)
+      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [later, questionAttempt])
+      const removed = await call('DELETE', parent)
+      assert.equal(removed.status, 200)
+      assert.deepEqual(await removed.json(), { deleted: true, recoveryDays: 30 })
+      assert.ok((await deletedAt([parent, questionAttempt])).every(row => row.deletedAt !== null), 'DELETE must tombstone the question attempt')
+      assert.ok((await deletedAt([later]))[0].deletedAt, 'A committed continuation must also be tombstoned')
+      const { rows: [attempt] } = await pool.query('SELECT status,"dispatchKey","dispatchFingerprint" FROM agent_runs WHERE id=$1', [questionAttempt])
+      assert.deepEqual(attempt, { status: 'running', dispatchKey: null, dispatchFingerprint: null })
+      assert.equal(await latestTaskRun(pool, owner, task), null)
+      assert.equal((await call('DELETE', parent)).status, 404)
+    })
+
+    await t.test('DELETE waits for the dispatch fence before selecting the chain', async () => {
+      const task = await seedIssue(pool, owner, workspace.id)
+      const input = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task }
+      const parent = await seedRun(pool, input)
+      const release = await holdThreadLocks(task)
+      const inFlight = await seedRun(pool, input)
+      try {
+        const removing = call('DELETE', parent)
+        await waitForAdvisoryWaiter(task)
+        await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [inFlight, parent])
+        await release()
+        const removed = await removing
+        assert.equal(removed.status, 200)
+        assert.ok((await deletedAt([parent, inFlight])).every(row => row.deletedAt !== null),
+          'the chain snapshot must start after the in-flight continuation commits')
+      } finally { await release() }
+    })
+
+    await t.test('DELETE does not follow a concurrently retargeted thread', async () => {
+      const { root, next } = await thread()
+      const movedTo = await seedIssue(pool, owner, workspace.id)
+      const release = await holdThreadLocks(issueId)
+      try {
+        const removing = call('DELETE', root)
+        await waitForAdvisoryWaiter(issueId)
+        await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo])
+        await release()
+        assert.equal((await removing).status, 404)
+        assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
+      } finally { await release() }
+    })
   })
 
   await t.test('a deleted thread leaves the thread directory and comes back when restored', async () => {

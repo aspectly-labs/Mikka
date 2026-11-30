@@ -447,7 +447,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(accepted.status, 200, await accepted.text())
   })
 
-  await t.test('own device: a bot saved on a key model receives a token pinned to that run, model and key', async () => {
+  await t.test('own device: a bot saved on a key model receives a token pinned to that run, model and key', async t => {
     const p = await person('key-device')
     const { ModelAdmissionStore } = await import('../lib/model-admission/store')
     const { modelAdmissionRevision } = await import('../lib/model-admission/contract')
@@ -473,6 +473,20 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runId])).rows[0].status, 'queued')
     assert.equal(await recorded(runId), null)
 
+    await t.test('a tombstoned queued Run never opens preparation credentials or reserves publication', async () => {
+      // Exercise a queued row whose publication has not been prepared yet.
+      await pool.query('DELETE FROM run_publications WHERE "runId"=$1', [runId])
+      await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [runId])
+      try {
+        const response = await claim(p.deviceId, runId, p.token)
+        await response.arrayBuffer()
+        const { rows: [effects] } = await pool.query(`SELECT status,
+          EXISTS (SELECT 1 FROM run_publications WHERE "runId"=$1) AS publication,
+          EXISTS (SELECT 1 FROM model_gateway_tokens WHERE "runId"=$1) AS gateway
+          FROM agent_runs WHERE id=$1`, [runId])
+        assert.deepEqual({ http: response.status, ...effects }, { http: 409, status: 'queued', publication: false, gateway: false })
+      } finally { await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [runId]) }
+    })
     const response = await claim(p.deviceId, runId, p.token)
     const text = await response.text()
     assert.equal(response.status, 200, text)

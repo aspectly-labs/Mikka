@@ -114,7 +114,12 @@ test('real Postgres dispatch transactions and recovery', {
         await assert.rejects(insertRunOnce(db, owner, input, brief), isFailure('runAlreadyActive'))
       }
       await db.update(agentRuns).set({ status: 'cancelled' }).where(eq(agentRuns.id, first.runId))
-      assert.notEqual((await insertRunOnce(db, owner, input, brief)).runId, first.runId)
+      const replacement = await insertRunOnce(db, owner, input, brief)
+      assert.notEqual(replacement.runId, first.runId)
+      await db.update(agentRuns).set({ status: 'running', deletedAt: new Date() }).where(eq(agentRuns.id, replacement.runId))
+      await assert.rejects(insertRunOnce(db, owner, input, brief), isFailure('runAlreadyActive'))
+      await db.update(agentRuns).set({ status: 'queued' }).where(eq(agentRuns.id, replacement.runId))
+      assert.notEqual((await insertRunOnce(db, owner, input, brief)).runId, replacement.runId)
     })
     await t.test('the same key is independent across owners', async () => {
       const other = `dispatch-owner-${randomUUID()}`

@@ -56,6 +56,9 @@ dbTest('one read of a device\'s runs finds its stops, messages and queued runs',
       { kind: 'input', runId: ids.running, messageId: message, text: runMessagePrompt({ id: message, runId: ids.running, origin: 'owner', text: 'please also add a test' }) },
     ])
     assert.deepEqual((await deviceWork(device, [], { queued: false })).queuedRuns, [], 'a device with scheduling off is offered no runs')
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [ids.queued])
+    assert.deepEqual((await deviceWork(device, [], { queued: true })).queuedRuns, [ids.skippedQueued], 'a deleted queued offer never consumes a device slot')
+    await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [ids.queued])
     // The saved concurrency limit: two runs are already working on this device.
     await pool.query('update devices set "maxConcurrentRuns"=2 where id=$1', [device])
     assert.deepEqual((await deviceWork(device, [ids.skippedQueued], { queued: true })).queuedRuns, [], 'a device at its limit is offered nothing')
@@ -129,6 +132,12 @@ dbTest('the idle check answers in one statement, finds the same work and pending
     assert.equal(await check({ queued: true }), false, 'no runs: nothing to read')
     await pool.query(`insert into agent_runs (id, "agentId", "userId", "deviceId", "workspaceId", status) values ($1, $2, $3, $4, $5, 'queued')`, [run, agent, owner, device, workspaceId])
     assert.equal(await check({ queued: true }), true, 'a queued run')
+    await pool.query(`insert into run_messages (id, "runId", "userId", text) values ($1, $2, $3, 'queued note')`, [randomUUID(), run, owner])
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [run])
+    assert.equal(await check({ queued: true }), false, 'a deleted queued run and its undelivered input are not new work')
+    await pool.query('UPDATE run_messages SET "deliveredAt"=now() WHERE "runId"=$1', [run])
+    await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [run])
+    assert.equal(await check({ queued: true }), true, 'restoring the fixture queued run')
     assert.equal(await check({ queued: false }), false, 'scheduling off: a queued run is not work')
     assert.equal(await check({ queued: true }, [run, 'not-a-uuid']), false, 'a skipped run is not work')
     await pool.query(`update agent_runs set status='running' where id=$1`, [run])
