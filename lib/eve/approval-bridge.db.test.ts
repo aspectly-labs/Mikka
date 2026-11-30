@@ -22,8 +22,11 @@ const defer=<T>()=>{let resolve!:(value:T)=>void;let reject!:(error:unknown)=>vo
 const url=process.env.E2E_DATABASE_URL
 if(url)assert.ok(isE2eTarget(url),E2E_DB_RULE)
 else if(process.env.REQUIRE_DB==='1')throw new Error('Native approval tests require E2E_DATABASE_URL')
+const assertSharedE2eDatabases=()=>{
+  if(!url||process.env.MIKKA_DATABASE_URL!==url||process.env.DATABASE_URL!==url||(process.env.ORVILO_DATABASE_URL&&process.env.ORVILO_DATABASE_URL!==url))throw new Error('Native service-entry acceptance requires APP, Workspace and E2E database URLs to name the same isolated target')
+}
 
-test('product writes run without approval: one durable replay record and the existing personal operation ledger',{skip:!url,timeout:30000},async t=>{
+test('product writes run without approval: one durable replay record and the existing personal operation ledger',{skip:!url,timeout:180000},async t=>{
   const schema=`eve_approval_${randomUUID().replaceAll('-','')}`,owner='fixture-owner',bot=randomUUID(),workspace=randomUUID()
   const admin=new Pool({connectionString:url}),pool=new Pool({connectionString:url,options:`-c search_path=${schema},pg_catalog`})
   await admin.query(`CREATE SCHEMA ${schema}`)
@@ -228,124 +231,157 @@ test('product writes run without approval: one durable replay record and the exi
       assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1',[cancelActionId])).rows[0].status,'running')
     })
 
-    await t.test('service entry matrix preserves unknown writes for every convergent action', async matrix => {
+    await t.test('service entry matrix preserves unknown writes for every convergent action', { timeout: 120000 }, async matrix => {
+      // This matrix deliberately crosses the production gateway boundary. The
+      // signed Eve credential, persisted session and AgentKit execution are
+      // real; only the provider transport is loopback so no external account
+      // is contacted while the durable ledger/recovery path is exercised.
+      const { mock } = await import('node:test')
       const { handleEveProductRequest } = await import('./product-gateway')
-      const actions = ['append_notion_paragraph', 'send_slack_message', 'cancel_calendar_event'] as const
-      const cases = ['no-receipt', 'ambiguous-intent', 'tampered-binding', 'no-readback'] as const
-      const branches = ['E1-executing', 'E2-done-unknown'] as const
-      const actionInput = (action: typeof actions[number]) => action === 'append_notion_paragraph'
-        ? { page_id: randomUUID(), text: 'Matrix paragraph' }
-        : action === 'send_slack_message'
-          ? { channel: 'C12345678', text: 'Matrix message' }
-          : { event_id: `matrix-${randomUUID()}`, send_updates: 'none' as const }
+      const { internalEveAuthorization } = await import('./auth')
+      const { registerSession } = await import('./scope')
+      const { AgentKitStore } = await import('../agent-kit/store')
+      assertSharedE2eDatabases()
+      const { pool: appPool } = await import('../db')
+      const { workspacePool } = await import('../workspace-db')
+      // This service test uses a namespaced fixture owner instead of an account-pool lease; its APP/Workspace rows are removed below.
+      const entryOwner = `eve-entry-${randomUUID()}`, entryBot = randomUUID(), entryWorkspace = randomUUID()
+      const entryScope = { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, surface: 'web' as const }
+      const appMigrations = ['20261027164501_cloud_computers.sql', '20261027181000_agent_kit.sql', '20261025043000_pending_actions.sql', '20261028143920_operation_ledger.sql', '20261028143921_approved_write_binding.sql', '20261027164515_workspace_computer_policy.sql', '20261029010447_workspace_computer_policy_allow.sql', '20261030204751_workspace_computer_policy_default_allow.sql', '20261029043646_agent_external_write_policy.sql', '20261029043647_workspace_external_write_policy.sql', '20261112030100_eve_sessions.sql', '20261112030200_eve_settlements.sql', '20261112030300_eve_tool_approvals.sql']
+      for (const name of appMigrations) await appPool.query(await readFile(new URL(`../../drizzle/${name}`, import.meta.url), 'utf8'))
+      const entryStore = new AgentKitStore(appPool)
+      const providerCounts = new Map<string, { sends: number; lookups: number }>()
+      const fakeProvider = (action: string): WriteProvider => {
+        const counts = providerCounts.get(action) ?? { sends: 0, lookups: 0 }
+        providerCounts.set(action, counts)
+        return {
+          name: `matrix-${action}`,
+          prepare: async () => ({ accountId: `account-${action}`, version: 'v1', context: { target: action } }),
+          execute: async ({ beforeSend }) => { await beforeSend(); counts.sends++; throw new Error('matrix response lost') },
+          lookup: async () => { counts.lookups++; return null },
+        }
+      }
+      const entryGuard = async (_tx: unknown, signal: AbortSignal) => ({ signal, check: async () => {}, close: async () => {} })
+      const fakeRuntime = {
+        operations: (action: 'append_notion_paragraph' | 'send_slack_message' | 'cancel_calendar_event', context: WriteRequestContext = {}) => createApprovedWrites(appPool, fakeProvider(action), action, {
+          ...context, guard: context.guard ?? entryGuard, readbackAuthority: async () => ({ guard: entryGuard }),
+        }),
+      }
+      const runtimeMock = mock.module(new URL('../operations/write-runtime.ts', import.meta.url).href, { namedExports: {
+        personalWriteCallIntent,
+        personalWriteRuntime: () => fakeRuntime,
+        personalWriteFromRun: async (ownerId: string, botId: string, runId: string, call: { action: 'append_notion_paragraph' | 'send_slack_message' | 'cancel_calendar_event'; input: Record<string, unknown>; toolCallId: string }, _scope?: unknown, nativeWriteReview?: import('../operations/native-write-review').NativeWriteReview, signal?: AbortSignal) =>
+          fakeRuntime.operations(call.action, { modelRun: { ownerId, botId, workspaceId: entryWorkspace, runId }, nativeWriteReview, signal }).writeFromRun(call.input, personalWriteCallIntent(runId, call.toolCallId)),
+      } })
+      const previousEnv = process.env.BETTER_AUTH_SECRET
+      process.env.BETTER_AUTH_SECRET = 'matrix-entry-host-secret-with-more-than-thirty-two-characters'
+      try {
+        await appPool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Eve entry fixture',$2,true,now(),now())`, [entryOwner, `${entryOwner}@example.invalid`])
+        await workspacePool.query(`INSERT INTO mikka_workspaces(id,"userId",name,kind) VALUES($1,$2,'Eve entry fixture','team')`, [entryWorkspace, entryOwner])
+        await workspacePool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role) VALUES($1,$2,'Owner',$3,'admin')`, [entryWorkspace, entryOwner, `${entryOwner}@example.invalid`])
+        await appPool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'Eve entry fixture\')', [entryBot, entryOwner, entryWorkspace])
+        await appPool.query('INSERT INTO workspace_computer_policies("workspaceId",permission,external_write_permissions) VALUES($1,\'allow\',$2) ON CONFLICT("workspaceId") DO UPDATE SET external_write_permissions=EXCLUDED.external_write_permissions', [entryWorkspace, {}])
 
-      for (const branch of branches) for (const action of actions) for (const scenario of cases) {
-        await matrix.test(`${branch} × ${action} × ${scenario}`, async () => {
-          const ledgerBefore = Number((await pool.query('SELECT count(*) FROM operation_ledger')).rows[0].count)
-          const runId = randomUUID(), revision = randomUUID(), callId = `matrix-${branch}-${action}-${scenario}`
-          const sessionId = `matrix-session-${runId}`, turnId = `matrix-turn-${action}-${scenario}`
-          const input = actionInput(action), context = { target: action }
-          const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
-          const runSnapshot = makeSnapshot(revision, 1, definition, 'matrix fixture', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
-          await pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,workspace_id,active_version) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,bot_key) DO UPDATE SET workspace_id=EXCLUDED.workspace_id,active_version=EXCLUDED.active_version', [owner, bot, workspace, revision])
-          await pool.query('INSERT INTO agent_kit_versions VALUES($1,$2,$3,$4,$5)', [owner, bot, revision, definition, digest(definition)])
-          await pool.query('INSERT INTO agent_kit_executions VALUES($1,$2,$3,$4,$5,$6)', [owner, bot, runId, 'running', runSnapshot, revision])
-          const call: ApprovalCall = { ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web', sessionId, turnId, callId, executionId: runId, name: action, input }
-          const intentKey = personalWriteCallIntent(runId, callId)
-          const binding = writeBindingSchema.parse({ provider: `matrix-${action}`, accountId: `account-${action}`, version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context),
-            run: { runId, botId: bot, workspaceId: workspace, policyVersion: 'direct', decision: 'allow' } })
-          const native = { ownerId: owner, botId: bot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
-          const rowId = randomUUID()
-          const insertPending = async (id: string, key = intentKey, rowBinding = binding) => {
-            await pool.query('INSERT INTO pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) VALUES ($1,$2,$3,$4,$5,$6,$7,\'running\')',
-              [id, owner, action, input, key, rowBinding, context])
-          }
-          if (scenario === 'ambiguous-intent') {
-            await insertPending(rowId)
-            await insertPending(randomUUID(), intentKey.toUpperCase())
-          } else if (scenario === 'tampered-binding') {
-            await insertPending(rowId, intentKey, { ...binding, accountId: `tampered-${action}` })
-          } else if (scenario === 'no-readback') {
-            let sends = 0, lookups = 0
-            const provider: WriteProvider = {
-              name: binding.provider,
-              prepare: async () => ({ accountId: binding.accountId, version: binding.version, context }),
-              execute: async ({ beforeSend }) => { await beforeSend(); sends++; throw new Error('matrix response lost') },
-              lookup: async () => { lookups++; return null },
-            }
-            const guard = async (_tx: unknown, signal: AbortSignal) => ({ signal, check: async () => {}, close: async () => {} })
-            const service = createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}) })
-            const first = await service.writeFromRun(input, intentKey) as { actionId: string; error: string }
-            assert.equal(first.error, 'operationUncertain')
-            assert.equal(sends, 1)
-            const inserted = (await pool.query('SELECT id,"operationBinding" FROM pending_actions WHERE "intentKey"=$1', [intentKey])).rows[0]
-            assert.equal(inserted.id, first.actionId)
-            await pool.query('UPDATE agent_kit_executions SET status=\'failed\' WHERE id=$1', [runId])
-            const record: ApprovalRecord = { callDigest: digest(call), planDigest: digest(['allow', { ...native, accountId: inserted.operationBinding.accountId }]), decision: 'allow', status: branch === 'E1-executing' ? 'executing' : 'done',
-              output: { status: 'running', error: 'operationUncertain', actionId: first.actionId } }
-            const key = digest([owner, sessionId, turnId, callId])
-            await store.prepare(key, record)
-            const bridge = createEveApprovalBridge({ store,
-              recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: (_name, operationContext) => createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), ...(operationContext ?? {}) }) }),
-              run: async () => { throw new Error('matrix recovery must not execute a provider write') },
-            })
-            const response = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
-              authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {}, run: async (_scope, _input, signal) => bridge.execute(call, signal),
-            })
-            assert.equal(response.status, 200)
-            assert.deepEqual(await response.json(), { status: 'running', error: 'operationUncertain', actionId: first.actionId })
-            assert.equal(lookups, 1, 'the no-readback case reaches one provider lookup')
-            assert.equal((await pool.query('SELECT status,receipt FROM operation_ledger WHERE "operationId"=$1', [first.actionId])).rows[0].status, 'executing')
-            assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1', [first.actionId])).rows[0].status, 'running')
-            return
-          } else {
-            // The missing receipt case intentionally leaves no pending row.
-          }
-          const actionId = scenario === 'no-receipt' ? randomUUID() : rowId
-          const output = { status: 'running', error: 'operationUncertain', actionId }
-          const record: ApprovalRecord = { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: branch === 'E1-executing' ? 'executing' : 'done',
-            ...(branch === 'E2-done-unknown' || scenario !== 'no-receipt' ? { output } : {}) }
-          const key = digest([owner, sessionId, turnId, callId])
-          await store.prepare(key, record)
-          const bridge = createEveApprovalBridge({ store,
-            recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: scenario === 'ambiguous-intent'
-              ? (_name, operationContext) => {
-                const provider: WriteProvider = { name: binding.provider, prepare: async () => ({ accountId: binding.accountId, version: binding.version, context }), execute: async () => { throw new Error('matrix provider write must not occur') }, lookup: async () => { throw new Error('matrix provider read must not occur') } }
-                const guard = async (_tx: unknown, leaseSignal: AbortSignal) => ({ signal: leaseSignal, check: async () => {}, close: async () => {} })
-                return createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), ...(operationContext ?? {}) })
-              }
-              : () => ({ readback: async () => { throw new Error('provider read must not occur in this scenario') } }) }),
-            run: async () => { throw new Error('matrix recovery must not execute a provider write') },
-          })
-          const response = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
-            authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {}, run: async (_scope, _input, signal) => bridge.execute(call, signal),
-          })
-          assert.equal(response.status, 200)
-          const actual = await response.json() as Record<string, unknown>
-          assert.equal(actual.error, 'operationUncertain')
-          if (branch === 'E2-done-unknown') assert.equal(actual.actionId, actionId)
-          assert.equal(Number((await pool.query('SELECT count(*) FROM operation_ledger')).rows[0].count), ledgerBefore, 'matrix refusal does not create an operation ledger row')
+        await matrix.test('default gateway rejects an invalid service credential and an unregistered session', async () => {
+          const body = { operation: 'execute', sessionId: 'unregistered-session', turnId: 'auth-control', executionId: randomUUID(), name: 'append_notion_paragraph', input: { page_id: randomUUID(), text: 'Auth control' }, callId: 'auth-control' }
+          const endpoint = 'https://app.example/mikka/api/internal/eve/tools'
+          const unauthenticated = await handleEveProductRequest(new Request(endpoint, { method: 'POST', body: JSON.stringify(body) }))
+          assert.equal(unauthenticated.status, 401)
+          assert.deepEqual(await unauthenticated.json(), { error: 'authRequired' })
+          const unregistered = await handleEveProductRequest(new Request(endpoint, { method: 'POST', headers: { authorization: internalEveAuthorization(entryScope) }, body: JSON.stringify(body) }))
+          assert.equal(unregistered.status, 404)
+          assert.deepEqual(await unregistered.json(), { error: 'notFound' })
         })
+
+        const actions = ['append_notion_paragraph', 'send_slack_message', 'cancel_calendar_event'] as const
+        const cases = ['no-receipt', 'ambiguous-intent', 'tampered-binding', 'no-readback'] as const
+        const branches = ['E1-executing', 'E2-done-unknown'] as const
+        const actionInput = (action: typeof actions[number]) => action === 'append_notion_paragraph'
+          ? { page_id: randomUUID(), text: 'Matrix paragraph' }
+          : action === 'send_slack_message'
+            ? { channel: 'C12345678', text: 'Matrix message' }
+            : { event_id: `matrix-${randomUUID()}`, send_updates: 'none' as const }
+        for (const branch of branches) for (const action of actions) for (const scenario of cases) {
+          await matrix.test(`${branch} × ${action} × ${scenario}`, async () => {
+            providerCounts.set(action, { sends: 0, lookups: 0 })
+            const runId = randomUUID(), callId = `matrix-${branch}-${action}-${scenario}-${runId}`
+            const sessionId = `matrix-session-${runId}`, turnId = `matrix-turn-${action}-${scenario}`
+            const input = actionInput(action), context = { target: action }
+            const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
+            const execution = await entryStore.beginExecution(entryScope, `${sessionId}:${turnId}:0`, 'matrix fixture', { harness: 'ai_sdk', model: 'mikka-planning' }, definition)
+            await registerSession(entryScope, sessionId)
+            const call: ApprovalCall = { ...entryScope, sessionId, turnId, callId, executionId: execution.id, name: action, input }
+            const intentKey = personalWriteCallIntent(execution.id, callId)
+            const binding = writeBindingSchema.parse({ provider: `matrix-${action}`, accountId: `account-${action}`, version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context), run: { runId: execution.id, botId: entryBot, workspaceId: entryWorkspace, policyVersion: 'direct', decision: 'allow' } })
+            const native = { ownerId: entryOwner, botId: entryBot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+            const rowId = randomUUID()
+            const insertPending = async (id: string, key = intentKey, rowBinding = binding) => appPool.query('INSERT INTO pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) VALUES ($1,$2,$3,$4,$5,$6,$7,\'running\')', [id, entryOwner, action, input, key, rowBinding, context])
+            if (scenario === 'ambiguous-intent') {
+              await insertPending(rowId); await insertPending(randomUUID(), intentKey.toUpperCase())
+            } else if (scenario === 'tampered-binding') await insertPending(rowId, intentKey, { ...binding, accountId: `tampered-${action}` })
+            else if (scenario === 'no-readback') {
+              const service = fakeRuntime.operations(action, { modelRun: { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, runId: execution.id }, guard: async (_tx, signal) => ({ signal, check: async () => {}, close: async () => {} }), readbackAuthority: async () => ({}) })
+              const first = await service.writeFromRun(input, intentKey) as { actionId: string; error: string }
+              assert.equal(first.error, 'operationUncertain')
+              const inserted = (await appPool.query('SELECT id,"operationBinding" FROM pending_actions WHERE "intentKey"=$1', [intentKey])).rows[0]
+              assert.equal(inserted.id, first.actionId)
+            }
+            const finish = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', headers: { authorization: internalEveAuthorization(entryScope) }, body: JSON.stringify({ operation: 'finish', sessionId, turnId, outcome: 'failed' }) }))
+            assert.equal(finish.status, 200)
+            assert.deepEqual(await finish.json(), { status: 'accepted' })
+            const actionId = scenario === 'no-receipt' ? randomUUID() : rowId
+            const output = { status: 'running', error: 'operationUncertain', actionId }
+            const record: ApprovalRecord = { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: branch === 'E1-executing' ? 'executing' : 'done', ...(branch === 'E2-done-unknown' || scenario !== 'no-receipt' ? { output } : {}) }
+            const key = digest([entryOwner, sessionId, turnId, callId])
+            await eveApprovalStore(appPool, entryOwner, entryBot).prepare(key, record)
+            const request = new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', headers: { authorization: internalEveAuthorization(entryScope) }, body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: execution.id, name: action, input, callId }) })
+            const response = await handleEveProductRequest(request)
+            assert.equal(response.status, 200)
+            const body = await response.json() as { output?: Record<string, unknown> }
+            assert.equal(body.output?.error, 'operationUncertain')
+            if (branch === 'E2-done-unknown') assert.equal(body.output?.actionId, actionId)
+            if (scenario === 'no-readback') {
+              assert.deepEqual(providerCounts.get(action), { sends: 1, lookups: 1 }, 'readback performs one provider lookup and never resends the write')
+              assert.equal((await appPool.query('SELECT status FROM operation_ledger WHERE "operationId"=$1', [actionId])).rows[0].status, 'executing')
+              assert.equal((await appPool.query('SELECT status FROM pending_actions WHERE id=$1', [actionId])).rows[0].status, 'running')
+            } else assert.deepEqual(providerCounts.get(action), { sends: 0, lookups: 0 }, `${scenario} reaches neither provider write nor lookup`)
+          })
+        }
+      } finally {
+        runtimeMock.restore()
+        if (previousEnv === undefined) delete process.env.BETTER_AUTH_SECRET; else process.env.BETTER_AUTH_SECRET = previousEnv
+        await appPool.query('DELETE FROM eve_tool_approvals WHERE owner_id=$1 AND bot_id=$2', [entryOwner, entryBot])
+        await appPool.query('DELETE FROM pending_actions WHERE "userId"=$1', [entryOwner])
+        await appPool.query('DELETE FROM operation_ledger WHERE "ownerId"=$1', [entryOwner])
+        await appPool.query('DELETE FROM eve_sessions WHERE owner_id=$1', [entryOwner])
+        await appPool.query('DELETE FROM agent_kit_heads WHERE owner_id=$1', [entryOwner])
+        await appPool.query('DELETE FROM bots WHERE id=$1', [entryBot])
+        await workspacePool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [entryWorkspace])
+        await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=$1', [entryWorkspace])
+        await appPool.query('DELETE FROM "user" WHERE id=$1', [entryOwner])
       }
     })
 
     await t.test('E3 finish races a running-context read before provider lookup and preserves unknown state', async () => {
+      const { mock } = await import('node:test')
       const { handleEveProductRequest } = await import('./product-gateway')
+      const { internalEveAuthorization } = await import('./auth')
+      const { registerSession } = await import('./scope')
+      assertSharedE2eDatabases()
+      const { pool: appPool } = await import('../db')
+      const { workspacePool } = await import('../workspace-db')
+      const { AgentKitStore } = await import('../agent-kit/store')
+      await appPool.query(await readFile(new URL('../../drizzle/20261112030200_eve_settlements.sql', import.meta.url), 'utf8'))
+      const entryOwner = `eve-e3-${randomUUID()}`, entryBot = randomUUID(), entryWorkspace = randomUUID()
+      const entryScope = { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, surface: 'web' as const }
       const action = 'append_notion_paragraph' as const
-      const runId = randomUUID(), revision = randomUUID(), callId = `e3-${randomUUID()}`
-      const sessionId = `e3-session-${runId}`, turnId = 'e3-turn'
+      const callId = `e3-${randomUUID()}`, sessionId = `e3-session-${randomUUID()}`, turnId = 'e3-turn'
       const input = { page_id: randomUUID(), text: 'E3 cancellation paragraph' }, context = { target: 'e3-page' }
       const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
-      const runSnapshot = makeSnapshot(revision, 1, definition, 'E3 fixture', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
-      await pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,workspace_id,active_version) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,bot_key) DO UPDATE SET workspace_id=EXCLUDED.workspace_id,active_version=EXCLUDED.active_version', [owner, bot, workspace, revision])
-      await pool.query('INSERT INTO agent_kit_versions VALUES($1,$2,$3,$4,$5)', [owner, bot, revision, definition, digest(definition)])
-      await pool.query('INSERT INTO agent_kit_executions VALUES($1,$2,$3,\'running\',$4,$5)', [owner, bot, runId, runSnapshot, revision])
-      const call: ApprovalCall = { ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web', sessionId, turnId, callId, executionId: runId, name: action, input }
-      const intentKey = personalWriteCallIntent(runId, callId)
-      const binding = writeBindingSchema.parse({ provider: 'e3-fixture', accountId: 'e3-account', version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context),
-        run: { runId, botId: bot, workspaceId: workspace, policyVersion: 'direct', decision: 'allow' } })
-      const native = { ownerId: owner, botId: bot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+      const executionStore = new AgentKitStore(appPool)
+      const callBase = { ...entryScope, sessionId, turnId, callId, name: action, input }
       let sends = 0, lookupAborts = 0, lateCompletions = 0, lookupStatus: string | undefined
+      let executionId = ''
       let lookupStarted!: () => void
       const lookupReady = new Promise<void>(resolve => { lookupStarted = resolve })
       let finishReleased!: () => void
@@ -353,13 +389,13 @@ test('product writes run without approval: one durable replay record and the exi
       const contextRead = defer<void>()
       const receipt = { providerObjectId: 'e3-late-receipt', evidenceDigest: 'd'.repeat(64) }
       const provider: WriteProvider = {
-        name: binding.provider,
-        prepare: async () => ({ accountId: binding.accountId, version: binding.version, context }),
+        name: 'e3-fixture',
+        prepare: async () => ({ accountId: 'e3-account', version: 'v1', context }),
         execute: async ({ beforeSend }) => { await beforeSend(); sends++; throw new Error('E3 response lost') },
         lookup: async ({ signal }) => {
-          lookupStatus = (await pool.query('SELECT status FROM agent_kit_executions WHERE id=$1', [runId])).rows[0].status
+          lookupStatus = (await appPool.query('SELECT status FROM agent_kit_executions WHERE id=$1', [executionId])).rows[0].status
           lookupStarted()
-          return await new Promise< typeof receipt >((_resolve, reject) => {
+          return await new Promise<typeof receipt>((_resolve, reject) => {
             const timer = setTimeout(() => { lateCompletions++; _resolve(receipt) }, 700)
             const abort = () => { lookupAborts++; clearTimeout(timer); reject(new Error('E3 provider lookup aborted')) }
             if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true })
@@ -367,51 +403,78 @@ test('product writes run without approval: one durable replay record and the exi
         },
       }
       const guard = async (_tx: unknown, signal: AbortSignal) => ({ signal, check: async () => {}, close: async () => {} })
-      const writer = createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}) })
-      const first = await writer.writeFromRun(input, intentKey) as { actionId: string; error: string }
-      assert.equal(first.error, 'operationUncertain')
-      assert.equal(sends, 1)
-      const approvalKey = digest([owner, sessionId, turnId, callId])
-      await store.prepare(approvalKey, { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: 'done', output: { status: 'running', error: 'operationUncertain', actionId: first.actionId } })
-      const runningRead = async (ownerId: string, actionId: string, signal?: AbortSignal) => {
-        const status = (await pool.query('SELECT status FROM agent_kit_executions WHERE id=$1', [runId])).rows[0].status
-        assert.equal(status, 'running', 'recovery first observes the live execution context')
-        contextRead.resolve()
-        await finishDone
-        return (await createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), signal })).readback(ownerId, actionId)
+      const fakeRuntime = { operations: (_action: 'append_notion_paragraph' | 'send_slack_message' | 'cancel_calendar_event', operationContext: WriteRequestContext = {}) => {
+        const service = createApprovedWrites(appPool, provider, action, { ...operationContext, guard: operationContext.guard ?? guard, readbackAuthority: async () => ({ guard }) })
+        return { ...service, async readback(ownerId: string, actionId: string) {
+          const status = (await appPool.query('SELECT status FROM agent_kit_executions WHERE id=$1', [executionId])).rows[0].status
+          assert.equal(status, 'running', 'recovery first observes the live execution context')
+          contextRead.resolve()
+          await finishDone
+          return service.readback(ownerId, actionId)
+        } }
+      } }
+      const runtimeMock = mock.module(new URL('../operations/write-runtime.ts', import.meta.url).href, { namedExports: { personalWriteCallIntent, personalWriteRuntime: () => fakeRuntime,
+        personalWriteFromRun: async (ownerId: string, botId: string, runId: string, call: { action: 'append_notion_paragraph'; input: Record<string, unknown>; toolCallId: string }, _scope?: unknown, nativeWriteReview?: import('../operations/native-write-review').NativeWriteReview, signal?: AbortSignal) =>
+          fakeRuntime.operations(call.action, { modelRun: { ownerId, botId, workspaceId: entryScope.workspaceId, runId }, nativeWriteReview, signal }).writeFromRun(call.input, personalWriteCallIntent(runId, call.toolCallId)),
+      } })
+      const previousEnv = process.env.BETTER_AUTH_SECRET
+      process.env.BETTER_AUTH_SECRET = 'e3-entry-host-secret-with-more-than-thirty-two-characters'
+      try {
+        await appPool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'E3 entry fixture',$2,true,now(),now())`, [entryOwner, `${entryOwner}@example.invalid`])
+        await workspacePool.query(`INSERT INTO mikka_workspaces(id,"userId",name,kind) VALUES($1,$2,'E3 entry fixture','team')`, [entryWorkspace, entryOwner])
+        await workspacePool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role) VALUES($1,$2,'Owner',$3,'admin')`, [entryWorkspace, entryOwner, `${entryOwner}@example.invalid`])
+        await appPool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'E3 entry fixture\')', [entryBot, entryOwner, entryWorkspace])
+        await appPool.query('INSERT INTO workspace_computer_policies("workspaceId",permission,external_write_permissions) VALUES($1,\'allow\',$2) ON CONFLICT("workspaceId") DO UPDATE SET external_write_permissions=EXCLUDED.external_write_permissions', [entryWorkspace, {}])
+        const execution = await executionStore.beginExecution(entryScope, `${sessionId}:${turnId}:0`, 'E3 fixture', { harness: 'ai_sdk', model: 'mikka-planning' }, definition)
+        executionId = execution.id
+        await registerSession(entryScope, sessionId)
+        const call: ApprovalCall = { ...callBase, executionId: execution.id }
+        const intentKey = personalWriteCallIntent(execution.id, callId)
+        const binding = writeBindingSchema.parse({ provider: provider.name, accountId: 'e3-account', version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context),
+          run: { runId: execution.id, botId: entryBot, workspaceId: entryWorkspace, policyVersion: 'direct', decision: 'allow' } })
+        const native = { ownerId: entryOwner, botId: entryBot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+        const first = await fakeRuntime.operations(action, { modelRun: { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, runId: execution.id }, guard, readbackAuthority: async () => ({ guard }) }).writeFromRun(input, intentKey) as { actionId: string; error: string }
+        assert.equal(first.error, 'operationUncertain')
+        assert.equal(sends, 1)
+        await eveApprovalStore(appPool, entryOwner, entryBot).prepare(digest([entryOwner, sessionId, turnId, callId]), { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: 'done', output: { status: 'running', error: 'operationUncertain', actionId: first.actionId } })
+
+        const executeController = new AbortController()
+        const executePromise = handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', signal: executeController.signal,
+          headers: { authorization: internalEveAuthorization(entryScope) }, body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: execution.id, name: action, input, callId }) }))
+        await contextRead.promise
+        const finish = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', headers: { authorization: internalEveAuthorization(entryScope) },
+          body: JSON.stringify({ operation: 'finish', sessionId, turnId, outcome: 'failed' }) }))
+        assert.equal(finish.status, 200)
+        assert.deepEqual(await finish.json(), { status: 'accepted' })
+        finishReleased()
+        await lookupReady
+        assert.equal(lookupStatus, 'failed', 'provider lookup begins only after real finishEveTurn settlement closes the execution')
+        executeController.abort()
+        const response = await executePromise
+        assert.equal(response.status, 503)
+        assert.deepEqual(await response.json(), { error: 'failed' })
+        assert.equal(lookupAborts, 1)
+        assert.equal(lateCompletions, 0)
+        assert.equal(sends, 1)
+        const ledger = (await appPool.query('SELECT status,receipt FROM operation_ledger WHERE "operationId"=$1', [first.actionId])).rows[0]
+        assert.equal(ledger.status, 'executing')
+        assert.equal(ledger.receipt, null)
+        assert.equal((await appPool.query('SELECT status FROM pending_actions WHERE id=$1', [first.actionId])).rows[0].status, 'running')
+        assert.equal((await appPool.query('SELECT status FROM agent_kit_executions WHERE id=$1', [execution.id])).rows[0].status, 'failed')
+      } finally {
+        runtimeMock.restore()
+        if (previousEnv === undefined) delete process.env.BETTER_AUTH_SECRET; else process.env.BETTER_AUTH_SECRET = previousEnv
+        await appPool.query('DELETE FROM eve_turn_settlements WHERE session_id=$1', [sessionId])
+        await appPool.query('DELETE FROM eve_tool_approvals WHERE owner_id=$1 AND bot_id=$2', [entryOwner, entryBot])
+        await appPool.query('DELETE FROM pending_actions WHERE "userId"=$1', [entryOwner])
+        await appPool.query('DELETE FROM operation_ledger WHERE "ownerId"=$1', [entryOwner])
+        await appPool.query('DELETE FROM eve_sessions WHERE owner_id=$1', [entryOwner])
+        await appPool.query('DELETE FROM agent_kit_heads WHERE owner_id=$1', [entryOwner])
+        await appPool.query('DELETE FROM bots WHERE id=$1', [entryBot])
+        await workspacePool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [entryWorkspace])
+        await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=$1', [entryWorkspace])
+        await appPool.query('DELETE FROM "user" WHERE id=$1', [entryOwner])
       }
-      const bridge = createEveApprovalBridge({ store,
-        recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: (_name, operationContext) => ({ readback: (ownerId, actionId) => runningRead(ownerId, actionId, operationContext?.signal) }) }),
-        run: async () => { throw new Error('E3 recovery must not execute a provider write') },
-      })
-      const executeController = new AbortController()
-      const execute = () => handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', signal: executeController.signal,
-        body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
-        authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {},
-        run: async () => bridge.execute(call, executeController.signal),
-      })
-      const executePromise = execute()
-      await contextRead.promise
-      const finish = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST',
-        body: JSON.stringify({ operation: 'finish', sessionId, turnId, executionId: runId, outcome: 'failed' }) }), {
-        authorize: async () => ({ ownerId: owner, botId: bot, workspaceId: workspace, surface: 'web' }), assertSession: async () => {},
-        run: async () => { await pool.query('UPDATE agent_kit_executions SET status=\'failed\' WHERE id=$1', [runId]); finishReleased(); return { status: 'accepted' } },
-      })
-      assert.equal(finish.status, 200)
-      assert.deepEqual(await finish.json(), { status: 'accepted' })
-      await lookupReady
-      assert.equal(lookupStatus, 'failed', 'provider lookup begins only after finish reaches terminal state')
-      executeController.abort()
-      const response = await executePromise
-      assert.equal(response.status, 503)
-      assert.deepEqual(await response.json(), { error: 'failed' })
-      assert.equal(lookupAborts, 1)
-      assert.equal(lateCompletions, 0)
-      assert.equal(sends, 1)
-      const ledger = (await pool.query('SELECT status,receipt FROM operation_ledger WHERE "operationId"=$1', [first.actionId])).rows[0]
-      assert.equal(ledger.status, 'executing')
-      assert.equal(ledger.receipt, null)
-      assert.equal((await pool.query('SELECT status FROM pending_actions WHERE id=$1', [first.actionId])).rows[0].status, 'running')
     })
   } finally {await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end()}
 })
