@@ -14,6 +14,7 @@ export const TARGETS = Object.freeze(['production', 'desktop', 'mobile'])
 // Automation that merges or runs jobs must never be able to promote by itself.
 export const FORBIDDEN_PROMOTERS = Object.freeze([
   { id: 118344674, login: 'github-merge-queue[bot]' },
+  { id: 37929162, login: 'mergify[bot]' },
   { id: 41898282, login: 'github-actions[bot]' },
 ])
 // Gates that hold whatever the policy lists: the policy may add checks, never remove these.

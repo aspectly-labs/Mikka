@@ -197,16 +197,22 @@ test('automatic publication uses the real main push allowed by the existing prot
   assert.equal(trustedBuildSource(env, payload), revision)
 })
 
-test('merge queue publication requires the numeric bot identity and a real main push', () => {
+for (const [id, login] of [['118344674', 'github-merge-queue[bot]'], ['37929162', 'mergify[bot]']])
+test(`${login} publication requires the paired bot identity and a real main push`, () => {
   const { env, payload } = event('push')
-  Object.assign(env, { GITHUB_ACTOR_ID: '118344674', GITHUB_ACTOR: 'github-merge-queue[bot]', GITHUB_TRIGGERING_ACTOR: 'github-merge-queue[bot]' })
+  Object.assign(env, { GITHUB_ACTOR_ID: id, GITHUB_ACTOR: login, GITHUB_TRIGGERING_ACTOR: login })
   assert.equal(trustedBuildSource(env, payload), revision)
   for (const patch of [
     { GITHUB_TRIGGERING_ACTOR: 'alexj11324', GITHUB_EVENT_NAME: 'workflow_dispatch' },
     { GITHUB_ACTOR_ID: '7' }, { GITHUB_ACTOR: 'outsider' }, { GITHUB_ACTOR_ID: undefined },
-    { GITHUB_EVENT_NAME: 'workflow_dispatch' }, { GITHUB_REF: 'refs/heads/feature' },
-    { GITHUB_TRIGGERING_ACTOR: 'outsider' }, { GITHUB_REPOSITORY_ID: '7' },
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' }, { GITHUB_EVENT_NAME: 'pull_request_target' }, { GITHUB_EVENT_NAME: 'merge_group' },
+    { GITHUB_REF: 'refs/heads/feature' }, { GITHUB_WORKFLOW_SHA: merge },
+    { GITHUB_TRIGGERING_ACTOR: 'outsider' }, { GITHUB_REPOSITORY_ID: '7' }, { GITHUB_REPOSITORY_OWNER_ID: '7' },
+    { GITHUB_ACTOR_ID: id === '37929162' ? '118344674' : '37929162' },
+    { GITHUB_TRIGGERING_ACTOR: login === 'mergify[bot]' ? 'github-merge-queue[bot]' : 'mergify[bot]' },
   ]) assert.throws(() => trustedBuildSource({ ...env, ...patch }, payload))
+  for (const change of [{ ref: 'refs/heads/feature' }, { after: merge }])
+    assert.throws(() => trustedBuildSource(env, { ...payload, ...change }))
   assert.equal(trustedBuildSource({ ...env, GITHUB_TRIGGERING_ACTOR: 'alexj11324' }, payload), revision)
 })
 
@@ -287,12 +293,21 @@ test('a successful service survives a sibling failure, but missing provenance or
   const artifact = { id: 201, name: 'service-litellm-101-1', expired: false, workflow_run: {
     id: 101, head_sha: revision, repository_id: 1427517699, head_repository_id: 1427517699 } }
   assert.equal(checkedServiceCache('litellm', receipt, run, [job], artifact), receipt)
-  const bot = { id: 118344674, login: 'github-merge-queue[bot]' }
-  assert.equal(checkedServiceCache('litellm', receipt, { ...run, actor: bot, triggering_actor: bot }, [job], artifact), receipt)
-  assert.equal(checkedServiceCache('litellm', receipt, { ...run, actor: bot, triggering_actor: { id: 183887963, login: 'alexj11324' } }, [job], artifact), receipt)
-  for (const actor of [{ ...bot, id: 7 }, { ...bot, login: 'outsider' }, { login: bot.login }]) {
-    for (const field of ['actor', 'triggering_actor'])
-      assert.throws(() => checkedServiceCache('litellm', receipt, { ...run, [field]: actor }, [job], artifact))
+  const bots = [{ id: 118344674, login: 'github-merge-queue[bot]' }, { id: 37929162, login: 'mergify[bot]' }]
+  for (const bot of bots) {
+    const original = { ...run, actor: bot, triggering_actor: bot }
+    assert.equal(checkedServiceCache('litellm', receipt, original, [job], artifact), receipt)
+    assert.equal(checkedServiceCache('litellm', receipt, { ...original, triggering_actor: { id: 183887963, login: 'alexj11324' } }, [job], artifact), receipt)
+    for (const actor of [{ ...bot, id: 7 }, { ...bot, login: 'outsider' }, { login: bot.login }]) {
+      for (const field of ['actor', 'triggering_actor'])
+        assert.throws(() => checkedServiceCache('litellm', receipt, { ...original, [field]: actor }, [job], artifact))
+    }
+    assert.throws(() => checkedServiceCache('litellm', receipt, original, [], artifact))
+    assert.throws(() => checkedServiceCache('litellm', receipt, original, [{ ...job, conclusion: 'skipped' }], artifact))
+  }
+  for (const [actor, triggering_actor] of [[bots[0], bots[1]], [bots[1], bots[0]], [run.actor, bots[1]],
+    [bots[1], { id: 183887963, login: 'outsider' }], [bots[1], { id: 183887963 }]]) {
+    assert.throws(() => checkedServiceCache('litellm', receipt, { ...run, actor, triggering_actor }, [job], artifact))
   }
   for (const change of [
     value => { value.job.conclusion = 'failure' },

@@ -9,9 +9,15 @@ import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId
 import { checkedReleasePolicy, policyFromContents, POLICY_PATH, requireCommittedPromoters, requirePromoters } from './release-policy.mjs'
 import { runReleaseChecks } from './release-checks.mjs'
 
-const trustedActors = { owner: { id: '183887963', login: 'alexj11324' }, mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' } }
+const trustedActors = { owner: { id: '183887963', login: 'alexj11324' },
+  mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' }, mergify: { id: '37929162', login: 'mergify[bot]' } }
 const trustedActor = (actor, automatic) => String(actor?.id) === trustedActors.owner.id
-  || (automatic && String(actor?.id) === trustedActors.mergeQueue.id && actor?.login === trustedActors.mergeQueue.login)
+  || (automatic && [trustedActors.mergeQueue, trustedActors.mergify].some(value => String(actor?.id) === value.id && actor?.login === value.login))
+// Mergify admits its own merge-triggered attempt, not a re-run of another publisher's run.
+const trustedTrigger = (run, automatic) => trustedActor(run.triggering_actor, automatic)
+  && (String(run.actor?.id) === trustedActors.mergify.id
+    ? [trustedActors.mergify, trustedActors.owner].some(value => String(run.triggering_actor?.id) === value.id && run.triggering_actor?.login === value.login)
+    : String(run.triggering_actor?.id) !== trustedActors.mergify.id)
 
 export const repository = 'alexj11324/Mikka'
 const producer = '.github/workflows/cloudflare-api-image.yml'
@@ -48,7 +54,7 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
   const dispatch = run.event === 'workflow_dispatch'
   if (!dispatch) {
     assert.ok(trustedActor(run.actor, automatic), 'pipeline_run_actor_untrusted')
-    assert.ok(trustedActor(run.triggering_actor, automatic), 'pipeline_run_trigger_untrusted')
+    assert.ok(trustedTrigger(run, automatic), 'pipeline_run_trigger_untrusted')
   }
   checkedRunMetadata(run, { event, successful })
   return run
@@ -211,9 +217,9 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
       const run = attempt === latest.run_attempt ? latest
         : await api(`${repository}/actions/runs/${latest.id}/attempts/${attempt}`)
       const untrustedSkippedWorkflowRun = !selectedRun && run.event === 'workflow_run' && run.conclusion === 'skipped'
-        && (!trustedActor(run.actor, true) || !trustedActor(run.triggering_actor, true))
+        && (!trustedActor(run.actor, true) || !trustedTrigger(run, true))
       if (untrustedSkippedWorkflowRun) {
-        // GitHub fires workflow_run for main pushes by non-deployment bots (such as mergify[bot]),
+        // GitHub fires workflow_run for main pushes by non-deployment bots,
         // and the workflow job `if:` gate skips every job without executing a step. Verify the run
         // envelope and confirm every job in this attempt was skipped with zero steps before moving
         // on; any executed, missing or non-skipped job falls through to checkedRun and fails closed.
@@ -408,7 +414,7 @@ export async function selectPipeline({ env = process.env, api = github } = {}) {
   return output
 }
 
-const forbiddenDispatchers = new Set([trustedActors.mergeQueue.id, '41898282'])
+const forbiddenDispatchers = new Set([trustedActors.mergeQueue.id, trustedActors.mergify.id, '41898282'])
 
 /** A manual promotion: a listed promoter (the owner or an agent, policy `promoters`) dispatches
  * `pipeline-promote` naming a completed merge-triggered staging run and the exact commit it staged.
@@ -526,8 +532,10 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   assert.equal(env.GITHUB_REF, 'refs/heads/main', 'pipeline_main_ref_required')
   const manual = env.GITHUB_EVENT_NAME === 'workflow_dispatch'
   if (!manual) assert.equal(env.GITHUB_EVENT_NAME, 'workflow_run', 'pipeline_workflow_run_event_required')
-  // A merge through the merge queue promotes like the owner's own push (Alex 2026-11-24).
-  if (!manual) assert.ok(trustedActor({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }, true), 'pipeline_actor_untrusted')
+  if (!manual) {
+    const actor = { id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }
+    assert.ok(trustedActor(actor, true) && actor.id !== trustedActors.mergify.id, 'pipeline_actor_untrusted')
+  }
   for (const key of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', ...(manual ? [] : ['INPUT_STAGE_ARTIFACT'])])
     assert.match(env[key] ?? '', number, 'pipeline_promotion_input_required')
   if (!manual) assert.match(env.INPUT_OPERATIONS_SOURCE ?? '', sha, 'pipeline_operations_source_required')
@@ -536,6 +544,7 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   else {
     const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
     selected = await release(api, event.workflow_run?.id, event.workflow_run?.run_attempt)
+    assert.notEqual(String(selected.run.actor?.id), trustedActors.mergify.id, 'pipeline_actor_untrusted')
     stageRun = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
     assert.ok(String(stageRun.id) === env.GITHUB_RUN_ID && String(stageRun.run_attempt) === env.GITHUB_RUN_ATTEMPT, 'pipeline_stage_run_mismatch')
     stage = await members(api, stageRun, 'deploy-pipeline')
