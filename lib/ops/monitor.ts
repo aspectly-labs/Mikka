@@ -22,8 +22,8 @@ async function readMonitorState(pool: Pool): Promise<StoredState> {
   } finally { client.release() }
 }
 
-async function activeReceiptAlertIds(sink: string | undefined) {
-  const empty = new Set<string>()
+async function alertReceipt(sink: string | undefined) {
+  const empty = { active: new Set<string>(), resolved: new Map<string, number>() }
   if (!sink) return empty
   try {
     const response = await fetch(internalSink(sink), { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
@@ -33,7 +33,15 @@ async function activeReceiptAlertIds(sink: string | undefined) {
     }
     const receipt = await response.json()
     if (receipt?.version !== 1 || !Array.isArray(receipt.activeAlerts)) return empty
-    return new Set(receipt.activeAlerts.filter((id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id)))
+    const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(id)
+    const resolved = new Map<string, number>()
+    if (receipt.resolvedAlerts && typeof receipt.resolvedAlerts === 'object') {
+      for (const [id, value] of Object.entries(receipt.resolvedAlerts)) {
+        const resolvedAt = typeof value === 'string' ? Date.parse(value) : NaN
+        if (validId(id) && Number.isFinite(resolvedAt)) resolved.set(id, resolvedAt)
+      }
+    }
+    return { active: new Set(receipt.activeAlerts.filter(validId)), resolved }
   } catch { return empty }
 }
 
@@ -100,11 +108,18 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
 
   const { state, transitions } = assessedState(stored.state, alerts, assessed, now)
   if (signals.databaseAvailable === 1 && !alerts.some(alert => alert.id === 'database-unavailable')) {
-    const activeReceipts = await activeReceiptAlertIds(options.sink)
-    if (activeReceipts.has('database-unavailable')) {
+    const receipt = await alertReceipt(options.sink)
+    if (receipt.active.has('database-unavailable')) {
       if (!transitions.some(transition => transition.id === 'database-unavailable'))
         transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
       state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true }
+    } else {
+      const resolvedAt = receipt.resolved.get('database-unavailable')
+      const old = state['database-unavailable']
+      if (resolvedAt !== undefined && resolvedAt > (old?.lastRecordedAt ?? 0) && !transitions.some(transition => transition.id === 'database-unavailable')) {
+        transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: new Date(resolvedAt).toISOString() })
+        state['database-unavailable'] = { ...old, active: false, lastRecordedAt: resolvedAt }
+      }
     }
   }
   const delivered = await deliverAlerts(alerts, state, assessed, options.sink, now)
