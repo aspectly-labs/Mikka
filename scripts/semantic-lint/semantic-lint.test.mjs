@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import ts from 'typescript'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -16,6 +17,7 @@ import {
   parseArgs,
   runSemanticLint,
 } from './index.mjs'
+import noDirectTenantSqlRule from './rules/no-direct-tenant-sql.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CLI_PATH = path.join(HERE, 'index.mjs')
@@ -384,7 +386,7 @@ test('standalone counter-examples prove 100% prefilter recall and describe-scope
 })
 
 
-test('no-direct-tenant-sql negative probes catch comment insertion, indirect names, spec builders, and new files', () => {
+test('no-direct-tenant-sql negative probes catch comment insertion, indirect names, spec builders, new files, and count-preserving replacement', () => {
   withTempWorkspace(
     {
       'lib/comment-probe.ts': "export const q = 'select * from /* hidden */ agent_runs'\n",
@@ -407,6 +409,25 @@ test('no-direct-tenant-sql negative probes catch comment insertion, indirect nam
       }
       const spec = runSemanticLint({ root: path.join(dir, 'lib/spec-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
       assert.ok(spec.findings.some(f => f.message.includes('Dynamic select/from/where/order')))
+
+      // A same-count replacement is not a count-preserving no-op: the baseline is a
+      // multiset of normalized SQL fingerprints, so one unrecognized statement in a
+      // baselined file must still fail even when the total occurrence count is one.
+      const baseline = JSON.parse(fs.readFileSync(path.join(HERE, 'tenant-sql-baseline.json'), 'utf8'))
+      const [baselinedFile, entry] = Object.entries(baseline).find(([, value]) => Object.keys(value?.fingerprints ?? {}).length > 0)
+      const replacementSource = "export const q = 'select id from artifacts where id = $1'\n"
+      const sf = ts.createSourceFile(baselinedFile, replacementSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      const replacementMessages = []
+      noDirectTenantSqlRule.check({
+        filePath: baselinedFile,
+        relPath: baselinedFile,
+        source: replacementSource,
+        ts,
+        getSourceFile: () => sf,
+        report: (node, message) => replacementMessages.push(message),
+      })
+      assert.ok(Object.keys(entry.fingerprints).length > 0)
+      assert.ok(replacementMessages.some(message => message.includes('same-count SQL replacement is not permitted')))
     },
   )
 })
