@@ -424,6 +424,25 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       assert.equal((await read(replaced, member.id)).size, 0, 'the newest noncoding Run cannot use its predecessor PR')
     })
 
+    await t.test('mobile and citation summaries keep the current Task thread across newer side and deleted runs', async () => {
+      const where = await workspace(), side = await fixture(where), deleted = await fixture(where)
+      await publish(side, 341301); await publish(deleted, 341302)
+      const sideRun = await extraRun(side, owner, 10), deletedRun = await extraRun(deleted, owner, 10)
+      await pool.query(`UPDATE agent_runs SET "threadRelation"='side' WHERE id=$1`, [sideRun])
+      await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [deletedRun])
+
+      const { mobileTask } = await import('../../mobile-tasks')
+      const { citationSources } = await import('../../coordinator/store')
+      const citations = await citationSources(member.id, [side, deleted].map(f => `[[issue:${f.taskId}]]`))
+      const reviewed = await Promise.all([side, deleted].map(async f => {
+        const mobile = await mobileTask({ id: member.id }, f.taskId, where.id)
+        const citation = citations[f.taskId]
+        assert.ok(citation?.kind === 'issue')
+        return { mobile: mobile?.task.review?.pr?.number, citation: citation.review?.pr?.number }
+      }))
+      assert.deepEqual(reviewed, [{ mobile: 341301, citation: 341301 }, { mobile: 341302, citation: 341302 }])
+    })
+
     await t.test('mobile and citation callers expose current PR metadata without an archived diff', async () => {
       const f = await fixture()
       await publish(f, 34)
