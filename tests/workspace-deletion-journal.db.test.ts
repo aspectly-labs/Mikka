@@ -109,13 +109,26 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
     delete process.env.MIKKA_FLAG_OVERRIDES
     try {
       const fixture = await seed('legacy-off')
+      const witness = await seed('legacy-witness'), witnessJob = randomUUID()
+      await app.query(`INSERT INTO workspace_deletion_jobs(id,"workspaceId","requestedBy","authorizationVersion","authorizedAt","nextAttemptAt")
+        VALUES($1,$2,$3,1,now(),now())`, [witnessJob, witness.workspaceId, witness.admin])
+      const before = (await app.query('SELECT * FROM workspace_deletion_jobs WHERE id=$1', [witnessJob])).rows[0]
       const result = await general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name)
       assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
       assert.equal(await count(app, 'workspace_deletion_jobs where "workspaceId"=$1', [fixture.workspaceId]), 0, 'no journal is produced while the activation flag is off')
       assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 0)
+      assert.deepEqual((await app.query('SELECT * FROM workspace_deletion_jobs WHERE id=$1', [witnessJob])).rows[0], before,
+        'the legacy/older deletion path neither crashes on nor consumes an unknown journal for another workspace')
     } finally {
       process.env.MIKKA_FLAG_OVERRIDES = enabled
     }
+    assert.equal((await app.query('SELECT count(*)::int AS count FROM workspace_deletion_jobs WHERE stage=$1', ['requested'])).rows[0].count, 1)
+    const leftover = (await app.query('SELECT id,"workspaceId" FROM workspace_deletion_jobs WHERE stage=$1', ['requested'])).rows[0]
+    const takeover = await general.resumeWorkspaceDeletion(leftover.id)
+    assert.equal(takeover.deleted.projects, 1)
+    assert.equal((await job(leftover.workspaceId)).stage, 'completed', 'after re-upgrade the resumer takes over the journal the older path left untouched')
+    const { deliverWorkspaceAudits } = await import('../lib/audit/delivery')
+    assert.deepEqual(await deliverWorkspaceAudits({ main: app, workspace: ws }, 10), { delivered: 1, failed: 0 }, 'the takeover receipt is delivered before later isolated audit assertions')
   })
 
   await t.test('a clean delete completes with a retained journal receipt and removes the barrier', async () => {
