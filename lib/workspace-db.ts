@@ -2,7 +2,6 @@ import 'server-only'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Pool, type PoolClient } from 'pg'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
-import * as schema from '@/lib/db/workspace-schema'
 import { workspaceDatabaseURL } from '@/lib/db/config'
 import { sampleClient } from '@/lib/db/egress-sample'
 import { samplePoolTransport } from '@/lib/db/transport-sample'
@@ -23,11 +22,11 @@ observePoolCommits(pool)
 if (!isProductionEnv() && !isPreview) globalDb.workspacePool = pool
 pool.on('connect', client => sampleClient(client))
 samplePoolTransport(pool, 'workspace')
-const database = drizzle(pool, { schema })
+const database = drizzle(pool)
 type Transaction = Parameters<Parameters<typeof database.transaction>[0]>[0]
 type HeldWorkspace = { client: PoolClient; transaction: Transaction; lease: { active: boolean }; boundary: object | undefined }
 const heldWorkspace = new AsyncLocalStorage<HeldWorkspace>()
-type HeldConnection = { client: PoolClient; database: NodePgDatabase<typeof schema>; lease: { active: boolean }; boundary: object | undefined }
+type HeldConnection = { client: PoolClient; database: NodePgDatabase; lease: { active: boolean }; boundary: object | undefined }
 const heldConnection = new AsyncLocalStorage<HeldConnection>()
 const currentWorkspace = () => {
   const held = heldWorkspace.getStore()
@@ -45,7 +44,7 @@ export async function withWorkspaceConnection<T>(work: () => Promise<T>): Promis
   const client = await pool.connect()
   const lease = { active: true }
   try {
-    return await heldConnection.run({ client, database: drizzle(client, { schema }), lease, boundary: currentTransactionBoundary() }, work)
+    return await heldConnection.run({ client, database: drizzle(client), lease, boundary: currentTransactionBoundary() }, work)
   } finally {
     lease.active = false
     client.release()
@@ -75,7 +74,7 @@ async function transaction<T>(work: (tx: Transaction) => Promise<T>, config?: Pa
   try {
     // Commit effects must not inherit the outer read reservation after this
     // transaction's lease expires. They acquire their own connection.
-    return await heldConnection.exit(() => drizzle(client, { schema }).transaction(tx => heldWorkspace.run({ client, transaction: tx, lease, boundary: currentTransactionBoundary() }, async () => {
+    return await heldConnection.exit(() => drizzle(client).transaction(tx => heldWorkspace.run({ client, transaction: tx, lease, boundary: currentTransactionBoundary() }, async () => {
       try { return await work(tx) }
       // Commit observers run before Drizzle resolves transaction(). An effect
       // starting another transaction must not issue SAVEPOINT after COMMIT.
