@@ -14,7 +14,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 test('a paused startup read registered after hydration still resumes once', async () => {
   const cache = new PersistentReadCache(scope, memoryStorage())
-  await cache.hydrate(async () => {})
+  await cache.hydrate()
   cache.resumeHydrationReads()
   let reads = 0
   const untrack = cache.trackHydrationRead('settings', async () => { reads++; return true })
@@ -25,7 +25,7 @@ test('a paused startup read registered after hydration still resumes once', asyn
 
 test('an unmounted late hydration registration does not resume', async () => {
   const cache = new PersistentReadCache(scope, memoryStorage())
-  await cache.hydrate(async () => {})
+  await cache.hydrate()
   let reads = 0
   const untrack = cache.trackHydrationRead('settings', async () => { reads++; return true })
   untrack()
@@ -35,7 +35,7 @@ test('an unmounted late hydration registration does not resume', async () => {
 
 test('late hydration recovery does not replace fresher data', async () => {
   const cache = new PersistentReadCache(scope, memoryStorage())
-  await cache.hydrate(async () => {})
+  await cache.hydrate()
   cache.set('settings', { _k: 'settings', data: { fresh: true } })
   let reads = 0
   const untrack = cache.trackHydrationRead('settings', async () => { reads++; return true })
@@ -46,7 +46,7 @@ test('late hydration recovery does not replace fresher data', async () => {
 
 test('two late readers of one key recover through one callback', async () => {
   const cache = new PersistentReadCache(scope, memoryStorage())
-  await cache.hydrate(async () => {})
+  await cache.hydrate()
   let reads = 0
   const untracks = [
     cache.trackHydrationRead('settings', async () => { reads++; return true }),
@@ -59,11 +59,32 @@ test('two late readers of one key recover through one callback', async () => {
 
 test('a manual hydration resume does not duplicate a queued late recovery', async () => {
   const cache = new PersistentReadCache(scope, memoryStorage())
-  await cache.hydrate(async () => {})
+  await cache.hydrate()
   let reads = 0
   const untrack = cache.trackHydrationRead('settings', async () => { reads++; return true })
   cache.resumeHydrationReads()
   await tick()
   assert.equal(reads, 1)
   untrack()
+})
+
+test('disk hydration notifies provider subscribers without a user mutation', async () => {
+  const { initCache, SWRGlobalState } = await import('swr/_internal')
+  const key = 'preferences'
+  const cache = new PersistentReadCache(scope, {
+    activate: async () => [{ key, rawKey: key, data: { theme: 'disk' }, savedAt: 1 }],
+    write: async () => {},
+    remove: async () => {},
+    clear: async () => {},
+  })
+  initCache(cache, {})
+  const state = SWRGlobalState.get(cache)
+  assert.ok(state)
+  const notifications: unknown[] = []
+  const unsubscribe = state[6](key, current => notifications.push(current.data))
+  try {
+    await cache.hydrate()
+    assert.deepEqual(notifications, [{ theme: 'disk' }])
+    assert.deepEqual(cache.get(key)?.data, { theme: 'disk' })
+  } finally { unsubscribe() }
 })
