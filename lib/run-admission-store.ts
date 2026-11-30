@@ -8,7 +8,7 @@ import { requestedRunSettings } from './task-run-settings'
 import { runChanged } from './live/panels'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { PoolClient } from 'pg'
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { db, pool, withDatabaseClient } from './db'
 import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, devices, issues, runPublications } from './db/schema'
 import { ActionFailureError } from './action-error'
@@ -84,6 +84,9 @@ export async function acceptLocalRun(input: {
     const dispatchHash = input.dispatch?.requestKey ? dispatchFingerprint(input.dispatch) : null
     if (input.dispatch?.requestKey)
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['dispatch-key', input.userId, input.dispatch.requestKey])}, 0))`)
+    // Take the issue fence before any continuation source row lock. Deletion
+    // holds this fence while tombstoning the chain; the reverse order can deadlock.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['dispatch-issue', input.userId, input.issueId])}, 0))`)
     // Context comes from the host turn, never an input-schema field.
     const [event] = input.requestEventId
       ? await tx.select().from(coordinatorEvents).where(eq(coordinatorEvents.id, input.requestEventId)).for('update')
@@ -124,7 +127,7 @@ export async function acceptLocalRun(input: {
     const traceContext = captureTraceContext({ runId: input.id, threadId: input.sourceRunId ?? input.id, taskId: task.id, posthogDistinctId: input.userId })
     const sourceId = input.frozenSourceRunId ?? input.sourceRunId ?? input.profileSourceRunId
     const [source] = sourceId ? await tx.select({ definition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch }).from(agentRuns)
-      .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), eq(agentRuns.workspaceId, task.workspaceId!))).for('share') : []
+      .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), eq(agentRuns.workspaceId, task.workspaceId!), isNull(agentRuns.deletedAt))).for('share') : []
     if (sourceId && !source) throw invalid('sourceRunMismatch')
     const retainSource = source && (!input.refreshTaskEnvironment || source.definition?.projectExecution?.environment?.chosen)
     if (retainSource) {
@@ -149,7 +152,7 @@ export async function acceptLocalRun(input: {
         Boolean(accepted && publication.branch === accepted.targetBranch && matchesRepositoryAdmission(accepted, { ...context, userId: input.userId, issueId: task.id, deviceId: input.deviceId, agentId: input.agentId, remoteKey: repo.repoPath, remoteUrl: repo.remoteUrl!, targetBranch: accepted.targetBranch }))
     }
     if (input.sourceRunId) {
-      const [origin] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, input.sourceRunId), eq(agentRuns.userId, input.userId))).limit(1).for('share')
+      const [origin] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, input.sourceRunId), eq(agentRuns.userId, input.userId), isNull(agentRuns.deletedAt))).limit(1).for('share')
       if (!origin || origin.stopRequestedAt || origin.status === 'cancelled' || !await replayMatches(origin)) throw invalid('sourceRunMismatch')
     }
     if (input.subagent) {
@@ -165,7 +168,7 @@ export async function acceptLocalRun(input: {
       }
     }
     if (input.requestEventId && !input.continuation) {
-      const [prior] = await tx.select().from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), sql`${agentRuns.agentDefinition}->'repositoryAdmission'->>'requestEventId' = ${input.requestEventId}`)).limit(1)
+      const [prior] = await tx.select().from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), isNull(agentRuns.deletedAt), sql`${agentRuns.agentDefinition}->'repositoryAdmission'->>'requestEventId' = ${input.requestEventId}`)).limit(1)
       if (prior) {
         if (!await replayMatches(prior)) throw invalid('sourceRunMismatch')
         return { runId: prior.id }
@@ -176,8 +179,7 @@ export async function acceptLocalRun(input: {
     // 2026-11-02-1600): every run works with its owner's own GitHub
     // credential. A read-only run gets no task branch; it is still the
     // owner's run with the owner's credential.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['dispatch-issue', input.userId, task.id])}, 0))`)
-    const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES])))
+    const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued'))))
     // Delegation admits only while the declared parent is this task's one live
     // run (docs/factory/3089-run-delegation.md). Validate the caller's declared
     // parent first: a parent on another task, an ended run or a delegated child

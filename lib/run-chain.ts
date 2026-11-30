@@ -164,8 +164,8 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
     })
 }
 
-/** Shared by attempt and checkpoint reads, with identical tenant/depth fences. */
-function selectedChainSql() {
+/** Shared by chain readers and lifecycle mutations. Uses run ID, owner and depth as $1–$3. */
+export function selectedChainSql() {
   return `start AS (
       SELECT "issueId","workspaceId" FROM agent_runs WHERE id = $1::uuid AND "userId" = $2 AND "workspaceId" IS NOT NULL
     ), ${runChainSql(`r."userId" = $2 AND EXISTS (SELECT 1 FROM start s WHERE r."issueId" IS NOT DISTINCT FROM s."issueId" AND r."workspaceId"=s."workspaceId")`, '$3')},

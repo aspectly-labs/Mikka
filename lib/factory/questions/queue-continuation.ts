@@ -32,6 +32,7 @@ export async function admitCloudQuestionContinuation(
     return null; // The original device continuation keeps its existing adapter.
   }
   const fail = (): never => { throw new FactoryError('factoryQuestionContinuationUnavailable'); };
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', userId, input.issueId])]);
   const { rows: [origin] } = await tx.query<typeof agentRuns.$inferSelect & { machineState: string; sandboxId: string; snapshotId: string; templateKind: string | null; machineEpoch: number; machineOperationId: string; retainedRepository: string; admittedRepository: string | null; preparedCheckpoint?: {instanceId:string;id:string;sha256:string}; targetId: string | null; filesystemSnapshotId: string | null; snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string }>(`SELECT r.*,repo."repoPath" AS "retainedRepository",m.lifecycle->>'sponsoredRepositoryKey' AS "admittedRepository",m.state AS "machineState",m."operationId" AS "machineOperationId",kept.id AS "sandboxId",m.lifecycle->'sponsoredPreparedCheckpoint' AS "preparedCheckpoint",m."snapshotId",m."templateKind",m.epoch AS "machineEpoch",m."targetId",m."filesystemSnapshotId",m."snapshotOperationId",m."snapshotTakenAt",m."snapshotState"
     FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
@@ -53,7 +54,7 @@ export async function admitCloudQuestionContinuation(
       AND c.provider=CASE a.harness WHEN 'codex' THEN 'codex' WHEN 'claude_code' THEN 'claude' END
     WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND r."agentId"=$4 AND r."deviceRepoId"=$5
       AND b."workspaceId"=$7
-      AND r.status=CASE WHEN $10::uuid IS NULL THEN 'stopped' ELSE 'failed' END AND r."stopRequestedAt" IS NULL
+      AND r.status=CASE WHEN $10::uuid IS NULL THEN 'stopped' ELSE 'failed' END AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL
       AND (r."agentDefinition"->'apiKey' IS NULL OR r."agentDefinition"->'apiKey'='null'::jsonb)
       AND (m.state IN ('running','paused') OR ($12='blocked' AND m.state='error')) AND kept.id IS NOT NULL
       AND ($10::uuid IS NULL OR r."questionContinuation"->>'requiredSandboxId'=kept.id)

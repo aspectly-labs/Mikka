@@ -906,6 +906,7 @@ export function createFactoryQuestions(
           !run ||
           run.status !== "queued" ||
           run.stopRequestedAt ||
+          run.deletedAt ||
           run.boundRunId !== runId ||
           run.deviceId !== deviceId ||
           run.originDeviceId !== deviceId ||
