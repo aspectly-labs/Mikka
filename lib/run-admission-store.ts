@@ -127,7 +127,7 @@ export async function acceptLocalRun(input: {
     const traceContext = captureTraceContext({ runId: input.id, threadId: input.sourceRunId ?? input.id, taskId: task.id, posthogDistinctId: input.userId })
     const sourceId = input.frozenSourceRunId ?? input.sourceRunId ?? input.profileSourceRunId
     const [source] = sourceId ? await tx.select({ definition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch }).from(agentRuns)
-      .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), eq(agentRuns.workspaceId, task.workspaceId!), isNull(agentRuns.deletedAt)))).for('share') : []
+      .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), eq(agentRuns.workspaceId, task.workspaceId!), isNull(agentRuns.deletedAt))).for('share') : []
     if (sourceId && !source) throw invalid('sourceRunMismatch')
     const retainSource = source && (!input.refreshTaskEnvironment || source.definition?.projectExecution?.environment?.chosen)
     if (retainSource) {

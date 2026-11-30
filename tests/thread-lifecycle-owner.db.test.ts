@@ -86,7 +86,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const teammateSession = await authContext.internalAdapter.createSession(teammate)
     assert.ok(ownerSession?.token && teammateSession?.token)
     const ownerToken = ownerSession.token
-    const call = async (method: 'POST' | 'DELETE', runId: string, token = ownerToken, workspaceId = workspace.id) => {
+    const call = async (method: 'POST' | 'DELETE', runId: string, token = ownerToken, workspaceId: string = workspace.id) => {
       const request = new Request(`${origin}/mikka/api/threads/${runId}${method === 'POST' ? '/restore' : ''}`, {
         method, headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
       })
