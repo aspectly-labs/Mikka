@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { validatedAnswers, decisionRequestInput, DECISION_MODEL, DECISIONS_PATH, type DecisionReceiptModel, type DecisionInput, type DecisionQuestion, type DecisionAnswer } from './decision'
 import type { HostedModelBilling } from '@/lib/abuse/model'
 import { observeAiRequest, type AiMetadata } from '@/lib/tracing/ai'
-import { recordDecisionFailure, type DecisionFailureReason } from './decision-failure'
+import { observeDecisionFailure, recordDecisionFailure, type DecisionFailureReason } from './decision-failure'
 import { decisionTimeoutMs } from './decision-timeout'
 import { safeErrorAttributes } from '@mikka/protocol/tracing'
 
@@ -134,8 +134,15 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
       // These fields come from the response envelope, not an answer or input.
       const generation = receipt.generation
       if (signal?.aborted || !receipt.modelPresent || !generation || !/^[a-zA-Z0-9_-]{1,200}$/.test(generation)
-        || receipt.cost === null) { report({ invalid: true }); return null }
-      if (!answers && !diagnostics?.retainInvalidReceipt) return null
+        || receipt.cost === null) {
+        report({ invalid: true })
+        observeDecisionFailure(purpose, signal?.aborted ? 'cancelled' : 'invalid_response')
+        return null
+      }
+      if (!answers && !diagnostics?.retainInvalidReceipt) {
+        observeDecisionFailure(purpose, 'invalid_response')
+        return null
+      }
       const execution: DecisionExecution = {
         executionId, modelId: DECISION_MODEL, providerGenerationId: generation,
         startedAt, completedAt: new Date().toISOString(), requestDigest: hash(logicalBody),
@@ -148,6 +155,7 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
     }, signal)
   } catch (error) {
     if (!requestStarted) recordDecisionFailure(purpose, signal?.aborted ? 'cancelled' : preparation)
+    else observeDecisionFailure(purpose, signal?.aborted ? 'cancelled' : 'decision_unavailable')
     if (store) await store.settle(callId,requestStarted ? null : 0)
     // No upstream text, credentials, image bytes or untrusted purpose in logs.
     console.error('Decision unavailable', { purpose: purpose.replace(/[^a-z0-9_-]/gi, '').slice(0, 80), ...safeErrorAttributes(error),
