@@ -303,14 +303,19 @@ groups like a route.
 
 The `cron:suggestions-reconcile` span records the existing business result under
 `mikka.cron.suggestions_reconcile.*`. `result` is `ok`, `failed` or
-`unconfigured`, matching the route's status decision. `suggestions_settlement`
-and `factory_settlement` distinguish `fulfilled` from `rejected`; fulfillment
-does not mean that every item succeeded. `suggestions_failed`,
+`unconfigured`, matching the route's status decision. `suggestions_settlement`,
+`factory_settlement` and `relay_settlement` report `fulfilled` or `rejected`.
+Fulfilled branches can report individual failures. `suggestions_failed`,
 `github_configured`, `github_errors`, `factory_enabled` and `factory_failed`
 identify the original failure branch. The four `failed_github`,
 `failed_composio`, `failed_gmail` and `failed_notion` counters retain the known
 source buckets; `other_source_failed` reports any other failing bucket without
 exporting its name. These are business buckets, not diagnoses of a provider.
+
+When the relay branch fulfills, `relay_enabled` reports whether recovery is
+enabled. `relay_claimed`, `relay_delivered`, `relay_failed`, `relay_deferred`,
+`relay_expired` and `relay_purged` report its actual recovery and retention counts.
+A rejected relay reports only its settlement.
 
 Only real results supply counts. Rejected branches omit the response's fallback
 values, and absent GitHub results or source counts stay absent. The exporter

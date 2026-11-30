@@ -54,8 +54,12 @@ const STATEMENT_KEYS = new Set(['db.query.text', 'db.statement'])
 /** `next.*` keys that carry no request data worth the risk. */
 const DROPPED_NEXT = new Set(['next.server.manifests'])
 const RECONCILE_PREFIX = 'mikka.cron.suggestions_reconcile.'
-const RECONCILE_COUNTS = new Set(['github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion'])
-const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed'])
+const RECONCILE_COUNTS = new Set([
+  'github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion',
+  'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged',
+])
+const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed', 'relay_enabled'])
+const RECONCILE_SETTLEMENTS = new Set(['suggestions_settlement', 'factory_settlement', 'relay_settlement'])
 
 function allowed(key: string): boolean {
   if (key.startsWith('mikka.')) return true
@@ -77,7 +81,7 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
     if (key === RECONCILE_PREFIX.slice(0, -1) || key.startsWith(RECONCILE_PREFIX)) {
       const field = key.slice(RECONCILE_PREFIX.length)
       if (field === 'result' && (value === 'ok' || value === 'failed' || value === 'unconfigured')
-        || (field === 'suggestions_settlement' || field === 'factory_settlement') && (value === 'fulfilled' || value === 'rejected')
+        || RECONCILE_SETTLEMENTS.has(field) && (value === 'fulfilled' || value === 'rejected')
         || RECONCILE_FLAGS.has(field) && typeof value === 'boolean'
         || RECONCILE_COUNTS.has(field) && typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) clean[key] = value
       continue
