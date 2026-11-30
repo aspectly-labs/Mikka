@@ -108,7 +108,10 @@ test('existing receiver deduplicates repeated firing and ignores out-of-order re
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 240_000).toISOString() })).status, 204)
   assert.equal(sent.length, 4)
   const receipt = await (await realFetch(sink)).json()
-  assert.deepEqual(receipt.resolvedAlerts['database-unavailable'], [new Date(at + 120_000).toISOString(), new Date(at + 240_000).toISOString()], 'later incidents must not hide earlier recovery receipts')
+  assert.deepEqual(receipt.resolvedAlerts['database-unavailable'], [
+    { incidentSince: new Date(at).toISOString(), resolvedAt: new Date(at + 120_000).toISOString() },
+    { incidentSince: new Date(at + 180_000).toISOString(), resolvedAt: new Date(at + 240_000).toISOString() },
+  ], 'later incidents must not hide earlier recovery receipts')
 })
 
 test('first valid recovery without receiver state is forwarded once and then deduplicated', async t => {
@@ -187,9 +190,10 @@ test('pending firing receipts remain visible to recovery reconciliation while wr
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 60_000).toISOString() })).status, 502)
   assert.equal(sent.length, 2)
   await chmod(directory, 0o700)
+  assert.deepEqual((await receipt()).activeAlerts, [], 'a receipt read flushes the accepted overlay once storage recovers')
+  assert.equal(sent.length, 2)
   assert.equal((await post({ version: 1, id: 'database-unavailable', state: 'resolved', observedAt: new Date(at + 120_000).toISOString() })).status, 204)
   assert.equal(sent.length, 2)
-  assert.deepEqual((await receipt()).activeAlerts, [])
 })
 
 test('a failed suppressed-firing watermark write still rejects older recovery', async t => {

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { databaseSignals, internalSink, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
 
-type State = Record<string, { active?: boolean; lastSent?: number; lastFailed?: number; lastRecordedAt?: number; notifiedActive?: boolean }>
+type State = Record<string, { active?: boolean; lastSent?: number; lastFailed?: number; lastRecordedAt?: number; notifiedActive?: boolean; receiptIncidents?: string[] }>
 type NotificationStatus = 'not_configured' | 'delivered' | 'failed'
 type StoredState = { rowId: string | null; state: State }
 
@@ -23,7 +23,7 @@ async function readMonitorState(pool: Pool): Promise<StoredState> {
 }
 
 async function alertReceipt(sink: string | undefined) {
-  const empty = { active: new Set<string>(), activeSince: new Map<string, number>(), resolved: new Map<string, number[]>() }
+  const empty = { active: new Set<string>(), activeSince: new Map<string, number>(), resolved: new Map<string, Array<{ key: string; resolvedAt: number }>>() }
   if (!sink) return empty
   try {
     const response = await fetch(internalSink(sink), { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
@@ -41,10 +41,15 @@ async function alertReceipt(sink: string | undefined) {
         if (validId(id) && Number.isFinite(startedAt)) activeSince.set(id, startedAt)
       }
     }
-    const resolved = new Map<string, number[]>()
+    const resolved = new Map<string, Array<{ key: string; resolvedAt: number }>>()
     if (receipt.resolvedAlerts && typeof receipt.resolvedAlerts === 'object') {
       for (const [id, value] of Object.entries(receipt.resolvedAlerts)) {
-        const values = (Array.isArray(value) ? value : [value]).map(item => typeof item === 'string' ? Date.parse(item) : NaN).filter(Number.isFinite).sort((a, b) => a - b)
+        const values = (Array.isArray(value) ? value : [value]).map(item => {
+          if (typeof item === 'string') return { key: item, resolvedAt: Date.parse(item) }
+          if (item && typeof item === 'object' && 'incidentSince' in item && 'resolvedAt' in item && typeof item.incidentSince === 'string' && typeof item.resolvedAt === 'string')
+            return { key: item.incidentSince, resolvedAt: Date.parse(item.resolvedAt) }
+          return { key: '', resolvedAt: NaN }
+        }).filter(item => item.key && Number.isFinite(item.resolvedAt)).sort((a, b) => a.resolvedAt - b.resolvedAt)
         if (validId(id) && values.length > 0) resolved.set(id, values)
       }
     }
@@ -116,21 +121,29 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
   const { state, transitions } = assessedState(stored.state, alerts, assessed, now)
   if (signals.databaseAvailable === 1 && !alerts.some(alert => alert.id === 'database-unavailable')) {
     const receipt = await alertReceipt(options.sink)
+    const old = state['database-unavailable']
+    const processed = new Set(old?.receiptIncidents ?? [])
+    const missing = (receipt.resolved.get('database-unavailable') ?? []).filter(item => !processed.has(item.key))
+    if (missing.length > 0) {
+      for (let index = transitions.length - 1; index >= 0; index -= 1)
+        if (transitions[index].id === 'database-unavailable' && transitions[index].state === 'resolved') transitions.splice(index, 1)
+      for (const item of missing)
+        transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: new Date(item.resolvedAt).toISOString() })
+    }
+    if (missing.length > 0 || receipt.active.has('database-unavailable') || processed.size > 0) {
+      const incidents = new Set([...(old?.receiptIncidents ?? []), ...missing.map(item => item.key)])
+      state['database-unavailable'] = { ...state['database-unavailable'], active: false, receiptIncidents: [...incidents].slice(-32) }
+    }
     if (receipt.active.has('database-unavailable')) {
-      const old = state['database-unavailable'], startedAt = receipt.activeSince.get('database-unavailable')
-      const alreadyRecorded = startedAt !== undefined && (old?.lastRecordedAt ?? 0) >= startedAt && old?.active === false
-      if (!alreadyRecorded && !transitions.some(transition => transition.id === 'database-unavailable'))
+      const startedAt = receipt.activeSince.get('database-unavailable')
+      const incidentKey = startedAt === undefined ? undefined : new Date(startedAt).toISOString()
+      const alreadyRecorded = incidentKey !== undefined && processed.has(incidentKey)
+      const legacyRecorded = startedAt !== undefined && (old?.lastRecordedAt ?? 0) >= startedAt && old?.active === false
+      if (!alreadyRecorded && !legacyRecorded && !transitions.some(transition => transition.id === 'database-unavailable'))
         transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: now.toISOString() })
-      state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true }
-    } else {
-      const resolvedAts = receipt.resolved.get('database-unavailable') ?? []
-      const old = state['database-unavailable']
-      const missing = resolvedAts.filter(resolvedAt => resolvedAt > (old?.lastRecordedAt ?? 0))
-      if (missing.length > 0 && !transitions.some(transition => transition.id === 'database-unavailable')) {
-        for (const resolvedAt of missing)
-          transitions.push({ id: 'database-unavailable', state: 'resolved', observedAt: new Date(resolvedAt).toISOString() })
-        state['database-unavailable'] = { ...old, active: false, lastRecordedAt: missing[missing.length - 1] }
-      }
+      const incidents = new Set(state['database-unavailable']?.receiptIncidents ?? [])
+      if (incidentKey) incidents.add(incidentKey)
+      state['database-unavailable'] = { ...state['database-unavailable'], active: false, lastRecordedAt: now.getTime(), notifiedActive: true, receiptIncidents: [...incidents].slice(-32) }
     }
   }
   const delivered = await deliverAlerts(alerts, state, assessed, options.sink, now)
