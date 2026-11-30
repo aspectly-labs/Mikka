@@ -16,7 +16,7 @@ test('review capabilities follow real team relation changes and their transactio
   await createTestDatabase(admin, database, 'template0')
   const url = new URL(dbUrl); url.pathname = `/${database}`
   const pool = new Pool({ connectionString: url.toString(), max: 8 })
-  const saved = { E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL }
+  const saved = { E2E_DATABASE_URL: process.env.E2E_DATABASE_URL, MIKKA_DATABASE_URL: process.env.MIKKA_DATABASE_URL, DATABASE_URL: process.env.DATABASE_URL, NODE_ENV: process.env.NODE_ENV, MIKKA_FLAG_OVERRIDES: process.env.MIKKA_FLAG_OVERRIDES }
   let appPool: Pool | undefined, workspacePool: Pool | undefined
   t.after(async () => {
     await dropTestDatabase(admin, database, pool, appPool, workspacePool)
@@ -26,7 +26,7 @@ test('review capabilities follow real team relation changes and their transactio
   })
   const migrations = new URL('../../drizzle/', import.meta.url)
   for (const file of orderMigrations((await readdir(migrations)).filter(file => file.endsWith('.sql')))) await pool.query(await readFile(new URL(file, migrations), 'utf8'))
-  Object.assign(process.env, { E2E_DATABASE_URL: url.toString(), MIKKA_DATABASE_URL: url.toString(), DATABASE_URL: url.toString() })
+  Object.assign(process.env, { E2E_DATABASE_URL: url.toString(), MIKKA_DATABASE_URL: url.toString(), DATABASE_URL: url.toString(), NODE_ENV: 'test', MIKKA_FLAG_OVERRIDES: JSON.stringify({ 'mikka-workspace-deletion-journal': true }) })
   // Run real after() work at the request boundary. Bare Node otherwise starts
   // unrelated Live membership readers inside the gateway's exclusive lock probe.
   const next = await import('@/lib/server-runtime/server')

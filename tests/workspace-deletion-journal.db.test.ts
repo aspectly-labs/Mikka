@@ -69,6 +69,8 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
   const app = new Pool({ connectionString: mainURL, max: 4 })
   const ws = new Pool({ connectionString: workspaceURL, max: 4 })
   await prepareWorkspace(ws)
+  process.env.NODE_ENV = 'test'
+  process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-workspace-deletion-journal': true })
   const [general, { pool: moduleAppPool }, { workspacePool: moduleWorkspacePool }] = await Promise.all([
     import('../lib/workspace-admin/general'), import('../lib/db'), import('../lib/workspace-db'),
   ])
@@ -97,10 +99,24 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
     await ws.query(`insert into workspace_projects (id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
       values ($1,$2,$3,'P','','','planned','none','','','','','[]',1)`, [projectId, adminId, workspaceId])
     await ws.query('insert into mikka_team_projects ("projectId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [projectId, teamId, workspaceId, adminId])
-    return { admin: adminId, workspaceId, teamId, projectId, botId, name }
+    return { admin: adminId, member, workspaceId, teamId, projectId, botId, name }
   }
   const count = async (pool: Pool, text: string, values: unknown[]) => Number((await pool.query<{ n: string }>(`select count(*)::text n from ${text}`, values)).rows[0].n)
   const job = async (id: string) => (await app.query('select * from workspace_deletion_jobs where "workspaceId"=$1', [id])).rows[0]
+
+  await t.test('the producer stays off without its release flag and leaves no journal', async () => {
+    const enabled = process.env.MIKKA_FLAG_OVERRIDES
+    delete process.env.MIKKA_FLAG_OVERRIDES
+    try {
+      const fixture = await seed('legacy-off')
+      const result = await general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name)
+      assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
+      assert.equal(await count(app, 'workspace_deletion_jobs where "workspaceId"=$1', [fixture.workspaceId]), 0, 'no journal is produced while the activation flag is off')
+      assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 0)
+    } finally {
+      process.env.MIKKA_FLAG_OVERRIDES = enabled
+    }
+  })
 
   await t.test('a clean delete completes with a retained journal receipt and removes the barrier', async () => {
     const fixture = await seed('clean')
@@ -143,9 +159,15 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
       await ws.query(`DROP TRIGGER IF EXISTS ${fn} ON mikka_workspaces`)
       await ws.query(`DROP FUNCTION IF EXISTS ${fn}()`)
     }
-    const result = await general.resumeWorkspaceDeletion((await job(fixture.workspaceId)).id)
-    assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
-    assert.equal((await job(fixture.workspaceId)).stage, 'completed')
+    const enabled = process.env.MIKKA_FLAG_OVERRIDES
+    process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-workspace-deletion-journal': false })
+    try {
+      const result = await general.resumeWorkspaceDeletion((await job(fixture.workspaceId)).id)
+      assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
+      assert.equal((await job(fixture.workspaceId)).stage, 'completed')
+    } finally {
+      process.env.MIKKA_FLAG_OVERRIDES = enabled
+    }
   })
 
   await t.test('a committed Team racing the freeze is included in the frozen scope instead of surviving as an orphan', async () => {
@@ -171,6 +193,59 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
     assert.equal(await count(ws, 'mikka_teams where "workspaceId"=$1', [fixture.workspaceId]), 0)
     const row = await job(fixture.workspaceId)
     assert.deepEqual((row.teamIds as string[]).sort(), [fixture.teamId, racingTeamId].sort())
+  })
+
+  await t.test('the real deletion action keeps authorization and activates the journaled service path', async () => {
+    const fixture = await seed('action-entry')
+    const [{ createRequestScope, runRequestScope }, { actAs }, actions] = await Promise.all([
+      import('../apps/api/src/context'), import('../lib/acting-user'), import('../app/actions/workspace-settings'),
+    ])
+    const perform = (userId: string) => runRequestScope(createRequestScope(new Request('http://127.0.0.1/mikka/zh-CN/settings/workspace')),
+      () => actAs(userId, () => actions.deleteWorkspace(fixture.workspaceId, fixture.name)))
+    const refused = await perform(fixture.member)
+    assert.equal(refused.error, 'workspaceAccessDenied')
+    assert.equal(await count(app, 'workspace_deletion_jobs where "workspaceId"=$1', [fixture.workspaceId]), 0, 'a refused action creates no deletion authority')
+    const result = await perform(fixture.admin)
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
+    assert.equal((await job(fixture.workspaceId)).stage, 'completed')
+  })
+
+  await t.test('the real account-deletion and reconcile cron handlers recover due journals', async () => {
+    process.env.CRON_SECRET = 'workspace-deletion-route-test-secret'
+    const stuck = async (label: string) => {
+      const fixture = await seed(label)
+      const suffix = randomUUID().replaceAll('-', ''), fn = `workspace_delete_route_fail_${suffix}`
+      await ws.query(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated_workspace_failure'; END $$`)
+      await ws.query(`CREATE TRIGGER ${fn} BEFORE DELETE ON mikka_workspaces FOR EACH ROW EXECUTE FUNCTION ${fn}()`)
+      try {
+        await assert.rejects(general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name), (error: unknown) => String((error as { cause?: unknown }).cause).includes('simulated_workspace_failure'))
+      } finally {
+        await ws.query(`DROP TRIGGER IF EXISTS ${fn} ON mikka_workspaces`)
+        await ws.query(`DROP FUNCTION IF EXISTS ${fn}()`)
+      }
+      assert.equal((await job(fixture.workspaceId)).stage, 'main_deleted')
+      return fixture
+    }
+    const cronRequest = (path: string, authorized = true) => new Request(`http://127.0.0.1${path}`, authorized ? { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } } : {})
+    const accountRoute = await import('../app/api/cron/account-deletions/route')
+    const accountFixture = await stuck('account-cron')
+    assert.equal((await accountRoute.GET(cronRequest('/mikka/api/cron/account-deletions', false))).status, 401)
+    const accountResponse = await accountRoute.GET(cronRequest('/mikka/api/cron/account-deletions'))
+    assert.equal(accountResponse.status, 200)
+    const accountBody = await accountResponse.json()
+    assert.equal(accountBody.workspace.completed, 1, 'the existing account-deletion cron entry completed the due workspace journal')
+    assert.equal((await job(accountFixture.workspaceId)).stage, 'completed')
+
+    const reconcileRoute = await import('../app/api/cron/reconcile/route')
+    const reconcileFixture = await stuck('reconcile-cron')
+    assert.equal((await reconcileRoute.GET(cronRequest('/mikka/api/cron/reconcile', false))).status, 401)
+    const reconcileResponse = await reconcileRoute.GET(cronRequest('/mikka/api/cron/reconcile'))
+    assert.equal(reconcileResponse.status, 200)
+    const reconcileBody = await reconcileResponse.json()
+    assert.equal(reconcileBody.deletions, true, 'the reconcile probe saw the due journal')
+    assert.equal(reconcileBody.deletionCounts.workspace.completed, 1, 'the reconcile route completed the due workspace journal')
+    assert.equal((await job(reconcileFixture.workspaceId)).stage, 'completed')
   })
 
   await t.test('WS commit followed by APP journal failure is repaired from the WS receipt, never zero recounts', async () => {

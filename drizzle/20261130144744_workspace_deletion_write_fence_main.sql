@@ -90,13 +90,18 @@ BEGIN
       )
     ORDER BY c.table_name
   LOOP
-    IF EXISTS (
-      SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(format('%I.%I',current_schema(),owned.table_name))
-        AND tgname='account_deletion_workspace_guard' AND NOT tgisinternal
-    ) THEN CONTINUE; END IF;
     IF owned.table_name IN ('workspace_audit_events','resource_access_events','improvement_team_skill_metadata','improvement_team_skill_reviews') THEN
+      -- Earlier guard migrations installed the broader INSERT/UPDATE trigger
+      -- before these append-only evidence tables were classified. Replace it
+      -- here; their immutable rows may be appended by internal delete/archive
+      -- triggers, while tenant updates remain fenced.
+      EXECUTE format('DROP TRIGGER IF EXISTS account_deletion_workspace_guard ON %I', owned.table_name);
       EXECUTE format('CREATE TRIGGER account_deletion_workspace_guard BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION mikka_account_guard_workspace_write()', owned.table_name);
     ELSE
+      IF EXISTS (
+        SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(format('%I.%I',current_schema(),owned.table_name))
+          AND tgname='account_deletion_workspace_guard' AND NOT tgisinternal
+      ) THEN CONTINUE; END IF;
       EXECUTE format('CREATE TRIGGER account_deletion_workspace_guard BEFORE INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION mikka_account_guard_workspace_write()', owned.table_name);
     END IF;
   END LOOP;

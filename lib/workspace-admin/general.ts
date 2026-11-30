@@ -14,7 +14,7 @@ import { workspaceDb, workspacePool } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError, type WorkspaceTransaction } from '@/lib/workspace-access'
 import { enqueueWorkspaceAudit, type AuditRequestContext } from '@/lib/audit/delivery'
 import { deleteWorkspaceRows } from '@/lib/workspace-rows'
-import { teardownWorkspaceMachinesWithClient } from '@/lib/cloud-computer/workspace-teardown'
+import { teardownWorkspaceMachines, teardownWorkspaceMachinesWithClient } from '@/lib/cloud-computer/workspace-teardown'
 import { parseWorkspaceIcon } from './icon'
 import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
 import { updateWorkspaceInput, type UpdateWorkspaceInput } from './general-input'
@@ -22,6 +22,7 @@ import { ownerListChanged, workspaceListChanged, workspaceListScopesBeforeChange
 import { markReviewSessionsRevoked, drainRevokedReviewSessions } from '../coding-workspace/review-sessions'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { directPoolOptions } from '../../scripts/postgres-connection.mjs'
+import { serverFlagEnabled } from '@/lib/posthog-server'
 
 export type MainTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -265,6 +266,56 @@ async function deleteAppData(tx: MainTransaction, workspaceId: string, teamIds: 
   return { bots: deletedBots, threads, tasks }
 }
 
+async function deleteWorkspaceRecords(actorId: string, workspaceId: string, confirmName: string): Promise<WorkspaceDeletion> {
+  z.uuid().parse(workspaceId)
+  const typed = z.string().max(200).parse(confirmName).trim()
+  let reviewIds: string[] = []
+  try { return await workspaceDb.transaction(async tx => {
+    const { workspace } = await requireWorkspace(tx, workspaceId, actorId, true)
+    // Every account keeps its one personal workspace (decision 2026-11-01-2310); only a team workspace is deleted.
+    if (workspace.kind === 'personal') throw new WorkspaceError('workspacePersonalDelete')
+    if (typed !== workspace.name) throw new WorkspaceError('workspaceDeleteNameMismatch')
+    const before = await workspaceListScopesBeforeChange(tx, workspaceId)
+    const teamRows = await tx.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, workspaceId)).for('update')
+    const teamIds = teamRows.map(row => row.id)
+    const projectRows = await tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))
+    const projectIds = [...new Set(projectRows.map(row => row.id))]
+    // The machines' sandboxes are killed before their rows go, so no refused deletion may follow: the billing check runs first too.
+    const [billing] = await db.select({ status: workspaceBilling.status }).from(workspaceBilling).where(eq(workspaceBilling.workspaceId, workspaceId)).limit(1)
+    if (billing?.status && (BILLING_LIVE_STATUSES as readonly string[]).includes(billing.status)) throw new WorkspaceError('workspaceHasActiveSubscription')
+    reviewIds = await markReviewSessionsRevoked(pool, { workspaceId }, 'membership_changed')
+    // The existing VM teardown retains its kill/retry protocol here. Human
+    // gateway close uses the captured IDs after the outer WS transaction.
+    await teardownWorkspaceMachines(pool, workspaceId)
+    const app = await db.transaction(main => deleteAppData(main, workspaceId, teamIds))
+
+    await tx.delete(teamIssueCreateReceipts).where(eq(teamIssueCreateReceipts.workspaceId, workspaceId))
+    await tx.delete(teamIssuePromotionReceipts).where(eq(teamIssuePromotionReceipts.workspaceId, workspaceId))
+    await tx.delete(teamIssues).where(eq(teamIssues.workspaceId, workspaceId))
+    await tx.delete(teamProjects).where(eq(teamProjects.workspaceId, workspaceId))
+    let deletedProjects = 0
+    if (projectIds.length) {
+      await tx.delete(projectEvents).where(inArray(projectEvents.projectId, projectIds))
+      deletedProjects = (await tx.delete(projects).where(inArray(projects.id, projectIds)).returning({ id: projects.id })).length
+    }
+    if (teamIds.length) await tx.delete(teamMembers).where(inArray(teamMembers.teamId, teamIds))
+    const deletedTeams = (await tx.delete(teams).where(eq(teams.workspaceId, workspaceId)).returning({ id: teams.id })).length
+    const invitations = (await tx.delete(workspaceInvitations).where(eq(workspaceInvitations.workspaceId, workspaceId)).returning({ id: workspaceInvitations.id })).length
+    const members = (await tx.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId)).returning({ id: workspaceMembers.userId })).length
+    await tx.delete(workspaceSlugRedirects).where(eq(workspaceSlugRedirects.workspaceId, workspaceId))
+    await tx.delete(workspaces).where(eq(workspaces.id, workspaceId))
+    await workspaceListScopeChanged(tx, workspaceId, before)
+
+    const [next] = await tx.select({ id: workspaces.id }).from(workspaces)
+      .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
+      .where(and(eq(workspaceMembers.userId, actorId), eq(workspaceMembers.status, 'active'))).orderBy(asc(workspaces.createdAt)).limit(1)
+    return {
+      deleted: { ...app, projects: deletedProjects, teams: deletedTeams, invitations, members },
+      nextWorkspaceId: next?.id ?? null,
+    }
+  }) } finally { await drainRevokedReviewSessions(pool, reviewIds) }
+}
+
 /** Durable journal row owned by the application database. */
 interface WorkspaceDeletionJob {
   id: string
@@ -495,6 +546,11 @@ export async function deleteWorkspaceData(actorId: string, workspaceId: string, 
   // Once prepared, the frozen scope itself is the authority and never expands.
   if (job?.stage === 'requested') await validateWorkspaceDeletionRequest(actorId, workspaceId, typed)
   if (!job) {
+    if (!(await serverFlagEnabled('mikka-workspace-deletion-journal', actorId))) {
+      const deletion = await deleteWorkspaceRecords(actorId, workspaceId, confirmName)
+      await (await import('@/lib/run-authority-stop')).stopRunsWithoutAuthority({ workspaceId })
+      return deletion
+    }
     await validateWorkspaceDeletionRequest(actorId, workspaceId, typed)
     const id = randomUUID()
     const inserted = await pool.query<{ id: string }>(`INSERT INTO workspace_deletion_jobs(id,"workspaceId","requestedBy","authorizationVersion","authorizedAt","nextAttemptAt")
@@ -507,7 +563,6 @@ export async function deleteWorkspaceData(actorId: string, workspaceId: string, 
   }
   return await resumeWorkspaceDeletion(job.id)
 }
-
 /** Drain due journals on the existing account-deletions timer; no second scheduler. */
 export async function sweepWorkspaceDeletions() {
   const due = (await pool.query<{ id: string }>(`SELECT id FROM workspace_deletion_jobs
