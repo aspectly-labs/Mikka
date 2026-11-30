@@ -1,39 +1,102 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { SQL, is, sql } from 'drizzle-orm'
+import { PgDialect, PgTable, getTableConfig } from 'drizzle-orm/pg-core'
+import * as workspaceSchema from '../lib/db/workspace-schema'
+import * as teamSchema from '../lib/db/team-schema'
+import * as projectSchema from '../lib/db/project-schema'
+import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 
-const appUrl = process.env.MIKKA_DATABASE_URL
-const workspaceUrl = process.env.DATABASE_URL
-const isolated = appUrl && workspaceUrl && appUrl !== workspaceUrl
-  && new URL(appUrl).hostname === '127.0.0.1' && new URL(workspaceUrl).hostname === '127.0.0.1'
-  && new URL(appUrl).pathname.endsWith('_e2e') && new URL(workspaceUrl).pathname.endsWith('_e2e')
-if (!isolated && process.env.REQUIRE_DB === '1') throw new Error('workspace deletion journal tests require separate local APP/WS *_e2e databases')
+const mainURL = process.env.E2E_DATABASE_URL
+function isolated(value: string) {
+  const target = new URL(value)
+  if (!['postgres:', 'postgresql:'].includes(target.protocol) || target.hostname !== '127.0.0.1' || !target.pathname.endsWith('_e2e') || target.search || target.hash) throw new Error('workspace deletion journal tests require isolated loopback *_e2e targets')
+  return target
+}
+if (mainURL && (process.env.MIKKA_DATABASE_URL !== mainURL || process.env.DATABASE_URL !== mainURL)) throw new Error('workspace deletion journal tests start from the matching isolated E2E target')
+if (mainURL) isolated(mainURL)
+if (!mainURL && process.env.REQUIRE_DB === '1') throw new Error('required workspace deletion journal database cannot skip')
 
-test('workspace deletion journal recovers across real APP/WS commit boundaries', { skip: !isolated }, async t => {
-  const app = new Pool({ connectionString: appUrl, max: 4 })
-  const ws = new Pool({ connectionString: workspaceUrl, max: 4 })
-  t.after(async () => { await Promise.all([app.end(), ws.end()]) })
-  const general = await import('../lib/workspace-admin/general')
+// Mirrors the audit-delivery split-store fixture: the APP store is the migrated
+// E2E database, while this empty database receives the real Workspace DDL.
+async function prepareWorkspace(database: Pool) {
+  for (const name of [
+    '0006_workspace_tables.sql', '0014_workspace_teams.sql', '20261029213938_workspace_admin_identity.sql',
+    '20261101020200_personal_workspace_kind.sql', '20261120201500_workspace_task_prefix.sql',
+    '20261126000109_workspace_two_factor_requirement.sql', '20261025005500_mikka_team_tables.sql', '20261111030000_project_v2.sql',
+  ]) await database.query(await readFile(new URL(`../drizzle/${name}`, import.meta.url), 'utf8'))
+  const dialect = new PgDialect(), ident = (name: string) => dialect.sqlToQuery(sql`${sql.identifier(name)}`).sql
+  function defaultValue(value: unknown) {
+    if (value instanceof SQL) return dialect.sqlToQuery(value).sql
+    if (typeof value === 'boolean' || typeof value === 'number') return String(value)
+    return `'${(typeof value === 'object' ? JSON.stringify(value) : String(value)).replaceAll("'", "''")}'`
+  }
+  for (const table of [...Object.values(workspaceSchema), ...Object.values(teamSchema), ...Object.values(projectSchema)]) {
+    if (!is(table, PgTable) || table === workspaceSchema.workspaceAuditOutbox) continue
+    const config = getTableConfig(table)
+    const columns = config.columns.map(column => [ident(column.name), column.getSQLType(), column.notNull ? 'NOT NULL' : '', column.primary ? 'PRIMARY KEY' : '', column.isUnique ? 'UNIQUE' : '', column.default === undefined ? '' : `DEFAULT ${defaultValue(column.default)}`].filter(Boolean).join(' '))
+    const keys = [...config.primaryKeys.map(key => `PRIMARY KEY (${key.columns.map(column => ident(column.name)).join(',')})`), ...config.uniqueConstraints.map(key => `UNIQUE (${key.columns.map(column => ident(column.name)).join(',')})`)]
+    await database.query(`CREATE TABLE IF NOT EXISTS ${ident(config.name)} (${[...columns, ...keys].join(',')})`)
+  }
+  if (!(await database.query("SELECT to_regclass('workspace_audit_outbox') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261031060512_workspace_audit_outbox.sql', import.meta.url), 'utf8'))
+  if (!(await database.query("SELECT to_regclass('workspace_audit_exports') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261031050730_audit_export_snapshots.sql', import.meta.url), 'utf8'))
+  if (!(await database.query("SELECT to_regclass('mikka_workspace_entitlements') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261109035010_team_entitlements.sql', import.meta.url), 'utf8'))
+  if (!(await database.query("SELECT to_regclass('mikka_organization_workspaces') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261109035020_organization_governance.sql', import.meta.url), 'utf8'))
+  if (!(await database.query("SELECT to_regclass('mikka_organization_billing_accounts') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261110150009_billing_entitlements.sql', import.meta.url), 'utf8'))
+  for (const name of [
+    '20261031050732_workspace_deletion_guards.sql',
+    '20261130132426_workspace_deletion_commit_receipts.sql',
+    '20261130134140_workspace_deletion_journal_guard_exclusion.sql',
+  ]) await database.query(await readFile(new URL(`../drizzle/${name}`, import.meta.url), 'utf8'))
+}
+
+test('workspace deletion journal recovers across real APP/WS commit boundaries', { skip: !mainURL }, async t => {
+  const admin = new Pool({ connectionString: mainURL, max: 2 })
+  const previousWorkspace = process.env.DATABASE_URL
+  const databaseName = `workspace_delete_${randomUUID().replaceAll('-', '')}_e2e`
+  const target = new URL(mainURL!)
+  await createTestDatabase(admin, databaseName)
+  target.pathname = `/${databaseName}`
+  const workspaceURL = target.href
+  isolated(workspaceURL)
+  assert.notEqual(new URL(workspaceURL).pathname, new URL(mainURL!).pathname)
+  process.env.MIKKA_DATABASE_URL = mainURL!
+  process.env.DATABASE_URL = workspaceURL
+  const app = new Pool({ connectionString: mainURL, max: 4 })
+  const ws = new Pool({ connectionString: workspaceURL, max: 4 })
+  await prepareWorkspace(ws)
+  const [general, { pool: moduleAppPool }, { workspacePool: moduleWorkspacePool }] = await Promise.all([
+    import('../lib/workspace-admin/general'), import('../lib/db'), import('../lib/workspace-db'),
+  ])
+  t.after(async () => {
+    process.env.DATABASE_URL = previousWorkspace
+    await app.end()
+    await dropTestDatabase(admin, databaseName, ws, moduleWorkspacePool)
+    await moduleAppPool.end()
+    await admin.end()
+  })
 
   async function seed(label: string) {
-    const admin = `${label}-admin-${randomUUID()}`
+    const adminId = `${label}-admin-${randomUUID()}`
     const member = `${label}-member-${randomUUID()}`
     const workspaceId = randomUUID(), teamId = randomUUID(), projectId = randomUUID(), botId = randomUUID()
     const name = `Doomed ${label} ${workspaceId.slice(0, 8)}`
     await app.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values ($1,$2,$3,true,now(),now()),($4,$5,$6,true,now(),now())',
-      [admin, admin, `${admin}@example.invalid`, member, member, `${member}@example.invalid`])
-    await app.query('insert into bots (id,"ownerId","workspaceId",name) values ($1,$2,$3,$4)', [botId, admin, workspaceId, `Bot ${label}`])
-    await ws.query('insert into mikka_workspaces (id,"userId",name,slug,kind) values ($1,$2,$3,$4,\x27team\x27)', [workspaceId, admin, name, `ws-${workspaceId.slice(0, 8)}`])
-    for (const [userId, role] of [[admin, 'admin'], [member, 'member']] as const) {
-      await ws.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,$2,$3,$4,\x27active\x27)', [workspaceId, userId, `${userId}@example.invalid`, role])
+      [adminId, adminId, `${adminId}@example.invalid`, member, member, `${member}@example.invalid`])
+    await app.query('insert into bots (id,"ownerId","workspaceId",name) values ($1,$2,$3,$4)', [botId, adminId, workspaceId, `Bot ${label}`])
+    await ws.query("insert into mikka_workspaces (id,\"userId\",name,slug,kind) values ($1,$2,$3,$4,'team')", [workspaceId, adminId, name, `ws-${workspaceId.slice(0, 8)}`])
+    for (const [userId, role] of [[adminId, 'admin'], [member, 'member']] as const) {
+      await ws.query("insert into mikka_workspace_members (\"workspaceId\",\"userId\",name,email,role,status) values ($1,$2,$2,$3,$4,'active')", [workspaceId, userId, `${userId}@example.invalid`, role])
     }
-    await ws.query('insert into mikka_teams (id,"workspaceId","userId",name,identifier) values ($1,$2,$3,$4,$5)', [teamId, workspaceId, admin, `Team ${label}`, `T${randomUUID().replaceAll('-', '').slice(0, 5).toUpperCase()}`])
-    await ws.query('insert into mikka_team_members ("teamId","userId",role) values ($1,$2,\x27owner\x27)', [teamId, admin])
+    await ws.query('insert into mikka_teams (id,"workspaceId","userId",name,identifier) values ($1,$2,$3,$4,$5)', [teamId, workspaceId, adminId, `Team ${label}`, `T${randomUUID().replaceAll('-', '').slice(0, 5).toUpperCase()}`])
+    await ws.query("insert into mikka_team_members (\"teamId\",\"userId\",role) values ($1,$2,'owner')", [teamId, adminId])
     await ws.query(`insert into workspace_projects (id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
-      values ($1,$2,$3,'P','','','planned','none','','','','','[]',1)`, [projectId, admin, workspaceId])
-    await ws.query('insert into mikka_team_projects ("projectId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [projectId, teamId, workspaceId, admin])
-    return { admin, workspaceId, teamId, projectId, botId, name }
+      values ($1,$2,$3,'P','','','planned','none','','','','','[]',1)`, [projectId, adminId, workspaceId])
+    await ws.query('insert into mikka_team_projects ("projectId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [projectId, teamId, workspaceId, adminId])
+    return { admin: adminId, workspaceId, teamId, projectId, botId, name }
   }
   const count = async (pool: Pool, text: string, values: unknown[]) => Number((await pool.query<{ n: string }>(`select count(*)::text n from ${text}`, values)).rows[0].n)
   const job = async (id: string) => (await app.query('select * from workspace_deletion_jobs where "workspaceId"=$1', [id])).rows[0]
@@ -62,7 +125,7 @@ test('workspace deletion journal recovers across real APP/WS commit boundaries',
       assert.deepEqual(row.deletedCounts, { bots: 1, threads: 0, tasks: 0 })
       assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0, 'APP deletion really committed')
       assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 1, 'WS deletion rolled back')
-      await assert.rejects(ws.query('insert into mikka_teams (id,"workspaceId","userId",name,identifier) values ($1,$2,$3,\x27Late\x27,\x27LATE1\x27)', [randomUUID(), fixture.workspaceId, fixture.admin]), /account_deletion_pending/)
+      await assert.rejects(ws.query("insert into mikka_teams (id,\"workspaceId\",\"userId\",name,identifier) values ($1,$2,$3,'Late','LATE1')", [randomUUID(), fixture.workspaceId, fixture.admin]), /account_deletion_pending/)
     } finally {
       await ws.query(`DROP TRIGGER IF EXISTS ${fn} ON mikka_workspaces`)
       await ws.query(`DROP FUNCTION IF EXISTS ${fn}()`)

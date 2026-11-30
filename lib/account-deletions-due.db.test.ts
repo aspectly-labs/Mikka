@@ -12,7 +12,7 @@ const target = process.env.E2E_DATABASE_URL
 const valid = isE2eTarget(target) && target === process.env.MIKKA_DATABASE_URL && target === process.env.DATABASE_URL
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Account deletion due tests require matching isolated loopback _e2e URLs')
 
-const TABLES = ['account_deletion_guards', 'account_deletion_jobs', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments']
+const TABLES = ['account_deletion_guards', 'account_deletion_jobs', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments', 'workspace_deletion_jobs']
 
 test('account-deletion due times match what the sweeps select', { skip: !valid }, async t => {
   const schema = `account_deletions_due_${randomUUID().replaceAll('-', '')}`
@@ -75,6 +75,18 @@ test('account-deletion due times match what the sweeps select', { skip: !valid }
     assert.equal(await due(), release.getTime())
     await pool.query(`UPDATE account_deletion_jobs SET stage='completed'`)
     assert.equal(await due(), past.getTime())
+    await clear()
+  })
+
+  await t.test('a workspace deletion journal is due at its next attempt and a terminal receipt at retention expiry', async () => {
+    const retry = new Date(Date.now() - 5_000), retention = new Date(Date.now() + 60_000)
+    await pool.query(`INSERT INTO workspace_deletion_jobs(id,"workspaceId","requestedBy","authorizationVersion","authorizedAt",stage,"nextAttemptAt")
+      VALUES ($1,$2,'requester',1,now()-interval '1 second','requested',$3)`, [randomUUID(), randomUUID(), retry])
+    assert.equal(await due(), retry.getTime())
+    await clear()
+    await pool.query(`INSERT INTO workspace_deletion_jobs(id,"workspaceId","requestedBy","authorizationVersion","authorizedAt",stage,"cancelledAt","nextAttemptAt","retentionUntil")
+      VALUES ($1,$2,'requester',1,now()-interval '1 second','cancelled',now(),NULL,$3)`, [randomUUID(), randomUUID(), retention])
+    assert.equal(await due(), retention.getTime())
     await clear()
   })
 
