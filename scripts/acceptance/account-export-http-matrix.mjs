@@ -10,6 +10,8 @@
  */
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -137,25 +139,23 @@ const childEnv = {
 }
 for (const name of ['R2_ACCOUNT_ID', 'CLOUDFLARE_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ARTIFACTS_BUCKET', 'MIKKA_FIXTURE']) delete childEnv[name]
 const server = spawn(process.execPath, ['scripts/start-app.mjs', '--hostname', '127.0.0.1', '--port', String(port)], {
-  cwd: root, env: childEnv, stdio: ['ignore', logFd, logFd],
+  cwd: root, env: childEnv, stdio: ['ignore', 'pipe', logFd],
 })
-let serverExited = false
-server.once('exit', () => { serverExited = true })
 
 async function waitReady() {
-  const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
-    if (serverExited) throw new Error(`compiled server exited; see ${serverLog}`)
-    try {
-      const response = await fetch(`${origin}/mikka/api/version`, { signal: AbortSignal.timeout(1500) })
-      if (response.ok) {
-        const version = await response.json()
-        if (version.build === built.appBuild) return
-      }
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  throw new Error(`compiled server did not become ready; see ${serverLog}`)
+  const lines = createInterface({ input: server.stdout })
+  const ready = (async () => {
+    for await (const line of lines) {
+      if (/^Ready in \d+ms$/.test(line)) return
+    }
+    throw new Error(`compiled server exited before readiness; see ${serverLog}`)
+  })()
+  const exited = once(server, 'exit').then(([code, signal]) => {
+    throw new Error(`compiled server exited before readiness (${signal ?? code}); see ${serverLog}`)
+  })
+  const timeout = AbortSignal.timeout(60_000)
+  const timedOut = new Promise((_, reject) => timeout.addEventListener('abort', () => reject(new Error(`compiled server did not become ready; see ${serverLog}`)), { once: true }))
+  await Promise.race([ready, exited, timedOut])
 }
 
 function cookiesFrom(response) {
