@@ -286,7 +286,7 @@ test('product writes run without approval: one durable replay record and the exi
             const key = digest([owner, sessionId, turnId, callId])
             await store.prepare(key, record)
             const bridge = createEveApprovalBridge({ store,
-              recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: (_name, operationContext) => createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), ...operationContext }) }),
+              recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: (_name, operationContext) => createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), ...(operationContext ?? {}) }) }),
               run: async () => { throw new Error('matrix recovery must not execute a provider write') },
             })
             const response = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
@@ -308,7 +308,13 @@ test('product writes run without approval: one durable replay record and the exi
           const key = digest([owner, sessionId, turnId, callId])
           await store.prepare(key, record)
           const bridge = createEveApprovalBridge({ store,
-            recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: () => ({ readback: async () => { throw new Error('provider read must not occur in this scenario') } }) }),
+            recover: (actual, saved, signal) => recoverEveApprovedWrite(actual, saved, signal, { pool, operations: scenario === 'ambiguous-intent'
+              ? (_name, operationContext) => {
+                const provider: WriteProvider = { name: binding.provider, prepare: async () => ({ accountId: binding.accountId, version: binding.version, context }), execute: async () => { throw new Error('matrix provider write must not occur') }, lookup: async () => { throw new Error('matrix provider read must not occur') } }
+                const guard = async (_tx: unknown, leaseSignal: AbortSignal) => ({ signal: leaseSignal, check: async () => {}, close: async () => {} })
+                return createApprovedWrites(pool, provider, action, { modelRun: { ownerId: owner, botId: bot, workspaceId: workspace, runId }, guard, readbackAuthority: async () => ({}), ...(operationContext ?? {}) })
+              }
+              : () => ({ readback: async () => { throw new Error('provider read must not occur in this scenario') } }) }),
             run: async () => { throw new Error('matrix recovery must not execute a provider write') },
           })
           const response = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', body: JSON.stringify({ operation: 'execute', sessionId, turnId, executionId: runId, name: action, input, callId }) }), {
