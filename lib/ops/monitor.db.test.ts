@@ -324,3 +324,50 @@ test('fault matrix preserves failed SLO history while live wake, lease, uncertai
   assert.equal(received.length, 14)
   assert.ok(!JSON.stringify([fired, repaired, afterWindow, observed, received]).includes(privateMarker))
 })
+
+test('database and monitor persistence failures still reach the independent sink', { skip: !dbUrl }, async t => {
+  const received: Array<{ id?: string; state?: string }> = []
+  const server = createServer(async (request, response) => {
+    let body = ''; for await (const chunk of request) body += chunk
+    received.push(JSON.parse(body)); response.writeHead(204); response.end()
+  })
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  const address = server.address(); assert.ok(address && typeof address !== 'string')
+  const sink = `http://127.0.0.1:${address.port}/alerts`
+
+  const refused = new Pool({ connectionString: 'postgres://e2e:e2e@127.0.0.1:1/mikka_e2e', max: 1, connectionTimeoutMillis: 300 })
+  t.after(() => refused.end().catch(() => {}))
+  const down = await collectOperationalSignals(refused, { sink })
+  assert.equal(down.databaseAvailable, false); assert.equal(down.persisted, false); assert.equal(down.notificationStatus, 'delivered')
+  assert.deepEqual(received.map(event => [event.id, event.state]), [['database-unavailable', 'firing']])
+
+  const admin = new Pool({ connectionString: dbUrl }), schema = `ops_faultdomain_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 5, connectionTimeoutMillis: 500 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences', 'account_deletion_jobs'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,"createdAt") VALUES
+    (gen_random_uuid(),'ops-fixture','run_finished',gen_random_uuid()::text,'{}',now()-interval '10 minutes')`)
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+  await pool.query(`CREATE FUNCTION block_ops_monitor_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'ops persistence fixture failure'; END $$`)
+  await pool.query('CREATE TRIGGER block_ops_monitor_insert BEFORE INSERT ON ops_monitor_observations FOR EACH ROW EXECUTE FUNCTION block_ops_monitor_insert()')
+  const failedPersistence = await collectOperationalSignals(pool, { sink })
+  assert.equal(failedPersistence.databaseAvailable, true); assert.equal(failedPersistence.persisted, false); assert.equal(failedPersistence.notificationStatus, 'delivered')
+  assert.ok(received.some(event => event.id === 'staleWake' && event.state === 'firing'))
+  await pool.query('DROP TRIGGER block_ops_monitor_insert ON ops_monitor_observations')
+
+  const blocker = await pool.connect()
+  await blocker.query("SELECT pg_advisory_lock(hashtextextended('mikka-ops-monitor',0))")
+  const started = Date.now()
+  const locked = await collectOperationalSignals(pool, { sink })
+  assert.equal(locked.databaseAvailable, true); assert.equal(locked.persisted, false); assert.equal(locked.notificationStatus, 'delivered')
+  assert.ok(Date.now() - started < 8_000, 'the state lock wait is bounded')
+  assert.equal(pool.waitingCount, 0)
+  await blocker.query("SELECT pg_advisory_unlock(hashtextextended('mikka-ops-monitor',0))")
+  blocker.release()
+  const recovered = await collectOperationalSignals(pool, { sink })
+  assert.equal(recovered.persisted, true); assert.equal(recovered.databaseAvailable, true)
+})
