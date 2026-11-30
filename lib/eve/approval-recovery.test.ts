@@ -5,6 +5,7 @@ import { EVE_WRITE_RECEIPT_CAPABILITIES, recoverEveApprovedWrite } from './appro
 import type { ApprovalCall, ApprovalRecord } from './approval-bridge'
 import { writeBindingSchema } from '../operations/write-binding'
 import { snapshotDigest as digest } from '../operations/write-target'
+import { OperationError } from '../operations/write-error'
 
 
 test('the seven outer write receipt capabilities are explicit', () => {
@@ -52,4 +53,22 @@ test('the caller signal reaches the personal write runtime operation context', a
   })
   assert.equal(received, controller.signal)
   assert.equal(result?.kind, 'converged')
+})
+
+test('E2 canonical intent ambiguity keeps the cached write unknown', async () => {
+  const runId = randomUUID(), botId = randomUUID(), workspaceId = randomUUID(), actionId = randomUUID()
+  const input = { channel: 'C12345678', text: 'hello' }, context = { target: 'channel' }
+  const call: ApprovalCall = { ownerId: 'owner', botId, workspaceId, surface: 'web', sessionId: 'session', turnId: 'turn', callId: 'call', executionId: runId, name: 'send_slack_message', input }
+  const binding = writeBindingSchema.parse({ provider: 'fixture', accountId: 'account', version: 'v1', payloadDigest: digest(input), contextDigest: digest(context),
+    run: { runId, botId, workspaceId, policyVersion: 'direct', decision: 'allow' } })
+  const native = { ownerId: call.ownerId, botId, action: call.name, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
+  const record: ApprovalRecord = { callDigest: 'call', planDigest: digest(['allow', native]), decision: 'allow', status: 'done', output: { status: 'running', error: 'operationUncertain', actionId } }
+  const row = { id: actionId, action: call.name, input, operationBinding: binding, context }
+  let providerReads = 0
+  const result = await recoverEveApprovedWrite(call, record, undefined, {
+    pool: { query: async () => ({ rows: [row], rowCount: 1, command: 'SELECT', oid: 0, fields: [] }) } as never,
+    operations: () => ({ readback: async () => { providerReads++; throw new OperationError('operationIntentAmbiguous') } }),
+  })
+  assert.deepEqual(result, { kind: 'uncertain', output: { status: 'running', error: 'operationUncertain', actionId } })
+  assert.equal(providerReads, 1, 'the ambiguity is raised by the owned readback before any provider lookup')
 })
