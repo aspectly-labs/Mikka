@@ -64,33 +64,40 @@ function record(event, entry, receivedAt) {
   return { ...entry, active: false, lastResolvedAt: observedAt, lastResolvedReceivedAt: receivedAt }
 }
 
+function receipts(state) {
+  return { version: 1, activeAlerts: Object.entries(state.alerts).filter(([, entry]) => entry?.active).map(([id]) => id).sort() }
+}
+
 async function forward(request, webhook, path, stateFile, serialize) {
-  if (request.url !== path) return 404
-  if (request.method !== 'POST') return 405
-  if (request.headers['content-type'] !== 'application/json') return 415
-  if (Number(request.headers['content-length']) > maxEventBytes) return 413
+  if (request.url !== path) return { status: 404 }
+  if (request.method === 'GET') {
+    return serialize(async () => ({ status: 200, body: `${JSON.stringify(receipts(await readState(stateFile)))}\n` }))
+  }
+  if (request.method !== 'POST') return { status: 405 }
+  if (request.headers['content-type'] !== 'application/json') return { status: 415 }
+  if (Number(request.headers['content-length']) > maxEventBytes) return { status: 413 }
   const chunks = []
   let bytes = 0
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length
-    if (bytes > maxEventBytes) return 413
+    if (bytes > maxEventBytes) return { status: 413 }
     chunks.push(chunk)
   }
   const event = parseEvent(Buffer.concat(chunks, bytes))
-  if (!event) return 400
+  if (!event) return { status: 400 }
   return serialize(async () => {
     const receivedAt = Date.now(), state = await readState(stateFile), entry = state.alerts[event.id]
-    if (duplicate(event, entry, receivedAt)) return 204
+    if (duplicate(event, entry, receivedAt)) return { status: 204 }
     const response = await fetch(webhook, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(slackMessage(event)),
       signal: AbortSignal.timeout(2000), redirect: 'error',
     })
     void response.body?.cancel().catch(() => {})
     // Acknowledge only after Slack accepts the event; the monitor owns retries.
-    if (response.status !== 200) return 502
+    if (response.status !== 200) return { status: 502 }
     state.alerts[event.id] = record(event, entry, receivedAt)
     await writeState(stateFile, state)
-    return 204
+    return { status: 204 }
   })
 }
 
@@ -111,9 +118,9 @@ export async function configureOpsAlertForwarder(env) {
     return result
   }
   const server = createServer(async (request, response) => {
-    let status
-    try { status = await forward(request, webhook, path, stateFile, serialize) } catch { status = 502 }
-    response.writeHead(status, { connection: 'close' }).end()
+    let result
+    try { result = await forward(request, webhook, path, stateFile, serialize) } catch { result = { status: 502 } }
+    response.writeHead(result.status, { connection: 'close', ...(result.body ? { 'content-type': 'application/json' } : {}) }).end(result.body)
   })
   server.setTimeout(2_500, socket => socket.destroy())
   server.listen(0, '127.0.0.1')

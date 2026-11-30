@@ -202,7 +202,10 @@ test('minute collector persists real SQL signals without a sink and keeps delive
   assert.equal(result.notificationStatus, 'not_configured'); assert.equal(result.persisted, true); assert.equal(result.signals.databaseAvailable, 1)
   await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,"createdAt") VALUES(gen_random_uuid(),'ops-fixture','user_message',gen_random_uuid()::text,'{}',now()-interval '10 minutes')`)
   let refuse = true, delivered = 0
-  const server = createServer((_request, response) => { delivered++; response.writeHead(refuse ? 503 : 204); response.end() })
+  const server = createServer((request, response) => {
+    if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"version":1,"activeAlerts":[]}\n'); return }
+    delivered++; response.writeHead(refuse ? 503 : 204); response.end()
+  })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
   const address = server.address()
@@ -283,6 +286,7 @@ test('fault matrix preserves failed SLO history while live wake, lease, uncertai
       VALUES(gen_random_uuid(),gen_random_uuid(),1,$4::timestamptz-interval '8 minutes','{}',$1,$2,gen_random_uuid(),$4,CASE WHEN $3::boolean THEN $4::timestamptz-interval '7 minutes' END)`, [status, decision, finished, at])
   const received: string[] = []
   const server = createServer(async (request, response) => {
+    if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"version":1,"activeAlerts":[]}\n'); return }
     let body = ''; for await (const chunk of request) body += chunk
     received.push(body); response.writeHead(204); response.end()
   })
@@ -330,6 +334,7 @@ test('fault matrix preserves failed SLO history while live wake, lease, uncertai
 test('database and monitor persistence failures still reach the independent sink', { skip: !dbUrl }, async t => {
   const received: Array<{ id?: string; state?: string }> = []
   const server = createServer(async (request, response) => {
+    if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"version":1,"activeAlerts":[]}\n'); return }
     let body = ''; for await (const chunk of request) body += chunk
     received.push(JSON.parse(body)); response.writeHead(204); response.end()
   })
@@ -430,6 +435,7 @@ test('a database-down firing receipt resolves exactly once after PostgreSQL reco
   const stateFile = `/tmp/ops-alert-forwarder-recovery-${process.pid}-${randomUUID()}.json`
   const env: Record<string, string> = { OPS_ALERT_SLACK_WEBHOOK_URL: webhook, OPS_ALERT_FORWARDER_STATE_FILE: stateFile }
   const forwarder = await configureOpsAlertForwarder(env)
+  assert.ok(forwarder)
   t.after(() => new Promise<void>(resolve => forwarder.close(() => resolve())))
   const sink = env.OPS_INTERNAL_ALERT_SINK
   assert.ok(sink)
@@ -445,13 +451,16 @@ test('a database-down firing receipt resolves exactly once after PostgreSQL reco
   const down = await collectOperationalSignals(pool, { sink, now: new Date(at + 15 * 60_000) })
   assert.equal(down.databaseAvailable, false); assert.equal(down.persisted, false); assert.equal(down.notificationStatus, 'delivered')
   assert.equal(outbound.length, 1); assert.match(outbound[0].text ?? '', /FIRING.*database-unavailable/)
+  assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, ['database-unavailable'])
 
   await pool.end()
   proxy = await startProxy(proxyPort)
   pool = newPool()
   const recovered = await collectOperationalSignals(pool, { sink, now: new Date(at + 30 * 60_000) })
   assert.equal(recovered.databaseAvailable, true); assert.equal(recovered.persisted, true); assert.equal(recovered.notificationStatus, 'delivered')
+  assert.deepEqual(recovered.transitions.map(event => [event.id, event.state]), [['database-unavailable', 'resolved']])
   assert.equal(outbound.length, 2); assert.match(outbound[1].text ?? '', /RESOLVED.*database-unavailable/)
+  assert.deepEqual((await (await realFetch(sink)).json()).activeAlerts, [])
 
   await collectOperationalSignals(pool, { sink, now: new Date(at + 45 * 60_000) })
   assert.equal(outbound.length, 2, 'the next healthy collection must not duplicate the recovery')
