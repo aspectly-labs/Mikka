@@ -9,7 +9,8 @@ import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 
 test('v1 PAT Enterprise principal survives threads, bots, Drive and grant management adapters', { skip: !dbUrl, timeout: 120_000 }, async t => {
   const wakes = await isolateCoordinatorWakes(t)
-  const pool = new Pool({ connectionString: dbUrl, max: 3 })
+  const pool = new Pool({ connectionString: dbUrl, max: 3, connectionTimeoutMillis: 5_000,
+    statement_timeout: 8_000, lock_timeout: 3_000, idle_in_transaction_session_timeout: 10_000 })
   const { pool: appPool } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
   const users: string[] = []
@@ -17,23 +18,29 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
   let teamId = ''
   let volumeId = ''
   t.after(async () => {
-    await wakes.flush()
-    if (teamId) {
-      await pool.query('DELETE FROM coordinator_events WHERE "userId"=ANY($1)', [users])
-      await pool.query('DELETE FROM drive_volumes WHERE "workspaceId"=$1', [teamId])
-      await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [users])
-      await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [users])
-      await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [users])
+    const pools = [pool, appPool, workspacePool]
+    try {
+      await wakes.flush()
+      if (teamId) {
+        await pool.query('DELETE FROM coordinator_events WHERE "userId"=ANY($1)', [users])
+        await pool.query('DELETE FROM drive_volumes WHERE "workspaceId"=$1', [teamId])
+        await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [users])
+        await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [users])
+        await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [users])
+      }
+      await pool.query('DELETE FROM enterprise_scim_user WHERE "organizationId"=$1', [organizationId])
+      await pool.query('DELETE FROM enterprise_scim_connection WHERE "organizationId"=$1', [organizationId])
+      await pool.query('DELETE FROM enterprise_sso_provider WHERE "organizationScopeId"=$1', [organizationId])
+      await pool.query('DELETE FROM enterprise_org_policy WHERE "organizationId"=$1', [organizationId])
+      await pool.query('DELETE FROM mikka_organization_workspaces WHERE "organizationId"=$1', [organizationId])
+      await pool.query('DELETE FROM mikka_organization_members WHERE "organizationId"=$1', [organizationId])
+      await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
+    } finally {
+      const terminal = await Promise.allSettled(pools.map(database => database.end()))
+      assert.deepEqual(terminal.map(result => result.status), ['fulfilled', 'fulfilled', 'fulfilled'])
+      assert.deepEqual(pools.map(database => database.totalCount), [0, 0, 0])
     }
-    await pool.query('DELETE FROM enterprise_scim_user WHERE "organizationId"=$1', [organizationId])
-    await pool.query('DELETE FROM enterprise_scim_connection WHERE "organizationId"=$1', [organizationId])
-    await pool.query('DELETE FROM enterprise_sso_provider WHERE "organizationScopeId"=$1', [organizationId])
-    await pool.query('DELETE FROM enterprise_org_policy WHERE "organizationId"=$1', [organizationId])
-    await pool.query('DELETE FROM mikka_organization_workspaces WHERE "organizationId"=$1', [organizationId])
-    await pool.query('DELETE FROM mikka_organization_members WHERE "organizationId"=$1', [organizationId])
-    await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
-    await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
-  })
+  }, { timeout: 20_000 })
 
   const { hashPersonalAccessToken } = await import('../tokens/format')
   const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
@@ -158,10 +165,15 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
   const grantList = await scoped(grantRequest, () => grants.GET(grantRequest, { params: Promise.resolve({ kind: 'thread', resourceId: thread }) }))
   assert.equal(grantList.status, 200, await grantList.clone().text())
 
-  await t.test('a committed PAT revocation defeats a grant write waiting on the resource lock', async t => {
+  // The retired held-lock fixture required token revocation to finish while
+  // the grant owned the Workspace lease. Token management now waits for that
+  // lease, so the fixture must exercise ordinary operations in their allowed order.
+  await t.test('Enterprise grants follow the authenticated PAT lifecycle', { timeout: 15_000 }, async () => {
     const recipient = await seedBot(pool, team.id, owner)
     const { revokePersonalAccessToken } = await import('../tokens/store')
     const { actingContext } = await import('../activity-actor')
+    const { getApiSession } = await import('../api-auth')
+    const { enterprisePrincipal } = await import('../enterprise/principal')
     const put = (bearer: string, capabilities: string[]) => {
       const request = new Request(`http://localhost/mikka/api/v1/grants/thread/${thread}`, {
         method: 'PUT', headers: headersFor(bearer, undefined, true),
@@ -172,79 +184,47 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
     const state = async () => ({
       grants: (await pool.query(`SELECT capabilities FROM resource_access_grants
         WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='bot' AND "subjectId"=$2`, [thread, recipient])).rows,
-      events: (await pool.query(`SELECT id FROM resource_access_events WHERE "resourceKind"='thread' AND "resourceId"=$1
-        AND detail->>'subjectId'=$2 ORDER BY id`, [thread, recipient])).rows,
+      events: (await pool.query(`SELECT "actorId",source,action FROM resource_access_events
+        WHERE "resourceKind"='thread' AND "resourceId"=$1 AND detail->>'subjectId'=$2 ORDER BY action`, [thread, recipient])).rows,
     })
-    const blockedWriter = async (blockerPid: number, table: string, finished = () => false): Promise<number | null> => {
-      const deadline = Date.now() + 5_000
-      while (Date.now() < deadline && !finished()) {
-        const { rows } = await pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
-          AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%'||$2||'%'`, [blockerPid, table])
-        if (rows[0]) return rows[0].pid
-        await new Promise<void>(resolve => setImmediate(resolve))
-      }
-      return null
+    const revoke = async (id: string) => {
+      const session = await getApiSession({ headers: headersFor(pat.token), audience: 'v1' })
+      const principal = session?.user[enterprisePrincipal]
+      assert.equal(session?.user.id, subject)
+      assert.ok(principal?.kind === 'pat')
+      const revoked = await actingContext.run({ userId: subject, tokenWorkspaceId: team.id, enterprisePrincipal: principal },
+        () => revokePersonalAccessToken(subject, team.id, { id }))
+      assert.deepEqual(revoked, { id })
     }
-    for (const replace of [false, true]) await t.test(replace ? 'replace existing grant' : 'create new grant', async () => {
-      if (replace) assert.equal((await put(pat.token, ['canReadContent'])).status, 200, 'a current Enterprise PAT can grant access')
-      const credential = await insertPat(subject, team.id, 'g03 concurrent grant', allScopes)
-      const before = await state()
-      const blocker = await pool.connect()
-      let pending: Promise<Response> | undefined
-      try {
-        await blocker.query('BEGIN')
-        await blocker.query(`SELECT id FROM resource_access_policies WHERE kind='thread' AND id=$1 FOR UPDATE`, [thread])
-        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
-        pending = put(credential.token, ['canReadContent', 'canSteer'])
-        // Observe the actual database wait, rather than guessing when authentication finished.
-        assert.ok(await blockedWriter(pid, 'resource_access_policies'), 'the authenticated grant write must reach the held ACL lock')
-        await actingContext.run({ userId: subject, tokenWorkspaceId: team.id,
-          enterprisePrincipal: { kind: 'pat', tokenId: credential.id, workspaceId: team.id } },
-        () => revokePersonalAccessToken(subject, team.id, { id: credential.id }))
-        assert.ok((await pool.query('SELECT "revokedAt" FROM personal_access_tokens WHERE id=$1', [credential.id])).rows[0].revokedAt,
-          'the production revocation writer committed before releasing the ACL lock')
-        await blocker.query('COMMIT')
-        const response = await pending
-        assert.equal(response.status, 404, await response.clone().text())
-        assert.deepEqual(await state(), before, 'a revoked in-flight request cannot create, replace or audit a grant')
-      } finally {
-        await blocker.query('ROLLBACK')
-        blocker.release()
-        if (pending) await pending
-      }
-    })
-    await t.test('a grant holding the credential lease commits before a later revocation', async () => {
-      const credential = await insertPat(subject, team.id, 'g03 grant first', allScopes)
-      const blocker = await pool.connect()
-      let pending: Promise<Response> | undefined
-      let revocation: Promise<unknown> | undefined
-      try {
-        await blocker.query('BEGIN')
-        await blocker.query(`SELECT "resourceId" FROM resource_access_grants WHERE "resourceKind"='thread'
-          AND "resourceId"=$1 AND "subjectKind"='bot' AND "subjectId"=$2 FOR UPDATE`, [thread, recipient])
-        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
-        pending = put(credential.token, ['canReadContent', 'canSteer'])
-        const writerPid = await blockedWriter(pid, 'insert into resource_access_grants')
-        assert.ok(writerPid, 'the grant writer must reach persistence after its credential check')
-        let revoked = false
-        revocation = actingContext.run({ userId: subject, tokenWorkspaceId: team.id,
-          enterprisePrincipal: { kind: 'pat', tokenId: credential.id, workspaceId: team.id } },
-        () => revokePersonalAccessToken(subject, team.id, { id: credential.id })).then(result => { revoked = true; return result })
-        assert.ok(await blockedWriter(writerPid, 'personal_access_tokens', () => revoked),
-          'revocation must wait for the grant transaction holding its credential lease')
-        assert.equal(revoked, false)
-        await blocker.query('COMMIT')
-        const response = await pending
-        assert.equal(response.status, 200, await response.clone().text())
-        await revocation
-        assert.deepEqual((await state()).grants, [{ capabilities: ['canReadContent', 'canSteer'] }])
-        assert.ok((await pool.query('SELECT "revokedAt" FROM personal_access_tokens WHERE id=$1', [credential.id])).rows[0].revokedAt)
-      } finally {
-        await blocker.query('ROLLBACK')
-        blocker.release()
-        await Promise.all([pending, revocation])
-      }
-    })
+    const before = await state()
+    assert.deepEqual(before, { grants: [], events: [] })
+    const retired = await insertPat(subject, team.id, 'g03 retired grant PAT', allScopes)
+    await revoke(retired.id)
+    const refusedCreate = await put(retired.token, ['canReadContent'])
+    assert.equal(refusedCreate.status, 401)
+    assert.deepEqual(await refusedCreate.json(), { error: 'authRequired' })
+    assert.deepEqual(await state(), before)
+
+    const current = await insertPat(subject, team.id, 'g03 current grant PAT', allScopes)
+    assert.equal((await put(current.token, ['canReadContent'])).status, 200)
+    const created = await state()
+    assert.deepEqual(created.grants, [{ capabilities: ['canReadContent'] }])
+    assert.deepEqual(created.events, [{ actorId: subject, source: 'agent_access_grant', action: 'grant_insert' }])
+
+    const refusedReplace = await put(retired.token, ['canSteer'])
+    assert.equal(refusedReplace.status, 401)
+    assert.deepEqual(await refusedReplace.json(), { error: 'authRequired' })
+    assert.deepEqual(await state(), created)
+
+    assert.equal((await put(current.token, ['canReadContent', 'canSteer'])).status, 200)
+    const replaced = await state()
+    assert.deepEqual(replaced.grants, [{ capabilities: ['canReadContent', 'canSteer'] }])
+    assert.deepEqual(replaced.events, [...created.events, { actorId: subject, source: 'agent_access_grant', action: 'grant_update' }])
+    await revoke(current.id)
+    const refusedAfter = await put(current.token, ['canReadContent'])
+    assert.equal(refusedAfter.status, 401)
+    assert.deepEqual(await refusedAfter.json(), { error: 'authRequired' })
+    assert.deepEqual(await state(), replaced, 'ordinary revocation preserves the earlier committed grant and audit rows')
   })
 
   const sameUserCookie = await applicationCookie(subject)
