@@ -1,5 +1,5 @@
 import 'server-only'
-import type { PoolClient } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { cancelMailboxBackend } from '@/lib/mailbox-pg-cancel'
 import { waitForMailboxGuard } from '@/lib/mailbox-transaction-guard'
 import { remainingRequestBudget, requestBudgetSignal, type RequestBudget } from '@/lib/request-budget'
@@ -7,6 +7,16 @@ import { workspacePool } from '@/lib/workspace-db'
 
 /** A short read using one owned Workspace checkout, released before returning any result. */
 export async function readBoundedWorkspace<T>(
+  budget: RequestBudget,
+  read: (client: PoolClient) => Promise<T>,
+  onUnconfirmedCleanup?: () => void,
+): Promise<T> {
+  return readBoundedPostgres(workspacePool, budget, read, onUnconfirmedCleanup)
+}
+
+/** Own the checkout until the bounded read and its transaction settle. */
+export async function readBoundedPostgres<T>(
+  pool: Pick<Pool, 'connect'>,
   budget: RequestBudget,
   read: (client: PoolClient) => Promise<T>,
   onUnconfirmedCleanup?: () => void,
@@ -24,7 +34,7 @@ export async function readBoundedWorkspace<T>(
   }
   signal.addEventListener('abort', cancel, { once: true })
   try {
-    const client = await waitForMailboxGuard(workspacePool.connect().then(raw => {
+    const client = await waitForMailboxGuard(pool.connect().then(raw => {
       // The caller can leave while the pool is full. Its eventual checkout is
       // still idle and must never run this request's SQL.
       if (signal.aborted) {
