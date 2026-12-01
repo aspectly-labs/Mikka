@@ -1,7 +1,7 @@
 -- migrate: reviewed-data #3656 Preserve scoped deletion consumers across split and consolidated stores; no business rows are modified.
 -- target: DATABASE_URL
 -- Keep the exclusive job session as the resumer mutex. A separate, shared
--- transaction capability authorizes DELETE only for the matching barrier job.
+-- transaction capability authorizes scoped cleanup only for the matching barrier job.
 -- APP and WS cleanup transactions may then coexist in a consolidated store,
 -- including the existing account deletion consumer, without weakening tenant writes.
 BEGIN;
@@ -79,6 +79,13 @@ BEGIN
     IF deletion_job IS NULL THEN
       SELECT w."jobId" INTO deletion_job FROM account_deletion_workspace_guards w
         WHERE w."workspaceId"=workspace_scope::uuid LIMIT 1;
+      -- Removing the departing account's grant touches the policy with its
+      -- existing values before the ACL trigger advances its revision.
+      IF TG_OP='UPDATE' AND TG_TABLE_NAME='resource_access_policies' AND deletion_job IS NOT NULL THEN
+        IF row_data=to_jsonb(OLD) AND mikka_workspace_deletion_consumer_owns(deletion_job)
+           AND EXISTS (SELECT 1 FROM account_deletion_jobs j WHERE j.id=deletion_job AND j.stage='main_deleted')
+        THEN RETURN NEW; END IF;
+      END IF;
     END IF;
     -- The companion lock exists only while an account deletion job performs external cleanup.
     IF grant_value IS NOT NULL AND TG_OP='UPDATE' AND TG_TABLE_NAME IN ('agent_runs','cloud_machines') AND EXISTS (

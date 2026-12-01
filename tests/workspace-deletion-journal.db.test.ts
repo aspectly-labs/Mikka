@@ -258,10 +258,26 @@ test(`workspace deletion journal: ${shared ? 'same database, separate pools' : '
     try {
       const fixture = await seed('account-compatibility')
       await ws.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [fixture.workspaceId, fixture.member])
+      const { changeResourceAccess } = await import('../lib/resource-access/store')
+      const { rows: [policy] } = await app.query<{ revision: number }>(
+        "SELECT revision::int FROM resource_access_policies WHERE kind='bot' AND id=$1", [fixture.botId])
+      await changeResourceAccess({ id: fixture.admin }, { kind: 'bot', id: fixture.botId, workspaceId: fixture.workspaceId }, {
+        visibility: 'private',
+        expectedRevision: policy.revision,
+        grants: [{ subjectId: fixture.admin, capabilities: ['canReadContent'] }],
+        confirmExpansion: true,
+      })
+      assert.equal(await count(app, "resource_access_grants where \"resourceKind\"='bot' and \"resourceId\"=$1 and \"subjectId\"=$2",
+        [fixture.botId, fixture.admin]), 1)
+
       const { requestAccountDeletion, resumeAccountDeletion } = await import('../lib/account/deletion-jobs')
       const options = { mainPool: app, workspacePool: ws, externalCleanup: async () => [] }
       const requested = await requestAccountDeletion(fixture.admin, `${fixture.admin}@example.invalid`, randomUUID(), options)
       assert.ok('id' in requested)
+      if (shared) {
+        await assert.rejects(app.query(
+          "UPDATE resource_access_policies SET revision=revision WHERE kind='bot' AND id=$1", [fixture.botId]), /account_deletion_pending/)
+      }
       const fail = `account_delete_fail_${randomUUID().replaceAll('-', '')}`
       await ws.query(`CREATE FUNCTION ${fail}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated_account_workspace_failure'; END $$`)
       await ws.query(`CREATE TRIGGER ${fail} BEFORE DELETE ON mikka_workspaces FOR EACH ROW EXECUTE FUNCTION ${fail}()`)
@@ -269,6 +285,9 @@ test(`workspace deletion journal: ${shared ? 'same database, separate pools' : '
         await assert.rejects(resumeAccountDeletion(requested.id, options), (error: unknown) => String((error as { cause?: unknown }).cause).includes('simulated_account_workspace_failure'))
         assert.equal((await app.query('SELECT stage FROM account_deletion_jobs WHERE id=$1', [requested.id])).rows[0].stage, 'main_deleted')
         assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0, 'account APP deletion committed')
+        assert.equal(await count(app, "resource_access_policies where kind='bot' and id=$1", [fixture.botId]), 0)
+        assert.equal(await count(app, "resource_access_grants where \"resourceKind\"='bot' and \"resourceId\"=$1", [fixture.botId]), 0)
+        assert.equal(await count(app, "resource_access_events where \"resourceKind\"='bot' and \"resourceId\"=$1 and action='grant_delete'", [fixture.botId]), 1)
         assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 1, 'account WS deletion rolled back')
         await assert.rejects(ws.query('DELETE FROM mikka_team_members WHERE "teamId"=$1', [fixture.teamId]), /account_deletion_pending/)
         const impostor = await ws.connect()
