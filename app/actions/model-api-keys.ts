@@ -1,10 +1,11 @@
 'use server'
 
+import { z } from 'zod'
 import { withFreshSession } from '@/lib/fresh-session'
 import { pool } from '@/lib/db'
 import { requireUser } from '@/lib/issue-access'
-import type { ApiKeyView } from '@/lib/model-api-key-providers'
-import { addApiKey, apiKeyOwnerOf, listApiKeys, refreshApiKeyDaybreak, refreshApiKeyModels, removeApiKey, setApiKeyAfterQuota, setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey, usableApiKeys, type ApiKeyDaybreakRefreshResult, type ApiKeyOwner, type ApiKeysPage, type UsableApiKey } from '@/lib/model-api-keys'
+import { API_KEY_PRESET_ENDPOINTS, API_KEY_PRESETS, customModelsUrl, type ApiKeyView } from '@/lib/model-api-key-providers'
+import { addApiKey, apiKeyOwnerOf, checkBaseUrl, listApiKeys, refreshApiKeyDaybreak, refreshApiKeyModels, removeApiKey, setApiKeyAfterQuota, setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey, usableApiKeys, verifyApiKey, type ApiKeyDaybreakRefreshResult, type ApiKeyOwner, type ApiKeysPage, type UsableApiKey } from '@/lib/model-api-keys'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { settingsWorkspaceAction, type SettingsActionResult } from '@/lib/workspace-admin/settings-action'
@@ -140,8 +141,44 @@ async function updateApiKeyFeaturesBody(id: string, features: import('@/lib/mode
   })
 }
 
+const testApiKeyInput = z.discriminatedUnion('provider', [
+  z.strictObject({
+    provider: z.enum(API_KEY_PRESETS),
+    name: z.string().trim().max(60).optional(),
+    apiKey: z.string().trim().min(1).max(512),
+    replaceId: z.uuid().optional(),
+  }),
+  z.strictObject({
+    provider: z.literal('custom'),
+    name: z.string().trim().max(60).optional(),
+    baseUrl: z.string().trim().min(1).max(500),
+    protocol: z.enum(['anthropic', 'openai']),
+    apiKey: z.string().trim().min(1).max(512),
+    models: z.array(z.string().trim().min(1).max(128)).max(200).optional(),
+    replaceId: z.uuid().optional(),
+  }),
+])
+
+/** Verifies an API key against its provider's read-only /models endpoint without persisting it. Never logs or returns the key. */
+async function testApiKeyBody(input: unknown, workspaceId?: string): Promise<SettingsActionResult<{ ok: true; models: string[] }>> {
+  return settingsWorkspaceAction(async () => {
+    await actor(workspaceId)
+    const parsed = testApiKeyInput.parse(input)
+    const target = parsed.provider === 'custom'
+      ? { modelsUrl: customModelsUrl(await checkBaseUrl(parsed.baseUrl), parsed.protocol), auth: parsed.protocol }
+      : {
+          modelsUrl: API_KEY_PRESET_ENDPOINTS[parsed.provider].modelsUrl,
+          auth: API_KEY_PRESET_ENDPOINTS[parsed.provider].modelsAuth,
+        }
+    const result = await verifyApiKey(target, parsed.apiKey)
+    if (!result.ok) throw new WorkspaceError(result.code === 'invalid' ? 'apiKeyInvalid' : 'apiKeyUnverifiable')
+    return { ok: true, models: result.models }
+  })
+}
+
 // Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
 export async function createApiKey(...args: Parameters<typeof createApiKeyBody>) { return withFreshSession(() => createApiKeyBody(...args)) }
+export async function testApiKey(...args: Parameters<typeof testApiKeyBody>) { return withFreshSession(() => testApiKeyBody(...args)) }
 export async function updateApiKey(...args: Parameters<typeof updateApiKeyBody>) { return withFreshSession(() => updateApiKeyBody(...args)) }
 export async function deleteApiKey(...args: Parameters<typeof deleteApiKeyBody>) { return withFreshSession(() => deleteApiKeyBody(...args)) }
 export async function updateApiKeyShare(...args: Parameters<typeof updateApiKeyShareBody>) { return withFreshSession(() => updateApiKeyShareBody(...args)) }

@@ -10804,22 +10804,63 @@
       "linear": "Linear",
       "time": "约 1 分钟",
       "title": "推荐",
-      "heading": "值得打开的几项",
+      "heading": "连接常用工具",
       "linearText": "在 Linear 里把 Issue 交给 Mikka",
       "thisComputer": "这台设备",
-      "text": "都是可选的，之后都能在设置里打开。"
+      "text": "都是可选的，之后随时可以在设置里调整。",
+      "connect": "连接",
+      "openSettings": "去设置",
+      "inviteHeading": "邀请成员",
+      "inviteRowText": "邀请团队成员加入此工作区协作",
+      "inviteAction": "邀请",
+      "invitedBadge": "待发送 {count} 人",
+      "returnNotice": "已在新标签页打开授权，完成并返回后状态会自动刷新。"
+    },
+    "localAgents": {
+      "title": "本地 Harness",
+      "heading": "连接本地 Harness",
+      "text": "Mikka 仅直接调用本机已安装的官方 CLI，不读取或代理你的登录凭据。",
+      "scanning": "正在检测本机已安装的官方 CLI…",
+      "detectedCount": "本机检测到 {count} 个可用 CLI",
+      "noneDetected": "暂未检测到本机 CLI",
+      "rescan": "重新检测",
+      "detectedBadge": "已检测到",
+      "detectedPlanBadge": "已检测到 · {plan}",
+      "signInNeeded": "需在终端登录",
+      "notInstalled": "未安装",
+      "showMore": "查看其余 {count} 个支持的本地 CLI",
+      "hideMore": "收起未安装的 CLI",
+      "selectedCount": "已选择 {count} 个",
+      "antigravityNote": "仅本机直接调用官方 agy CLI，绝不读取或代理 Google 凭据。",
+      "grokBuildNote": "Grok Build（原 Cursor），通过本机官方 {command} CLI 运行。",
+      "officialCliNote": "通过本机已安装的官方 {command} CLI 运行。",
+      "installHint": "安装 {command} 后点击「重新检测」即可启用。"
     },
     "workspace": {
       "title": "工作区",
       "time": "约 1 分钟",
       "heading": "设置工作区",
-      "text": "起一个名字和地址，再告诉大家怎么称呼你。"
+      "personalHeading": "欢迎使用 Mikka",
+      "personalText": "确认你的名字和工作区名称即可开始。",
+      "text": "设置你的名字以及工作区的名称和地址。",
+      "readOnlyHint": "由工作区管理员设置。"
     },
     "detected": {
       "codex": "已检测到：这台电脑的 Codex 已用 ChatGPT 登录",
       "claudePlan": "已检测到：这台电脑的 Claude Code 已登录 {plan}",
       "codexPlan": "已检测到：这台电脑的 Codex 已用 ChatGPT {plan} 登录",
       "claude": "已检测到：这台电脑的 Claude Code 已登录"
+    },
+    "invite": {
+      "title": "邀请成员",
+      "heading": "邀请团队成员",
+      "text": "添加同事一起在这个工作区协作，也可以先跳过稍后再邀请。",
+      "importCsv": "导入 CSV",
+      "importedCsv": "已从 CSV 导入 {count} 个邮箱",
+      "importCsvEmpty": "文件中未找到有效的邮箱地址。",
+      "copyLink": "复制工作区链接",
+      "copiedLink": "已复制",
+      "shareHint": "或直接将工作区链接发给团队成员"
     },
     "plan": {
       "time": "不到 1 分钟",
@@ -10832,7 +10873,13 @@
       "models": "网关上的全部模型，不用自己带 Key",
       "heading": "选择套餐",
       "name": "Mikka Pro",
-      "text": "套餐每月包含用量，随时可换。"
+      "text": "包含每月额度，随时可以更换或取消。",
+      "ownModelsHint": "你已连接自己的模型，免费版即可直接使用；如需云端沙盒和托管额度，可开通 Mikka Pro。",
+      "activeHeading": "当前套餐已生效",
+      "activeText": "当前工作区已开通 {plan}，可以直接开始使用。",
+      "continueFree": "先用免费版",
+      "freeSummary": "免费版支持连接你自己的订阅或 API Key 使用。",
+      "unavailable": "暂时无法读取套餐价格。"
     },
     "slugHint": "小写字母、数字和连字符",
     "slugInvalid": "地址要 3 到 64 个字符，只能用小写字母、数字和连字符。",
@@ -10855,12 +10902,25 @@
     "model": {
       "needed": "选一个模型再继续。",
       "pick": "默认模型",
-      "text": "用你已经付费的订阅或 Key，或者先用 Mikka 额度。之后随时可以换。",
+      "text": "使用你已有的订阅或 API Key 以在云端运行 Agent。",
       "apiKey": "API Key",
       "time": "约 1 分钟",
-      "apiKeyText": "DeepSeek、Kimi 或任何兼容的服务，在设置里添加",
+      "apiKeyText": "支持 Anthropic、OpenAI、DeepSeek、Kimi 等",
       "title": "模型",
-      "heading": "选择模型"
+      "heading": "连接模型订阅或 API Key",
+      "connect": "连接",
+      "addKey": "添加 Key",
+      "addKeyTitle": "添加 API Key",
+      "addedKeys": "已添加 {count} 个",
+      "empty": "先在上方连接订阅或添加 API Key，再选择默认模型。",
+      "connectionsLabel": "模型来源",
+      "creditsNote": "不绑定也可以，Mikka 额度同样覆盖模型调用，具体模型在输入框里随时切换。",
+      "detectedBadge": "已检测到",
+      "testConnection": "测试并获取模型",
+      "testingConnection": "正在测试连接…",
+      "testConnected": "连接成功 · 已检测到 {count} 个可用模型",
+      "testConnectedEmpty": "连接成功 · 未返回模型列表",
+      "testModelsMore": "+{count} 个"
     },
     "nameLabel": "工作区名称",
     "emails": "邮箱地址",
@@ -10880,6 +10940,7 @@
     "slugLabel": "工作区地址",
     "connectAria": "连接 {name}",
     "personLabel": "你的名字",
+    "personPlaceholder": "你的名字",
     "finish": "完成",
     "checklist": "设置清单",
     "nextComputerText": "可在「设置 › 密钥与凭证」管理自有 E2B Key，或在「云端环境」配置沙盒。",
@@ -10889,12 +10950,12 @@
     "nextTaskText": "写下要做的事，Mikka 派给 Agent。",
     "skip": "先跳过",
     "roleAdmin": "管理员",
-    "sub": "两步，之后就能开始第一个线程",
+    "sub": "简单几步，开始你的第一个线程",
     "computer": "云电脑",
     "code": {
       "title": "代码",
       "heading": "连接代码",
-      "text": "Mikka 在你选的仓库里工作，改动以 PR 提交。之后随时可以在设置里改"
+      "text": "在你选的仓库里工作，改动以 PR 提交"
     }
   },
   "GroupTask": {

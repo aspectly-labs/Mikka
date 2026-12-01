@@ -198,6 +198,26 @@ function toolText(content: acp.ToolCallContent[] | null | undefined): string {
 /** What a follow-up run copies from the earlier run's `CURSOR_DATA_DIR`. */
 const CURSOR_HISTORY = ["chats", "projects"]
 
+/**
+ * Builds the ACP launch argv for Grok Build (formerly Cursor).
+ * - New Grok Build CLI (`grok`): `grok agent stdio`
+ * - Legacy Cursor CLI (`agent` / `cursor-agent`): `agent --sandbox disabled acp`
+ */
+export function cursorAcpArgv(binary = "agent", model?: string): string[] {
+  const base = binary.split(/[/\\]/).pop() ?? binary
+  if (base === "grok" || base === "grok.exe") {
+    return [binary, "agent", "stdio", ...(model ? ["--model", model] : [])]
+  }
+  return [
+    binary,
+    // Runs use no sandbox (decision 2026-11-01-2335).
+    "--sandbox",
+    "disabled",
+    ...(model ? ["--model", model] : []),
+    "acp",
+  ]
+}
+
 export class CursorAdapter implements AgentAdapter {
   readonly harness = "cursor" as const
   readonly capabilities = { supportsInterject: true, supportsResume: true }
@@ -275,14 +295,7 @@ export class CursorAdapter implements AgentAdapter {
     if (resumeId && earlier) return endedSession(resumeId, earlier)
     ctx.clearHandoff()
     const computerMcp = this.options.computerProvider?.(options.runId, options.policy)
-    const argv = [
-      this.options.binary ?? "agent",
-      // Runs use no sandbox (decision 2026-11-01-2335).
-      "--sandbox",
-      "disabled",
-      ...(options.model ? ["--model", options.model] : []),
-      "acp",
-    ]
+    const argv = cursorAcpArgv(this.options.binary ?? "agent", options.model)
     const child = await spawnCli(this.options.sandbox, argv, {
       cwd: ctx.worktree,
       env: {

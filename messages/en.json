@@ -10804,22 +10804,63 @@
       "linear": "Linear",
       "time": "About 1 min",
       "title": "Recommended",
-      "heading": "A few things worth turning on",
+      "heading": "Connect your tools",
       "linearText": "Hand Linear issues to Mikka",
       "thisComputer": "This device",
-      "text": "All optional, and all in Settings later."
+      "text": "All optional — you can change these anytime in Settings.",
+      "connect": "Connect",
+      "openSettings": "Set up",
+      "inviteHeading": "Invite teammates",
+      "inviteRowText": "Invite teammates to collaborate in this workspace",
+      "inviteAction": "Invite",
+      "invitedBadge": "{count} ready",
+      "returnNotice": "Opened authorization in a new tab. Status refreshes automatically when you return."
+    },
+    "localAgents": {
+      "title": "Local harnesses",
+      "heading": "Connect local harnesses",
+      "text": "Mikka invokes your installed official CLIs directly on this computer without reading or proxying credentials.",
+      "scanning": "Scanning this computer for installed CLIs…",
+      "detectedCount": "{count} detected on this computer",
+      "noneDetected": "No local CLIs detected yet",
+      "rescan": "Rescan",
+      "detectedBadge": "Detected",
+      "detectedPlanBadge": "Detected · {plan}",
+      "signInNeeded": "Sign in via CLI",
+      "notInstalled": "Not installed",
+      "showMore": "Show {count} more supported CLIs",
+      "hideMore": "Hide uninstalled CLIs",
+      "selectedCount": "{count} selected",
+      "antigravityNote": "Runs your official agy CLI directly on this computer — never reads or proxies Google tokens.",
+      "grokBuildNote": "Grok Build (formerly Cursor) via official {command} CLI.",
+      "officialCliNote": "Runs your installed official {command} CLI locally.",
+      "installHint": "Install {command} and click Rescan to enable."
     },
     "workspace": {
       "title": "Workspace",
       "time": "About 1 min",
       "heading": "Set up your workspace",
-      "text": "Give it a name and an address, and tell people what to call you."
+      "personalHeading": "Welcome to Mikka",
+      "personalText": "Confirm your name and workspace name to get started.",
+      "text": "Set your name and your workspace name and address.",
+      "readOnlyHint": "Managed by workspace admins."
     },
     "detected": {
       "codex": "Detected: Codex is signed in with ChatGPT on this computer",
       "claudePlan": "Detected: Claude Code is signed in with {plan} on this computer",
       "codexPlan": "Detected: Codex is signed in with ChatGPT {plan} on this computer",
       "claude": "Detected: Claude Code is signed in on this computer"
+    },
+    "invite": {
+      "title": "Invite team",
+      "heading": "Invite your team",
+      "text": "Add teammates to collaborate in this workspace, or skip and invite them later.",
+      "importCsv": "Import CSV",
+      "importedCsv": "Added {count} email(s) from CSV",
+      "importCsvEmpty": "No valid email addresses found in that file.",
+      "copyLink": "Copy workspace link",
+      "copiedLink": "Copied",
+      "shareHint": "Or share this workspace link with teammates directly"
     },
     "plan": {
       "time": "Under 1 min",
@@ -10832,7 +10873,13 @@
       "models": "Every model on the gateway, no keys to bring",
       "heading": "Pick a plan",
       "name": "Mikka Pro",
-      "text": "Plans include monthly usage, switch anytime."
+      "text": "Monthly usage included. Switch or cancel anytime.",
+      "ownModelsHint": "You already connected your own models — Free is ready now, or add Mikka Pro for cloud sandboxes and hosted credits.",
+      "activeHeading": "Your plan is active",
+      "activeText": "This workspace is on {plan} and ready to go.",
+      "continueFree": "Continue on Free",
+      "freeSummary": "Free includes using your own subscriptions or API keys.",
+      "unavailable": "Plan pricing is unavailable right now."
     },
     "slugHint": "Lowercase letters, numbers and dashes",
     "slugInvalid": "An address is 3 to 64 lowercase letters, numbers and dashes.",
@@ -10855,12 +10902,25 @@
     "model": {
       "needed": "Pick a model to continue.",
       "pick": "Default model",
-      "text": "Use a subscription or key you already pay for, or start on Mikka credits. You can change it anytime.",
+      "text": "Use your existing subscription or API key to run agents in the cloud.",
       "apiKey": "API key",
       "time": "About 1 min",
-      "apiKeyText": "DeepSeek, Kimi or any compatible service, added in Settings",
+      "apiKeyText": "Anthropic, OpenAI, DeepSeek, Kimi, or custom",
       "title": "Model",
-      "heading": "Pick a model"
+      "heading": "Bring a model subscription",
+      "connect": "Connect",
+      "addKey": "Add key",
+      "addKeyTitle": "Add API key",
+      "addedKeys": "{count} added",
+      "empty": "Connect a subscription or add an API key above to pick a default model.",
+      "connectionsLabel": "Model sources",
+      "creditsNote": "Mikka credits cover model use without a subscription. Switch models anytime in the composer.",
+      "detectedBadge": "Detected",
+      "testConnection": "Test & detect models",
+      "testingConnection": "Testing connection…",
+      "testConnected": "Connected · {count} models detected",
+      "testConnectedEmpty": "Connected · no models returned",
+      "testModelsMore": "+{count} more"
     },
     "nameLabel": "Workspace name",
     "emails": "Email addresses",
@@ -10880,6 +10940,7 @@
     "slugLabel": "Workspace address",
     "connectAria": "Connect {name}",
     "personLabel": "Your name",
+    "personPlaceholder": "Your name",
     "finish": "Finish",
     "checklist": "Setup checklist",
     "nextComputerText": "Manage cloud environments or add an optional E2B key in Settings › Secrets & Credentials.",
@@ -10889,12 +10950,12 @@
     "nextTaskText": "Write what needs doing; Mikka hands it to an Agent.",
     "skip": "Skip for now",
     "roleAdmin": "Admin",
-    "sub": "Two steps, then your first thread",
+    "sub": "A few quick steps before your first thread",
     "computer": "Cloud computer",
     "code": {
       "title": "Code",
       "heading": "Connect your code",
-      "text": "Mikka works in the repositories you pick and sends changes as pull requests. You can change this in Settings anytime"
+      "text": "Work in your repositories and open pull requests"
     }
   },
   "GroupTask": {

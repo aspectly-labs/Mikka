@@ -98,6 +98,10 @@ const apiKey = z.discriminatedUnion('provider', [
   object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(8), name: text(60).trim().optional(), replaceId: uuid.optional() }),
   object({ provider: z.literal('custom'), name: text(60).trim().min(1), baseUrl: text(500).trim().min(1), protocol: z.enum(['anthropic', 'openai']), apiKey: text(512).trim().min(8), models: z.array(text(128).trim().min(1)).max(200).optional(), replaceId: uuid.optional() }),
 ])
+const testApiKeyInput = z.discriminatedUnion('provider', [
+  object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(1), name: text(60).trim().optional(), replaceId: uuid.optional() }),
+  object({ provider: z.literal('custom'), name: text(60).trim().optional(), baseUrl: text(500).trim().min(1), protocol: z.enum(['anthropic', 'openai']), apiKey: text(512).trim().min(1), models: z.array(text(128).trim().min(1)).max(200).optional(), replaceId: uuid.optional() }),
+])
 const updateApiKeyInput = object({
   name: text(60).trim().nullable().optional(),
   apiKey: text(512).trim().min(8).optional(),
@@ -431,6 +435,7 @@ export const desktopActionSchemas = {
   'model-api-keys.updateApiKeyAfterQuota': tuple(bool, workspace),
   'model-api-keys.updateApiKeyWebSearch': tuple(bool, workspace),
   'model-api-keys.createApiKey': tuple(apiKey, workspace, object({ share: bool.optional() }).optional()),
+  'model-api-keys.testApiKey': tuple(testApiKeyInput, workspace),
   'model-api-keys.updateApiKey': tuple(uuid, updateApiKeyInput, workspace),
   'model-api-keys.deleteApiKey': tuple(uuid, workspace),
   'model-api-keys.updateApiKeyShare': tuple(object({ id: uuid, shared: bool }), workspace),
