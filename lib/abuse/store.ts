@@ -64,18 +64,38 @@ export class HostedUsageStore {
     this.quota = options.quota
     this.workspaceDatabase = options.workspaceDatabase ?? pool
   }
-  private async transaction<T>(work: (tx: PoolClient) => Promise<T>) {
+  private async transaction<T>(work: (tx: PoolClient) => Promise<T>, scope?: 'admission') {
     const tx = await connectForCommitEffects(this.pool)
+    const admission = scope === 'admission'
+    let releaseError: Error | true | undefined
+    const onConnectionError = (error: Error) => { releaseError ??= error }
+    if (admission) tx.on('error', onConnectionError)
     try {
       await tx.query('BEGIN')
+      if (admission) {
+        // Apply the limit before provider dispatch and keep tighter inherited
+        // settings. Both pg_settings values use milliseconds.
+        await tx.query(`SELECT set_config(settings.name,
+          least(coalesce(nullif(settings.setting::int, 0), budget.ms), budget.ms)::text, true)
+          FROM pg_catalog.pg_settings settings
+          JOIN (VALUES ('lock_timeout', 5000), ('statement_timeout', 10000)) budget(name, ms)
+          ON settings.name = budget.name`)
+      }
       const result = await work(tx)
       await tx.query('COMMIT')
       return result
     } catch (error) {
-      await tx.query('ROLLBACK')
+      if (!admission) await tx.query('ROLLBACK')
+      else if (!releaseError) {
+        try { await tx.query('ROLLBACK') }
+        catch (rollbackError) { releaseError ??= rollbackError instanceof Error ? rollbackError : true }
+      }
       throw error
     } finally {
-      tx.release()
+      if (!admission) tx.release()
+      else {
+        try { tx.release(releaseError) } finally { tx.off('error', onConnectionError) }
+      }
     }
   }
   private async lock(tx: Query, workspaceId: string) {
@@ -354,7 +374,7 @@ export class HostedUsageStore {
       else if (prepaid) await tx.query(`UPDATE hosted_usage SET state='unknown',"generationId"=$2,"machineCompute"=$3::jsonb,"machineComputeReviewAt"=now()+interval '5 minutes' WHERE id=$1`,
         [id, 'cf-cgroup:' + id, JSON.stringify(prepaid.machineMeter)])
       return { id, workspaceId }
-    }) } finally { await quota?.close() }
+    }, 'admission') } finally { await quota?.close() }
   }
   /** Persist the upstream lookup identity before exposing its first content. */
   async recordGeneration(id: string, generationId: string) {
