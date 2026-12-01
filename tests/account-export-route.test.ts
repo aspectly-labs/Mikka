@@ -7,18 +7,14 @@ let authority: (() => Promise<void>) | undefined
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../lib/auth.ts', { auth: { api: { getSession: async (options: { headers: Headers }) => {
   calls.push({ kind: 'browser', options })
-  return options.headers.get('cookie') === 'browser-fixture' && user ? { user } : null
+  return options.headers.get('cookie') === 'browser-fixture' && user ? { user, session: { id: "browser-session" } } : null
 } } } })
 stub('../lib/api-auth.ts', { auth: { api: { getSession: async () => { throw Error('Workspace API token identity cannot authorize a complete account export') } } } })
 stub('../lib/account/export.ts', {
   claimExport: async (owner: string) => { calls.push({ kind: 'claim', owner }); return valid },
   isExportCurrent: async (owner: string) => { calls.push({ kind: 'check', owner }); return valid },
-  buildAccountExport: async (owner: string) => { calls.push({ kind: 'data', owner }); return { format: 'mikka-account-export', version: 1 } },
-})
-stub('../lib/account/export-files.ts', {
-  accountExportFiles: async (owner: string) => { calls.push({ kind: 'files', owner }); return [] },
-  accountExportBody: (_data: unknown, _files: unknown, owner: string, options: { assertCurrent: () => Promise<void> }) => {
-    calls.push({ kind: 'body', owner }); authority = options.assertCurrent
+  streamAccountExport: (scope: { userId: string }, _now: Date, options: { assertCurrent: () => Promise<void> }) => {
+    calls.push({ kind: 'stream', owner: scope.userId }); authority = options.assertCurrent
     return new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"format":"mikka-account-export"}')); controller.close() } })
   },
 })
@@ -48,10 +44,10 @@ test('the streamed response retains JSON/download privacy and rechecks live brow
   assert.ok(authority)
   await authority()
   await authority()
-  assert.deepEqual(calls.map(call => call.kind), ['browser', 'claim', 'data', 'files', 'body', 'browser', 'check', 'browser', 'check'])
+  assert.deepEqual(calls.map(call => call.kind), ['browser', 'claim', 'stream', 'browser', 'check', 'browser', 'check'])
   const browserCalls = calls.filter(call => call.kind === 'browser')
   for (const call of browserCalls) assert.deepEqual((call.options as { query: unknown }).query, { disableCookieCache: true, disableRefresh: true })
-  assert.ok(calls.filter(call => ['data', 'files', 'body', 'claim', 'check'].includes(call.kind)).every(call => call.owner === 'owner'))
+  assert.ok(calls.filter(call => ['stream', 'claim', 'check'].includes(call.kind)).every(call => call.owner === 'owner'))
   valid = false
   await assert.rejects(authority(), /authorization expired/)
   valid = true; user = null
