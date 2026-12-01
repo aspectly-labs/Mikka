@@ -14,7 +14,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readRuntimeTiming, runtimeEvidence } from './cloud-startup-evidence.mjs'
-import { selectTeamWorkspace } from './team-workspace.mjs'
+import { releaseTemporaryTeam, selectTeamWorkspace } from './team-workspace.mjs'
 import { PERSONAL_FAILURE_CODES, selectAcceptancePersonal, personalReadiness, personalFallbackPolicy } from './personal-workspace.mjs'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { OWNED_CODEX_ACTOR, isOwnedCodexEmail, ownedCodexAccount, selectOwnedCodexWorkspace } from './owned-codex-actor.mjs'
@@ -275,21 +275,35 @@ export async function selectAcceptanceTeam(client, { ownerId, workspace }, remem
     && UUID.test(initial.workspace?.id ?? '') && initial.choices?.some(choice => choice.id === initial.workspace.id), 'workspace_identity_mismatch')
   rememberOriginal(initial.workspace.id)
   let selected
-  const evidence = await selectTeamWorkspace({ ownerId, json: (path, body) => {
+  const evidence = await selectTeamWorkspace({ ownerId, json: teamJson(client), onSelected: value => { selected = value } })
+  assert(selected && (!workspace || workspace === selected.workspaceId), 'workspace_identity_mismatch')
+  selectedTeams.set(client, selected.workspaceId)
+  return { ...selected, ownerId, evidence }
+}
+
+const selectedTeams = new WeakMap()
+function teamJson(client) {
+  return (path, body) => {
     assert(path.startsWith('/mikka/api/'), 'foreign_origin')
     return client.json(path.slice('/mikka'.length), body === undefined ? undefined : {
       ...post(body), headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' },
     })
-  }, onSelected: value => { selected = value } })
-  assert(selected && (!workspace || workspace === selected.workspaceId), 'workspace_identity_mismatch')
-  return { ...selected, ownerId, evidence }
+  }
 }
 
+/** Returns to the workspace the run started in, then deletes the run's own temporary
+ * team if selectAcceptanceTeam made one. A fixture team (staging) is never deleted. */
 export async function restoreAcceptanceWorkspace(client, ownerId, workspaceId) {
   const restored = await client.rpc('workspace.switchWorkspace', [workspaceId])
   assert(restored.workspaceId === workspaceId, 'workspace_restore_failed')
   const current = await client.json('/api/workspace'), session = await client.json('/api/auth/get-session')
   assert(current.currentUserId === ownerId && current.workspace?.id === workspaceId && session.user?.id === ownerId, 'workspace_restore_failed')
+  const team = selectedTeams.get(client)
+  if (team) {
+    selectedTeams.delete(client)
+    try { await releaseTemporaryTeam(teamJson(client), team) }
+    catch { throw new Error('temporary_team_cleanup_failed') }
+  }
 }
 
 export async function acceptanceBot(client, botId, fixtureId, { issue = 1505, rememberCreated, mode } = {}) {

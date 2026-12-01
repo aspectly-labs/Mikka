@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { assertDeployedTarget, DeployedTargetError, publicTargetFailure } from './deployed-target.mjs'
-import { selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceSwitchRequest, TeamWorkspaceError,
+import { selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceRpc, isKnownTeamSelection, TeamWorkspaceError,
   publicTeamWorkspaceFailure } from './team-workspace.mjs'
 
 const ORIGIN = 'https://app.aspectlylabs.com'
@@ -39,8 +39,7 @@ const TEAM_FIELDS = ['teamWorkspaceConfirmed', 'teamWorkspaceHash', 'teamAdminMe
 const isConfirmedTeam = value => value?.teamWorkspaceConfirmed === true &&
   value.teamAdminMembershipVerified === true &&
   typeof value.teamWorkspaceHash === 'string' && /^[a-f0-9]{64}$/.test(value.teamWorkspaceHash) &&
-  value.teamSelectionBasis === 'unique-active-admin-identity-match' &&
-  value.teamOwnerAttribution === 'AGENTS.md-and-owner-comment-1504-6691409495'
+  isKnownTeamSelection(value.teamSelectionBasis, value.teamOwnerAttribution)
 const projectTeam = proof => Object.fromEntries(TEAM_FIELDS.map(key => [key, proof[key]]))
 const publicFailure = error => error instanceof DeployedTargetError
   ? publicTargetFailure(error)
@@ -79,7 +78,7 @@ export async function selectBrowserTeamWorkspace({ page, baseURL, ownerId }) {
     const origin = base.origin
     const json = async (path, body) => {
       const post = body !== undefined
-      check(post ? path === '/mikka/api/rpc' && isTeamWorkspaceSwitchRequest(body)
+      check(post ? path === '/mikka/api/rpc' && isTeamWorkspaceRpc(body)
         : isTeamWorkspaceReadPath(path) || path === '/mikka/api/auth/get-session',
       'browser_contract_rejected')
       const url = origin + path

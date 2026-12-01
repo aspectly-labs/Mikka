@@ -13,7 +13,10 @@ const OWNER = id(1), WORKSPACE = id(2), OLD_DEVICE = id(3), NEW_DEVICE = id(4), 
 const TEAM_WORKSPACE = id(8), SECOND_TEAM = id(9)
 const HISTORICAL_TOKEN = id(10), HISTORICAL_DEVICE = id(11)
 // Public Owner identity from comment #1504/6691409495; fixture data, never a login.
-const POLICY_ADMIN_EMAIL = 'alex@acme.aspectlylabs.com', POLICY_ADMIN_ID = 'policy-admin'
+// These cases select a fixture team by its admin's digest (the staging path); the
+// default temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
+const POLICY_ADMIN_EMAIL = 'fixture-admin@example.invalid', POLICY_ADMIN_ID = 'policy-admin'
+process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update(POLICY_ADMIN_EMAIL).digest('hex')
 const CREDENTIAL = 'orv_' + 'c'.repeat(43), GRANT = 'orv_' + 'g'.repeat(43)
 const COOKIE = 'opaque-session-must-not-appear'
 const ENV = { GITHUB_REPOSITORY: 'alexj11324/Mikka', GITHUB_REF: 'refs/heads/ops/issue1415-production-functional',
@@ -314,7 +317,7 @@ test('real source HTTP client proves mobile owner, enroll, disabled heartbeat, r
   assert.equal(report.teamWorkspaceHash, createHash('sha256').update('team-workspace\0' + TEAM_WORKSPACE).digest('hex'))
   assert.equal(report.teamAdminMembershipVerified, true)
   assert.equal(report.teamSelectionBasis, 'unique-active-admin-identity-match')
-  assert.equal(report.teamOwnerAttribution, 'AGENTS.md-and-owner-comment-1504-6691409495')
+  assert.equal(report.teamOwnerAttribution, 'configured-fixture-admin-digest')
   assert.deepEqual(f.requests.filter(row => row.path.endsWith('/api/workspace')).map(row => [row.method, row.search]),
     [['GET', ''], ['GET', '?workspace=' + SECOND_TEAM], ['GET', '?workspace=' + TEAM_WORKSPACE], ['GET', '']])
   const switchedAt = f.requests.findIndex(row => row.action === 'workspace.switchWorkspace')

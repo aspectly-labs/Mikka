@@ -12,7 +12,7 @@ import { responseCookieJar } from '../acceptance/read-cache-production.mjs'
 import { publishedActions } from '../acceptance/read-action-transport.mjs'
 import { assertCurrentMain, waitForWebDeployment } from '../release/web-deploy.mjs'
 import { DeployedTargetError, deployedTargetGuard, assertDeployedTarget, publicTargetFailure } from '../acceptance/deployed-target.mjs'
-import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceSwitchRequest, publicTeamWorkspaceFailure } from '../acceptance/team-workspace.mjs'
+import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceRpc, publicTeamWorkspaceFailure } from '../acceptance/team-workspace.mjs'
 import { CORE_MODE, CoreProductionError, coreProductionGuard, assertCoreProductionTarget, coreTargetFailure } from '../acceptance/self-hosted-production-target.mjs'
 import { CORE_RPC_ACTIONS, CoreProbeError, readCoreCapabilities, coreLiveSocket, coreDeviceSocket } from '../acceptance/self-hosted-production-probes.mjs'
 import { recoverCoreCleanup } from './production-mobile-daemon-recovery.mjs'
@@ -385,7 +385,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     Object.assign(report, await selectTeamWorkspace({ ownerId, json: async (path, body) => {
       check(body === undefined
         ? isTeamWorkspaceReadPath(path) || path === BASE + '/api/auth/get-session'
-        : path === BASE + '/api/rpc' && isTeamWorkspaceSwitchRequest(body), 'request_rejected')
+        : path === BASE + '/api/rpc' && isTeamWorkspaceRpc(body), 'request_rejected')
       const response = await owner(path.slice(BASE.length), body === undefined ? 'GET' : 'POST', body)
       check(response.status === 200, 'response_invalid')
       if (path === BASE + '/api/workspace') { teamWorkspaceId = response.body?.workspace?.id; teamRole = response.body?.role }

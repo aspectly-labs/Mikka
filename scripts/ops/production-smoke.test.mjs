@@ -9,10 +9,10 @@ const botId = '11111111-1111-4111-8111-111111111111'
 const ownerId = '22222222-2222-4222-8222-222222222222'
 const teamId = '33333333-3333-4333-8333-333333333333'
 const personalId = '44444444-4444-4444-8444-444444444444'
-function fixture(overrides = {}, poll = { items: [{ id: botId, name: 'Renamed Coordinator', coordinator: true }], live: { ownerId, workspaceId: teamId } }, { failCreate = false, failDelete = false } = {}) {
+function fixture(overrides = {}, poll = { items: [{ id: botId, name: 'Renamed Coordinator', coordinator: true }], live: { ownerId, workspaceId: teamId } }, { failCreate = false, failDelete = false, leftovers = [] } = {}) {
   const calls = [], actions = []
   // The smoke's own team exists only between its create and delete.
-  const state = { team: null, deleted: false }
+  const state = { team: null, deleted: false, leftovers: [...leftovers], swept: [] }
   const current = options => options.headers.cookie?.match(/mikka-workspace=([0-9a-f-]{36})/)?.[1] ?? personalId
   const responses = {
     '/api/auth/sign-in/email': () => Response.json({}, { headers: { 'set-cookie': 'session=SECRET_COOKIE; Path=/; Secure; HttpOnly' } }),
@@ -25,7 +25,7 @@ function fixture(overrides = {}, poll = { items: [{ id: botId, name: 'Renamed Co
       const id = url.searchParams.get('workspace') ?? current(options)
       const team = id === teamId && state.team
       return Response.json({ currentUserId: ownerId, role: team ? 'admin' : 'member', workspace: { id: team ? teamId : personalId, kind: team ? 'team' : 'personal' },
-        choices: [...(state.team ? [{ id: teamId, kind: 'team', name: state.team }] : []), { id: personalId, kind: 'personal' }],
+        choices: [...state.leftovers, ...(state.team ? [{ id: teamId, kind: 'team', name: state.team }] : []), { id: personalId, kind: 'personal' }],
         members: team ? [{ userId: ownerId, email: env.SMOKE_OWNER_EMAIL, role: 'admin', status: 'active' }] : [] })
     },
     '/api/rpc': (_url, options) => {
@@ -34,14 +34,20 @@ function fixture(overrides = {}, poll = { items: [{ id: botId, name: 'Renamed Co
       const ok = (data, headers) => Response.json({ version: 1, ok: true, result: encode({ ok: true, data }) }, { headers })
       if (body.action === 'workspace.createWorkspace') {
         if (failCreate) return Response.json({ version: 1, ok: true, result: encode({ ok: false, error: 'SECRET_PROVIDER' }) })
-        assert.match(args[0].name, /^Smoke run [0-9a-f]{12}$/)
-        assert.equal(args[0].slug, 'smoke-run-' + args[0].name.slice('Smoke run '.length))
+        assert.match(args[0].name, /^Smoke run \d{8}T\d{4}Z [0-9a-f]{12}$/)
+        assert.match(args[0].slug, /^smoke-run-\d{8}t\d{4}-[0-9a-f]{12}$/)
         state.team = args[0].name
         return ok({ workspaceId: teamId, slug: args[0].slug })
       }
       if (body.action === 'workspace.switchWorkspace') {
         assert.ok([personalId, teamId].includes(args[0]))
         return ok({ workspaceId: args[0] }, { 'set-cookie': 'mikka-workspace=' + args[0] + '; Path=/mikka; Secure' })
+      }
+      if (body.action === 'workspace-settings.deleteWorkspace' && args[0] !== teamId) {
+        const leftover = state.leftovers.find(team => team.id === args[0])
+        assert.equal(args[1], leftover?.name)
+        state.leftovers = state.leftovers.filter(team => team !== leftover); state.swept.push(leftover.name)
+        return ok({ bots: 0, threads: 0, tasks: 0 })
       }
       if (body.action === 'workspace-settings.deleteWorkspace') {
         assert.deepEqual(args, [teamId, state.team])
@@ -152,6 +158,17 @@ test('staging names its own fixture team admin by digest; another admin is not a
   } })
   const passed = await runSmoke({ env: { ...env, SMOKE_POLICY_ADMIN_EMAIL_SHA256: digest }, fetchImpl: staging(stagingAdmin).fetchImpl })
   assert.equal(passed.status, 'pass')
-  assert.equal(passed.team.teamOwnerAttribution, 'configured-policy-admin-digest')
-  await assert.rejects(runSmoke({ env: { ...env, SMOKE_POLICY_ADMIN_EMAIL_SHA256: digest }, fetchImpl: staging('alex@acme.aspectlylabs.com').fetchImpl }), /team_workspace_failed/)
+  assert.equal(passed.team.teamOwnerAttribution, 'configured-fixture-admin-digest')
+  await assert.rejects(runSmoke({ env: { ...env, SMOKE_POLICY_ADMIN_EMAIL_SHA256: digest }, fetchImpl: staging('someone-else@example.invalid').fetchImpl }), /team_workspace_failed/)
+})
+
+test('a run deletes leftover temporary teams of runs that stopped early, and nothing else', async () => {
+  const stale = { id: '55555555-5555-4555-8555-555555555555', kind: 'team', name: 'Smoke run 20200101T0000Z 0123456789ab' }
+  const fresh = { id: '66666666-6666-4666-8666-666666666666', kind: 'team', name: 'Smoke run 29990101T0000Z 0123456789ab' }
+  const real = { id: '77777777-7777-4777-8777-777777777777', kind: 'team', name: 'Acme Inc.' }
+  const io = fixture({}, undefined, { leftovers: [stale, fresh, real] })
+  const report = await runSmoke({ env, fetchImpl: io.fetchImpl })
+  assert.equal(report.status, 'pass')
+  assert.deepEqual(io.state.swept, [stale.name])
+  assert.deepEqual(io.state.leftovers, [fresh, real])
 })
