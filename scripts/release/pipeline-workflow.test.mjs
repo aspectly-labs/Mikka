@@ -107,7 +107,11 @@ test('production waits for verified staging records and its separately reviewed 
   for (const guard of ["github.event_name == 'workflow_run'", "needs.pipeline.result == 'success'",
     "needs.pipeline-record.result == 'success'", "needs.pipeline.outputs.production-enabled == 'true'"]) assert.ok(job.if.includes(guard))
   assert.equal(job.environment, 'cloudflare-runtime-release')
-  assert.equal(job.env.MIKKA_DEPLOYMENT_PHASE, 'pipeline-promote')
+  assert.equal(job.env.MIKKA_DEPLOYMENT_PHASE, "${{ github.event_name == 'workflow_dispatch' && inputs.phase == 'pipeline-recover-production' && 'pipeline-recover-production' || 'pipeline-promote' }}")
+  for (const [context, phase] of [[{ github: { event_name: 'workflow_run' }, inputs: {} }, 'pipeline-promote'],
+    [{ github: { event_name: 'workflow_dispatch' }, inputs: { phase: 'pipeline-promote' } }, 'pipeline-promote'],
+    [{ github: { event_name: 'workflow_dispatch' }, inputs: { phase: 'pipeline-recover-production' } }, 'pipeline-recover-production']])
+    assert.equal(evaluate(job.env.MIKKA_DEPLOYMENT_PHASE.slice(3, -2).trim(), context), phase)
   assert.equal(job.steps.find(step => step.id === 'select').run, 'node scripts/release/pipeline-inputs.mjs promote')
   const upload = job.steps.find(step => step.name === 'Upload production receipts')
   assert.equal(upload.with.name, 'deploy-production-${{ github.run_id }}-${{ github.run_attempt }}')
@@ -257,6 +261,12 @@ test('the private autoProduction switch in manual mode leaves production to an o
   assert.equal(evaluate(workflow.jobs['deploy-application'].if, { github: owner, inputs: { phase: 'pipeline-promote' } }), false)
   for (const phase of ['pipeline-stage', 'pipeline-rollback', 'service-production', 'gateway-observe', undefined])
     assert.equal(evaluate(production, { github: owner, inputs: { phase }, needs: skipped }), false, String(phase))
+  // Production recovery runs in the same job, behind the same gates; no other job takes it.
+  assert.ok(workflow.on.workflow_dispatch.inputs.phase.options.includes('pipeline-recover-production'))
+  assert.equal(evaluate(production, { github: owner, inputs: { phase: 'pipeline-recover-production' }, needs: skipped }), true)
+  for (const name of ['pipeline', 'deploy-application'])
+    assert.equal(evaluate(workflow.jobs[name].if, { github: owner, inputs: { phase: 'pipeline-recover-production' } }), false, name)
+  assert.equal(evaluate(production, { github: { ...owner, repository_id: '7' }, inputs: { phase: 'pipeline-recover-production' }, needs: skipped }), false)
   for (const patch of [{ ref: 'refs/heads/feature' }, { repository_id: '7' }, { repository_owner_id: '7' }])
     assert.equal(evaluate(production, { github: { ...owner, ...patch }, inputs: { phase: 'pipeline-promote' }, needs: skipped }), false, JSON.stringify(patch))
   // The dispatch carries the staging run and the exact commit to promote into the selector.
@@ -280,7 +290,8 @@ test('every manual deployment job is gated on the committed promoters list befor
   assert.ok(breakGlass.every(isBreakGlassPhase) && !['stage-all', 'gateway-prepare', 'service-stage', 'pipeline-promote', 'cloud-services-promote'].some(isBreakGlassPhase))
   const cases = [...breakGlass.map(phase => ['deploy-application', phase]), ['deploy-application', 'stage-all'], ['deploy-application', 'gateway-prepare'],
     ['deploy-application', 'service-stage'], ['deploy-application', 'cloud-services-stage'], ['deploy-application', 'cloud-services-promote'],
-    ['pipeline', 'pipeline-stage'], ['pipeline', 'pipeline-rollback'], ['pipeline-production', 'pipeline-promote']]
+    ['pipeline', 'pipeline-stage'], ['pipeline', 'pipeline-rollback'], ['pipeline-production', 'pipeline-promote'],
+    ['pipeline-production', 'pipeline-recover-production']]
   for (const [name, phase] of cases) {
     const run = github => evaluate(workflow.jobs[name].if, { github: { ...promoter, ...github }, inputs: { phase }, needs: skipped })
     assert.equal(run({ actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }), true, name + phase)
