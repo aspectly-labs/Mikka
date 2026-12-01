@@ -75,6 +75,31 @@ test(`automatic staging accepts the ${login} pair but manual recovery is promote
   }
 })
 
+test('a trusted rebuild of main starts staging; production follows autoProduction for a promoter\'s rebuild only', () => {
+  const allowed = github => evaluate(workflow.jobs.pipeline.if, { github, inputs: {} })
+  const rebuild = (actor_id, actor, patch = {}) => ({ repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main',
+    event_name: 'workflow_run', actor_id, actor, triggering_actor: actor, event: { repository: { id: 1427517699 }, workflow_run: {
+      actor: { id: Number(actor_id) }, event: 'workflow_dispatch', run_attempt: 1, head_branch: 'main', conclusion: 'success',
+      head_repository: { id: 1427517699 }, ...patch } } })
+  for (const [id, login] of [['183887963', 'alexj11324'], ['158243242', 'devin-ai-integration[bot]'], ['359292689', 'mikka-aspectly-labs[bot]']])
+    assert.equal(allowed(rebuild(id, login)), true, login)
+  for (const github of [rebuild('7', 'outsider'), rebuild('37929162', 'mergify[bot]'), rebuild('41898282', 'github-actions[bot]'),
+    { ...rebuild('359292689', 'mikka-aspectly-labs[bot]'), triggering_actor: 'outsider' },
+    rebuild('359292689', 'mikka-aspectly-labs[bot]', { run_attempt: 2 }), rebuild('359292689', 'mikka-aspectly-labs[bot]', { head_branch: 'feature' }),
+    rebuild('359292689', 'mikka-aspectly-labs[bot]', { conclusion: 'failure' }), rebuild('359292689', 'mikka-aspectly-labs[bot]', { head_repository: { id: 7 } }),
+    rebuild('359292689', 'mikka-aspectly-labs[bot]', { event: 'pull_request' }), { ...rebuild('359292689', 'mikka-aspectly-labs[bot]'), ref: 'refs/heads/feature' }])
+    assert.equal(allowed(github), false, JSON.stringify(github))
+  const needs = enabled => ({ pipeline: { result: 'success', outputs: { selected: 'selected', 'production-enabled': String(enabled) } },
+    'pipeline-record': { result: 'success' } })
+  // A promoter's rebuild follows autoProduction; the release bot's only stages, like a Mergify merge.
+  const devin = rebuild('158243242', 'devin-ai-integration[bot]')
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: devin, inputs: {}, needs: needs(false) }), false)
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: devin, inputs: {}, needs: needs(true) }), true)
+  const bot = rebuild('359292689', 'mikka-aspectly-labs[bot]')
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: bot, inputs: {}, needs: needs(true) }), false)
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: { ...devin, triggering_actor: 'mikka-aspectly-labs[bot]' }, inputs: {}, needs: needs(true) }), false)
+})
+
 test('public records cannot receive the private rollback receipt or runtime credentials', () => {
   const upload = workflow.jobs.pipeline.steps.find(step => step.name === 'Upload pipeline receipts')
   assert.equal(upload.with.name, 'deploy-pipeline-${{ github.run_id }}-${{ github.run_attempt }}')
@@ -107,7 +132,11 @@ test('production waits for verified staging records and its separately reviewed 
   for (const guard of ["github.event_name == 'workflow_run'", "needs.pipeline.result == 'success'",
     "needs.pipeline-record.result == 'success'", "needs.pipeline.outputs.production-enabled == 'true'"]) assert.ok(job.if.includes(guard))
   assert.equal(job.environment, 'cloudflare-runtime-release')
-  assert.equal(job.env.MIKKA_DEPLOYMENT_PHASE, 'pipeline-promote')
+  assert.equal(job.env.MIKKA_DEPLOYMENT_PHASE, "${{ github.event_name == 'workflow_dispatch' && inputs.phase == 'pipeline-recover-production' && 'pipeline-recover-production' || 'pipeline-promote' }}")
+  for (const [context, phase] of [[{ github: { event_name: 'workflow_run' }, inputs: {} }, 'pipeline-promote'],
+    [{ github: { event_name: 'workflow_dispatch' }, inputs: { phase: 'pipeline-promote' } }, 'pipeline-promote'],
+    [{ github: { event_name: 'workflow_dispatch' }, inputs: { phase: 'pipeline-recover-production' } }, 'pipeline-recover-production']])
+    assert.equal(evaluate(job.env.MIKKA_DEPLOYMENT_PHASE.slice(3, -2).trim(), context), phase)
   assert.equal(job.steps.find(step => step.id === 'select').run, 'node scripts/release/pipeline-inputs.mjs promote')
   const upload = job.steps.find(step => step.name === 'Upload production receipts')
   assert.equal(upload.with.name, 'deploy-production-${{ github.run_id }}-${{ github.run_attempt }}')
@@ -191,7 +220,7 @@ function evaluate(expression, { github, inputs = {}, needs = {} }) {
 }
 
 // Runs the workflow's own inline policy reader against a fixture operations checkout.
-async function policyDecision(policy) {
+async function policyDecision(policy, intent = '') {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-production-policy-'))
   try {
     if (policy !== undefined) {
@@ -203,7 +232,7 @@ async function policyDecision(policy) {
     const output = join(directory, 'output')
     await writeFile(output, '')
     execFileSync(process.execPath, ['--input-type=module'], { cwd: directory, input: script,
-      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output }, stdio: ['pipe', 'pipe', 'pipe'] })
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, RELEASE_INTENT: intent }, stdio: ['pipe', 'pipe', 'pipe'] })
     return /^enabled=(true|false)$/m.exec(await readFile(output, 'utf8'))[1]
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
@@ -213,6 +242,13 @@ test('the private autoProduction switch in manual mode leaves production to an o
   assert.equal(await policyDecision({ version: 1, autoProduction: true, mobileProduction: true }), 'true')
   for (const policy of [{ version: 1, autoProduction: false, mobileProduction: true }, { version: 1 }, { version: 2, autoProduction: true },
     { version: 1, autoProduction: 'true' }, '{not json', undefined]) assert.equal(await policyDecision(policy), 'false', JSON.stringify(policy))
+  // A promoter's one-button release opens the switch for its own run, but only over a readable policy.
+  assert.equal(await policyDecision({ version: 1, autoProduction: false, mobileProduction: false }, 'production'), 'true')
+  assert.equal(await policyDecision({ version: 1, autoProduction: false, mobileProduction: false }, 'staging'), 'false')
+  for (const policy of [{ version: 1 }, { version: 2, autoProduction: false }, { version: 1, autoProduction: 'false' }, '{not json', undefined])
+    assert.equal(await policyDecision(policy, 'production'), 'false', JSON.stringify(policy))
+  const step = workflow.jobs.pipeline.steps.find(item => item.id === 'policy')
+  assert.equal(step.env.RELEASE_INTENT, '${{ steps.select.outputs.release-intent }}')
 
   const production = workflow.jobs['pipeline-production'].if
   const bot = { actor_id: '118344674', actor: 'github-merge-queue[bot]', triggering_actor: 'github-merge-queue[bot]' }
@@ -257,6 +293,12 @@ test('the private autoProduction switch in manual mode leaves production to an o
   assert.equal(evaluate(workflow.jobs['deploy-application'].if, { github: owner, inputs: { phase: 'pipeline-promote' } }), false)
   for (const phase of ['pipeline-stage', 'pipeline-rollback', 'service-production', 'gateway-observe', undefined])
     assert.equal(evaluate(production, { github: owner, inputs: { phase }, needs: skipped }), false, String(phase))
+  // Production recovery runs in the same job, behind the same gates; no other job takes it.
+  assert.ok(workflow.on.workflow_dispatch.inputs.phase.options.includes('pipeline-recover-production'))
+  assert.equal(evaluate(production, { github: owner, inputs: { phase: 'pipeline-recover-production' }, needs: skipped }), true)
+  for (const name of ['pipeline', 'deploy-application'])
+    assert.equal(evaluate(workflow.jobs[name].if, { github: owner, inputs: { phase: 'pipeline-recover-production' } }), false, name)
+  assert.equal(evaluate(production, { github: { ...owner, repository_id: '7' }, inputs: { phase: 'pipeline-recover-production' }, needs: skipped }), false)
   for (const patch of [{ ref: 'refs/heads/feature' }, { repository_id: '7' }, { repository_owner_id: '7' }])
     assert.equal(evaluate(production, { github: { ...owner, ...patch }, inputs: { phase: 'pipeline-promote' }, needs: skipped }), false, JSON.stringify(patch))
   // The dispatch carries the staging run and the exact commit to promote into the selector.
@@ -280,7 +322,8 @@ test('every manual deployment job is gated on the committed promoters list befor
   assert.ok(breakGlass.every(isBreakGlassPhase) && !['stage-all', 'gateway-prepare', 'service-stage', 'pipeline-promote', 'cloud-services-promote'].some(isBreakGlassPhase))
   const cases = [...breakGlass.map(phase => ['deploy-application', phase]), ['deploy-application', 'stage-all'], ['deploy-application', 'gateway-prepare'],
     ['deploy-application', 'service-stage'], ['deploy-application', 'cloud-services-stage'], ['deploy-application', 'cloud-services-promote'],
-    ['pipeline', 'pipeline-stage'], ['pipeline', 'pipeline-rollback'], ['pipeline-production', 'pipeline-promote']]
+    ['pipeline', 'pipeline-stage'], ['pipeline', 'pipeline-rollback'], ['pipeline-production', 'pipeline-promote'],
+    ['pipeline-production', 'pipeline-recover-production']]
   for (const [name, phase] of cases) {
     const run = github => evaluate(workflow.jobs[name].if, { github: { ...promoter, ...github }, inputs: { phase }, needs: skipped })
     assert.equal(run({ actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }), true, name + phase)
@@ -297,4 +340,19 @@ test('every manual deployment job is gated on the committed promoters list befor
       { actor_id: '41898282', actor: 'github-actions[bot]', triggering_actor: 'github-actions[bot]' }])
       assert.equal(run(github), false, name + phase + JSON.stringify(github))
   }
+})
+
+test('the build workflow names a rebuild by its release intent; nothing else can carry that name', async () => {
+  const image = yaml.load(await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8'))
+  assert.deepEqual(image.on.workflow_dispatch.inputs.release, { description: image.on.workflow_dispatch.inputs.release.description,
+    type: 'choice', options: ['staging', 'production'], default: 'staging', required: false })
+  const name = image['run-name'].replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+  const title = (github, inputs = {}) => evaluate(name, { github, inputs })
+  const dispatch = { event_name: 'workflow_dispatch' }
+  assert.equal(title(dispatch, { overlay_sha: '', release: 'production' }), 'Release main to production')
+  assert.equal(title(dispatch, { overlay_sha: '', release: 'staging' }), 'Rebuild main')
+  assert.equal(title(dispatch, { overlay_sha: 'a'.repeat(40), release: 'production' }), 'Publish API image')
+  assert.equal(title({ event_name: 'push', event: { head_commit: { message: 'Release main to production' } } }), 'Release main to production',
+    'a push may carry any title: only a dispatch is read as intent (rebuild-provenance.mjs)')
+  assert.equal(title({ event_name: 'pull_request', event: { pull_request: { title: 'feat: x' } } }), 'feat: x')
 })

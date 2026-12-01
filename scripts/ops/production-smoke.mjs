@@ -1,9 +1,8 @@
-import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { createSessionClient } from '../acceptance/cloud-startup.mjs'
-import { selectTeamWorkspace } from '../acceptance/team-workspace.mjs'
+import { selectTeamWorkspace, staleTemporaryTeams, temporaryTeamIdentity } from '../acceptance/team-workspace.mjs'
 
 const features = new Set(['coordinator', 'credentialVault', 'approvedWrites', 'cloudComputer'])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -23,9 +22,12 @@ async function step(code, work) {
 async function temporaryTeam(client, ownerId) {
   const initial = await step('smoke_workspace_invalid', () => client.json('/api/workspace'))
   if (initial?.currentUserId !== ownerId || !UUID.test(initial.workspace?.id ?? '')) throw new Error('smoke_workspace_invalid')
-  const tag = randomUUID().replaceAll('-', '').slice(0, 12)
-  const name = 'Smoke run ' + tag
-  const created = await step('smoke_team_create_failed', () => client.rpc('workspace.createWorkspace', [{ name, slug: 'smoke-run-' + tag }]))
+  // Leftover teams of runs (this check or another acceptance run) that stopped before
+  // deleting theirs. Best effort: a leftover never fails the deploy smoke.
+  for (const stale of staleTemporaryTeams(initial.choices))
+    await client.rpc('workspace-settings.deleteWorkspace', [stale.id, stale.name]).catch(() => {})
+  const { name, slug } = temporaryTeamIdentity()
+  const created = await step('smoke_team_create_failed', () => client.rpc('workspace.createWorkspace', [{ name, slug }]))
   if (!UUID.test(created?.workspaceId ?? '')) throw new Error('smoke_team_create_failed')
   const team = { temporary: true, workspaceId: created.workspaceId, name, returnTo: initial.workspace.id, deleted: false }
   try {
@@ -40,7 +42,7 @@ async function temporaryTeam(client, ownerId) {
   return team
 }
 
-/** Deletes this run's team through the normal 删除工作区 action, then returns to the account's own workspace. */
+/** Deletes this run's team through the normal delete-team action, then returns to the account's own workspace. */
 async function removeTemporaryTeam(client, team) {
   await step('smoke_team_cleanup_failed', () => client.rpc('workspace-settings.deleteWorkspace', [team.workspaceId, team.name]))
   team.deleted = true

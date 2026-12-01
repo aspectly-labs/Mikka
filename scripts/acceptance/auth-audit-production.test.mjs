@@ -33,13 +33,15 @@ test('a refused target makes no request and cannot leak supplied credentials', a
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE_/)
 })
 
-function fixture({ leak = false, mixed = false, strictScope = false, missingPersonal = false } = {}) {
+function fixture({ leak = false, mixed = false, strictScope = false, missingPersonal = false, emptyTeam = false } = {}) {
   const id = n => '10000000-0000-4000-8000-' + String(n).padStart(12, '0')
   const owner = id(1), team = id(2), personal = id(3), ownIssue = id(4), otherIssue = id(5), task = id(6), tokenId = id(7)
   const token = 'mkp_' + 't'.repeat(43), bearer = 'n'.repeat(43), cookie = 'cookie-PRIVATE'
   const credentials = { ...env, SMOKE_OWNER_EMAIL: 'owner+mikka-smoke@example.invalid', SMOKE_OWNER_PASSWORD: 'password-PRIVATE' }
-  let workspace = personal, revoked = false, loggedOut = false
+  // The run's own team exists only between its create and delete.
+  let workspace = personal, revoked = false, loggedOut = false, teamExists = false, teamDeleted = false, teamIssue = !emptyTeam
   const actions = []
+  let teamName
   const ok = (body, status = 200, headers) => Response.json(body, { status, headers })
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(input), path = url.pathname.slice('/mikka'.length), headers = new Headers(init.headers)
@@ -65,11 +67,9 @@ function fixture({ leak = false, mixed = false, strictScope = false, missingPers
     }
     if (path === '/api/workspace') {
       const chosen = url.searchParams.get('workspace') ?? workspace
-      return ok({ currentUserId: owner, role: 'member', workspace: { id: chosen, kind: chosen === team ? 'team' : 'personal' },
-        choices: [{ id: team, kind: 'team' }, { id: personal, kind: 'personal' }], members: chosen === team ? [
-          { userId: owner, email: credentials.SMOKE_OWNER_EMAIL, role: 'member', status: 'active' },
-          { userId: 'admin', email: 'alex@acme.aspectlylabs.com', role: 'admin', status: 'active' },
-        ] : [] })
+      return ok({ currentUserId: owner, role: 'admin', workspace: { id: chosen, kind: chosen === team ? 'team' : 'personal' },
+        choices: [...(teamExists ? [{ id: team, kind: 'team', name: teamName }] : []), { id: personal, kind: 'personal' }],
+        members: chosen === team ? [{ userId: owner, email: credentials.SMOKE_OWNER_EMAIL, role: 'admin', status: 'active' }] : [] })
     }
     if (path === '/api/factory/tasks') {
       const resourceWorkspace = url.searchParams.get('issueId') === ownIssue ? team : personal
@@ -83,8 +83,15 @@ function fixture({ leak = false, mixed = false, strictScope = false, missingPers
     let data
     switch (body.action) {
       case 'workspace.switchWorkspace': workspace = args[0]; data = { ok: true, data: { workspaceId: workspace } }; break
-      case 'issues.listWorkspaceIssues': data = mixed ? [{ id: otherIssue }, { id: ownIssue }]
-        : [{ id: args[0] === team ? ownIssue : otherIssue }]; break
+      case 'workspace.createWorkspace':
+        assert.match(args[0].name, /^Smoke run \d{8}T\d{4}Z [0-9a-f]{12}$/); teamName = args[0].name; teamExists = true
+        data = { ok: true, data: { workspaceId: team, slug: args[0].slug } }; break
+      case 'workspace-settings.deleteWorkspace':
+        assert.deepEqual(args, [team, teamName]); assert.equal(workspace, personal); teamExists = false; teamDeleted = true
+        data = { ok: true, data: { bots: 1, threads: 0, tasks: 0 } }; break
+      case 'issues.saveIssue': assert.ok([team, personal].includes(args[0].workspaceId)); if (args[0].workspaceId === team) teamIssue = true; data = { ok: true, data: { issue: { id: ownIssue } } }; break
+      case 'issues.listWorkspaceIssues': data = args[0] === team ? (teamIssue ? (mixed ? [{ id: otherIssue }, { id: ownIssue }] : [{ id: ownIssue }]) : [])
+        : mixed ? [{ id: otherIssue }, { id: ownIssue }] : [{ id: otherIssue }]; break
       case 'tokens.createAccessToken': assert.equal(args[1], team); if (strictScope) assert.equal(workspace, team); data = { ok: true, data: { id: tokenId, token } }; break
       case 'tokens.revokeAccessToken': assert.equal(args[0].id, tokenId); revoked = true; data = { ok: true, data: { id: tokenId } }; break
       case 'tokens.listAccessTokens': data = { ok: true, data: revoked ? [] : [{ id: tokenId }] }; break
@@ -92,7 +99,7 @@ function fixture({ leak = false, mixed = false, strictScope = false, missingPers
     }
     return ok({ version: 1, ok: true, result: encode(data) })
   }
-  return { env: credentials, fetchImpl, closed: () => revoked && loggedOut && workspace === personal,
+  return { env: credentials, fetchImpl, closed: () => revoked && loggedOut && workspace === personal && teamDeleted,
     restored: () => loggedOut && workspace === personal, actions }
 }
 for (const leak of [false, true]) test(`safe production driver ${leak ? 'detects isolation failure' : 'checks human and PAT paths'} and closes its own resources`, async () => {
@@ -126,4 +133,14 @@ test('an unavailable personal baseline creates no PAT and restores its own sessi
   assert.equal(report.error, 'issue_missing')
   assert.equal(f.actions.includes('tokens.createAccessToken'), false)
   assert.equal(f.restored(), true)
+})
+test('the run makes its own team, gives an empty team its own issue, and deletes the team', async () => {
+  const f = fixture({ emptyTeam: true }), report = await runAuthAudit(f)
+  assert.equal(report.status, 'passed', JSON.stringify(report))
+  assert.equal(report.team.teamSelectionBasis, 'temporary-team-for-this-run')
+  assert.equal(report.cleanup.temporaryTeamDeleted, true)
+  assert.deepEqual(f.actions.filter(action => action.startsWith('workspace') || action === 'issues.saveIssue'), ['workspace.createWorkspace',
+    'workspace.switchWorkspace', 'issues.saveIssue', 'workspace.switchWorkspace', 'workspace.switchWorkspace',
+    'workspace.switchWorkspace', 'workspace.switchWorkspace', 'workspace-settings.deleteWorkspace'])
+  assert.equal(f.closed(), true)
 })

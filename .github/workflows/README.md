@@ -194,7 +194,9 @@ product regression. Main pushes and merge groups continue normal full coverage.
   dispatch never starts it). While production promotion
   is paused (private `deploy-pipeline.json` `autoProduction: false`), a promoter
   (`config/release-promoters.json`) promotes with a `pipeline-promote` dispatch and then dispatches Desktop by
-  hand ([promotion switch](../../docs/operations/build-source-of-truth.md#production-promotion-switch)). A Markdown file under a
+  hand ([promotion switch](../../docs/operations/build-source-of-truth.md#production-promotion-switch)), or
+  releases `main` to production and Desktop with one dispatch of `cloudflare-api-image.yml` with
+  `release: production` ([one-button release](../../docs/operations/build-source-of-truth.md#one-button-release)). A Markdown file under a
   watched directory still matches those release filters. Read the exact
   workflow paths before predicting release work.
 - The run-dispatch and Controlled Skill improvement suites run in the CI

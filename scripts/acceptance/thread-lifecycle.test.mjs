@@ -9,6 +9,10 @@ import { cleanupLifecycleCase, createProviderObserver, isExactNativeCommand, lif
   readOptions, reviewDeliveryValidation, runLifecycleCase, runThreadLifecycle, safeError } from './thread-lifecycle.mjs'
 import { watchRun } from './cloud-startup.mjs'
 
+// These cases select a fixture team by its admin's digest (the staging path); the default
+// temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
+process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
+
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const SOURCE = 'a'.repeat(40), DIGEST = 'b'.repeat(64), SOURCE_FILE = { path: 'lib/cloud-computer/thread-lifecycle.ts', sha256: DIGEST, excerpt: 'export function decision() {}' }
 const OWNER = 'PRIVATE_SMOKE_USER', ADMIN = 'PRIVATE_TEAM_ADMIN', workspaceId = id(2), personalWorkspace = id(3), botId = id(4)
@@ -217,7 +221,7 @@ function mainClient({ configured = true, errorOnArchive = false, loseFirstProfil
   const calls = [], botNames = new Map(), profiles = []
   const choices = [{ id: workspaceId, kind: 'team' }, { id: personalWorkspace, kind: 'personal' }]
   const workspace = current => ({ currentUserId: OWNER, workspace: { id: current, kind: current === workspaceId ? 'team' : 'personal' },
-    role: 'member', choices, members: current === workspaceId ? [{ userId: ADMIN, email: 'alex@acme.aspectlylabs.com', role: 'admin', status: 'active' }] : [] })
+    role: 'member', choices, members: current === workspaceId ? [{ userId: ADMIN, email: 'fixture-admin@example.invalid', role: 'admin', status: 'active' }] : [] })
   const identity = { user: { id: OWNER, email: env.SMOKE_OWNER_EMAIL } }
   const client = {
     request: async (path, init) => {

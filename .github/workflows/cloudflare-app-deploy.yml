@@ -14,7 +14,7 @@ on:
         description: Reviewed deployment phase; never compiles product source
         type: choice
         required: true
-        options: [stage-all, stage-verify, stage-worlds, stage-task, stage-eve, stage-eve-trial, stage-eve-trial-api, stage-eve-trial-sessions, stage-eve-trial-retire, stage-litellm, stage-api, stage-web, stage-sessions, production-reserve, production-litellm, production-eve, production-eve-maintenance, production-eve-postgres, production-worlds-prepare, production-api, production-worlds-register, production-web, production-verify, production-migrate-database, production-task, gateway-prepare, gateway-observe, eve-retire, service-stage, service-production, pipeline-stage, pipeline-rollback, pipeline-promote, cloud-services-stage, cloud-services-promote, cloud-services-production]
+        options: [stage-all, stage-verify, stage-worlds, stage-task, stage-eve, stage-eve-trial, stage-eve-trial-api, stage-eve-trial-sessions, stage-eve-trial-retire, stage-litellm, stage-api, stage-web, stage-sessions, production-reserve, production-litellm, production-eve, production-eve-maintenance, production-eve-postgres, production-worlds-prepare, production-api, production-worlds-register, production-web, production-verify, production-migrate-database, production-task, gateway-prepare, gateway-observe, eve-retire, service-stage, service-production, pipeline-stage, pipeline-rollback, pipeline-promote, pipeline-recover-production, cloud-services-stage, cloud-services-promote, cloud-services-production]
       database_window:
         description: Existing reviewed database migration window; used only by production-migrate-database
         type: string
@@ -37,7 +37,7 @@ on:
         type: string
         required: false
       pipeline_run:
-        description: Staging run to roll back or promote, including cloud-services-promote
+        description: Staging run to roll back or promote (including cloud-services-promote), or the failed production run pipeline-recover-production re-verifies
         type: string
         required: false
       cloud_stage_attempt:
@@ -252,7 +252,7 @@ jobs:
 
 
   pipeline:
-    if: (github.repository_id == '1427517699' && (github.repository_owner_id == '183887963' || github.repository_owner_id == '359279274')) && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_run' && (github.actor_id == '183887963' || (github.actor_id == '118344674' && github.actor == 'github-merge-queue[bot]' && (github.triggering_actor == 'github-merge-queue[bot]' || github.triggering_actor == 'alexj11324')) || (github.actor_id == '37929162' && github.actor == 'mergify[bot]' && (github.triggering_actor == 'mergify[bot]' || github.triggering_actor == 'alexj11324'))) && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.id == github.event.repository.id) || (github.event_name == 'workflow_dispatch' && (inputs.phase == 'pipeline-stage' || inputs.phase == 'pipeline-rollback') && (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor))))
+    if: (github.repository_id == '1427517699' && (github.repository_owner_id == '183887963' || github.repository_owner_id == '359279274')) && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_run' && (github.actor_id == '183887963' || (github.actor_id == '118344674' && github.actor == 'github-merge-queue[bot]' && (github.triggering_actor == 'github-merge-queue[bot]' || github.triggering_actor == 'alexj11324')) || (github.actor_id == '37929162' && github.actor == 'mergify[bot]' && (github.triggering_actor == 'mergify[bot]' || github.triggering_actor == 'alexj11324'))) && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.id == github.event.repository.id) || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.id == github.event.repository.id && (contains(fromJSON('["183887963","158243242","359292689"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]","mikka-aspectly-labs[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]","mikka-aspectly-labs[bot]"]'), github.triggering_actor))) || (github.event_name == 'workflow_dispatch' && (inputs.phase == 'pipeline-stage' || inputs.phase == 'pipeline-rollback') && (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor))))
     runs-on: ubuntu-latest
     environment: cloudflare-runtime-release
     timeout-minutes: 45
@@ -267,6 +267,7 @@ jobs:
       operations: ${{ steps.select.outputs.operations }}
       artifact: ${{ steps.report.outputs.artifact-id }}
       production-enabled: ${{ steps.policy.outputs.enabled }}
+      release-intent: ${{ steps.select.outputs.release-intent }}
     env:
       MIKKA_DEPLOYMENT_PHASE: ${{ github.event_name == 'workflow_run' && 'pipeline-stage' || inputs.phase }}
       MIKKA_STAGING_FAILURE_DRILL: ${{ github.event_name == 'workflow_dispatch' && inputs.staging_failure_drill == 'route-404' && 'route-404' || '' }}
@@ -396,18 +397,24 @@ jobs:
           persist-credentials: false
       # The one switch: deploy-pipeline.json autoProduction in private operations main. Only an exact
       # `true` promotes automatically; `false` (manual) or an unreadable policy leaves production to an
-      # owner dispatch of pipeline-promote. Staging continues either way.
+      # owner dispatch of pipeline-promote. Staging continues either way. A promoter's one-button release
+      # (a `Release main to production` rebuild, decision 2026-12-01-1500) opens it for this run only, with
+      # a readable policy; the production job re-checks the intent against the private promoters.
       - name: Read the reviewed production enablement policy
         if: steps.select.outputs.status == 'selected'
         id: policy
         working-directory: operations
+        env:
+          RELEASE_INTENT: ${{ steps.select.outputs.release-intent }}
         run: |
           node --input-type=module <<'JS'
           import {readFile, appendFile} from 'node:fs/promises'
           let enabled = false
           try {
             const policy = JSON.parse(await readFile('docs/operations/releases/deploy-pipeline.json', 'utf8'))
-            enabled = policy?.version === 1 && policy.autoProduction === true
+            const release = process.env.RELEASE_INTENT === 'production'
+            enabled = policy?.version === 1 && typeof policy.autoProduction === 'boolean' && (policy.autoProduction === true || release)
+            if (release && enabled) console.log('::notice title=One-button release::A promoter asked for production; it is promoted after staging, through every production gate.')
             if (!enabled) console.log('::notice title=Production promotion is manual::autoProduction is not true; production waits for an owner dispatch of pipeline-promote.')
           } catch {
             console.log('::warning title=Production policy unreadable::Automatic production promotion stays off; staging continues.')
@@ -516,7 +523,7 @@ jobs:
   pipeline-production:
     needs: [pipeline, pipeline-record]
     if: >-
-      !cancelled() && ((github.event_name == 'workflow_run' && github.actor_id != '37929162' && github.event.workflow_run.actor.id != 37929162 && needs.pipeline.result == 'success' && needs.pipeline-record.result == 'success' && needs.pipeline.outputs.production-enabled == 'true') || (github.event_name == 'workflow_dispatch' && inputs.phase == 'pipeline-promote' && github.repository_id == '1427517699' && (github.repository_owner_id == '183887963' || github.repository_owner_id == '359279274') && github.ref == 'refs/heads/main' && (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor))))
+      !cancelled() && ((github.event_name == 'workflow_run' && github.actor_id != '37929162' && github.event.workflow_run.actor.id != 37929162 && github.actor_id != '359292689' && github.triggering_actor != 'mikka-aspectly-labs[bot]' && needs.pipeline.result == 'success' && needs.pipeline-record.result == 'success' && needs.pipeline.outputs.production-enabled == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.phase == 'pipeline-promote' || inputs.phase == 'pipeline-recover-production') && github.repository_id == '1427517699' && (github.repository_owner_id == '183887963' || github.repository_owner_id == '359279274') && github.ref == 'refs/heads/main' && (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor))))
     runs-on: ubuntu-latest
     environment: cloudflare-runtime-release
     timeout-minutes: 45
@@ -532,7 +539,9 @@ jobs:
       operations: ${{ steps.select.outputs.operations }}
       artifact: ${{ steps.report.outputs.artifact-id }}
     env:
-      MIKKA_DEPLOYMENT_PHASE: pipeline-promote
+      # pipeline-recover-production: read-only re-verification of the production baseline a failed promotion
+      # restored (pipeline-inputs.mjs selectRecovery); same job, gates and receipts as pipeline-promote.
+      MIKKA_DEPLOYMENT_PHASE: ${{ github.event_name == 'workflow_dispatch' && inputs.phase == 'pipeline-recover-production' && 'pipeline-recover-production' || 'pipeline-promote' }}
       MIKKA_CF_STAGING_OPERATOR: public-github-actions
       CLOUDFLARE_ACCOUNT_ID: d8f6630c7869111a5139bc5ed4d24ace
     steps:
@@ -755,3 +764,27 @@ jobs:
           PIPELINE_TARGET: production
           PIPELINE_SOURCE: ${{ needs.pipeline-production.outputs.source || github.event.workflow_run.head_sha || github.sha }}
         run: node scripts/release/pipeline-record.mjs
+
+  # One-button release (decision 2026-12-01-1500): one summary of a promoter's `Release main to production` run,
+  # read-only, including what production serves now. It never changes the run's outcome.
+  release-summary:
+    needs: [pipeline, pipeline-production]
+    if: always() && !cancelled() && github.event_name == 'workflow_run' && needs.pipeline.outputs.release-intent == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Summarize the release
+        continue-on-error: true
+        env:
+          RELEASE_SOURCE: ${{ needs.pipeline-production.outputs.source || needs.pipeline.outputs.source }}
+          STAGING_RESULT: ${{ needs.pipeline.result }}
+          PRODUCTION_RESULT: ${{ needs.pipeline-production.result }}
+          PRODUCTION_SELECTED: ${{ needs.pipeline-production.outputs.selected }}
+        run: node scripts/release/release-summary.mjs
