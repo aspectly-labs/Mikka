@@ -147,8 +147,43 @@ test('billing totals include completed days once after rollover', async () => {
   })
   assert.deepEqual(queries, [
     { granularity: 'hourly', from: '2026-12-01T01:30:00.000Z', to: collectedAt },
-    { granularity: 'daily', from: '2026-12-01T00:00:00.000Z', to: collectedAt },
+    { granularity: 'daily', from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' },
   ])
+  assert.equal(report.status, 'ok')
+  assert.equal(report.neon.todayBytes, 19)
+  assert.equal(report.neon.periodBytes, 119)
+})
+
+test('daily Neon usage includes the first partial day of a period spanning two months', async () => {
+  const periodStart = '2026-11-30T10:00:00Z'
+  const rawWithBucket = (start, end, bytes) => {
+    const raw = usage(bytes)
+    const [period] = raw.projects[0].periods
+    period.period_start = periodStart
+    period.consumption[0].timeframe_start = start
+    period.consumption[0].timeframe_end = end
+    return raw
+  }
+  const dayStart = '2026-12-01T00:00:00.000Z'
+  let dailyRange
+  const report = await run({
+    now: Date.parse('2026-12-01T06:35:00Z'),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const query = new URL(url).searchParams
+      if (query.get('granularity') === 'hourly') {
+        return Response.json(rawWithBucket('2026-12-01T05:00:00Z', '2026-12-01T06:00:00Z', 19))
+      }
+      const from = query.get('from'), to = query.get('to')
+      dailyRange = { from, to }
+      const roundedEnd = new Date(to).setUTCHours(0, 0, 0, 0)
+      if (Date.parse(from) >= roundedEnd) return new Response(null, { status: 400 })
+      return Response.json(rawWithBucket('2026-11-30T00:00:00Z', dayStart, 100))
+    },
+  })
+  assert.deepEqual(report.reasons, [])
+  assert.deepEqual(dailyRange, { from: '2026-11-30T00:00:00.000Z', to: dayStart })
   assert.equal(report.status, 'ok')
   assert.equal(report.neon.todayBytes, 19)
   assert.equal(report.neon.periodBytes, 119)

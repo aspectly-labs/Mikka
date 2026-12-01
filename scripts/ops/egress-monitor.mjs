@@ -108,23 +108,23 @@ export async function run({ neonToken, now = Date.now(), fetchImpl = fetch, prov
   }
   try {
     if (!neonToken) fail('neon_token_unavailable')
-    const usage = async (from, granularity) => {
-      const q = new URLSearchParams({org_id: NEON_ORG, project_ids: NEON_PROJECT, from: iso(from), to: iso(now), granularity, metrics: 'public_network_transfer_bytes'})
+    const usage = async (from, to, granularity) => {
+      const q = new URLSearchParams({org_id: NEON_ORG, project_ids: NEON_PROJECT, from: iso(from), to: iso(to), granularity, metrics: 'public_network_transfer_bytes'})
       const response = await fetchImpl(`https://console.neon.tech/api/v2/consumption_history/v2/projects?${q}`, {
         headers: {authorization: `Bearer ${neonToken}`}, redirect: 'error', signal: AbortSignal.timeout(15_000) })
       if (!response.ok) fail('neon_usage_unavailable')
       return response.json()
     }
-    const monthStart = new Date(now); monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0)
-    const recent = neonUsage(await usage(now - 24 * 3_600_000, 'hourly'), now, { allowBillingRollover: true })
+    const recent = neonUsage(await usage(now - 24 * 3_600_000, now, 'hourly'), now, { allowBillingRollover: true })
     const dayStart = new Date(now).setUTCHours(0, 0, 0, 0)
+    const periodDayStart = new Date(recent.periodStart).setUTCHours(0, 0, 0, 0)
     let periodBytes = recent.todayBytes
-    // Neon rounds daily `to` down to midnight. Only query when completed
-    // days exist in the active period, so the range cannot collapse to zero.
-    if (!recent.billingPeriodPending && Date.parse(recent.periodStart) < dayStart) {
-      const month = neonUsage(await usage(monthStart.getTime(), 'daily'), now)
-      if (month.periodStart !== recent.periodStart) fail('neon_billing_period_changed')
-      periodBytes = month.periodBytes + recent.todayBytes
+    // Neon's first daily bucket can start at midnight on a partial billing day.
+    // The hourly feed supplies today's bytes, so the daily range ends at midnight.
+    if (!recent.billingPeriodPending && periodDayStart < dayStart) {
+      const daily = neonUsage(await usage(periodDayStart, dayStart, 'daily'), now)
+      if (daily.periodStart !== recent.periodStart) fail('neon_billing_period_changed')
+      periodBytes = daily.periodBytes + recent.todayBytes
     }
     report.neon = { ...recent, periodBytes, latestHourBytes: recent.latestBucketBytes }
     if (report.neon.stale) report.reasons.push('neon_usage_stale')
