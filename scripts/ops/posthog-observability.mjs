@@ -93,7 +93,7 @@ export const INSIGHTS = [
     query: { ...hogql(sql('decision-diagnostic'), { dateFrom: '-7d', display: 'ActionsTable' }), tableSettings: { pinnedColumns: ['hour_utc'] } } },
   // Alert-only insights: not on this dashboard (the heartbeat sits on the monitoring dashboard).
   { key: 'heartbeat', shortId: 'r8wuvlUx', name: 'Mikka monitoring heartbeat', tags: ['database-egress', 'operations'],
-    description: 'Latest snapshot within one hour must be healthy and contain supplier hour/day fields. Missing or failed collection returns unhealthy.',
+    description: 'Latest snapshot within one hour must be healthy and contain supplier usage. During billing rollover a fresh closed-period hour can establish collection health while budget data is pending.',
     query: hogql(sql('heartbeat'), single) },
   { key: 'alert-source-anomaly', shortId: 'k3M88Rs8', name: '[1324] Mikka 来源数据库小时异常', tags: ['mikka', 'issue-1324', 'observability', 'source-alerts'],
     description: 'DB queries/JSON bytes > max(3×7d median, 2,000 queries/10MB), with 24 comparable route hours. An observed count or a finite known-weight lower bound can prove a query breach. Byte checks require complete weights and ≥95% weighted byte coverage. An incomplete or nonfinite estimate cannot establish a clear hour. Attribution uses the same request.',

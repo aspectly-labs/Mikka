@@ -59,6 +59,66 @@ test('minute-cron provider fallback never requires Vercel privileges or invents 
   assert.equal(payload.batch[0].properties.latest_hour_bytes,undefined)
 })
 
+test('billing rollover keeps a fresh heartbeat while the new period is pending', async () => {
+  const midnight = '2026-12-01T00:00:00Z'
+  const raw = usage(4072707)
+  const [closed] = raw.projects[0].periods
+  closed.period_end = midnight
+  closed.consumption[0].timeframe_start = '2026-11-30T23:00:00Z'
+  closed.consumption[0].timeframe_end = midnight
+  const queries = []
+  const collect = (at) => run({
+    now: Date.parse(at),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const granularity = new URL(url).searchParams.get('granularity')
+      queries.push(granularity)
+      return granularity === 'daily' ? new Response(null, { status: 400 }) : Response.json(raw)
+    },
+  })
+  const pending = await collect('2026-12-01T00:35:00Z')
+  assert.deepEqual(queries, ['hourly'])
+  assert.equal(pending.status, 'ok')
+  let properties
+  await publish(pending, 'public-ingestion-key', async (_url, options) => {
+    properties = JSON.parse(options.body).batch[0].properties
+    return Response.json({})
+  })
+  assert.equal(properties.collection_healthy, 1)
+  assert.equal(properties.provider_healthy, 1)
+  assert.equal(properties.billing_period_pending, 1)
+  assert.equal(properties.latest_hour_bytes, 4072707)
+  assert.equal(properties.latest_hour_end, '2026-12-01T00:00:00.000Z')
+  for (const key of ['daily_budget_ratio', 'monthly_budget_ratio', 'today_bytes', 'period_bytes']) {
+    assert.equal(properties[key], undefined)
+  }
+
+  const late = await collect('2026-12-01T03:00:01Z')
+  assert.equal(late.status, 'insufficient')
+  closed.consumption[0].timeframe_start = '2026-11-30T20:00:00Z'
+  closed.consumption[0].timeframe_end = '2026-11-30T21:00:00Z'
+  const stale = await collect('2026-12-01T00:35:00Z')
+  assert.deepEqual(stale.reasons, ['neon_usage_stale'])
+  raw.projects[0].periods.push({
+    period_start: midnight,
+    period_plan: 'launch',
+    consumption: [],
+  })
+  const empty = await collect('2026-12-01T00:35:00Z')
+  assert.deepEqual(empty.reasons, ['neon_usage_stale'])
+  raw.projects[0].periods[1].consumption.push({
+    timeframe_start: midnight,
+    timeframe_end: '2026-12-01T01:00:00Z',
+    metrics: [{ metric_name: 'public_network_transfer_bytes', value: 19 }],
+  })
+  const current = await collect('2026-12-01T01:30:00Z')
+  assert.equal(current.status, 'ok')
+  assert.equal(current.neon.periodBytes, 19)
+  assert.equal(current.neon.todayBytes, 19)
+  assert.deepEqual(queries, Array(5).fill('hourly'))
+})
+
 test('large-result census and random small samples retain separate inclusion weights',()=>{
   const common={msg:'db_sample',timestamp:new Date(now-1000).toISOString(),statement:'abc123def456',route:'/actions/coordinator/poll',rows:1}
   const events=[{deploymentId:'dpl_test',environment:'production',message:[
