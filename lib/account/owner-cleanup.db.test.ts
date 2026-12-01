@@ -136,7 +136,7 @@ test('account cleanup calls only owner-scoped adapters and retains unresolved ex
     assert.ok(killed.every(([, apiKey]) => apiKey === personalKey))
     // Without one it never can: the deletion still completes (each machine is logged as sandbox_kill_abandoned).
     await legacyAccount('external-e2b-owner')
-    assert.deepEqual(killed, [])
+    assert.equal(killed.length, 0)
   })
   await t.test('a live plan is cancelled while its workspace row still exists, and a cancel that cannot be confirmed aborts the deletion', async () => {
     // Stripe is the only party that can stop the charge, and the Customer Portal that could

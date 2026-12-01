@@ -84,7 +84,7 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     const { retrySandboxKills } = await import('./workspace-teardown')
     kills.length = 0
     assert.deepEqual(await retrySandboxKills(database), { killed: 0, pending: 0 }, 'the cron sweep leaves it until its wait is over')
-    assert.deepEqual(kills, [])
+    assert.equal(kills.length, 0)
     assert.deepEqual(await retrySandboxKills(database, { ownerId: member }), { killed: 0, pending: 1 }, 'still failing: the row stays')
     const [twice] = (await database.query('SELECT attempts,"nextAttemptAt"-"lastAttemptAt" wait FROM sandbox_kill_retries WHERE "sandboxId"=$1', [theirs.thread])).rows
     assert.equal(twice.attempts, 2)
@@ -178,7 +178,7 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     assert.deepEqual(asked, [undefined, 'page-2'], 'every page is read')
     assert.deepEqual(report?.orphans, [orphan], 'known machines, sandboxes too new to be recorded and other applications are not orphans')
     assert.ok(report?.stuck.includes(stuck))
-    assert.deepEqual(kills, [], 'a report never kills')
+    assert.equal(kills.length, 0, 'a report never kills')
     assert.deepEqual(await retries([stuck]), [stuck])
     await database.query('DELETE FROM sandbox_kill_retries WHERE "sandboxId"=$1', [stuck])
   })

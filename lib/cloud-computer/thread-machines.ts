@@ -363,7 +363,8 @@ export const threadMachineProvider = {
     if (!use.teardown) { await Sandbox.kill(sandboxId, await options(ownerId, sandboxId)); return }
     const { e2bTeardownAccount } = await import('@/lib/secrets/e2b-resource')
     const account = await e2bTeardownAccount(ownerId, 'sandbox', sandboxId)
-    await Sandbox.kill(sandboxId, { apiKey: account.apiKey, proxy: readEnv('HTTPS_PROXY') ?? readEnv('https_proxy') })
+    const killOptions = { apiKey: account.apiKey, proxy: readEnv('HTTPS_PROXY') ?? readEnv('https_proxy') }
+    await Sandbox.kill(sandboxId, killOptions)
     return account.keyId
   },
 }

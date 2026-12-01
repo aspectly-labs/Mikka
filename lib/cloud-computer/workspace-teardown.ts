@@ -27,7 +27,7 @@ const NEXT_ATTEMPT_SQL = `now() + least(interval '1 minute' * power(2, least(att
  * kill that cannot go through is seen, not retried in silence. Never throws.
  */
 async function attempt(database: Pick<Pool, 'query'>, kill: KillSandbox, row: Pending) {
-  let keyId: string | void
+  let keyId: string | void = undefined
   try { keyId = await kill(row.ownerId, row.sandboxId) }
   catch (error) {
     if (!sandboxGone(error)) {
