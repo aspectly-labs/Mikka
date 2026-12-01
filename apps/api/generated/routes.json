@@ -49,7 +49,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "3e5a45a724df16ba2ff69d96d5c5fd4a3b31c0948818856a59a917a4b3cb9276"
+      "sourceHash": "baac53fc30b9611b8b34c9b2beba3f5b43908979680868b81790cf101fe558f3"
     },
     {
       "path": "/mikka/api/agent",
@@ -2320,7 +2320,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "f467af83894b31e63e62f3974b1585b0e7eb08cdeb82331192da64d1f2d1fe87"
+      "sourceHash": "dee4ab9aeb63bfffb47be2c8731d972c0272cdf48275357415cedb3218eb522c"
     },
     {
       "path": "/mikka/api/organizations/deleted",

@@ -15,7 +15,7 @@ on:
       action:
         description: Action validated by the selected private operator
         type: choice
-        options: [verify, inspect, enable, disable, remove, authorize, prepare, read, deliver, release, rollback, inspect-legacy, release-legacy, rollback-legacy, cleanup-legacy, run, deploy, provision]
+        options: [verify, inspect, enable, disable, remove, authorize, prepare, read, deliver, release, rollback, inspect-legacy, release-legacy, rollback-legacy, cleanup-legacy, run, deploy, deploy-hosted-ui-ci, provision]
         default: verify
         required: true
       target:

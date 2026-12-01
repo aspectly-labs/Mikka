@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isE2eTarget, E2E_DB_RULE } from '../tests/helpers/e2e-target.mjs'
 
 export const REQUIRED_SUITES = [
+  { marker: 'scripts/fixtures/seed.mjs', file: 'scripts/fixtures/seed.db.test.mjs', script: 'test:fixtures-db' },
   { marker: 'lib/github/official-relay-store.ts', file: 'tests/official-github-relay.db.test.ts', script: 'test:github-connections-db' },
   { marker: 'lib/slack/installation-store.ts', file: 'tests/slack-installation.db.test.ts', script: 'test:slack-installation-db' },
   { marker: 'lib/coding-workspace/review-authority.ts', file: 'lib/coding-workspace/review-authority.db.test.ts', script: 'test:coding-workspace-db' },
@@ -63,6 +64,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/cloud-services/store.ts', file: 'lib/cloud-services/client.db.test.ts', script: 'test:cloud-services-db' },
   { marker: 'lib/drive/store.ts', file: 'lib/drive/store.db.test.ts', script: 'test:drive-db' },
   { marker: 'lib/interop/principal.ts', file: 'lib/interop/interop.db.test.ts', script: 'test:interop-db' },
+  { marker: 'lib/interop/http.ts', file: 'lib/interop/enterprise-principal.db.test.ts', script: 'test:interop-db' },
   { marker: 'lib/coding-workspace/requests.ts', file: 'lib/coding-workspace/files.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'app/api/runs/[runId]/workspace/files/route.ts', file: 'lib/coding-workspace/http-daemon.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'packages/daemon/src/main.ts', file: 'lib/coding-workspace/http-daemon.db.test.ts', script: 'test:coding-workspace-db' },
