@@ -4956,7 +4956,7 @@
           "blocked": "受阻",
           "queued": "排队中",
           "todo": "待办",
-          "waiting": "等你处理",
+          "waiting": "等待你",
           "done": "完成",
           "failed": "失败"
         },
@@ -5110,7 +5110,7 @@
         },
         "discuss": "讨论",
         "agent": {
-          "waiting": "等你处理",
+          "waiting": "等待你",
           "running": "Agent 运行中",
           "blocked": "Agent 出错"
         },
@@ -5518,7 +5518,7 @@
     "profileMark": {
       "state": {
         "working": "运行中",
-        "needs-you": "等你处理",
+        "needs-you": "等待你",
         "failed": "失败",
         "idle": "空闲"
       }
@@ -7954,7 +7954,7 @@
     },
     "agentMark": {
       "working": "Agent 运行中",
-      "waiting": "等你处理",
+      "waiting": "等待你",
       "error": "Agent 出错"
     },
     "scope": {
@@ -9804,7 +9804,7 @@
       "queued": "排队中",
       "blocked": "受阻",
       "failed": "失败",
-      "waiting": "等你处理"
+      "waiting": "等待你"
     },
     "selectText": "选择文本",
     "approved": "已批准",
@@ -10161,7 +10161,7 @@
     "until": "提醒时间",
     "answer": "写下你的回答…",
     "more": "加载更多",
-    "waitingOnYou": "等你处理",
+    "waitingOnYou": "等待你",
     "needsReview": "等你审阅",
     "invalidTime": "请选择未来的时间。",
     "snoozed": "稍后处理",
@@ -10176,7 +10176,7 @@
     "suggestion": "建议",
     "emptyPending": "没有待处理的条目",
     "handOver": "交给 Coordinator",
-    "open": "待处理",
+    "open": "等待你",
     "handle": "去处理",
     "markAllRead": "全部标为已读",
     "customTime": "自定义时间"
@@ -10204,7 +10204,7 @@
     "file": "文件",
     "back": "Artifact",
     "archiveFolder": "归档文件夹",
-    "archivedFolders": "已归档的个人文件夹",
+    "archivedFolders": "已归档",
     "create": "创建",
     "fileVersion": "版本 {seq} · {date}",
     "folderNameTaken": "已有同名文件夹，请换一个名称。",
@@ -10220,7 +10220,7 @@
     "upload": "上传文件",
     "personalFolder": "我的文件 · {name}",
     "loadError": "无法加载个人文件。",
-    "activeFolders": "在用文件夹",
+    "activeFolders": "在用",
     "fileHistoryAction": "文件版本历史",
     "currentVersion": "当前版本",
     "restore": "恢复版本",
@@ -11412,7 +11412,7 @@
     "tabThreads": "线程",
     "tabTasks": "任务",
     "tabProjects": "项目",
-    "tabPulls": "拉取请求",
+    "tabPulls": "PR",
     "tabInbox": "收件箱",
     "tabPlugins": "插件",
     "tabAutomations": "自动化",
@@ -11455,7 +11455,7 @@
     "deleteView": "删除视图 {name}",
     "bulkError": "部分线程未能更新，请重试。",
     "loading": "正在加载线程…",
-    "waiting": "待处理",
+    "waiting": "等待你",
     "search": "搜索线程",
     "retry": "重试",
     "viewAll": "查看全部",
@@ -11483,13 +11483,13 @@
     "automationUnknown": "这个自动化",
     "emptyTitle": "还没有线程",
     "archiveOff": "关闭",
-    "activeGroup": "进行中与等待回复",
+    "activeGroup": "进行中与等待你",
     "recentGroup": "最近线程"
   },
   "ThreadReferences": {
     "empty": "没有匹配的引用",
     "task": "任务",
-    "pr": "拉取请求",
+    "pr": "PR",
     "references": "引用",
     "error": "引用加载失败",
     "searching": "正在搜索…",
@@ -11499,7 +11499,7 @@
     "commands": "命令",
     "tasks": "任务",
     "threads": "线程",
-    "pullRequests": "拉取请求",
+    "pullRequests": "PR",
     "broken": "已删除或无权查看"
   },
   "HostedPlugins": {
@@ -11824,7 +11824,7 @@
     "title": "子 Agent",
     "status": {
       "working": "运行中",
-      "needs-you": "等你",
+      "needs-you": "等待你",
       "done": "完成",
       "failed": "失败",
       "queued": "排队"
@@ -11934,7 +11934,7 @@
         "description": "查看这个线程改了哪些文件"
       },
       "pullRequests": {
-        "title": "拉取请求",
+        "title": "PR",
         "description": "这个线程开出的拉取请求"
       },
       "tasks": {
