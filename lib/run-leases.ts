@@ -440,7 +440,7 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
   const { PaidResourceError } = await import('./abuse/policy')
   const noMachine = await noMachineCard()
   const failed = await db.transaction(async tx => {
-    const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, actor.userId),
+    const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, actor.userId), isNull(agentRuns.deletedAt),
       sql`EXISTS(SELECT 1 FROM computer_run_bindings b WHERE b."runId"=${agentRuns.id} AND b."ownerId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId})`)).for('update')
     // A worker claim or an explicit stop owns its outcome. A failed lifecycle
     // enqueue must not turn either one into a new failure or clean its VM.
@@ -470,7 +470,8 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
         : error instanceof TaskWorkspaceArchiveUnavailable ? TaskWorkspaceArchiveUnavailable.code
         : error instanceof TaskComputeUnavailable && run.agentDefinition?.taskCompute?.provider === error.provider
           ? taskProviderUnavailableMessage(error.provider) : DEVICE_STAYED_OFFLINE), finishedAt: now, updatedAt: now })
-      .where(eq(agentRuns.id, runId)).returning()
+      .where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
+    if (!ended) return null
     const event = runFinishedEvent({ ...ended, stopReason: 'device_lost', report: null })
     await recordTerminalEvent(tx, { ...event, payload: { ...event.payload, noMachine } })
     // The terminal row changed even when its durable completion event already exists.
