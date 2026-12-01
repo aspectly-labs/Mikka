@@ -572,8 +572,12 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
   const taskIds: string[] = [], workspaceIds: string[] = [], artifactIds: string[] = [], captureIds: string[] = [], runIds: string[] = []
   const factoryIds: string[] = [], sourceEvents: string[] = [], operationIds: string[] = [], mailboxIds: string[] = []
   const removedObjects: string[] = []
+  const unretainedOperation = randomUUID()
   t.after(async () => {
     await scope.run(async () => {
+      // This account and its restore guard belong only to this fixture.
+      await pool.query(`DELETE FROM account_deletion_guards guard USING account_deletion_jobs job
+        WHERE guard."subjectId"=$1 AND guard."jobId"=job.id AND job."subjectUserId"=$1`, [subject])
       await pool.query('DELETE FROM factory_tasks WHERE id=ANY($1::uuid[])', [factoryIds])
       await pool.query('DELETE FROM artifacts WHERE id=ANY($1::uuid[])', [artifactIds])
       await pool.query('DELETE FROM run_messages WHERE "runId"=ANY($1::uuid[])', [runIds])
@@ -581,13 +585,14 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
       await pool.query('DELETE FROM coordinator_events WHERE id=ANY($1::uuid[])', [sourceEvents])
       await pool.query('DELETE FROM bots WHERE id=ANY($1::uuid[])', [[sharedBot, personalBot, coordinator]])
       await pool.query('DELETE FROM agents WHERE id=$1', [agent])
-      await pool.query('DELETE FROM operation_ledger WHERE "operationId"=ANY($1::uuid[])', [operationIds])
+      await pool.query('DELETE FROM operation_ledger WHERE "operationId"=ANY($1::uuid[]) AND "ownerId"=$2', [[...operationIds, unretainedOperation], subject])
       for (const table of ['issue_documents', 'issue_versions', 'issue_members']) await pool.query('DELETE FROM ' + table + ' WHERE "issueId"=ANY($1::uuid[])', [taskIds])
       await pool.query('DELETE FROM issues WHERE id=ANY($1::uuid[])', [taskIds])
       for (const table of ['hosted_usage', 'workspace_credit_grants', 'workspace_audit_events']) await pool.query('DELETE FROM ' + table + ' WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
       await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=ANY($1::uuid[])', [workspaceIds])
       await pool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [workspaceIds])
       await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [[subject, peer]])
+      await pool.query('DELETE FROM account_deletion_jobs WHERE "subjectUserId"=$1', [subject])
     })
     await scope.close()
   })
@@ -705,6 +710,11 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
         [id, subject, 'personal:' + subject, binding, randomUUID(), status, status === 'reserved' ? null : randomUUID(), status === 'reserved' ? null : runId,
           status === 'succeeded' ? { providerObjectId: 'fixture-result', evidenceDigest: 'c'.repeat(64) } : null, status === 'reserved' ? null : new Date()])
     }
+    const personalScope = 'personal:' + subject
+    const unretainedBinding = { operationId: unretainedOperation, ownerId: subject, workspaceId: personalScope, provider: 'fixture', accountId: 'fixture',
+      action: 'send_slack_message', target: 'fixture', executionRunId: byName('personal-no-bot').id, approvalId: unretainedOperation, proposalDigest: 'a'.repeat(64), payloadDigest: 'b'.repeat(64) }
+    await pool.query('INSERT INTO operation_ledger("operationId","ownerId","workspaceId",binding,"idempotencyKey") VALUES($1,$2,$3,$4,$5)',
+      [unretainedOperation, subject, personalScope, unretainedBinding, randomUUID()])
     await pool.query("INSERT INTO hosted_usage(id,\"workspaceId\",model,state,\"costMicroUsd\",\"settledAt\") VALUES($1,$2,'fixture','settled',23,now())", [randomUUID(), shared])
     await pool.query("INSERT INTO workspace_credit_grants(id,\"workspaceId\",bucket,points,reason,\"externalId\") VALUES($1,$2,'plan',5,'fixture',$3)", [randomUUID(), shared, randomUUID()])
     await pool.query("INSERT INTO workspace_audit_events(id,\"workspaceId\",\"actorType\",\"actorId\",\"actorName\",action,category) VALUES($1,$2,'user',$3,'Fixture author','billing.credit_granted','billing')", [randomUUID(), shared, subject])
@@ -753,6 +763,9 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
     assert.deepEqual(await rows('factory_publications', 'id', [completedFactory.publicationId]), publishedFactory)
     assert.deepEqual(await rows('factory_tasks', 'id', [completedFactory.id]), completedTask, 'completed Factory outcome is historical evidence')
     assert.deepEqual(await rows('operation_ledger', 'operationId', operationIds), retainedOperations, 'the ledger retains the last observed result without inventing a new outcome')
+    assert.deepEqual(await rows('operation_ledger', 'operationId', [unretainedOperation]), [], 'the account consumer deletes its unretained personal operation')
+    await assert.rejects(pool.query('DELETE FROM operation_ledger WHERE "operationId"=$1', [operationIds[0]]),
+      { code: '55000', message: 'account_deletion_pending' }, 'ordinary writers cannot delete retained personal operations')
     const activeRun = (await pool.query('SELECT status,"leaseExpiresAt","stopRequestedAt","finishedAt" FROM agent_runs WHERE id=$1', [byName('shared-active').id])).rows[0]
     assert.equal(activeRun.status, 'stopped'); assert.equal(activeRun.leaseExpiresAt, null); assert.ok(activeRun.stopRequestedAt); assert.ok(activeRun.finishedAt)
     assert.deepEqual((await pool.query('SELECT status,"pushApproved","leaseToken","leaseExpiresAt","errorCode" FROM run_publications WHERE "runId"=$1', [byName('shared-active').id])).rows,
