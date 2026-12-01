@@ -328,6 +328,7 @@ interface WorkspaceDeletionJob {
 }
 
 type WorkspaceDeletionCounts = WorkspaceDeletion['deleted']
+type WorkspaceDeletionAppCounts = Awaited<ReturnType<typeof deleteAppData>>
 type Queryable = Pick<PoolClient, 'query'>
 
 export class WorkspaceDeletionBusy extends Error {
@@ -428,7 +429,7 @@ async function prepareWorkspaceDeletion(job: WorkspaceDeletionJob) {
 }
 
 /** APP row deletion and its original count receipt are one application-database commit. */
-async function deleteWorkspaceApplicationData(job: WorkspaceDeletionJob, lease: PoolClient): Promise<Pick<WorkspaceDeletionCounts, 'bots' | 'threads' | 'tasks'>> {
+async function deleteWorkspaceApplicationData(job: WorkspaceDeletionJob, lease: PoolClient): Promise<WorkspaceDeletionAppCounts> {
   let reviewIds: string[] = []
   try {
     reviewIds = await markReviewSessionsRevoked(lease, { workspaceId: job.workspaceId }, 'membership_changed')
@@ -442,7 +443,7 @@ async function deleteWorkspaceApplicationData(job: WorkspaceDeletionJob, lease: 
 }
 
 /** Workspace row deletion writes the four original counts onto the barrier receipt in the same commit. */
-async function deleteWorkspaceScope(job: WorkspaceDeletionJob, app: Pick<WorkspaceDeletionCounts, 'bots' | 'threads' | 'tasks'>): Promise<WorkspaceDeletionCounts> {
+async function deleteWorkspaceScope(job: WorkspaceDeletionJob, app: WorkspaceDeletionAppCounts): Promise<WorkspaceDeletionCounts> {
   const receipt = (await workspacePool.query<{ deletedCounts: WorkspaceDeletionCounts | null; committedAt: Date | null }>(
     'SELECT "deletedCounts","committedAt" FROM account_deletion_workspace_guards WHERE "workspaceId"=$1 AND "jobId"=$2', [job.workspaceId, job.id])).rows[0]
   if (receipt?.committedAt && receipt.deletedCounts) return receipt.deletedCounts
@@ -538,7 +539,7 @@ export async function resumeWorkspaceDeletion(id: string): Promise<WorkspaceDele
     }
     if (job.stage === 'main_deleted') {
       assertHeld()
-      const counts = await deleteWorkspaceScope(job, job.deletedCounts as Pick<WorkspaceDeletionCounts, 'bots' | 'threads' | 'tasks'>)
+      const counts = await deleteWorkspaceScope(job, job.deletedCounts as WorkspaceDeletionAppCounts)
       assertHeld()
       await pool.query(`UPDATE workspace_deletion_jobs SET stage='workspace_deleted',"workspaceDeletedAt"=now(),"deletedCounts"=$2::jsonb,"nextAttemptAt"=now(),"updatedAt"=now()
         WHERE id=$1 AND stage='main_deleted'`, [id, JSON.stringify(counts)])
