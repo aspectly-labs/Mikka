@@ -1,8 +1,13 @@
+import { createHash } from 'node:crypto'
 import { nativeCall, eveResponse } from '../../tests/support/eve-acceptance.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { CASES, ORIGIN, caseDocument, caseFingerprint, domainOptions, publicFailure, reviewGuard, runDomainAcceptance, runReceipt } from './work-domain-production.mjs'
+
+// These cases select a fixture team by its admin's digest (the staging path); the default
+// temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
+process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
 
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
 const workspaceId = id(1), personalId = id(2), projectId = id(3), environmentId = id(4), botId = id(5)
@@ -119,7 +124,7 @@ function fixture({ badProject = false, badEnvironment = false, unsafeProfile = f
       const current = url.searchParams.get('workspace') ?? workspace
       return Response.json({ currentUserId: ownerId, workspace: { id: current, kind: current === workspaceId ? 'team' : 'personal' },
         choices: [{ id: personalId, kind: 'personal' }, { id: workspaceId, kind: 'team' }], role: workspaceRole,
-        members: [{ userId: adminId, email: 'alex@acme.aspectlylabs.com', role: 'admin', status: 'active' }] })
+        members: [{ userId: adminId, email: 'fixture-admin@example.invalid', role: 'admin', status: 'active' }] })
     }
     if (path === '/api/integrations/github') return Response.json({ viewerId: ownerId, connected: true,
       repositories: [{ fullName: 'alexj11324/Mikka', private: 'PRIVATE_REPOSITORY_EXTRA' }] })

@@ -21,6 +21,10 @@ import { issueEgressCapability } from '../../lib/secrets/egress-capability.ts'
 import { executeEgressRequest } from '../../lib/secrets/egress-http.ts'
 import { taskSecretEgressResponse } from '../../lib/secrets/egress-route.ts'
 
+// These cases select a fixture team by its admin's digest (the staging path); the default
+// temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
+process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
+
 const hash = value => createHash('sha256').update(value).digest('hex')
 const caseId = '11111111-1111-4111-8111-111111111111', runId = '22222222-2222-4222-8222-222222222222'
 const config = { caseId, harness: 'codex', repository: 'alexj11324/Mikka-handoff', sourceCommit: 'a'.repeat(40),
@@ -139,7 +143,7 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
   let profile, issue, bot, machineEnded = false, observed = false
   const workspace = { currentUserId: ownerId, workspace: { id: workspaceId, kind: 'team' }, role: 'member',
     choices: [{ id: workspaceId, kind: 'team' }],
-    members: [{ userId: adminId, email: 'alex@acme.aspectlylabs.com', role: 'admin', status: 'active' }] }
+    members: [{ userId: adminId, email: 'fixture-admin@example.invalid', role: 'admin', status: 'active' }] }
   const client = {
     clear() {},
     async request(path, init = {}) {
