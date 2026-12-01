@@ -82,6 +82,13 @@ passed or not; a team that cannot be deleted fails the run with
 team's admin and every production deploy failed, so the deploy path no longer
 reads data a cleanup can remove.)
 
+Production acceptance runs that sign in as the smoke account (for example the auth,
+MCP and mobile-daemon checks) select their team through
+`scripts/acceptance/team-workspace.mjs`, which does the same by default: a team named
+`Smoke run <UTC minute> <tag>` is made for the run and deleted when the run returns to
+its own workspace. A run that stops early leaves its team behind; the next run (this
+smoke runs every 15 minutes) deletes any such team older than two hours.
+
 The smoke account itself is the one fixed dependency, made once through normal
 sign-up and inbox verification. A database trigger
 (`drizzle/20261201012631_smoke_account_delete_guard.sql`) refuses deleting any
