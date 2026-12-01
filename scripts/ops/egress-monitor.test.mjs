@@ -47,8 +47,8 @@ test('provider collection uses only hourly data on the first UTC day of a billin
   assert.equal(report.neon.latestHourBytes, 700)
 })
 
-test('provider collection combines completed daily and current hourly usage after rollover day', async () => {
-  const capturedAt = Date.parse('2026-12-02T09:35:00Z')
+test('provider collection combines daily and hourly usage from a mid-month billing period', async () => {
+  const capturedAt = Date.parse('2026-12-15T09:35:00Z')
   const granularities = []
   const report = await run({ now: capturedAt, providerOnly: true, neonToken: 'fixture-private-key',
     fetchImpl: async (url) => {
@@ -57,14 +57,14 @@ test('provider collection combines completed daily and current hourly usage afte
       granularities.push(granularity)
       const daily = granularity === 'daily'
       if (daily) {
-        assert.equal(params.get('from'), '2026-12-01T00:00:00.000Z')
-        assert.equal(params.get('to'), '2026-12-02T00:00:00.000Z')
+        assert.equal(params.get('from'), '2026-12-14T00:00:00.000Z')
+        assert.equal(params.get('to'), '2026-12-15T00:00:00.000Z')
       }
       const payload = usage(daily ? 1500 : 700)
       const period = payload.projects[0].periods[0]
-      period.period_start = '2026-12-01T00:00:00Z'
-      period.consumption[0].timeframe_start = daily ? '2026-12-01T00:00:00Z' : '2026-12-02T08:00:00Z'
-      period.consumption[0].timeframe_end = daily ? '2026-12-02T00:00:00Z' : '2026-12-02T09:00:00Z'
+      period.period_start = '2026-12-14T00:00:00Z'
+      period.consumption[0].timeframe_start = daily ? '2026-12-14T00:00:00Z' : '2026-12-15T08:00:00Z'
+      period.consumption[0].timeframe_end = daily ? '2026-12-15T00:00:00Z' : '2026-12-15T09:00:00Z'
       return Response.json(payload)
     },
   })
