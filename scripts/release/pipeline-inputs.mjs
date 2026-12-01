@@ -538,6 +538,7 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   }
   for (const key of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', ...(manual ? [] : ['INPUT_STAGE_ARTIFACT'])])
     assert.match(env[key] ?? '', number, 'pipeline_promotion_input_required')
+  if (manual && env.MIKKA_DEPLOYMENT_PHASE === 'pipeline-recover-production') return selectRecovery(api, env)
   if (!manual) assert.match(env.INPUT_OPERATIONS_SOURCE ?? '', sha, 'pipeline_operations_source_required')
   let selected, stage, stageRun, operations, policy
   if (manual) ({ selected, stage, stageRun, operations, policy } = await manualStage(api, env))
@@ -600,6 +601,86 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
     await writeFile(variables.MIKKA_PRODUCTION_MANIFEST, JSON.stringify(previous.manifest, null, 2) + '\n', { mode: 0o600 })
     for (const [key, value] of Object.entries(previous.origin)) variables['MIKKA_PRODUCTION_RELEASE_' + { runId: 'RUN_ID', runAttempt: 'RUN_ATTEMPT', artifactId: 'ARTIFACT_ID' }[key]] = value
   }
+  for (const value of Object.values(variables)) assert.ok(!/[\r\n]/.test(value), 'pipeline_env_value_invalid')
+  await appendFile(env.GITHUB_ENV, Object.entries(variables).map(([key, value]) => `${key}=${value}\n`).join(''))
+  return { status: 'selected', source: selected.manifest.sourceCommit, operations, report }
+}
+
+/** The gate every promoter dispatch of the production job passes before reading evidence: never merge or
+ * Actions automation, main's own workflow file at the dispatched commit, this exact run attempt, and both
+ * its actor and whoever started this attempt listed as promoters on current private main. */
+async function promoterDispatch(api, env, phase) {
+  assert.equal(env.MIKKA_DEPLOYMENT_PHASE, phase, 'pipeline_deployment_phase_invalid')
+  assert.ok(!forbiddenDispatchers.has(String(env.GITHUB_ACTOR_ID)), 'pipeline_actor_untrusted')
+  assert.equal(env.GITHUB_WORKFLOW_REF, `${env.GITHUB_REPOSITORY}/${deployment}@refs/heads/main`, 'pipeline_workflow_ref_required')
+  assert.equal(env.GITHUB_WORKFLOW_SHA, env.GITHUB_SHA, 'pipeline_workflow_ref_required')
+  const current = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
+  assert.ok(current?.path === deployment && current.event === 'workflow_dispatch' && current.head_branch === 'main'
+    && current.head_sha === env.GITHUB_SHA && String(current.id) === env.GITHUB_RUN_ID
+    && String(current.run_attempt) === env.GITHUB_RUN_ATTEMPT && String(current.actor?.id) === String(env.GITHUB_ACTOR_ID)
+    && current.actor?.login === env.GITHUB_ACTOR && current.triggering_actor?.login === env.GITHUB_TRIGGERING_ACTOR,
+  'pipeline_run_identity_mismatch')
+  const cloud = await api('alexj11324/mikka-cloud/git/ref/heads/main')
+  assert.match(cloud.object?.sha ?? '', sha, 'pipeline_operations_sha_required')
+  if (env.INPUT_CLOUD_SOURCE) assert.equal(env.INPUT_CLOUD_SOURCE, cloud.object.sha, 'pipeline_operations_source_must_be_current_main')
+  try {
+    const policy = await readProductionPolicy(api, cloud.object.sha)
+    requirePromoters(policy, { actor: current.actor, triggeringActor: current.triggering_actor })
+    requireCommittedPromoters(policy)
+  } catch (cause) {
+    const code = /^releasePolicy:(actorNotPromoter|triggeringActorNotPromoter|noPromoters)$/.test(cause?.message) ? 'pipeline_actor_not_promoter'
+      : cause?.message === 'releasePolicy:promotersDiverged' ? 'pipeline_promoters_diverged' : 'pipeline_policy_unreadable'
+    throw new Error(code, { cause })
+  }
+  return { operations: cloud.object.sha }
+}
+
+/** Production recovery (`pipeline-recover-production`, a promoter dispatch naming `pipeline_run`): a production
+ * promotion that failed, restored every service it had planned, and whose restored-baseline check then failed
+ * leaves `rollback.status: failed`, which baselineOrigin refuses until recovered. The named run must still be
+ * the latest production writer and its summary must show exactly that. The private publisher writes nothing:
+ * it requires production to serve the baseline manifest, re-runs the same baseline verification, and only then
+ * uploads a new `deploy-production` summary with `rollback.status: passed` (baselineOrigin's recovered case).
+ * A failed recovery keeps the restored list and stays the latest writer, so it can itself be named again. */
+async function selectRecovery(api, env) {
+  const { operations } = await promoterDispatch(api, env, 'pipeline-recover-production')
+  assert.match(env.INPUT_PIPELINE_RUN ?? '', number, 'pipeline_recovery_run_required')
+  assert.notEqual(env.INPUT_PIPELINE_RUN, env.GITHUB_RUN_ID, 'pipeline_recovery_run_required')
+  const failed = await priorDeployment(api, env.GITHUB_RUN_ID, env.INPUT_PIPELINE_RUN, 'production')
+  const latest = await priorDeployment(api, env.GITHUB_RUN_ID, undefined, 'production')
+  assert.ok(latest && String(latest.run.id) === String(failed.run.id) && String(latest.run.run_attempt) === String(failed.run.run_attempt),
+    'pipeline_recovery_not_current')
+  const summary = failed.summary
+  assert.ok(summary.status === 'failed' && summary.productionPromoted === false && summary.rollback?.status === 'failed',
+    'pipeline_recovery_not_required')
+  assert.ok(summary.previousOrigin && summary.bootstrap === false, 'pipeline_recovery_baseline_required')
+  const planned = summary.changedServices
+  const restored = summary.rollback.services
+  assert.ok(Array.isArray(planned) && planned.length > 0 && Array.isArray(restored) && new Set(restored).size === restored.length
+    && JSON.stringify([...restored].sort()) === JSON.stringify([...planned].sort()), 'pipeline_recovery_restore_incomplete')
+  const selected = await historicalRelease(api, summary.origin?.runId, summary.origin?.runAttempt)
+  const previous = await historicalRelease(api, summary.previousOrigin.runId, summary.previousOrigin.runAttempt)
+  assert.ok(selected.origin.artifactId === String(summary.origin.artifactId) && selected.manifest.sourceCommit === summary.sourceCommit,
+    'pipeline_recovery_release_mismatch')
+  assert.ok(previous.origin.artifactId === String(summary.previousOrigin.artifactId)
+    && previous.manifest.sourceCommit === summary.previousSourceCommit, 'pipeline_recovery_release_mismatch')
+  const qualification = await qualificationOrigin(api)
+  const report = resolve(env.RUNNER_TEMP, 'deploy-production')
+  await mkdir(report, { recursive: true, mode: 0o700 })
+  const variables = { MIKKA_RELEASE_MANIFEST: resolve(report, 'release-manifest.json'),
+    MIKKA_RELEASE_RUN_ID: selected.origin.runId, MIKKA_RELEASE_RUN_ATTEMPT: selected.origin.runAttempt,
+    MIKKA_RELEASE_ARTIFACT_ID: selected.origin.artifactId,
+    MIKKA_CF_OPERATIONS_SHA: operations, MIKKA_CLOUD_SOURCE_SHA: operations,
+    MIKKA_OPERATIONS_CI_RUN_ID: qualification.runId, MIKKA_OPERATIONS_CI_RUN_ATTEMPT: qualification.runAttempt,
+    MIKKA_OPERATIONS_CI_ARTIFACT_ID: qualification.artifactId, MIKKA_PIPELINE_TARGET: 'production',
+    MIKKA_PRODUCTION_MANIFEST: resolve(report, 'previous-manifest.json'),
+    MIKKA_ROLLBACK_RECEIPT: resolve(env.RUNNER_TEMP, 'deploy-production-recovery.json'),
+    MIKKA_PIPELINE_RECEIPT: resolve(env.RUNNER_TEMP, 'deploy-production-private.json'),
+    MIKKA_PIPELINE_SUMMARY: resolve(report, 'pipeline-summary.json') }
+  for (const [key, value] of Object.entries(previous.origin)) variables['MIKKA_PRODUCTION_RELEASE_' + { runId: 'RUN_ID', runAttempt: 'RUN_ATTEMPT', artifactId: 'ARTIFACT_ID' }[key]] = value
+  await writeFile(variables.MIKKA_RELEASE_MANIFEST, JSON.stringify(selected.manifest, null, 2) + '\n', { mode: 0o600 })
+  await writeFile(variables.MIKKA_PRODUCTION_MANIFEST, JSON.stringify(previous.manifest, null, 2) + '\n', { mode: 0o600 })
+  await writeFile(variables.MIKKA_ROLLBACK_RECEIPT, JSON.stringify(summary) + '\n', { mode: 0o600 })
   for (const value of Object.values(variables)) assert.ok(!/[\r\n]/.test(value), 'pipeline_env_value_invalid')
   await appendFile(env.GITHUB_ENV, Object.entries(variables).map(([key, value]) => `${key}=${value}\n`).join(''))
   return { status: 'selected', source: selected.manifest.sourceCommit, operations, report }
