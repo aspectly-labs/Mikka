@@ -345,9 +345,13 @@ const deploymentInterval = step => {
 }
 
 /** The latest successful trusted CI build (a `push` run of the producer on main) of exactly `commit`. */
-async function mainRelease(api, commit) {
+async function latestMainBuild(api, commit) {
   const runs = await pages(api, `actions/workflows/cloudflare-api-image.yml/runs?branch=main&event=push&status=success&head_sha=${commit}`, 'workflow_runs')
-  const run = runs.find(candidate => candidate.head_sha === commit)
+  return runs.find(candidate => candidate.head_sha === commit)
+}
+
+async function mainRelease(api, commit) {
+  const run = await latestMainBuild(api, commit)
   assert.ok(run, 'pipeline_main_release_missing')
   const selected = await release(api, run.id, run.run_attempt)
   assert.equal(selected.manifest.sourceCommit, commit, 'pipeline_release_source_mismatch')
@@ -525,6 +529,13 @@ async function manualStage(api, env) {
   const succeeded = name => staged[0]?.steps?.some(step => step.name === name && step.status === 'completed' && step.conclusion === 'success')
   assert.ok(staged.length === 1 && staged[0].status === 'completed' && staged[0].conclusion === 'success'
     && succeeded('Deploy and verify staged service manifest') && succeeded('Upload pipeline receipts'), 'pipeline_stage_incomplete')
+  if (dispatched) {
+    // Positive proof of the phase: GitHub prints the job env in every step header of the job log,
+    // and pipeline-stage and pipeline-rollback run the same job. Every header must say pipeline-stage.
+    const log = (await api(`${repository}/actions/jobs/${staged[0].id}/logs`, { bytes: true })).toString('utf8')
+    const phases = [...log.matchAll(/^\S+\s+MIKKA_DEPLOYMENT_PHASE: (\S*)\s*$/gm)].map(match => match[1])
+    assert.ok(phases.length > 0 && phases.every(phase => phase === 'pipeline-stage'), 'pipeline_stage_phase_unproven')
+  }
   const stage = await members(api, run, 'deploy-pipeline')
   const summary = stage.files['pipeline-summary.json']
   assert.equal(summary?.version, 1, 'pipeline_summary_version_required')
@@ -532,15 +543,24 @@ async function manualStage(api, env) {
   assert.equal(summary.status, 'passed', 'pipeline_stage_incomplete')
   assert.equal(summary.rollback, undefined, 'pipeline_stage_rollback_rejected')
   assert.equal(summary.verification?.status, 'pass', 'pipeline_summary_verification_required')
+  // A staging failure rehearsal is never a candidate, whatever its verification says.
+  assert.equal(summary.verification.failureDrill, undefined, 'pipeline_stage_failure_drill_rejected')
   assert.equal(summary.deployment?.runId, String(run.id), 'pipeline_deployment_summary_run_mismatch')
   assert.equal(summary.deployment.runAttempt, String(run.run_attempt), 'pipeline_deployment_summary_attempt_mismatch')
   assert.equal(summary.origin?.event, 'push', 'pipeline_promotion_release_mismatch')
   const selected = await release(api, summary.origin.runId, summary.origin.runAttempt)
   assert.equal(selected.origin.artifactId, String(summary.origin.artifactId), 'pipeline_promotion_release_mismatch')
   assert.equal(selected.manifest.sourceCommit, env.INPUT_PROMOTE_SOURCE, 'pipeline_promotion_source_mismatch')
-  // A dispatched stage must have staged the CI build of the main commit it was dispatched at (the
-  // selector refuses it once main moves on); an emergency replay of any other build stays unpromotable.
-  if (dispatched) assert.equal(selected.manifest.sourceCommit, run.head_sha, 'pipeline_promotion_stage_not_main_head')
+  // A dispatched stage must have staged the CI build of the main commit it was dispatched at
+  // (the selector stages nothing once main moves on);
+  if (dispatched) {
+    assert.equal(selected.manifest.sourceCommit, run.head_sha, 'pipeline_promotion_stage_not_main_head')
+    // and exactly the build the selector takes for that commit (its latest successful trusted CI build),
+    // so a release_run replay of any other build of the same commit is not promotable either.
+    const build = await latestMainBuild(api, run.head_sha)
+    assert.ok(build && String(build.id) === String(summary.origin.runId) && String(build.run_attempt) === String(summary.origin.runAttempt),
+      'pipeline_promotion_stage_not_main_head')
+  }
   // The candidate must still be what staging serves: a later staging run or rollback replaces it.
   const latestStaging = await priorDeployment(api, env.GITHUB_RUN_ID, undefined, 'staging')
   assert.ok(latestStaging && String(latestStaging.run.id) === String(run.id) && String(latestStaging.run.run_attempt) === String(run.run_attempt)

@@ -987,7 +987,13 @@ async function manualPromotion(t, change = {}) {
       const runs = [current, ...(change.newerStaging ? [newer] : []), stageRun, ...(change.production ? [production] : [])]
       return { total_count: runs.length, workflow_runs: runs }
     }
-    if (path.endsWith('/jobs/7199/logs')) return Buffer.from('Artifact deploy-pipeline-199-1.zip successfully finalized.\nArtifact ID 401\n')
+    if (path.endsWith('/jobs/7199/logs')) return Buffer.from((change.stagePhases ?? ['pipeline-stage', 'pipeline-stage'])
+      .map(phase => `2026-11-30T23:04:31.9999985Z   MIKKA_DEPLOYMENT_PHASE: ${phase}\n`).join('')
+      + 'Artifact deploy-pipeline-199-1.zip successfully finalized.\nArtifact ID 401\n')
+    if (path.includes('workflows/cloudflare-api-image.yml/runs?')) {
+      const builds = (change.builds ?? [run()]).filter(build => path.includes(`head_sha=${build.head_sha}`))
+      return { total_count: builds.length, workflow_runs: builds }
+    }
     if (path.includes('/runs/200/attempts/1/jobs?')) return { total_count: 1, jobs: [{ id: 7200, name: 'pipeline', status: 'completed', conclusion: 'success',
       steps: [{ ...execution(3), name: 'Deploy and verify staged service manifest', conclusion: 'success' }] }] }
     if (path.endsWith('/jobs/7200/logs')) return Buffer.from('Artifact deploy-pipeline-200-1.zip successfully finalized.\nArtifact ID 402\n')
@@ -1150,6 +1156,19 @@ test('a dispatched staging run is refused from another ref, actor or phase, for 
     [{ stageRun: dispatchedStage(), stageJobs: promoteOnly }, /pipeline_stage_incomplete/],
     // The staged build is not of the main commit the run was dispatched at (main moved, or a replay).
     [{ stageRun: dispatchedStage({ head_sha: 'd'.repeat(40) }) }, /pipeline_promotion_stage_not_main_head/],
+    // A release_run replay of another build of the same commit: not the build the selector takes.
+    [{ stageRun: dispatchedStage(), builds: [{ ...run(), id: 103, run_attempt: 1 }] }, /pipeline_promotion_stage_not_main_head/],
+    [{ stageRun: dispatchedStage(), builds: [{ ...run(), run_attempt: 3 }] }, /pipeline_promotion_stage_not_main_head/],
+    [{ stageRun: dispatchedStage(), builds: [] }, /pipeline_promotion_stage_not_main_head/],
+    // Positive proof of phase from the job log: a pipeline-rollback (even one whose summary lacks a
+    // rollback block), a log without the phase, or mixed phases are refused.
+    [{ stageRun: dispatchedStage(), stagePhases: ['pipeline-rollback'] }, /pipeline_stage_phase_unproven/],
+    [{ stageRun: dispatchedStage(), stagePhases: ['pipeline-stage', 'pipeline-rollback'] }, /pipeline_stage_phase_unproven/],
+    [{ stageRun: dispatchedStage(), stagePhases: [] }, /pipeline_stage_phase_unproven/],
+    // A staging failure rehearsal is never promotable.
+    [{ stageRun: dispatchedStage(), summary: { verification: { status: 'pass', failureDrill: { kind: 'route-404', status: 404 } } } },
+      /pipeline_stage_failure_drill_rejected/],
+    [{ summary: { verification: { status: 'pass', failureDrill: { kind: 'route-404', status: 404 } } } }, /pipeline_stage_failure_drill_rejected/],
     // A later staging write that failed part-way (or a rollback) leaves staging no longer what was staged.
     [{ stageRun: dispatchedStage(), newerStaging: true, newerSummary: { status: 'failed', failedStep: 'services', rollback: undefined } },
       /pipeline_stage_not_current/],
