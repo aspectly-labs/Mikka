@@ -97,21 +97,21 @@ export async function run({ neonToken, now = Date.now(), fetchImpl = fetch, prov
   }
   try {
     if (!neonToken) fail('neon_token_unavailable')
-    const usage = async (from, granularity) => {
-      const q = new URLSearchParams({org_id: NEON_ORG, project_ids: NEON_PROJECT, from: iso(from), to: iso(now), granularity, metrics: 'public_network_transfer_bytes'})
+    const usage = async (from, to, granularity) => {
+      const q = new URLSearchParams({org_id: NEON_ORG, project_ids: NEON_PROJECT, from: iso(from), to: iso(to), granularity, metrics: 'public_network_transfer_bytes'})
       const response = await fetchImpl(`https://console.neon.tech/api/v2/consumption_history/v2/projects?${q}`, {
         headers: {authorization: `Bearer ${neonToken}`}, redirect: 'error', signal: AbortSignal.timeout(15_000) })
       if (!response.ok) fail('neon_usage_unavailable')
       return response.json()
     }
-    const monthStart = new Date(now); monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0)
-    const [dailyRaw, hourlyRaw] = await Promise.all([usage(monthStart.getTime(), 'daily'), usage(now-24*3_600_000, 'hourly')])
-    const recent = neonUsage(hourlyRaw, now), dayStart = new Date(now).setUTCHours(0,0,0,0)
-    // Neon rounds daily `to` down to midnight: today is supplied by hourly
-    // buckets. An upgrade today legitimately has no completed daily buckets.
+    const recent = neonUsage(await usage(now - 24 * 3_600_000, now, 'hourly'), now)
+    const dayStart = new Date(now).setUTCHours(0, 0, 0, 0)
+    const periodDayStart = new Date(recent.periodStart).setUTCHours(0, 0, 0, 0)
+    // Neon rejects empty daily ranges after rounding to UTC days. When the
+    // billing period starts today, hourly buckets cover all reported usage.
     let completedDays = 0
-    if (Date.parse(recent.periodStart) < dayStart) {
-      const month = neonUsage(dailyRaw, now)
+    if (periodDayStart < dayStart) {
+      const month = neonUsage(await usage(periodDayStart, dayStart, 'daily'), now)
       if (month.periodStart !== recent.periodStart) fail('neon_billing_period_changed')
       completedDays = month.periodBytes
     }

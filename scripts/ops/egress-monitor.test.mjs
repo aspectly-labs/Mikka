@@ -59,6 +59,53 @@ test('minute-cron provider fallback never requires Vercel privileges or invents 
   assert.equal(payload.batch[0].properties.latest_hour_bytes,undefined)
 })
 
+test('a UTC month rollover collects hourly transfer without requesting an empty daily range', async () => {
+  const at = Date.parse('2026-12-01T07:35:00Z')
+  const raw = usage(900)
+  const period = raw.projects[0].periods[0]
+  period.period_start = '2026-12-01T00:00:00Z'
+  period.consumption[0].timeframe_start = '2026-12-01T06:00:00Z'
+  period.consumption[0].timeframe_end = '2026-12-01T07:00:00Z'
+  const granularities = []
+  const report = await run({ now: at, providerOnly: true, neonToken: 'fixture-private-key', fetchImpl: async url => {
+    const granularity = new URL(url).searchParams.get('granularity')
+    granularities.push(granularity)
+    return granularity === 'daily' ? new Response(null, { status: 400 }) : Response.json(raw)
+  } })
+  assert.deepEqual(report.reasons, [])
+  assert.equal(report.status, 'ok')
+  assert.deepEqual(granularities, ['hourly'])
+  assert.equal(report.neon.periodBytes, 900)
+  assert.equal(report.neon.todayBytes, 900)
+  assert.equal(report.neon.latestHourBytes, 900)
+})
+
+test('an active period with completed days still requires its daily usage', async () => {
+  const at = Date.parse('2026-12-02T07:35:00Z')
+  const hourly = usage(900)
+  const period = hourly.projects[0].periods[0]
+  period.period_start = '2026-12-01T00:00:00Z'
+  period.consumption[0].timeframe_start = '2026-12-02T06:00:00Z'
+  period.consumption[0].timeframe_end = '2026-12-02T07:00:00Z'
+  const daily = structuredClone(hourly)
+  Object.assign(daily.projects[0].periods[0].consumption[0], {
+    timeframe_start: '2026-12-01T00:00:00Z', timeframe_end: '2026-12-02T00:00:00Z',
+    metrics: [{ metric_name: 'public_network_transfer_bytes', value: 2100 }],
+  })
+  for (const dailyAvailable of [true, false]) {
+    const report = await run({ now: at, providerOnly: true, neonToken: 'fixture-private-key', fetchImpl: async raw => {
+      const params = new URL(raw).searchParams
+      if (params.get('granularity') === 'hourly') return Response.json(hourly)
+      assert.equal(params.get('from'), '2026-12-01T00:00:00.000Z')
+      assert.equal(params.get('to'), '2026-12-02T00:00:00.000Z')
+      return dailyAvailable ? Response.json(daily) : new Response(null, { status: 503 })
+    } })
+    assert.equal(report.status, dailyAvailable ? 'ok' : 'insufficient')
+    assert.equal(report.neon?.periodBytes, dailyAvailable ? 3000 : undefined)
+    assert.deepEqual(report.reasons, dailyAvailable ? [] : ['neon_usage_unavailable'])
+  }
+})
+
 test('large-result census and random small samples retain separate inclusion weights',()=>{
   const common={msg:'db_sample',timestamp:new Date(now-1000).toISOString(),statement:'abc123def456',route:'/actions/coordinator/poll',rows:1}
   const events=[{deploymentId:'dpl_test',environment:'production',message:[
