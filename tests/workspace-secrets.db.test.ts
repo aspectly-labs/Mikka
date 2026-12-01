@@ -85,6 +85,17 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
     await bindE2BResource(member, 'snapshot', snapshot, created.scope)
     await assert.rejects(e2bResourceAccount(member, 'sandbox', randomUUID()), /e2b_unavailable/)
     await assert.rejects(e2bResourceAccount(admin, 'sandbox', sandbox), /e2b_unavailable/)
+    // Deleting a workspace shuts a legacy personal-key machine down on the key that created it; nothing else uses that key on Cloud.
+    const { e2bTeardownAccount } = await import('../lib/secrets/e2b-resource')
+    const legacy = randomUUID()
+    await bindE2BResource(member, 'sandbox', legacy, 'personal')
+    await assert.rejects(e2bResourceAccount(member, 'sandbox', legacy), /e2b_unavailable/)
+    const teardown = await e2bTeardownAccount(member, 'sandbox', legacy)
+    assert.equal(teardown.apiKey, personalKey)
+    assert.equal(teardown.scope, 'personal')
+    assert.match(teardown.keyId, new RegExp(`^personal:${member}:v\\d+$`), 'the key is named, never quoted')
+    await assert.rejects(e2bTeardownAccount(admin, 'sandbox', legacy), /e2b_unavailable/, 'never another owner\'s sandbox')
+    assert.deepEqual(await e2bTeardownAccount(member, 'sandbox', sandbox), { apiKey: process.env.E2B_API_KEY, scope: created.scope, keyId: created.scope })
     process.env.E2B_API_KEY = 'synthetic-rotated-key'
     assert.equal((await e2bResourceAccount(member, 'sandbox', sandbox)).apiKey, process.env.E2B_API_KEY)
     process.env.E2B_TEAM_ID = 'another-team'
