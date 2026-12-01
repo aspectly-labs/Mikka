@@ -232,7 +232,10 @@ old module owners (backend was Codex's).
    the [existing release owner and window](https://github.com/alexj11324/Mikka/issues/1954).
    Public GitHub Actions builds the product, and the release owner stages and
    promotes its verified immutable artifacts following the
-   [build and release contract](operations/build-source-of-truth.md).
+   [build and release contract](operations/build-source-of-truth.md). A
+   promoter's dispatched `pipeline-stage` of current `main` is promotable like a
+   merge-triggered one, and is how a staging run that failed before any write is
+   retried ([2026-12-01-0900](design/decisions/2026-12-01-0900-dispatched-staging-promotable.md)).
    Pending production migrations use the reviewed database window and the
    `production-migrate-database` phase. Record code delivery while a change
    awaits promotion. Record production acceptance after the serving release,

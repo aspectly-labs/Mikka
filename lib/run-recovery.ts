@@ -66,6 +66,11 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
   })(), failures)
   // Sandboxes of deleted workspaces whose kill did not go through are killed again.
   const sandboxKills = runs('sandboxKills') ? await swept('sandboxKills', retrySandboxKills(pool), failures) : null
+  // Report-only, in the slow sweep: sandboxes the instance account keeps that no machine knows, and kills that keep failing.
+  if (!only) await swept('orphanSandboxes', (async () => {
+    const { reportOrphanSandboxes } = await import('@/lib/cloud-computer/orphan-sandboxes')
+    await reportOrphanSandboxes(pool)
+  })(), failures)
   // Durable task progress, independent of a device session or an open client.
   const tasks = runs('tasks') ? await swept('tasks', (await import('@/lib/factory/watchdog')).sweepFactoryWatchdog(pool), failures) : null
   // Group turns left queued when their request ended: they no longer wait for someone to read the group.
