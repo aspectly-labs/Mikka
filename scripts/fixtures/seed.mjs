@@ -82,6 +82,9 @@ export async function seedFixture(database, scene, env = process.env) {
     }
     await tx.query(`INSERT INTO coordinator_bots ("ownerId","workspaceId","botId","createdAt") VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [userId, workspaceId, id('coordinator'), FIXTURE_TIME])
     if (scene !== 'empty') {
+      // A task label must name a workspace label (drizzle/20261120190715_workspace_task_labels.sql).
+      await tx.query(`INSERT INTO workspace_issue_labels (id,workspace_id,name,color,created_at,updated_at) VALUES ($1,$2,'验收工作流','blue',$3,$3) ON CONFLICT DO NOTHING`,
+        [id('label-acceptance'), workspaceId, FIXTURE_TIME])
       for (const [index, state] of [...states, 'custom'].entries()) {
         const issueId = id(`task-${state}`), status = state === 'custom' ? 'review' : state
         const pullRequests = state === 'review' ? [{ url: 'https://github.com/mikka-e2e/core-loop/pull/41', number: 41, title: 'HTTP fake acceptance', state: 'open' }] : []
