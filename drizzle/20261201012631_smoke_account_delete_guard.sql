@@ -1,5 +1,5 @@
 -- target: MIKKA_DATABASE_URL
--- migrate: reviewed-data #PRNUM Add a guard trigger that refuses deleting a +mikka-smoke account; no existing row is read or changed.
+-- migrate: reviewed-data #3710 Add a guard trigger that refuses deleting a +mikka-smoke account; no existing row is read or changed.
 -- Production smoke accounts (lib/smoke-account.ts, docs/operations/production-smoke.md
 -- in mikka-cloud) are made once through normal sign-up and inbox verification, so
 -- nothing can recreate one automatically. A cleanup, script or hand-written SQL that
