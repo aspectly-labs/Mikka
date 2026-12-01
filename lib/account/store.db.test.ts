@@ -711,10 +711,11 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
           status === 'succeeded' ? { providerObjectId: 'fixture-result', evidenceDigest: 'c'.repeat(64) } : null, status === 'reserved' ? null : new Date()])
     }
     const personalScope = 'personal:' + subject
+    const unretainedRun = byName('personal-no-bot').id
     const unretainedBinding = { operationId: unretainedOperation, ownerId: subject, workspaceId: personalScope, provider: 'fixture', accountId: 'fixture',
-      action: 'send_slack_message', target: 'fixture', executionRunId: byName('personal-no-bot').id, approvalId: unretainedOperation, proposalDigest: 'a'.repeat(64), payloadDigest: 'b'.repeat(64) }
-    await pool.query('INSERT INTO operation_ledger("operationId","ownerId","workspaceId",binding,"idempotencyKey") VALUES($1,$2,$3,$4,$5)',
-      [unretainedOperation, subject, personalScope, unretainedBinding, randomUUID()])
+      action: 'send_slack_message', target: 'fixture', executionRunId: unretainedRun, approvalId: unretainedOperation, proposalDigest: 'a'.repeat(64), payloadDigest: 'b'.repeat(64) }
+    await pool.query(`INSERT INTO operation_ledger("operationId","ownerId","workspaceId",binding,"idempotencyKey",status,"attemptToken","runId")
+      VALUES($1,$2,$3,$4,$5,'executing',$6,$7)`, [unretainedOperation, subject, personalScope, unretainedBinding, randomUUID(), randomUUID(), unretainedRun])
     await pool.query("INSERT INTO hosted_usage(id,\"workspaceId\",model,state,\"costMicroUsd\",\"settledAt\") VALUES($1,$2,'fixture','settled',23,now())", [randomUUID(), shared])
     await pool.query("INSERT INTO workspace_credit_grants(id,\"workspaceId\",bucket,points,reason,\"externalId\") VALUES($1,$2,'plan',5,'fixture',$3)", [randomUUID(), shared, randomUUID()])
     await pool.query("INSERT INTO workspace_audit_events(id,\"workspaceId\",\"actorType\",\"actorId\",\"actorName\",action,category) VALUES($1,$2,'user',$3,'Fixture author','billing.credit_granted','billing')", [randomUUID(), shared, subject])
