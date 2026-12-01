@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
-import { context, propagation, trace, type Attributes } from '@opentelemetry/api'
+import { SpanStatusCode, context, propagation, trace, type Attributes } from '@opentelemetry/api'
+import { SeverityNumber } from '@opentelemetry/api-logs'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
+import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
 import { createApiHandler } from '@/apps/api/src/application'
 import { beginRequestTrace } from '@/apps/api/runtime/request-trace'
 import { createTracerProvider, SafeExporter } from '@/lib/tracing/node'
+import { createLogProvider } from '@/lib/tracing/logs'
 import { decodeOtlp } from '@/tests/mvp/trace-collector.mjs'
 import type { ReconcileResult } from '@/lib/suggestions/reconcile'
 
@@ -26,6 +29,8 @@ let app: ReturnType<typeof createApiHandler>
 let provider: ReturnType<typeof createTracerProvider> | undefined
 const exported: ReturnType<typeof decodeOtlp> = []
 const wire: Buffer[] = []
+const logMemory = new InMemoryLogRecordExporter()
+const logs = createLogProvider({ endpoint: 'https://unused.test/i/v1/traces', token: 'unused', environment: 'dev', exporter: logMemory })
 const disposed: Promise<void>[] = []
 let malformed = 0
 const collector = createServer(async (request, response) => {
@@ -56,7 +61,7 @@ before(async () => {
   const port = (collector.address() as AddressInfo).port
   provider = createTracerProvider({
     exporter: new SafeExporter(new OTLPTraceExporter({ url: `http://127.0.0.1:${port}/i/v1/traces`, timeoutMillis: 1_000 })),
-    sampleRate: 1, environment: 'dev', serverless: false,
+    sampleRate: 1, environment: 'dev', serverless: false, logger: logs.getLogger('test'),
   })
   provider.register()
   ;({ GET } = await import('./route'))
@@ -78,10 +83,11 @@ beforeEach(() => {
   sweep.mock.mockImplementation(async () => sweepResult())
   sweep.mock.resetCalls()
   exported.length = 0; wire.length = 0; disposed.length = 0; malformed = 0
+  logMemory.reset()
 })
-afterEach(async () => { await provider?.forceFlush() })
+afterEach(async () => { await Promise.all([provider?.forceFlush(), logs.forceFlush()]) })
 after(async () => {
-  try { await provider?.shutdown() } finally {
+  try { await Promise.all([provider?.shutdown(), logs.shutdown()]) } finally {
     collector.closeAllConnections()
     if (collector.listening) await new Promise<void>(resolve => collector.close(() => resolve()))
     trace.disable(); context.disable(); propagation.disable()
@@ -266,6 +272,8 @@ test('a failed relay does not suppress backfill or Factory work and exports no r
 })
 
 const prefix = 'mikka.cron.suggestions_reconcile.'
+const outcomeAttributes = (attributes: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(attributes).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value]))
 type DiagnosticCase = {
   name: string
   suggestions?: ReconcileResult
@@ -352,9 +360,22 @@ for (const item of diagnostics) test(`cron outcome OTLP: ${item.name}`, async ()
     const [job] = jobs, [parent] = parents
     assert.equal(job.parentSpanId, parent.spanId)
     assert.equal(job.traceId, parent.traceId)
-    assert.equal(job.status, 0, 'business diagnostics do not change generic job span status')
+    const expected = { ...item.expected, ...(item.relayExpected ?? successfulRelayDiagnostics) }
+    assert.deepEqual(outcomeAttributes(job.attributes), expected)
+    await logs.forceFlush()
+    const jobLogs = logMemory.getFinishedLogRecords().filter(record => record.spanContext?.spanId === job.spanId)
+    assert.equal(jobLogs.length, item.status === 502 ? 1 : 0, 'only a 502 emits a stage log for the cron span')
+    if (item.status === 502) {
+      const [record] = jobLogs
+      assert.equal(record.spanContext?.traceId, job.traceId)
+      assert.equal(record.body, 'mikka.stage.failed')
+      assert.equal(record.severityNumber, SeverityNumber.ERROR)
+      assert.equal(record.attributes['mikka.stage'], job.name)
+      assert.deepEqual(outcomeAttributes(record.attributes), expected)
+      assert.doesNotMatch(JSON.stringify([record.body, record.attributes]), /PRIVATE_|alice@example|user-private-account|source-only-cron-test-secret/)
+    }
+    assert.equal(job.status, item.status === 502 ? SpanStatusCode.ERROR : SpanStatusCode.UNSET)
     assert.equal(parent.status, item.status >= 500 ? 2 : 0)
-    assert.deepEqual(Object.fromEntries(Object.entries(job.attributes).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), { ...item.expected, ...(item.relayExpected ?? successfulRelayDiagnostics) })
     assert.equal(Object.keys(parent.attributes).some(key => key.startsWith(prefix)), false, 'do not duplicate the job result on its parent')
     const payload = Buffer.concat(wire).toString('utf8')
     assert.doesNotMatch(payload, /PRIVATE_|alice@example|user-private-account|source-only-cron-test-secret/)
