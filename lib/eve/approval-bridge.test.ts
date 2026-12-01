@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createEveApprovalBridge, type ApprovalCall, type ApprovalRecord } from './approval-bridge'
+import { createEveApprovalBridge, type ApprovalCall, type ApprovalRecord, type ApprovalRecoveryResult } from './approval-bridge'
 import type { NativeWriteDecision } from '../operations/native-write-review'
 
 const call: ApprovalCall = { ownerId:'owner',botId:'bot',workspaceId:'workspace',surface:'web',sessionId:'session',turnId:'turn',callId:'call',name:'send_email',input:{to:['person@example.invalid'],body:'Final text'},sourceEventId:'event' }
-function fixture(decision:NativeWriteDecision='allow',early?:unknown) {
+function fixture(decision:NativeWriteDecision='allow',early?:unknown,recover?:()=>Promise<ApprovalRecoveryResult|undefined>,convergeFails=false) {
   const records = new Map<string,ApprovalRecord>()
   let sends = 0
   const audits:string[]=[]
@@ -17,7 +17,9 @@ function fixture(decision:NativeWriteDecision='allow',early?:unknown) {
       async prepare(key,record) { const old=records.get(key); if(old) return old; records.set(key,record); return record },
       async claim(key) { const row=records.get(key)!; if(row.status!=='prepared') return false; row.status='executing'; return true },
       async finish(key,output) { Object.assign(records.get(key)!,{status:'done',output}) },
+      async converge(key,output,expectedStatus) { const row=records.get(key)!; if(row.status!==expectedStatus||convergeFails)return false; Object.assign(row,{status:'done',output}); return true },
     },
+    ...(recover?{recover}:{}),
     async run(_call,review) {
       if(early!==undefined)return early
       const result=await review(decision,{ownerId:call.ownerId,botId:call.botId,action:call.name,input:call.input,accountId:'account',version})
@@ -107,4 +109,48 @@ test('account selection and connection errors survive preflight without a send',
     assert.deepEqual(await f.bridge.execute(call),output)
     assert.equal(f.sends(),0);assert.deepEqual(f.audits,[])
   }
+})
+
+test('an executing or unknown done projection converges only through the supplied read-only receipt',async()=>{
+  const recovered={status:'done',actionId:'receipt',outcome:{id:'provider-object'}}
+  for(const state of ['executing','done'] as const) {
+    const f=fixture('allow',undefined,async()=>({kind:'converged',output:recovered}))
+    await f.bridge.review(call)
+    const [[key,record]]=[...f.records]
+    f.records.set(key,{...record,status:state,output:state==='done'?{status:'running',error:'operationUncertain',actionId:'receipt'}:undefined})
+    assert.deepEqual(await f.bridge.execute(call),recovered)
+    assert.equal(f.sends(),0)
+    assert.deepEqual(f.records.get(key)!.output,recovered)
+  }
+  const unresolved=fixture('allow',undefined,async()=>undefined)
+  await unresolved.bridge.review(call)
+  const [[key,record]]=[...unresolved.records]
+  unresolved.records.set(key,{...record,status:'executing'})
+  assert.deepEqual(await unresolved.bridge.execute(call),{error:'operationUncertain'})
+  assert.equal(unresolved.records.get(key)!.status,'executing')
+  assert.equal(unresolved.sends(),0)
+})
+
+test('an unresolved executing recovery preserves its discovered operation reference without converging',async()=>{
+  const projection={status:'running',error:'operationUncertain',actionId:'receipt'}
+  const f=fixture('allow',undefined,async()=>({kind:'uncertain',output:projection}))
+  await f.bridge.review(call)
+  const [[key,record]]=[...f.records]
+  f.records.set(key,{...record,status:'executing'})
+  assert.deepEqual(await f.bridge.execute(call),projection)
+  assert.equal(f.records.get(key)!.status,'executing')
+  assert.equal(f.records.get(key)!.output,undefined)
+  assert.equal(f.sends(),0)
+})
+
+
+test('a lost convergence commit keeps the safe unknown projection for a later read',async()=>{
+  const recovered={status:'done',actionId:'receipt',outcome:{id:'provider-object'}}
+  const f=fixture('allow',undefined,async()=>({kind:'converged',output:recovered}),true)
+  await f.bridge.review(call)
+  const [[key,record]]=[...f.records]
+  f.records.set(key,{...record,status:'executing'})
+  assert.deepEqual(await f.bridge.execute(call),{error:'operationUncertain'})
+  assert.equal(f.records.get(key)!.status,'executing')
+  assert.equal(f.sends(),0)
 })

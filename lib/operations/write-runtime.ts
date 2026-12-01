@@ -25,7 +25,7 @@ import { createReadbackAuthority } from './write-readback-authority'
 function guardForRun(run: { ownerId:string; workspaceId:string | null }) {
   return run.workspaceId ? (_tx: unknown, signal: AbortSignal) => acquireWorkspaceMembership(workspacePool, { workspaceId:run.workspaceId!, userId:run.ownerId }, signal) : undefined
 }
-function callIntent(runId:string, callId:string) {
+export function personalWriteCallIntent(runId:string, callId:string) {
   const bytes = createHash('sha256').update(JSON.stringify(['model-write-v1',runId,callId])).digest().subarray(0,16)
   bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128
   const hex = bytes.toString('hex'); return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`
@@ -43,7 +43,7 @@ export async function personalWriteFromRun(ownerId:string, botId:string | null, 
     return { signal:member?.signal ?? signal, async check() { await fence(tx); await member?.check() }, async close() { await member?.close() } }
   } : memberGuard
   const service = personalWriteRuntime().operations(call.action as WriteActionName,{ modelRun:run, guard, nativeWriteReview, signal })
-  return service.writeFromRun(call.input,callIntent(runId,call.toolCallId))
+  return service.writeFromRun(call.input,personalWriteCallIntent(runId,call.toolCallId))
 }
 
 /** Reuses personal-account auth and the shared pool. Slack reads and
