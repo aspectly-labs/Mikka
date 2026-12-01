@@ -12,14 +12,10 @@ const importOptions = { parentURL: import.meta.url, tsconfig: fileURLToPath(new 
 const { defaultWorkspaceName, renameGeneratedWorkspace } = await tsImport('../../../lib/workspace-name.ts', importOptions)
 const { encode, decode } = await tsImport('../../../lib/desktop-rpc/wire.ts', importOptions)
 const OWNER = 'owner-test', PEER = 'peer-test', ID = '11111111-1111-4111-8111-111111111111'
-const fingerprint = owned => {
-  const hash = createHash('sha256')
-  for (const [table, rows] of [...owned].sort(([a], [b]) => a.localeCompare(b))) hash.update(JSON.stringify([table, rows.map(row => row.text)]))
-  return hash.digest('hex')
-}
+const EPOCHS = 'resource_access_workspace_epochs'
 const row = value => ({ value: structuredClone(value), text: JSON.stringify(value) })
 
-function fixture() {
+async function fixture() {
   const ownerName = 'Private fixture owner'
   const originalName = defaultWorkspaceName('zh-CN', ownerName)
   const englishName = defaultWorkspaceName('en', ownerName)
@@ -28,15 +24,13 @@ function fixture() {
     ['mikka_workspaces', [row({ id: ID, userId: OWNER, kind: 'personal', name: originalName, slug: null })]],
     ['workspace_audit_events', []],
     ['resource_access_events', []],
+    ['resource_access_policies', [row({ id: 'fixture-policy', kind: 'chat', workspaceId: ID, ownerId: OWNER, visibility: 'private' })]],
+    [EPOCHS, []],
   ])
-  const peer = new Map([['user', [row({ id: PEER, name: 'Private peer' })]]])
+  const peer = new Map([['user', [row({ id: PEER, name: 'Private peer' })]], [EPOCHS, []]])
   const events = []
   const retained = []
   const lease = { id: 'lease-test', generation: 1, pairId: 'pair-test' }
-  const accounts = [
-    { role: 'owner', user_id: OWNER, baseline: fingerprint(owner) },
-    { role: 'peer', user_id: PEER, baseline: fingerprint(peer) },
-  ]
   const replaceWorkspace = patch => owner.set('mikka_workspaces', [row({ ...owner.get('mikka_workspaces')[0].value, ...patch })])
   let responseFailure = false, changeAfterRestore = false
   const client = { async query(sql, args) {
@@ -54,6 +48,10 @@ function fixture() {
     async ownedRows(_client, id) { return structuredClone(id === OWNER ? owner : peer) },
     async revokeSessions(value) { assert.equal(value.id, lease.id); events.push('revoke'); owner.set('workspace_audit_events', []) },
   })
+  const accounts = [
+    { role: 'owner', user_id: OWNER, baseline: await pool.fingerprint(client, OWNER) },
+    { role: 'peer', user_id: PEER, baseline: await pool.fingerprint(client, PEER) },
+  ]
   const scope = {
     pool, lease, async assertActive() {},
     owner: {
@@ -84,13 +82,17 @@ function fixture() {
 }
 
 test('restores only a proven localized generated name through normal authenticated RPC, then exact cleanup', async () => {
-  const f = fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
+  const f = await fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
   f.replaceWorkspace({ name: f.englishName })
+  const epoch = row({ workspaceId: ID, epoch: 1 })
+  f.owner.set(EPOCHS, [epoch])
   const stages = []
   const result = await recordNativeCleanup('workspace-generated-name', () => helper.restore({ drained: true }), stages)
   assert.deepEqual(stages, [{ stage: 'workspace-generated-name', result: 'passed' }])
   assert.deepEqual(f.events, ['revoke', 'reauthenticate', 'request', 'revoke'])
   assert.equal(result.phase, 'restored')
+  assert.equal(result.initialOwnerMatchesSealedBaseline, true)
+  assert.deepEqual(f.owner.get(EPOCHS), [epoch])
   assert.deepEqual(result.initialName, { en: false, zhCN: true })
   assert.deepEqual(result.beforeName, { en: true, zhCN: false })
   assert.deepEqual(result.afterName, { en: false, zhCN: true })
@@ -103,7 +105,7 @@ test('restores only a proven localized generated name through normal authenticat
 
 test('name restoration shares the pool exact audit receipts without accepting a changed or unregistered row', async () => {
   for (const variant of ['receipted', 'changed', 'unregistered']) {
-    const f = fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
+    const f = await fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
     f.replaceWorkspace({ name: f.englishName })
     const audit = row({ id: 'retained-fixture-event', ownerId: OWNER, action: 'delete', source: 'source_deleted' })
     f.owner.set('resource_access_events', [audit])
@@ -120,7 +122,7 @@ test('name restoration shares the pool exact audit receipts without accepting a 
 })
 
 test('unchanged name needs no reauthentication or RPC and drain is mandatory', async () => {
-  const f = fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
+  const f = await fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
   await assert.rejects(helper.restore(), { code: 'WORKSPACE_NAME_DRAIN_REQUIRED' })
   assert.deepEqual(f.events, [])
   const result = await helper.restore({ drained: true })
@@ -130,12 +132,16 @@ test('unchanged name needs no reauthentication or RPC and drain is mandatory', a
   assert.equal(result.ownerMatchesSealedBaseline, true)
 })
 
-test('custom names, unrelated owner fields and peer changes all fail before reauthentication', async () => {
-  for (const variant of ['custom', 'owner-field', 'peer']) {
-    const f = fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
+test('custom names, unrelated workspace fields, ACL policy changes and peer changes fail before reauthentication', async () => {
+  for (const variant of ['custom', 'owner-field', 'acl-policy', 'peer']) {
+    const f = await fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
     f.replaceWorkspace({ name: f.englishName })
     if (variant === 'custom') f.replaceWorkspace({ name: 'Unknown custom edit' })
     if (variant === 'owner-field') f.replaceWorkspace({ slug: 'unexpected' })
+    if (variant === 'acl-policy') {
+      const policy = f.owner.get('resource_access_policies')[0].value
+      f.owner.set('resource_access_policies', [row({ ...policy, visibility: 'shared' })])
+    }
     if (variant === 'peer') f.peer.set('user', [row({ id: PEER, name: 'Unexpected peer edit' })])
     await assert.rejects(helper.restore({ drained: true }), { code: 'WORKSPACE_NAME_CLEANUP_UNPROVEN' })
     assert.deepEqual(f.events, ['revoke'])
@@ -145,7 +151,7 @@ test('custom names, unrelated owner fields and peer changes all fail before reau
 
 test('a rejected normal RPC or a new unrelated change cannot report successful cleanup', async () => {
   for (const variant of ['response', 'after']) {
-    const f = fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
+    const f = await fixture(), helper = await captureGeneratedWorkspaceName(f.scope)
     f.replaceWorkspace({ name: f.englishName })
     if (variant === 'response') f.failResponse()
     else f.changeAfterRestore()

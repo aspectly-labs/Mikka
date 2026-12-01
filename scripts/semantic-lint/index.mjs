@@ -23,6 +23,7 @@ import noHardcodedBusinessPolicyRule from './rules/no-hardcoded-business-policy.
 import noModeFlagsRule from './rules/no-mode-flags.mjs'
 import noProviderOrPlanSpecialCasingRule from './rules/no-provider-or-plan-special-casing.mjs'
 import noConstantStubTestsRule from './rules/no-constant-stub-tests.mjs'
+import noDirectTenantSqlRule from './rules/no-direct-tenant-sql.mjs'
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const FIXTURES_ROOT = path.resolve(REPO_ROOT, 'scripts/semantic-lint/fixtures')
@@ -32,6 +33,7 @@ export const RULES = Object.freeze([
   noModeFlagsRule,
   noProviderOrPlanSpecialCasingRule,
   noConstantStubTestsRule,
+  noDirectTenantSqlRule,
 ])
 
 export const RULE_MAP = Object.freeze(Object.fromEntries(RULES.map(rule => [rule.name, rule])))
