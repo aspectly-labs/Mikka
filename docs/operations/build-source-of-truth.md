@@ -366,14 +366,15 @@ One reviewed file, private `mikka-cloud`
 
 | Field | Meaning |
 | --- | --- |
-| `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch promotes. |
+| `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
 | `mobileProduction` (`false` now) | `true`: `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote`. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
 Readers fail closed: a missing, unreadable or malformed file, or any field of the
 wrong type, admits no promotion. The private publisher also refuses an automatic
-(`workflow_run`) promotion unless `autoProduction` is `true`, and before every
+(`workflow_run`) promotion unless `autoProduction` is `true` or the run is a promoter's
+one-button release, and before every
 production write it re-reads the file on private `main`: any change stops a
 running promotion.
 
@@ -543,11 +544,31 @@ gh workflow run cloudflare-api-image.yml --repo aspectly-labs/Mikka --ref main
 
 It builds `main` HEAD (it refuses if `main` moved before planning), and its
 completion starts staging like a merge. A promoter's rebuild then follows
-`autoProduction`; the release bot's only stages (production waits for a
+`autoProduction` (or, with `-f release=production`, is a [one-button release](#one-button-release)); the release bot's only stages (production waits for a
 promoter's `pipeline-promote`). Never re-run a build: a re-run deletes
 the earlier attempt's artifacts, and a re-run attempt of a rebuild is not
 accepted. Decision
 [2026-12-01-1200](../design/decisions/2026-12-01-1200-rebuild-main-with-current-pin.md).
+
+### One-button release
+
+A promoter releases current `main` with the current overlay pin to production and
+Desktop with one dispatch:
+
+```sh
+gh workflow run cloudflare-api-image.yml --repo aspectly-labs/Mikka --ref main -f release=production
+```
+
+The run is named `Release main to production`. Its completion stages `main`; the
+staging run then promotes production as `autoProduction: true` would, through every
+same gate (required checks, daemon floor, no downgrade, the private re-read before
+each write), and the promotion chains the Desktop release. The deployment run ends
+with a `release-summary` job: what staging and production did, what
+`/mikka/api/version` serves, and whether Desktop starts. A candidate that is not ready
+yet is held back and stays promotable with `pipeline-promote`. Only a promoter, in the
+committed list and the private policy, as dispatcher and re-run actor, gets
+production; the release bot's rebuild only stages whatever it asks for. Decision
+[2026-12-01-1500](../design/decisions/2026-12-01-1500-one-button-release-main.md).
 
 ### Promote while paused (owner or agent)
 

@@ -11,7 +11,8 @@ name: Desktop release
 
 on:
   # Only an automatic pipeline-production promotion that serves current main builds the
-  # installer by itself (an owner gateway-observe or pipeline-promote dispatch never does);
+  # installer by itself (an owner gateway-observe or pipeline-promote dispatch never does),
+  # including a promoter's one-button release (decision 2026-12-01-1500);
   # a push only notes what is waiting
   # (docs/operations/web-deploy.md). While production promotion is manual (private
   # deploy-pipeline.json autoProduction: false), nothing promotes automatically, so the owner
