@@ -1,5 +1,5 @@
 -- target: MIKKA_DATABASE_URL
--- migrate: reviewed-data #0000 Let an ACL policy insert whose row already exists reach its ON CONFLICT handling during account deletion; no row is read for content, written or widened.
+-- migrate: reviewed-data #3720 Let an ACL policy insert whose row already exists reach its ON CONFLICT handling during account deletion; no row is read for content, written or widened.
 -- Production promote 46566324966 failed on 20261130173034 with 55000
 -- account_deletion_pending: its backfill INSERT ... ON CONFLICT DO NOTHING
 -- reached a Coordinator chat whose owner is under account deletion. The chat's
