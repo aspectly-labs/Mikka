@@ -933,6 +933,76 @@ test('GitHub rejections retain a stable code and safe diagnostics through the po
   assert.equal((await readdir(fixture.env.RUNNER_TEMP)).includes('deploy-production'), false)
 })
 
+test('historical Actions jobs GET retries once within its original request deadline', async t => {
+  const path = 'alexj11324/Mikka/actions/runs/45273976938/attempts/1/jobs'
+  const paged = path + '?per_page=100&page=1#private-fragment'
+  const token = 'synthetic-github-read-fixture'
+  const transport = Object.assign(new TypeError('Private:TransportCredential'), { code: 'ECONNRESET' })
+  for (const [label, first, jobsPath = paged] of [
+    ['GitHub 500', () => new Response('private response body', { status: 500 }),
+      'alexj11324/Mikka/actions/runs/44732446490/attempts/1/jobs?per_page=100&page=1'],
+    ['GitHub 502', () => new Response('private response body', { status: 502 })],
+    ['transport failure', () => { throw transport }],
+  ]) await t.test(label, async t => {
+    const signals = []
+    t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+      signals.push(signal)
+      return signals.length === 1 ? first() : Response.json({ total_count: 1, jobs: [{ id: 401 }] })
+    })
+    assert.deepEqual(await github(jobsPath, { token }), { total_count: 1, jobs: [{ id: 401 }] })
+    assert.equal(signals.length, 2)
+    assert.equal(signals[1], signals[0], 'the retry must share the original 60-second deadline')
+  })
+
+  await t.test('repeated HTTP and transport failures retain the terminal code and safe path', async t => {
+    let calls = 0
+    let failure = () => new Response('private response body', { status: 502 })
+    t.mock.method(globalThis, 'fetch', async () => { calls++; return failure() })
+    await assert.rejects(github(paged, { token }), error => {
+      assert.equal(selectionDiagnostic(error), 'pipeline_github_request_rejected status=502 path=' + path)
+      return true
+    })
+    assert.equal(calls, 2)
+    calls = 0
+    failure = () => { throw transport }
+    await assert.rejects(github(paged, { token }), error => {
+      assert.equal(error.cause, transport)
+      assert.equal(selectionDiagnostic(error), 'pipeline_github_request_failed path=' + path)
+      return true
+    })
+    assert.equal(calls, 2)
+  })
+
+  await t.test('other statuses, paths and writes are not retried', async t => {
+    let calls = 0
+    let status = 403
+    t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(null, { status }) })
+    await assert.rejects(github(paged, { token }), { status: 403 })
+    assert.equal(calls, 1)
+    status = 503
+    await assert.rejects(github(paged, { token }), { status: 503 })
+    assert.equal(calls, 2)
+    status = 502
+    await assert.rejects(github('alexj11324/Mikka/actions/runs/45273976938', { token }), { status: 502 })
+    assert.equal(calls, 3)
+    await assert.rejects(github(paged, { token, method: 'POST' }), { status: 502 })
+    assert.equal(calls, 4)
+  })
+
+  await t.test('an exhausted deadline is not retried', async t => {
+    const budget = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', ms => { assert.equal(ms, 60_000); return budget.signal })
+    let calls = 0
+    t.mock.method(globalThis, 'fetch', async () => {
+      calls++
+      budget.abort(new Error('test deadline exhausted'))
+      throw budget.signal.reason
+    })
+    await assert.rejects(github(paged, { token }), error => error.cause === budget.signal.reason)
+    assert.equal(calls, 1)
+  })
+})
+
 test('selection diagnostics drop untrusted metadata and preserve existing refusal codes', () => {
   const rejected = (status, path) => Object.assign(new Error('pipeline_github_request_rejected'), { status, path })
   for (const path of ['https://private.invalid/token', 'other/Mikka/actions/runs/1', 'alexj11324/Mikka/private\n::error::secret',
