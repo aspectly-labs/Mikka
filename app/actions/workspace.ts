@@ -12,6 +12,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { workspaceMembers, workspaceInvitations, workspaces } from '@/lib/db/workspace-schema'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { slugIsReserved } from '@/lib/workspace-admin/general'
+import { isReservedWorkspaceSlug, WORKSPACE_SLUG_PATTERN } from '@/lib/workspace-slug'
 import { transferOnSuspend } from '@/lib/workspace-admin/members'
 import { auditRequestContext } from '@/lib/audit/record'
 import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
@@ -29,7 +30,7 @@ import { envExact } from '@/lib/env/server'
 
 const roleSchema = z.enum(['admin', 'member'])
 const tokenSchema = z.string().regex(/^[a-f0-9]{64}$/)
-const workspaceSlug = z.string().trim().min(3).max(64).regex(/^[a-z0-9]([a-z0-9-]{1,62}[a-z0-9])$/)
+const workspaceSlug = z.string().trim().min(3).max(64).regex(WORKSPACE_SLUG_PATTERN)
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
 /** One address of an invitation batch: the link it got, or why it was skipped (ALE-28). */
@@ -69,7 +70,7 @@ async function rememberWorkspace(workspaceId: string) {
 
 function createSlug(name: string) {
   const slug = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/g, '')
-  return slug.length >= 3 ? slug : `team-${crypto.randomUUID().slice(0, 8)}`
+  return slug.length >= 3 && !isReservedWorkspaceSlug(slug) ? slug : `team-${crypto.randomUUID().slice(0, 8)}`
 }
 
 export async function createWorkspace(input: string | { name: string; slug: string }) {

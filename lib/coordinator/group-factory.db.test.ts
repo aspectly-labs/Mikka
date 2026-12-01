@@ -153,7 +153,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     await client.query(`INSERT INTO attention_settings("userId",locale) VALUES('requester','en'),('reporter-owner','zh-CN')`)
     const english=await delegateGroupTask(client,await scope('status',refs[0].issueId),adapters)
     assert.match(english.text,/Task status:/);assert.doesNotMatch(english.text,/[\u3400-\u9fff]/)
-    assert.ok(english.text.includes(`${BASE_PATH}/en/`),'the initiating person selects the language, not the reporter owner')
+    assert.ok(english.text.includes(`${BASE_PATH}/`),'the initiating person selects the language, not the reporter owner')
     allowed=false;await assert.rejects(delegateGroupTask(client,first,adapters),/revoked/)
     assert.ok(authorizations>5)
     console.log(`Retained isolated group Factory bridge schema ${schema}; source/dispatch adapters synthetic, PG persistence real`)
@@ -181,7 +181,7 @@ test('localized task, producer thread and artifact links use the application nav
     const text=groupTaskReport({issueId,taskId:randomUUID(),runId,requestEpoch:randomUUID(),revision:4,stage:'approval',status:'passed',acceptedDeliverable:true,artifacts:[{id:artifactId}]},undefined,locale).text
     const links=[...text.matchAll(/\]\(([^)]+)\)/g)].map(match=>new URL(match[1],'https://fixture.invalid'))
     assert.equal(links.length,4)
-    for(const link of links) {assert.equal(link.searchParams.get('issue'),issueId);assert.equal(link.pathname,locale==='en'?`${BASE_PATH}/en/`:BASE_PATH || '/')}
+    for(const link of links) {assert.equal(link.searchParams.get('issue'),issueId);assert.equal(link.pathname,BASE_PATH || '/')}
     assert.equal(links[1].searchParams.get('thread'),runId);assert.equal(links[2].searchParams.get('thread'),runId)
     assert.equal(links[3].searchParams.get('artifact'),artifactId)
     assert.match(text,locale==='en'?/Task completed:/:/任务已完成/)

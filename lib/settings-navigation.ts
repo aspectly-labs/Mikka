@@ -20,10 +20,9 @@ function appRoute(pathname: string, basePath: string): AppRoute | null {
   return { pathname: routePath, locale }
 }
 
-function appPath(route: AppRoute, locale: string | undefined, basePath: string) {
-  const localePrefix = locale ? `/${locale}` : ''
+function appPath(route: AppRoute, basePath: string) {
   const routePath = route.pathname === '/' ? '' : route.pathname
-  return `${basePath}${localePrefix}${routePath}` || '/'
+  return `${basePath}${routePath}` || '/'
 }
 
 export function isLocalSettingsNavigation(current: URL, destination: URL, _workspaceId?: string, basePath = BASE_PATH) {
@@ -51,8 +50,7 @@ export function pushSettingsHistory(href: string, workspaceId?: string, basePath
   const destinationRoute = appRoute(requested.pathname, basePath) ?? appRoute(requested.pathname, '')
   if (!currentRoute || !destinationRoute || !appPaths.has(currentRoute.pathname) || !appPaths.has(destinationRoute.pathname)) return false
 
-  const locale = destinationRoute.locale ?? currentRoute.locale
-  requested.pathname = appPath(destinationRoute, locale, basePath)
+  requested.pathname = appPath(destinationRoute, basePath)
   if (!isLocalSettingsNavigation(current, requested, workspaceId, basePath)) return false
 
   // A section change is not a workspace change. Keep the URL's explicit scope,

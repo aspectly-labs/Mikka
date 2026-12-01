@@ -9,10 +9,12 @@ test('localeHref: API paths are never prefixed with a locale', () => {
   }
 })
 
-test('localeHref: pages are localized, and the base path is left to its caller', () => {
-  assert.equal(localeHref('/sign-in?next=%2F', 'en'), '/en/sign-in?next=%2F')
+test('localeHref: pages stay unprefixed and legacy locale prefixes are stripped', () => {
+  assert.equal(localeHref('/sign-in?next=%2F', 'en'), '/sign-in?next=%2F')
   assert.equal(localeHref('/sign-in?next=%2F', 'zh-CN'), '/sign-in?next=%2F')
-  assert.equal(localeHref('/', 'en'), '/en/')
+  assert.equal(localeHref('/', 'en'), '/')
+  assert.equal(localeHref('/en/settings?section=general#top', 'en'), '/settings?section=general#top')
+  assert.equal(localeHref('/zh-CN/settings', 'zh-CN'), '/settings')
   assert.equal(localeHref('https://example.test/x', 'en'), 'https://example.test/x')
   assert.equal(localeHref('//evil.test/x', 'en'), '//evil.test/x')
 })
