@@ -127,13 +127,15 @@ test('billing totals include completed days once after rollover', async () => {
     metrics: [{ metric_name: 'public_network_transfer_bytes', value }],
   })
   const queries = []
+  const collectedAt = '2026-12-02T01:30:00.000Z'
   const report = await run({
-    now: Date.parse('2026-12-02T01:30:00Z'),
+    now: Date.parse(collectedAt),
     providerOnly: true,
     neonToken: 'fixture-private-key',
     fetchImpl: async (url) => {
-      const granularity = new URL(url).searchParams.get('granularity')
-      queries.push(granularity)
+      const query = new URL(url).searchParams
+      const granularity = query.get('granularity')
+      queries.push({ granularity, from: query.get('from'), to: query.get('to') })
       const consumption = granularity === 'daily' ? [bucket(periodStart, dayStart, 100)] : [
         bucket('2026-12-01T23:00:00Z', dayStart, 40),
         bucket(dayStart, '2026-12-02T01:00:00Z', 19),
@@ -143,7 +145,10 @@ test('billing totals include completed days once after rollover', async () => {
       ] }] })
     },
   })
-  assert.deepEqual(queries, ['hourly', 'daily'])
+  assert.deepEqual(queries, [
+    { granularity: 'hourly', from: '2026-12-01T01:30:00.000Z', to: collectedAt },
+    { granularity: 'daily', from: '2026-12-01T00:00:00.000Z', to: collectedAt },
+  ])
   assert.equal(report.status, 'ok')
   assert.equal(report.neon.todayBytes, 19)
   assert.equal(report.neon.periodBytes, 119)
