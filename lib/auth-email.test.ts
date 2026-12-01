@@ -141,8 +141,11 @@ test('a link issued for a deleted account cannot verify a different new owner wi
   assert.equal(row.rows[0].emailVerified, false)
 })
 
-test('recipient throttling applies across independent auth instances and automatic/manual send paths', async () => {
+test('recipient throttling applies across independent auth instances and automatic/manual send paths', async t => {
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   const f = fixture(true); const created = await user(f)
+  assert.equal(f.mail.length, 1)
   const other = fixture()
   assert.equal((await other.post('/send-verification-email', { email: created.user.email }, '192.0.2.4')).status, 202)
   assert.equal(other.mail.length, 0)
