@@ -4,7 +4,7 @@ import { and, desc, eq, gt, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { db, pool } from '@/lib/db'
 import { accountDataExports } from '@/lib/db/schema'
-import { readBoundedWorkspace } from '@/lib/workspace-read-budget'
+import { readBoundedPostgres, readBoundedWorkspace } from '@/lib/workspace-read-budget'
 import type { TenantScope } from '@/lib/tenant-scope'
 import {
   scopedAccountExportArtifacts, scopedAccountExportBotMessages, scopedAccountExportBots, scopedAccountExportTasks,
@@ -219,7 +219,8 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
   const database = options.database ?? pool
   const abort = new AbortController()
   const signal = AbortSignal.any([options.signal, abort.signal])
-  let workspaceCleanupUnconfirmed = false
+  let metadataCleanupUnconfirmed = false
+  const markMetadataCleanupUnconfirmed = () => { metadataCleanupUnconfirmed = true }
   const encode = (text: string) => encoder.encode(text)
 
   async function* generate() {
@@ -259,7 +260,9 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
 
     const [preferences] = await rows('select "pushDecide", "pushReview", "pushFinished", "pushBriefing", "organizationInvitationEmails", "pushWhen", "memoryEnabled", "updatedAt" from user_preferences where "userId" = $1', [userId])
     yield encode(`,"preferences":${JSON.stringify(preferences ?? null)}`)
-    const [timeZone] = await rows('select "timeZone", "updatedAt" from user_time_zones where "userId" = $1', [userId])
+    const [timeZone] = (await readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal },
+      client => client.query<Row>('select "timeZone", "updatedAt" from user_time_zones where "userId" = $1', [userId]),
+      markMetadataCleanupUnconfirmed)).rows
     yield encode(`,"timeZone":${JSON.stringify(timeZone ?? null)}`)
 
     yield* section('workspaces', (async function* () {
@@ -273,7 +276,7 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
         // Workspace membership rows live in the workspace database, never the app one.
         const page = (await readBoundedWorkspace({ deadline: Date.now() + 10_000, signal },
           client => client.query<Row>(text, values),
-          () => { workspaceCleanupUnconfirmed = true })).rows
+          markMetadataCleanupUnconfirmed)).rows
         for (const row of page) yield row
         if (page.length < ACCOUNT_EXPORT_PAGE_SIZE) return
         cursor = [page[page.length - 1]!.joinedAt, page[page.length - 1]!.workspaceId]
@@ -400,7 +403,7 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
   function finish() {
     options.signal.removeEventListener('abort', onRequestAbort)
     // On uncertain physical cleanup the existing lease expiry remains the fence.
-    if (!workspaceCleanupUnconfirmed) options.transfer?.release()
+    if (!metadataCleanupUnconfirmed) options.transfer?.release()
   }
   function drain() {
     abort.abort()
