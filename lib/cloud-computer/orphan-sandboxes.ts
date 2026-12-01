@@ -54,7 +54,8 @@ export async function reportOrphanSandboxes(database: Pick<Pool, 'query'>, optio
   const known = new Set(candidates.length ? (await database.query<{ sandboxId: string }>(`
     SELECT "sandboxId" FROM thread_machines WHERE "sandboxId"=ANY($1::text[])
     UNION SELECT "sandboxId" FROM cloud_machines WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM bot_desktops WHERE "sandboxId"=ANY($1::text[])
+    UNION SELECT "sandboxId" FROM thread_machine_sessions WHERE "sandboxId"=ANY($1::text[])
+    UNION SELECT "sandboxId" FROM coding_review_sessions WHERE "sandboxId"=ANY($1::text[])
     UNION SELECT "sandboxId" FROM environment_snapshots WHERE "sandboxId"=ANY($1::text[])
     UNION SELECT "sandboxId" FROM sandbox_kill_retries WHERE "sandboxId"=ANY($1::text[])`, [candidates])).rows.map(row => row.sandboxId) : [])
   const orphans = candidates.filter(id => !known.has(id)).sort()
