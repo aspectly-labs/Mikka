@@ -14,7 +14,7 @@ import { createTracerProvider, SafeExporter } from '../lib/tracing/node'
 import { createLogProvider } from '../lib/tracing/logs'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { DatabaseError, type PoolClient } from 'pg'
+import type { PoolClient } from 'pg'
 import { captureFixtureLiveEffects } from './support/live-runtime'
 import { observeCommitEffects } from '../lib/db/commit-effects'
 
@@ -103,7 +103,11 @@ class TaskLockPool extends EventEmitter {
   connect() { return pool.connect() }
   end() { return Promise.resolve() }
 }
-mock.module('pg', { defaultExport: { Pool: TaskLockPool }, namedExports: { Pool: TaskLockPool, Client: unused, DatabaseError, escapeLiteral: unused } })
+mock.module('pg', {
+  defaultExport: { Pool: TaskLockPool },
+  // Decisions imports the constructor even though this fixture never raises driver errors.
+  namedExports: { Pool: TaskLockPool, Client: unused, DatabaseError: class extends Error {}, escapeLiteral: unused },
+})
 stub('../lib/auth.ts', { auth: { api: {} } })
 stub('../lib/cloud-computer-flag.ts', { cloudComputerRunsEnabled: () => true, cloudComputerTasksEnabled: () => true, byosEnabled: () => true, byosEnrollmentEnabled: () => true })
 stub('../lib/db/index.ts', { db: database, pool, withDatabaseClient: unused, withDatabaseTransaction: unused })
