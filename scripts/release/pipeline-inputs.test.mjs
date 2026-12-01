@@ -660,22 +660,28 @@ test('promotion by the owner or the merge queue scans staging history and select
   }
 })
 
-test('a trusted rebuild completion promotes automatically under autoProduction; merge or Actions bots never do', async t => {
+test('a promoter\'s rebuild promotes automatically under autoProduction; the release bot\'s, merge or Actions bots never do', async t => {
   const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const devin = { id: 158243242, login: 'devin-ai-integration[bot]' }
+  const devinEnv = { GITHUB_ACTOR_ID: '158243242', GITHUB_ACTOR: 'devin-ai-integration[bot]', GITHUB_TRIGGERING_ACTOR: 'devin-ai-integration[bot]' }
+  const promoted = await automaticPromotion(t, { producerRun: { run_attempt: 1, event: 'workflow_dispatch', actor: devin, triggering_actor: devin } })
+  assert.equal((await selectPromotion({ env: { ...promoted.env, ...devinEnv }, api: promoted.api, npmLatest: promoted.npmLatest })).status, 'selected')
+  // Like a Mergify merge, the release bot's rebuild only stages.
   const botEnv = { GITHUB_ACTOR_ID: '359292689', GITHUB_ACTOR: 'mikka-aspectly-labs[bot]', GITHUB_TRIGGERING_ACTOR: 'mikka-aspectly-labs[bot]' }
   const f = await automaticPromotion(t, { producerRun: { run_attempt: 1, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot } })
-  assert.equal((await selectPromotion({ env: { ...f.env, ...botEnv }, api: f.api, npmLatest: f.npmLatest })).status, 'selected')
+  await assert.rejects(selectPromotion({ env: { ...f.env, ...botEnv }, api: f.api, npmLatest: f.npmLatest }), /pipeline_actor_untrusted/)
+  await assert.rejects(selectPromotion({ env: { ...f.env, ...devinEnv }, api: f.api, npmLatest: f.npmLatest }), /pipeline_actor_untrusted/)
   for (const env of [{ ...botEnv, GITHUB_TRIGGERING_ACTOR: 'outsider' }, { GITHUB_ACTOR_ID: '41898282', GITHUB_ACTOR: 'github-actions[bot]' },
     { GITHUB_ACTOR_ID: '359292689', GITHUB_ACTOR: 'renamed', GITHUB_TRIGGERING_ACTOR: 'renamed' }])
     await assert.rejects(selectPromotion({ env: { ...f.env, ...env }, api: f.api, npmLatest: f.npmLatest }), /pipeline_actor_untrusted/, JSON.stringify(env))
   // A re-run attempt of a rebuild is never a candidate.
-  const rerun = await automaticPromotion(t, { producerRun: { run_attempt: 2, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot } })
-  await assert.rejects(selectPromotion({ env: { ...rerun.env, ...botEnv }, api: rerun.api, npmLatest: rerun.npmLatest }), /pipeline_run_actor_untrusted/)
+  const rerun = await automaticPromotion(t, { producerRun: { run_attempt: 2, event: 'workflow_dispatch', actor: devin, triggering_actor: devin } })
+  await assert.rejects(selectPromotion({ env: { ...rerun.env, ...devinEnv }, api: rerun.api, npmLatest: rerun.npmLatest }), /pipeline_run_actor_untrusted/)
   // autoProduction off: the automatic path refuses whatever started it.
-  const off = await automaticPromotion(t, { producerRun: { run_attempt: 1, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot },
+  const off = await automaticPromotion(t, { producerRun: { run_attempt: 1, event: 'workflow_dispatch', actor: devin, triggering_actor: devin },
     policy: { version: 1, autoProduction: false, mobileProduction: false, promoters: [{ id: 183887963, login: 'alexj11324', note: 'owner' },
       { id: 158243242, login: 'devin-ai-integration[bot]', note: 'Devin' }], requiredChecks: { production: [], desktop: [], mobile: [] } } })
-  await assert.rejects(selectPromotion({ env: { ...off.env, ...botEnv }, api: off.api, npmLatest: off.npmLatest }), /pipeline_auto_production_disabled/)
+  await assert.rejects(selectPromotion({ env: { ...off.env, ...devinEnv }, api: off.api, npmLatest: off.npmLatest }), /pipeline_auto_production_disabled/)
 })
 
 test('an automatic promotion re-reads the policy and needs its production checks, like a manual one', async t => {

@@ -75,7 +75,7 @@ test(`automatic staging accepts the ${login} pair but manual recovery is promote
   }
 })
 
-test('a trusted rebuild of main starts staging; its production stays behind autoProduction', () => {
+test('a trusted rebuild of main starts staging; production follows autoProduction for a promoter\'s rebuild only', () => {
   const allowed = github => evaluate(workflow.jobs.pipeline.if, { github, inputs: {} })
   const rebuild = (actor_id, actor, patch = {}) => ({ repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main',
     event_name: 'workflow_run', actor_id, actor, triggering_actor: actor, event: { repository: { id: 1427517699 }, workflow_run: {
@@ -89,11 +89,15 @@ test('a trusted rebuild of main starts staging; its production stays behind auto
     rebuild('359292689', 'mikka-aspectly-labs[bot]', { conclusion: 'failure' }), rebuild('359292689', 'mikka-aspectly-labs[bot]', { head_repository: { id: 7 } }),
     rebuild('359292689', 'mikka-aspectly-labs[bot]', { event: 'pull_request' }), { ...rebuild('359292689', 'mikka-aspectly-labs[bot]'), ref: 'refs/heads/feature' }])
     assert.equal(allowed(github), false, JSON.stringify(github))
-  const bot = rebuild('359292689', 'mikka-aspectly-labs[bot]')
   const needs = enabled => ({ pipeline: { result: 'success', outputs: { selected: 'selected', 'production-enabled': String(enabled) } },
     'pipeline-record': { result: 'success' } })
-  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: bot, inputs: {}, needs: needs(false) }), false)
-  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: bot, inputs: {}, needs: needs(true) }), true)
+  // A promoter's rebuild follows autoProduction; the release bot's only stages, like a Mergify merge.
+  const devin = rebuild('158243242', 'devin-ai-integration[bot]')
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: devin, inputs: {}, needs: needs(false) }), false)
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: devin, inputs: {}, needs: needs(true) }), true)
+  const bot = rebuild('359292689', 'mikka-aspectly-labs[bot]')
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: bot, inputs: {}, needs: needs(true) }), false)
+  assert.equal(evaluate(workflow.jobs['pipeline-production'].if, { github: { ...devin, triggering_actor: 'mikka-aspectly-labs[bot]' }, inputs: {}, needs: needs(true) }), false)
 })
 
 test('public records cannot receive the private rollback receipt or runtime credentials', () => {

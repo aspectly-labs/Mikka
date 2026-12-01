@@ -8,7 +8,7 @@ import { validateHistoricalReleaseManifest, validateReleaseManifest } from './se
 import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId, publicRepositoryId } from '../cloudflare-source.mjs'
 import { checkedReleasePolicy, committedPromoters, isPromoter, policyFromContents, POLICY_PATH, requireCommittedPromoters, requirePromoters } from './release-policy.mjs'
 import { runReleaseChecks } from './release-checks.mjs'
-import { isRebuildDispatcher, rebuildDispatchers, trustedRebuildRun } from './rebuild-provenance.mjs'
+import { isRebuildDispatcher, isReleaseBot, rebuildDispatchers, RELEASE_BOT, trustedRebuildRun } from './rebuild-provenance.mjs'
 
 const trustedActors = { owner: { id: '183887963', login: 'alexj11324' },
   mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' }, mergify: { id: '37929162', login: 'mergify[bot]' } }
@@ -55,7 +55,7 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
   const dispatch = run.event === 'workflow_dispatch'
   // Staging started by the completion of a trusted rebuild (decision 2026-12-01-1200) carries its dispatcher.
   const rebuildTriggered = automaticDeployment && path === deployment && run.event === 'workflow_run'
-    && isRebuildDispatcher(run.actor) && isRebuildDispatcher(run.triggering_actor)
+    && isRebuildDispatcher(run.actor) && String(run.triggering_actor?.id) === String(run.actor?.id) && run.triggering_actor?.login === run.actor?.login
   if (!dispatch && !rebuildTriggered) {
     assert.ok(trustedActor(run.actor, automatic), 'pipeline_run_actor_untrusted')
     assert.ok(trustedTrigger(run, automatic), 'pipeline_run_trigger_untrusted')
@@ -616,7 +616,8 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   if (!manual) {
     const actor = { id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }
     assert.ok((trustedActor(actor, true) && actor.id !== trustedActors.mergify.id)
-      || (isRebuildDispatcher(actor) && rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR)), 'pipeline_actor_untrusted')
+      || (isRebuildDispatcher(actor) && !isReleaseBot(actor) && env.GITHUB_TRIGGERING_ACTOR !== RELEASE_BOT.login
+        && rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR)), 'pipeline_actor_untrusted')
   }
   for (const key of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', ...(manual ? [] : ['INPUT_STAGE_ARTIFACT'])])
     assert.match(env[key] ?? '', number, 'pipeline_promotion_input_required')
@@ -627,6 +628,7 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
     const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
     selected = await release(api, event.workflow_run?.id, event.workflow_run?.run_attempt)
     assert.notEqual(String(selected.run.actor?.id), trustedActors.mergify.id, 'pipeline_actor_untrusted')
+    assert.ok(!isReleaseBot(selected.run.actor) && !isReleaseBot(selected.run.triggering_actor), 'pipeline_actor_untrusted')
     stageRun = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
     assert.ok(String(stageRun.id) === env.GITHUB_RUN_ID && String(stageRun.run_attempt) === env.GITHUB_RUN_ATTEMPT, 'pipeline_stage_run_mismatch')
     stage = await members(api, stageRun, 'deploy-pipeline')

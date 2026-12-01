@@ -542,7 +542,9 @@ gh workflow run cloudflare-api-image.yml --repo aspectly-labs/Mikka --ref main
 ```
 
 It builds `main` HEAD (it refuses if `main` moved before planning), and its
-completion starts staging like a merge. Never re-run a build: a re-run deletes
+completion starts staging like a merge. A promoter's rebuild then follows
+`autoProduction`; the release bot's only stages (production waits for a
+promoter's `pipeline-promote`). Never re-run a build: a re-run deletes
 the earlier attempt's artifacts, and a re-run attempt of a rebuild is not
 accepted. Decision
 [2026-12-01-1200](../design/decisions/2026-12-01-1200-rebuild-main-with-current-pin.md).

@@ -6,6 +6,8 @@ import { committedPromoters } from './release-policy.mjs'
  * release bot (the operations GitHub App that opens overlay pin PRs) may start it. */
 export const RELEASE_BOT = Object.freeze({ id: 359292689, login: 'mikka-aspectly-labs[bot]' })
 export const REBUILD_WORKFLOW = '.github/workflows/cloudflare-api-image.yml'
+/** Like a Mergify merge, a rebuild the release bot started only stages; a promoter's rebuild follows autoProduction. */
+export const isReleaseBot = actor => Number(actor?.id) === RELEASE_BOT.id && actor?.login === RELEASE_BOT.login
 
 export const rebuildDispatchers = (promoters = committedPromoters()) => [...promoters, RELEASE_BOT]
 
