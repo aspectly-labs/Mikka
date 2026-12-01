@@ -14,7 +14,7 @@ import { snapshotDigest as digest } from './write-target'
 import { approvedWriteChanged } from '../live/approved-writes'
 import type { ReadbackAuthority } from './write-readback-authority'
 
-export interface StoredWriteProposal { id: string; userId: string; action: string; input: Record<string, unknown>; status: string; error?: string | null; operationBinding: z.infer<typeof bindingSchema>; intentKey: string; context: Record<string, unknown> | null; createdAt: Date }
+export interface StoredWriteProposal { id: string; userId: string; action: string; input: Record<string, unknown>; status: string; error?: string | null; result?: ApprovedWriteOutcome | null; operationBinding: z.infer<typeof bindingSchema>; intentKey: string; context: Record<string, unknown> | null; createdAt: Date }
 type Proposal = StoredWriteProposal
 export interface ApprovedWriteView {
   /** Server read time plus the browser's monotonic request-start time. */
@@ -192,10 +192,25 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
      * is gone is ended without any provider read (closeWithoutReadback). */
     async readback(ownerId: string, id: string) {
       z.uuid().parse(id)
-      const p = await transaction(tx => owned(tx, ownerId, id))
+      const p = await transaction(async tx => {
+        const proposal = await owned(tx, ownerId, id)
+        if (proposal.status !== 'done' || !proposal.operationBinding.run || !proposal.result || proposal.result.url) return proposal
+        // Older terminal projections kept only the ID. The bound local ledger
+        // may also have the provider's allowlisted URL, even after revocation.
+        const key = identity(proposal)
+        const { rows: [record] } = await tx.query<Pick<OperationRecord, 'binding' | 'status' | 'receipt'>>(
+          'SELECT binding,status,receipt FROM operation_ledger WHERE "operationId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+          [key.operationId, key.ownerId, key.workspaceId],
+        )
+        if (!record) return proposal
+        if (digest(record.binding) !== digest(intent(proposal)) || record.status !== 'succeeded' || record.receipt?.providerObjectId !== proposal.result.id) {
+          throw new OperationError('operationBindingConflict')
+        }
+        return { ...proposal, result: writeOutcome(record.receipt) }
+      })
       const run = p.operationBinding.run
       if (!run) throw new OperationError('operationAuthorizationRequired')
-      if (p.status !== 'running') return { status: p.status, actionId: p.id }
+      if (p.status !== 'running') return { status: p.status, actionId: p.id, error: p.error ?? null, ...(p.status === 'done' && p.result ? { outcome: p.result } : {}) }
       let binding: { running: boolean }
       try { binding = await transaction(tx => lockWriteRunBinding(tx, { ownerId, botId: run.botId, workspaceId: run.workspaceId, runId: run.runId, action })) }
       catch (error) {
