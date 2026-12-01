@@ -1566,6 +1566,8 @@ export const accountDataExports = pgTable('account_data_exports', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
   downloadedAt: timestamp('downloadedAt', { withTimezone: true }),
+  activeDownloadId: uuid('activeDownloadId'),
+  activeDownloadExpiresAt: timestamp('activeDownloadExpiresAt', { withTimezone: true }),
 }, table => [uniqueIndex('account_data_exports_token_key').on(table.tokenHash), index('account_data_exports_user_created_idx').on(table.userId, table.createdAt)])
 import { WORKSPACE_BOT_MODELS, type WorkspaceBotModel } from '../bot-models.ts'
 export { WORKSPACE_BOT_MODELS }
