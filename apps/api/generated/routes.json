@@ -794,7 +794,7 @@
         "GET"
       ],
       "maxDuration": 300,
-      "sourceHash": "d4d302ec48a2afd9de051a516d38172f3deae1d6f3ba8c08b2fba4748a5e30ac"
+      "sourceHash": "d7051a54d2a4347d1ff8b27050b8be0ae7832c76adafcc868206a1263a973a15"
     },
     {
       "path": "/mikka/api/cron/run-recovery",
