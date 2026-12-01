@@ -1,4 +1,4 @@
-import { committedPromoters } from './release-policy.mjs'
+import { committedPromoters, isPromoter } from './release-policy.mjs'
 
 /** A rebuild is a `workflow_dispatch` of `cloudflare-api-image.yml` on main with `overlay_sha` empty: it builds
  * the main commit it was dispatched at with the current reviewed overlay pin (decision 2026-12-01-1200). Only
@@ -40,7 +40,7 @@ export const PRODUCTION_RELEASE_TITLE = 'Release main to production'
 export const REBUILD_TITLE = 'Rebuild main'
 
 export function productionReleaseRun(run, promoters = committedPromoters()) {
-  const listed = actor => promoters.some(entry => entry.id === Number(actor?.id) && entry.login === actor?.login)
   return trustedRebuildRun(run, promoters) && run.display_title === PRODUCTION_RELEASE_TITLE
-    && !isReleaseBot(run.actor) && !isReleaseBot(run.triggering_actor) && listed(run.actor) && listed(run.triggering_actor)
+    && !isReleaseBot(run.actor) && !isReleaseBot(run.triggering_actor)
+    && isPromoter({ promoters }, run.actor) && isPromoter({ promoters }, run.triggering_actor)
 }
