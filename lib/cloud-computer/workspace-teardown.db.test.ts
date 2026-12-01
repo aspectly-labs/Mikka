@@ -20,7 +20,9 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
   const kills: Array<{ ownerId: string; sandboxId: string; rowPresent: boolean }> = []
   let failing = new Set<string>()
   const gone = new Set<string>()
-  machines.threadMachineProvider.kill = async (sandboxId: string, ownerId: string) => {
+  machines.threadMachineProvider.kill = async (sandboxId: string, ownerId: string, use: { teardown?: boolean } = {}) => {
+    // A deleted workspace's sandbox goes on the key that created it, a personal key on Cloud included (e2bTeardownAccount).
+    assert.equal(use.teardown, true, 'deletion kills use the teardown key')
     const rows = await database.query('SELECT 1 FROM cloud_machines WHERE "sandboxId"=$1 UNION ALL SELECT 1 FROM thread_machines WHERE "sandboxId"=$1', [sandboxId])
     kills.push({ ownerId, sandboxId, rowPresent: Boolean(rows.rowCount) })
     if (failing.has(sandboxId)) throw new Error('fixture provider unavailable')
@@ -73,14 +75,28 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     assert.equal(await fenced(kept), false, 'the other workspace keeps its machines running')
     assert.equal((await database.query('SELECT count(*)::int n FROM device_tokens WHERE "boundDeviceId"=ANY($1::uuid[]) AND "revokedAt" IS NULL', [kept.devices])).rows[0].n, 2)
     assert.deepEqual(await retries([own.computer, own.thread, theirs.computer, theirs.thread]), [theirs.thread], 'only the failed kill waits for a retry')
-    assert.deepEqual((await database.query('SELECT * FROM sandbox_kill_retries WHERE "sandboxId"=$1', [theirs.thread])).rows.map(row => Object.keys(row).sort()), [['attempts', 'createdAt', 'lastAttemptAt', 'ownerId', 'sandboxId']], 'the retry row holds no key or credential')
+    const [waiting] = (await database.query('SELECT *,"nextAttemptAt">now() later FROM sandbox_kill_retries WHERE "sandboxId"=$1', [theirs.thread])).rows
+    assert.deepEqual(Object.keys(waiting).filter(key => key !== 'later').sort(), ['attempts', 'createdAt', 'lastAttemptAt', 'lastError', 'nextAttemptAt', 'ownerId', 'sandboxId'], 'the retry row holds no key or credential')
+    assert.equal(waiting.lastError, 'Error', 'the reason is kept as an error name and code, never provider text')
+    assert.equal(waiting.attempts, 1)
+    assert.equal(waiting.later, true, 'the next try waits')
 
     const { retrySandboxKills } = await import('./workspace-teardown')
     kills.length = 0
+    assert.deepEqual(await retrySandboxKills(database), { killed: 0, pending: 0 }, 'the cron sweep leaves it until its wait is over')
+    assert.equal(kills.length, 0)
     assert.deepEqual(await retrySandboxKills(database, { ownerId: member }), { killed: 0, pending: 1 }, 'still failing: the row stays')
+    const [twice] = (await database.query('SELECT attempts,"nextAttemptAt"-"lastAttemptAt" wait FROM sandbox_kill_retries WHERE "sandboxId"=$1', [theirs.thread])).rows
+    assert.equal(twice.attempts, 2)
+    assert.equal(twice.wait.minutes, 2, 'each failure doubles the wait')
+    await database.query('UPDATE sandbox_kill_retries SET "nextAttemptAt"=now()-interval \'1 second\' WHERE "sandboxId"=$1', [theirs.thread])
+    kills.length = 0
+    assert.deepEqual(await retrySandboxKills(database), { killed: 0, pending: 1 }, 'a due retry is tried by the cron sweep')
+    assert.deepEqual(kills.map(row => row.sandboxId), [theirs.thread])
+    kills.length = 0
     failing = new Set()
     assert.deepEqual(await retrySandboxKills(database, { ownerId: member }), { killed: 1, pending: 0 })
-    assert.deepEqual(kills.map(row => [row.ownerId, row.sandboxId]), [[member, theirs.thread], [member, theirs.thread]])
+    assert.deepEqual(kills.map(row => [row.ownerId, row.sandboxId]), [[member, theirs.thread]])
     assert.deepEqual(await retries([theirs.thread]), [])
     // A sandbox E2B no longer has counts as killed.
     const missing = `fixture-gone-${randomUUID()}`
@@ -133,5 +149,37 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     failing = new Set()
     assert.deepEqual(await retrySandboxKills(database, { ownerId: former }), { killed: 1, pending: 0 })
     assert.deepEqual(await retries([left.computer]), [])
+  })
+
+  await t.test('the orphan report lists sandboxes the instance account keeps that no machine knows, and stuck kills, and kills nothing', async () => {
+    kills.length = 0
+    const { reportOrphanSandboxes, STUCK_KILL_ATTEMPTS } = await import('./orphan-sandboxes')
+    const owner = await seedUser(database, 'orphan-owner')
+    const ws = await seedWorkspace(database, owner, [{ userId: owner, role: 'admin' }])
+    const live = await seedMachines(owner, ws.id)
+    const now = Date.now(), old = new Date(now - 2 * 3600_000).toISOString(), young = new Date(now - 60_000).toISOString()
+    const orphan = `fixture-orphan-${randomUUID()}`, stuck = `fixture-stuck-${randomUUID()}`
+    await database.query('INSERT INTO sandbox_kill_retries("sandboxId","ownerId",attempts) VALUES($1,$2,$3)', [stuck, owner, STUCK_KILL_ATTEMPTS])
+    const pages = [
+      { items: [
+        { sandboxID: live.thread, state: 'paused', startedAt: old, metadata: { application: 'mikka-thread' } },
+        { sandboxID: orphan, state: 'paused', startedAt: old, metadata: { application: 'mikka-thread' } },
+      ], next: 'page-2' },
+      { items: [
+        { sandboxID: live.computer, state: 'running', startedAt: old, metadata: { application: 'mikka' } },
+        { sandboxID: `fixture-new-${randomUUID()}`, state: 'running', startedAt: young, metadata: { application: 'mikka' } },
+        { sandboxID: `fixture-other-${randomUUID()}`, state: 'running', startedAt: old, metadata: { application: 'someone-else' } },
+      ], next: null },
+    ]
+    const asked: Array<string | undefined> = []
+    const list = async (apiKey: string, nextToken?: string) => { assert.equal(apiKey, 'fixture-instance-key'); asked.push(nextToken); return pages[asked.length - 1] }
+    assert.equal(await reportOrphanSandboxes(database, { env: { MIKKA_EDITION: 'community', E2B_API_KEY: 'fixture-instance-key' }, list, now }), null, 'only Cloud has an instance account to list')
+    const report = await reportOrphanSandboxes(database, { env: { MIKKA_EDITION: 'cloud', E2B_API_KEY: 'fixture-instance-key' }, list, now })
+    assert.deepEqual(asked, [undefined, 'page-2'], 'every page is read')
+    assert.deepEqual(report?.orphans, [orphan], 'known machines, sandboxes too new to be recorded and other applications are not orphans')
+    assert.ok(report?.stuck.includes(stuck))
+    assert.equal(kills.length, 0, 'a report never kills')
+    assert.deepEqual(await retries([stuck]), [stuck])
+    await database.query('DELETE FROM sandbox_kill_retries WHERE "sandboxId"=$1', [stuck])
   })
 })

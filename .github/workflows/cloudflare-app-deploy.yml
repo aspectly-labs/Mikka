@@ -14,7 +14,7 @@ on:
         description: Reviewed deployment phase; never compiles product source
         type: choice
         required: true
-        options: [stage-all, stage-verify, stage-worlds, stage-task, stage-eve, stage-eve-trial, stage-eve-trial-api, stage-eve-trial-sessions, stage-eve-trial-retire, stage-litellm, stage-api, stage-web, stage-sessions, production-reserve, production-litellm, production-eve, production-eve-maintenance, production-eve-postgres, production-worlds-prepare, production-api, production-worlds-register, production-web, production-verify, production-migrate-database, production-task, gateway-prepare, gateway-observe, eve-retire, service-stage, service-production, pipeline-stage, pipeline-rollback, pipeline-promote, cloud-services-stage, cloud-services-promote, cloud-services-production]
+        options: [stage-all, stage-verify, stage-worlds, stage-task, stage-eve, stage-eve-trial, stage-eve-trial-api, stage-eve-trial-sessions, stage-eve-trial-retire, stage-litellm, stage-api, stage-web, stage-sessions, production-reserve, production-litellm, production-eve, production-eve-maintenance, production-eve-postgres, production-worlds-prepare, production-api, production-worlds-register, production-web, production-verify, production-migrate-database, production-task, gateway-prepare, gateway-observe, eve-retire, service-stage, service-production, pipeline-stage, pipeline-rollback, pipeline-promote, pipeline-recover-production, cloud-services-stage, cloud-services-promote, cloud-services-production]
       database_window:
         description: Existing reviewed database migration window; used only by production-migrate-database
         type: string
@@ -37,7 +37,7 @@ on:
         type: string
         required: false
       pipeline_run:
-        description: Staging run to roll back or promote, including cloud-services-promote
+        description: Staging run to roll back or promote (including cloud-services-promote), or the failed production run pipeline-recover-production re-verifies
         type: string
         required: false
       cloud_stage_attempt:
@@ -516,7 +516,7 @@ jobs:
   pipeline-production:
     needs: [pipeline, pipeline-record]
     if: >-
-      !cancelled() && ((github.event_name == 'workflow_run' && github.actor_id != '37929162' && github.event.workflow_run.actor.id != 37929162 && github.actor_id != '359292689' && github.triggering_actor != 'mikka-aspectly-labs[bot]' && needs.pipeline.result == 'success' && needs.pipeline-record.result == 'success' && needs.pipeline.outputs.production-enabled == 'true') || (github.event_name == 'workflow_dispatch' && inputs.phase == 'pipeline-promote' && github.repository_id == '1427517699' && (github.repository_owner_id == '183887963' || github.repository_owner_id == '359279274') && github.ref == 'refs/heads/main' && (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor))))
+      !cancelled() && ((github.event_name == 'workflow_run' && github.actor_id != '37929162' && github.event.workflow_run.actor.id != 37929162 && github.actor_id != '359292689' && github.triggering_actor != 'mikka-aspectly-labs[bot]' && needs.pipeline.result == 'success' && needs.pipeline-record.result == 'success' && needs.pipeline.outputs.production-enabled == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.phase == 'pipeline-promote' || inputs.phase == 'pipeline-recover-production') && github.repository_id == '1427517699' && (github.repository_owner_id == '183887963' || github.repository_owner_id == '359279274') && github.ref == 'refs/heads/main' && (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor))))
     runs-on: ubuntu-latest
     environment: cloudflare-runtime-release
     timeout-minutes: 45
@@ -532,7 +532,9 @@ jobs:
       operations: ${{ steps.select.outputs.operations }}
       artifact: ${{ steps.report.outputs.artifact-id }}
     env:
-      MIKKA_DEPLOYMENT_PHASE: pipeline-promote
+      # pipeline-recover-production: read-only re-verification of the production baseline a failed promotion
+      # restored (pipeline-inputs.mjs selectRecovery); same job, gates and receipts as pipeline-promote.
+      MIKKA_DEPLOYMENT_PHASE: ${{ github.event_name == 'workflow_dispatch' && inputs.phase == 'pipeline-recover-production' && 'pipeline-recover-production' || 'pipeline-promote' }}
       MIKKA_CF_STAGING_OPERATOR: public-github-actions
       CLOUDFLARE_ACCOUNT_ID: d8f6630c7869111a5139bc5ed4d24ace
     steps:

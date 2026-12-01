@@ -1545,3 +1545,153 @@ for (const target of ['staging', 'production']) {
   })
 }
 
+
+// Production recovery: production promotion run 160 restored every service, then its restored-baseline check failed.
+async function productionRecovery(t, change = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-production-recovery-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const deploy = '.github/workflows/cloudflare-app-deploy.yml'
+  const owner = { id: 183887963, login: 'alexj11324' }
+  const env = { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id), GITHUB_REPOSITORY_OWNER_ID: '183887963',
+    GITHUB_REF: 'refs/heads/main', GITHUB_ACTOR_ID: '183887963', GITHUB_ACTOR: 'alexj11324', GITHUB_TRIGGERING_ACTOR: 'alexj11324',
+    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ENV: join(directory, 'env'), RUNNER_TEMP: directory, GITHUB_RUN_ID: '201',
+    GITHUB_RUN_ATTEMPT: '1', MIKKA_DEPLOYMENT_PHASE: 'pipeline-recover-production', INPUT_PIPELINE_RUN: '160',
+    INPUT_CLOUD_SOURCE: 'f'.repeat(40), GITHUB_SHA: 'e'.repeat(40), GITHUB_WORKFLOW_SHA: 'e'.repeat(40),
+    GITHUB_WORKFLOW_REF: repo.full_name + '/' + deploy + '@refs/heads/main', ...change.env }
+  await writeFile(env.GITHUB_ENV, '')
+  const dispatcher = { id: Number(env.GITHUB_ACTOR_ID), login: env.GITHUB_ACTOR }
+  const current = { ...run(), id: 201, run_attempt: 1, path: deploy, event: 'workflow_dispatch', status: 'in_progress', conclusion: null,
+    head_sha: 'e'.repeat(40), actor: dispatcher, triggering_actor: { login: env.GITHUB_TRIGGERING_ACTOR,
+      id: { alexj11324: 183887963, 'devin-ai-integration[bot]': 158243242 }[env.GITHUB_TRIGGERING_ACTOR] ?? 7 } }
+  const policy = { version: 1, autoProduction: false, mobileProduction: false,
+    promoters: [{ id: 183887963, login: 'alexj11324', note: 'owner' }, { id: 158243242, login: 'devin-ai-integration[bot]', note: 'Devin' }],
+    requiredChecks: { production: [], desktop: [], mobile: [] } }
+  const policyBytes = Buffer.from(JSON.stringify(policy))
+  const policyRecord = { type: 'file', path: 'docs/operations/releases/deploy-pipeline.json', encoding: 'base64', size: policyBytes.length,
+    content: policyBytes.toString('base64'), sha: createHash('sha1').update('blob ' + policyBytes.length + '\0').update(policyBytes).digest('hex') }
+  const qualified = { ...run(), id: 501, run_attempt: 1, path: '.github/workflows/cloud-services-ci.yml', event: 'workflow_dispatch' }
+  const packet = (origin, id, prefix, files, sha = source) => {
+    const bytes = zipped(files)
+    return { bytes, artifact: { id, name: `${prefix}-${origin.id}-${origin.run_attempt}`, expired: false, size_in_bytes: bytes.length,
+      digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'), workflow_run: {
+        id: origin.id, head_sha: sha, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } } }
+  }
+  const older = 'c'.repeat(40)
+  const oldRelease = { ...run(), id: 90, run_attempt: 1, head_sha: older }
+  const failed = { ...run(), id: 160, run_attempt: 1, path: deploy, event: 'workflow_dispatch', conclusion: 'failure', head_sha: 'e'.repeat(40),
+    actor: owner, triggering_actor: owner }
+  const services = [...serviceNames]
+  const summary = { version: 1, target: 'production', status: 'failed', sourceCommit: source, previousSourceCommit: older,
+    origin: { source, runId: '101', runAttempt: '2', artifactId: '301', event: 'push', archiveSha256: 'e'.repeat(64) },
+    previousOrigin: { source: older, runId: '90', runAttempt: '1', artifactId: '290', event: 'push', archiveSha256: 'd'.repeat(64) },
+    deployment: { runId: '160', runAttempt: '1' }, bootstrap: false, changedServices: services, retainedServices: [],
+    productionPromoted: false, failedStep: 'production-probes', verification: { status: 'fail', smoke: { status: 'fail', results: [] } },
+    manifestSha256: createHash('sha256').update(JSON.stringify(manifestFixture())).digest('hex'),
+    services: Object.fromEntries(Object.entries(manifestFixture().services).map(([name, value]) => [name,
+      { digest: value.digest, contextDigest: value.contextDigest, sourceCommit: value.sourceCommit, reused: value.reused }])),
+    rollback: { status: 'failed', services: [...services].reverse(), database: 'additive-schema-retained' }, ...change.summary }
+  const packets = {
+    101: packet(run(), 301, 'release-manifest', { 'release-manifest.json': manifestFixture() }),
+    90: packet(oldRelease, 290, 'release-manifest', { 'release-manifest.json': manifestFixture(older) }, older),
+    160: packet(failed, 460, 'deploy-production', { 'release-manifest.json': manifestFixture(), 'pipeline-summary.json': summary }, 'e'.repeat(40)),
+    501: packet(qualified, 601, 'cloud-services-ci-receipt', { 'receipt.json': {} }),
+  }
+  // A later production writer (an automatic promotion that passed) makes run 160 no longer the one to recover.
+  const later = { ...run(), id: 170, run_attempt: 1, path: deploy, event: 'workflow_dispatch', head_sha: 'e'.repeat(40), actor: owner, triggering_actor: owner }
+  packets[170] = packet(later, 470, 'deploy-production', { 'release-manifest.json': manifestFixture(), 'pipeline-summary.json': {
+    version: 1, target: 'production', status: 'passed', verification: { status: 'pass' }, deployment: { runId: '170', runAttempt: '1' },
+    origin: summary.origin } }, 'e'.repeat(40))
+  const productionJob = (id, minute, conclusion) => ({ total_count: 1, jobs: [{ id, name: 'pipeline-production', status: 'completed', conclusion,
+    steps: [{ ...execution(minute), name: 'Promote and verify the staged service manifest', conclusion }] }] })
+  const calls = []
+  const api = async path => {
+    calls.push(path)
+    if (path.endsWith('/runs/201/attempts/1')) return current
+    if (path === 'alexj11324/mikka-cloud/contents/docs/operations/releases/deploy-pipeline.json?ref=' + 'f'.repeat(40)) return policyRecord
+    if (path.endsWith('mikka-cloud/git/ref/heads/main')) return { object: { sha: 'f'.repeat(40) } }
+    if (path.endsWith('/actions/runs/160')) return failed
+    if (path.endsWith('/runs/101/attempts/2')) return run()
+    if (path.endsWith('/runs/90/attempts/1')) return oldRelease
+    if (path.includes('/runs/160/attempts/1/jobs?')) return productionJob(7160, 5, 'failure')
+    if (path.endsWith('/jobs/7160/logs')) return Buffer.from('Artifact deploy-production-160-1.zip successfully finalized.\nArtifact ID 460\n')
+    if (path.includes('/runs/170/attempts/1/jobs?')) return productionJob(7170, 9, 'success')
+    if (path.endsWith('/jobs/7170/logs')) return Buffer.from('Artifact deploy-production-170-1.zip successfully finalized.\nArtifact ID 470\n')
+    for (const [id, value] of Object.entries(packets)) {
+      if (path.includes(`/runs/${id}/artifacts?`)) return { total_count: 1, artifacts: [value.artifact] }
+      if (path.endsWith(`/artifacts/${value.artifact.id}/zip`)) return value.bytes
+    }
+    if (path.includes('workflows/cloudflare-app-deploy.yml/runs?')) {
+      const runs = [current, ...(change.later ? [later] : []), failed]
+      return { total_count: runs.length, workflow_runs: runs }
+    }
+    if (path.includes('workflows/cloud-services-ci.yml/runs?')) return { total_count: 1, workflow_runs: [qualified] }
+    assert.fail('Unexpected production recovery request: ' + path)
+  }
+  return { env, api, calls, summary, read: () => readFile(env.GITHUB_ENV, 'utf8') }
+}
+
+test('a promoter recovers a production promotion whose services were all restored but whose baseline check failed', async t => {
+  for (const actor of [{}, { GITHUB_ACTOR_ID: '158243242', GITHUB_ACTOR: 'devin-ai-integration[bot]', GITHUB_TRIGGERING_ACTOR: 'devin-ai-integration[bot]' }]) {
+    const f = await productionRecovery(t, { env: actor })
+    const result = await selectPromotion({ env: f.env, api: f.api, npmLatest: async () => assert.fail('recovery promotes nothing') })
+    assert.deepEqual(result, { status: 'selected', source, operations: 'f'.repeat(40), report: join(f.env.RUNNER_TEMP, 'deploy-production') })
+    const variables = Object.fromEntries((await f.read()).trim().split('\n').map(line => line.split('=')))
+    assert.equal(variables.MIKKA_PIPELINE_TARGET, 'production')
+    assert.equal(variables.MIKKA_RELEASE_RUN_ID, '101')
+    assert.equal(variables.MIKKA_PRODUCTION_RELEASE_RUN_ID, '90')
+    assert.equal(variables.MIKKA_PRODUCTION_RELEASE_ARTIFACT_ID, '290')
+    assert.equal(variables.MIKKA_STAGE_RUN_ID, undefined)
+    assert.deepEqual(JSON.parse(await readFile(variables.MIKKA_ROLLBACK_RECEIPT, 'utf8')), f.summary)
+    assert.equal(JSON.parse(await readFile(variables.MIKKA_PRODUCTION_MANIFEST, 'utf8')).sourceCommit, 'c'.repeat(40))
+    // No promotion evidence (checks, daemon floor, downgrade compare) is read for a recovery.
+    assert.ok(!f.calls.some(path => /check-runs|device\.ts|\/compare\//.test(path)))
+  }
+  // The recovered summary is what makes the next promotion's baseline current again.
+  const failedSummary = (await productionRecovery(t)).summary
+  const recovered = { ...failedSummary, rollback: { status: 'passed', services: [...serviceNames] },
+    deployment: { runId: '210', runAttempt: '1' }, recovers: { runId: '160', runAttempt: '1' } }
+  assert.deepEqual(baselineOrigin(recovered, 'production'), recovered.previousOrigin)
+  assert.throws(() => baselineOrigin(failedSummary, 'production'), /pipeline_previous_release_requires_recovery/)
+  // A failed recovery (dispatched run 160 here) is itself the latest writer and is named the same way.
+  const again = await productionRecovery(t, { summary: { recovers: { runId: '150', runAttempt: '1' },
+    rollback: { status: 'failed', services: [...serviceNames], database: 'additive-schema-retained',
+      failure: { status: 'fail', smoke: { status: 'fail', error: 'smoke_sign_in_failed', results: [] } } } } })
+  assert.equal((await selectPromotion({ env: again.env, api: again.api })).status, 'selected')
+  assert.deepEqual(JSON.parse(await readFile(join(again.env.RUNNER_TEMP, 'deploy-production-recovery.json'), 'utf8')).recovers,
+    { runId: '150', runAttempt: '1' })
+})
+
+test('production recovery refuses other actors, a superseded or unfinished run, and any incomplete restoration', async t => {
+  const untrusted = async () => assert.fail('An untrusted dispatch must not read GitHub')
+  for (const [env, code] of [
+    [{ GITHUB_ACTOR_ID: '118344674', GITHUB_ACTOR: 'github-merge-queue[bot]' }, /pipeline_actor_untrusted/],
+    [{ GITHUB_WORKFLOW_SHA: 'd'.repeat(40) }, /pipeline_workflow_ref_required/],
+  ]) {
+    const f = await productionRecovery(t, { env })
+    await assert.rejects(selectPromotion({ env: f.env, api: untrusted }), code, JSON.stringify(env))
+  }
+  const restoredFive = [...serviceNames].slice(1)
+  for (const [change, code] of [
+    [{ env: { GITHUB_ACTOR_ID: '7', GITHUB_ACTOR: 'outsider', GITHUB_TRIGGERING_ACTOR: 'outsider' } }, /pipeline_actor_not_promoter/],
+    [{ env: { GITHUB_TRIGGERING_ACTOR: 'outsider' } }, /pipeline_actor_not_promoter/],
+    [{ env: { INPUT_CLOUD_SOURCE: 'e'.repeat(40) } }, /pipeline_operations_source_must_be_current_main/],
+    [{ env: { INPUT_PIPELINE_RUN: '' } }, /pipeline_recovery_run_required/],
+    [{ env: { INPUT_PIPELINE_RUN: '201' } }, /pipeline_recovery_run_required/],
+    [{ env: { INPUT_PROMOTE_SOURCE: source } }, /pipeline_recovery_promotes_nothing/],
+    [{ later: true }, /pipeline_recovery_not_current/],
+    [{ summary: { status: 'passed', verification: { status: 'pass' } } }, /pipeline_recovery_not_required/],
+    [{ summary: { productionPromoted: true } }, /pipeline_recovery_not_required/],
+    [{ summary: { rollback: { status: 'passed', services: [...serviceNames] } } }, /pipeline_recovery_not_required/],
+    [{ summary: { rollback: undefined } }, /pipeline_recovery_not_required/],
+    [{ summary: { rollback: { status: 'failed', services: restoredFive } } }, /pipeline_recovery_restore_incomplete/],
+    [{ summary: { rollback: { status: 'failed', services: [...restoredFive, restoredFive[0]] } } }, /pipeline_recovery_restore_incomplete/],
+    [{ summary: { rollback: { status: 'failed', services: [] }, changedServices: [] } }, /pipeline_recovery_restore_incomplete/],
+    [{ summary: { previousOrigin: null, previousSourceCommit: null, bootstrap: true } }, /pipeline_recovery_baseline_required/],
+    [{ summary: { previousSourceCommit: 'd'.repeat(40) } }, /pipeline_recovery_release_mismatch/],
+    [{ summary: { target: 'staging' } }, /pipeline_summary_target_mismatch/],
+  ]) {
+    const f = await productionRecovery(t, change)
+    await assert.rejects(selectPromotion({ env: f.env, api: f.api }), code, JSON.stringify(change))
+    assert.equal(await f.read(), '', 'A refused recovery exports nothing to later steps')
+  }
+})
