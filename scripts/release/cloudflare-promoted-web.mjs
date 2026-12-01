@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { actionsMikkaRepository, officialMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
 import { isValidDeploymentId } from '../../lib/deployment-id.mjs'
 import { artifactFor, readArtifactMembers } from './pipeline-inputs.mjs'
-import { isPromoter } from './release-policy.mjs'
+import { committedPromoters, isPromoter } from './release-policy.mjs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { containsDesktopSource, githubRead, PRODUCTION_VERSION_URL } from './web-deploy.mjs'
 import { isPipelineProductionPromoted } from './production-promotion.mjs'
@@ -15,6 +15,10 @@ const mergeQueueLogin = 'github-merge-queue[bot]'
 const isOwnerActor = actor => actor?.id === ownerId
 const isPipelineActor = actor => isOwnerActor(actor)
   || (actor?.id === mergeQueueId && actor?.login === mergeQueueLogin)
+/** An automatic promotion's actors: the owner, the merge queue, or (one-button release, decision 2026-12-01-1500) a
+ * listed promoter whose rebuild started the deployment run. `policy` is the private projection when the workflow read
+ * it; the trigger step, which runs before that read, uses the committed copy. */
+const isChainActor = (actor, policy) => isPipelineActor(actor) || isPromoter(policy ?? { promoters: committedPromoters() }, actor)
 const ownerIssue = /^https:\/\/api\.github\.com\/repos\/(alexj11324|aspectly-labs)\/Mikka\/issues\/1954$/
 const officialRepository = row => officialMikkaRepository(row?.full_name, String(row?.id),
   row?.owner?.id === undefined ? undefined : String(row.owner.id))
@@ -284,7 +288,7 @@ async function pipelineObservation(ref, api, { manual = false, policy = null } =
   requireProof([run.repository, run.head_repository].every(r => officialRepository(r) && r.fork === false)
     && run.path === deploymentWorkflow && run.head_branch === 'main' && present(run.head_sha, sha)
     && run.status === 'completed' && run.conclusion === 'success'
-    && (run.event === 'workflow_run' ? isPipelineActor(run.actor) && isPipelineActor(run.triggering_actor)
+    && (run.event === 'workflow_run' ? isChainActor(run.actor, policy) && isChainActor(run.triggering_actor, policy)
       : manual && policy && run.event === 'workflow_dispatch' && isPromoter(policy, run.actor) && isPromoter(policy, run.triggering_actor))
     && String(run.id) === runId && String(run.run_attempt) === attempt, 'pipelineRun')
   const dispatched = run.event === 'workflow_dispatch'
@@ -410,7 +414,9 @@ async function verifyPromotion(workflow, { env = process.env, event, fetchImpl =
   // A hand-dispatched Desktop is admitted on evidence for any listed promoter (release policy
   // `promoters`), never for anyone else, and only from main's own workflow file at the dispatched commit.
   const desktopDispatch = workflow === desktopWorkflow && !chained
-  const policy = desktopDispatch ? releasePromoters(env) : null
+  // A chained Desktop checks a promoter's one-button release against the private projection when the workflow read
+  // it (it does before this step), else against the committed copy.
+  const policy = workflow === desktopWorkflow ? releasePromoters(env) : null
   if (desktopDispatch) {
     requireProof(policy, 'dispatchActor')
     requireProof(env.GITHUB_WORKFLOW_REF === env.GITHUB_REPOSITORY + '/' + desktopWorkflow + '@refs/heads/main'
@@ -448,7 +454,7 @@ async function verifyPromotion(workflow, { env = process.env, event, fetchImpl =
   if (observed) {
     requireProof(dispatcher(run.actor) && dispatcher(run.triggering_actor), 'dispatchActor')
   } else if (piped) {
-    const allowedActor = chained ? isPipelineActor : dispatcher
+    const allowedActor = chained ? actor => isChainActor(actor, policy) : dispatcher
     requireProof(allowedActor(run.actor) && allowedActor(run.triggering_actor), 'dispatchActor')
   } else {
     const approvalBody = await readOwnerBody(record.approvalComment, record.approvalSha256, 'MIKKA_CUTOVER_ACCEPTANCE_V1', api)
