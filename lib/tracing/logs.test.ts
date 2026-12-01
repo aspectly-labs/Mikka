@@ -19,24 +19,47 @@ import { createApiHandler } from '../../apps/api/src/application'
 import { beginRequestTrace } from '../../apps/api/runtime/request-trace'
 import { decodeOtlp } from '../../tests/mvp/trace-collector.mjs'
 
-test('Workflow and failure logs share OTel trace/span IDs and exclude content', async () => {
+test('Workflow spans and failure logs preserve approved attributes and exclude unknown content', async t => {
   const logMemory = new InMemoryLogRecordExporter()
   const logs = createLogProvider({ endpoint: 'https://unused.test/i/v1/traces', token: 'unused', environment: 'dev', exporter: logMemory })
   const spans = new InMemorySpanExporter()
   const provider = createTracerProvider({ exporter: new SafeExporter(spans), sampleRate: 1, environment: 'dev', logger: logs.getLogger('test') })
-  const span = provider.getTracer('test').startSpan('workflow.coordinator', { attributes: { 'mikka.run_id': 'run_1512', sessionId: 'session_1512', prompt: 'private prompt', authorization: 'Bearer private' } })
+  t.after(async () => { await provider.shutdown(); await logs.shutdown() })
+  const span = provider.getTracer('test').startSpan('workflow.coordinator', { attributes: {
+    'mikka.run_id': 'run_1512', sessionId: 'session_1512',
+    'workflow.run.id': 'wrun_fixture', 'workflow.name': 'workflow//./fixture//fixtureWorkflow', 'step.name': 'step//./fixture//fixtureStep',
+    'next.route': '/api/fixture', 'mikka.fixture.unregistered': 'sentinel', 'next.fixture.unregistered': 'sentinel',
+    'db.statement': "select $1, 'fixture literal'", prompt: 'private prompt', authorization: 'Bearer private',
+    'mikka.ops.database_stage': 'query', 'mikka.ops.database_code': '57014',
+  } })
   span.setAttributes(safeErrorAttributes(new CodedError('trace_acceptance_failed', { cause: Object.assign(new Error('private output'), { code: 'ECONNRESET' }) })))
   span.setStatus({ code: SpanStatusCode.ERROR, message: 'private output' })
   span.end()
   await provider.forceFlush(); await logs.forceFlush()
-  const [record] = logMemory.getFinishedLogRecords()
-  assert.equal(record.spanContext?.traceId, span.spanContext().traceId)
-  assert.equal(record.spanContext?.spanId, span.spanContext().spanId)
+  const [saved] = spans.getFinishedSpans(), [record] = logMemory.getFinishedLogRecords()
+  assert.equal(record.spanContext?.traceId, saved.spanContext().traceId)
+  assert.equal(record.spanContext?.spanId, saved.spanContext().spanId)
   assert.equal(record.body, 'mikka.stage.failed')
-  assert.equal(record.attributes['mikka.error.causes'], 'CodedError:trace_acceptance_failed > Error:ECONNRESET')
-  assert.equal(record.attributes.sessionId, 'session_1512')
-  assert.equal(JSON.stringify({ body: record.body, attributes: record.attributes }).includes('private'), false)
-  await provider.shutdown(); await logs.shutdown()
+  assert.equal(record.attributes['mikka.stage'], 'workflow.coordinator')
+  assert.equal(record.attributes['mikka.status'], 'error')
+  assert.equal(typeof record.attributes['mikka.duration_ms'], 'number')
+  const outgoing = [saved.attributes, record.attributes]
+  for (const attributes of outgoing) {
+    assert.equal(attributes['mikka.route'], '/api/fixture')
+    assert.equal(attributes['mikka.trace.sample_rate'], 1)
+    assert.equal(attributes['mikka.error.causes'], 'CodedError:trace_acceptance_failed > Error:ECONNRESET')
+    assert.equal(attributes['mikka.run_id'], 'run_1512')
+    assert.equal(attributes.sessionId, 'session_1512')
+    assert.equal(attributes['mikka.workflow_run_id'], 'wrun_fixture')
+    assert.equal(attributes['mikka.workflow'], 'fixtureWorkflow')
+    assert.equal(attributes['mikka.step'], 'fixtureStep')
+    assert.equal(attributes['db.statement'], 'select $1, ?')
+    assert.equal(JSON.stringify(attributes).includes('private'), false)
+  }
+  assert.deepEqual(outgoing.map(attributes => [attributes['mikka.ops.database_stage'], attributes['mikka.ops.database_code']]),
+    [['query', '57014'], ['query', '57014']])
+  assert.deepEqual(outgoing.map(attributes => Object.keys(attributes).filter(key =>
+    key === 'mikka.fixture.unregistered' || key.startsWith('next.'))), [[], []])
 })
 
 test('tail-retained ordinary failures give native Logs the same effective rate as APM', async () => {
