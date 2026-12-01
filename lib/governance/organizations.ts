@@ -5,8 +5,6 @@ import { z } from 'zod'
 import { organizationAuditEvents, organizationBillingAccounts, organizationEntitlements, organizationInvitations, organizationMembers, organizations, organizationWorkspaces } from '@/lib/db/governance-schema'
 import { requireWorkspace, type WorkspaceTransaction } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
-import type { RequestBudget } from '@/lib/request-budget'
-import { readOrganizationDirectory } from './organization-directory-read'
 import { invalidateTaskWorkspaceOrganization } from '@/lib/task-workspace'
 import { enqueueOrganizationAudit } from './audit'
 import { activeHumanSeats, lockWorkspaceEntitlements } from './entitlements'
@@ -41,15 +39,11 @@ const organizationDirectoryFields = {
   updatedAt: organizations.updatedAt,
 }
 
-function activeOrganizations(db: Pick<typeof workspaceDb, 'select'>, userId: string, organizationId?: string) {
+export async function listOrganizations(userId: string, organizationId?: string, db: Pick<typeof workspaceDb, 'select'> = workspaceDb) {
   return db.select({ ...organizationDirectoryFields, role: organizationMembers.role }).from(organizations)
     .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
     .where(and(eq(organizationMembers.userId, userId), eq(organizationMembers.status, 'active'), isNull(organizations.archivedAt),
       organizationId === undefined ? undefined : eq(organizations.id, organizationId))).orderBy(asc(organizations.createdAt))
-}
-
-export async function listOrganizations(userId: string, organizationId?: string) {
-  return activeOrganizations(workspaceDb, userId, organizationId)
 }
 
 /** Whether a workspace is currently linked to an active (non-archived) organization. */
@@ -61,20 +55,12 @@ export async function isWorkspaceBoundToOrganization(workspaceId: string): Promi
 }
 
 /** Only a current owner may see the retained name after archiving. */
-function archivedOrganizations(db: Pick<typeof workspaceDb, 'select'>, userId: string) {
+export async function listArchivedOrganizations(userId: string, db: Pick<typeof workspaceDb, 'select'> = workspaceDb) {
   return db.select({ id: organizations.id, name: organizations.name }).from(organizations)
     .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
     .where(and(eq(organizationMembers.userId, userId), eq(organizationMembers.status, 'active'),
       eq(organizationMembers.role, 'owner'), isNotNull(organizations.archivedAt)))
     .orderBy(desc(organizations.archivedAt), asc(organizations.id))
-}
-
-export async function listArchivedOrganizations(userId: string) {
-  return archivedOrganizations(workspaceDb, userId)
-}
-
-export function listOrganizationDirectory(userId: string, archived: boolean, budget: RequestBudget) {
-  return readOrganizationDirectory(budget, async db => archived ? await archivedOrganizations(db, userId) : await activeOrganizations(db, userId))
 }
 
 export async function createOrganization(user: { id: string; name: string; email: string }, input: unknown) {

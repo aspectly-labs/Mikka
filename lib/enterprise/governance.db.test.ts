@@ -18,6 +18,7 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
   t.after(() => { if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition })
   const pool = new Pool({ connectionString: target, max: 4 })
   const org = await import('../governance/organizations')
+  const { readOrganizationDirectory } = await import('../governance/organization-directory-read')
   const { workspaceDb, workspacePool } = await import('../workspace-db')
   const { pool: appPool } = await import('../db')
   const { requireWorkspace } = await import('../workspace-access')
@@ -57,7 +58,8 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
       const waiting = async () => (await pool.query<{ pid: number }>(
         "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE 'select%from%\"mikka_organizations\"%'",
         [pid])).rows[0]
-      pending = org.listOrganizationDirectory(owner.id, false, { signal: controller.signal, deadline: Date.now() + 8000 })
+      pending = readOrganizationDirectory({ signal: controller.signal, deadline: Date.now() + 8000 },
+        db => org.listOrganizations(owner.id, undefined, db))
         .then(() => ({}), error => ({ error }))
       let blocked = await waiting()
       for (let attempt = 0; !blocked && attempt < 100; attempt++) {
