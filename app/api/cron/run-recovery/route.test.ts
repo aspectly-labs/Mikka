@@ -25,6 +25,10 @@ let retried = 0
 mock.module(new URL('../../../../lib/cloud-computer/workspace-teardown.ts', import.meta.url).href, { namedExports: {
   retrySandboxKills: async () => { retried++; return { killed: 1, pending: 1 } },
 } })
+let orphanReports = 0
+mock.module(new URL('../../../../lib/cloud-computer/orphan-sandboxes.ts', import.meta.url).href, { namedExports: {
+  reportOrphanSandboxes: async () => { orphanReports++; return null },
+} })
 let backstops = 0
 mock.module(new URL('../../../../lib/device-session.ts', import.meta.url).href, { namedExports: {
   closeLostDeviceSessions: async () => { backstops++; return { checked: 2, closed: 1 } },
@@ -60,6 +64,7 @@ test('independent recovery requires the existing cron bearer before scanning own
 })
 
 test('recovery returns bounded counts and no private database error or cached result', async () => {
+  const reportsBefore = orphanReports
   const response = await call()
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
@@ -67,6 +72,7 @@ test('recovery returns bounded counts and no private database error or cached re
   assert.deepEqual(await response.json(), { owners: 3, failed: 1, sessions: { checked: 2, closed: 1 }, machines: 2, outcomes: 4, reviewSessions: { closed: 2, pending: 1 }, taskMachines: { reconciled: 5, pending: 0 }, sandboxKills: { killed: 1, pending: 1 }, tasks: { scanned: 3, recovered: 1, blocked: 1, deferred: 1, failed: 0 } })
   assert.equal(taskSweeps, 1)
   assert.equal(backstops, 1, 'the session backstop runs once per cron sweep, at its cadence')
+  assert.equal(orphanReports - reportsBefore, 1, 'leftover sandboxes are reported once per cron sweep')
   assert.equal(reconciled, 1)
   assert.equal(expireReviews.mock.callCount(), 1)
   assert.equal(judged, 1)

@@ -97,6 +97,9 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     const attempted = new Date(Date.now() - 15_000)
     await pool.query(`INSERT INTO sandbox_kill_retries ("sandboxId","ownerId","lastAttemptAt") VALUES ('sbx','owner',$1)`, [attempted])
     assert.equal(await due(), attempted.getTime() + 60_000)
+    const later = new Date(Date.now() + 8 * 60_000)
+    await pool.query(`UPDATE sandbox_kill_retries SET "nextAttemptAt"=$1`, [later])
+    assert.equal(await due(), later.getTime(), 'a kill that keeps failing waits longer')
     await clear()
   })
 
