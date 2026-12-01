@@ -5,9 +5,11 @@ import { liteLLMBaseUrl } from '../model-gateway/litellm-client'
 import { isCloudEdition } from '@/lib/edition'
 import { createHash, randomUUID } from 'node:crypto'
 import { validatedAnswers, decisionRequestInput, DECISION_MODEL, DECISIONS_PATH, type DecisionReceiptModel, type DecisionInput, type DecisionQuestion, type DecisionAnswer } from './decision'
+import { DatabaseError } from 'pg'
+import { PaidResourceError } from '@/lib/abuse/policy'
 import type { HostedModelBilling } from '@/lib/abuse/model'
 import { observeAiRequest, type AiMetadata } from '@/lib/tracing/ai'
-import { observeDecisionFailure, recordDecisionFailure, type DecisionFailureReason } from './decision-failure'
+import { DECISION_BILLING_FAILURE_CODES, observeDecisionFailure, recordDecisionFailure, type DecisionBillingFailureCode, type DecisionFailureReason } from './decision-failure'
 import { decisionTimeoutMs } from './decision-timeout'
 import { safeErrorAttributes } from '@mikka/protocol/tracing'
 
@@ -163,9 +165,17 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
     return null
   }
   } catch (error) {
-    recordDecisionFailure(purpose, preparation)
+    recordDecisionFailure(purpose, preparation, preparation === 'billing_refused' ? billingFailureCode(error) : undefined)
     throw error
   }
+}
+
+function billingFailureCode(error: unknown): DecisionBillingFailureCode {
+  if (error instanceof PaidResourceError && DECISION_BILLING_FAILURE_CODES.some(code => code === error.code)) return error.code
+  // The organization account lookup uses Drizzle, which wraps the database error in its cause.
+  const databaseError = error instanceof DatabaseError ? error : error instanceof Error ? error.cause : undefined
+  if (databaseError instanceof DatabaseError && (databaseError.code === '55P03' || databaseError.code === '57014')) return databaseError.code
+  return 'unknown'
 }
 
 class DecisionHttpError extends Error {
