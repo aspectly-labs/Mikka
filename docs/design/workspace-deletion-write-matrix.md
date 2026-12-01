@@ -1,9 +1,9 @@
 # 工作区删除写入屏障矩阵
 
 本文面向 #3439 的审查者，逐类列出 workspace-keyed 表与关键 keyless 子表在
-`prepared` 屏障建立后的写入口和允许/拒绝判定。屏障由 `20261130144744`
-（APP/共享）与 `20261130144745`（Workspace/共享）安装，
-`20261130210214/15` 追加修正删除消费者的事务能力。普通租户表在
+`prepared` 屏障建立后的写入口和允许/拒绝判定。屏障由 `20261201114816`
+（APP/共享）与 `20261201114817`（Workspace/共享）安装，
+`20261201114818` 和 `20261201114819` 追加修正删除消费者的事务能力。普通租户表在
 INSERT/UPDATE/DELETE 前执行 `mikka_account_guard_workspace_write()`；DELETE 也设防，
 因为回滚/legacy writer 不得绕过 journal 提前消费 frozen scope。内部拆除要求当前物理后端持有与 barrier job 精确匹配的消费者锁。独占 job session
 继续串行化恢复者；APP/WS 清理事务取得单独的共享事务能力，因此真正同库时不会
@@ -21,7 +21,7 @@ INSERT/UPDATE/DELETE 前执行 `mikka_account_guard_workspace_write()`；DELETE 
 | 审计证据 | `workspace_audit_events`（APP） | 投递后的只追加事件 | INSERT 允许、UPDATE 拒绝（保留 append-only evidence 形状） |
 | 删除消费者内部清理 | `agent_runs`、`thread_machines`、`cloud_machines`、`coding_review_sessions` | `markReviewSessionsRevoked`、`teardownWorkspaceMachines` 等 | 仅当当前物理 session 持有该 job lock 时允许不迁移 scope 的 **UPDATE**；INSERT 仍拒绝。内部 DELETE 由同一 job lock 例外覆盖 |
 | 纯内部归档 | `mikka_task_identifier_aliases` | 仅 DB trigger `record_team_task_identifier_alias`（无应用写入口） | 豁免 guard。split 部署的 WS 库没有 journal 可查、session 例外不适用，纯内部表豁免是唯一正确解 |
-| 账户托管（既有） | `byos_connections`、`byos_bindings`、`byos_secret_artifacts`、`byos_enrollment_transfers`、`byos_oauth_attempts` | BYOS 清理 grant | `20261130211428` 恢复既有 companion-lock/UPDATE 形状条件，INSERT/DELETE 仍设防 |
+| 账户托管（既有） | `byos_connections`、`byos_bindings`、`byos_secret_artifacts`、`byos_enrollment_transfers`、`byos_oauth_attempts` | BYOS 清理 grant | `20261201114820` 恢复既有 companion-lock/UPDATE 形状条件，INSERT/DELETE 仍设防 |
 | 计费证据（保留） | `hosted_card_claims`、`hosted_usage` | 既有保留清单 | 豁免，与 #3444 保留语义一致 |
 | 账户操作记录 | `operation_ledger` 的 `personal:<owner>` 行 | 账户批准写入与账户删除 | 冻结后拒绝 INSERT/UPDATE/DELETE；只有匹配该账户 `main_deleted` 任务且持有事务级 scope lock 的删除消费者可 DELETE。Workspace scope 仍使用普通 guard |
 | 授权变更计数 | `resource_access_workspace_epochs`（APP） | ACL 与群聊成员的数据库 trigger 写入派生计数，租户清理删除计数 | 普通 guard 豁免，允许授权收紧或删除时更新计数及追加审计事件；ACL 策略、授权和成员行仍按各自规则设防 |

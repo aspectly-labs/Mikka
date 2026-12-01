@@ -51,8 +51,8 @@ async function prepareWorkspace(database: Pool) {
     '20261031050732_workspace_deletion_guards.sql',
     '20261130132426_workspace_deletion_commit_receipts.sql',
     '20261130134140_workspace_deletion_journal_guard_exclusion.sql',
-    '20261130144745_workspace_deletion_write_fence_workspace.sql',
-    '20261130210215_workspace_deletion_consumer_workspace.sql',
+    '20261201114817_workspace_deletion_write_fence_workspace.sql',
+    '20261201114819_workspace_deletion_consumer_workspace.sql',
   ]) await database.query(await readFile(new URL(`../drizzle/${name}`, import.meta.url), 'utf8'))
 }
 
