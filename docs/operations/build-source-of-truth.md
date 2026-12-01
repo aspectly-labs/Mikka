@@ -529,6 +529,24 @@ need any promoter, on a reviewed operations commit.
 `gateway-observe` and `service-production` still chain the E2B runtime release
 by itself (not Desktop). Use them only for recovery, and record why.
 
+### Rebuild main with the current overlay pin
+
+A build's UI overlay is fixed when it is built, and staging admits only a build
+whose overlay equals the current `deploy-build-inputs.json` `overlaySource`. To
+build current `main` with the current pin without waiting for a merge, a promoter
+or the release bot (`mikka-aspectly-labs[bot]`) dispatches the build workflow on
+`main` with no overlay input:
+
+```sh
+gh workflow run cloudflare-api-image.yml --repo aspectly-labs/Mikka --ref main
+```
+
+It builds `main` HEAD (it refuses if `main` moved before planning), and its
+completion starts staging like a merge. Never re-run a build: a re-run deletes
+the earlier attempt's artifacts, and a re-run attempt of a rebuild is not
+accepted. Decision
+[2026-12-01-1200](../design/decisions/2026-12-01-1200-rebuild-main-with-current-pin.md).
+
 ### Promote while paused (owner or agent)
 
 1. Pick a successful run of `cloudflare-app-deploy.yml` whose `pipeline` job
@@ -572,8 +590,8 @@ needs recovery first. A promotion also requires the
 candidate's overlay to equal the current `deploy-build-inputs.json`
 `overlaySource`, so merging an overlay-sync PR after a candidate was staged makes
 that candidate unpromotable; restaging the same build does not help (its overlay
-is fixed when it is built), so the fix is still a new main push, whose
-merge-triggered staging run then becomes the candidate. **Long pauses:** the receipt artifacts
+is fixed when it is built), so rebuild `main` with the current pin (above); its
+staging run then becomes the candidate. **Long pauses:** the receipt artifacts
 are kept 90 days. Once the production or staging baseline's receipts expire,
 `priorDeployment` fails closed; recover with the existing reviewed bootstrap
 (`stage-all` for staging) before promoting.

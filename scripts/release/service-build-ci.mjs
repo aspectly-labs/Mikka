@@ -9,6 +9,7 @@ import { childEnvironment, withOverlayKey } from '../cloudflare-ci.mjs'
 import { assertInputCoverage, buildContexts, registryImage, releaseManifest, serviceDigest, serviceNames, validateServiceManifest } from './service-builds.mjs'
 import { actionsMikkaRepository, officialMikkaRepository, privateMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
 import { uiOverlay } from '../../lib/ui-overlay.mjs'
+import { isRebuildDispatcher, rebuildDispatchers, trustedRebuildRun } from './rebuild-provenance.mjs'
 
 const trustedActors = { owner: { id: '183887963', login: 'alexj11324' },
   mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' }, mergify: { id: '37929162', login: 'mergify[bot]' } }
@@ -36,16 +37,24 @@ export function trustedBuildSource(env, event) {
   assert.equal(env.GITHUB_ACTIONS, 'true')
   const repository = actionsMikkaRepository(env)
   assert.ok(repository, 'Official Mikka workflow repository required')
-  const actor = Object.values(trustedActors).find(actor => actor.id === env.GITHUB_ACTOR_ID && actor.login === env.GITHUB_ACTOR)
-  assert.ok(actor, 'Trusted main push actor required')
-  assert.ok([actor.login, trustedActors.owner.login].includes(env.GITHUB_TRIGGERING_ACTOR))
   // The existing protected publication environment only permits main. PR
   // qualification stays credential-free; do not simulate another event/ref.
-  assert.equal(env.GITHUB_EVENT_NAME, 'push')
+  const source = env.GITHUB_SHA
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+    // A rebuild of main HEAD with the current overlay pin: a promoter or the release bot, first attempt only.
+    assert.ok(isRebuildDispatcher({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }), 'Trusted rebuild dispatcher required')
+    assert.ok(rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR), 'Trusted rebuild dispatcher required')
+    assert.equal(env.GITHUB_RUN_ATTEMPT, '1', 'A rebuild is never re-run')
+    assert.equal(event.inputs?.overlay_sha ?? '', '', 'A rebuild takes the reviewed overlay pin, never an input')
+  } else {
+    const actor = Object.values(trustedActors).find(actor => actor.id === env.GITHUB_ACTOR_ID && actor.login === env.GITHUB_ACTOR)
+    assert.ok(actor, 'Trusted main push actor required')
+    assert.ok([actor.login, trustedActors.owner.login].includes(env.GITHUB_TRIGGERING_ACTOR))
+    assert.equal(env.GITHUB_EVENT_NAME, 'push')
+    assert.equal(event.after, source)
+  }
   assert.equal(env.GITHUB_REF, 'refs/heads/main')
   assert.equal(event.ref, 'refs/heads/main')
-  const source = env.GITHUB_SHA
-  assert.equal(event.after, source)
   assert.match(source ?? '', /^[a-f0-9]{40}$/)
   assert.equal(env.GITHUB_WORKFLOW_REF, repository + '/.github/workflows/' + workflow + '@' + env.GITHUB_REF)
   assert.match(env.GITHUB_WORKFLOW_SHA ?? '', /^[a-f0-9]{40}$/)
@@ -101,12 +110,15 @@ export function checkedServiceCache(name, receipt, run, jobs, artifact) {
     assert.equal(run[field].fork, false)
   }
   assert.equal(run.path, '.github/workflows/' + workflow)
-  assert.equal(run.event, 'push')
   assert.equal(run.head_branch, 'main')
   assert.equal(run.status, 'completed')
   assert.ok(['success', 'failure'].includes(run.conclusion), 'Cancelled or incomplete workflows cannot supply release artifacts')
-  assert.ok(trustedPushActor(run.actor))
-  assert.ok(trustedPushTrigger(run))
+  if (run.event === 'workflow_dispatch') assert.ok(trustedRebuildRun(run), 'Only a trusted rebuild of main supplies dispatched artifacts')
+  else {
+    assert.equal(run.event, 'push')
+    assert.ok(trustedPushActor(run.actor))
+    assert.ok(trustedPushTrigger(run))
+  }
   assert.equal(run.head_sha, receipt.sourceCommit)
   assert.equal(String(run.id), receipt.build.runId)
   assert.equal(String(run.run_attempt), receipt.build.runAttempt)
@@ -191,8 +203,9 @@ async function cachedService(name, context, image) {
     if (artifact.name !== artifactName || artifact.expired || artifact.workflow_run?.repository_id !== 1427517699
       || artifact.workflow_run?.head_repository_id !== 1427517699) continue
     const origin = await github('actions/runs/' + artifact.workflow_run.id)
-    if (!trustedPushActor(origin.actor) || !trustedPushTrigger(origin)
-      || origin.path !== '.github/workflows/' + workflow || origin.event !== 'push' || origin.head_branch !== 'main') continue
+    const trustedOrigin = origin.event === 'workflow_dispatch' ? trustedRebuildRun(origin)
+      : origin.event === 'push' && trustedPushActor(origin.actor) && trustedPushTrigger(origin)
+    if (!trustedOrigin || origin.path !== '.github/workflows/' + workflow || origin.head_branch !== 'main') continue
     const receipt = await readCacheArtifact(artifact)
     if (receipt.contextDigest !== context.contextDigest || (context.kind === 'container' && receipt.imageDigest !== image?.imageDigest)) continue
     // A matching image built on an unmerged branch is not a main release source.
@@ -212,7 +225,10 @@ async function cachedService(name, context, image) {
 }
 
 async function plan(directory) {
-  await source(); await assertInputCoverage()
+  const revision = await source(); await assertInputCoverage()
+  // A rebuild starts only while its commit is still main HEAD; a later commit's own build supersedes it.
+  if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch')
+    assert.equal((await github('git/ref/heads/main'))?.object?.sha, revision, 'A rebuild builds main HEAD only')
   const context = await buildContexts({ overlayCommit: process.env.OVERLAY_SHA,
     publicSettings: JSON.parse(process.env.API_PUBLIC_BUILD_SETTINGS || '{}') })
   assert.match(context.overlayCommit ?? '', /^[a-f0-9]{40}$/)
