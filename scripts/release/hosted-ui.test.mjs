@@ -59,9 +59,11 @@ test('distribution rejects source maps, inline maps, raw UI source and escaping 
 test('official jobs keep private code out of public artifacts and pin desktop to Web', async () => {
   const workflow = async name => yaml.load(await readFile(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'))
   const desktop = await workflow('desktop-release')
-  for (const job of Object.values(desktop.jobs)) {
-    for (const step of job.steps ?? []) assert.ok(!step.uses?.startsWith('actions/upload-artifact'))
-  }
+  const uploaders = Object.values(desktop.jobs).flatMap(job =>
+    job.steps.filter(step => step.uses?.startsWith('actions/upload-artifact')))
+  assert.equal(uploaders.length, 1)
+  assert.equal(uploaders[0].if, 'inputs.skip_notarization != true')
+  assert.equal(uploaders[0].with.path, '${{ runner.temp }}/mikka-desktop-release-candidate/*')
   const install = desktop.jobs.macos.steps.find(step => step.name === 'Install private UI runtime dependencies without license scripts')
   assert.match(install?.run ?? '', /--ignore-workspace --prod --ignore-scripts --frozen-lockfile/)
   for (const job of [desktop.jobs.preflight, desktop.jobs.macos]) {
@@ -113,7 +115,24 @@ test('official jobs keep private code out of public artifacts and pin desktop to
   assert.ok(signing.indexOf(productCheckout) < signing.indexOf(approvedMacos[0]))
   assert.ok(signing.findIndex(step => step.run?.includes('evidence.mjs verify')) < signing.indexOf(approvedMacos[1]))
   assert.ok(signing.indexOf(approvedMacos[0]) < signing.findIndex(step => step.uses?.startsWith('Infisical/')))
-  assert.equal(signing.indexOf(approvedMacos[1]) + 1, signing.findIndex(step => step.uses?.startsWith('softprops/')))
+  assert.equal(signing.indexOf(approvedMacos[1]) + 1, signing.indexOf(uploaders[0]))
+  const draft = signing.find(step => step.uses?.startsWith('softprops/'))
+  assert.equal(draft.if, 'inputs.skip_notarization == true')
+  assert.equal(draft.with.draft, true)
+  const publish = desktop.jobs.publish
+  assert.deepEqual(publish.needs, ['preflight', 'macos'])
+  assert.equal(publish.if, "github.ref == 'refs/heads/main' && inputs.skip_notarization != true")
+  const download = publish.steps.find(step => step.uses?.startsWith('actions/download-artifact'))
+  assert.equal(download.with['artifact-ids'], '${{ needs.macos.outputs.candidate-id }}')
+  const verify = publish.steps.findIndex(step => step.run?.includes('evidence.mjs verify'))
+  const recheck = publish.steps.findIndex(step => step.run?.includes(preflightProof))
+  const token = publish.steps.findIndex(step => step.uses?.startsWith('actions/create-github-app-token'))
+  const release = publish.steps.findIndex(step => step.uses?.startsWith('softprops/'))
+  assert.ok(publish.steps.indexOf(download) < verify && verify < recheck && recheck < token && token < release)
+  assert.equal(publish.env.RELEASE_MANIFEST_SHA256, '${{ needs.macos.outputs.manifest-sha256 }}')
+  assert.equal(publish.steps[token].with['permission-workflows'], 'write')
+  assert.equal(publish.steps[release].with.tag_name, 'desktop-${{ needs.preflight.outputs.version }}')
+  assert.equal(publish.steps[release].with.target_commitish, '${{ needs.preflight.outputs.product }}')
   assert.ok(signing.some(step => step.run?.includes('evidence.mjs verify')))
   const checkout = desktop.jobs.macos.steps.find(step => step.with?.path === '.hosted-ui')
   assert.equal(checkout.with.ref, '${{ needs.preflight.outputs.overlay-sha }}')

@@ -570,6 +570,22 @@ committed list and the private policy, as dispatcher and re-run actor, gets
 production; the release bot's rebuild only stages whatever it asks for. Decision
 [2026-12-01-1500](../design/decisions/2026-12-01-1500-one-button-release-main.md).
 
+The Desktop workflow retains the verified, notarized installer candidate for
+seven days. If GitHub publication fails, rerun the failed `publish` job within
+that window to reuse the same installers and version. The job rechecks production
+Web before publishing. The Desktop run and its resulting GitHub Release complete
+the one-button release.
+
+For a served commit whose workflow files differ from current `main`, GitHub
+requires `Workflows: write` as well as `Contents: write`. Install a dedicated
+Desktop release GitHub App on the public Mikka repository with those repository
+permissions. Set the repository variable `DESKTOP_RELEASE_APP_ID` and store
+`DESKTOP_RELEASE_APP_PRIVATE_KEY` in Infisical `prod:/platform`. The publication
+job runs on `main`, reads the key via the existing OIDC identity and mints a
+short-lived token
+for the current repository. Without that configuration, the job uses its normal
+`GITHUB_TOKEN`, which GitHub accepts when the workflow files match.
+
 ### Promote while paused (owner or agent)
 
 1. Pick a successful run of `cloudflare-app-deploy.yml` whose `pipeline` job
