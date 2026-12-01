@@ -11,6 +11,10 @@ import { runSummaryView } from '../../lib/issue-run-conversation.ts'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { rawCliShellAvailable } from '../../packages/daemon/src/permissions.ts'
 
+// These cases select a fixture team by its admin's digest (the staging path); the default
+// temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
+process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
+
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const workspace = id(1), botId = id(2), deviceId = id(3), agentId = id(4)
 const personalWorkspace = id(9), ownerId = 'PRIVATE_SMOKE_USER', adminId = 'PRIVATE_TEAM_ADMIN'
@@ -132,7 +136,7 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
         const selected = url.searchParams.get('workspace') ?? (/mikka-workspace=([^;]+)/.exec(init.headers.cookie)?.[1] ?? personalWorkspace)
         return json({ currentUserId: ownerId, workspace: { id: selected, kind: selected === workspace ? 'team' : 'personal' },
           role: selected === workspace ? workspaceRole : 'admin', choices: [{ id: personalWorkspace, kind: 'personal' }, { id: workspace, kind: 'team' }],
-          members: selected === workspace ? [{ userId: adminId, email: 'alex@acme.aspectlylabs.com', role: 'admin', status: 'active' }]
+          members: selected === workspace ? [{ userId: adminId, email: 'fixture-admin@example.invalid', role: 'admin', status: 'active' }]
             : ownedCodex ? [{ userId: ownerId, role: 'admin', status: 'active' }] : [] })
       }
       if (path === `/api/bots/${botId}`) return json({ id: botId, name: badBot ? 'Other real work' : '测试1505 fixture' })

@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import { encode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 import { responseCookieJar } from './read-cache-production.mjs'
 import * as selection from './team-workspace.mjs'
 
-const { TeamWorkspaceError, isTeamWorkspaceSwitchRequest, publicTeamWorkspaceFailure, selectTeamWorkspace } = selection
+const { TeamWorkspaceError, isTeamWorkspaceSwitchRequest, publicTeamWorkspaceFailure, selectTeamWorkspace, isTeamWorkspaceRpc,
+  isKnownTeamSelection, isStaleTemporaryTeam, releaseTemporaryTeam, temporaryTeamIdentity } = selection
 const ORIGIN = 'https://app.aspectlylabs.com'
 const OWNER = 'synthetic-shared-owner'
 const ADMIN = 'synthetic-policy-admin'
-// Public identity explicitly supplied by the owner, not a login credential:
-// https://github.com/alexj11324/Mikka/issues/1504#issuecomment-6691409495
-const ADMIN_EMAIL = 'alex@acme.aspectlylabs.com'
+// A fixture team's admin (staging), named only by the SHA-256 of its address.
+const ADMIN_EMAIL = 'fixture-admin@example.invalid'
+const ADMIN_DIGEST = createHash('sha256').update(ADMIN_EMAIL).digest('hex')
 const PERSONAL = '10000000-0000-4000-8000-000000000010'
 const TEAM = '10000000-0000-4000-8000-000000000012'
 const SECOND = '10000000-0000-4000-8000-000000000013'
@@ -72,7 +74,7 @@ function fixture(options = {}) {
     jar.receive(url, response.headers)
     return response.json()
   }
-  return { requests, run: onSelected => selectTeamWorkspace({ ownerId: OWNER, json, onSelected }) }
+  return { requests, run: onSelected => selectTeamWorkspace({ ownerId: OWNER, json, onSelected, policyAdminEmailSha256: ADMIN_DIGEST }) }
 }
 
 test('the private selection callback runs once only after all team and session fences pass', async () => {
@@ -96,7 +98,7 @@ test('multiple active teams select only the unique policy admin match with norma
     const f = fixture({ role }), report = await f.run()
     assert.deepEqual(report, { teamWorkspaceConfirmed: true, teamWorkspaceHash: TEAM_HASH,
       teamSelectionBasis: 'unique-active-admin-identity-match',
-      teamOwnerAttribution: 'AGENTS.md-and-owner-comment-1504-6691409495', teamAdminMembershipVerified: true })
+      teamOwnerAttribution: 'configured-fixture-admin-digest', teamAdminMembershipVerified: true })
     assert.deepEqual(f.requests.filter(row => row.path.includes('?')).map(row => row.path),
       [SECOND, TEAM].map(id => '/mikka/api/workspace?workspace=' + id))
     const switchAt = f.requests.findIndex(row => row.body !== undefined)
@@ -128,7 +130,7 @@ test('the trusted identity must be another active admin, never a name or an ordi
   for (const options of [{ adminRole: 'member' }, { adminStatus: 'suspended' }, { adminIsOwner: true }, { noAdmin: true }]) {
     await assert.rejects(fixture(options).run(), error => error.detail === 'team_admin_missing')
   }
-  assert.equal((await fixture({ adminEmail: ' ALEX@ACME.ASPECTLYLABS.COM ' }).run()).teamAdminMembershipVerified, true)
+  assert.equal((await fixture({ adminEmail: ' FIXTURE-ADMIN@EXAMPLE.INVALID ' }).run()).teamAdminMembershipVerified, true)
 })
 
 test('every candidate must return the same account and exact authorized team with a valid member list', async () => {
@@ -212,4 +214,81 @@ test('the RPC predicate permits only the original one-UUID same-account switch c
     { ...body, args: [{ workspaceId: TEAM, accountId: 'another-user' }] },
     { ...body, args: [TEAM, SECOND] }, { ...body, args: [] }, { ...body, args: [TEAM + '\n'] }, { ...body, extra: true },
   ]) assert.equal(Boolean(isTeamWorkspaceSwitchRequest(changed)), false)
+})
+
+function temporary(options = {}) {
+  const at = Date.parse('2026-12-01T02:30:00Z'), now = () => at
+  const stale = { id: SECOND, kind: 'team', name: 'Smoke run 20261130T2000Z 0123456789ab' }
+  const fresh = { id: THIRD, kind: 'team', name: 'Smoke run 20261201T0200Z 0123456789ab' }
+  const state = { current: PERSONAL, team: null, teams: [stale, fresh, { id: '10000000-0000-4000-8000-000000000015', kind: 'team', name: 'Acme Inc.' }], actions: [] }
+  const choices = () => [{ id: PERSONAL, kind: 'personal' }, ...state.teams, ...(state.team ? [{ id: TEAM, kind: 'team', name: state.team }] : [])]
+  const rpc = data => ({ version: DESKTOP_RPC_VERSION, ok: true, result: encode(data) })
+  const json = async (path, body) => {
+    if (path === '/mikka/api/workspace') {
+      const team = state.current === TEAM && state.team
+      return { currentUserId: OWNER, workspace: { id: team ? TEAM : PERSONAL, kind: team ? 'team' : 'personal' },
+        role: team && options.memberOnly ? 'member' : 'admin', choices: choices() }
+    }
+    if (path === '/mikka/api/auth/get-session') return { user: { id: OWNER } }
+    assert.equal(path, '/mikka/api/rpc')
+    assert.ok(isTeamWorkspaceRpc(body), JSON.stringify(body))
+    state.actions.push(body.action)
+    const [first, second] = body.args
+    if (body.action === 'workspace.createWorkspace') {
+      if (options.createFails) return rpc({ ok: false, error: 'PRIVATE_ACTION_ERROR' })
+      assert.equal(first.name.startsWith('Smoke run 20261201T0230Z '), true)
+      state.team = first.name
+      return rpc({ ok: true, data: { workspaceId: TEAM, slug: first.slug } })
+    }
+    if (body.action === 'workspace.switchWorkspace') { state.current = first; return rpc({ ok: true, data: { workspaceId: first } }) }
+    assert.equal(body.action, 'workspace-settings.deleteWorkspace')
+    if (first === TEAM) { assert.equal(second, state.team); assert.equal(state.current, PERSONAL); state.team = null }
+    else { assert.equal(second, stale.name); state.teams = state.teams.filter(team => team.id !== first) }
+    return rpc({ ok: true, data: {} })
+  }
+  return { state, json, run: onSelected => selectTeamWorkspace({ ownerId: OWNER, json, onSelected, policyAdminEmailSha256: undefined, now }) }
+}
+
+test('without a fixture digest the run makes its own team, administers it, and can delete it again', async () => {
+  const f = temporary(), selected = []
+  const report = await f.run(value => { selected.push(value) })
+  assert.deepEqual(report, { teamWorkspaceConfirmed: true, teamWorkspaceHash: TEAM_HASH,
+    teamSelectionBasis: 'temporary-team-for-this-run', teamOwnerAttribution: 'acceptance-account-own-team',
+    teamAdminMembershipVerified: true })
+  assert.ok(isKnownTeamSelection(report.teamSelectionBasis, report.teamOwnerAttribution))
+  assert.deepEqual(selected, [{ workspaceId: TEAM, adminId: OWNER }])
+  // Only the stale leftover of an earlier run is swept; a recent run's team and real teams stay.
+  assert.deepEqual(f.state.teams.map(team => team.id), [THIRD, '10000000-0000-4000-8000-000000000015'])
+  assert.equal(await releaseTemporaryTeam(f.json, TEAM), true)
+  assert.equal(f.state.team, null)
+  assert.equal(f.state.current, PERSONAL)
+  // A workspace this process did not make is never deleted.
+  assert.equal(await releaseTemporaryTeam(f.json, THIRD), false)
+  assert.deepEqual(f.state.actions, ['workspace-settings.deleteWorkspace', 'workspace.createWorkspace',
+    'workspace.switchWorkspace', 'workspace.switchWorkspace', 'workspace-settings.deleteWorkspace'])
+})
+
+test('a temporary team that cannot be confirmed is deleted before the failure is reported', async () => {
+  const f = temporary({ memberOnly: true })
+  await assert.rejects(f.run(), error => error instanceof TeamWorkspaceError && error.detail === 'workspace_changed')
+  assert.equal(f.state.team, null)
+  const failed = temporary({ createFails: true })
+  await assert.rejects(failed.run(), error => error.detail === 'temporary_team_create')
+  assert.equal(failed.state.team, null)
+})
+
+test('the wider RPC predicate admits only temporary-team creation and deletion beside the switch', () => {
+  const { name, slug } = temporaryTeamIdentity(() => Date.parse('2026-12-01T02:30:00Z'), '0123456789ab')
+  assert.equal(name, 'Smoke run 20261201T0230Z 0123456789ab')
+  assert.equal(slug, 'smoke-run-20261201t0230-0123456789ab')
+  const rpc = (action, args) => ({ version: DESKTOP_RPC_VERSION, action, args })
+  assert.ok(isTeamWorkspaceRpc(rpc('workspace.switchWorkspace', [TEAM])))
+  assert.ok(isTeamWorkspaceRpc(rpc('workspace.createWorkspace', [{ name, slug }])))
+  assert.ok(isTeamWorkspaceRpc(rpc('workspace-settings.deleteWorkspace', [TEAM, name])))
+  for (const refused of [rpc('workspace.createWorkspace', [{ name: 'Acme Inc.', slug: 'acme' }]),
+    rpc('workspace-settings.deleteWorkspace', [TEAM, 'Acme Inc.']), rpc('workspace.createWorkspace', [{ name, slug, extra: 1 }]),
+    rpc('workspace-settings.deleteWorkspace', [TEAM]), rpc('bots.pollBots', [])]) assert.equal(isTeamWorkspaceRpc(refused), false)
+  assert.equal(isStaleTemporaryTeam(name, () => Date.parse('2026-12-01T04:31:00Z')), true)
+  assert.equal(isStaleTemporaryTeam(name, () => Date.parse('2026-12-01T04:29:00Z')), false)
+  assert.equal(isStaleTemporaryTeam('Acme Inc.', () => Date.now()), false)
 })

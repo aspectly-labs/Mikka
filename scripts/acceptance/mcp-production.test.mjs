@@ -14,7 +14,10 @@ const PERSONAL_WORKSPACE = '40000000-0000-4000-8000-000000000001'
 const TEAM_WORKSPACE = '40000000-0000-4000-8000-000000000002'
 const SECOND_TEAM = '40000000-0000-4000-8000-000000000003'
 // Public Owner identity from comment #1504/6691409495; fixture data, never a login.
-const POLICY_ADMIN_EMAIL = 'alex@acme.aspectlylabs.com', POLICY_ADMIN_ID = 'policy-admin'
+// These cases select a fixture team by its admin's digest (the staging path); the
+// default temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
+const POLICY_ADMIN_EMAIL = 'fixture-admin@example.invalid', POLICY_ADMIN_ID = 'policy-admin'
+process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update(POLICY_ADMIN_EMAIL).digest('hex')
 const ACCESS = 'mka_SYNTHETIC_PRIVATE_ACCESS_TOKEN'
 const event = { ref: OPS_REF, after: SOURCE, repository: { full_name: 'aspectly-labs/Mikka' } }
 const environment = () => ({ GITHUB_REPOSITORY: 'aspectly-labs/Mikka', GITHUB_EVENT_NAME: 'push',
@@ -199,7 +202,7 @@ test('actual existing PKCE helper: one owned client, catalogue only, normal revo
   assert.equal(report.teamWorkspaceHash, createHash('sha256').update('team-workspace\0' + TEAM_WORKSPACE).digest('hex'))
   assert.equal(report.teamAdminMembershipVerified, true)
   assert.equal(report.teamSelectionBasis, 'unique-active-admin-identity-match')
-  assert.equal(report.teamOwnerAttribution, 'AGENTS.md-and-owner-comment-1504-6691409495')
+  assert.equal(report.teamOwnerAttribution, 'configured-fixture-admin-digest')
   assert.equal(report.teamBindingScope, 'owner-session')
   assert.equal(report.catalogueWorkspaceDataVerified, false)
   assert.deepEqual(f.requests.filter(row => row.path.endsWith('/api/workspace')).map(row => [row.method, row.search]),
