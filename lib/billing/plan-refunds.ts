@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { db } from '@/lib/db'
 import { billingEntitlementOutbox, workspaceBilling, workspaceCreditGrants } from '@/lib/db/schema'
 import { hostedBillingChanged } from '@/lib/live/billing'
+import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { resolveWorkspaceCapabilities } from '@/lib/governance/capabilities'
 import { stripeConfig, stripeGet } from './stripe'
 import type { PointsWebhookOptions } from './points-webhook'
@@ -94,6 +95,7 @@ export async function reconcilePlanRefunds(tx: Transaction, eventId: string, gra
       const receipt = { workspaceId: grant.workspaceId, subscriptionId: billing.stripeSubscriptionId, plan: 'free' as const,
         expiresAt: null, revision, billingModel: billing.billingModel, deliveredAt: null }
       await tx.insert(billingEntitlementOutbox).values({ eventId, ...receipt }).onConflictDoUpdate({ target: billingEntitlementOutbox.eventId, set: receipt })
+      armDueTimerAfterCommit(tx, 'billing-entitlements')
     }
   }
   if (points > 0n || cents > 0n) await hostedBillingChanged(tx, grant.workspaceId)
