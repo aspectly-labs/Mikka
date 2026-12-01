@@ -142,7 +142,7 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     assert.deepEqual(await sharedLinks.listSharedArtifacts(alice), [{ artifactId: shared, title: 'Plan', kind: 'markdown', links: 2, sharedAt: '2026-10-05T00:00:00.000Z' }])
 
     // 导出我的数据: once an hour; the link opens only for its owner until it expires.
-    const now = new Date('2026-10-29T12:00:00Z')
+    const now = new Date()
     const first = await exportStore.reserveExport(alice, now)
     assert.ok(first.ok)
     assert.match(first.token, /^mkx_[A-Za-z0-9_-]{43}$/)
@@ -150,10 +150,12 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     assert.ok((await exportStore.reserveExport(bob, now)).ok, 'one person\'s limit is not another\'s')
     const { rows: stored } = await pool.query<{ tokenHash: string }>('select "tokenHash" from account_data_exports where "userId" = $1', [alice])
     assert.notEqual(stored[0].tokenHash, first.token, 'only the hash is stored')
-    assert.equal(await exportStore.claimExport(bob, first.token, now), false)
-    assert.equal(await exportStore.claimExport(alice, `${first.token}x`, now), false)
-    assert.equal(await exportStore.claimExport(alice, first.token, new Date(now.getTime() + 25 * 3_600_000)), false)
-    assert.equal(await exportStore.claimExport(alice, first.token, now), true)
+    assert.equal((await exportStore.claimExport(bob, first.token)).status, 'invalid')
+    assert.equal((await exportStore.claimExport(alice, `${first.token}x`)).status, 'invalid')
+    await pool.query('UPDATE account_data_exports SET "expiresAt"=clock_timestamp() WHERE id=$1', [first.id])
+    assert.equal((await exportStore.claimExport(alice, first.token)).status, 'invalid')
+    await pool.query('UPDATE account_data_exports SET "expiresAt"=$2 WHERE id=$1', [first.id, first.expiresAt])
+    assert.equal((await exportStore.claimExport(alice, first.token)).status, 'claimed')
     // A failed email gives the reservation back.
     await exportStore.releaseExport(alice, first.id)
     assert.ok((await exportStore.reserveExport(alice, new Date(now.getTime() + 60_000))).ok)

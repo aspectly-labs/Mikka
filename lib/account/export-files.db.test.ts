@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import test, { mock } from 'node:test'
 import { Pool } from 'pg'
@@ -79,10 +80,10 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     }
   }
   await t.test('stream rechecks preserve the download timestamp and row version until the grant expires or is removed', async () => {
-    const start = new Date('2026-01-11T12:00:00Z')
+    const start = new Date()
     const grant = await reserveExport(owner, start)
     assert.ok(grant.ok)
-    assert.ok(await claimExport(owner, grant.token, start))
+    assert.equal((await claimExport(owner, grant.token)).status, 'claimed')
     const readReceipt = async () => (await database.query('SELECT "downloadedAt", xmin::text AS revision FROM account_data_exports WHERE id=$1', [grant.id])).rows[0]
     const receipt = await readReceipt()
     const later = new Date(start.getTime() + 1_000)
@@ -93,6 +94,54 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     assert.deepEqual(await readReceipt(), receipt)
     await releaseExport(owner, grant.id)
     assert.equal(await isExportCurrent(owner, grant.token, later), false)
+  })
+  await t.test('disconnect closes immediately and holds admission until the pending export pull drains', async () => {
+    const user = await seedUser(database, 'portable-drain')
+    await seedPersonalWorkspace(database, user)
+    const first = await reserveExport(user, new Date(Date.now() - 61 * 60_000))
+    const second = await reserveExport(user)
+    assert.ok(first.ok && second.ok)
+    const attempts = await Promise.all([claimExport(user, first.token), claimExport(user, second.token)])
+    assert.deepEqual(attempts.map(attempt => attempt.status).sort(), ['busy', 'claimed'])
+    const winner = attempts[0]!.status === 'claimed' ? 0 : 1
+    const [grant, alternate] = winner === 0 ? [first, second] : [second, first]
+    const claim = attempts[winner]!
+    assert.equal(claim.status, 'claimed')
+    const request = new AbortController()
+    let entered!: () => void
+    let finishAuthorize!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const pendingAuthorization = new Promise<void>(resolve => { finishAuthorize = resolve })
+    const reader = streamAccountExport(createTenantScope({ id: user }, 'account-export'), new Date(), {
+      database,
+      signal: request.signal,
+      transfer: claim.transfer,
+      assertCurrent: async () => { entered(); await pendingAuthorization },
+    }).getReader()
+    const pending = reader.read()
+    void pending.catch(() => {}) // A rejection may arrive during the independent database check.
+    try {
+      await started
+      request.abort()
+      await delay(150)
+      const competing = await Promise.all([claimExport(user, grant.token), claimExport(user, alternate.token)])
+      for (const attempt of competing) if (attempt.status === 'claimed') attempt.transfer.release()
+      assert.deepEqual(competing.map(attempt => attempt.status), ['busy', 'busy'])
+      await assert.rejects(Promise.race([pending, delay(1000, undefined, { ref: false })]), { name: 'AbortError' })
+      finishAuthorize()
+      let retry = await claimExport(user, grant.token)
+      for (let attempt = 0; retry.status === 'busy' && attempt < 20; attempt++) {
+        await delay(25)
+        retry = await claimExport(user, grant.token)
+      }
+      assert.equal(retry.status, 'claimed')
+      retry.transfer.release()
+    } finally {
+      finishAuthorize()
+      await pending.catch(() => {})
+      reader.releaseLock()
+      await Promise.all([releaseExport(user, grant.id), releaseExport(user, alternate.id)])
+    }
   })
   async function artifact(userId: string, personal: string, versions: Buffer[], remote = false) {
     const id = randomUUID(); artifactIds.push(id)
