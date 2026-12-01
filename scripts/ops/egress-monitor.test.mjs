@@ -119,6 +119,36 @@ test('billing rollover keeps a fresh heartbeat while the new period is pending',
   assert.deepEqual(queries, Array(5).fill('hourly'))
 })
 
+test('billing totals include completed days once after rollover', async () => {
+  const periodStart = '2026-12-01T00:00:00Z'
+  const dayStart = '2026-12-02T00:00:00Z'
+  const bucket = (timeframe_start, timeframe_end, value) => ({
+    timeframe_start, timeframe_end,
+    metrics: [{ metric_name: 'public_network_transfer_bytes', value }],
+  })
+  const queries = []
+  const report = await run({
+    now: Date.parse('2026-12-02T01:30:00Z'),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const granularity = new URL(url).searchParams.get('granularity')
+      queries.push(granularity)
+      const consumption = granularity === 'daily' ? [bucket(periodStart, dayStart, 100)] : [
+        bucket('2026-12-01T23:00:00Z', dayStart, 40),
+        bucket(dayStart, '2026-12-02T01:00:00Z', 19),
+      ]
+      return Response.json({ projects: [{ project_id: NEON_PROJECT, periods: [
+        { period_start: periodStart, period_plan: 'launch', consumption },
+      ] }] })
+    },
+  })
+  assert.deepEqual(queries, ['hourly', 'daily'])
+  assert.equal(report.status, 'ok')
+  assert.equal(report.neon.todayBytes, 19)
+  assert.equal(report.neon.periodBytes, 119)
+})
+
 test('large-result census and random small samples retain separate inclusion weights',()=>{
   const common={msg:'db_sample',timestamp:new Date(now-1000).toISOString(),statement:'abc123def456',route:'/actions/coordinator/poll',rows:1}
   const events=[{deploymentId:'dpl_test',environment:'production',message:[
