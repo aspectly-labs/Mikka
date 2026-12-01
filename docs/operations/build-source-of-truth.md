@@ -423,7 +423,9 @@ workflow as able to read the same secrets. The order of secrets is:
 
 Production (`pipeline-promote`): this run's real actor and re-run actor are
 promoters on current private `main`; the named staging run is a successful
-merge-triggered (`workflow_run`) run whose `pipeline` job deployed and uploaded
+merge-triggered (`workflow_run`) run, or a `pipeline-stage` a promoter (actor and
+re-run actor) dispatched on `main` that staged the CI build of exactly the commit
+it was dispatched at, whose `pipeline` job deployed and uploaded
 receipts, passed, was not rolled back, and is **still the current staging
 baseline** (a later staging run or a `pipeline-rollback` makes it
 unpromotable); it staged exactly `promote_source` and the producer's manifest;
@@ -529,10 +531,23 @@ by itself (not Desktop). Use them only for recovery, and record why.
 
 ### Promote while paused (owner or agent)
 
-1. Pick a successful merge-triggered run of `cloudflare-app-deploy.yml` whose
-   `pipeline` job staged the candidate (`pipeline-production` shows skipped) and
-   that is still the latest staging writer, and the commit it staged (its head
-   SHA). Check staging yourself.
+1. Pick a successful run of `cloudflare-app-deploy.yml` whose `pipeline` job
+   staged the candidate (`pipeline-production` shows skipped) and that is still
+   the latest staging writer, and the commit it staged (its head SHA). Check
+   staging yourself. If there is none (main has not been merged since, or the
+   last staging run failed before any write), stage current `main` yourself:
+
+   ```sh
+   gh workflow run cloudflare-app-deploy.yml --repo aspectly-labs/Mikka --ref main \
+     -f phase=pipeline-stage -f cloud_source_sha=<mikka-cloud main> \
+     -f qualification_run=0 -f qualification_artifact=0
+   ```
+
+   Leave `release_run` empty: the run stages the CI build of the `main` commit it
+   was dispatched at (decision
+   [2026-12-01-0900](../design/decisions/2026-12-01-0900-dispatched-staging-promotable.md)).
+   If `main` moves on before it leaves the deployment queue it stages nothing
+   (`superseded`). A `release_run` replay of any other build is not promotable.
 2. As a listed promoter, dispatch on `main`:
 
    ```sh
@@ -549,12 +564,16 @@ Agents use the same commands through their own identity (Devin) or the owner's
 OAuth. Do not re-run someone else's promotion run: a re-run by a non-promoter is
 refused.
 
-**When a candidate cannot be promoted.** A dispatched `pipeline-stage` run is not
-promotable (promotion needs a merge-triggered run). A promotion also requires the
+**When a candidate cannot be promoted.** A staging run that failed before any
+write (`artifacts`, `existing-resources`) is not retried by re-running it (a
+re-run erases the receipt the gate reads); dispatch a fresh `pipeline-stage`
+(step 1), which becomes the promotable writer. A failure after a write still
+needs recovery first. A promotion also requires the
 candidate's overlay to equal the current `deploy-build-inputs.json`
 `overlaySource`, so merging an overlay-sync PR after a candidate was staged makes
-that candidate unpromotable; the fix is a new main push, whose merge-triggered
-staging run then becomes the candidate. **Long pauses:** the receipt artifacts
+that candidate unpromotable; restaging the same build does not help (its overlay
+is fixed when it is built), so the fix is still a new main push, whose
+merge-triggered staging run then becomes the candidate. **Long pauses:** the receipt artifacts
 are kept 90 days. Once the production or staging baseline's receipts expire,
 `priorDeployment` fails closed; recover with the existing reviewed bootstrap
 (`stage-all` for staging) before promoting.
