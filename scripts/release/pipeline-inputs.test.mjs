@@ -684,6 +684,34 @@ test('a promoter\'s rebuild promotes automatically under autoProduction; the rel
   await assert.rejects(selectPromotion({ env: { ...off.env, ...devinEnv }, api: off.api, npmLatest: off.npmLatest }), /pipeline_auto_production_disabled/)
 })
 
+test('a promoter\'s one-button release promotes with autoProduction off; nothing else stands in for the switch', async t => {
+  const promoters = [{ id: 183887963, login: 'alexj11324', note: 'owner' }, { id: 158243242, login: 'devin-ai-integration[bot]', note: 'Devin' }]
+  const paused = { version: 1, autoProduction: false, mobileProduction: false, promoters, requiredChecks: { production: [], desktop: [], mobile: [] } }
+  const devin = { id: 158243242, login: 'devin-ai-integration[bot]' }
+  const devinEnv = { GITHUB_ACTOR_ID: '158243242', GITHUB_ACTOR: 'devin-ai-integration[bot]', GITHUB_TRIGGERING_ACTOR: 'devin-ai-integration[bot]' }
+  const rebuild = (patch = {}) => ({ run_attempt: 1, event: 'workflow_dispatch', actor: devin, triggering_actor: devin,
+    display_title: 'Release main to production', ...patch })
+  const released = await automaticPromotion(t, { producerRun: rebuild(), policy: paused })
+  assert.equal((await selectPromotion({ env: { ...released.env, ...devinEnv }, api: released.api, npmLatest: released.npmLatest })).status, 'selected')
+  // Every same gate holds: a daemon floor above npm latest still holds production back.
+  const held = await automaticPromotion(t, { producerRun: rebuild(), policy: paused })
+  assert.equal((await selectPromotion({ env: { ...held.env, ...devinEnv }, api: held.api, npmLatest: async () => '0.0.455' })).status, 'not-ready')
+  // A plain rebuild, a promoter the private policy no longer lists, or a push titled the same never promote while paused.
+  for (const [producerRun, policy] of [[rebuild({ display_title: 'Rebuild main' }), paused], [rebuild({ display_title: undefined }), paused],
+    [rebuild(), { ...paused, promoters: [promoters[0]] }]]) {
+    const f = await automaticPromotion(t, { producerRun, policy })
+    await assert.rejects(selectPromotion({ env: { ...f.env, ...devinEnv }, api: f.api, npmLatest: f.npmLatest }), /pipeline_auto_production_disabled/,
+      JSON.stringify(producerRun.display_title))
+  }
+  const pushed = await automaticPromotion(t, { producerRun: { display_title: 'Release main to production' }, policy: paused })
+  await assert.rejects(selectPromotion({ env: pushed.env, api: pushed.api, npmLatest: pushed.npmLatest }), /pipeline_auto_production_disabled/)
+  // The release bot asking for production is still refused before any read.
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const bot = await automaticPromotion(t, { producerRun: rebuild({ actor: releaseBot, triggering_actor: releaseBot }), policy: paused })
+  await assert.rejects(selectPromotion({ env: { ...bot.env, GITHUB_ACTOR_ID: '359292689', GITHUB_ACTOR: releaseBot.login,
+    GITHUB_TRIGGERING_ACTOR: releaseBot.login }, api: bot.api, npmLatest: bot.npmLatest }), /pipeline_actor_untrusted/)
+})
+
 test('an automatic promotion re-reads the policy and needs its production checks, like a manual one', async t => {
   const e2e = { name: 'browser-e2e', kind: 'check-run', repository: 'public', checkRun: 'Browser e2e', workflow: '.github/workflows/browser-gate.yml' }
   const passing = [{ name: 'Browser e2e', head_sha: source, status: 'completed', conclusion: 'success', app: { id: 15368 },

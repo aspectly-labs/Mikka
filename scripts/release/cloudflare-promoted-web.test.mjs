@@ -743,3 +743,23 @@ test('a hand-dispatched Desktop accepts any listed promoter on evidence, and nob
     [by(devin, devin, { GITHUB_REF: 'refs/heads/feature' }), 'dispatch'],
   ]) await assert.rejects(pipelineFixture(change).desktopVerify(), new RegExp(code), JSON.stringify(change.env ?? change.consumerRun))
 })
+
+test('a promoter\'s one-button release chains Desktop by itself; the release bot and unlisted actors never do', async () => {
+  const devin = { id: 158243242, login: 'devin-ai-integration[bot]' }
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const released = pipelineFixture({ deployRun: { actor: devin, triggering_actor: devin }, consumerRun: { actor: devin, triggering_actor: devin } })
+  assert.equal((await released.trigger(released.desktop)).ready, true)
+  assert.deepEqual(await released.desktopVerify(), { product: released.head, releasePin, overlay })
+  for (const actor of [releaseBot, { id: 41898282, login: 'github-actions[bot]' }, { id: 158243242, login: 'renamed' }]) {
+    const f = pipelineFixture({ deployRun: { actor, triggering_actor: actor }, consumerRun: { actor, triggering_actor: actor } })
+    await assert.rejects(f.trigger(f.desktop), /pipelineRun/, actor.login)
+    await assert.rejects(f.desktopVerify(), /pipelineRun/, actor.login)
+  }
+  // A promoter the private policy no longer lists is refused, even though the committed copy still lists them.
+  const delisted = pipelineFixture({ deployRun: { actor: devin, triggering_actor: devin }, consumerRun: { actor: devin, triggering_actor: devin },
+    env: { MIKKA_RELEASE_POLICY: JSON.stringify({ promoters: [{ id: 183887963, login: 'alexj11324' }] }) } })
+  await assert.rejects(delisted.desktopVerify(), /pipelineRun/)
+  // A re-run by someone else is not the promoter's release.
+  const rerun = pipelineFixture({ deployRun: { actor: devin, triggering_actor: { id: 7, login: 'outsider' } } })
+  await assert.rejects(rerun.desktopVerify(), /pipelineRun/)
+})

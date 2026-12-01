@@ -1,7 +1,7 @@
 # Rebuild main HEAD with the current overlay pin
 
 - Date: 2026-12-01 12:00 UTC
-- **Status:** Accepted (Alex, 2026-12-01)
+- **Status:** Superseded in part by [2026-12-01-1500-one-button-release-main](2026-12-01-1500-one-button-release-main.md)
 - Source: Alex, 2026-12-01: an overlay pin merge, or a release, must not wait for an unrelated public merge; the one-button release builds current `main` with the current pin.
 - Current procedure: [build and release contract](../../operations/build-source-of-truth.md#rebuild-main-with-the-current-overlay-pin).
 

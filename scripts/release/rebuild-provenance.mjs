@@ -30,3 +30,17 @@ export function rebuildGateExpression(promoters = committedPromoters()) {
   const logins = JSON.stringify(list.map(entry => entry.login))
   return `(contains(fromJSON('${ids}'), github.actor_id) && contains(fromJSON('${logins}'), github.actor) && contains(fromJSON('${logins}'), github.triggering_actor))`
 }
+
+/** One-button release (decision 2026-12-01-1500): a promoter dispatches the rebuild with `release: production`, and the
+ * build workflow names that run `Release main to production` (its run name, the API's `display_title`; any other rebuild
+ * is `Rebuild main`). The run name is computed by main's own workflow file from the choice input, so it is the intent.
+ * Its staging run then promotes production as `autoProduction: true` would, through every same gate; the release bot's
+ * rebuild never does, whatever it asked for. `promoters` is the list to check (the committed copy by default). */
+export const PRODUCTION_RELEASE_TITLE = 'Release main to production'
+export const REBUILD_TITLE = 'Rebuild main'
+
+export function productionReleaseRun(run, promoters = committedPromoters()) {
+  const listed = actor => promoters.some(entry => entry.id === Number(actor?.id) && entry.login === actor?.login)
+  return trustedRebuildRun(run, promoters) && run.display_title === PRODUCTION_RELEASE_TITLE
+    && !isReleaseBot(run.actor) && !isReleaseBot(run.triggering_actor) && listed(run.actor) && listed(run.triggering_actor)
+}
