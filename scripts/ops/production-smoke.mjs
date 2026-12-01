@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
@@ -5,6 +6,46 @@ import { createSessionClient } from '../acceptance/cloud-startup.mjs'
 import { selectTeamWorkspace } from '../acceptance/team-workspace.mjs'
 
 const features = new Set(['coordinator', 'credentialVault', 'approvedWrites', 'cloudComputer'])
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** A smoke step that fails with a fixed code; the cause (a provider or API message) is never reported. */
+async function step(code, work) {
+  try { return await work() } catch (error) { throw new Error(code, { cause: error }) }
+}
+
+/**
+ * The smoke's own team for this run, made through the normal API as the smoke account
+ * (its admin), selected with the same cookie, and deleted again by removeTemporaryTeam.
+ * Nothing on the deploy path depends on a person's account or team, or on data any
+ * cleanup can remove (2026-12-01: a database cleanup removed the shared team's admin
+ * and every production deploy failed).
+ */
+async function temporaryTeam(client, ownerId) {
+  const initial = await step('smoke_workspace_invalid', () => client.json('/api/workspace'))
+  if (initial?.currentUserId !== ownerId || !UUID.test(initial.workspace?.id ?? '')) throw new Error('smoke_workspace_invalid')
+  const tag = randomUUID().replaceAll('-', '').slice(0, 12)
+  const name = 'Smoke run ' + tag
+  const created = await step('smoke_team_create_failed', () => client.rpc('workspace.createWorkspace', [{ name, slug: 'smoke-run-' + tag }]))
+  if (!UUID.test(created?.workspaceId ?? '')) throw new Error('smoke_team_create_failed')
+  const team = { temporary: true, workspaceId: created.workspaceId, name, returnTo: initial.workspace.id, deleted: false }
+  try {
+    const switched = await step('smoke_team_select_failed', () => client.rpc('workspace.switchWorkspace', [team.workspaceId]))
+    const current = await step('smoke_team_select_failed', () => client.json('/api/workspace'))
+    if (switched?.workspaceId !== team.workspaceId || current?.currentUserId !== ownerId || current.workspace?.id !== team.workspaceId
+      || current.workspace.kind !== 'team' || current.role !== 'admin') throw new Error('smoke_team_select_failed')
+  } catch (error) {
+    await removeTemporaryTeam(client, team).catch(() => {})
+    throw error
+  }
+  return team
+}
+
+/** Deletes this run's team through the normal 删除工作区 action, then returns to the account's own workspace. */
+async function removeTemporaryTeam(client, team) {
+  await step('smoke_team_cleanup_failed', () => client.rpc('workspace-settings.deleteWorkspace', [team.workspaceId, team.name]))
+  team.deleted = true
+  await step('smoke_team_cleanup_failed', () => client.rpc('workspace.switchWorkspace', [team.returnTo]))
+}
 
 /** Normal sign-in and team-cookie selection, then capability reads only.
  * Cookies and response bodies stay in memory; no bot, model or VM is created. */
@@ -14,7 +55,7 @@ export async function runSmoke({ env = process.env, fetchImpl = fetch } = {}) {
   const target = new URL(env.SMOKE_BASE_URL ?? 'https://app.aspectlylabs.com')
   if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname))) throw new Error('smoke_origin_invalid')
   if (target.username || target.password || target.search || target.hash || !['/', '/mikka', '/mikka/'].includes(target.pathname)) throw new Error('smoke_origin_invalid')
-  // Staging verifies with its own team admin; production keeps the policy identity.
+  // Staging verifies in its fixture team, named by its admin's digest. Without one the smoke makes its own team.
   const policyAdminEmailSha256 = env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 || undefined
   if (policyAdminEmailSha256 !== undefined && !/^[a-f0-9]{64}$/.test(policyAdminEmailSha256)) throw new Error('smoke_policy_admin_invalid')
   const expected = new Set((env.SMOKE_EXPECT_ON ?? '').split(',').map(value => value.trim()).filter(Boolean))
@@ -47,21 +88,35 @@ export async function runSmoke({ env = process.env, fetchImpl = fetch } = {}) {
   await probe('coordinator', '/api/coordinator/runtime', body => Boolean(body?.runtime?.harness))
   await probe('credentialVault', '/api/credentials', body => Array.isArray(body?.logins))
   await probe('approvedWrites', '/api/approved-writes', body => body?.enabled === true)
-  let workspaceId
-  const team = await selectTeamWorkspace({ ownerId: identity.user.id, policyAdminEmailSha256,
-    onSelected: selection => { workspaceId = selection.workspaceId },
-    json: (path, body) => client.json(path.slice('/mikka'.length), body ? {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' }, body: JSON.stringify(body),
-    } : undefined) })
-  const bots = await client.rpc('bots.pollBots', [])
-  const coordinators = Array.isArray(bots?.items) ? bots.items.filter(item => item.coordinator === true) : []
-  const bot = coordinators.length === 1 ? coordinators[0] : null
-  if (bots?.live?.ownerId !== identity.user.id || bots.live.workspaceId !== workspaceId
-    || !bot || !/^[0-9a-f-]{36}$/i.test(bot.id)) throw new Error('smoke_coordinator_missing')
-  // Unlike /computer, this endpoint never contacts or boots an E2B machine.
-  await probe('cloudComputer', `/api/bots/${bot.id}/computer/runtimes`, body => Array.isArray(body?.runtimes))
+  let workspaceId, team
+  if (policyAdminEmailSha256 === undefined) {
+    team = await temporaryTeam(client, identity.user.id)
+    workspaceId = team.workspaceId
+  } else {
+    team = await selectTeamWorkspace({ ownerId: identity.user.id, policyAdminEmailSha256,
+      onSelected: selection => { workspaceId = selection.workspaceId },
+      json: (path, body) => client.json(path.slice('/mikka'.length), body ? {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' }, body: JSON.stringify(body),
+      } : undefined) })
+  }
+  let failure
+  try {
+    const bots = await client.rpc('bots.pollBots', [])
+    const coordinators = Array.isArray(bots?.items) ? bots.items.filter(item => item.coordinator === true) : []
+    const bot = coordinators.length === 1 ? coordinators[0] : null
+    if (bots?.live?.ownerId !== identity.user.id || bots.live.workspaceId !== workspaceId
+      || !bot || !/^[0-9a-f-]{36}$/i.test(bot.id)) throw new Error('smoke_coordinator_missing')
+    // Unlike /computer, this endpoint never contacts or boots an E2B machine.
+    await probe('cloudComputer', `/api/bots/${bot.id}/computer/runtimes`, body => Array.isArray(body?.runtimes))
+  } catch (error) { failure = error }
+  // The run's own team goes whether the checks passed or not; a team that could not be deleted fails the smoke.
+  if (team.temporary) {
+    try { await removeTemporaryTeam(client, team) } catch (error) { failure ??= error }
+  }
+  if (failure) throw failure
   const healthy = results.every(result => result.on || (result.feature !== 'coordinator' && !expected.has(result.feature)))
-  return { status: healthy ? 'pass' : 'fail', results, team }
+  return { status: healthy ? 'pass' : 'fail', results,
+    team: team.temporary ? { temporary: true, workspaceId: team.workspaceId, deleted: team.deleted } : team }
 }
 
 export function markdown(report) {
