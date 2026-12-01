@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Pool } from 'pg'
 import { hostedBillingScope } from './context'
 import { HostedUsageStore } from './store'
@@ -93,6 +94,38 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
   await pool.query(byokWebSearchMigration)
   await pool.query(byokWebSearchMigration)
   await pool.query(`ALTER TABLE hosted_usage ADD COLUMN IF NOT EXISTS "purchasedAllocations" jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof("purchasedAllocations") = 'object')`)
+  await t.test('bounds admission lock wait, rolls back the hold, and releases the quota and connection', async () => {
+    const writer = new Pool({ connectionString: url, max: 1, options: `-c search_path=${schema}` })
+    const holder = await pool.connect()
+    const workspaceId = randomUUID()
+    const usageId = randomUUID()
+    const watchdog = new AbortController()
+    let closes = 0
+    const usage = new HostedUsageStore(writer, { quota: async () => ({
+      limit: 4,
+      async close() { closes++ },
+    }) })
+    try {
+      await writer.query('SET lock_timeout=0; SET statement_timeout=0')
+      await pool.query("INSERT INTO workspace_credit_grants VALUES ($1,$2,100,'purchased')", [randomUUID(), workspaceId])
+      await holder.query('BEGIN')
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))")
+      const rejected = assert.rejects(usage.reserve(workspaceId, 'fixture/model', usageId), { code: '55P03' })
+      await Promise.race([rejected, delay(8_000, undefined, { signal: watchdog.signal }).then(() => {
+        assert.fail('Billing admission was still waiting for its advisory lock after 8 seconds')
+      })])
+      assert.equal(closes, 1)
+      assert.equal((await pool.query('SELECT id FROM hosted_usage WHERE id=$1', [usageId])).rowCount, 0)
+      assert.deepEqual((await writer.query("SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS statement")).rows,
+        [{ lock: '0', statement: '0' }])
+    } finally {
+      watchdog.abort()
+      try { await holder.query('ROLLBACK') } finally {
+        holder.release()
+        await writer.end()
+      }
+    }
+  })
   await t.test('prepaid machine reservations settle exactly once and require the full paid balance', async () => {
     const workspaceId = randomUUID()
     const usageId = `machine:e2b:${randomUUID()}:0`
