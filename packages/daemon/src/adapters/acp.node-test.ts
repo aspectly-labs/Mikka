@@ -1,11 +1,23 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, test } from "node:test"
 
+import { NoSandbox } from "../agents/sandbox"
+import { createLogger } from "../log"
 import {
+  ACP_AGENT_IDS,
+  ACP_AGENT_SPECS,
   AcpChunker,
+  GenericAcpAdapter,
+  acpAgentArgv,
   acpAppServers,
   acpPermissionResponse,
+  isAcpAgentId,
   opencodeAcpArgv,
+  type AcpAgentId,
   type AcpPermissionRequest,
 } from "./acp"
 import {
@@ -211,5 +223,254 @@ describe("cursor.ts re-exports from acp.ts", () => {
     assert.equal(CursorAcpChunker, AcpChunker)
     assert.equal(cursorAcpPermissionResponse, acpPermissionResponse)
     assert.equal(cursorAppServers, acpAppServers)
+  })
+})
+
+describe("ACP_AGENT_SPECS and acpAgentArgv", () => {
+  test("registers all official ACP coding-agent CLIs and excludes deprecated gemini_cli", () => {
+    const expectedIds: readonly AcpAgentId[] = [
+      "grok_build",
+      "opencode",
+      "qwen_code",
+      "devin",
+      "cline",
+      "kiro_cli",
+      "auggie",
+      "hermes",
+      "openclaw",
+      "fx",
+      "dsh",
+    ]
+    assert.deepEqual(ACP_AGENT_IDS, expectedIds)
+    for (const id of expectedIds) {
+      assert.equal(isAcpAgentId(id), true)
+      assert.equal(ACP_AGENT_SPECS[id].id, id)
+    }
+    assert.equal(isAcpAgentId("gemini_cli"), false)
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(ACP_AGENT_SPECS, "gemini_cli"),
+      false
+    )
+  })
+
+  test("builds canonical default argv and model overrides for every registered ACP CLI", () => {
+    const cases: ReadonlyArray<{
+      id: AcpAgentId
+      defaultArgv: string[]
+      customBinary: string
+      model: string
+      withModelArgv: string[]
+    }> = [
+      {
+        id: "grok_build",
+        defaultArgv: ["grok", "agent", "stdio"],
+        customBinary: "/opt/homebrew/bin/grok",
+        model: "grok-4",
+        withModelArgv: ["/opt/homebrew/bin/grok", "agent", "stdio", "--model", "grok-4"],
+      },
+      {
+        id: "opencode",
+        defaultArgv: ["opencode", "acp"],
+        customBinary: "/usr/local/bin/opencode",
+        model: "claude-sonnet",
+        withModelArgv: ["/usr/local/bin/opencode", "acp", "--model", "claude-sonnet"],
+      },
+      {
+        id: "qwen_code",
+        defaultArgv: ["qwen", "--acp"],
+        customBinary: "/usr/local/bin/qwen",
+        model: "qwen3-coder",
+        withModelArgv: ["/usr/local/bin/qwen", "--acp", "--model", "qwen3-coder"],
+      },
+      {
+        id: "devin",
+        defaultArgv: ["devin", "acp"],
+        customBinary: "/usr/local/bin/devin",
+        model: "devin-2",
+        withModelArgv: ["/usr/local/bin/devin", "acp", "--model", "devin-2"],
+      },
+      {
+        id: "cline",
+        defaultArgv: ["cline", "--acp"],
+        customBinary: "/usr/local/bin/cline",
+        model: "claude-opus",
+        withModelArgv: ["/usr/local/bin/cline", "--acp", "--model", "claude-opus"],
+      },
+      {
+        id: "kiro_cli",
+        defaultArgv: ["kiro-cli", "acp"],
+        customBinary: "/usr/local/bin/kiro-cli",
+        model: "kiro-default",
+        withModelArgv: ["/usr/local/bin/kiro-cli", "acp", "--model", "kiro-default"],
+      },
+      {
+        id: "auggie",
+        defaultArgv: ["auggie", "--acp"],
+        customBinary: "/usr/local/bin/auggie",
+        model: "auggie-pro",
+        withModelArgv: ["/usr/local/bin/auggie", "--acp", "--model", "auggie-pro"],
+      },
+      {
+        id: "hermes",
+        defaultArgv: ["hermes", "acp"],
+        customBinary: "/usr/local/bin/hermes",
+        model: "hermes-4",
+        withModelArgv: ["/usr/local/bin/hermes", "acp", "--model", "hermes-4"],
+      },
+      {
+        id: "openclaw",
+        defaultArgv: ["openclaw", "acp"],
+        customBinary: "/usr/local/bin/openclaw",
+        model: "openclaw-1",
+        withModelArgv: ["/usr/local/bin/openclaw", "acp", "--model", "openclaw-1"],
+      },
+      {
+        id: "fx",
+        defaultArgv: ["fx", "acp"],
+        customBinary: "/usr/local/bin/fx",
+        model: "fx-1",
+        withModelArgv: ["/usr/local/bin/fx", "acp", "--model", "fx-1"],
+      },
+      {
+        id: "dsh",
+        defaultArgv: ["dsh", "--profile", "acp"],
+        customBinary: "/usr/local/bin/dsh",
+        model: "dsh-1",
+        withModelArgv: ["/usr/local/bin/dsh", "--profile", "acp", "--model", "dsh-1"],
+      },
+    ]
+
+    assert.equal(cases.length, ACP_AGENT_IDS.length)
+    for (const c of cases) {
+      assert.deepEqual(acpAgentArgv(c.id), c.defaultArgv)
+      assert.deepEqual(acpAgentArgv(c.id, c.customBinary, c.model), c.withModelArgv)
+    }
+  })
+
+  test("grok_build supports legacy agent and cursor-agent ACP fallback flags", () => {
+    assert.deepEqual(acpAgentArgv("grok_build", "agent"), [
+      "agent",
+      "--sandbox",
+      "disabled",
+      "acp",
+    ])
+    assert.deepEqual(acpAgentArgv("grok_build", "cursor-agent", "sonnet"), [
+      "cursor-agent",
+      "--sandbox",
+      "disabled",
+      "--model",
+      "sonnet",
+      "acp",
+    ])
+    assert.deepEqual(acpAgentArgv("grok_build", "/usr/local/bin/agent"), [
+      "/usr/local/bin/agent",
+      "--sandbox",
+      "disabled",
+      "acp",
+    ])
+    assert.deepEqual(acpAgentArgv("grok_build", "C:\\Tools\\cursor-agent.exe"), [
+      "C:\\Tools\\cursor-agent.exe",
+      "--sandbox",
+      "disabled",
+      "acp",
+    ])
+  })
+})
+
+describe("GenericAcpAdapter", () => {
+  test("can be instantiated for every registered ACP CLI without duplicating adapter code", () => {
+    for (const id of ACP_AGENT_IDS) {
+      const adapter = new GenericAcpAdapter({
+        agentId: id,
+        sandbox: new NoSandbox(),
+        stateDir: "/tmp/unused",
+      })
+      assert.equal(adapter.localAgentId, id)
+      assert.equal(adapter.displayName, ACP_AGENT_SPECS[id].displayName)
+      assert.equal(adapter.transport, "acp")
+      assert.deepEqual(adapter.capabilities, {
+        supportsInterject: true,
+        supportsResume: true,
+      })
+      assert.deepEqual(adapter.envAllow, [])
+      assert.deepEqual(adapter.argv(), acpAgentArgv(id))
+    }
+  })
+
+  test("runs an ACP session end-to-end via openAcpSession with the registered CLI argv", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "mikka-generic-acp-"))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    execFileSync("git", ["init", "-q"], { cwd: dir })
+
+    const fakeCli = join(dir, "fake-acp.mjs")
+    await writeFile(
+      fakeCli,
+      [
+        `#!${process.execPath}`,
+        `import readline from "node:readline";`,
+        `const rl = readline.createInterface({ input: process.stdin });`,
+        `const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");`,
+        `rl.on("line", (line) => {`,
+        `  if (!line.trim()) return;`,
+        `  const req = JSON.parse(line);`,
+        `  if (req.method === "initialize") {`,
+        `    send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: req.params.protocolVersion, agentCapabilities: {} } });`,
+        `  } else if (req.method === "session/new") {`,
+        `    send({ jsonrpc: "2.0", id: req.id, result: { sessionId: "acp-sess-1" } });`,
+        `  } else if (req.method === "session/prompt") {`,
+        `    send({`,
+        `      jsonrpc: "2.0",`,
+        `      method: "session/update",`,
+        `      params: {`,
+        `        sessionId: "acp-sess-1",`,
+        `        update: {`,
+        `          sessionUpdate: "agent_message_chunk",`,
+        `          content: { type: "text", text: JSON.stringify(process.argv.slice(2)) },`,
+        `        },`,
+        `      },`,
+        `    });`,
+        `    send({ jsonrpc: "2.0", id: req.id, result: { stopReason: "end_turn" } });`,
+        `  }`,
+        `});`,
+      ].join("\n"),
+      "utf8"
+    )
+    await chmod(fakeCli, 0o755)
+
+    const adapter = new GenericAcpAdapter({
+      agentId: "dsh",
+      sandbox: new NoSandbox(),
+      stateDir: join(dir, "state"),
+      binary: fakeCli,
+    })
+
+    const session = await adapter.start({
+      runId: "run_generic_acp_dsh",
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "", HOME: dir },
+      log: createLogger({ level: "silent" }),
+      prompt: "Ping",
+      model: "dsh-fast",
+    })
+
+    const textParts: string[] = []
+    let outcome: string | undefined
+    for await (const event of session.events()) {
+      if (event.type === "chunk" && event.chunk.type === "text-delta") {
+        textParts.push(event.chunk.delta)
+      }
+      if (event.type === "exit") {
+        outcome = event.outcome
+      }
+    }
+
+    assert.equal(session.sessionId, "acp-sess-1")
+    assert.equal(outcome, "succeeded")
+    assert.deepEqual(JSON.parse(textParts.join("")), [
+      "--profile",
+      "acp",
+      "--model",
+      "dsh-fast",
+    ])
   })
 })

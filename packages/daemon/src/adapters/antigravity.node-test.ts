@@ -15,6 +15,16 @@ import {
   isAntigravityDeniedEnvName,
   sanitizeAntigravityEnv,
 } from "./antigravity"
+import {
+  STREAM_JSON_AGENT_IDS,
+  STREAM_JSON_AGENT_SPECS,
+  ampStreamJsonArgv,
+  isStreamJsonAgentId,
+  qoderCliStreamJsonArgv,
+  streamJsonAgentArgv,
+  zcodeStreamJsonArgv,
+  type StreamJsonAgentId,
+} from "./stream-json"
 
 describe("antigravityArgv", () => {
   test("defaults to bidirectional stream-json mode with official agy binary", () => {
@@ -415,6 +425,127 @@ describe("AntigravityAdapter process integration", () => {
     assert.equal(
       formatAntigravityUserMessage("hi"),
       '{"type":"user","message":{"role":"user","content":"hi"}}\n'
+    )
+  })
+})
+
+describe("STREAM_JSON_AGENT_SPECS and streamJsonAgentArgv", () => {
+  test("registers antigravity, amp, qoder_cli, and zcode stream-json CLIs", () => {
+    const expectedIds: readonly StreamJsonAgentId[] = [
+      "antigravity",
+      "amp",
+      "qoder_cli",
+      "zcode",
+    ]
+    assert.deepEqual(STREAM_JSON_AGENT_IDS, expectedIds)
+    for (const id of expectedIds) {
+      assert.equal(isStreamJsonAgentId(id), true)
+      assert.equal(STREAM_JSON_AGENT_SPECS[id].id, id)
+    }
+    assert.equal(isStreamJsonAgentId("unknown"), false)
+  })
+
+  test("delegates antigravity spec directly to ToS-compliant antigravityArgv", () => {
+    assert.deepEqual(streamJsonAgentArgv("antigravity"), [
+      "agy",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+    ])
+    assert.deepEqual(
+      streamJsonAgentArgv("antigravity", {
+        mode: "print",
+        prompt: "Check status",
+        model: "gemini-2.5-pro",
+      }),
+      [
+        "agy",
+        "-p",
+        "Check status",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "gemini-2.5-pro",
+      ]
+    )
+  })
+
+  test("builds amp (`amp -x`) stream-json launch argv", () => {
+    assert.deepEqual(ampStreamJsonArgv(), ["amp", "-x", "--stream-json"])
+    assert.deepEqual(
+      streamJsonAgentArgv("amp", {
+        binary: "/usr/local/bin/amp",
+        prompt: "Fix lint errors",
+        model: "claude-sonnet",
+        resumeSessionId: "amp_sess_1",
+      }),
+      [
+        "/usr/local/bin/amp",
+        "-x",
+        "Fix lint errors",
+        "--stream-json",
+        "--model",
+        "claude-sonnet",
+        "--resume",
+        "amp_sess_1",
+      ]
+    )
+  })
+
+  test("builds qoder_cli (`qodercli -p`) stream-json launch argv", () => {
+    assert.deepEqual(qoderCliStreamJsonArgv(), [
+      "qodercli",
+      "-p",
+      "--output-format",
+      "stream-json",
+    ])
+    assert.deepEqual(
+      streamJsonAgentArgv("qoder_cli", {
+        binary: "/opt/homebrew/bin/qodercli",
+        prompt: "Refactor parser",
+        model: "qoder-pro",
+        resumeSessionId: "qoder_sess_2",
+      }),
+      [
+        "/opt/homebrew/bin/qodercli",
+        "-p",
+        "Refactor parser",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "qoder-pro",
+        "--resume",
+        "qoder_sess_2",
+      ]
+    )
+  })
+
+  test("builds zcode (`zcode --prompt`) stream-json launch argv", () => {
+    assert.deepEqual(zcodeStreamJsonArgv(), [
+      "zcode",
+      "--prompt",
+      "--output-format",
+      "stream-json",
+    ])
+    assert.deepEqual(
+      streamJsonAgentArgv("zcode", {
+        binary: "/usr/local/bin/zcode",
+        prompt: "Add unit tests",
+        model: "glm-5",
+        resumeSessionId: "zcode_sess_3",
+      }),
+      [
+        "/usr/local/bin/zcode",
+        "--prompt",
+        "Add unit tests",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "glm-5",
+        "--resume",
+        "zcode_sess_3",
+      ]
     )
   })
 })

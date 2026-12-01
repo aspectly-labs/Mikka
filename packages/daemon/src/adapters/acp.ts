@@ -1,6 +1,6 @@
 // Generic Agent Client Protocol (ACP) core shared by ACP-speaking local
-// coding agents (e.g. Grok Build / Cursor via `grok agent stdio` or
-// `agent --sandbox disabled acp`, and OpenCode via `opencode acp`).
+// coding agents (e.g. Grok Build / legacy Cursor, OpenCode, Qwen Code, Devin,
+// Cline, Kiro CLI, Auggie, Hermes, OpenClaw, FX, and dsh).
 //
 // ACP has no mid-turn user input, so messages sent while a prompt is active
 // are queued and delivered as the next prompt. Tool permission requests are
@@ -12,21 +12,28 @@ import * as acp from "@agentclientprotocol/sdk"
 import {
   type CliChild,
   EventQueue,
+  claimRunDir,
+  endedSession,
   errorMessage,
+  spawnCli,
   untilReady,
 } from "../agents/child"
 import { nativeMcpProcess, type RunApps } from "../agents/run-apps"
 import {
   COMPUTER_MCP_SERVER_NAME,
   MCP_SERVER_NAME,
+  RESUME_MESSAGE,
+  RunContext,
+  runPaths,
+  type ComputerSpecProvider,
   type McpServerSpec,
-  type RunContext,
 } from "../agents/run-context"
+import type { AgentSandbox } from "../agents/sandbox"
 import type { RunChunk } from "../chunks"
 import type { Logger } from "../log"
 import { DAEMON_VERSION } from "../paths"
 import { daemonTracer } from "../tracing"
-import type { AgentSession, SessionOptions } from "./types"
+import type { AgentSession, SessionOptions, StartOptions } from "./types"
 
 export type AcpPermissionRequest = Parameters<acp.Client["requestPermission"]>[0]
 export type AcpPermissionResponse = Awaited<ReturnType<acp.Client["requestPermission"]>>
@@ -85,11 +92,178 @@ export function acpMcpServers(
   ]
 }
 
+/** Official local coding-agent CLIs that speak ACP (excludes deprecated `gemini_cli`). */
+export type AcpAgentId =
+  | "grok_build"
+  | "opencode"
+  | "qwen_code"
+  | "devin"
+  | "cline"
+  | "kiro_cli"
+  | "auggie"
+  | "hermes"
+  | "openclaw"
+  | "fx"
+  | "dsh"
+
+export interface AcpAgentSpec {
+  readonly id: AcpAgentId
+  readonly displayName: string
+  /** Default CLI executable name on PATH. */
+  readonly defaultBinary: string
+  /** Legacy / alternative executable names supported for this CLI. */
+  readonly legacyBinaries?: readonly string[]
+  /** Default ACP subcommand or flags appended after the binary. */
+  readonly acpArgs: readonly string[]
+  /** CLI flag used to pass a model override, when supported. */
+  readonly modelFlag?: string
+  /** Optional custom argv builder when legacy binaries use a different layout. */
+  readonly buildArgv?: (binary: string, model?: string) => string[]
+}
+
+function isLegacyCursorBinary(binary: string): boolean {
+  const base = binary.split(/[/\\]/).pop() ?? binary
+  return (
+    base === "agent" ||
+    base === "agent.exe" ||
+    base === "cursor-agent" ||
+    base === "cursor-agent.exe"
+  )
+}
+
+/**
+ * Typed registry of all official ACP coding-agent CLIs (excluding deprecated
+ * `gemini_cli`). Each entry defines its display name, default binary, and
+ * canonical ACP invocation flags.
+ */
+export const ACP_AGENT_SPECS: Readonly<Record<AcpAgentId, AcpAgentSpec>> =
+  Object.freeze({
+    grok_build: {
+      id: "grok_build",
+      displayName: "Grok Build",
+      defaultBinary: "grok",
+      legacyBinaries: ["agent", "cursor-agent"],
+      acpArgs: ["agent", "stdio"],
+      modelFlag: "--model",
+      buildArgv(binary: string, model?: string): string[] {
+        if (isLegacyCursorBinary(binary)) {
+          return [
+            binary,
+            // Runs use no sandbox (decision 2026-11-01-2335).
+            "--sandbox",
+            "disabled",
+            ...(model ? ["--model", model] : []),
+            "acp",
+          ]
+        }
+        return [binary, "agent", "stdio", ...(model ? ["--model", model] : [])]
+      },
+    },
+    opencode: {
+      id: "opencode",
+      displayName: "OpenCode",
+      defaultBinary: "opencode",
+      acpArgs: ["acp"],
+      modelFlag: "--model",
+    },
+    qwen_code: {
+      id: "qwen_code",
+      displayName: "Qwen Code",
+      defaultBinary: "qwen",
+      acpArgs: ["--acp"],
+      modelFlag: "--model",
+    },
+    devin: {
+      id: "devin",
+      displayName: "Devin",
+      defaultBinary: "devin",
+      acpArgs: ["acp"],
+      modelFlag: "--model",
+    },
+    cline: {
+      id: "cline",
+      displayName: "Cline",
+      defaultBinary: "cline",
+      acpArgs: ["--acp"],
+      modelFlag: "--model",
+    },
+    kiro_cli: {
+      id: "kiro_cli",
+      displayName: "Kiro CLI",
+      defaultBinary: "kiro-cli",
+      acpArgs: ["acp"],
+      modelFlag: "--model",
+    },
+    auggie: {
+      id: "auggie",
+      displayName: "Auggie",
+      defaultBinary: "auggie",
+      acpArgs: ["--acp"],
+      modelFlag: "--model",
+    },
+    hermes: {
+      id: "hermes",
+      displayName: "Hermes",
+      defaultBinary: "hermes",
+      acpArgs: ["acp"],
+      modelFlag: "--model",
+    },
+    openclaw: {
+      id: "openclaw",
+      displayName: "OpenClaw",
+      defaultBinary: "openclaw",
+      acpArgs: ["acp"],
+      modelFlag: "--model",
+    },
+    fx: {
+      id: "fx",
+      displayName: "FX",
+      defaultBinary: "fx",
+      acpArgs: ["acp"],
+      modelFlag: "--model",
+    },
+    dsh: {
+      id: "dsh",
+      displayName: "dsh",
+      defaultBinary: "dsh",
+      acpArgs: ["--profile", "acp"],
+      modelFlag: "--model",
+    },
+  })
+
+export const ACP_AGENT_IDS: readonly AcpAgentId[] = Object.freeze(
+  Object.keys(ACP_AGENT_SPECS) as AcpAgentId[]
+)
+
+export function isAcpAgentId(value: string): value is AcpAgentId {
+  return Object.prototype.hasOwnProperty.call(ACP_AGENT_SPECS, value)
+}
+
+/**
+ * Builds the canonical ACP launch argv for a registered ACP coding-agent CLI.
+ */
+export function acpAgentArgv(
+  id: AcpAgentId,
+  binary?: string,
+  model?: string
+): string[] {
+  const spec = ACP_AGENT_SPECS[id]
+  const resolvedBinary = binary ?? spec.defaultBinary
+  if (spec.buildArgv) {
+    return spec.buildArgv(resolvedBinary, model)
+  }
+  return [
+    resolvedBinary,
+    ...spec.acpArgs,
+    ...(model && spec.modelFlag ? [spec.modelFlag, model] : []),
+  ]
+}
+
 /**
  * Builds the ACP launch argv for OpenCode (`opencode acp`).
  */
 export function opencodeAcpArgv(binary = "opencode", model?: string): string[] {
-  return [binary, "acp", ...(model ? ["--model", model] : [])]
+  return acpAgentArgv("opencode", binary, model)
 }
 
 /**
@@ -477,5 +651,119 @@ export async function openAcpSession(
     async detach() {
       await finish(null)
     },
+  }
+}
+
+export interface GenericAcpAdapterOptions {
+  /** Registered ACP coding-agent ID from `ACP_AGENT_SPECS`. */
+  agentId: AcpAgentId
+  sandbox: AgentSandbox
+  /** The daemon's adapter state dir (per-run dirs live under it). */
+  stateDir: string
+  /** Override CLI binary path or name; defaults to `ACP_AGENT_SPECS[agentId].defaultBinary`. */
+  binary?: string
+  /** Host env var names this CLI needs (still subject to the deny list). */
+  envAllow?: readonly string[]
+  computerProvider?: ComputerSpecProvider
+}
+
+/**
+ * Generic local daemon adapter for any ACP-speaking CLI in `ACP_AGENT_SPECS`.
+ * Reuses `openAcpSession` directly so each registered ACP CLI can be
+ * instantiated without duplicating protocol, chunking, or lifecycle code.
+ */
+export class GenericAcpAdapter {
+  readonly localAgentId: AcpAgentId
+  readonly displayName: string
+  readonly transport = "acp" as const
+  readonly capabilities = { supportsInterject: true, supportsResume: true }
+  readonly envAllow: readonly string[]
+
+  constructor(private readonly options: GenericAcpAdapterOptions) {
+    const spec = ACP_AGENT_SPECS[options.agentId]
+    this.localAgentId = spec.id
+    this.displayName = spec.displayName
+    this.envAllow = options.envAllow ?? []
+  }
+
+  /** Builds the launch argv for this adapter's configured ACP CLI. */
+  argv(model?: string): string[] {
+    return acpAgentArgv(this.localAgentId, this.options.binary, model)
+  }
+
+  start(options: StartOptions): Promise<AgentSession> {
+    const continued = options.continueSession
+    return continued
+      ? this.open(continued.sessionId, "continue", continued.message, options)
+      : this.open(null, "new", options.prompt, options)
+  }
+
+  resume(sessionId: string, options: SessionOptions): Promise<AgentSession> {
+    return this.open(sessionId, "restart", RESUME_MESSAGE, options)
+  }
+
+  private async open(
+    resumeId: string | null,
+    mode: "new" | "restart" | "continue",
+    firstMessage: string,
+    options: SessionOptions &
+      Partial<Pick<StartOptions, "prompt" | "continueSession">>
+  ): Promise<AgentSession> {
+    const log = options.log.child({ harness: this.localAgentId })
+    const paths = runPaths(this.options.stateDir, options.runId)
+    const runDir = await claimRunDir(paths)
+    const ctx = new RunContext({
+      github: options.github,
+      githubEnvironment: options.githubEnvironment,
+      mcp: options.mcp,
+      childPath: options.env.PATH,
+      // `RunContext` accepts the core protocol harness union; `"cursor"` is
+      // the ACP harness slot and keeps Claude/Codex credential files denied.
+      harness: "cursor",
+      kind: options.kind,
+      worktree: options.cwd,
+      gitWritePaths: options.gitWritePaths,
+      networkAllow: options.networkAllow,
+      policy: options.policy,
+      policyHash: options.policyHash,
+      skills: options.skills,
+      skillReceipt: options.skillReceipt,
+      profileSkills: options.profileSkills,
+      repositorySkills: options.repositorySkills,
+      runDir,
+      privateDir: paths.privateDir,
+    })
+    const earlier = mode === "restart" ? ctx.readHandoff(log) : null
+    if (resumeId && earlier) return endedSession(resumeId, earlier)
+    ctx.clearHandoff()
+    const computerMcp = this.options.computerProvider?.(
+      options.runId,
+      options.policy
+    )
+    const argv = this.argv(options.model)
+    const child = await spawnCli(this.options.sandbox, argv, {
+      cwd: ctx.worktree,
+      env: {
+        ...options.env,
+        ...ctx.tempEnv(),
+      },
+      policy: ctx.policy(),
+      pidFile: paths.pidFile,
+      marker: ctx.runDir,
+    })
+
+    return openAcpSession({
+      agentId: this.localAgentId,
+      displayName: this.displayName,
+      child,
+      ctx,
+      log,
+      mode,
+      resumeId,
+      firstMessage,
+      fallbackPrompt: options.prompt,
+      mcpServers: acpMcpServers(ctx, options.apps, computerMcp),
+      traceContext: options.traceContext,
+    })
   }
 }
