@@ -66,6 +66,11 @@ test('a UTC month rollover collects hourly transfer without requesting an empty 
   period.period_start = '2026-12-01T00:00:00Z'
   period.consumption[0].timeframe_start = '2026-12-01T06:00:00Z'
   period.consumption[0].timeframe_end = '2026-12-01T07:00:00Z'
+  const previousPeriod = usage(3400).projects[0].periods[0]
+  previousPeriod.period_end = period.period_start
+  previousPeriod.consumption[0].timeframe_start = '2026-11-30T23:00:00Z'
+  previousPeriod.consumption[0].timeframe_end = period.period_start
+  raw.projects[0].periods.unshift(previousPeriod)
   const granularities = []
   const report = await run({ now: at, providerOnly: true, neonToken: 'fixture-private-key', fetchImpl: async url => {
     const granularity = new URL(url).searchParams.get('granularity')
