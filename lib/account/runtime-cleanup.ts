@@ -1,8 +1,8 @@
 import 'server-only'
 import type { Pool } from 'pg'
 import { cleanupOwnedCloudMachines } from './cloud-cleanup'
-import { isExternalE2BResource } from './e2b-external-custody'
-import { retrySandboxKills } from '@/lib/cloud-computer/workspace-teardown'
+import { isExternalE2BResource, killExternalSandbox } from './e2b-external-custody'
+import { retrySandboxKills, teardownKill } from '@/lib/cloud-computer/workspace-teardown'
 import { cleanupErrorIdentifier, type AccountCleanupOptions } from './cleanup-result'
 
 export type EndAccountThread = (database: Pool, actor: { userId: string; workspaceId: string }, runId: string) => Promise<void>
@@ -18,11 +18,11 @@ const end: EndAccountThread = async (database, actor, runId) => {
 export async function cleanupAccountRuntimes(ownerId: string, database: Pool, endThreadOrOptions: EndAccountThread | AccountCleanupOptions = end, cleanupCloud = cleanupOwnedCloudMachines,
   retryKills = (owner: string, target: Pool) => retrySandboxKills(target, {
     ownerId: owner, limit: 1000,
-    kill: async (resourceOwner, sandboxId) => {
-      if (await isExternalE2BResource(resourceOwner, 'sandbox', sandboxId, target)) return
-      const { threadMachineProvider } = await import('@/lib/cloud-computer/thread-machines')
-      await threadMachineProvider.kill(sandboxId, resourceOwner)
-    },
+    // These wait from a deleted workspace, so they go on the key that created them (teardownKill), a
+    // personal key on Cloud included, before that key goes with the account (killExternalSandbox).
+    kill: async (resourceOwner, sandboxId) => await isExternalE2BResource(resourceOwner, 'sandbox', sandboxId, target)
+      ? killExternalSandbox(resourceOwner, sandboxId)
+      : teardownKill(resourceOwner, sandboxId),
   })): Promise<string[]> {
   const endThread = typeof endThreadOrOptions === 'function' ? endThreadOrOptions : end
   const options = typeof endThreadOrOptions === 'function' ? {} : endThreadOrOptions
@@ -47,6 +47,8 @@ export async function cleanupAccountRuntimes(ownerId: string, database: Pool, en
         resources.map(([kind, id]) => id ? isExternalE2BResource(ownerId, kind, id, database) : true),
       )).every(Boolean)
       if (!external) await endThread(database, { userId: ownerId, workspaceId: thread.workspaceId }, thread.runId)
+      // A legacy personal-key machine Mikka created is shut down with the stored key before the key goes.
+      else if (thread.sandboxId) await killExternalSandbox(ownerId, thread.sandboxId, { logFailure: true })
     }
     catch (error) {
       reasons.add('cloud_thread_cleanup_pending')

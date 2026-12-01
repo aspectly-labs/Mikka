@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { Pool } from 'pg'
@@ -76,31 +76,67 @@ test('account cleanup calls only owner-scoped adapters and retains unresolved ex
     assert.equal((await database.query('SELECT state FROM thread_machines WHERE "runId"=$1', [peerRun])).rows[0].state, 'running')
     assert.equal((await database.query('SELECT "sandboxId" FROM cloud_machines WHERE "workspaceId"=$1 AND "ownerId"=$2', [workspace.id, subject])).rows[0].sandboxId, botSandbox)
   })
-  await t.test('hosted account deletion discloses legacy external E2B custody and never requires a personal key', async t => {
-    const previousEdition = process.env.MIKKA_EDITION
+  await t.test('hosted account deletion shuts down the legacy machines Mikka made on the personal key, and never requires that key', async t => {
+    const previousEdition = process.env.MIKKA_EDITION, previousSecrets = process.env.WORKSPACE_SECRETS_KEY
     process.env.MIKKA_EDITION = 'cloud'
-    t.after(() => { if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition })
-    const subject = await seedUser(database, 'external-e2b-owner')
-    const workspace = await seedWorkspace(database, subject, [{ userId: subject, role: 'admin' }])
-    const botSandbox = randomUUID(), retrySandbox = randomUUID(), threadSandbox = randomUUID(), snapshot = randomUUID()
-    const operation = randomUUID(), threadOperation = randomUUID()
-    const agentId = await seedAgent(database, subject)
-    const runId = await seedRun(database, { userId: subject, agentId, workspaceId: workspace.id, status: 'succeeded' })
-    await database.query('INSERT INTO cloud_machines("workspaceId","ownerId","operationId","sandboxId") VALUES($1,$2,$3,$4)',
-      [workspace.id, subject, operation, botSandbox])
-    await database.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","filesystemSnapshotId","operationId",state)
-      VALUES($1,$2,$3,$4,'codex',$5,$6,'paused')`, [runId, workspace.id, subject, threadSandbox, snapshot, threadOperation])
-    await database.query('INSERT INTO sandbox_kill_retries("sandboxId","ownerId") VALUES($1,$2)', [retrySandbox, subject])
-    await database.query(`INSERT INTO e2b_resource_accounts(kind,id,"ownerId",scope)
-      SELECT kind,id,$1,'personal' FROM unnest($2::text[],$3::text[]) AS r(kind,id)`,
-      [subject, ['sandbox','sandbox','sandbox','snapshot','operation','operation'],
-        [botSandbox, retrySandbox, threadSandbox, snapshot, operation, threadOperation]])
-    const options = { mainPool: database, workspacePool: database }
-    const requested = await requestAccountDeletion(subject, `${subject}@example.invalid`, randomUUID(), options)
-    assert.ok(requested.ok)
-    const done = await resumeAccountDeletion(requested.id, options)
-    assert.equal(done.stage, 'completed', JSON.stringify([done.blockedReasons, done.blockerErrors]))
-    assert.ok(done.warnings.includes('e2b_external_resources_managed_at_provider'))
+    process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
+    // E2B is replaced at the kill seam; the key is still resolved as production does (e2bTeardownAccount).
+    const machines = await import('@/lib/cloud-computer/thread-machines')
+    const { e2bTeardownAccount } = await import('@/lib/secrets/e2b-resource')
+    const realKill = machines.threadMachineProvider.kill
+    const attempted: string[] = [], killed: Array<[string, string]> = []
+    machines.threadMachineProvider.kill = async (sandboxId: string, ownerId: string, use: { teardown?: boolean } = {}) => {
+      assert.equal(use.teardown, true, 'account deletion shuts machines down on the key that created them')
+      attempted.push(sandboxId)
+      const account = await e2bTeardownAccount(ownerId, 'sandbox', sandboxId)
+      killed.push([sandboxId, account.apiKey])
+      return account.keyId
+    }
+    t.after(() => {
+      machines.threadMachineProvider.kill = realKill
+      if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition
+      if (previousSecrets === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = previousSecrets
+    })
+    const legacyAccount = async (label: string, personalKey?: string) => {
+      const subject = await seedUser(database, label)
+      const workspace = await seedWorkspace(database, subject, [{ userId: subject, role: 'admin' }])
+      const botSandbox = randomUUID(), retrySandbox = randomUUID(), threadSandbox = randomUUID(), snapshot = randomUUID()
+      const operation = randomUUID(), threadOperation = randomUUID()
+      const agentId = await seedAgent(database, subject)
+      const runId = await seedRun(database, { userId: subject, agentId, workspaceId: workspace.id, status: 'succeeded' })
+      await database.query('INSERT INTO cloud_machines("workspaceId","ownerId","operationId","sandboxId") VALUES($1,$2,$3,$4)',
+        [workspace.id, subject, operation, botSandbox])
+      await database.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","filesystemSnapshotId","operationId",state)
+        VALUES($1,$2,$3,$4,'codex',$5,$6,'paused')`, [runId, workspace.id, subject, threadSandbox, snapshot, threadOperation])
+      await database.query('INSERT INTO sandbox_kill_retries("sandboxId","ownerId") VALUES($1,$2)', [retrySandbox, subject])
+      await database.query(`INSERT INTO e2b_resource_accounts(kind,id,"ownerId",scope)
+        SELECT kind,id,$1,'personal' FROM unnest($2::text[],$3::text[]) AS r(kind,id)`,
+        [subject, ['sandbox','sandbox','sandbox','snapshot','operation','operation'],
+          [botSandbox, retrySandbox, threadSandbox, snapshot, operation, threadOperation]])
+      if (personalKey) {
+        const { setE2BKey } = await import('@/lib/secrets/e2b')
+        process.env.MIKKA_EDITION = 'community'
+        await setE2BKey(subject, workspace.id, { apiKey: personalKey }, { verify: async () => ({ ok: true }) })
+        process.env.MIKKA_EDITION = 'cloud'
+      }
+      attempted.length = 0; killed.length = 0
+      const options = { mainPool: database, workspacePool: database }
+      const requested = await requestAccountDeletion(subject, `${subject}@example.invalid`, randomUUID(), options)
+      assert.ok(requested.ok)
+      const done = await resumeAccountDeletion(requested.id, options)
+      assert.equal(done.stage, 'completed', JSON.stringify([done.blockedReasons, done.blockerErrors]))
+      assert.ok(done.warnings.includes('e2b_external_resources_managed_at_provider'))
+      assert.deepEqual([...attempted].sort(), [botSandbox, retrySandbox, threadSandbox].sort(), 'every machine Mikka recorded is shut down, before the key goes')
+      return { sandboxes: [botSandbox, retrySandbox, threadSandbox].sort() }
+    }
+    // With the stored key, each machine goes on it.
+    const personalKey = 'e2b_' + randomBytes(24).toString('hex')
+    const withKey = await legacyAccount('external-e2b-keyed', personalKey)
+    assert.deepEqual(killed.map(([id]) => id).sort(), withKey.sandboxes)
+    assert.ok(killed.every(([, apiKey]) => apiKey === personalKey))
+    // Without one it never can: the deletion still completes (each machine is logged as sandbox_kill_abandoned).
+    await legacyAccount('external-e2b-owner')
+    assert.equal(killed.length, 0)
   })
   await t.test('a live plan is cancelled while its workspace row still exists, and a cancel that cannot be confirmed aborts the deletion', async () => {
     // Stripe is the only party that can stop the charge, and the Customer Portal that could
