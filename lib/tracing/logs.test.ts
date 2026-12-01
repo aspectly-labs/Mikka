@@ -30,6 +30,7 @@ test('Workflow spans and failure logs preserve approved attributes and exclude u
     'workflow.run.id': 'wrun_fixture', 'workflow.name': 'workflow//./fixture//fixtureWorkflow', 'step.name': 'step//./fixture//fixtureStep',
     'next.route': '/api/fixture', 'mikka.fixture.unregistered': 'sentinel', 'next.fixture.unregistered': 'sentinel',
     'db.statement': "select $1, 'fixture literal'", prompt: 'private prompt', authorization: 'Bearer private',
+    'mikka.ops.database_stage': 'query', 'mikka.ops.database_code': '57014',
   } })
   span.setAttributes(safeErrorAttributes(new CodedError('trace_acceptance_failed', { cause: Object.assign(new Error('private output'), { code: 'ECONNRESET' }) })))
   span.setStatus({ code: SpanStatusCode.ERROR, message: 'private output' })
@@ -55,6 +56,8 @@ test('Workflow spans and failure logs preserve approved attributes and exclude u
     assert.equal(attributes['db.statement'], 'select $1, ?')
     assert.equal(JSON.stringify(attributes).includes('private'), false)
   }
+  assert.deepEqual(outgoing.map(attributes => [attributes['mikka.ops.database_stage'], attributes['mikka.ops.database_code']]),
+    [['query', '57014'], ['query', '57014']])
   assert.deepEqual(outgoing.map(attributes => Object.keys(attributes).filter(key =>
     key === 'mikka.fixture.unregistered' || key.startsWith('next.'))), [[], []])
 })

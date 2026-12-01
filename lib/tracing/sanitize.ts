@@ -54,6 +54,7 @@ const ALLOWED = new Set([
   // Runtime HTTP, database, catalogue, audit and Eve diagnostics.
   'mikka.http.response_kind', 'mikka.http.response_headers_ms', 'mikka.http.ttfb_ms', 'mikka.http.outcome', 'mikka.http.peer', 'mikka.http.transport',
   'mikka.db.statement_id', 'mikka.db.response_bytes_approx',
+  'mikka.ops.database_stage', 'mikka.ops.database_code',
   'mikka.catalogue.cache', 'mikka.catalogue.refresh_candidates', 'mikka.catalogue.deferred', 'mikka.catalogue.provider', 'mikka.catalogue.refresh_count',
   'mikka.audit.delivery_failed', 'mikka.audit.error_code', 'mikka.audit.constraint', 'mikka.eve.route', 'mikka.eve.receipt_phase',
   'mikka.error.code', 'mikka.error.detail', 'mikka.error.causes',
