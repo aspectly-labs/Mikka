@@ -9,7 +9,7 @@ import { responseCookieJar } from './read-cache-production.mjs'
 import { assertCurrentMain, waitForWebDeployment } from '../release/web-deploy.mjs'
 import { authorizeMcpSession } from '../../tests/support/mcp-closeout-session.mjs'
 import { DeployedTargetError, deployedTargetGuard, assertDeployedTarget, publicTargetFailure } from './deployed-target.mjs'
-import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceSwitchRequest, publicTeamWorkspaceFailure } from './team-workspace.mjs'
+import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceRpc, publicTeamWorkspaceFailure } from './team-workspace.mjs'
 
 export const ORIGIN = 'https://app.aspectlylabs.com'
 export const OPS_REF = 'refs/heads/ops/issue1415-production-functional'
@@ -190,7 +190,7 @@ export async function runProductionMcpProof({
     Object.assign(report, await selectTeamWorkspace({ ownerId, json: async (path, body) => {
       need(body === undefined
         ? isTeamWorkspaceReadPath(path) || path === AUTH + '/get-session'
-        : path === BASE + '/api/rpc' && isTeamWorkspaceSwitchRequest(body), 'request_denied')
+        : path === BASE + '/api/rpc' && isTeamWorkspaceRpc(body), 'request_denied')
       const response = await raw(path, body === undefined ? {} : {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' },
         body: JSON.stringify(body),
