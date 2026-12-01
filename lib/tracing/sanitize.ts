@@ -39,21 +39,38 @@ export function statementOperation(text: string): string {
   return match ? match[1].toUpperCase() : 'UNKNOWN'
 }
 
-/** Attribute keys that may leave the process, besides any `next.*` or `mikka.*` key. */
+/** Exact span and log attribute keys that may leave the process. */
 const ALLOWED = new Set([
   'http.method', 'http.request.method', 'http.status_code', 'http.response.status_code', 'http.route', 'http.target', 'http.url', 'url.path', 'url.full',
   'net.peer.name', 'net.peer.port', 'server.port', 'error.type', 'span.kind',
   'db.system', 'db.system.name', 'db.name', 'db.namespace', 'db.operation', 'db.operation.name', 'db.response.returned_rows',
   'db.query.text', 'db.statement',
-  'posthogDistinctId', 'sessionId',
+
+  // Request attribution, run correlation, and sampling.
+  'mikka.route', 'mikka.client_kind', 'mikka.app.version', 'mikka.request_id', 'mikka.user_id_hash', 'mikka.rpc.action', 'mikka.rpc.item_status_code',
+  'mikka.run_id', 'mikka.run.id_hash', 'mikka.thread_id', 'mikka.task_id', 'mikka.task_number', 'mikka.workflow_run_id', 'posthogDistinctId', 'sessionId',
+  'mikka.trace.critical', 'mikka.trace.sample_rate', 'mikka.trace.retention',
+
+  // Runtime HTTP, database, catalogue, audit and Eve diagnostics.
+  'mikka.http.response_kind', 'mikka.http.response_headers_ms', 'mikka.http.ttfb_ms', 'mikka.http.outcome', 'mikka.http.peer', 'mikka.http.transport',
+  'mikka.db.statement_id', 'mikka.db.response_bytes_approx',
   'mikka.catalogue.cache', 'mikka.catalogue.refresh_candidates', 'mikka.catalogue.deferred', 'mikka.catalogue.provider', 'mikka.catalogue.refresh_count',
-  'mikka.eve.route', 'mikka.http.response_kind', 'mikka.http.response_headers_ms', 'mikka.http.ttfb_ms', 'mikka.http.outcome',
-  'mikka.eve.receipt_phase',
-  'mikka.http.peer', 'mikka.http.transport',
+  'mikka.audit.delivery_failed', 'mikka.audit.error_code', 'mikka.audit.constraint', 'mikka.eve.route', 'mikka.eve.receipt_phase',
+  'mikka.error.code', 'mikka.error.detail', 'mikka.error.causes',
+  'mikka.task_refresh.client_stage', 'mikka.task_refresh.server_stage', 'mikka.task_refresh.reason', 'mikka.task_refresh.http_status', 'mikka.task_refresh.failed_trace_id',
+
+  // Model receipts and host-generated Decision HTTP status diagnostic.
+  'mikka.model.call_id', 'mikka.error.message',
+  'mikka.ai.operation', 'mikka.ai.tier', 'mikka.ai.tier_score', 'mikka.ai.tier_confidence',
+  'mikka.ai.effort', 'mikka.ai.effort_score', 'mikka.ai.effort_confidence',
+  'mikka.ai.model', 'mikka.ai.streaming', 'mikka.ai.latency_ms', 'mikka.ai.outcome', 'mikka.ai.cache_reporting_exclusive',
+  'mikka.ai.tool_calls', 'mikka.ai.input_tokens', 'mikka.ai.output_tokens', 'mikka.ai.cache_read_tokens', 'mikka.ai.cache_write_tokens',
+  'mikka.ai.ttft_ms', 'mikka.ai.finish_reason', 'mikka.ai.route', 'mikka.ai.fallback_reason', 'mikka.ai.zerocat_ms', 'mikka.ai.total_cost_usd',
+
+  // Workflow projections also pass through the second filter on stage log export.
+  'mikka.workflow', 'mikka.step', 'mikka.stage', 'mikka.duration_ms', 'mikka.status',
 ])
 const STATEMENT_KEYS = new Set(['db.query.text', 'db.statement'])
-/** `next.*` keys that carry no request data worth the risk. */
-const DROPPED_NEXT = new Set(['next.server.manifests'])
 const RECONCILE_PREFIX = 'mikka.cron.suggestions_reconcile.'
 const RECONCILE_COUNTS = new Set([
   'github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion',
@@ -62,12 +79,6 @@ const RECONCILE_COUNTS = new Set([
 const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed', 'relay_enabled'])
 const RECONCILE_SETTLEMENTS = new Set(['suggestions_settlement', 'factory_settlement', 'relay_settlement'])
 const GMAIL_INGEST_FLAGS = new Set(['failed', 'invalid_response', ...DECISION_FAILURE_REASONS].map(reason => 'gmail_ingest_' + reason))
-
-function allowed(key: string): boolean {
-  if (key.startsWith('mikka.')) return true
-  if (key.startsWith('next.')) return !DROPPED_NEXT.has(key)
-  return ALLOWED.has(key)
-}
 
 function cleanValue(value: AttributeValue | undefined): AttributeValue | undefined {
   if (typeof value === 'string') return scrubString(value)
@@ -78,8 +89,7 @@ function cleanValue(value: AttributeValue | undefined): AttributeValue | undefin
 export function sanitizeAttributes(attributes: Attributes): Attributes {
   const clean: Attributes = {}
   for (const [key, value] of Object.entries(attributes)) {
-    // This business result is a closed contract even though legacy mikka.*
-    // attributes retain their existing behavior. Unknown keys cannot carry data.
+    // This business result also validates the value for each exact key.
     if (key === RECONCILE_PREFIX.slice(0, -1) || key.startsWith(RECONCILE_PREFIX)) {
       const field = key.slice(RECONCILE_PREFIX.length)
       if (field === 'result' && (value === 'ok' || value === 'failed' || value === 'unconfigured')
@@ -103,7 +113,7 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
       if (typeof value === 'boolean') clean[key] = value
       continue
     }
-    if (!allowed(key)) continue
+    if (!ALLOWED.has(key)) continue
     if (STATEMENT_KEYS.has(key)) {
       if (typeof value === 'string') clean[key] = normalizeStatement(value)
       continue
@@ -114,7 +124,6 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
   // PgInstrumentation 0.76 uses server.address, which must remain private.
   // Keep only a closed regional projection for the two production candidates.
   // Never trust a caller-supplied region label or export the endpoint/account.
-  delete clean['mikka.db_peer_region']
   if (attributes['db.system.name'] === 'postgresql' || attributes['db.system'] === 'postgresql') {
     const host = attributes['server.address'] ?? attributes['net.peer.name']
     const region = typeof host === 'string'
