@@ -63,8 +63,9 @@ set to that production run, which must still be the latest production writer.
 The run writes nothing: production must still serve the baseline manifest, and
 the same baseline verification runs again. Only then does it upload a new
 `deploy-production` summary with `rollback.status: passed`, which makes the
-baseline current. A refused or failed recovery changes nothing and can be
-dispatched again.
+baseline current. A refused or failed recovery changes nothing. A failed
+recovery becomes the latest production writer, so the next dispatch names that
+recovery run, not the original promotion.
 
 `pipeline-stage` supports an emergency replay of a successful
 main producer. Existing reviewed manual phases remain available for the release

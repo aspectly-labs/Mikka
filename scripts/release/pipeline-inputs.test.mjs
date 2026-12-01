@@ -1498,6 +1498,9 @@ async function productionRecovery(t, change = {}) {
     previousOrigin: { source: older, runId: '90', runAttempt: '1', artifactId: '290', event: 'push', archiveSha256: 'd'.repeat(64) },
     deployment: { runId: '160', runAttempt: '1' }, bootstrap: false, changedServices: services, retainedServices: [],
     productionPromoted: false, failedStep: 'production-probes', verification: { status: 'fail', smoke: { status: 'fail', results: [] } },
+    manifestSha256: createHash('sha256').update(JSON.stringify(manifestFixture())).digest('hex'),
+    services: Object.fromEntries(Object.entries(manifestFixture().services).map(([name, value]) => [name,
+      { digest: value.digest, contextDigest: value.contextDigest, sourceCommit: value.sourceCommit, reused: value.reused }])),
     rollback: { status: 'failed', services: [...services].reverse(), database: 'additive-schema-retained' }, ...change.summary }
   const packets = {
     101: packet(run(), 301, 'release-manifest', { 'release-manifest.json': manifestFixture() }),
@@ -1561,6 +1564,13 @@ test('a promoter recovers a production promotion whose services were all restore
     deployment: { runId: '210', runAttempt: '1' }, recovers: { runId: '160', runAttempt: '1' } }
   assert.deepEqual(baselineOrigin(recovered, 'production'), recovered.previousOrigin)
   assert.throws(() => baselineOrigin(failedSummary, 'production'), /pipeline_previous_release_requires_recovery/)
+  // A failed recovery (dispatched run 160 here) is itself the latest writer and is named the same way.
+  const again = await productionRecovery(t, { summary: { recovers: { runId: '150', runAttempt: '1' },
+    rollback: { status: 'failed', services: [...serviceNames], database: 'additive-schema-retained',
+      failure: { status: 'fail', smoke: { status: 'fail', error: 'smoke_sign_in_failed', results: [] } } } } })
+  assert.equal((await selectPromotion({ env: again.env, api: again.api })).status, 'selected')
+  assert.deepEqual(JSON.parse(await readFile(join(again.env.RUNNER_TEMP, 'deploy-production-recovery.json'), 'utf8')).recovers,
+    { runId: '150', runAttempt: '1' })
 })
 
 test('production recovery refuses other actors, a superseded or unfinished run, and any incomplete restoration', async t => {
@@ -1579,6 +1589,7 @@ test('production recovery refuses other actors, a superseded or unfinished run, 
     [{ env: { INPUT_CLOUD_SOURCE: 'e'.repeat(40) } }, /pipeline_operations_source_must_be_current_main/],
     [{ env: { INPUT_PIPELINE_RUN: '' } }, /pipeline_recovery_run_required/],
     [{ env: { INPUT_PIPELINE_RUN: '201' } }, /pipeline_recovery_run_required/],
+    [{ env: { INPUT_PROMOTE_SOURCE: source } }, /pipeline_recovery_promotes_nothing/],
     [{ later: true }, /pipeline_recovery_not_current/],
     [{ summary: { status: 'passed', verification: { status: 'pass' } } }, /pipeline_recovery_not_required/],
     [{ summary: { productionPromoted: true } }, /pipeline_recovery_not_required/],

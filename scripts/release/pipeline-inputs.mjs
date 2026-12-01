@@ -487,34 +487,10 @@ async function readProductionPolicy(api, operations) {
 }
 
 async function manualStage(api, env) {
-  assert.equal(env.MIKKA_DEPLOYMENT_PHASE, 'pipeline-promote', 'pipeline_deployment_phase_invalid')
-  // Merge and Actions automation never promote, whatever the list says.
-  assert.ok(!forbiddenDispatchers.has(String(env.GITHUB_ACTOR_ID)), 'pipeline_actor_untrusted')
   assert.match(env.INPUT_PIPELINE_RUN ?? '', number, 'pipeline_promotion_stage_run_required')
   assert.match(env.INPUT_PROMOTE_SOURCE ?? '', sha, 'pipeline_promotion_source_required')
   assert.notEqual(env.INPUT_PIPELINE_RUN, env.GITHUB_RUN_ID, 'pipeline_promotion_stage_run_required')
-  // The running workflow is main's own file at the dispatched main commit, not a branch edit.
-  assert.equal(env.GITHUB_WORKFLOW_REF, `${env.GITHUB_REPOSITORY}/${deployment}@refs/heads/main`, 'pipeline_workflow_ref_required')
-  assert.equal(env.GITHUB_WORKFLOW_SHA, env.GITHUB_SHA, 'pipeline_workflow_ref_required')
-  const current = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
-  assert.ok(current?.path === deployment && current.event === 'workflow_dispatch' && current.head_branch === 'main'
-    && current.head_sha === env.GITHUB_SHA && String(current.id) === env.GITHUB_RUN_ID
-    && String(current.run_attempt) === env.GITHUB_RUN_ATTEMPT && String(current.actor?.id) === String(env.GITHUB_ACTOR_ID)
-    && current.actor?.login === env.GITHUB_ACTOR && current.triggering_actor?.login === env.GITHUB_TRIGGERING_ACTOR,
-  'pipeline_run_identity_mismatch')
-  const cloud = await api('alexj11324/mikka-cloud/git/ref/heads/main')
-  assert.match(cloud.object?.sha ?? '', sha, 'pipeline_operations_sha_required')
-  if (env.INPUT_CLOUD_SOURCE) assert.equal(env.INPUT_CLOUD_SOURCE, cloud.object.sha, 'pipeline_operations_source_must_be_current_main')
-  let policy
-  try {
-    policy = await readProductionPolicy(api, cloud.object.sha)
-    requirePromoters(policy, { actor: current.actor, triggeringActor: current.triggering_actor })
-    requireCommittedPromoters(policy)
-  } catch (cause) {
-    const code = /^releasePolicy:(actorNotPromoter|triggeringActorNotPromoter|noPromoters)$/.test(cause?.message) ? 'pipeline_actor_not_promoter'
-      : cause?.message === 'releasePolicy:promotersDiverged' ? 'pipeline_promoters_diverged' : 'pipeline_policy_unreadable'
-    throw new Error(code, { cause })
-  }
+  const { operations, policy } = await promoterDispatch(api, env, 'pipeline-promote')
   const stageRecord = await api(`${repository}/actions/runs/${env.INPUT_PIPELINE_RUN}`)
   assert.ok(['workflow_run', 'workflow_dispatch'].includes(stageRecord?.event), 'pipeline_run_event_mismatch')
   const run = checkedRun(stageRecord, deployment, { automaticDeployment: true })
@@ -565,7 +541,7 @@ async function manualStage(api, env) {
   const latestStaging = await priorDeployment(api, env.GITHUB_RUN_ID, undefined, 'staging')
   assert.ok(latestStaging && String(latestStaging.run.id) === String(run.id) && String(latestStaging.run.run_attempt) === String(run.run_attempt)
     && latestStaging.summary?.rollback === undefined && latestStaging.summary?.status === 'passed', 'pipeline_stage_not_current')
-  return { selected, stage, stageRun: run, operations: cloud.object.sha, policy }
+  return { selected, stage, stageRun: run, operations, policy }
 }
 
 /** Production consumes a completed staging artifact with its own serving baseline. It never
@@ -664,7 +640,9 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
  * its actor and whoever started this attempt listed as promoters on current private main. */
 async function promoterDispatch(api, env, phase) {
   assert.equal(env.MIKKA_DEPLOYMENT_PHASE, phase, 'pipeline_deployment_phase_invalid')
+  // Merge and Actions automation never promote or recover, whatever the list says.
   assert.ok(!forbiddenDispatchers.has(String(env.GITHUB_ACTOR_ID)), 'pipeline_actor_untrusted')
+  // The running workflow is main's own file at the dispatched main commit, not a branch edit.
   assert.equal(env.GITHUB_WORKFLOW_REF, `${env.GITHUB_REPOSITORY}/${deployment}@refs/heads/main`, 'pipeline_workflow_ref_required')
   assert.equal(env.GITHUB_WORKFLOW_SHA, env.GITHUB_SHA, 'pipeline_workflow_ref_required')
   const current = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
@@ -676,8 +654,9 @@ async function promoterDispatch(api, env, phase) {
   const cloud = await api('alexj11324/mikka-cloud/git/ref/heads/main')
   assert.match(cloud.object?.sha ?? '', sha, 'pipeline_operations_sha_required')
   if (env.INPUT_CLOUD_SOURCE) assert.equal(env.INPUT_CLOUD_SOURCE, cloud.object.sha, 'pipeline_operations_source_must_be_current_main')
+  let policy
   try {
-    const policy = await readProductionPolicy(api, cloud.object.sha)
+    policy = await readProductionPolicy(api, cloud.object.sha)
     requirePromoters(policy, { actor: current.actor, triggeringActor: current.triggering_actor })
     requireCommittedPromoters(policy)
   } catch (cause) {
@@ -685,7 +664,7 @@ async function promoterDispatch(api, env, phase) {
       : cause?.message === 'releasePolicy:promotersDiverged' ? 'pipeline_promoters_diverged' : 'pipeline_policy_unreadable'
     throw new Error(code, { cause })
   }
-  return { operations: cloud.object.sha }
+  return { operations: cloud.object.sha, policy }
 }
 
 /** Production recovery (`pipeline-recover-production`, a promoter dispatch naming `pipeline_run`): a production
@@ -699,6 +678,7 @@ async function selectRecovery(api, env) {
   const { operations } = await promoterDispatch(api, env, 'pipeline-recover-production')
   assert.match(env.INPUT_PIPELINE_RUN ?? '', number, 'pipeline_recovery_run_required')
   assert.notEqual(env.INPUT_PIPELINE_RUN, env.GITHUB_RUN_ID, 'pipeline_recovery_run_required')
+  assert.equal(env.INPUT_PROMOTE_SOURCE ?? '', '', 'pipeline_recovery_promotes_nothing')
   const failed = await priorDeployment(api, env.GITHUB_RUN_ID, env.INPUT_PIPELINE_RUN, 'production')
   const latest = await priorDeployment(api, env.GITHUB_RUN_ID, undefined, 'production')
   assert.ok(latest && String(latest.run.id) === String(failed.run.id) && String(latest.run.run_attempt) === String(failed.run.run_attempt),
