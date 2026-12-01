@@ -140,8 +140,15 @@ test(`workspace deletion journal: ${shared ? 'same database, separate pools' : '
     assert.deepEqual(await deliverWorkspaceAudits({ main: app, workspace: ws }, 10), { delivered: 1, failed: 0 }, 'the takeover receipt is delivered before later isolated audit assertions')
   })
 
-  await t.test('a clean delete completes with a retained journal receipt and removes the barrier', async () => {
+  await t.test('a clean delete with Project ACL completes, retains evidence and removes the barrier', async () => {
     const fixture = await seed('clean')
+    await app.query(`insert into resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      values('project',$1,$2,$3,'shared','created')`, [fixture.projectId, fixture.workspaceId, fixture.admin])
+    await app.query(`update resource_access_policies set visibility='private' where kind='project' and id=$1`, [fixture.projectId])
+    const { rows: [epoch] } = await app.query<{ epoch: string }>(
+      'select epoch::text from resource_access_workspace_epochs where "workspaceId"=$1', [fixture.workspaceId])
+    const priorEpoch = epoch?.epoch
+    assert.equal(priorEpoch, '1', 'a restrictive ACL change advances the derived epoch')
     const result = await general.deleteWorkspaceData(fixture.admin, fixture.workspaceId, fixture.name)
     assert.deepEqual(result.deleted, { bots: 1, threads: 0, tasks: 0, projects: 1, teams: 1, invitations: 0, members: 2 })
     const row = await job(fixture.workspaceId)
@@ -149,6 +156,12 @@ test(`workspace deletion journal: ${shared ? 'same database, separate pools' : '
     assert.deepEqual(row.deletedCounts, result.deleted)
     assert.equal(await count(app, 'bots where id=$1', [fixture.botId]), 0)
     assert.equal(await count(ws, 'mikka_workspaces where id=$1', [fixture.workspaceId]), 0)
+    assert.equal(await count(ws, 'workspace_projects where id=$1', [fixture.projectId]), 0)
+    assert.equal(await count(app, 'resource_access_policies where kind=$1 and id=$2', ['project', fixture.projectId]), 0)
+    assert.equal(await count(app, 'resource_access_workspace_epochs where "workspaceId"=$1', [fixture.workspaceId]), 0)
+    assert.equal(await count(app, `resource_access_events where "resourceKind"='project' and "resourceId"=$1
+      and action='delete' and "workspaceEpoch">$2::bigint`, [fixture.projectId, priorEpoch]), 1,
+    'the retained deletion audit records the ACL epoch tick before the derived counter is removed')
     assert.equal(await count(ws, 'account_deletion_workspace_guards where "workspaceId"=$1', [fixture.workspaceId]), 0)
     const pending = (await ws.query<{ id: string; action: string }>(`select id,payload->>'action' as action from workspace_audit_outbox where "workspaceId"=$1`, [fixture.workspaceId])).rows
     assert.deepEqual(pending.map(row => row.action), ['workspace.deleted'], 'the final deletion audit intent commits with the WS deletion')

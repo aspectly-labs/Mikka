@@ -23,6 +23,7 @@ INSERT/UPDATE/DELETE 前执行 `mikka_account_guard_workspace_write()`；DELETE 
 | 纯内部归档 | `mikka_task_identifier_aliases` | 仅 DB trigger `record_team_task_identifier_alias`（无应用写入口） | 豁免 guard。split 部署的 WS 库没有 journal 可查、session 例外不适用，纯内部表豁免是唯一正确解 |
 | 账户托管（既有） | `byos_connections`、`byos_bindings`、`byos_secret_artifacts`、`byos_enrollment_transfers`、`byos_oauth_attempts` | BYOS 清理 grant | `20261130211428` 恢复既有 companion-lock/UPDATE 形状条件，INSERT/DELETE 仍设防 |
 | 计费证据（保留） | `hosted_card_claims`、`hosted_usage` | 既有保留清单 | 豁免，与 #3444 保留语义一致 |
+| 授权变更计数 | `resource_access_workspace_epochs`（APP） | ACL 与群聊成员的数据库 trigger 写入派生计数，租户清理删除计数 | 普通 guard 豁免，允许授权收紧或删除时更新计数及追加审计事件；ACL 策略、授权和成员行仍按各自规则设防 |
 | 只追加事件 | `resource_access_events`、`improvement_team_skill_metadata`、`improvement_team_skill_reviews` | 事件追加 | INSERT 允许、UPDATE 拒绝（另有既有 immutable 触发器） |
 
 ## 已入账但尚未关闭的分类缺口
