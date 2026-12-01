@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHmac, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { Pool } from 'pg'
@@ -222,14 +223,29 @@ if (!child) {
     let recovered = false
     await t.test('due job recovers WS and ACKs APP without another webhook or provider request', async () => {
       const before = providerRequests.length
-      await assert.rejects(dueJobs['billing-entitlements'].run(), (error: Error & { cause?: { code?: string } }) => error.cause?.code === 'P0001')
-      assert.deepEqual(await state(), settled, 'due job must project WS entitlement and ACK the APP receipt')
-      assert.deepEqual(await foreignState(), foreignPending, 'foreign failure must remain throughout healthy due-only recovery')
-      assert.equal(providerRequests.length, before)
-      assert.equal(typeof await dueJobs['billing-entitlements'].next(), 'number', 'failed foreign receipts keep the timer due')
-      recovered = true
-      t.diagnostic(JSON.stringify({ phase: 'due-only-before-replay', eventId, workspaceId, foreignId,
-        state: await state(), foreignState: await foreignState(), providerRequests: { before, after: providerRequests.length } }))
+      const holder = await workspace.connect()
+      let sweep: Promise<string | undefined> | undefined
+      try {
+        await holder.query('BEGIN')
+        await holder.query("SET LOCAL idle_in_transaction_session_timeout = '12s'")
+        await holder.query('SELECT id FROM mikka_workspaces WHERE id=$1 FOR UPDATE', [foreignId])
+        sweep = dueJobs['billing-entitlements'].run().then(
+          () => undefined,
+          (error: Error & { cause?: { code?: string } }) => error.cause?.code,
+        )
+        const outcome = await Promise.race([sweep, delay(4_000, 'blocked', { ref: false })])
+        assert.equal(outcome, '55P03', 'callerless recovery must pass the locked tenant while its lock is held')
+        assert.deepEqual(await state(), settled, 'due job must project WS entitlement and ACK the APP receipt before unlock')
+        assert.deepEqual(await foreignState(), foreignPending, 'locked receipts stay pending without a foreign entitlement or audit')
+        assert.equal(providerRequests.length, before)
+        assert.equal(typeof await dueJobs['billing-entitlements'].next(), 'number', 'locked receipts keep the timer due')
+        recovered = true
+        t.diagnostic(JSON.stringify({ phase: 'due-only-while-foreign-locked', eventId, workspaceId, foreignId,
+          state: await state(), foreignState: await foreignState(), providerRequests: { before, after: providerRequests.length } }))
+      } finally {
+        try { await holder.query('ROLLBACK') }
+        finally { holder.release(); await sweep }
+      }
     })
     // A failing due-only assertion must not be repaired by later webhooks.
     if (!recovered) return
@@ -246,6 +262,18 @@ if (!child) {
       assert.deepEqual(starts, [], 'the existing timer accepts the wake; no replacement starts')
       t.diagnostic(JSON.stringify({ eventId, workspaceId, appDatabase: new URL(appUrl).pathname, workspaceDatabase: new URL(workspaceUrl).pathname,
         state: settled, foreignId, foreignState: await foreignState(), wake: wakes[0], providerRequests: providerRequests.length }))
+
+      await workspace.query(`DROP TRIGGER ${foreignOutage} ON mikka_workspace_entitlements; DROP FUNCTION ${foreignOutage}()`)
+      assert.equal(await dueJobs['billing-entitlements'].run(), null)
+      assert.deepEqual((await workspace.query('SELECT "billingPlan" AS plan,"billingRevision"::int AS revision FROM mikka_workspace_entitlements WHERE "workspaceId"=$1', [foreignId])).rows[0], { plan: 'pro', revision: 100 })
+      const foreignSettled = { receipts: { n: 0, first: null, last: null }, entitlements: 1, grants: { n: 1, points: 1000 }, audits: 100 }
+      assert.deepEqual(await foreignState(), foreignSettled)
+      assert.equal(await dueJobs['billing-entitlements'].run(), null)
+      assert.deepEqual(await foreignState(), foreignSettled)
+      assert.deepEqual(await state(), settled)
+      assert.equal(providerRequests.length, before)
+      t.diagnostic(JSON.stringify({ phase: 'foreign-recovered-after-unlock', foreignState: await foreignState(),
+        providerRequests: { before, after: providerRequests.length } }))
     })
   })
 }

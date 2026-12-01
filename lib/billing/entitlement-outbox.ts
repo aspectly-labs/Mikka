@@ -12,10 +12,13 @@ import { enqueueOrganizationAudit } from '@/lib/governance/audit'
 type OutboxReceipt = typeof billingEntitlementOutbox.$inferSelect
 
 /** APP owns the durable receipt; Workspace delivery happens after its commit. */
-async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> {
+async function deliverBillingEntitlement(receipt: OutboxReceipt, unattended: boolean): Promise<void> {
+  // Unlike SKIP LOCKED, NOWAIT distinguishes a busy row from a deleted tenant.
+  // Only the unattended sweep can continue past the error to other receipts.
+  const rowLock = unattended ? { noWait: true } as const : undefined
   await workspaceDb.transaction(async tx => {
     const [workspace] = await tx.select({ id: workspaces.id, kind: workspaces.kind }).from(workspaces)
-      .where(eq(workspaces.id, receipt.workspaceId)).for('update').limit(1)
+      .where(eq(workspaces.id, receipt.workspaceId)).for('update', rowLock).limit(1)
     // Deletion retains the APP payment history. It cannot re-create a tenant.
     if (!workspace) return
     const [prior] = await tx.select().from(workspaceEntitlements).where(eq(workspaceEntitlements.workspaceId, workspace.id)).limit(1)
@@ -31,7 +34,7 @@ async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> 
     const [link] = await tx.select().from(organizationWorkspaces).where(eq(organizationWorkspaces.workspaceId, workspace.id)).limit(1)
     if (!link || workspace.kind !== 'team') return
     const [organization] = await tx.select({ archivedAt: organizations.archivedAt }).from(organizations)
-      .where(eq(organizations.id, link.organizationId)).for('update').limit(1)
+      .where(eq(organizations.id, link.organizationId)).for('update', rowLock).limit(1)
     if (!organization || organization.archivedAt) return
     const [account] = await tx.select().from(organizationBillingAccounts).where(and(
       eq(organizationBillingAccounts.organizationId, link.organizationId), eq(organizationBillingAccounts.workspaceId, workspace.id))).limit(1)
@@ -81,7 +84,7 @@ export async function drainBillingEntitlements(eventIds?: readonly string[]): Pr
         ? [sql`case when ${inArray(billingEntitlementOutbox.eventId, [...requested])} then 0 else 1 end`]
         : []), asc(billingEntitlementOutbox.revision), asc(billingEntitlementOutbox.eventId)).limit(100)
     for (const receipt of rows) {
-      try { await deliverBillingEntitlement(receipt) }
+      try { await deliverBillingEntitlement(receipt, requested === undefined) }
       catch (error) {
         if (!requested || requested.has(receipt.eventId)) { failure ??= error; continue }
         console.error('[billing] entitlement delivery pending', { eventId: receipt.eventId,
