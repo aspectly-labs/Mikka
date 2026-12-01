@@ -1,7 +1,7 @@
 import { withRequestLog } from '@/lib/request-log'
 import { cronJob } from '@/lib/background'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { trace, type Attributes } from '@opentelemetry/api'
+import { SpanStatusCode, trace, type Attributes } from '@opentelemetry/api'
 import { reconcileSuggestions, type ReconcileResult } from '@/lib/suggestions/reconcile'
 import { runFactoryMonitorCron } from '@/lib/factory/monitor-cron'
 import { reconcileOfficialGitHubRelays, type OfficialRelayRecoveryResult } from '@/lib/github/official-relay-recovery'
@@ -94,6 +94,7 @@ function recordOutcome(
       }
     }
     span.setAttributes(attributes)
+    if (status === 502) span.setStatus({ code: SpanStatusCode.ERROR })
   } catch { /* Observing a result never changes the completed work or its response. */ }
 }
 
