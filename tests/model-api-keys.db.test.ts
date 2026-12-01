@@ -87,6 +87,9 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     const personalOrWorkspace = await readFile(new URL('../drizzle/20261127173719_model_api_keys_personal_or_workspace.sql', import.meta.url), 'utf8')
     await pool.query(personalOrWorkspace)
     await pool.query(personalOrWorkspace)
+    const protocolsAndHeaders = await readFile(new URL('../drizzle/20261201134506_model_api_key_protocols_and_custom_headers.sql', import.meta.url), 'utf8')
+    await pool.query(protocolsAndHeaders)
+    await pool.query(protocolsAndHeaders)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_api_key_shares')).rows[0].n, 0, 'every share row is withdrawn')
     await assert.rejects(pool.query('INSERT INTO model_api_key_shares ("keyId","workspaceId") VALUES ($1,$2)', [legacyKey, legacyWorkspace]), { code: '23514' }, 'and none can be added again')
     assert.deepEqual((await pool.query('SELECT "userId","stopRequestedAt" IS NOT NULL AS stopped FROM agent_runs WHERE id=ANY($1::uuid[]) ORDER BY "userId"', [[legacyRun, ownRun]])).rows,
