@@ -4,7 +4,7 @@ import { and, desc, eq, gt, sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { db, pool } from '@/lib/db'
 import { accountDataExports } from '@/lib/db/schema'
-import { workspacePool } from '@/lib/workspace-db'
+import { readBoundedWorkspace } from '@/lib/workspace-read-budget'
 import type { TenantScope } from '@/lib/tenant-scope'
 import {
   scopedAccountExportArtifacts, scopedAccountExportBotMessages, scopedAccountExportBots, scopedAccountExportTasks,
@@ -219,6 +219,7 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
   const database = options.database ?? pool
   const abort = new AbortController()
   const signal = AbortSignal.any([options.signal, abort.signal])
+  let workspaceCleanupUnconfirmed = false
   const encode = (text: string) => encoder.encode(text)
 
   async function* generate() {
@@ -270,7 +271,9 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
         if (cursor) { text += ' and (m."createdAt",m."workspaceId") > (($2),($3))'; values.push(...cursor) }
         text += ` order by m."createdAt", m."workspaceId" limit ${ACCOUNT_EXPORT_PAGE_SIZE}`
         // Workspace membership rows live in the workspace database, never the app one.
-        const page = (await workspacePool.query<Row>(text, values)).rows
+        const page = (await readBoundedWorkspace({ deadline: Date.now() + 10_000, signal },
+          client => client.query<Row>(text, values),
+          () => { workspaceCleanupUnconfirmed = true })).rows
         for (const row of page) yield row
         if (page.length < ACCOUNT_EXPORT_PAGE_SIZE) return
         cursor = [page[page.length - 1]!.joinedAt, page[page.length - 1]!.workspaceId]
@@ -396,7 +399,8 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
   let draining: Promise<void> | undefined
   function finish() {
     options.signal.removeEventListener('abort', onRequestAbort)
-    options.transfer?.release()
+    // On uncertain physical cleanup the existing lease expiry remains the fence.
+    if (!workspaceCleanupUnconfirmed) options.transfer?.release()
   }
   function drain() {
     abort.abort()
