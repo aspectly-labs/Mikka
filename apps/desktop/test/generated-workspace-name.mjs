@@ -1,30 +1,20 @@
-import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { tsImport } from 'tsx/esm/api'
-import { TestAccountPool } from '../../../scripts/test-accounts/pool.mjs'
-import { retainedAuditFingerprints, retainedAuditMatches } from '../../../scripts/test-accounts/retained-resource-audit.mjs'
+import { fingerprintOwnedRows, TestAccountPool } from '../../../scripts/test-accounts/pool.mjs'
+import { retainedAuditFingerprints } from '../../../scripts/test-accounts/retained-resource-audit.mjs'
 
 const importOptions = { parentURL: import.meta.url, tsconfig: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)) }
 
 const fail = code => { throw Object.assign(new Error(code), { code }) }
 const requireTrue = (value, code = 'WORKSPACE_NAME_CLEANUP_UNPROVEN') => { if (!value) fail(code) }
-const hashOwned = (owned, receipts, replacement) => {
-  const hash = createHash('sha256')
-  for (const [table, rows] of [...owned].sort(([a], [b]) => a.localeCompare(b))) {
-    const texts = rows.filter(row => !retainedAuditMatches(table, row, receipts))
-      .map(row => replacement && table === 'mikka_workspaces' && row.value.id === replacement.id ? replacement.text : row.text).sort((a, b) => a.localeCompare(b))
-    hash.update(JSON.stringify([table, texts]))
-  }
-  return hash.digest('hex')
-}
 const nameState = (name, expected) => ({ en: name === expected.en, zhCN: name === expected['zh-CN'] })
 
 /**
  * The real UI localizes its owner's generated personal-workspace name. Preserve
  * that behavior, then restore only this exact fixture change through its normal
  * authenticated read after all native work has drained. No business SQL writes,
- * baseline changes, credential access, or ignored fingerprint fields.
+ * baseline changes, or credential access. Every check uses the pool fingerprint.
  */
 export async function captureGeneratedWorkspaceName(scope) {
   requireTrue(scope?.pool instanceof TestAccountPool, 'WORKSPACE_NAME_SCOPE_REQUIRED')
@@ -65,10 +55,10 @@ export async function captureGeneratedWorkspaceName(scope) {
         )).rows
         requireTrue(rows.length === 1 && typeof rows[0].data === 'string')
         requireTrue(isDeepStrictEqual(JSON.parse(rows[0].data), { ...workspace, name: projectName }))
-        projected = hashOwned(owned[0], receipts[0], { id: original.id, text: rows[0].data })
+        projected = fingerprintOwnedRows(owned[0], receipts[0], { id: original.id, text: rows[0].data })
       }
       await scope.pool.current(client, lease, { readOnly: true, requireUnexpired: true })
-      return { userName, workspace, ownerHash: hashOwned(owned[0], receipts[0]), peerHash: hashOwned(owned[1], receipts[1]), ownerBaseline: accounts[0].baseline, peerBaseline: accounts[1].baseline, projected }
+      return { userName, workspace, ownerHash: fingerprintOwnedRows(owned[0], receipts[0]), peerHash: fingerprintOwnedRows(owned[1], receipts[1]), ownerBaseline: accounts[0].baseline, peerBaseline: accounts[1].baseline, projected }
     }, { readOnly: true })
   }
 

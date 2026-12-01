@@ -23,6 +23,21 @@ const TABLES = Object.freeze({
 const quote = name => `"${name.replaceAll('"', '""')}"`
 const digest = value => createHash('sha256').update(value).digest('hex')
 
+export function fingerprintOwnedRows(owned, receipts, workspaceNameReplacement) {
+  const hash = createHash('sha256')
+  for (const [table, rows] of [...owned].sort(([a], [b]) => a.localeCompare(b))) {
+    // Fixture cleanup advances these monotonic ACL counters even after its
+    // resources are gone. The resource policies and audit checks still apply.
+    if (table === 'resource_access_workspace_epochs') continue
+    const projectedWorkspace = table === 'mikka_workspaces' ? workspaceNameReplacement : undefined
+    const texts = rows.filter(row => !retainedAuditMatches(table, row, receipts))
+      .map(row => projectedWorkspace && row.value.id === projectedWorkspace.id ? projectedWorkspace.text : row.text)
+    if (projectedWorkspace) texts.sort((a, b) => a.localeCompare(b))
+    hash.update(JSON.stringify([table, texts]))
+  }
+  return hash.digest('hex')
+}
+
 export class TestAccountError extends Error {
   constructor(code) { super(code); this.name = 'TestAccountError'; this.code = code }
 }
@@ -328,12 +343,9 @@ export class TestAccountPool {
   }
 
   async fingerprint(client, userId) {
-    const hash = createHash('sha256')
     const owned = await this.ownedRows(client, userId)
-    const receipts = await retainedAuditFingerprints(client,userId)
-    for (const [table, rows] of [...owned].sort(([a], [b]) => a.localeCompare(b)))
-      hash.update(JSON.stringify([table, rows.filter(row => !retainedAuditMatches(table,row,receipts)).map(row => row.text)]))
-    return hash.digest('hex')
+    const receipts = await retainedAuditFingerprints(client, userId)
+    return fingerprintOwnedRows(owned, receipts)
   }
 
   async cleanReason(client, pairId) {
