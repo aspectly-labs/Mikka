@@ -333,6 +333,7 @@ const functions = {
   'model-api-keys.updateApiKeyAfterQuota': actions18.updateApiKeyAfterQuota,
   'model-api-keys.updateApiKeyWebSearch': actions18.updateApiKeyWebSearch,
   'model-api-keys.createApiKey': actions18.createApiKey,
+  'model-api-keys.detectProtocol': actions18.detectProtocol,
   'model-api-keys.updateApiKey': actions18.updateApiKey,
   'model-api-keys.deleteApiKey': actions18.deleteApiKey,
   'model-api-keys.updateApiKeyShare': actions18.updateApiKeyShare,

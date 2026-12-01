@@ -1,10 +1,11 @@
 'use server'
 
+import { z } from 'zod'
 import { withFreshSession } from '@/lib/fresh-session'
 import { pool } from '@/lib/db'
 import { requireUser } from '@/lib/issue-access'
-import type { ApiKeyView } from '@/lib/model-api-key-providers'
-import { addApiKey, apiKeyOwnerOf, listApiKeys, refreshApiKeyDaybreak, refreshApiKeyModels, removeApiKey, setApiKeyAfterQuota, setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey, usableApiKeys, type ApiKeyDaybreakRefreshResult, type ApiKeyOwner, type ApiKeysPage, type UsableApiKey } from '@/lib/model-api-keys'
+import { customHeadersSchema, type ApiKeyView } from '@/lib/model-api-key-providers'
+import { addApiKey, apiKeyOwnerOf, detectApiKeyProtocol, listApiKeys, refreshApiKeyDaybreak, refreshApiKeyModels, removeApiKey, setApiKeyAfterQuota, setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey, usableApiKeys, type ApiKeyDaybreakRefreshResult, type ApiKeyOwner, type ApiKeysPage, type DetectApiKeyProtocolResult, type UsableApiKey } from '@/lib/model-api-keys'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { settingsWorkspaceAction, type SettingsActionResult } from '@/lib/workspace-admin/settings-action'
@@ -140,8 +141,24 @@ async function updateApiKeyFeaturesBody(id: string, features: import('@/lib/mode
   })
 }
 
+const detectProtocolInput = z.strictObject({
+  baseUrl: z.string().trim().min(1).max(500),
+  apiKey: z.string().trim().min(1).max(512),
+  customHeaders: customHeadersSchema.optional(),
+})
+
+/** Probes a custom provider's read-only model endpoints to detect protocol and models without persisting the key. */
+async function detectProtocolBody(input: unknown, workspaceId?: string): Promise<SettingsActionResult<DetectApiKeyProtocolResult>> {
+  return settingsWorkspaceAction(async () => {
+    await actor(workspaceId)
+    const parsed = detectProtocolInput.parse(input)
+    return detectApiKeyProtocol(parsed.baseUrl, parsed.apiKey, { customHeaders: parsed.customHeaders })
+  })
+}
+
 // Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
 export async function createApiKey(...args: Parameters<typeof createApiKeyBody>) { return withFreshSession(() => createApiKeyBody(...args)) }
+export async function detectProtocol(...args: Parameters<typeof detectProtocolBody>) { return withFreshSession(() => detectProtocolBody(...args)) }
 export async function updateApiKey(...args: Parameters<typeof updateApiKeyBody>) { return withFreshSession(() => updateApiKeyBody(...args)) }
 export async function deleteApiKey(...args: Parameters<typeof deleteApiKeyBody>) { return withFreshSession(() => deleteApiKeyBody(...args)) }
 export async function updateApiKeyShare(...args: Parameters<typeof updateApiKeyShareBody>) { return withFreshSession(() => updateApiKeyShareBody(...args)) }

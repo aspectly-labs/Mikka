@@ -266,5 +266,16 @@ export async function resolveGatewayUpstream(grant: GatewayGrant, protocol: Gate
     const tier = daybreakTierFor(opened.key.daybreak, grant.model)
     daybreakAllowed = tier !== undefined && cyberAccessProgram(tier) === grant.cyberAccessProgram
   }
-  return { upstream: { ...litellm, credential: { key: opened.apiKey, ...route } }, features: opened.features, daybreakAllowed }
+  return {
+    upstream: {
+      ...litellm,
+      credential: {
+        key: opened.apiKey,
+        ...route,
+        ...(opened.customHeaders ? { customHeaders: opened.customHeaders } : {}),
+      },
+    },
+    features: opened.features,
+    daybreakAllowed,
+  }
 }
