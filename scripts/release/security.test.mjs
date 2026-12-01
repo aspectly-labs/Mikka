@@ -17,9 +17,10 @@ for (const [id, login] of [['118344674', 'github-merge-queue[bot]'], ['37929162'
 test(`API image ${login} admission is confined to the paired bot identity on main push`, async () => {
   const yaml = createRequire(import.meta.url)('js-yaml')
   const workflow = yaml.load(await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8'))
-  const allowed = new Function('github', `return ${workflow.jobs['service-plan'].if}`)
+  const evaluate = new Function('github', 'inputs', 'contains', 'fromJSON', `return ${workflow.jobs['service-plan'].if}`)
+  const allowed = (github, inputs = {}) => evaluate(github, inputs, (list, value) => list.includes(value), JSON.parse)
   const github = { repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main', event_name: 'push',
-    actor_id: id, actor: login, triggering_actor: login }
+    actor_id: id, actor: login, triggering_actor: login, run_attempt: '1' }
   assert.equal(allowed(github), true)
   assert.equal(allowed({ ...github, triggering_actor: 'alexj11324' }), true)
   assert.equal(allowed({ ...github, actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }), true)
@@ -28,6 +29,34 @@ test(`API image ${login} admission is confined to the paired bot identity on mai
     { actor_id: undefined }, { triggering_actor: 'outsider' }, { event_name: 'merge_group' },
     { actor_id: id === '37929162' ? '118344674' : '37929162' },
     { triggering_actor: login === 'mergify[bot]' ? 'github-merge-queue[bot]' : 'mergify[bot]' }]) assert.equal(allowed({ ...github, ...patch }), false)
+  // Merge automation never dispatches a rebuild.
+  assert.equal(allowed({ ...github, event_name: 'workflow_dispatch' }, { overlay_sha: '' }), false)
+})
+
+test('a rebuild of main is a first-attempt dispatch with no overlay input by a promoter or the release bot', async () => {
+  const yaml = createRequire(import.meta.url)('js-yaml')
+  const workflow = yaml.load(await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8'))
+  const job = name => {
+    const evaluate = new Function('github', 'inputs', 'contains', 'fromJSON', `return ${workflow.jobs[name].if}`)
+    return (github, inputs = {}) => evaluate(github, inputs, (list, value) => list.includes(value), JSON.parse)
+  }
+  const plan = job('service-plan'), publish = job('publish')
+  const base = { repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main', event_name: 'workflow_dispatch', run_attempt: '1' }
+  for (const [actor_id, actor] of [['183887963', 'alexj11324'], ['158243242', 'devin-ai-integration[bot]'], ['359292689', 'mikka-aspectly-labs[bot]']]) {
+    const github = { ...base, actor_id, actor, triggering_actor: actor }
+    assert.equal(plan(github, { overlay_sha: '' }), true, actor)
+    assert.equal(publish(github, { overlay_sha: '' }), false, 'a rebuild never runs the legacy publication')
+  }
+  const owner = { ...base, actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }
+  for (const [patch, inputs] of [[{ run_attempt: '2' }], [{ ref: 'refs/heads/feature' }], [{ repository_id: '7' }],
+    [{ actor_id: '7', actor: 'outsider', triggering_actor: 'outsider' }], [{ triggering_actor: 'outsider' }],
+    [{ actor_id: '41898282', actor: 'github-actions[bot]', triggering_actor: 'github-actions[bot]' }],
+    [{ actor_id: '37929162', actor: 'mergify[bot]', triggering_actor: 'mergify[bot]' }],
+    [{ actor: 'renamed', triggering_actor: 'renamed' }], [{}, { overlay_sha: 'e'.repeat(40) }]])
+    assert.equal(plan({ ...owner, ...patch }, inputs ?? { overlay_sha: '' }), false, JSON.stringify([patch, inputs]))
+  // The owner's legacy publication still needs its explicit overlay and builds no release.
+  assert.equal(publish(owner, { overlay_sha: 'e'.repeat(40) }), true)
+  assert.equal(plan(owner, { overlay_sha: 'e'.repeat(40) }), false)
 })
 const identity = { repository, sha: sourceSha, runId: '42', kind: 'github-actions-main' }
 const run = (workflow, extra = {}) => ({ id: 1, head_sha: sourceSha, event: 'push', head_branch: 'main',

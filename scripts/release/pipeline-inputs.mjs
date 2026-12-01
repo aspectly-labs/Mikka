@@ -8,6 +8,7 @@ import { validateHistoricalReleaseManifest, validateReleaseManifest } from './se
 import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId, publicRepositoryId } from '../cloudflare-source.mjs'
 import { checkedReleasePolicy, committedPromoters, isPromoter, policyFromContents, POLICY_PATH, requireCommittedPromoters, requirePromoters } from './release-policy.mjs'
 import { runReleaseChecks } from './release-checks.mjs'
+import { isRebuildDispatcher, isReleaseBot, rebuildDispatchers, RELEASE_BOT, trustedRebuildRun } from './rebuild-provenance.mjs'
 
 const trustedActors = { owner: { id: '183887963', login: 'alexj11324' },
   mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' }, mergify: { id: '37929162', login: 'mergify[bot]' } }
@@ -52,11 +53,24 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
   const automatic = (path === producer && run.event === 'push') || (automaticDeployment && path === deployment && run.event === 'workflow_run')
   // Dispatch runs are gated by repository write access, not a fixed actor list.
   const dispatch = run.event === 'workflow_dispatch'
-  if (!dispatch) {
+  // Staging started by the completion of a trusted rebuild (decision 2026-12-01-1200) carries its dispatcher.
+  const rebuildTriggered = automaticDeployment && path === deployment && run.event === 'workflow_run'
+    && isRebuildDispatcher(run.actor) && String(run.triggering_actor?.id) === String(run.actor?.id) && run.triggering_actor?.login === run.actor?.login
+  if (!dispatch && !rebuildTriggered) {
     assert.ok(trustedActor(run.actor, automatic), 'pipeline_run_actor_untrusted')
     assert.ok(trustedTrigger(run, automatic), 'pipeline_run_trigger_untrusted')
   }
   checkedRunMetadata(run, { event, successful })
+  return run
+}
+
+/** A CI build of a main commit: its `push` run, or a trusted rebuild (a promoter's or the release bot's
+ * first-attempt dispatch of the producer on main with no overlay input, decision 2026-12-01-1200). */
+export function checkedBuild(run) {
+  if (run?.event !== 'workflow_dispatch') return checkedRun(run, producer, { event: 'push' })
+  checkedRunScope(run, producer)
+  assert.ok(trustedRebuildRun(run), 'pipeline_run_actor_untrusted')
+  checkedRunMetadata(run, { event: 'workflow_dispatch' })
   return run
 }
 
@@ -66,7 +80,7 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
 export function selectAutomaticCandidate(event, actualRun, mainSha) {
   assert.ok(officialMikkaRepository(event?.repository?.full_name, String(event?.repository?.id)), 'pipeline_event_repository_scope')
   assert.equal(event.action, 'completed', 'pipeline_event_action_required')
-  checkedRun(actualRun, producer, { event: 'push' })
+  checkedBuild(actualRun)
   for (const field of ['id', 'run_attempt', 'head_sha', 'event', 'head_branch', 'status', 'conclusion'])
     assert.equal(event.workflow_run?.[field], actualRun[field], 'pipeline_event_run_mismatch')
   assert.match(mainSha ?? '', sha, 'pipeline_main_sha_required')
@@ -174,7 +188,7 @@ async function members(api, run, prefix) {
 async function releasePacket(api, runId, runAttempt) {
   assert.match(String(runId ?? ''), number, 'pipeline_release_run_required')
   const path = runAttempt ? `actions/runs/${runId}/attempts/${runAttempt}` : `actions/runs/${runId}`
-  const run = checkedRun(await api(`${repository}/${path}`), producer, { event: 'push' })
+  const run = checkedBuild(await api(`${repository}/${path}`))
   assert.equal(String(run.id), String(runId), 'pipeline_release_run_mismatch')
   if (runAttempt) assert.equal(String(run.run_attempt), String(runAttempt), 'pipeline_release_attempt_mismatch')
   const packet = await members(api, run, 'release-manifest')
@@ -344,10 +358,19 @@ const deploymentInterval = step => {
   return { start, end }
 }
 
-/** The latest successful trusted CI build (a `push` run of the producer on main) of exactly `commit`. */
+const releaseManifestName = run => `release-manifest-${run.id}-${run.run_attempt}`
+const hasReleaseManifest = async (api, run) => (await pages(api, `actions/runs/${run.id}/artifacts`, 'artifacts'))
+  .some(artifact => artifact.name === releaseManifestName(run) && !artifact.expired)
+
+/** The latest successful CI build of exactly `commit` that produced a release manifest: its `push` run or a
+ * later rebuild with the current overlay pin. A dispatch that built no manifest (the owner's legacy API image
+ * publication) is not a build; provenance is checked by `release()`. */
 async function latestMainBuild(api, commit) {
-  const runs = await pages(api, `actions/workflows/cloudflare-api-image.yml/runs?branch=main&event=push&status=success&head_sha=${commit}`, 'workflow_runs')
-  return runs.find(candidate => candidate.head_sha === commit)
+  const runs = await pages(api, `actions/workflows/cloudflare-api-image.yml/runs?branch=main&status=success&head_sha=${commit}`, 'workflow_runs')
+  for (const candidate of runs) {
+    if (candidate.head_sha !== commit || !['push', 'workflow_dispatch'].includes(candidate.event)) continue
+    if (await hasReleaseManifest(api, candidate)) return candidate
+  }
 }
 
 async function mainRelease(api, commit) {
@@ -375,12 +398,17 @@ async function qualificationOrigin(api) {
 export async function selectPipeline({ env = process.env, api = github } = {}) {
   assert.ok(actionsMikkaRepository(env), 'pipeline_repository_scope')
   assert.equal(env.GITHUB_REF, 'refs/heads/main', 'pipeline_main_ref_required')
-  if (env.GITHUB_EVENT_NAME === 'workflow_run') assert.ok(trustedActor({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }, true), 'pipeline_actor_untrusted')
+  if (env.GITHUB_EVENT_NAME === 'workflow_run') assert.ok(trustedActor({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }, true)
+    || (isRebuildDispatcher({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR })
+      && rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR)), 'pipeline_actor_untrusted')
   const report = resolve(env.RUNNER_TEMP, 'deploy-pipeline')
   await mkdir(report, { recursive: true, mode: 0o700 })
   let selected, previous, rollback
   if (env.GITHUB_EVENT_NAME === 'workflow_run') {
     const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
+    // The owner's legacy API image publication is a dispatch of the same workflow that builds no release.
+    if (event.workflow_run?.event === 'workflow_dispatch' && !(await hasReleaseManifest(api, event.workflow_run)))
+      return { status: 'not-a-release', source: event.workflow_run.head_sha }
     selected = await release(api, event.workflow_run?.id, event.workflow_run?.run_attempt)
     const main = await api(`${repository}/git/ref/heads/main`)
     if (selectAutomaticCandidate(event, selected.run, main.object?.sha) === 'superseded') return { status: 'superseded', source: selected.manifest.sourceCommit }
@@ -523,7 +551,7 @@ async function manualStage(api, env) {
   assert.equal(summary.verification.failureDrill, undefined, 'pipeline_stage_failure_drill_rejected')
   assert.equal(summary.deployment?.runId, String(run.id), 'pipeline_deployment_summary_run_mismatch')
   assert.equal(summary.deployment.runAttempt, String(run.run_attempt), 'pipeline_deployment_summary_attempt_mismatch')
-  assert.equal(summary.origin?.event, 'push', 'pipeline_promotion_release_mismatch')
+  assert.ok(['push', 'workflow_dispatch'].includes(summary.origin?.event), 'pipeline_promotion_release_mismatch')
   const selected = await release(api, summary.origin.runId, summary.origin.runAttempt)
   assert.equal(selected.origin.artifactId, String(summary.origin.artifactId), 'pipeline_promotion_release_mismatch')
   assert.equal(selected.manifest.sourceCommit, env.INPUT_PROMOTE_SOURCE, 'pipeline_promotion_source_mismatch')
@@ -563,7 +591,9 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   if (!manual) assert.equal(env.GITHUB_EVENT_NAME, 'workflow_run', 'pipeline_workflow_run_event_required')
   if (!manual) {
     const actor = { id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }
-    assert.ok(trustedActor(actor, true) && actor.id !== trustedActors.mergify.id, 'pipeline_actor_untrusted')
+    assert.ok((trustedActor(actor, true) && actor.id !== trustedActors.mergify.id)
+      || (isRebuildDispatcher(actor) && !isReleaseBot(actor) && env.GITHUB_TRIGGERING_ACTOR !== RELEASE_BOT.login
+        && rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR)), 'pipeline_actor_untrusted')
   }
   for (const key of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', ...(manual ? [] : ['INPUT_STAGE_ARTIFACT'])])
     assert.match(env[key] ?? '', number, 'pipeline_promotion_input_required')
@@ -575,6 +605,7 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
     const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
     selected = await release(api, event.workflow_run?.id, event.workflow_run?.run_attempt)
     assert.notEqual(String(selected.run.actor?.id), trustedActors.mergify.id, 'pipeline_actor_untrusted')
+    assert.ok(!isReleaseBot(selected.run.actor) && !isReleaseBot(selected.run.triggering_actor), 'pipeline_actor_untrusted')
     stageRun = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
     assert.ok(String(stageRun.id) === env.GITHUB_RUN_ID && String(stageRun.run_attempt) === env.GITHUB_RUN_ATTEMPT, 'pipeline_stage_run_mismatch')
     stage = await members(api, stageRun, 'deploy-pipeline')

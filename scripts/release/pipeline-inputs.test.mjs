@@ -5,7 +5,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { artifactFor, baselineOrigin, checkedRun, github, priorDeployment, readArtifactMembers, selectAutomaticCandidate, selectPipeline, selectPromotion, selectionDiagnostic, selectionError } from './pipeline-inputs.mjs'
+import { artifactFor, baselineOrigin, checkedBuild, checkedRun, github, priorDeployment, readArtifactMembers, selectAutomaticCandidate, selectPipeline, selectPromotion, selectionDiagnostic, selectionError } from './pipeline-inputs.mjs'
 import { migrationRoots } from './migration-inputs.mjs'
 import { serviceDigest, serviceNames } from './service-builds.mjs'
 
@@ -46,6 +46,37 @@ test('the completed main push selects only the latest queued source, without rew
   const forged = event(original)
   forged.workflow_run.run_attempt = 1
   assert.throws(() => selectAutomaticCandidate(forged, original, source))
+})
+
+test('a trusted rebuild of main is a CI build of its commit; other dispatches of the producer are not', async t => {
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const rebuild = { ...run(), run_attempt: 1, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot }
+  assert.equal(checkedBuild(rebuild), rebuild)
+  assert.equal(selectAutomaticCandidate(event(rebuild), rebuild, source), 'selected')
+  assert.equal(selectAutomaticCandidate(event(rebuild), rebuild, 'b'.repeat(40)), 'superseded')
+  const owner = { id: 183887963, login: 'alexj11324' }, devin = { id: 158243242, login: 'devin-ai-integration[bot]' }
+  for (const actor of [owner, devin]) assert.equal(checkedBuild({ ...rebuild, actor, triggering_actor: actor }).actor, actor)
+  for (const patch of [{ run_attempt: 2 }, { actor: { id: 37929162, login: 'mergify[bot]' }, triggering_actor: { id: 37929162, login: 'mergify[bot]' } },
+    { triggering_actor: { id: 7, login: 'outsider' } }, { actor: { id: 359292689, login: 'renamed' } }, { head_branch: 'feature' },
+    { path: '.github/workflows/other.yml' }, { conclusion: 'failure' }, { head_repository: { ...repo, fork: true } }])
+    assert.throws(() => checkedBuild({ ...rebuild, ...patch }), undefined, JSON.stringify(patch))
+  // The completion of the owner's legacy API image publication (a dispatch with no release manifest) stages nothing.
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-legacy-dispatch-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const legacy = { ...rebuild, id: 102, actor: owner, triggering_actor: owner }
+  const env = { GITHUB_REPOSITORY: repo.full_name, GITHUB_REPOSITORY_ID: String(repo.id), GITHUB_REPOSITORY_OWNER_ID: '183887963',
+    GITHUB_REF: 'refs/heads/main', GITHUB_ACTOR_ID: '183887963', GITHUB_ACTOR: 'alexj11324', GITHUB_TRIGGERING_ACTOR: 'alexj11324',
+    GITHUB_EVENT_NAME: 'workflow_run', GITHUB_EVENT_PATH: join(directory, 'event.json'), RUNNER_TEMP: directory, GITHUB_ENV: join(directory, 'env') }
+  await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify(event(legacy)))
+  const api = async path => {
+    if (path.includes('/runs/102/artifacts?')) return { total_count: 1, artifacts: [{ id: 9, name: 'api-image-receipt-102-1', expired: false }] }
+    assert.fail('A legacy dispatch must not be read further: ' + path)
+  }
+  assert.deepEqual(await selectPipeline({ env, api }), { status: 'not-a-release', source })
+  // A rebuild completion is admitted for the release bot; an untrusted actor is refused before any read.
+  for (const actor of [{ GITHUB_ACTOR_ID: '7', GITHUB_ACTOR: 'outsider', GITHUB_TRIGGERING_ACTOR: 'outsider' },
+    { GITHUB_ACTOR_ID: '359292689', GITHUB_ACTOR: 'mikka-aspectly-labs[bot]', GITHUB_TRIGGERING_ACTOR: 'outsider' }])
+    await assert.rejects(selectPipeline({ env: { ...env, ...actor }, api: async () => assert.fail('no read') }), /pipeline_actor_untrusted/)
 })
 
 for (const bot of [{ id: 118344674, login: 'github-merge-queue[bot]' }, { id: 37929162, login: 'mergify[bot]' }])
@@ -438,6 +469,10 @@ async function dispatchedStaging(t, change = {}) {
     digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
     workflow_run: { id: 101, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } }
   const qualified = { ...run(), id: 501, run_attempt: 1, path: '.github/workflows/cloud-services-ci.yml', event: 'workflow_dispatch' }
+  // A rebuild of the same commit with the current overlay pin, dispatched by the release bot.
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const rebuild = { ...run(), id: 102, run_attempt: 1, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot, ...change.rebuild }
+  const rebuildArtifact = { ...artifact, id: 302, name: `release-manifest-102-${rebuild.run_attempt}`, workflow_run: { ...artifact.workflow_run, id: 102 } }
   const receipt = { id: 601, name: 'cloud-services-ci-receipt-501-1', expired: false, size_in_bytes: 1, digest: 'sha256:' + 'f'.repeat(64),
     workflow_run: { id: 501, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } }
   const current = { ...run(), id: 201, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_dispatch',
@@ -447,13 +482,16 @@ async function dispatchedStaging(t, change = {}) {
     calls.push(path)
     if (path === 'alexj11324/Mikka/git/ref/heads/main') return { object: { sha: change.main ?? source } }
     if (path.includes('workflows/cloudflare-api-image.yml/runs?')) {
-      assert.match(path, new RegExp(`branch=main&event=push&status=success&head_sha=${env.GITHUB_SHA}`))
+      assert.match(path, new RegExp(`branch=main&status=success&head_sha=${env.GITHUB_SHA}`))
       const runs = change.builds ?? [run()]
       return { total_count: runs.length, workflow_runs: runs }
     }
     if (path.endsWith('/runs/101/attempts/2')) return { ...run(), ...change.producerRun }
     if (path.includes('/runs/101/artifacts?')) return { total_count: 1, artifacts: [artifact] }
     if (path.endsWith('/artifacts/301/zip')) return bytes
+    if (path.endsWith(`/runs/102/attempts/${rebuild.run_attempt}`)) return rebuild
+    if (path.includes('/runs/102/artifacts?')) return { total_count: 1, artifacts: change.rebuildManifest === false ? [] : [rebuildArtifact] }
+    if (path.endsWith('/artifacts/302/zip')) return bytes
     if (path.includes('workflows/cloudflare-app-deploy.yml/runs?')) return { total_count: 1, workflow_runs: [current] }
     if (path.endsWith('mikka-cloud/git/ref/heads/main')) return { object: { sha: 'f'.repeat(40) } }
     if (path.includes('workflows/cloud-services-ci.yml/runs?')) return { total_count: 1, workflow_runs: [qualified] }
@@ -482,6 +520,27 @@ test('a dispatched pipeline-stage without release_run selects the CI build of th
   assert.equal(await moved.read(), '')
 })
 
+test('a dispatched pipeline-stage takes the newest build of the commit: a trusted rebuild, else the push build', async t => {
+  const f = await dispatchedStaging(t, { builds: [{ ...run(), id: 102, run_attempt: 1, event: 'workflow_dispatch',
+    actor: { id: 359292689, login: 'mikka-aspectly-labs[bot]' }, triggering_actor: { id: 359292689, login: 'mikka-aspectly-labs[bot]' } }, run()] })
+  const result = await selectPipeline({ env: f.env, api: f.api })
+  assert.equal(result.status, 'selected')
+  assert.equal(result.releaseRun, '102')
+  assert.equal(result.releaseAttempt, '1')
+  // A dispatch that built no release manifest (the legacy owner publication) is skipped for the push build.
+  const legacy = await dispatchedStaging(t, { rebuildManifest: false, builds: [{ ...run(), id: 102, run_attempt: 1, event: 'workflow_dispatch',
+    actor: { id: 183887963, login: 'alexj11324' }, triggering_actor: { id: 183887963, login: 'alexj11324' } }, run()] })
+  assert.equal((await selectPipeline({ env: legacy.env, api: legacy.api })).releaseRun, '101')
+  // An untrusted or re-run dispatch of the producer is never a build.
+  for (const patch of [{ run_attempt: 2 }, { actor: { id: 7, login: 'outsider' }, triggering_actor: { id: 7, login: 'outsider' } },
+    { actor: { id: 37929162, login: 'mergify[bot]' }, triggering_actor: { id: 37929162, login: 'mergify[bot]' } }]) {
+    const bad = { ...run(), id: 102, run_attempt: 1, event: 'workflow_dispatch', actor: { id: 359292689, login: 'mikka-aspectly-labs[bot]' },
+      triggering_actor: { id: 359292689, login: 'mikka-aspectly-labs[bot]' }, ...patch }
+    const g = await dispatchedStaging(t, { rebuild: patch, builds: [bad, run()] })
+    await assert.rejects(selectPipeline({ env: g.env, api: g.api }), /pipeline_run_actor_untrusted|pipeline_release_attempt_mismatch|pipeline_original_artifact_required/, JSON.stringify(patch))
+  }
+})
+
 test('a dispatched pipeline-stage refuses non-promoters, the bot identities, a missing or untrusted build and a non-main ref', async t => {
   for (const [change, code] of [
     [{ env: { GITHUB_ACTOR_ID: '7', GITHUB_ACTOR: 'outsider', GITHUB_TRIGGERING_ACTOR: 'outsider' } }, /pipeline_actor_untrusted/],
@@ -497,7 +556,9 @@ test('a dispatched pipeline-stage refuses non-promoters, the bot identities, a m
     [{ builds: [] }, /pipeline_main_release_missing/],
     [{ builds: [{ ...run(), head_sha: 'd'.repeat(40) }] }, /pipeline_main_release_missing/],
     [{ producerRun: { actor: { id: 7, login: 'outsider' } } }, /pipeline_run_actor_untrusted/],
-    [{ producerRun: { event: 'workflow_dispatch' } }, /pipeline_run_event_mismatch/],
+    // A dispatch of the producer counts only as a trusted rebuild (promoter or release bot, first attempt).
+    [{ producerRun: { event: 'workflow_dispatch' } }, /pipeline_run_actor_untrusted/],
+    [{ producerRun: { event: 'workflow_run' } }, /pipeline_run_event_mismatch/],
   ]) {
     const f = await dispatchedStaging(t, change)
     await assert.rejects(selectPipeline({ env: f.env, api: f.api }), code, JSON.stringify(change))
@@ -544,7 +605,7 @@ async function automaticPromotion(t, change = {}) {
   const state = { scanned: false, calls: [] }
   const api = async path => {
     state.calls.push(path)
-    if (path.endsWith('/runs/101/attempts/2')) return producer
+    if (path.endsWith(`/runs/101/attempts/${producer.run_attempt}`)) return producer
     if (path.endsWith('/runs/201/attempts/1')) return current
     for (const [id, value] of [[101, release], [201, stage], [501, qualification]]) {
       if (path.includes(`/runs/${id}/artifacts?`)) return { total_count: 1, artifacts: [value.artifact] }
@@ -597,6 +658,30 @@ test('promotion by the owner or the merge queue scans staging history and select
     assert.equal(queued.source, source)
     assert.equal(state.scanned, true)
   }
+})
+
+test('a promoter\'s rebuild promotes automatically under autoProduction; the release bot\'s, merge or Actions bots never do', async t => {
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const devin = { id: 158243242, login: 'devin-ai-integration[bot]' }
+  const devinEnv = { GITHUB_ACTOR_ID: '158243242', GITHUB_ACTOR: 'devin-ai-integration[bot]', GITHUB_TRIGGERING_ACTOR: 'devin-ai-integration[bot]' }
+  const promoted = await automaticPromotion(t, { producerRun: { run_attempt: 1, event: 'workflow_dispatch', actor: devin, triggering_actor: devin } })
+  assert.equal((await selectPromotion({ env: { ...promoted.env, ...devinEnv }, api: promoted.api, npmLatest: promoted.npmLatest })).status, 'selected')
+  // Like a Mergify merge, the release bot's rebuild only stages.
+  const botEnv = { GITHUB_ACTOR_ID: '359292689', GITHUB_ACTOR: 'mikka-aspectly-labs[bot]', GITHUB_TRIGGERING_ACTOR: 'mikka-aspectly-labs[bot]' }
+  const f = await automaticPromotion(t, { producerRun: { run_attempt: 1, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot } })
+  await assert.rejects(selectPromotion({ env: { ...f.env, ...botEnv }, api: f.api, npmLatest: f.npmLatest }), /pipeline_actor_untrusted/)
+  await assert.rejects(selectPromotion({ env: { ...f.env, ...devinEnv }, api: f.api, npmLatest: f.npmLatest }), /pipeline_actor_untrusted/)
+  for (const env of [{ ...botEnv, GITHUB_TRIGGERING_ACTOR: 'outsider' }, { GITHUB_ACTOR_ID: '41898282', GITHUB_ACTOR: 'github-actions[bot]' },
+    { GITHUB_ACTOR_ID: '359292689', GITHUB_ACTOR: 'renamed', GITHUB_TRIGGERING_ACTOR: 'renamed' }])
+    await assert.rejects(selectPromotion({ env: { ...f.env, ...env }, api: f.api, npmLatest: f.npmLatest }), /pipeline_actor_untrusted/, JSON.stringify(env))
+  // A re-run attempt of a rebuild is never a candidate.
+  const rerun = await automaticPromotion(t, { producerRun: { run_attempt: 2, event: 'workflow_dispatch', actor: devin, triggering_actor: devin } })
+  await assert.rejects(selectPromotion({ env: { ...rerun.env, ...devinEnv }, api: rerun.api, npmLatest: rerun.npmLatest }), /pipeline_run_actor_untrusted/)
+  // autoProduction off: the automatic path refuses whatever started it.
+  const off = await automaticPromotion(t, { producerRun: { run_attempt: 1, event: 'workflow_dispatch', actor: devin, triggering_actor: devin },
+    policy: { version: 1, autoProduction: false, mobileProduction: false, promoters: [{ id: 183887963, login: 'alexj11324', note: 'owner' },
+      { id: 158243242, login: 'devin-ai-integration[bot]', note: 'Devin' }], requiredChecks: { production: [], desktop: [], mobile: [] } } })
+  await assert.rejects(selectPromotion({ env: { ...off.env, ...devinEnv }, api: off.api, npmLatest: off.npmLatest }), /pipeline_auto_production_disabled/)
 })
 
 test('an automatic promotion re-reads the policy and needs its production checks, like a manual one', async t => {
@@ -994,6 +1079,9 @@ async function manualPromotion(t, change = {}) {
       const builds = (change.builds ?? [run()]).filter(build => path.includes(`head_sha=${build.head_sha}`))
       return { total_count: builds.length, workflow_runs: builds }
     }
+    // Another build of the same commit: it has its own release manifest.
+    for (const build of change.builds ?? []) if (build.id !== 101 && path.includes(`/runs/${build.id}/artifacts?`))
+      return { total_count: 1, artifacts: [{ id: 900, name: `release-manifest-${build.id}-${build.run_attempt}`, expired: false }] }
     if (path.includes('/runs/200/attempts/1/jobs?')) return { total_count: 1, jobs: [{ id: 7200, name: 'pipeline', status: 'completed', conclusion: 'success',
       steps: [{ ...execution(3), name: 'Deploy and verify staged service manifest', conclusion: 'success' }] }] }
     if (path.endsWith('/jobs/7200/logs')) return Buffer.from('Artifact deploy-pipeline-200-1.zip successfully finalized.\nArtifact ID 402\n')
