@@ -154,6 +154,34 @@ test('billing totals include completed days once after rollover', async () => {
   assert.equal(report.neon.periodBytes, 119)
 })
 
+test('required daily Neon usage failure publishes an unhealthy snapshot without budget totals', async () => {
+  const hourly = usage(19)
+  const [period] = hourly.projects[0].periods
+  period.period_start = '2026-12-01T00:00:00Z'
+  period.consumption[0].timeframe_start = '2026-12-02T06:00:00Z'
+  period.consumption[0].timeframe_end = '2026-12-02T07:00:00Z'
+  const report = await run({
+    now: Date.parse('2026-12-02T07:35:00Z'),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => new URL(url).searchParams.get('granularity') === 'daily'
+      ? new Response(null, { status: 503 })
+      : Response.json(hourly),
+  })
+  assert.equal(report.status, 'insufficient')
+  assert.deepEqual(report.reasons, ['neon_usage_unavailable'])
+  assert.equal(report.neon, undefined)
+  let properties
+  await publish(report, 'public-ingestion-key', async (_url, options) => {
+    properties = JSON.parse(options.body).batch[0].properties
+    return Response.json({})
+  })
+  assert.equal(properties.collection_healthy, 0)
+  assert.equal(properties.provider_healthy, 0)
+  assert.equal(properties.period_bytes, undefined)
+  assert.equal(properties.monthly_budget_ratio, undefined)
+})
+
 test('daily Neon usage includes the first partial day of a period spanning two months', async () => {
   const periodStart = '2026-11-30T10:00:00Z'
   const rawWithBucket = (start, end, bytes) => {
