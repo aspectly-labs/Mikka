@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { Pool } from 'pg'
 import { dbUrl, seedBot, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
+import { enterprisePrincipal } from '../enterprise/principal'
 
 test('v1 PAT Enterprise principal survives threads, bots, Drive and grant management adapters', { skip: !dbUrl, timeout: 120_000 }, async t => {
   const wakes = await isolateCoordinatorWakes(t)
@@ -173,7 +174,6 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
     const { revokePersonalAccessToken } = await import('../tokens/store')
     const { actingContext } = await import('../activity-actor')
     const { getApiSession } = await import('../api-auth')
-    const { enterprisePrincipal } = await import('../enterprise/principal')
     const put = (bearer: string, capabilities: string[]) => {
       const request = new Request(`http://localhost/mikka/api/v1/grants/thread/${thread}`, {
         method: 'PUT', headers: headersFor(bearer, undefined, true),
