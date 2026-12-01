@@ -1,4 +1,8 @@
 name: Cloudflare API image
+# One-button release (decision 2026-12-01-1500): a rebuild's run name carries its release intent. The selectors read
+# it as the run's `display_title` (scripts/release/rebuild-provenance.mjs); only a promoter's `Release main to
+# production` promotes without autoProduction. Push and pull request runs keep their usual titles.
+run-name: ${{ github.event_name == 'workflow_dispatch' && (inputs.overlay_sha != '' && 'Publish API image' || (inputs.release == 'production' && 'Release main to production' || 'Rebuild main')) || (github.event_name == 'pull_request' && github.event.pull_request.title || github.event.head_commit.message) }}
 on:
   pull_request:
     branches: [main]
@@ -11,6 +15,12 @@ on:
         type: string
         required: false
         default: ''
+      release:
+        description: 'Rebuild only. staging: build and stage main HEAD. production: also promote production and chain Desktop (a promoter only), through every gate'
+        type: choice
+        options: [staging, production]
+        default: staging
+        required: false
 permissions:
   contents: read
 env:

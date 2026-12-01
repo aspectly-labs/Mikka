@@ -220,7 +220,7 @@ function evaluate(expression, { github, inputs = {}, needs = {} }) {
 }
 
 // Runs the workflow's own inline policy reader against a fixture operations checkout.
-async function policyDecision(policy) {
+async function policyDecision(policy, intent = '') {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-production-policy-'))
   try {
     if (policy !== undefined) {
@@ -232,7 +232,7 @@ async function policyDecision(policy) {
     const output = join(directory, 'output')
     await writeFile(output, '')
     execFileSync(process.execPath, ['--input-type=module'], { cwd: directory, input: script,
-      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output }, stdio: ['pipe', 'pipe', 'pipe'] })
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, RELEASE_INTENT: intent }, stdio: ['pipe', 'pipe', 'pipe'] })
     return /^enabled=(true|false)$/m.exec(await readFile(output, 'utf8'))[1]
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
@@ -242,6 +242,13 @@ test('the private autoProduction switch in manual mode leaves production to an o
   assert.equal(await policyDecision({ version: 1, autoProduction: true, mobileProduction: true }), 'true')
   for (const policy of [{ version: 1, autoProduction: false, mobileProduction: true }, { version: 1 }, { version: 2, autoProduction: true },
     { version: 1, autoProduction: 'true' }, '{not json', undefined]) assert.equal(await policyDecision(policy), 'false', JSON.stringify(policy))
+  // A promoter's one-button release opens the switch for its own run, but only over a readable policy.
+  assert.equal(await policyDecision({ version: 1, autoProduction: false, mobileProduction: false }, 'production'), 'true')
+  assert.equal(await policyDecision({ version: 1, autoProduction: false, mobileProduction: false }, 'staging'), 'false')
+  for (const policy of [{ version: 1 }, { version: 2, autoProduction: false }, { version: 1, autoProduction: 'false' }, '{not json', undefined])
+    assert.equal(await policyDecision(policy, 'production'), 'false', JSON.stringify(policy))
+  const step = workflow.jobs.pipeline.steps.find(item => item.id === 'policy')
+  assert.equal(step.env.RELEASE_INTENT, '${{ steps.select.outputs.release-intent }}')
 
   const production = workflow.jobs['pipeline-production'].if
   const bot = { actor_id: '118344674', actor: 'github-merge-queue[bot]', triggering_actor: 'github-merge-queue[bot]' }
@@ -333,4 +340,19 @@ test('every manual deployment job is gated on the committed promoters list befor
       { actor_id: '41898282', actor: 'github-actions[bot]', triggering_actor: 'github-actions[bot]' }])
       assert.equal(run(github), false, name + phase + JSON.stringify(github))
   }
+})
+
+test('the build workflow names a rebuild by its release intent; nothing else can carry that name', async () => {
+  const image = yaml.load(await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8'))
+  assert.deepEqual(image.on.workflow_dispatch.inputs.release, { description: image.on.workflow_dispatch.inputs.release.description,
+    type: 'choice', options: ['staging', 'production'], default: 'staging', required: false })
+  const name = image['run-name'].replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+  const title = (github, inputs = {}) => evaluate(name, { github, inputs })
+  const dispatch = { event_name: 'workflow_dispatch' }
+  assert.equal(title(dispatch, { overlay_sha: '', release: 'production' }), 'Release main to production')
+  assert.equal(title(dispatch, { overlay_sha: '', release: 'staging' }), 'Rebuild main')
+  assert.equal(title(dispatch, { overlay_sha: 'a'.repeat(40), release: 'production' }), 'Publish API image')
+  assert.equal(title({ event_name: 'push', event: { head_commit: { message: 'Release main to production' } } }), 'Release main to production',
+    'a push may carry any title: only a dispatch is read as intent (rebuild-provenance.mjs)')
+  assert.equal(title({ event_name: 'pull_request', event: { pull_request: { title: 'feat: x' } } }), 'feat: x')
 })

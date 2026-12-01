@@ -8,7 +8,7 @@ import { validateHistoricalReleaseManifest, validateReleaseManifest } from './se
 import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId, publicRepositoryId } from '../cloudflare-source.mjs'
 import { checkedReleasePolicy, committedPromoters, isPromoter, policyFromContents, POLICY_PATH, requireCommittedPromoters, requirePromoters } from './release-policy.mjs'
 import { runReleaseChecks } from './release-checks.mjs'
-import { isRebuildDispatcher, isReleaseBot, rebuildDispatchers, RELEASE_BOT, trustedRebuildRun } from './rebuild-provenance.mjs'
+import { isRebuildDispatcher, isReleaseBot, productionReleaseRun, rebuildDispatchers, RELEASE_BOT, trustedRebuildRun } from './rebuild-provenance.mjs'
 
 const trustedActors = { owner: { id: '183887963', login: 'alexj11324' },
   mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' }, mergify: { id: '37929162', login: 'mergify[bot]' } }
@@ -464,8 +464,12 @@ export async function selectPipeline({ env = process.env, api = github } = {}) {
   }
   for (const value of Object.values(variables)) assert.ok(!/[\r\n]/.test(value), 'pipeline_env_value_invalid')
   await appendFile(env.GITHUB_ENV, Object.entries(variables).map(([key, value]) => `${key}=${value}\n`).join(''))
+  // One-button release (decision 2026-12-01-1500): the staging job's production switch also opens for a promoter's
+  // `Release main to production` rebuild. The production job re-checks it against the private promoters.
+  const intent = env.GITHUB_EVENT_NAME === 'workflow_run' && productionReleaseRun(selected.run) ? 'production' : 'staging'
   const output = { status: 'selected', source: selected.manifest.sourceCommit, operations: cloud.object.sha, report,
-    releaseRun: selected.origin.runId, releaseAttempt: selected.origin.runAttempt, releaseArtifact: selected.origin.artifactId }
+    releaseRun: selected.origin.runId, releaseAttempt: selected.origin.runAttempt, releaseArtifact: selected.origin.artifactId,
+    'release-intent': intent }
   return output
 }
 
@@ -613,7 +617,9 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
     operations = env.INPUT_OPERATIONS_SOURCE
     // The same file the staging job's switch read, at the operations commit this run deploys.
     try { policy = await readProductionPolicy(api, operations) } catch (cause) { throw new Error('pipeline_policy_unreadable', { cause }) }
-    assert.equal(policy.autoProduction, true, 'pipeline_auto_production_disabled')
+    // A promoter's one-button release (decision 2026-12-01-1500) stands in for the switch, checked against the
+    // private promoters at this operations commit; every gate below still applies.
+    assert.ok(policy.autoProduction === true || productionReleaseRun(selected.run, policy.promoters), 'pipeline_auto_production_disabled')
   }
   assert.deepEqual(stage.files['release-manifest.json'], selected.manifest, 'pipeline_stage_manifest_mismatch')
   assert.equal(stage.files['pipeline-summary.json']?.status, 'passed', 'pipeline_stage_incomplete')
