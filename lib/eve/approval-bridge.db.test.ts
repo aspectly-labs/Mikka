@@ -262,10 +262,17 @@ test('product writes run without approval: one durable replay record and the exi
         }
       }
       const entryGuard = async (_tx: unknown, signal: AbortSignal) => ({ signal, check: async () => {}, close: async () => {} })
+      let beforeReadback: (() => Promise<void>) | undefined
       const fakeRuntime = {
-        operations: (action: 'append_notion_paragraph' | 'send_slack_message' | 'cancel_calendar_event', context: WriteRequestContext = {}) => createApprovedWrites(appPool, fakeProvider(action), action, {
-          ...context, guard: context.guard ?? entryGuard, readbackAuthority: async () => ({ guard: entryGuard }),
-        }),
+        operations: (action: 'append_notion_paragraph' | 'send_slack_message' | 'cancel_calendar_event', context: WriteRequestContext = {}) => {
+          const service = createApprovedWrites(appPool, fakeProvider(action), action, {
+            ...context, guard: context.guard ?? entryGuard, readbackAuthority: async () => ({ guard: entryGuard }),
+          })
+          return { ...service, async readback(ownerId: string, actionId: string) {
+            await beforeReadback?.()
+            return service.readback(ownerId, actionId)
+          } }
+        },
       }
       const runtimeMock = mock.module(new URL('../operations/write-runtime.ts', import.meta.url).href, { namedExports: {
         personalWriteCallIntent,
@@ -294,6 +301,7 @@ test('product writes run without approval: one durable replay record and the exi
         })
 
         const actions = ['append_notion_paragraph', 'send_slack_message', 'cancel_calendar_event'] as const
+        const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [...actions] }
         const cases = ['no-receipt', 'ambiguous-intent', 'tampered-binding', 'no-readback'] as const
         const branches = ['E1-executing', 'E2-done-unknown'] as const
         const actionInput = (action: typeof actions[number]) => action === 'append_notion_paragraph'
@@ -303,33 +311,36 @@ test('product writes run without approval: one durable replay record and the exi
             : { event_id: `matrix-${randomUUID()}`, send_updates: 'none' as const }
         for (const branch of branches) for (const action of actions) for (const scenario of cases) {
           await matrix.test(`${branch} × ${action} × ${scenario}`, async () => {
+            beforeReadback = undefined
             providerCounts.set(action, { sends: 0, lookups: 0 })
             const runId = randomUUID(), callId = `matrix-${branch}-${action}-${scenario}-${runId}`
             const sessionId = `matrix-session-${runId}`, turnId = `matrix-turn-${action}-${scenario}`
             const input = actionInput(action), context = { target: action }
-            const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
             const execution = await entryStore.beginExecution(entryScope, `${sessionId}:${turnId}:0`, 'matrix fixture', { harness: 'ai_sdk', model: 'mikka-planning' }, definition)
             await registerSession(entryScope, sessionId)
             const call: ApprovalCall = { ...entryScope, sessionId, turnId, callId, executionId: execution.id, name: action, input }
             const intentKey = personalWriteCallIntent(execution.id, callId)
             const binding = writeBindingSchema.parse({ provider: `matrix-${action}`, accountId: `account-${action}`, version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context), run: { runId: execution.id, botId: entryBot, workspaceId: entryWorkspace, policyVersion: 'direct', decision: 'allow' } })
             const native = { ownerId: entryOwner, botId: entryBot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
-            const rowId = randomUUID()
+            let actionId: string = randomUUID()
             const insertPending = async (id: string, key = intentKey, rowBinding = binding) => appPool.query('INSERT INTO pending_actions (id,"userId",action,input,"intentKey","operationBinding",context,status) VALUES ($1,$2,$3,$4,$5,$6,$7,\'running\')', [id, entryOwner, action, input, key, rowBinding, context])
             if (scenario === 'ambiguous-intent') {
-              await insertPending(rowId); await insertPending(randomUUID(), intentKey.toUpperCase())
-            } else if (scenario === 'tampered-binding') await insertPending(rowId, intentKey, { ...binding, accountId: `tampered-${action}` })
+              await insertPending(actionId); await insertPending(randomUUID(), intentKey.toUpperCase())
+            } else if (scenario === 'tampered-binding') await insertPending(actionId, intentKey, { ...binding, accountId: `tampered-${action}` })
             else if (scenario === 'no-readback') {
-              const service = fakeRuntime.operations(action, { modelRun: { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, runId: execution.id }, guard: async (_tx, signal) => ({ signal, check: async () => {}, close: async () => {} }), readbackAuthority: async () => ({}) })
+              const service = fakeRuntime.operations(action, { modelRun: { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, runId: execution.id }, guard: entryGuard })
               const first = await service.writeFromRun(input, intentKey) as { actionId: string; error: string }
               assert.equal(first.error, 'operationUncertain')
               const inserted = (await appPool.query('SELECT id,"operationBinding" FROM pending_actions WHERE "intentKey"=$1', [intentKey])).rows[0]
               assert.equal(inserted.id, first.actionId)
+              actionId = first.actionId
+              // Admit execute with an active turn, then settle it before readback can consult the provider.
+              beforeReadback = async () => {
+                const finish = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', headers: { authorization: internalEveAuthorization(entryScope) }, body: JSON.stringify({ operation: 'finish', sessionId, turnId, outcome: 'failed' }) }))
+                assert.equal(finish.status, 200)
+                assert.deepEqual(await finish.json(), { status: 'accepted' })
+              }
             }
-            const finish = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', { method: 'POST', headers: { authorization: internalEveAuthorization(entryScope) }, body: JSON.stringify({ operation: 'finish', sessionId, turnId, outcome: 'failed' }) }))
-            assert.equal(finish.status, 200)
-            assert.deepEqual(await finish.json(), { status: 'accepted' })
-            const actionId = scenario === 'no-receipt' ? randomUUID() : rowId
             const output = { status: 'running', error: 'operationUncertain', actionId }
             const record: ApprovalRecord = { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: branch === 'E1-executing' ? 'executing' : 'done', ...(branch === 'E2-done-unknown' || scenario !== 'no-receipt' ? { output } : {}) }
             const key = digest([entryOwner, sessionId, turnId, callId])
@@ -339,7 +350,7 @@ test('product writes run without approval: one durable replay record and the exi
             assert.equal(response.status, 200)
             const body = await response.json() as { output?: Record<string, unknown> }
             assert.equal(body.output?.error, 'operationUncertain')
-            if (branch === 'E2-done-unknown') assert.equal(body.output?.actionId, actionId)
+            if (branch === 'E2-done-unknown' || scenario === 'no-readback') assert.equal(body.output?.actionId, actionId)
             if (scenario === 'no-readback') {
               assert.deepEqual(providerCounts.get(action), { sends: 1, lookups: 1 }, 'readback performs one provider lookup and never resends the write')
               assert.equal((await appPool.query('SELECT status FROM operation_ledger WHERE "operationId"=$1', [actionId])).rows[0].status, 'executing')
@@ -433,7 +444,7 @@ test('product writes run without approval: one durable replay record and the exi
         const binding = writeBindingSchema.parse({ provider: provider.name, accountId: 'e3-account', version: 'v1', payloadDigest: snapshotDigest(input), contextDigest: snapshotDigest(context),
           run: { runId: execution.id, botId: entryBot, workspaceId: entryWorkspace, policyVersion: 'direct', decision: 'allow' } })
         const native = { ownerId: entryOwner, botId: entryBot, action, input, accountId: binding.accountId, version: binding.version, context, policy: binding }
-        const first = await fakeRuntime.operations(action, { modelRun: { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, runId: execution.id }, guard, readbackAuthority: async () => ({ guard }) }).writeFromRun(input, intentKey) as { actionId: string; error: string }
+        const first = await fakeRuntime.operations(action, { modelRun: { ownerId: entryOwner, botId: entryBot, workspaceId: entryWorkspace, runId: execution.id }, guard }).writeFromRun(input, intentKey) as { actionId: string; error: string }
         assert.equal(first.error, 'operationUncertain')
         assert.equal(sends, 1)
         await eveApprovalStore(appPool, entryOwner, entryBot).prepare(digest([entryOwner, sessionId, turnId, callId]), { callDigest: digest(call), planDigest: digest(['allow', native]), decision: 'allow', status: 'done', output: { status: 'running', error: 'operationUncertain', actionId: first.actionId } })
