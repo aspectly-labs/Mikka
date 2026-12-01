@@ -33,7 +33,7 @@ on:
         type: string
         required: true
       release_run:
-        description: Successful main build run for an emergency pipeline-stage replay
+        description: pipeline-stage only. Empty stages the CI build of the dispatched main commit (promotable); a run ID replays that build
         type: string
         required: false
       pipeline_run:
