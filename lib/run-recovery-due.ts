@@ -62,8 +62,8 @@ export const RUN_RECOVERY_DUE_SQL = `
     UNION ALL SELECT min(${THREAD_MACHINE_DUE_AT_SQL}), 'taskMachines'
       FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
       LEFT JOIN issues i ON i.id=m."issueId"
-    -- retrySandboxKills: a kill that did not go through is tried again each minute.
-    UNION ALL SELECT min(coalesce("lastAttemptAt", "createdAt") + interval '${RECHECK}'), 'sandboxKills' FROM sandbox_kill_retries
+    -- retrySandboxKills: a kill that did not go through is tried again when its wait is over, a minute for an older row.
+    UNION ALL SELECT min(coalesce("nextAttemptAt", coalesce("lastAttemptAt", "createdAt") + interval '${RECHECK}')), 'sandboxKills' FROM sandbox_kill_retries
     -- resumePendingGroupTurns: queued or orphaned turns at the minute cadence, a pending judgment at its retry time.
     UNION ALL SELECT min(CASE WHEN status IN ('queued','running') THEN least("createdAt" + interval '${RECHECK}', now() + interval '${RECHECK}')
         ELSE "nextDecisionAt" END), 'groupTurns'

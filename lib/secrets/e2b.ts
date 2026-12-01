@@ -129,9 +129,19 @@ export async function recordE2BKeyError(userId: string, code: (typeof E2B_KEY_ER
 export async function getUserE2BApiKey(userId: string, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<string> {
   if (!byoE2BKeyEnabled(env)) throw new E2BKeyError('e2b_unavailable', 'Personal E2B keys are disabled on Cloud')
   await adoptWorkspaceKey(userId, env)
+  return (await openUserE2BKey(userId, env)).apiKey
+}
+
+/**
+ * The person's stored key, without the Cloud gate above. Only for shutting down
+ * a sandbox this key created when its workspace is deleted
+ * (lib/secrets/e2b-resource.ts e2bTeardownAccount): Cloud uses no personal key
+ * for anything else. keyId names the key, never any part of it.
+ */
+export async function openUserE2BKey(userId: string, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ apiKey: string; keyId: string }> {
   const [row] = await guardSecretsDb(() => db.select().from(userE2bKeys).where(eq(userE2bKeys.userId, userId)))
   if (!row) throw new E2BKeyError('e2b_key_missing')
-  try { return openSecret(row, userE2bKeyAad(userId), env) } catch (error) {
+  try { return { apiKey: openSecret(row, userE2bKeyAad(userId), env), keyId: `personal:${userId}:v${row.keyVersion}` } } catch (error) {
     if (error instanceof SecretsKeyMissingError) throw Object.assign(new E2BKeyError('e2b_unavailable', 'secrets key missing'), { cause: error })
     // Moved/tampered row or rotated key: never surface the raw crypto Error.
     logSecretFailure('e2b_unavailable', userId)

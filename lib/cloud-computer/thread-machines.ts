@@ -358,7 +358,14 @@ export const threadMachineProvider = {
     if (isOfficialE2BTemplate(snapshotId)) await cloudStartupSpan('cloud.sandbox.bootstrap', attributes, () => bootstrapOfficialInstance(sandbox, snapshotId))
     return sandbox
   },
-  kill: async (sandboxId: string, ownerId: string) => { await Sandbox.kill(sandboxId, await options(ownerId, sandboxId)) },
+  /** `teardown`: the workspace is being deleted, so the sandbox may be shut down on the key that created it (e2bTeardownAccount); returns that key's name. */
+  kill: async (sandboxId: string, ownerId: string, use: { teardown?: boolean } = {}): Promise<string | void> => {
+    if (!use.teardown) { await Sandbox.kill(sandboxId, await options(ownerId, sandboxId)); return }
+    const { e2bTeardownAccount } = await import('@/lib/secrets/e2b-resource')
+    const account = await e2bTeardownAccount(ownerId, 'sandbox', sandboxId)
+    await Sandbox.kill(sandboxId, { apiKey: account.apiKey, proxy: readEnv('HTTPS_PROXY') ?? readEnv('https_proxy') })
+    return account.keyId
+  },
 }
 
 /**

@@ -1,6 +1,6 @@
 import 'server-only'
 import { bindE2BResource, e2bResourceAccount } from '@/lib/secrets/e2b-resource'
-import { isExternalE2BResource } from './e2b-external-custody'
+import { isExternalE2BResource, logExternalSandboxLeft } from './e2b-external-custody'
 import type { Pool } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { observePoolCommits } from '@/lib/db/commit-effects'
@@ -16,7 +16,7 @@ export interface AccountCloudProvider {
 /** Retire resources managed by this installation during owner deletion. */
 const ownerProvider = (ownerId: string): AccountCloudProvider => ({
   async kill(_workspaceId, sandboxId) {
-    if (await isExternalE2BResource(ownerId, 'sandbox', sandboxId)) return
+    if (await isExternalE2BResource(ownerId, 'sandbox', sandboxId)) { logExternalSandboxLeft(ownerId, sandboxId); return }
     const { Sandbox } = await import('e2b')
     await Sandbox.kill(sandboxId, { apiKey: (await e2bResourceAccount(ownerId, 'sandbox', sandboxId)).apiKey, requestTimeoutMs: 20_000 })
   },
