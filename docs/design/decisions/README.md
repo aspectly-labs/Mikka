@@ -21,7 +21,7 @@ Every dated ADR (`20*.md`) carries a canonical status line within its first 15 l
 
 ## Inventory summary
 
-All `220` dated decision records here carry verified `Status:` headers (`155` Accepted, `13` Superseded, `52` Superseded in part). UI-only records are listed in `mikka-hosted-ui/docs/design/decisions/README.md`.
+All `221` dated decision records here carry verified `Status:` headers (`156` Accepted, `13` Superseded, `52` Superseded in part). UI-only records are listed in `mikka-hosted-ui/docs/design/decisions/README.md`.
 
 ### Key active architectural decisions
 
