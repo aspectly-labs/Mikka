@@ -1661,6 +1661,39 @@ test('a promoter recovers a production promotion whose services were all restore
     { runId: '150', runAttempt: '1' })
 })
 
+test('a promoter recovers a production promotion that failed at its migrations and deployed nothing', async t => {
+  // As run 46566324966: one migration committed, the next failed, no service was written, so no rollback ran.
+  const atMigrations = { failedStep: 'migrations', rollback: undefined, verification: undefined }
+  const f = await productionRecovery(t, { summary: atMigrations })
+  assert.throws(() => baselineOrigin(f.summary, 'production'), /pipeline_previous_release_requires_recovery/)
+  const result = await selectPromotion({ env: f.env, api: f.api, npmLatest: async () => assert.fail('recovery promotes nothing') })
+  assert.equal(result.status, 'selected')
+  const variables = Object.fromEntries((await f.read()).trim().split('\n').map(line => line.split('=')))
+  assert.equal(variables.MIKKA_PRODUCTION_RELEASE_RUN_ID, '90')
+  assert.deepEqual(JSON.parse(await readFile(variables.MIKKA_ROLLBACK_RECEIPT, 'utf8')), JSON.parse(JSON.stringify(f.summary)))
+  // Its passed recovery restored nothing and makes the baseline current again.
+  const recovered = { ...f.summary, rollback: { status: 'passed', services: [] }, deployment: { runId: '210', runAttempt: '1' },
+    recovers: { runId: '160', runAttempt: '1' } }
+  assert.deepEqual(baselineOrigin(recovered, 'production'), recovered.previousOrigin)
+  // A failed recovery of it keeps the empty restored list and is named the same way.
+  const again = await productionRecovery(t, { summary: { ...atMigrations, recovers: { runId: '150', runAttempt: '1' },
+    rollback: { status: 'failed', services: [], failure: { status: 'fail', smoke: { status: 'fail', results: [] } } } } })
+  assert.equal((await selectPromotion({ env: again.env, api: again.api })).status, 'selected')
+  // Anything restored, or no rollback after a later step, is not this case.
+  for (const [summary, code] of [
+    [{ ...atMigrations, rollback: { status: 'failed', services: [...serviceNames] } }, /pipeline_recovery_restore_incomplete/],
+    [{ ...atMigrations, rollback: { status: 'passed', services: [] } }, /pipeline_recovery_not_required/],
+    [{ ...atMigrations, productionPromoted: true }, /pipeline_recovery_not_required/],
+    [{ failedStep: 'api', rollback: undefined }, /pipeline_recovery_not_required/],
+    // A pre-write failure changed nothing: it is not a production writer to name.
+    [{ failedStep: 'existing-resources', rollback: undefined }, /pipeline_requested_release_missing/],
+  ]) {
+    const refused = await productionRecovery(t, { summary })
+    await assert.rejects(selectPromotion({ env: refused.env, api: refused.api }), code, JSON.stringify(summary))
+    assert.equal(await refused.read(), '')
+  }
+})
+
 test('production recovery refuses other actors, a superseded or unfinished run, and any incomplete restoration', async t => {
   const untrusted = async () => assert.fail('An untrusted dispatch must not read GitHub')
   for (const [env, code] of [
