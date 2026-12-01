@@ -772,8 +772,6 @@ jobs:
     if: always() && !cancelled() && github.event_name == 'workflow_run' && needs.pipeline.outputs.release-intent == 'production'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
