@@ -120,6 +120,164 @@ test('minute-cron provider fallback never requires Vercel privileges or invents 
   assert.equal(payload.batch[0].properties.latest_hour_bytes,undefined)
 })
 
+test('billing rollover keeps a fresh heartbeat while the new period is pending', async () => {
+  const midnight = '2026-12-01T00:00:00Z'
+  const raw = usage(4072707)
+  const [closed] = raw.projects[0].periods
+  closed.period_end = midnight
+  closed.consumption[0].timeframe_start = '2026-11-30T23:00:00Z'
+  closed.consumption[0].timeframe_end = midnight
+  const queries = []
+  const collect = (at) => run({
+    now: Date.parse(at),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const granularity = new URL(url).searchParams.get('granularity')
+      queries.push(granularity)
+      return granularity === 'daily' ? new Response(null, { status: 400 }) : Response.json(raw)
+    },
+  })
+  const pending = await collect('2026-12-01T00:35:00Z')
+  assert.deepEqual(queries, ['hourly'])
+  assert.equal(pending.status, 'ok')
+  let properties
+  await publish(pending, 'public-ingestion-key', async (_url, options) => {
+    properties = JSON.parse(options.body).batch[0].properties
+    return Response.json({})
+  })
+  assert.equal(properties.collection_healthy, 1)
+  assert.equal(properties.provider_healthy, 1)
+  assert.equal(properties.billing_period_pending, 1)
+  assert.equal(properties.latest_hour_bytes, 4072707)
+  assert.equal(properties.latest_hour_end, '2026-12-01T00:00:00.000Z')
+  for (const key of ['daily_budget_ratio', 'monthly_budget_ratio', 'today_bytes', 'period_bytes']) {
+    assert.equal(properties[key], undefined)
+  }
+
+  const late = await collect('2026-12-01T03:00:01Z')
+  assert.equal(late.status, 'insufficient')
+  closed.consumption[0].timeframe_start = '2026-11-30T20:00:00Z'
+  closed.consumption[0].timeframe_end = '2026-11-30T21:00:00Z'
+  const stale = await collect('2026-12-01T00:35:00Z')
+  assert.deepEqual(stale.reasons, ['neon_usage_stale'])
+  raw.projects[0].periods.push({
+    period_start: midnight,
+    period_plan: 'launch',
+    consumption: [],
+  })
+  const empty = await collect('2026-12-01T00:35:00Z')
+  assert.deepEqual(empty.reasons, ['neon_usage_stale'])
+  raw.projects[0].periods[1].consumption.push({
+    timeframe_start: midnight,
+    timeframe_end: '2026-12-01T01:00:00Z',
+    metrics: [{ metric_name: 'public_network_transfer_bytes', value: 19 }],
+  })
+  const current = await collect('2026-12-01T01:30:00Z')
+  assert.equal(current.status, 'ok')
+  assert.equal(current.neon.periodBytes, 19)
+  assert.equal(current.neon.todayBytes, 19)
+  assert.deepEqual(queries, Array(5).fill('hourly'))
+})
+
+test('billing totals include completed days once after rollover', async () => {
+  const periodStart = '2026-12-01T00:00:00Z'
+  const dayStart = '2026-12-02T00:00:00Z'
+  const bucket = (timeframe_start, timeframe_end, value) => ({
+    timeframe_start, timeframe_end,
+    metrics: [{ metric_name: 'public_network_transfer_bytes', value }],
+  })
+  const queries = []
+  const collectedAt = '2026-12-02T01:30:00.000Z'
+  const report = await run({
+    now: Date.parse(collectedAt),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const query = new URL(url).searchParams
+      const granularity = query.get('granularity')
+      queries.push({ granularity, from: query.get('from'), to: query.get('to') })
+      const consumption = granularity === 'daily' ? [bucket(periodStart, dayStart, 100)] : [
+        bucket('2026-12-01T23:00:00Z', dayStart, 40),
+        bucket(dayStart, '2026-12-02T01:00:00Z', 19),
+      ]
+      return Response.json({ projects: [{ project_id: NEON_PROJECT, periods: [
+        { period_start: periodStart, period_plan: 'launch', consumption },
+      ] }] })
+    },
+  })
+  assert.deepEqual(queries, [
+    { granularity: 'hourly', from: '2026-12-01T01:30:00.000Z', to: collectedAt },
+    { granularity: 'daily', from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' },
+  ])
+  assert.equal(report.status, 'ok')
+  assert.equal(report.neon.todayBytes, 19)
+  assert.equal(report.neon.periodBytes, 119)
+})
+
+test('required daily Neon usage failure publishes an unhealthy snapshot without budget totals', async () => {
+  const hourly = usage(19)
+  const [period] = hourly.projects[0].periods
+  period.period_start = '2026-12-01T00:00:00Z'
+  period.consumption[0].timeframe_start = '2026-12-02T06:00:00Z'
+  period.consumption[0].timeframe_end = '2026-12-02T07:00:00Z'
+  const report = await run({
+    now: Date.parse('2026-12-02T07:35:00Z'),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => new URL(url).searchParams.get('granularity') === 'daily'
+      ? new Response(null, { status: 503 })
+      : Response.json(hourly),
+  })
+  assert.equal(report.status, 'insufficient')
+  assert.deepEqual(report.reasons, ['neon_usage_unavailable'])
+  assert.equal(report.neon, undefined)
+  let properties
+  await publish(report, 'public-ingestion-key', async (_url, options) => {
+    properties = JSON.parse(options.body).batch[0].properties
+    return Response.json({})
+  })
+  assert.equal(properties.collection_healthy, 0)
+  assert.equal(properties.provider_healthy, 0)
+  assert.equal(properties.period_bytes, undefined)
+  assert.equal(properties.monthly_budget_ratio, undefined)
+})
+
+test('daily Neon usage includes the first partial day of a period spanning two months', async () => {
+  const periodStart = '2026-11-30T10:00:00Z'
+  const rawWithBucket = (start, end, bytes) => {
+    const raw = usage(bytes)
+    const [period] = raw.projects[0].periods
+    period.period_start = periodStart
+    period.consumption[0].timeframe_start = start
+    period.consumption[0].timeframe_end = end
+    return raw
+  }
+  const dayStart = '2026-12-01T00:00:00.000Z'
+  let dailyRange
+  const report = await run({
+    now: Date.parse('2026-12-01T06:35:00Z'),
+    providerOnly: true,
+    neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const query = new URL(url).searchParams
+      if (query.get('granularity') === 'hourly') {
+        return Response.json(rawWithBucket('2026-12-01T05:00:00Z', '2026-12-01T06:00:00Z', 19))
+      }
+      const from = query.get('from'), to = query.get('to')
+      dailyRange = { from, to }
+      const roundedEnd = new Date(to).setUTCHours(0, 0, 0, 0)
+      if (Date.parse(from) >= roundedEnd) return new Response(null, { status: 400 })
+      return Response.json(rawWithBucket('2026-11-30T00:00:00Z', dayStart, 100))
+    },
+  })
+  assert.deepEqual(report.reasons, [])
+  assert.deepEqual(dailyRange, { from: '2026-11-30T00:00:00.000Z', to: dayStart })
+  assert.equal(report.status, 'ok')
+  assert.equal(report.neon.todayBytes, 19)
+  assert.equal(report.neon.periodBytes, 119)
+})
+
 test('large-result census and random small samples retain separate inclusion weights',()=>{
   const common={msg:'db_sample',timestamp:new Date(now-1000).toISOString(),statement:'abc123def456',route:'/actions/coordinator/poll',rows:1}
   const events=[{deploymentId:'dpl_test',environment:'production',message:[
