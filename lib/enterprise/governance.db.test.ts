@@ -18,6 +18,7 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
   t.after(() => { if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition })
   const pool = new Pool({ connectionString: target, max: 4 })
   const org = await import('../governance/organizations')
+  const { readOrganizationDirectory } = await import('../governance/organization-directory-read')
   const { workspaceDb, workspacePool } = await import('../workspace-db')
   const { pool: appPool } = await import('../db')
   const { requireWorkspace } = await import('../workspace-access')
@@ -46,6 +47,38 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
     await pool.query('insert into mikka_workspaces (id,"userId",name,kind) values ($1,$2,\'Workspace ACL fixture\',\'team\')', [id, owner.id])
     for (const [user, role] of [[owner, 'admin'], [member, 'member']] as const) await pool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role) values ($1,$2,$3,$4,$5)', [id, user.id, user.name, user.email, role])
   }
+  await t.test('aborting the organization directory read stops the waiting SQL before the holder releases', async () => {
+    const holder = await pool.connect()
+    const controller = new AbortController()
+    let pending: Promise<{ error?: unknown }> | undefined
+    try {
+      await holder.query('BEGIN')
+      await holder.query('LOCK TABLE mikka_organizations IN ACCESS EXCLUSIVE MODE')
+      const { rows: [{ pid }] } = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      const waiting = async () => (await pool.query<{ pid: number }>(
+        "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE 'select%from%\"mikka_organizations\"%'",
+        [pid])).rows[0]
+      pending = readOrganizationDirectory({ signal: controller.signal, deadline: Date.now() + 8000 },
+        db => org.listOrganizations(owner.id, undefined, db))
+        .then(() => ({}), error => ({ error }))
+      let blocked = await waiting()
+      for (let attempt = 0; !blocked && attempt < 100; attempt++) {
+        await delay(20)
+        blocked = await waiting()
+      }
+      assert.ok(blocked, 'fixture observed the membership SELECT waiting on its holder')
+      controller.abort()
+      const result = await Promise.race([pending, delay(1500).then(() => assert.fail('directory read did not abort'))])
+      assert.equal((result.error as Error | undefined)?.name, 'AbortError')
+      assert.equal(await waiting(), undefined)
+      assert.equal((await holder.query('SELECT 1 AS held')).rows[0].held, 1)
+    } finally {
+      controller.abort()
+      try { await holder.query('ROLLBACK') } finally { holder.release() }
+      if (pending) await pending
+    }
+  })
+
   await t.test('the Organization creation receipt and active directory use the stored lifecycle dates', async t => {
     const created = await org.createOrganization(owner, { name: 'Directory dates' })
     t.after(async () => { await pool.query('delete from mikka_organizations where id=$1', [created.id]) })

@@ -39,8 +39,8 @@ const organizationDirectoryFields = {
   updatedAt: organizations.updatedAt,
 }
 
-export async function listOrganizations(userId: string, organizationId?: string) {
-  return workspaceDb.select({ ...organizationDirectoryFields, role: organizationMembers.role }).from(organizations)
+export async function listOrganizations(userId: string, organizationId?: string, db: Pick<typeof workspaceDb, 'select'> = workspaceDb) {
+  return db.select({ ...organizationDirectoryFields, role: organizationMembers.role }).from(organizations)
     .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
     .where(and(eq(organizationMembers.userId, userId), eq(organizationMembers.status, 'active'), isNull(organizations.archivedAt),
       organizationId === undefined ? undefined : eq(organizations.id, organizationId))).orderBy(asc(organizations.createdAt))
@@ -55,8 +55,8 @@ export async function isWorkspaceBoundToOrganization(workspaceId: string): Promi
 }
 
 /** Only a current owner may see the retained name after archiving. */
-export async function listArchivedOrganizations(userId: string) {
-  return workspaceDb.select({ id: organizations.id, name: organizations.name }).from(organizations)
+export async function listArchivedOrganizations(userId: string, db: Pick<typeof workspaceDb, 'select'> = workspaceDb) {
+  return db.select({ id: organizations.id, name: organizations.name }).from(organizations)
     .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
     .where(and(eq(organizationMembers.userId, userId), eq(organizationMembers.status, 'active'),
       eq(organizationMembers.role, 'owner'), isNotNull(organizations.archivedAt)))
