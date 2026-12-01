@@ -9,14 +9,14 @@ import type { TaskThreadRun } from '@/lib/thread-dispatch'
 import type { OrderEntry } from '@/lib/model-order-plan'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACTION_ERROR_CODES, type ActionErrorCode } from '@/lib/action-result'
-import { addRunMessage } from '@/lib/agent-runs'
+import { addRunMessage, type AccountPeerMessageAdmission } from '@/lib/agent-runs'
 import { readRunChain } from '@/lib/run-chain'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { runChanged } from '@/lib/live/panels'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 
-type Source = Parameters<typeof addRunMessage>[2]
+type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
 const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERROR_CODES as readonly string[]).includes(code)
 
 /**
@@ -91,12 +91,13 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
  * thread gets it as a peer message (or a native steer); an ended thread
  * continues in the same thread. Peers cannot attach the owner's chat files.
  */
-export async function sendPeerThreadMessage(userId: string, runId: string, text: string, delivery?: 'steer'): Promise<{ runId: string; continued: boolean }> {
+export async function sendPeerThreadMessage(userId: string, runId: string, text: string, delivery?: 'steer',
+  peerAdmission?: AccountPeerMessageAdmission): Promise<{ runId: string; continued: boolean }> {
   const parsed = z.object({ runId: z.uuid(), text: z.string().trim().min(1).max(10_000) }).safeParse({ runId, text })
   if (!parsed.success || splitChatFiles(parsed.data.text).files.length) throw new ActionFailureError('messageRequired')
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
-  return continueThread(userId, parsed.data.text, 'peer', chain, undefined, delivery)
+  return continueThread(userId, parsed.data.text, 'peer', chain, undefined, delivery, undefined, undefined, peerAdmission)
 }
 
 /** Only the question that already existed when this owner submitted may be
@@ -208,9 +209,12 @@ async function attachMessageControl(userId: string, runId: string, eventId: stri
 }
 
 async function continueThread(userId: string, text: string, source: Source,
-  chain: NonNullable<Awaited<ReturnType<typeof readRunChain>>>, sourceEventId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl): Promise<{ runId: string; continued: boolean }> {
+  chain: NonNullable<Awaited<ReturnType<typeof readRunChain>>>, sourceEventId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl,
+  peerAdmission?: AccountPeerMessageAdmission): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
+  if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
+    const messageSource: Parameters<typeof addRunMessage>[2] = peerAdmission ? { source: 'peer', admission: peerAdmission } : source
     if (modelChoice) throw new ActionFailureError('threadCannotContinue')
     if (delivery === 'steer') {
       if (control?.kind === 'compact') throw new ActionFailureError('threadDeliveryUnavailable')
@@ -223,7 +227,7 @@ async function continueThread(userId: string, text: string, source: Source,
       if (run?.harness !== 'codex') throw new ActionFailureError('threadDeliveryUnavailable')
       const messageId = sourceEventId ?? (control ? crypto.randomUUID() : undefined)
       if (control && messageId) await attachMessageControl(userId, latest.runId, messageId, control)
-      await addRunMessage(userId, { runId: latest.runId, text }, source, messageId)
+      await addRunMessage(userId, { runId: latest.runId, text }, messageSource, messageId)
       return { runId: latest.runId, continued: false }
     }
     if (!control && (source === 'user' || (typeof source === 'object' && source.source === 'human')))
@@ -232,9 +236,10 @@ async function continueThread(userId: string, text: string, source: Source,
     if (delivery === 'interrupt') throw new ActionFailureError('threadDeliveryUnavailable')
     const messageId = sourceEventId ?? (control ? crypto.randomUUID() : undefined)
     if (control && messageId) await attachMessageControl(userId, latest.runId, messageId, control)
-    await addRunMessage(userId, { runId: latest.runId, text }, source, messageId)
+    await addRunMessage(userId, { runId: latest.runId, text }, messageSource, messageId)
     return { runId: latest.runId, continued: false }
   }
+  if (peerAdmission) throw new ActionFailureError('runNotActive')
   // An ended run that asked a Factory question is answered there, as before.
   const { rows: [question] } = await pool.query('SELECT 1 FROM factory_questions WHERE "originRunId"=$1 AND "userId"=$2 LIMIT 1', [latest.runId, userId])
   if (question) {

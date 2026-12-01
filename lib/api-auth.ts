@@ -1,6 +1,6 @@
 import 'server-only'
 import { auth as sessionAuth } from '@/lib/auth'
-import { tokenWorkspace } from '@/lib/tokens/principal'
+import { tokenRevision, tokenWorkspace } from '@/lib/tokens/principal'
 import { audienceAllows, type ApiAudience, type TokenScope } from '@/lib/tokens/format'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 
@@ -43,6 +43,7 @@ export async function getApiSession(options: { headers: Headers; query?: { disab
     import('@/lib/workspace-db'), import('@/lib/workspace-access'), import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm'),
   ])
   const enterprise: EnterprisePrincipal = { kind: 'pat', tokenId: principal.tokenId, workspaceId: principal.workspaceId }
+  Object.defineProperty(enterprise, tokenRevision, { value: principal[tokenRevision] })
   try { await workspaceDb.transaction(tx => requireWorkspace(tx, principal.workspaceId, principal.userId, false, enterprise)) }
   catch (error) { if (error instanceof WorkspaceError) return null; throw error }
   const [user] = await db.select().from(users).where(eq(users.id, principal.userId)).limit(1)
