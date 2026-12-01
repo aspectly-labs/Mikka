@@ -1,1 +1,6 @@
-Add the required PR acceptance declaration and record the local release regression coverage.
+Revision history for #3739:
+
+rev 2 (rebase) 2026-12-01 09:47 UTC — Add the required PR acceptance declaration and record the local release regression coverage.
+rev 1 (initial) 2026-12-01 09:47 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":3739,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"63fde66cf40695232ed8eff9631c48dfd2997928","timestamp_iso":"2026-12-01T09:47:35Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"63fde66cf40695232ed8eff9631c48dfd2997928","new_sha":"8e2a2e64fc3197245c992835d632b11b6ead3323","timestamp_iso":"2026-12-01T09:47:35Z","reason":"Add the required PR acceptance declaration and record the local release regression coverage.","replay_sha":null,"compare_url":"https://github.com/aspectly-labs/Mikka/compare/63fde66cf40695232ed8eff9631c48dfd2997928...8e2a2e64fc3197245c992835d632b11b6ead3323"}]} -->
