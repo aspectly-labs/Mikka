@@ -69,10 +69,29 @@ path with no demand from an untested idle path. Canary runs themselves enter
 the monitor's ordinary run counts; no synthetic demand-metric exclusion is
 added by this workflow. This check does not certify startup-latency targets.
 
-## Another environment's team admin
+## The smoke's own team
 
-By default the smoke accepts only a team whose active admin is the production
-policy identity. An environment with its own smoke identities (such as staging)
-passes `SMOKE_POLICY_ADMIN_EMAIL_SHA256`, the lowercase SHA-256 of its own
-admin's lowercased address; the address itself is never passed. How a hosted
-environment provisions those identities is in the private operations runbook.
+By default the API smoke (`scripts/ops/production-smoke.mjs`) depends on no
+shared team and no other person's account. Each run, as the smoke account, it
+makes a team named `Smoke run <tag>` through the normal `workspace.createWorkspace`
+action, selects it, reads its Coordinator and computer runtime list, then deletes
+it through the normal delete-team action (`workspace-settings.deleteWorkspace`) and
+returns to the account's own workspace. The team is deleted whether the checks
+passed or not; a team that cannot be deleted fails the run with
+`smoke_team_cleanup_failed`. (2026-12-01: a database cleanup removed the shared
+team's admin and every production deploy failed, so the deploy path no longer
+reads data a cleanup can remove.)
+
+The smoke account itself is the one fixed dependency, made once through normal
+sign-up and inbox verification. A database trigger
+(`drizzle/20261201012631_smoke_account_delete_guard.sql`) refuses deleting any
+`+mikka-smoke` account unless the transaction sets
+`mikka.smoke_account_retirement = 'allow'`.
+
+## Another environment's fixture team
+
+An environment that keeps its own smoke fixture team (such as staging) passes
+`SMOKE_POLICY_ADMIN_EMAIL_SHA256`, the lowercase SHA-256 of that team's admin's
+lowercased address; the address itself is never passed. The smoke then selects
+that team instead of making one. How a hosted environment provisions those
+identities is in the private operations runbook.

@@ -812,3 +812,26 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
     assert.ok(foreignKeys.includes('run_publications_runId_fkey')); assert.ok(foreignKeys.includes('run_publications_issueId_fkey'))
   })
 })
+
+dbTest('a production smoke account cannot be deleted by accident, only retired on purpose', async () => {
+  const { pool } = await load()
+  const insert = async (email: string) => {
+    const id = `smoke-guard-${randomUUID()}`
+    await pool.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values ($1,$2,$3,true,now(),now())', [id, 'Smoke guard', email])
+    return id
+  }
+  const smoke = await insert(`guard-${randomUUID().slice(0, 8)}+mikka-smoke-owner@example.invalid`)
+  await assert.rejects(pool.query('delete from "user" where id=$1', [smoke]), /smoke_account_protected/)
+  assert.equal((await pool.query('select count(*)::int n from "user" where id=$1', [smoke])).rows[0].n, 1)
+  // An ordinary account deletes as before.
+  const ordinary = await insert(`guard-${randomUUID().slice(0, 8)}@example.invalid`)
+  assert.equal((await pool.query('delete from "user" where id=$1', [ordinary])).rowCount, 1)
+  // Retirement is a deliberate, transaction-scoped opt-in.
+  const client = await pool.connect()
+  try {
+    await client.query('begin')
+    await client.query("set local mikka.smoke_account_retirement = 'allow'")
+    assert.equal((await client.query('delete from "user" where id=$1', [smoke])).rowCount, 1)
+    await client.query('commit')
+  } finally { client.release() }
+})
