@@ -1003,6 +1003,68 @@ test('historical Actions jobs GET retries once within its original request deadl
   })
 })
 
+test('historical public Actions job logs GET retries only HTTP 503 within the original deadline', async t => {
+  const path = 'alexj11324/Mikka/actions/jobs/133856853491/logs'
+  const requested = path + '?private-query#private-fragment'
+  const token = 'synthetic-github-read-fixture'
+
+  await t.test('observed transient 503 recovers the original logs bytes with the same signal', async t => {
+    const signals = []
+    t.mock.method(globalThis, 'fetch', async (url, { method, signal }) => {
+      assert.equal(new URL(url).pathname, '/repositories/1427517699/actions/jobs/133856853491/logs')
+      assert.equal(method, 'GET')
+      signals.push(signal)
+      return signals.length === 1 ? new Response('private response body', { status: 503 }) : new Response('verified fixture logs')
+    })
+    assert.deepEqual(await github(requested, { token, bytes: true }), Buffer.from('verified fixture logs'))
+    assert.equal(signals.length, 2)
+    assert.equal(signals[1], signals[0])
+  })
+
+  await t.test('a second refusal retains the terminal status and sanitized path', async t => {
+    let calls = 0
+    t.mock.method(globalThis, 'fetch', async () => {
+      const status = ++calls === 1 ? 503 : 403
+      return new Response('private response body', { status })
+    })
+    await assert.rejects(github(requested, { token, bytes: true }), error =>
+      selectionDiagnostic(error) === 'pipeline_github_request_rejected status=403 path=' + path)
+    assert.equal(calls, 2)
+  })
+
+  await t.test('an exhausted original deadline leaves the first 503 terminal', async t => {
+    const budget = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', ms => { assert.equal(ms, 60_000); return budget.signal })
+    let calls = 0
+    t.mock.method(globalThis, 'fetch', async () => {
+      calls++
+      budget.abort()
+      return new Response(null, { status: 503 })
+    })
+    await assert.rejects(github(path, { token }), { status: 503, path })
+    assert.equal(calls, 1)
+  })
+
+  await t.test('other failures, endpoints and writes never retry', async t => {
+    let calls = 0
+    let status = 500
+    const transport = new TypeError('synthetic connection failure')
+    t.mock.method(globalThis, 'fetch', async () => {
+      calls++
+      if (status === 0) throw transport
+      return new Response(null, { status })
+    })
+    for (status of [500, 502, 403]) await assert.rejects(github(path, { token }), { status })
+    status = 0
+    await assert.rejects(github(path, { token }), { cause: transport })
+    status = 503
+    await assert.rejects(github('alexj11324/mikka-cloud/actions/jobs/133856853491/logs', { token }), { status })
+    await assert.rejects(github('alexj11324/Mikka/actions/jobs/133856853491', { token }), { status })
+    await assert.rejects(github(path, { token, method: 'POST' }), { status })
+    assert.equal(calls, 7)
+  })
+})
+
 test('selection diagnostics drop untrusted metadata and preserve existing refusal codes', () => {
   const rejected = (status, path) => Object.assign(new Error('pipeline_github_request_rejected'), { status, path })
   for (const path of ['https://private.invalid/token', 'other/Mikka/actions/runs/1', 'alexj11324/Mikka/private\n::error::secret',

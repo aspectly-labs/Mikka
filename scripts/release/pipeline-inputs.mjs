@@ -130,8 +130,10 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
     : process.env.GH_TOKEN
   assert.ok(token, 'pipeline_github_identity_required')
   const requestPath = path.split(/[?#]/, 1)[0]
-  const retryJobs = method === 'GET' && repositoryId === publicRepositoryId
-    && /^actions\/runs\/\d+\/attempts\/\d+\/jobs$/.test(requestPath.slice(prefix.length))
+  const publicRead = method === 'GET' && repositoryId === publicRepositoryId
+  const endpoint = requestPath.slice(prefix.length)
+  const retryJobs = publicRead && /^actions\/runs\/\d+\/attempts\/\d+\/jobs$/.test(endpoint)
+  const retryJobLogs = publicRead && /^actions\/jobs\/\d+\/logs$/.test(endpoint)
   const signal = AbortSignal.timeout(60_000)
   for (let attempt = 0; ; attempt++) {
     let response
@@ -145,7 +147,9 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
       throw Object.assign(new Error('pipeline_github_request_failed', { cause: error }), { path: requestPath })
     }
     if (response.ok) return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
-    if (retryJobs && attempt === 0 && !signal.aborted && (response.status === 500 || response.status === 502)) continue
+    const retryStatus = (retryJobs && (response.status === 500 || response.status === 502))
+      || (retryJobLogs && response.status === 503)
+    if (retryStatus && attempt === 0 && !signal.aborted) continue
     throw Object.assign(new Error('pipeline_github_request_rejected'), { status: response.status, path: requestPath })
   }
 }
