@@ -32,7 +32,7 @@ test('the real sign-in shell declares shipped PNG, ICO and Apple icons', async (
     const content = await readFile(new URL(`../../../public${path}`, import.meta.url))
     return new Response(content, { headers: { 'content-type': path.endsWith('.png') ? 'image/png' : 'image/x-icon' } })
   }
-  const page = await release.fetch(request('/mikka/en/sign-in'), env)
+  const page = await release.fetch(request('/mikka/sign-in', { headers: { 'accept-language': 'en' } }), env)
   assert.equal(page.status, 200)
   assert.match(await page.text(), /<html lang="en"/)
   for (const path of icons) {
@@ -54,18 +54,20 @@ test('the real sign-in shell declares shipped PNG, ICO and Apple icons', async (
 
 test('official pages preserve localization, credential referrer policy, raw-index denial and GitHub setup', async () => {
   const env = services()
-  const localized = await release.fetch(request('/mikka/en/sign-in', { headers: { 'sec-fetch-dest': 'document' } }), env)
-  assert.match(await localized.text(), /lang="en"/)
+  const legacyPrefix = await release.fetch(request('/mikka/en/sign-in', { headers: { 'sec-fetch-dest': 'document' } }), env)
+  assert.equal(legacyPrefix.status, 307)
+  assert.equal(new URL(legacyPrefix.headers.get('location')).pathname, '/mikka/sign-in')
   // Two Set-Cookie headers survive the release Worker as two (phase 1 of the
   // locale cookie rename writes both names alike, i18n/locale-cookie.mjs).
-  assert.deepEqual(localized.headers.getSetCookie(), ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'])
+  assert.deepEqual(legacyPrefix.headers.getSetCookie(), ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'])
   const legacy = await release.fetch(request('/mikka/sign-in', { headers: { 'sec-fetch-dest': 'document', cookie: 'NEXT_LOCALE=en' } }), env)
-  assert.equal(new URL(legacy.headers.get('location')).pathname, '/mikka/en/sign-in', 'a choice stored under the old name is kept')
+  assert.equal(legacy.status, 200)
+  assert.match(await legacy.text(), /lang="en"/)
   assert.deepEqual(legacy.headers.getSetCookie(), ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'])
-  const current = await release.fetch(request('/mikka/en/sign-in', { headers: { 'sec-fetch-dest': 'document', cookie: 'mikka-locale=en; NEXT_LOCALE=en' } }), env)
+  const current = await release.fetch(request('/mikka/sign-in', { headers: { 'sec-fetch-dest': 'document', cookie: 'mikka-locale=en; NEXT_LOCALE=en' } }), env)
   assert.deepEqual(current.headers.getSetCookie(), [], 'a browser holding both cookies gets no Set-Cookie')
-  assert.equal(localized.headers.get('cache-control'), 'no-store')
-  assert.equal(localized.headers.get('permissions-policy'), 'camera=(), microphone=(self), geolocation=()')
+  assert.equal(legacy.headers.get('cache-control'), 'no-store')
+  assert.equal(legacy.headers.get('permissions-policy'), 'camera=(), microphone=(self), geolocation=()')
   assert.equal((await release.fetch(request('/mikka/device'), env)).headers.get('referrer-policy'), 'no-referrer')
   for (const path of ['/mikka/index.html', '/mikka/%69ndex.html', '/mikka/.vite/manifest.json', '/mikka/renderer-manifest.json', '/mikka/_headers', '/outside/logo.svg']) {
     assert.equal((await release.fetch(request(path), env)).status, 404)
@@ -110,7 +112,7 @@ test('gateway honors retained asset/API pins, uses current for version and navig
   assert.equal(await (await go('/mikka/api/rpc', { 'x-deployment-id': 'old' })).text(), 'OLD')
   assert.equal(await (await go('/mikka/assets/old.js?dpl=old')).text(), 'OLD')
   assert.equal(await (await go('/mikka/api/version?dpl=old', { 'x-deployment-id': 'old' })).text(), 'NEW')
-  assert.equal(await (await go('/mikka/en/sign-in?dpl=old')).text(), 'NEW')
+  assert.equal(await (await go('/mikka/sign-in?dpl=old')).text(), 'NEW')
   assert.equal((await go('/mikka/api/rpc', { 'x-deployment-id': 'retired' })).status, 409)
   assert.equal((await go('/mikka/assets/chunk.js?dpl=new&dpl=old')).status, 400)
   assert.equal((await go('/mikka/api/rpc?dpl=new', { 'x-deployment-id': 'old' })).status, 400)

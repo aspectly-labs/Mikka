@@ -5,14 +5,19 @@
  * Shared by Web and Desktop; the desktop window installs the same listener.
  */
 import { useMemo, useSyncExternalStore } from 'react'
+import { storedLocale } from '@/i18n/locale-cookie.mjs'
 import { BASE_PATH, withBasePath } from '@/lib/base-path'
 import { mobileTaskLocation } from '@/lib/web-connection/mobile-task-location'
 import { serverDocumentKind, serverPageKind } from '@/lib/server-pages'
+import { extractWorkspaceSlug } from '@/lib/workspace-slug'
 
 export type Locale = 'zh-CN' | 'en'
 export type Href = string | { pathname?: string; query?: Record<string, string | number | boolean | readonly string[] | null | undefined>; hash?: string }
 export const REFRESH_EVENT = 'mikka:desktop-refresh'
 const LOCATION_EVENT = 'mikka:desktop-location'
+const LOCALE_EVENT = 'mikka:locale'
+const LOCALE_STORAGE_KEY = 'mikka:locale'
+const windowLocales = new WeakMap<object, Locale>()
 let installed = false
 
 /** Next updates its hooks after history writes; the local router keeps that same
@@ -56,9 +61,100 @@ export function withoutBase(pathname: string) {
     : pathname
 }
 
-export function localeOf(pathname: string): Locale {
-  const path = withoutBase(pathname)
-  return path === '/en' || path.startsWith('/en/') ? 'en' : 'zh-CN'
+function readCookieLocale(): Locale | undefined {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return undefined
+  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return undefined
+  const raw = document.cookie
+  if (!raw) return undefined
+  const cookies = new Map<string, string>()
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=')
+    if (eq <= 0) continue
+    const name = part.slice(0, eq).trim()
+    const value = part.slice(eq + 1).trim()
+    try { cookies.set(name, decodeURIComponent(value)) } catch { /* ignore malformed */ }
+  }
+  return storedLocale(name => cookies.get(name))
+}
+
+function readStoredClientLocale(): Locale | undefined {
+  if (typeof window === 'undefined') return undefined
+  try {
+    const value = window.localStorage.getItem(LOCALE_STORAGE_KEY)
+    return value === 'en' || value === 'zh-CN' ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readNavigatorLocale(): Locale | undefined {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return undefined
+  const candidates = Array.isArray(navigator.languages) && navigator.languages.length > 0
+    ? navigator.languages
+    : navigator.language ? [navigator.language] : []
+  for (const raw of candidates) {
+    const tag = raw.trim().toLowerCase()
+    if (tag === 'en' || tag.startsWith('en-')) return 'en'
+    if (tag === 'zh' || tag.startsWith('zh-')) return 'zh-CN'
+  }
+  return undefined
+}
+
+/** Resolve the active client locale from explicit selection, cookie, localStorage,
+ * SSR `<html lang>`, or browser language preference. */
+export function getClientLocale(): Locale {
+  if (typeof window !== 'undefined') {
+    const explicit = windowLocales.get(window)
+    if (explicit) return explicit
+  }
+  const cookie = readCookieLocale()
+  if (cookie) return cookie
+  const stored = readStoredClientLocale()
+  if (stored) return stored
+  if (typeof document !== 'undefined') {
+    const lang = document.documentElement?.lang
+    if (lang === 'en' || lang === 'zh-CN') return lang
+  }
+  return readNavigatorLocale() ?? 'zh-CN'
+}
+
+/** Update the active client locale reactively (without changing the URL path). */
+export function setClientLocale(next: string): void {
+  if (next !== 'en' && next !== 'zh-CN') return
+  if (typeof window !== 'undefined') {
+    windowLocales.set(window, next)
+    try { window.localStorage.setItem(LOCALE_STORAGE_KEY, next) } catch { /* storage unavailable */ }
+  }
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = next
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(LOCALE_EVENT))
+  }
+}
+
+const subscribeLocale = (changed: () => void) => {
+  window.addEventListener(LOCALE_EVENT, changed)
+  window.addEventListener(LOCATION_EVENT, changed)
+  window.addEventListener('popstate', changed)
+  return () => {
+    window.removeEventListener(LOCALE_EVENT, changed)
+    window.removeEventListener(LOCATION_EVENT, changed)
+    window.removeEventListener('popstate', changed)
+  }
+}
+
+export function useClientLocale(): Locale {
+  return useSyncExternalStore(subscribeLocale, getClientLocale, () => 'zh-CN')
+}
+
+export function localeOf(pathname?: string): Locale {
+  if (pathname !== undefined) {
+    const path = withoutBase(pathname)
+    if (path === '/en' || path.startsWith('/en/')) return 'en'
+    if (path === '/zh-CN' || path.startsWith('/zh-CN/')) return 'zh-CN'
+  }
+  return getClientLocale()
 }
 
 export function withoutLocale(pathname: string) {
@@ -78,15 +174,14 @@ export function hrefString(href: Href): string {
   return `${href.pathname ?? '/'}${search ? `?${search}` : ''}${href.hash ? `#${href.hash.replace(/^#/, '')}` : ''}`
 }
 
-/** i18n's getPathname returns a locale path, leaving the base path to its caller. */
-export function localeHref(href: Href, locale: string): string {
+/** URLs no longer carry `/en` or `/zh-CN` prefixes: normalize any legacy prefix
+ * away while preserving query parameters, hash, and external URLs. */
+export function localeHref(href: Href, _locale?: string): string {
   const value = hrefString(href)
   if (!value.startsWith('/') || value.startsWith('//')) return value
   const url = new URL(value, 'https://desktop.invalid')
   const pathname = withoutLocale(url.pathname)
-  // API endpoints are never locale pages: /en/api/... reaches nothing.
-  if (pathname.startsWith('/api/')) return `${pathname}${url.search}${url.hash}`
-  return `${locale === 'en' ? '/en' : ''}${pathname === '/' ? '/' : pathname}${url.search}${url.hash}`
+  return `${pathname}${url.search}${url.hash}`
 }
 
 export function isOwnURL(url: URL) {
@@ -105,10 +200,12 @@ export function isClientRoute(url: URL) {
   const path = withoutLocale(url.pathname)
   return ['/', '/dashboard', '/devices', '/device', '/settings', '/settings/teams', '/settings/members', '/workspaces/new', '/sign-in', '/sign-up', '/forgot-password', '/reset-password', '/verify-email', '/oauth/consent'].includes(path)
     || /^\/(?:invite|organization-invite|a|w)\/[^/]+$/.test(path)
+    || extractWorkspaceSlug(path) !== null
 }
 
 export function navigate(href: Href, replace = false, options?: { scroll?: boolean; locale?: string }, localized = false) {
-  const value = localized ? localeHref(href, options?.locale ?? localeOf(window.location.pathname)) : hrefString(href)
+  if (options?.locale === 'en' || options?.locale === 'zh-CN') setClientLocale(options.locale)
+  const value = localized ? localeHref(href, options?.locale) : hrefString(href)
   const url = new URL(withBasePath(value), window.location.href)
   if (!isOwnURL(url)) {
     if (window.location.protocol === 'mikka:') void window.mikka?.app.openExternal(url.href)
