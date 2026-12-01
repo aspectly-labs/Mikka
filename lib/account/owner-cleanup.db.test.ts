@@ -108,7 +108,7 @@ test('account cleanup calls only owner-scoped adapters and retains unresolved ex
         [workspace.id, subject, operation, botSandbox])
       await database.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","filesystemSnapshotId","operationId",state)
         VALUES($1,$2,$3,$4,'codex',$5,$6,'paused')`, [runId, workspace.id, subject, threadSandbox, snapshot, threadOperation])
-      await database.query('INSERT INTO sandbox_kill_retries("sandboxId","ownerId") VALUES($1,$2)', [retrySandbox, subject])
+      await database.query(`INSERT INTO sandbox_kill_retries("sandboxId","ownerId","nextAttemptAt") VALUES($1,$2,now()+interval '1 hour')`, [retrySandbox, subject])
       await database.query(`INSERT INTO e2b_resource_accounts(kind,id,"ownerId",scope)
         SELECT kind,id,$1,'personal' FROM unnest($2::text[],$3::text[]) AS r(kind,id)`,
         [subject, ['sandbox','sandbox','sandbox','snapshot','operation','operation'],
