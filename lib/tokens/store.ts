@@ -7,6 +7,7 @@ import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 import { checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, isLegacyToken, LEGACY_SCOPE, legacyTokenInput, PAT_ACTIVE_LIMIT, PAT_SHAPE, publicTokenScopes, revokeTokenInput, rotateTokenInput, type ApiScope, type TokenScope } from './format'
 import { reviewSessionsRevoked } from '../coding-workspace/review-sessions'
+import { tokenRevision } from './principal'
 
 /** A token as listed. Never carries the hash or the plaintext. */
 export interface PersonalAccessTokenView {
@@ -171,10 +172,27 @@ export async function rotatePersonalAccessToken(userId: string, workspaceId: str
   return { ...view(row, now), token }
 }
 
-export interface TokenPrincipal { tokenId: string; userId: string; workspaceId: string; scopes: TokenScope[] }
+export interface TokenPrincipal {
+  tokenId: string
+  userId: string
+  workspaceId: string
+  scopes: TokenScope[]
+  [tokenRevision]: string
+}
 
-type PrincipalRow = { tokenId: string; userId: string; workspaceId: string; scopes: string[] }
-const principal = (row: PrincipalRow): TokenPrincipal => ({ ...row, scopes: row.scopes as TokenScope[] })
+type PrincipalRow = { tokenId: string; userId: string; workspaceId: string; scopes: string[]; tokenHash: string }
+const principalColumns = {
+  tokenId: personalAccessTokens.id,
+  userId: personalAccessTokens.userId,
+  workspaceId: personalAccessTokens.workspaceId,
+  scopes: personalAccessTokens.scopes,
+  tokenHash: personalAccessTokens.tokenHash,
+}
+
+function principal({ tokenHash, ...row }: PrincipalRow): TokenPrincipal {
+  const verified = { ...row, scopes: row.scopes as TokenScope[], [tokenRevision]: tokenHash }
+  return Object.defineProperty(verified, tokenRevision, { enumerable: false, writable: false })
+}
 
 /**
  * The owner of a valid token, or null (bad shape, unknown, revoked or expired).
@@ -191,10 +209,10 @@ export async function verifyPersonalAccessToken(token: string, now = new Date())
       sql`(${personalAccessTokens.expiresAt} is null or ${personalAccessTokens.expiresAt} > ${now})`,
       sql`(${personalAccessTokens.lastUsedAt} is null or ${personalAccessTokens.lastUsedAt} < ${now}::timestamptz - interval '1 minute')`,
     ))
-    .returning({ tokenId: personalAccessTokens.id, userId: personalAccessTokens.userId, workspaceId: personalAccessTokens.workspaceId, scopes: personalAccessTokens.scopes })
+    .returning(principalColumns)
   if (row) return principal(row)
   // Used within the last minute: still valid, just no write.
-  const [recent] = await db.select({ tokenId: personalAccessTokens.id, userId: personalAccessTokens.userId, workspaceId: personalAccessTokens.workspaceId, scopes: personalAccessTokens.scopes })
+  const [recent] = await db.select(principalColumns)
     .from(personalAccessTokens)
     .where(and(eq(personalAccessTokens.tokenHash, hashPersonalAccessToken(token)), isNull(personalAccessTokens.revokedAt),
       sql`(${personalAccessTokens.expiresAt} is null or ${personalAccessTokens.expiresAt} > ${now})`)).limit(1)

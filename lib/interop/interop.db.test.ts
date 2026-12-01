@@ -299,7 +299,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   })
 
   await t.test('/api/v1/grants: only the owner creates; an admin lists and revokes; subjects stay in the tenant', async () => {
-    const { createPersonalAccessToken } = await import('../tokens/store')
+    const { createPersonalAccessToken, revokePersonalAccessToken, rotatePersonalAccessToken } = await import('../tokens/store')
     const collection = await import('../../app/api/v1/grants/[kind]/[resourceId]/route')
     const single = await import('../../app/api/v1/grants/[kind]/[resourceId]/[subjectKind]/[subjectId]/route')
     const admin = await seedUser(pool, 'interop-admin')
@@ -348,5 +348,47 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const { rows: [event] } = await pool.query(`SELECT "actorId",source,action FROM resource_access_events WHERE "resourceKind"='thread' AND "resourceId"=$1
       AND detail->>'subjectId'=$2 ORDER BY "createdAt" DESC LIMIT 1`, [thread, newBot])
     assert.deepEqual(event, { actorId: admin, source: 'agent_access_revoke', action: 'grant_delete' })
+
+    const readGrant = async () => (await pool.query<{ capabilities: string[] }>(
+      `SELECT capabilities FROM resource_access_grants WHERE "resourceKind"='thread' AND "resourceId"=$1
+        AND "subjectKind"='bot' AND "subjectId"=$2`, [thread, newBot])).rows[0]?.capabilities
+    const replace = { ...grant, capabilities: ['canReadContent', 'canSteer'] }
+    const credential = await createPersonalAccessToken(owner, team.id, { name: 'grant lifecycle', scopes: ['grants:write'] })
+    assert.equal((await put(credential.token, grant)).status, 200)
+    assert.deepEqual(await readGrant(), grant.capabilities)
+    const rotated = await rotatePersonalAccessToken(owner, team.id, { id: credential.id })
+    assert.equal((await put(credential.token, replace)).status, 401)
+    assert.deepEqual(await readGrant(), grant.capabilities)
+    assert.equal((await put(rotated.token, replace)).status, 200)
+    assert.deepEqual(await readGrant(), replace.capabilities)
+    await revokePersonalAccessToken(owner, team.id, { id: rotated.id })
+    assert.equal((await revoke(rotated.token, 'bot', newBot)).status, 401)
+    assert.deepEqual(await readGrant(), replace.capabilities)
+
+    const organizationId = randomUUID()
+    await pool.query('INSERT INTO mikka_organizations (id,name,"createdBy") VALUES ($1,$2,$3)',
+      [organizationId, 'Interop grant admission', owner])
+    try {
+      await pool.query('INSERT INTO mikka_organization_workspaces ("workspaceId","organizationId") VALUES ($1,$2)',
+        [team.id, organizationId])
+      await pool.query('INSERT INTO enterprise_org_policy ("organizationId","enforceSso","allowMachineCredentials") VALUES ($1,true,true)',
+        [organizationId])
+      assert.equal((await put(ownerToken, grant)).status, 200)
+      assert.deepEqual(await readGrant(), grant.capabilities)
+      await pool.query('UPDATE enterprise_org_policy SET "allowMachineCredentials"=false WHERE "organizationId"=$1',
+        [organizationId])
+      assert.equal((await put(ownerToken, replace)).status, 401)
+      assert.equal((await revoke(adminToken, 'bot', newBot)).status, 401)
+      assert.deepEqual(await readGrant(), grant.capabilities)
+      await pool.query('UPDATE enterprise_org_policy SET "allowMachineCredentials"=true WHERE "organizationId"=$1',
+        [organizationId])
+      const ownerRevoked = await revoke(ownerToken, 'bot', newBot)
+      assert.deepEqual([ownerRevoked.status, await ownerRevoked.json()], [200, { revoked: true }])
+      assert.equal(await readGrant(), undefined)
+    } finally {
+      await pool.query('DELETE FROM enterprise_org_policy WHERE "organizationId"=$1', [organizationId])
+      await pool.query('DELETE FROM mikka_organization_workspaces WHERE "organizationId"=$1', [organizationId])
+      await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
+    }
   })
 })
