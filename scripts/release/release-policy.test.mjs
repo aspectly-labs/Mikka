@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
+import { rebuildGateExpression } from './rebuild-provenance.mjs'
 import {
   breakGlassGateExpression, checkedReleasePolicy, committedPromoters, isPromoter, MANDATORY_CHECKS, policyFromContents, promoterGateExpression,
   publicPolicy, readReleasePolicy, requireCommittedPromoters, requirePromoters,
@@ -78,8 +79,11 @@ test('every promotion job carries exactly the committed promoter gate before any
   for (const [file, job] of jobs) {
     const condition = String(workflow(file).jobs[job].if)
     assert.equal(condition.split(gate).length - 1, 1, `${file}:${job}`)
-    // No other promoter list may appear in a job condition.
-    assert.equal((condition.match(/fromJSON\(/g) ?? []).length, 3, `${file}:${job}`)
+    // No other promoter list may appear in a job condition; staging also admits the completion of a
+    // rebuild by exactly the committed rebuild dispatchers (promoters plus the release bot), once.
+    const rebuilds = condition.split(rebuildGateExpression()).length - 1
+    assert.equal(rebuilds, job === 'pipeline' ? 1 : 0, `${file}:${job}`)
+    assert.equal((condition.match(/fromJSON\(/g) ?? []).length, 3 + 3 * rebuilds, `${file}:${job}`)
   }
   for (const file of ['desktop-release.yml', 'mobile-next-update.yml', 'publish-daemon.yml'])
     assert.doesNotMatch(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'), /github\.actor_id == '183887963'/, file)

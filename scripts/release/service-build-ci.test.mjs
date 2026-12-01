@@ -229,7 +229,6 @@ test('PRs including the owner\'s, foreign actors, mismatched runs and simulated 
     value => { value.env.GITHUB_TRIGGERING_ACTOR = 'outsider' },
     value => { value.env.GITHUB_WORKFLOW_SHA = merge },
     value => { value.env.GITHUB_WORKFLOW_REF = 'alexj11324/Mikka/.github/workflows/other.yml@refs/heads/main' },
-    value => { value.env.GITHUB_EVENT_NAME = 'workflow_dispatch' },
     value => { value.env.GITHUB_EVENT_NAME = 'pull_request_target' },
   ]) {
     const value = event('push'); mutate(value)
@@ -237,6 +236,34 @@ test('PRs including the owner\'s, foreign actors, mismatched runs and simulated 
   }
   const value = event('push'); value.payload.after = merge
   assert.throws(() => trustedBuildSource(value.env, value.payload))
+})
+
+test('a rebuild dispatch of main by a promoter or the release bot builds; every other dispatch shape is refused', () => {
+  const dispatch = (patch = {}, payload = { ref: 'refs/heads/main', inputs: { overlay_sha: '' } }) => {
+    const value = event('push')
+    Object.assign(value.env, { GITHUB_EVENT_NAME: 'workflow_dispatch' }, patch)
+    return [value.env, payload]
+  }
+  for (const [id, login] of [['183887963', 'alexj11324'], ['158243242', 'devin-ai-integration[bot]'], ['359292689', 'mikka-aspectly-labs[bot]']])
+    assert.equal(trustedBuildSource(...dispatch({ GITHUB_ACTOR_ID: id, GITHUB_ACTOR: login, GITHUB_TRIGGERING_ACTOR: login })), revision, login)
+  assert.equal(trustedBuildSource(...dispatch({}, { ref: 'refs/heads/main' })), revision)
+  for (const [patch, payload] of [
+    // A re-run would delete the earlier attempt's artifacts; a rebuild is never re-run.
+    [{ GITHUB_RUN_ATTEMPT: '2' }],
+    // Merge automation, other bots, renamed accounts and outsiders do not dispatch rebuilds.
+    [{ GITHUB_ACTOR_ID: '37929162', GITHUB_ACTOR: 'mergify[bot]', GITHUB_TRIGGERING_ACTOR: 'mergify[bot]' }],
+    [{ GITHUB_ACTOR_ID: '118344674', GITHUB_ACTOR: 'github-merge-queue[bot]', GITHUB_TRIGGERING_ACTOR: 'github-merge-queue[bot]' }],
+    [{ GITHUB_ACTOR_ID: '41898282', GITHUB_ACTOR: 'github-actions[bot]', GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]' }],
+    [{ GITHUB_ACTOR_ID: '183887963', GITHUB_ACTOR: 'renamed', GITHUB_TRIGGERING_ACTOR: 'renamed' }],
+    [{ GITHUB_ACTOR_ID: '7', GITHUB_ACTOR: 'outsider', GITHUB_TRIGGERING_ACTOR: 'outsider' }],
+    [{ GITHUB_TRIGGERING_ACTOR: 'outsider' }],
+    // Other refs, workflows and an explicit overlay (the legacy owner publication) are not rebuilds.
+    [{ GITHUB_REF: 'refs/heads/feature' }],
+    [{ GITHUB_WORKFLOW_REF: 'alexj11324/Mikka/.github/workflows/cloudflare-api-image.yml@refs/heads/feature' }],
+    [{ GITHUB_WORKFLOW_SHA: merge }],
+    [{}, { ref: 'refs/heads/feature', inputs: { overlay_sha: '' } }],
+    [{}, { ref: 'refs/heads/main', inputs: { overlay_sha: 'e'.repeat(40) } }],
+  ]) assert.throws(() => trustedBuildSource(...dispatch(patch, payload)), undefined, JSON.stringify([patch, payload]))
 })
 
 test('the Docker context contains exactly the selected files and preserves executable permissions', async t => {
@@ -309,6 +336,15 @@ test('a successful service survives a sibling failure, but missing provenance or
     [bots[1], { id: 183887963, login: 'outsider' }], [bots[1], { id: 183887963 }]]) {
     assert.throws(() => checkedServiceCache('litellm', receipt, { ...run, actor, triggering_actor }, [job], artifact))
   }
+  // A trusted rebuild of main (first attempt, promoter or release bot) supplies service artifacts too.
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const rebuild = { ...run, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot }
+  assert.equal(checkedServiceCache('litellm', receipt, rebuild, [job], artifact), receipt)
+  assert.equal(checkedServiceCache('litellm', receipt, { ...rebuild, actor: { id: 183887963, login: 'alexj11324' },
+    triggering_actor: { id: 183887963, login: 'alexj11324' } }, [job], artifact), receipt)
+  for (const patch of [{ run_attempt: 2 }, { actor: bots[1], triggering_actor: bots[1] }, { triggering_actor: { id: 7, login: 'outsider' } },
+    { actor: { id: 359292689, login: 'renamed' } }, { head_branch: 'feature' }, { path: '.github/workflows/other.yml' }, { event: 'workflow_run' }])
+    assert.throws(() => checkedServiceCache('litellm', receipt, { ...rebuild, ...patch }, [job], artifact), undefined, JSON.stringify(patch))
   for (const change of [
     value => { value.job.conclusion = 'failure' },
     value => { value.job.steps[0].conclusion = 'skipped' },
