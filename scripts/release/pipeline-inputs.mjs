@@ -129,17 +129,25 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
     ? process.env.MIKKA_PUBLIC_ACTIONS_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN
     : process.env.GH_TOKEN
   assert.ok(token, 'pipeline_github_identity_required')
-  let response
-  try {
-    response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
-      authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
-    }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60_000) })
-  } catch { throw new Error('pipeline_github_request_failed') }
-  if (!response.ok) throw Object.assign(new Error('pipeline_github_request_rejected'), {
-    status: response.status, path: path.split(/[?#]/, 1)[0],
-  })
-  return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
+  const requestPath = path.split(/[?#]/, 1)[0]
+  const retryJobs = method === 'GET' && repositoryId === publicRepositoryId
+    && /^actions\/runs\/\d+\/attempts\/\d+\/jobs$/.test(requestPath.slice(prefix.length))
+  const signal = AbortSignal.timeout(60_000)
+  for (let attempt = 0; ; attempt++) {
+    let response
+    try {
+      response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
+        authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
+      }, ...(body ? { body: JSON.stringify(body) } : {}), signal })
+    } catch (error) {
+      if (retryJobs && attempt === 0 && !signal.aborted) continue
+      throw Object.assign(new Error('pipeline_github_request_failed', { cause: error }), { path: requestPath })
+    }
+    if (response.ok) return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
+    if (retryJobs && attempt === 0 && !signal.aborted && (response.status === 500 || response.status === 502)) continue
+    throw Object.assign(new Error('pipeline_github_request_rejected'), { status: response.status, path: requestPath })
+  }
 }
 
 async function pages(api, path, key) {
@@ -788,16 +796,17 @@ export function refusalDetail(error) {
 /** Keep selection codes stable; add only bounded request metadata to CLI failures, including wrapped causes. */
 export function selectionDiagnostic(error) {
   const reason = selectionError(error)
-  const detail = refusalDetail(error)
+  const detail = reason === 'pipeline_github_request_failed' ? '' : refusalDetail(error)
   const message = reason + (detail ? ` (${detail})` : '')
   const seen = new Set()
   for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
     seen.add(cause)
-    if (selectionError(cause) !== 'pipeline_github_request_rejected') continue
+    const requestCode = selectionError(cause)
+    if (requestCode !== 'pipeline_github_request_rejected' && requestCode !== 'pipeline_github_request_failed') continue
     const status = Number.isInteger(cause.status) && cause.status >= 400 && cause.status <= 599 ? ` status=${cause.status}` : ''
     const path = typeof cause.path === 'string' ? cause.path.split(/[?#]/, 1)[0] : ''
     const scopedPath = path.length <= 512 && /^alexj11324\/(?:Mikka|mikka-cloud)\/[A-Za-z0-9._/-]+$/.test(path) ? ` path=${path}` : ''
-    const request = 'pipeline_github_request_rejected' + status + scopedPath
+    const request = requestCode + status + scopedPath
     return cause === error ? request : `${message} (${request})`
   }
   return message
