@@ -1707,9 +1707,19 @@ test('a promoter recovers a production promotion that failed at its migrations a
   const again = await productionRecovery(t, { summary: { ...atMigrations, recovers: { runId: '150', runAttempt: '1' },
     rollback: { status: 'failed', services: [], failure: { status: 'fail', smoke: { status: 'fail', results: [] } } } } })
   assert.equal((await selectPromotion({ env: again.env, api: again.api })).status, 'selected')
+  // A migration-only release plans no service writes; fe247a32 still required a non-empty planned list, so
+  // pipeline-recover-production refused it and left production half-migrated with no dispatch that could clear it.
+  const migrationOnly = await productionRecovery(t, { summary: { ...atMigrations, changedServices: [], retainedServices: [...serviceNames] } })
+  assert.equal((await selectPromotion({ env: migrationOnly.env, api: migrationOnly.api })).status, 'selected')
+  const migrationOnlyFailed = await productionRecovery(t, { summary: { ...atMigrations, changedServices: [], retainedServices: [...serviceNames],
+    recovers: { runId: '150', runAttempt: '1' }, rollback: { status: 'failed', services: [],
+      failure: { status: 'fail', smoke: { status: 'fail', results: [] } } } } })
+  assert.equal((await selectPromotion({ env: migrationOnlyFailed.env, api: migrationOnlyFailed.api })).status, 'selected')
   // Anything restored, or no rollback after a later step, is not this case.
   for (const [summary, code] of [
     [{ ...atMigrations, rollback: { status: 'failed', services: [...serviceNames] } }, /pipeline_recovery_restore_incomplete/],
+    [{ ...atMigrations, changedServices: [], retainedServices: [...serviceNames],
+      rollback: { status: 'failed', services: [...serviceNames] } }, /pipeline_recovery_restore_incomplete/],
     [{ ...atMigrations, rollback: { status: 'passed', services: [] } }, /pipeline_recovery_not_required/],
     [{ ...atMigrations, productionPromoted: true }, /pipeline_recovery_not_required/],
     [{ failedStep: 'api', rollback: undefined }, /pipeline_recovery_not_required/],
