@@ -1065,7 +1065,8 @@
           "ownership_transferred": "transferred the workspace to {target}",
           "slug_changed": "changed the address from {from} to {to}",
           "deleted": "deleted the workspace",
-          "entitlements_changed": "changed workspace entitlements from {fromPlan} to {toPlan}"
+          "entitlements_changed": "changed workspace entitlements from {fromPlan} to {toPlan}",
+          "settings_updated": "updated workspace settings"
         },
         "credential": {
           "revoked": "revoked a credential",
@@ -1355,7 +1356,7 @@
       "systemDefault": "System default",
       "altEnterHint": "What pressing ⌥/Alt+Enter does mid-run",
       "hiddenAll": "Fold all",
-      "theme_sakura": "Warm gray",
+      "theme_sakura": "Sakura",
       "theme_lilac": "Lilac",
       "theme_contrast": "High contrast",
       "diffColorHint": "Blue and orange stay distinct for red-green color vision",
@@ -1429,7 +1430,7 @@
       "createTheme": "Create theme",
       "theme_slate": "Blue gray",
       "diffSplit": "Split",
-      "theme_bright": "Paper",
+      "theme_bright": "Warm amber",
       "system": "System",
       "hiddenHide": "Hide",
       "systemLabel": "Follow system",
@@ -1522,14 +1523,14 @@
       "dailyThreadsChartLabel": "New threads per day",
       "channelsHeading": "Channels and devices",
       "events": {
-        "externalApproved": "Approved action: {action}",
+        "externalApproved": "Confirmed action: {action}",
         "externalDeclined": "Declined action: {action}",
         "reminder": "{source} · {title}",
         "credentialUse": "Credential access for {site} ({result})"
       },
       "queuesHeading": "Queue depth",
       "pendingCards": {
-        "mergedPrs": "Merged pull requests trend",
+        "mergedPrs": "Completed tasks and merged PRs",
         "weekdayHours": "Agent hours by day and hour",
         "feedbackLoops": "Review feedback loops",
         "contributions": "Workspace contributions heatmap"
@@ -2818,10 +2819,10 @@
     "billingUnavailableNotice": "Billing is in Mikka Cloud",
     "noResults": "No matching settings",
     "sharePolicy": {
-      "detail": "Block stops only what is shared with others; everyone keeps using their own",
+      "detail": "When allowed, members' own subscriptions and API keys are used first, then workspace connections; when blocked, runs use workspace connections and Mikka credits only",
       "heading": "Subscriptions and API keys",
-      "label": "Members share their own API keys with teammates",
-      "loading": "Loading sharing settings"
+      "label": "Members use their own subscriptions and API keys in this workspace",
+      "loading": "Loading subscription and API key settings"
     },
     "modelScope": {
       "currentWorkspace": "Current workspace",
