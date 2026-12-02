@@ -2,6 +2,28 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { uploadChatFile } from './client'
 
+test('Web clients opt into R2 while the bundled renderer keeps same-origin upload', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'location', original)
+    else Reflect.deleteProperty(globalThis, 'location')
+  })
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url)
+    return Response.json({ error: 'tooLarge' }, { status: 413 })
+  })
+  const scope = { kind: 'bot', id: '30000000-0000-4000-8000-000000000001' } as const
+  for (const protocol of ['https:', 'mikka:']) {
+    Object.defineProperty(globalThis, 'location', { value: { protocol }, configurable: true })
+    await assert.rejects(uploadChatFile(new File(['file'], 'sample.zip'), scope, new AbortController().signal, () => {}), {
+      code: 'tooLarge',
+    })
+  }
+  assert.match(urls[0], /\/api\/chat\/attachments\?transport=direct$/)
+  assert.match(urls[1], /\/api\/chat\/attachments$/)
+})
+
 test('a lost completion response retries the same file without uploading or deleting it again', async (t) => {
   const id = '10000000-0000-4000-8000-000000000001'
   const metadata = { id, name: 'notes.md', size: 5, mediaType: 'text/markdown' }

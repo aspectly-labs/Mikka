@@ -67,7 +67,9 @@ export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(
         return Response.json(await completeChatFile(user.id, data.id, undefined, session.tokenWorkspaceId), { headers })
       const workspace = await authorizeFileScope(user.id, data.scope)
       if (!apiWorkspaceAllowed(session, workspace)) throw new ChatFileError('notFound')
-      return Response.json(await beginChatFile(user.id, data.scope, data), { headers })
+      const direct = request.headers.get('x-mikka-desktop-protocol') !== '1' &&
+        new URL(request.url).searchParams.get('transport') === 'direct'
+      return Response.json(await beginChatFile(user.id, data.scope, data, direct), { headers })
     } catch (error) {
       const code = error instanceof ChatFileError ? error.code
         : error instanceof z.ZodError || error instanceof SyntaxError ? 'unreadable' : 'unavailable'

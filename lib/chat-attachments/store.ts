@@ -139,6 +139,7 @@ export async function beginChatFile(
   userId: string,
   scope: ChatFileScope,
   input: { name: string; size: number; mediaType: string },
+  allowDirect = true,
 ) {
   await authorizeFileScope(userId, scope)
   const name =
@@ -156,7 +157,7 @@ export async function beginChatFile(
     [userId],
   )
   if (count.rows[0].n >= 100) throw new ChatFileError('tooMany')
-  const direct = artifactStorage() === 'r2' && canDirectUploadArtifactFromBrowser()
+  const direct = artifactStorage() === 'r2' && allowDirect && canDirectUploadArtifactFromBrowser()
   if (!direct && input.size > CHAT_FILE_BUFFERED_MAX_BYTES) throw new ChatFileError('tooLarge')
   const id = randomUUID()
   const uploadKey = direct ? `chat-uploads/${userId}/${id}` : null

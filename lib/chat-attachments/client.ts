@@ -97,7 +97,10 @@ export async function uploadChatFile(
   }
   if (!started) {
     const initialized = await result(
-      await fetch(endpoint, {
+      // The bundled Desktop renderer can only connect to its own origin.
+      // Keep its same-origin upload path and let older APIs ignore the opt-in.
+      await fetch(globalThis.location?.protocol === 'https:' || globalThis.location?.protocol === 'http:'
+        ? `${endpoint}?transport=direct` : endpoint, {
         method: 'POST',
         credentials: 'same-origin',
         signal,
