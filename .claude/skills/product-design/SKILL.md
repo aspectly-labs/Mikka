@@ -21,14 +21,14 @@ Keep engineering implementation details out of product framing: strip out framew
 
 ## 5-Stage Mikka Design & Review Loop
 
-This skill is Stage 1. Hand off cleanly down the loop rather than blurring stages:
+This skill is Stage 1. Hand off UI, Figma, prototype, and UX-audit stages cleanly to private `mikka-hosted-ui` (`.hosted-ui/.agents/design-loop/` and `.hosted-ui/.agents/skills/`):
 
 | Stage | Skill | Home | Question Answered |
 | --- | --- | --- | --- |
 | **1. Frame** | **`product-design`** (this skill) | Public `Mikka` | What should this surface be, what may it honestly claim, and what is cut? |
-| **2. Specify UX** | `mikka-ux` | Private `mikka-hosted-ui` | How should the interaction, tokens, states, and surface contracts behave? |
-| **3. Prototype & Gate** | `mikka-design-prototype` / [`figma-prototype-review`](../figma-prototype-review/SKILL.md) | `mikka-hosted-ui` / Public `Mikka` | Is the Figma/prototype API-real, low-load, benchmark-restrained, and implementation-ready (`PASS`/`FAIL`)? |
-| **4. Audit Built UI** | `mikka-ux-audit` + [`impeccable-audit`](../impeccable-audit/SKILL.md) (+ [`mikka-zero-base-ui-review`](../mikka-zero-base-ui-review/SKILL.md)) | `mikka-hosted-ui` / Public `Mikka` | Does the rendered official build honor craft floor, cognitive load, provenance, and edge resilience? |
+| **2. Specify UX** | `mikka-ux` | Private `mikka-hosted-ui` (`.hosted-ui/.agents/skills/`) | How should the interaction, tokens, states, and surface contracts behave? |
+| **3. Prototype & Gate** | `mikka-design-prototype` / `figma-prototype-review` | Private `mikka-hosted-ui` (`.hosted-ui/.agents/skills/`) | Is the Figma/prototype API-real, low-load, benchmark-restrained, and implementation-ready (`PASS`/`FAIL`)? |
+| **4. Audit Built UI** | `mikka-ux-audit` + `impeccable-audit` (+ [`mikka-zero-base-ui-review`](../mikka-zero-base-ui-review/SKILL.md)) | Private `mikka-hosted-ui` / Public `Mikka` | Does the rendered official build honor craft floor, cognitive load, provenance, and edge resilience? |
 | **5. Code & PR Review** | [`deep-review`](../deep-review/SKILL.md) (+ [`merge-risk`](../merge-risk/SKILL.md)) | Public `Mikka` | Is the implementation diff independently verified, calibrated, and safe for `@Mergifyio queue`? |
 
 ## Select the Smallest Run Mode
@@ -73,7 +73,7 @@ Translate domain truth into what the person came to retrieve or decide without t
 
 Anchor scope and restraint against external reality before inventing controls:
 
-1. Identify **≥3 top-tier benchmark products** for this surface (applying Mikka's pinned authority from `mikka-hosted-ui/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md`: ChatGPT/Codex and Claude/Claude Code for chat/composer/status/errors; Capy for right rail/sidebar work tree/task detail; Cursor for PR/diff views; Linear for issue/board semantics; plus domain peers via Mobbin or public product docs). Keep any competitor source internals strictly in private `mikka-hosted-ui/docs/research/`.
+1. Identify **≥3 top-tier benchmark products** for this surface (applying Mikka's pinned authority from `mikka-hosted-ui/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md`: ChatGPT / Codex and Claude / Claude Code for chat, composer, approvals, status and errors; Capy for the right rail, tabs, sidebar work tree and task detail; Linear for issue/board semantics; plus domain peers via Mobbin or public product docs). Keep any competitor source internals strictly in private `mikka-hosted-ui/docs/research/`.
 2. Build the intersection matrix:
    - **Keep**: capabilities adopted by the **majority** of top benchmarks, or explicitly requested by Alex.
    - **Cut / Challenge**: single-vendor gimmicks, heavy proprietary infrastructure widgets, and viewport-inappropriate controls (e.g., cramming a full review toolbar into a narrow split drawer).
@@ -104,4 +104,4 @@ Prefer a coherent `✅ + ⚠️` slice that completes the full user job. Never s
 
 Surface only **shape-changing open decisions**, ordered by dependency, each with a recommendation, evidence, and consequence. Never ask the user for facts verifiable from the repo or APIs.
 
-*Done when*: every capability is bucketed, every `❌` item is named with cost/risk, coverage gaps are stated honestly, and handoff to Stage 2 (`mikka-ux`) or Stage 3 (`mikka-design-prototype` / `figma-prototype-review`) is unambiguous.
+*Done when*: every capability is bucketed, every `❌` item is named with cost/risk, coverage gaps are stated honestly, and handoff to private `mikka-hosted-ui` Stage 2/3 (`.hosted-ui/.agents/design-loop/`) is unambiguous.

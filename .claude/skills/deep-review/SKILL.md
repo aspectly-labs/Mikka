@@ -10,7 +10,7 @@ description: >-
 
 # Deep Review
 
-Stage 5 quality gate in Mikka's 5-stage design & review loop (`product-design` → `mikka-ux` → `mikka-design-prototype` / `figma-prototype-review` → `mikka-ux-audit` + `impeccable-audit` → **`deep-review`**).
+Stage 5 quality gate in Mikka's 5-stage design & review loop (`product-design` → private `.hosted-ui/.agents/design-loop/` UI stages `mikka-ux`, `mikka-design-prototype` / `figma-prototype-review`, `mikka-ux-audit` + `impeccable-audit` → **`deep-review`**).
 
 Breadth comes from parallel executable dimension checklists; precision comes from independent adversarial verification and global duplicate consolidation before findings reach the report.
 
