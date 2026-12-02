@@ -65,11 +65,11 @@ export function driveBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
  * of the same bytes re-puts it, and `if-none-match` makes that a 412 rather than
  * an overwrite), while a row without an object would be a dangling entry.
  */
-export async function storeDriveBlob(ownerId: string, bytes: Uint8Array<ArrayBuffer>, shared?: SharedStorage): Promise<StoredDriveBlob> {
+export async function storeDriveBlob(ownerId: string, bytes: Uint8Array<ArrayBuffer>, shared?: SharedStorage, signal?: AbortSignal): Promise<StoredDriveBlob> {
   const sha256 = driveSha256(bytes), sizeBytes = bytes.byteLength
   if (sizeBytes > DRIVE_MAX_FILE_BYTES) throw new Error('driveBlobTooLarge')
   // The storage mode is process-wide configuration, so this is one decision, not one per byte.
-  if (artifactStorage() === 'r2') await putArtifactObject(driveStorageKey(ownerId, sha256), bytes, 'application/octet-stream')
+  if (artifactStorage() === 'r2') await putArtifactObject(driveStorageKey(ownerId, sha256), bytes, 'application/octet-stream', signal)
   return { ownerId, sha256, sizeBytes, ...(shared ? { shared } : {}) }
 }
 
@@ -98,7 +98,7 @@ export async function uploadDriveBlob(database: Pick<Pool,'connect'|'query'>, in
     if (existing.rows[0]) return { ownerId: input.ownerId, sha256, sizeBytes: existing.rows[0].sizeBytes }
     const policy = await readStoragePolicy(client, input.workspaceId)
     await reserveWorkspaceUpload(client, input.workspaceId, input.bytes.byteLength, 'drive', policy)
-    const stored = await storeDriveBlob(input.ownerId, input.bytes, input.shared)
+    const stored = await storeDriveBlob(input.ownerId, input.bytes, input.shared, AbortSignal.timeout(60_000))
     await recordDriveBlob(client, stored, input.bytes)
     await client.query(`INSERT INTO drive_blob_admissions("ownerId",sha256,"workspaceId") VALUES($1,$2,$3)
       ON CONFLICT("ownerId",sha256,"workspaceId") DO NOTHING`, [input.ownerId, stored.sha256, input.workspaceId])

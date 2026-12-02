@@ -49,7 +49,13 @@ async function handleGET(
       if (new URL(request.url).searchParams.get('expired') === 'metadata')
         return Response.json({ id: file.id, name: file.name, size: file.size, mediaType: file.mediaType,
           text: file.textContent, expired: true }, { headers })
-      return Response.json({ error: 'expired' }, { status: 410, headers })
+      // Released daemons require original bytes. Send an explicitly named
+      // text summary so an expired reference can still start or resume a run.
+      const summary = Buffer.from(`Original attachment ${JSON.stringify(file.name)} has expired.${file.textContent ? `\n\n${file.textContent}` : ''}`)
+      return Response.json({
+        id: file.id, name: `${file.name.slice(0, 240)}.expired.txt`, mediaType: 'text/plain', size: summary.length,
+        data: summary.toString('base64'), sha256: createHash('sha256').update(summary).digest('hex'), text: null,
+      }, { headers })
     }
     const streaming = new URL(request.url).searchParams.get('transfer') === 'stream'
     if (!streaming && file.size > CHAT_FILE_BUFFERED_MAX_BYTES)

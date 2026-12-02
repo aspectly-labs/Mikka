@@ -450,9 +450,9 @@ test(
         const { GET } = await import('@/app/v1/devices/[deviceId]/runs/[runId]/attachments/[id]/route')
         const file = await upload({ kind: 'thread', id: run })
         await store.validateChatFiles(owner, { kind: 'thread', id: run }, withChatFiles('read', [file]))
-        const request = (fileId: string, deviceId = device, credential = token) =>
+        const request = (fileId: string, deviceId = device, credential = token, query = '') =>
           GET(
-            new Request(`http://localhost/mikka/v1/devices/${deviceId}/runs/${run}/attachments/${fileId}`, {
+            new Request(`http://localhost/mikka/v1/devices/${deviceId}/runs/${run}/attachments/${fileId}${query}`, {
               headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${credential}` },
             }),
             { params: Promise.resolve({ deviceId, runId: run, id: fileId }) },
@@ -481,6 +481,18 @@ test(
         await database.query("UPDATE agent_runs SET status='succeeded' WHERE id=$1", [run])
         assert.equal((await request(file.id)).status, 404)
         await database.query("UPDATE agent_runs SET status='running' WHERE id=$1", [run])
+        const { workspaceStorageResponse } = await import('@/lib/workspace-storage/http')
+        const deleted = await workspaceStorageResponse(new Request('http://localhost/mikka/storage/attachments', {
+          method: 'DELETE', body: JSON.stringify({ ids: [file.id] }),
+        }), workspace.id, { id: owner } as Parameters<typeof workspaceStorageResponse>[2])
+        assert.deepEqual(await deleted.json(), { deletedIds: [file.id] })
+        const current = await (await request(file.id, device, token, '?transfer=stream&expired=metadata')).json()
+        assert.equal(current.expired, true)
+        assert.match(current.text, /保留 Markdown/)
+        const legacy = await (await request(file.id)).json()
+        assert.match(legacy.name, /\.expired\.txt$/)
+        assert.match(Buffer.from(legacy.data, 'base64').toString('utf8'), /has expired[\s\S]*保留 Markdown/)
+
       },
     )
     await t.test('removed drafts and revoked workspace membership cannot be read or submitted', async () => {
