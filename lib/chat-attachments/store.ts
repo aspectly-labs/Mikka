@@ -2,6 +2,7 @@ import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { UserModelMessage } from 'ai'
+import { and, eq } from 'drizzle-orm'
 import {
   CHAT_FILE_CHUNK_BYTES,
   CHAT_FILE_BUFFERED_MAX_BYTES,
@@ -17,7 +18,8 @@ import {
   type ChatFile,
   type ChatFileScope,
 } from '@mikka/protocol/chat-attachments'
-import { pool } from '@/lib/db'
+import { db, pool } from '@/lib/db'
+import { agentRuns } from '@/lib/db/schema'
 import { LARGE_CHAT_ATTACHMENT_BYTES } from '@/lib/billing/resource-plan'
 import { lockWorkspaceStorage, readStoragePolicy, reserveWorkspaceUpload, storageTransaction } from '@/lib/workspace-storage/quota'
 import { workspaceListChanged } from '@/lib/live/lists'
@@ -92,6 +94,10 @@ export async function authorizeFileScope(
       )
     ).rows[0]
     if (!run) throw new ChatFileError('notFound')
+    const persisted = db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
+      .where(and(eq(agentRuns.id, id), eq(agentRuns.userId, userId))).toSQL()
+    const { rows: [storedScope] } = await database.query<{ workspaceId: string | null }>(persisted.sql, persisted.params)
+    if (!storedScope) throw new ChatFileError('notFound')
     const task = run.issueId
       ? (
           await workspacePool.query<{ workspaceId: string }>(
@@ -102,7 +108,7 @@ export async function authorizeFileScope(
       : undefined
     const named = [
       ...new Set(
-        [run.workspaceId, run.bindingWorkspace, task].filter((value): value is string => Boolean(value)),
+        [storedScope.workspaceId, run.workspaceId, run.bindingWorkspace, task].filter((value): value is string => Boolean(value)),
       ),
     ]
     if (named.length > 1) throw new ChatFileError('notFound')

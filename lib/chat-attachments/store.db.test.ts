@@ -521,6 +521,21 @@ test(
         bytes,
       )
     })
+    await t.test('a thread with only persisted team custody charges that team', async () => {
+      const teamRun = await seedRun(database, { userId: owner, agentId: agent, workspaceId: workspace.id })
+      const { readWorkspaceStorageUsage } = await import('@/lib/workspace-storage/quota')
+      const before = await readWorkspaceStorageUsage(database, workspace.id)
+      try {
+        const started = await store.beginChatFile(owner, { kind: 'thread', id: teamRun }, {
+          name: 'quota.txt', mediaType: 'text/plain', size: 10,
+        })
+        assert.ok(started.id)
+        const after = await readWorkspaceStorageUsage(database, workspace.id)
+        assert.equal(after.chatAttachmentBytes - before.chatAttachmentBytes, 10)
+      } finally {
+        await database.query('DELETE FROM agent_runs WHERE id=$1', [teamRun])
+      }
+    })
     await t.test('storage quota serializes concurrent uploads with Drive and refunds deleted capacity', async () => {
       const user = await seedUser(database, 'storage-owner')
       const member = await seedUser(database, 'storage-member')
