@@ -76,7 +76,9 @@ function frameScript() {
   let reportedErrors = 0
   function reportRuntimeError(rawMessage: unknown, line?: number, column?: number) {
     if (reportedErrors >= 10) return
-    const cleaned = clip(String(rawMessage || '').replace(/\s+/g, ' ').trim(), 500)
+    let raw = ''
+    try { raw = rawMessage == null ? '' : String(rawMessage) } catch { raw = 'Runtime error' }
+    const cleaned = clip(raw.replace(/\s+/g, ' ').trim(), 500)
     if (!cleaned) return
     reportedErrors += 1
     const payload: Record<string, unknown> = { type: 'runtime-error', message: cleaned }

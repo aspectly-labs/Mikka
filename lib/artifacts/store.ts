@@ -214,7 +214,7 @@ export async function saveArtifactVersion(
       title,
       kind: existing.kind,
       authorName,
-      authorHarness: null as const,
+      authorHarness: null,
       createdAt: now.toISOString(),
     }
   }))

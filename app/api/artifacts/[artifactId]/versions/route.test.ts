@@ -23,7 +23,7 @@ const state = {
     title: 'Updated Title',
     kind: 'markdown' as const,
     authorName: 'Alex',
-    authorHarness: null as const,
+    authorHarness: null,
     createdAt: '2026-12-02T12:00:00.000Z',
   } as unknown,
   saveThrows: null as Error | null,
