@@ -333,7 +333,7 @@
       },
       "cloud": {
         "title": "Mikka Cloud",
-        "keywords": "cloud Mikka 云服务 自托管 self-hosted"
+        "keywords": "cloud Mikka Cloud 自托管 self-hosted"
       },
       "organization": {
         "nav": "Organization",
@@ -647,7 +647,7 @@
       "disconnectFailed": "Could not disconnect this account.",
       "githubNoMatch": "No repository matches this search",
       "githubVerificationSaveUnconfirmed": "Save unconfirmed. Changes retained.",
-      "githubCloudConnection": "Mikka Cloud services",
+      "githubCloudConnection": "Mikka Cloud",
       "updateFailed": "Could not update this account.",
       "default": "Default",
       "statusExpired": "Expired",
@@ -958,7 +958,8 @@
         "key": "API key",
         "missing": "Not set",
         "set": "Set",
-        "keyPlaceholder": "e2b_..."
+        "keyPlaceholder": "e2b_…",
+        "removeConfirmTitle": "Remove E2B API Key?"
       },
       "lineError": {
         "reserved": "Line {line} · {name} is reserved",
@@ -1030,7 +1031,7 @@
       "valuePlaceholder": "Paste secret value",
       "notePlaceholder": "Optional note",
       "repositoryPlaceholder": "e.g. owner/repo",
-      "bulkPlaceholder": "API_KEY=sk-...\nWEBHOOK_SECRET=whsec_...",
+      "bulkPlaceholder": "API_KEY=sk-…\nWEBHOOK_SECRET=whsec_…",
       "backToSecrets": "Secrets & Credentials",
       "environmentsCrossLink": "Startup scripts and runtime variables",
       "openEnvironmentsAction": "Open Cloud environments",
@@ -2193,7 +2194,7 @@
       "connectionStatusLabel": "Connection status",
       "slackRowDescription": "Start threads from Slack and reply in channels",
       "ownerWorkspaceDescription": "Available to all workspace members.",
-      "enableServerDescription": "Active in threads authorized to use it.",
+      "enableServerDescription": "Active in threads you start.",
       "openSearchAria": "Search plugins and MCP servers",
       "badgeNotConnected": "Not connected",
       "noHeaders": "No request headers",
@@ -2374,7 +2375,8 @@
       "services": "Services",
       "serverKeyPlaceholder": "Paste server key",
       "serverUrlPlaceholder": "https://mikka.example.com",
-      "byoE2bHeading": "Bring your own E2B key"
+      "byoE2bHeading": "Bring your own E2B key",
+      "confirmDisconnectPersonal": "Disconnect personal account?"
     },
     "telegram": {
       "newLink": "Generate new link",
@@ -2469,7 +2471,7 @@
       "addConfirm": "Add",
       "othersUsage": "Team members can use it to run their own bots. Usage is billed to your API account.",
       "namePlaceholder": "e.g. OpenRouter",
-      "apiKeyPlaceholder": "sk-...",
+      "apiKeyPlaceholder": "sk-…",
       "baseUrlPlaceholder": "https://api.example.com/v1"
     },
     "environments": {
@@ -2798,7 +2800,8 @@
       "codexProduct": "ChatGPT",
       "refusedOff": "Model subscriptions are off for this deployment",
       "quotaWeeklyModel": "Weekly · {model}",
-      "disconnectedNotice": "Disconnected from Mikka. The provider's authorization may still need to be revoked on its website."
+      "disconnectedNotice": "Disconnected from Mikka. The provider's authorization may still need to be revoked on its website.",
+      "removeTitle": "Remove {label}?"
     },
     "searchPlaceholder": "Search settings…",
     "paymentDesignation": {
@@ -2806,7 +2809,10 @@
       "until": "{name}'s card · stops on {date}",
       "payerTitle": "Paying card",
       "payer": "{name}'s card",
-      "mine": "Pay for this team with my card"
+      "mine": "Pay for this team with my card",
+      "confirmEnableTitle": "Pay for this workspace with your card?",
+      "confirmDisableTitle": "Stop paying for this workspace with your card?",
+      "stopAction": "Stop"
     },
     "subscriptionShare": {
       "othersRuntime": "While a task runs, the credential is placed temporarily on the computer running it, which may be a member's own computer. It is deleted when the task ends.",
@@ -2857,7 +2863,9 @@
     "loadingPage": "Loading settings",
     "creditShare": {
       "sharers": "Members sharing credits",
-      "mine": "My credits also work for this team"
+      "mine": "My credits also work for this team",
+      "confirmEnableTitle": "Allow this workspace to use your credits?",
+      "confirmDisableTitle": "Stop letting this workspace use your credits?"
     },
     "appPolicy": {
       "access": {
@@ -3149,10 +3157,10 @@
         "label": "Allowed model sources",
         "note": "Runs in Organization workspaces can use only the checked sources."
       },
-      "description": "Decides whether members can share their own API keys and MCP into Organization workspaces (subscriptions serve their owner only and cannot be shared). Sharing still needs the resource's own permission; this policy can only make it stricter.",
+      "description": "Decides whether members’ own subscriptions and API keys can serve runs in Organization workspaces. This policy can only make access stricter.",
       "approvals": {
         "from": "{owner} · {workspace}",
-        "description": "With “Needs approval”, shared resources wait here. Denying withdraws the resource from the workspace; approving never bypasses the resource's own permission.",
+        "description": "Pending organization resource requests appear here. Denying withdraws the request; confirming never bypasses the resource’s own permission.",
         "kinds": {
           "api_key": "API key",
           "skill": "Skill",
@@ -3513,7 +3521,8 @@
       "personOwner": "{name}'s",
       "costSentence": "{model}; {runtime}; {mikka}.",
       "costModelLogin": "The model runs on the Agent account signed in on the computer",
-      "e2bKey": "{owner} E2B key"
+      "e2bKey": "{owner} E2B key",
+      "workspaceConnection": "Workspace connection"
     },
     "artifacts": {
       "captures": "Screenshots and recordings",
@@ -3780,7 +3789,9 @@
       "add": "Add",
       "remove": "Remove",
       "failed": "Couldn’t update the variables.",
-      "replaces": "This name already exists — adding replaces its saved value."
+      "replaces": "This name already exists — adding replaces its saved value.",
+      "invalidName": "Use letters, numbers, and underscores only (must not start with a number).",
+      "removeConfirmTitle": "Remove {name}?"
     },
     "threadMenu": {
       "copyLink": "Copy thread link",
@@ -4185,7 +4196,7 @@
         "usedUntil": "{service} subscription is used up until {time}",
         "subscription": "Runs on your {service} subscription",
         "credits": "Runs on Mikka credits at list price",
-        "sharedKey": "Runs on {name}'s {vendor} key, not charged",
+        "sharedKey": "Runs on workspace connection ({name} · {vendor}), not charged",
         "apiKeyPlain": "Runs on your {vendor} key, not charged",
         "apiKey": "Runs on your {vendor} key (…{last4}), not charged",
         "usedUp": "{service} subscription is used up"
@@ -4995,7 +5006,7 @@
         "untitled": "Untitled thread",
         "loadError": "The overview could not be read",
         "kinds": {
-          "approval": "Approval requested",
+          "approval": "Needs you",
           "question": "Question waiting",
           "limit": "Usage limit reached"
         },
@@ -6531,7 +6542,8 @@
         "once": "The URL is shown only this once. If you lose it, make a new one; the old one stops working.",
         "copy": "Copy URL",
         "saveFirst": "Save to make the URL.",
-        "batchMinutes": "Requests within {minutes} min run together"
+        "batchMinutes": "Requests within {minutes} min run together",
+        "remakeConfirm": "The current URL will stop working immediately, and the new URL is shown only once."
       },
       "start": "Starting",
       "triggers": "Runs when any of these happens",
@@ -7028,7 +7040,7 @@
       "duplicate": "Duplicate",
       "textStyle": "Text style",
       "quote": "Quote",
-      "deleteTableDescription": "and every row in it leave the page until you undo it.",
+      "deleteTableDescription": "{name} and every row in it leave the page until you undo it.",
       "alignment": "Alignment",
       "turnInto": "Turn Into",
       "deleteTableAction": "Delete Table",
@@ -7741,7 +7753,9 @@
       "mute": "Mute",
       "closeSearch": "Close search",
       "unreadSuffix": "{name}, unread",
-      "share": "Share"
+      "share": "Share",
+      "deleteDescription": "Its chat history is deleted permanently. The tasks and threads it dispatched stay.",
+      "rowOptions": "Options"
     },
     "create": "New",
     "suggestions": "Suggestions",
@@ -7824,7 +7838,8 @@
     "help": "Help",
     "helpDocs": "Documentation",
     "helpShortcuts": "Keyboard shortcuts",
-    "helpFeedback": "Send feedback"
+    "helpFeedback": "Send feedback",
+    "signOutConfirmTitle": "Sign out of Mikka?"
   },
   "Governance": {
     "plan": {
@@ -9625,7 +9640,9 @@
       "taskTitleLabel": "Task title",
       "createChildTitle": "Create subtask",
       "estimateLabel": "Estimate points (0–100)",
-      "deleting": "Deleting..."
+      "deleting": "Deleting...",
+      "taskTitleRequired": "Task title is required",
+      "taskTitlePlaceholder": "Short summary of this task"
     },
     "frame": {
       "copy": "Copy",
@@ -10820,9 +10837,9 @@
       "returnNotice": "Opened authorization in a new tab. Status refreshes automatically when you return."
     },
     "localAgents": {
-      "title": "Local harnesses",
-      "heading": "Connect local harnesses",
-      "text": "Mikka invokes your installed official CLIs directly on this computer without reading or proxying credentials.",
+      "title": "Local agents",
+      "heading": "Connect local agents",
+      "text": "Runs your installed official CLIs directly on this computer.",
       "scanning": "Scanning this computer for installed CLIs…",
       "detectedCount": "{count} detected on this computer",
       "noneDetected": "No local CLIs detected yet",
@@ -10834,8 +10851,8 @@
       "showMore": "Show {count} more supported CLIs",
       "hideMore": "Hide uninstalled CLIs",
       "selectedCount": "{count} selected",
-      "antigravityNote": "Runs your official agy CLI directly on this computer — never reads or proxies Google tokens.",
-      "grokBuildNote": "Grok Build (formerly Cursor) via official {command} CLI.",
+      "antigravityNote": "Runs via the official agy CLI on this computer.",
+      "grokBuildNote": "Runs via the official {command} CLI on this computer.",
       "officialCliNote": "Runs your installed official {command} CLI locally.",
       "installHint": "Install {command} and click Rescan to enable."
     },
@@ -10863,7 +10880,7 @@
       "importCsvEmpty": "No valid email addresses found in that file.",
       "copyLink": "Copy workspace link",
       "copiedLink": "Copied",
-      "shareHint": "Or share this workspace link with teammates directly"
+      "shareHint": "Or share this workspace link with workspace members directly"
     },
     "plan": {
       "time": "Under 1 min",
@@ -11082,7 +11099,7 @@
     "card": "Computer task",
     "status": {
       "user": "You're in control",
-      "approval": "Needs your approval",
+      "approval": "Needs you",
       "waking": "Waking",
       "running": "Running",
       "done": "Done",
@@ -11182,14 +11199,14 @@
       "sheetOpenAiCompatibleHint": "OpenAI-compatible endpoints work with Claude Code and Codex",
       "sheetApiKeyHint": "Works with Claude Code and Codex via gateway",
       "sheetAnthropicHint": "Works with Claude Code",
-      "sheetPersonalOnly": "Personal only, never shared with workspace",
+      "sheetPersonalOnly": "Personal only, used only for your runs",
       "sheetOptionalName": "Label (optional)",
-      "sheetNamePlaceholder": "e.g. Personal / Team key",
+      "sheetNamePlaceholder": "e.g. Personal / Workspace connection",
       "sheetEditTitle": "Edit connection",
       "sheetRotateKeyPlaceholder": "Leave blank to keep current key",
       "enabledSummary": "{on}/{total} models enabled",
       "enabledSummaryWithAgents": "{on}/{total} models enabled · {agents}",
-      "sharedBy": "Shared by {name}",
+      "sharedBy": "Added by {name}",
       "selectAllModels": "Select all models",
       "expandModels": "Expand models for {name}",
       "collapseModels": "Collapse models for {name}",
@@ -11204,7 +11221,7 @@
       "moveToPersonal": "Move to personal connections",
       "removeConnection": "Remove connection",
       "emptyPersonal": "No personal connections yet",
-      "emptyWorkspace": "No shared workspace connections yet",
+      "emptyWorkspace": "No workspace connections yet",
       "effortLabel": "Effort",
       "faster": "Faster",
       "smarter": "Smarter",
@@ -11223,8 +11240,8 @@
       "presetCustom": "Custom endpoint",
       "fallbackHint": "Switches only to another connection for the same model, never another model or Agent",
       "connectionTested": "Connected · {count, plural, one {# model} other {# models}}",
-      "modelIdPlaceholder": "e.g. gpt-5.4",
-      "apiKeyPlaceholder": "sk-...",
+      "modelIdPlaceholder": "e.g. model-id",
+      "apiKeyPlaceholder": "sk-…",
       "baseUrlPlaceholder": "https://api.example.com/v1",
       "apiCrossLink": "Mikka API tokens",
       "openApiAction": "Open API",
