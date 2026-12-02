@@ -364,6 +364,65 @@ export async function readPullRequestFiles(
     moreFiles, patchUnavailable,
   }
 }
+
+/** Max decoded text bytes read from GitHub Contents API for hunk context expansion. */
+const PULL_FILE_CONTENTS_MAX_BYTES = 1024 * 1024
+
+export interface PullRequestFileContents {
+  oldFile: { name: string; contents: string } | null
+  newFile: { name: string; contents: string }
+}
+
+async function readRepositoryTextFileAtSha(
+  token: string,
+  repositoryId: string,
+  filePath: string,
+  sha: string,
+  budget: RequestBudget,
+): Promise<string> {
+  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/')
+  const { data } = await githubGet(token, `/repositories/${repositoryId}/contents/${encodedPath}?ref=${sha}`, budget)
+  if (data.type !== 'file' || data.encoding !== 'base64' || typeof data.content !== 'string'
+    || typeof data.size !== 'number' || data.size > PULL_FILE_CONTENTS_MAX_BYTES) {
+    throw new GitHubAccessError('githubUnavailable', 502)
+  }
+  const bytes = Buffer.from(data.content.replace(/\s+/g, ''), 'base64')
+  if (bytes.byteLength > PULL_FILE_CONTENTS_MAX_BYTES || bytes.includes(0)) {
+    throw new GitHubAccessError('githubUnavailable', 502)
+  }
+  return bytes.toString('utf8')
+}
+
+/**
+ * Base and head text contents of one changed file in an admitted repository, for
+ * expanding unmodified context lines in the PR diff viewer. Scoped to the repository's
+ * immutable ID and restricted to visible workspace paths.
+ */
+export async function readPullRequestFileContents(
+  userId: string,
+  fullName: string,
+  input: { baseSha: string; headSha: string; path: string; oldPath?: string },
+  budget: RequestBudget,
+): Promise<PullRequestFileContents> {
+  const newPath = pullFilePathIn(input.path)
+  const oldPath = input.oldPath ? pullFilePathIn(input.oldPath) : newPath
+  const { visibleWorkspacePath } = await import('@mikka/protocol/coding-workspace')
+  if (!visibleWorkspacePath(newPath) || !visibleWorkspacePath(oldPath)) {
+    throw new GitHubAccessError('githubRepositoryForbidden', 403)
+  }
+  if (!/^[0-9a-f]{40}$/.test(input.baseSha) || !/^[0-9a-f]{40}$/.test(input.headSha)) {
+    throw new GitHubAccessError('githubUnavailable', 502)
+  }
+  const { token, repository } = await githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget)
+  const [oldContents, newContents] = await Promise.all([
+    readRepositoryTextFileAtSha(token, repository.id, oldPath, input.baseSha, budget),
+    readRepositoryTextFileAtSha(token, repository.id, newPath, input.headSha, budget),
+  ])
+  return {
+    oldFile: { name: oldPath, contents: oldContents },
+    newFile: { name: newPath, contents: newContents },
+  }
+}
 /** For server code acting for a user id with no browser request (the Coordinator). Never returns the token. */
 export async function listRepositoriesForUser(userId: string) {
   const { token: _token, ...result } = await repositoriesForUser(userId)

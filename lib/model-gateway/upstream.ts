@@ -1,5 +1,6 @@
 import { modelGatewayProtocolBody } from './protocol-fields.mjs'
 /* The run's frozen model and server-owned credential reach only LiteLLM. */
+import { parseCustomHeaders } from '../model-api-key-providers'
 import { managedLiteLlmModel } from './config'
 import type { GatewayProtocol } from './usage'
 
@@ -9,7 +10,7 @@ export interface GatewayUpstream {
   url: string
   masterKey: string
   /** Opened server-side for this request; never accepted from the CLI. */
-  credential?: { key: string; provider: 'anthropic' | 'openai'; apiBase: string; chatCompletionsOnly?: boolean }
+  credential?: { key: string; provider: 'anthropic' | 'openai' | 'gemini'; apiBase: string; chatCompletionsOnly?: boolean; customHeaders?: Record<string, string> }
 }
 
 export interface UpstreamRequest { url: string; headers: Record<string, string>; body: Record<string, unknown> }
@@ -77,14 +78,18 @@ export function upstreamRequest(input: {
   }
   body.model = managedLiteLlmModel(input.model)
   const credential = input.upstream.credential
-  if (credential) Object.assign(body, {
-    model: `${credential.provider}/${credential.chatCompletionsOnly ? 'chat_completions/' : ''}${input.model}`,
-    custom_llm_provider: credential.provider,
-    api_key: credential.key,
-    api_base: credential.apiBase.replace(/\/+$/, ''),
-    disable_fallbacks: true,
-    num_retries: 0,
-  })
+  if (credential) {
+    const extraHeaders = credential.customHeaders ? parseCustomHeaders(credential.customHeaders) : undefined
+    Object.assign(body, {
+      model: `${credential.provider}/${credential.chatCompletionsOnly ? 'chat_completions/' : ''}${input.model}`,
+      custom_llm_provider: credential.provider,
+      api_key: credential.key,
+      api_base: credential.apiBase.replace(/\/+$/, ''),
+      ...(extraHeaders ? { extra_headers: extraHeaders } : {}),
+      disable_fallbacks: true,
+      num_retries: 0,
+    })
+  }
   const path = input.protocol === 'anthropic'
     ? input.operation === 'count_tokens' ? '/v1/messages/count_tokens' : '/v1/messages'
     : '/v1/responses'

@@ -91,16 +91,15 @@ test('explicit en-to-zh web navigation retains the chosen language through serve
   assert.equal(window.document.cookie, '')
 }))
 
-test('explicit zh-to-en web navigation retains the language and query on a fresh unprefixed entry', { skip: needsOfficialUi }, () => navigation('https://app.example/mikka/settings?section=general&workspace=team', async ({ window, render, writes }) => {
+test('explicit zh-to-en web navigation keeps clean unprefixed URL and retains language via cookie', { skip: needsOfficialUi }, () => navigation('https://app.example/mikka/settings?section=general&workspace=team', async ({ window, render, writes }) => {
   window.document.cookie = 'mikka-locale=zh-CN; Path=/mikka'
   writes.length = 0
   render('zh-CN').push('/settings?section=general&workspace=team', { locale: 'en' })
-  assert.equal(window.location.href, 'https://app.example/mikka/en/settings?section=general&workspace=team')
+  assert.equal(window.location.href, 'https://app.example/mikka/settings?section=general&workspace=team')
   assert.deepEqual(writes, both('en'))
-  assert.equal(localizePage(request(window)).redirect, undefined)
   const result = localizePage(request(window, 'https://app.example/mikka/settings?section=general&workspace=team'))
   assert.equal(result.locale, 'en')
-  assert.equal(result.redirect.headers.get('location'), window.location.href)
+  assert.equal(result.redirect, undefined)
 }))
 
 test('a choice still stored under the legacy name survives a switch, which writes both names so a rollback keeps it', { skip: needsOfficialUi }, () => navigation('https://app.example/mikka/en/settings?section=general', async ({ window, render, writes }) => {

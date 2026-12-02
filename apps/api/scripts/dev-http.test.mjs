@@ -65,9 +65,9 @@ test('the real Vite base middleware preserves the bare application mount and its
       assert.match(await response.text(), /<html lang="zh-CN"/)
       assert.equal(seen.at(-1).url, origin + '/mikka?section=plugins&view=a%2Fb')
       const english = await get('/mikka?section=plugins', { headers: { cookie: 'mikka-locale=en' } })
-      assert.equal(english.status, 307)
-      assert.equal(new URL(english.headers.get('location'), origin).pathname, '/mikka/en')
-      assert.equal(new URL(english.headers.get('location'), origin).search, '?section=plugins')
+      assert.equal(english.status, 200)
+      assert.equal(english.headers.get('location'), null)
+      assert.match(await english.text(), /<html lang="en"/)
     })
     await t.test('HEAD and disallowed methods keep the page response contract', async () => {
       const head = await get('/mikka', { method: 'HEAD' })

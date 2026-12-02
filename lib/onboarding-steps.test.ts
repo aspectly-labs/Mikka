@@ -3,13 +3,13 @@ import { test } from 'node:test'
 import { normalizeProgress, ONBOARDING_STEPS, startingProgress } from './onboarding-steps'
 import { setupChecklistShown, visibleSetupItems } from './setup-checklist'
 
-test('the guide has Capy\'s four steps in order', () => {
-  assert.deepEqual([...ONBOARDING_STEPS], ['workspace', 'model', 'recommended', 'plan'])
+test('the guide has its steps in order, including desktop local-agents and team invite steps', () => {
+  assert.deepEqual([...ONBOARDING_STEPS], ['workspace', 'local-agents', 'model', 'recommended', 'invite', 'plan'])
 })
 
 test('a stored place keeps only steps that exist', () => {
-  assert.deepEqual(normalizeProgress({ step: 2, status: { 0: 'done', 1: 'skipped', 4: 'done', x: 'done', 2: 'maybe' } }), { step: 2, status: { 0: 'done', 1: 'skipped' } })
-  assert.deepEqual(normalizeProgress({ step: 9 }), { step: 3, status: {} })
+  assert.deepEqual(normalizeProgress({ step: 2, status: { 0: 'done', 1: 'skipped', 6: 'done', x: 'done', 2: 'maybe' } }), { step: 2, status: { 0: 'done', 1: 'skipped' } })
+  assert.deepEqual(normalizeProgress({ step: 9 }), { step: 5, status: {} })
   assert.deepEqual(normalizeProgress({ step: -1 }), { step: 0, status: {} })
   assert.deepEqual(normalizeProgress('nonsense'), { step: 0, status: {} })
   assert.deepEqual(normalizeProgress({ step: 1.5 }), { step: 0, status: {} })
