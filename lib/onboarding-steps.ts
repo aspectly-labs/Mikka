@@ -1,9 +1,9 @@
 /**
- * The first-run guide's four steps, as Capy's (decision 2026-11-15-1900,
- * docs/design/onboarding.md): 工作区, 模型, 推荐, 套餐. No server imports, so the
- * guide and its tests share the rules.
+ * The first-run guide's steps (decision 2026-11-15-1900, docs/design/onboarding.md):
+ * 工作区, 本地 Agent (Desktop only), 模型, 连接常用工具, 邀请成员 (Team only), 套餐.
+ * No server imports, so the guide and its tests share the rules.
  */
-export const ONBOARDING_STEPS = ['workspace', 'model', 'recommended', 'plan'] as const
+export const ONBOARDING_STEPS = ['workspace', 'local-agents', 'model', 'recommended', 'invite', 'plan'] as const
 export type OnboardingStepId = (typeof ONBOARDING_STEPS)[number]
 export type OnboardingStepStatus = 'done' | 'skipped'
 export type OnboardingProgress = { step: number; status: Record<number, OnboardingStepStatus> }

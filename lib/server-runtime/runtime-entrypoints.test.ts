@@ -137,30 +137,25 @@ test('the server request URL drops the deployment prefix exactly once', () => {
   assert.equal(new serverRuntime.RouteURL('http://localhost/mikka').pathname, '/', 'the bare prefix is the root')
 })
 
-test('server redirects prefix the locale and keep the query', () => {
-  assert.equal(serverLocalized.getPathname({ href: '/dashboard', locale: 'en' }), '/en/dashboard')
+test('server redirects stay unprefixed and keep the query', () => {
+  assert.equal(serverLocalized.getPathname({ href: '/dashboard', locale: 'en' }), '/dashboard')
   assert.equal(serverLocalized.getPathname({ href: '/dashboard', locale: 'zh-CN' }), '/dashboard')
   assert.equal(
     serverLocalized.getPathname({ href: { pathname: '/search', query: { q: 'needle', tag: ['a', 'b'] }, hash: 'h' }, locale: 'en' }),
-    '/en/search?q=needle&tag=a&tag=b#h',
+    '/search?q=needle&tag=a&tag=b#h',
   )
   assert.equal(serverLocalized.getPathname({ href: 'https://example.com/x', locale: 'en' }), 'https://example.com/x', 'an absolute URL is left alone')
   assert.throws(
     () => serverLocalized.redirect({ href: '/sign-in', locale: 'en' }),
-    (error: unknown) => error instanceof navigation.NavigationResponse && error.status === 307 && error.location === '/en/sign-in',
+    (error: unknown) => error instanceof navigation.NavigationResponse && error.status === 307 && error.location === '/sign-in',
   )
 })
 
-test('the locale root differs between the server and the browser helper', () => {
-  // Both modules document themselves as matching the other, and they agree on
-  // every real page path — they diverge only on the locale root, where the
-  // server yields `/en` and the browser yields `/en/`. Pinning both here keeps
-  // the difference visible instead of letting one side drift unnoticed; making
-  // them agree changes a redirect target and is tracked separately.
-  assert.equal(serverLocalized.getPathname({ href: '/', locale: 'en' }), '/en')
-  assert.equal(location.localeHref('/', 'en'), '/en/')
-  assert.equal(serverLocalized.getPathname({ href: '/dashboard', locale: 'en' }), location.localeHref('/dashboard', 'en'),
-    'every other path agrees')
+test('server and browser locale helpers both produce clean unprefixed paths', () => {
+  assert.equal(serverLocalized.getPathname({ href: '/', locale: 'en' }), '/')
+  assert.equal(location.localeHref('/', 'en'), '/')
+  assert.equal(serverLocalized.getPathname({ href: '/dashboard', locale: 'en' }), location.localeHref('/dashboard', 'en'))
+  assert.equal(serverLocalized.getPathname({ href: '/en/dashboard', locale: 'en' }), '/dashboard')
 })
 
 test('a self-hosted base path is stripped once and never leaks into routes', () => {
@@ -196,8 +191,8 @@ test('an href is serialised the way links and redirects expect', () => {
 test('a localized href carries the locale prefix without doubling the base path', () => {
   // i18n returns a locale path and leaves the base path to the caller, so the
   // two must not both be applied here. A doubled prefix is a 404 in production.
-  assert.equal(location.localeHref('/dashboard', 'en'), '/en/dashboard')
+  assert.equal(location.localeHref('/dashboard', 'en'), '/dashboard')
   assert.equal(location.localeHref('/dashboard', 'zh-CN'), '/dashboard')
-  assert.equal(location.localeHref('/dashboard?a=1#h', 'en'), '/en/dashboard?a=1#h')
+  assert.equal(location.localeHref('/dashboard?a=1#h', 'en'), '/dashboard?a=1#h')
   assert.equal(location.localeHref('https://example.com/x', 'en'), 'https://example.com/x', 'an absolute URL is left alone')
 })

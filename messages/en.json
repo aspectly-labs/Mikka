@@ -333,7 +333,7 @@
       },
       "cloud": {
         "title": "Mikka Cloud",
-        "keywords": "cloud Mikka 云服务 自托管 self-hosted"
+        "keywords": "cloud Mikka Cloud 自托管 self-hosted"
       },
       "organization": {
         "nav": "Organization",
@@ -647,7 +647,7 @@
       "disconnectFailed": "Could not disconnect this account.",
       "githubNoMatch": "No repository matches this search",
       "githubVerificationSaveUnconfirmed": "Save unconfirmed. Changes retained.",
-      "githubCloudConnection": "Mikka Cloud services",
+      "githubCloudConnection": "Mikka Cloud",
       "updateFailed": "Could not update this account.",
       "default": "Default",
       "statusExpired": "Expired",
@@ -958,7 +958,8 @@
         "key": "API key",
         "missing": "Not set",
         "set": "Set",
-        "keyPlaceholder": "e2b_..."
+        "keyPlaceholder": "e2b_…",
+        "removeConfirmTitle": "Remove E2B API Key?"
       },
       "lineError": {
         "reserved": "Line {line} · {name} is reserved",
@@ -1030,7 +1031,7 @@
       "valuePlaceholder": "Paste secret value",
       "notePlaceholder": "Optional note",
       "repositoryPlaceholder": "e.g. owner/repo",
-      "bulkPlaceholder": "API_KEY=sk-...\nWEBHOOK_SECRET=whsec_...",
+      "bulkPlaceholder": "API_KEY=sk-…\nWEBHOOK_SECRET=whsec_…",
       "backToSecrets": "Secrets & Credentials",
       "environmentsCrossLink": "Startup scripts and runtime variables",
       "openEnvironmentsAction": "Open Cloud environments",
@@ -1065,7 +1066,8 @@
           "ownership_transferred": "transferred the workspace to {target}",
           "slug_changed": "changed the address from {from} to {to}",
           "deleted": "deleted the workspace",
-          "entitlements_changed": "changed workspace entitlements from {fromPlan} to {toPlan}"
+          "entitlements_changed": "changed workspace entitlements from {fromPlan} to {toPlan}",
+          "settings_updated": "updated workspace settings"
         },
         "credential": {
           "revoked": "revoked a credential",
@@ -1355,7 +1357,7 @@
       "systemDefault": "System default",
       "altEnterHint": "What pressing ⌥/Alt+Enter does mid-run",
       "hiddenAll": "Fold all",
-      "theme_sakura": "Warm gray",
+      "theme_sakura": "Sakura",
       "theme_lilac": "Lilac",
       "theme_contrast": "High contrast",
       "diffColorHint": "Blue and orange stay distinct for red-green color vision",
@@ -1429,7 +1431,7 @@
       "createTheme": "Create theme",
       "theme_slate": "Blue gray",
       "diffSplit": "Split",
-      "theme_bright": "Paper",
+      "theme_bright": "Warm amber",
       "system": "System",
       "hiddenHide": "Hide",
       "systemLabel": "Follow system",
@@ -1522,14 +1524,14 @@
       "dailyThreadsChartLabel": "New threads per day",
       "channelsHeading": "Channels and devices",
       "events": {
-        "externalApproved": "Approved action: {action}",
+        "externalApproved": "Confirmed action: {action}",
         "externalDeclined": "Declined action: {action}",
         "reminder": "{source} · {title}",
         "credentialUse": "Credential access for {site} ({result})"
       },
       "queuesHeading": "Queue depth",
       "pendingCards": {
-        "mergedPrs": "Merged pull requests trend",
+        "mergedPrs": "Completed tasks and merged PRs",
         "weekdayHours": "Agent hours by day and hour",
         "feedbackLoops": "Review feedback loops",
         "contributions": "Workspace contributions heatmap"
@@ -2192,7 +2194,7 @@
       "connectionStatusLabel": "Connection status",
       "slackRowDescription": "Start threads from Slack and reply in channels",
       "ownerWorkspaceDescription": "Available to all workspace members.",
-      "enableServerDescription": "Active in threads authorized to use it.",
+      "enableServerDescription": "Active in threads you start.",
       "openSearchAria": "Search plugins and MCP servers",
       "badgeNotConnected": "Not connected",
       "noHeaders": "No request headers",
@@ -2373,7 +2375,8 @@
       "services": "Services",
       "serverKeyPlaceholder": "Paste server key",
       "serverUrlPlaceholder": "https://mikka.example.com",
-      "byoE2bHeading": "Bring your own E2B key"
+      "byoE2bHeading": "Bring your own E2B key",
+      "confirmDisconnectPersonal": "Disconnect personal account?"
     },
     "telegram": {
       "newLink": "Generate new link",
@@ -2451,7 +2454,9 @@
       },
       "protocolName": {
         "openai": "OpenAI",
-        "anthropic": "Anthropic"
+        "anthropic": "Anthropic",
+        "openai_responses": "OpenAI Responses",
+        "gemini": "Gemini"
       },
       "verifying": "Verifying…",
       "modelCount": "{count, plural, one {# model} other {# models}}",
@@ -2466,7 +2471,7 @@
       "addConfirm": "Add",
       "othersUsage": "Team members can use it to run their own bots. Usage is billed to your API account.",
       "namePlaceholder": "e.g. OpenRouter",
-      "apiKeyPlaceholder": "sk-...",
+      "apiKeyPlaceholder": "sk-…",
       "baseUrlPlaceholder": "https://api.example.com/v1"
     },
     "environments": {
@@ -2795,7 +2800,8 @@
       "codexProduct": "ChatGPT",
       "refusedOff": "Model subscriptions are off for this deployment",
       "quotaWeeklyModel": "Weekly · {model}",
-      "disconnectedNotice": "Disconnected from Mikka. The provider's authorization may still need to be revoked on its website."
+      "disconnectedNotice": "Disconnected from Mikka. The provider's authorization may still need to be revoked on its website.",
+      "removeTitle": "Remove {label}?"
     },
     "searchPlaceholder": "Search settings…",
     "paymentDesignation": {
@@ -2803,7 +2809,10 @@
       "until": "{name}'s card · stops on {date}",
       "payerTitle": "Paying card",
       "payer": "{name}'s card",
-      "mine": "Pay for this team with my card"
+      "mine": "Pay for this team with my card",
+      "confirmEnableTitle": "Pay for this workspace with your card?",
+      "confirmDisableTitle": "Stop paying for this workspace with your card?",
+      "stopAction": "Stop"
     },
     "subscriptionShare": {
       "othersRuntime": "While a task runs, the credential is placed temporarily on the computer running it, which may be a member's own computer. It is deleted when the task ends.",
@@ -2816,10 +2825,10 @@
     "billingUnavailableNotice": "Billing is in Mikka Cloud",
     "noResults": "No matching settings",
     "sharePolicy": {
-      "detail": "Block stops only what is shared with others; everyone keeps using their own",
+      "detail": "When allowed, members' own subscriptions and API keys are used first, then workspace connections; when blocked, runs use workspace connections and Mikka credits only",
       "heading": "Subscriptions and API keys",
-      "label": "Members share their own API keys with teammates",
-      "loading": "Loading sharing settings"
+      "label": "Members use their own subscriptions and API keys in this workspace",
+      "loading": "Loading subscription and API key settings"
     },
     "modelScope": {
       "currentWorkspace": "Current workspace",
@@ -2854,7 +2863,9 @@
     "loadingPage": "Loading settings",
     "creditShare": {
       "sharers": "Members sharing credits",
-      "mine": "My credits also work for this team"
+      "mine": "My credits also work for this team",
+      "confirmEnableTitle": "Allow this workspace to use your credits?",
+      "confirmDisableTitle": "Stop letting this workspace use your credits?"
     },
     "appPolicy": {
       "access": {
@@ -3146,10 +3157,10 @@
         "label": "Allowed model sources",
         "note": "Runs in Organization workspaces can use only the checked sources."
       },
-      "description": "Decides whether members can share their own API keys and MCP into Organization workspaces (subscriptions serve their owner only and cannot be shared). Sharing still needs the resource's own permission; this policy can only make it stricter.",
+      "description": "Decides whether members’ own subscriptions and API keys can serve runs in Organization workspaces. This policy can only make access stricter.",
       "approvals": {
         "from": "{owner} · {workspace}",
-        "description": "With “Needs approval”, shared resources wait here. Denying withdraws the resource from the workspace; approving never bypasses the resource's own permission.",
+        "description": "Pending organization resource requests appear here. Denying withdraws the request; confirming never bypasses the resource’s own permission.",
         "kinds": {
           "api_key": "API key",
           "skill": "Skill",
@@ -3510,7 +3521,8 @@
       "personOwner": "{name}'s",
       "costSentence": "{model}; {runtime}; {mikka}.",
       "costModelLogin": "The model runs on the Agent account signed in on the computer",
-      "e2bKey": "{owner} E2B key"
+      "e2bKey": "{owner} E2B key",
+      "workspaceConnection": "Workspace connection"
     },
     "artifacts": {
       "captures": "Screenshots and recordings",
@@ -3777,7 +3789,9 @@
       "add": "Add",
       "remove": "Remove",
       "failed": "Couldn’t update the variables.",
-      "replaces": "This name already exists — adding replaces its saved value."
+      "replaces": "This name already exists — adding replaces its saved value.",
+      "invalidName": "Use letters, numbers, and underscores only (must not start with a number).",
+      "removeConfirmTitle": "Remove {name}?"
     },
     "threadMenu": {
       "copyLink": "Copy thread link",
@@ -4182,7 +4196,7 @@
         "usedUntil": "{service} subscription is used up until {time}",
         "subscription": "Runs on your {service} subscription",
         "credits": "Runs on Mikka credits at list price",
-        "sharedKey": "Runs on {name}'s {vendor} key, not charged",
+        "sharedKey": "Runs on workspace connection ({name} · {vendor}), not charged",
         "apiKeyPlain": "Runs on your {vendor} key, not charged",
         "apiKey": "Runs on your {vendor} key (…{last4}), not charged",
         "usedUp": "{service} subscription is used up"
@@ -4992,7 +5006,7 @@
         "untitled": "Untitled thread",
         "loadError": "The overview could not be read",
         "kinds": {
-          "approval": "Approval requested",
+          "approval": "Needs you",
           "question": "Question waiting",
           "limit": "Usage limit reached"
         },
@@ -6528,7 +6542,8 @@
         "once": "The URL is shown only this once. If you lose it, make a new one; the old one stops working.",
         "copy": "Copy URL",
         "saveFirst": "Save to make the URL.",
-        "batchMinutes": "Requests within {minutes} min run together"
+        "batchMinutes": "Requests within {minutes} min run together",
+        "remakeConfirm": "The current URL will stop working immediately, and the new URL is shown only once."
       },
       "start": "Starting",
       "triggers": "Runs when any of these happens",
@@ -7025,7 +7040,7 @@
       "duplicate": "Duplicate",
       "textStyle": "Text style",
       "quote": "Quote",
-      "deleteTableDescription": "and every row in it leave the page until you undo it.",
+      "deleteTableDescription": "{name} and every row in it leave the page until you undo it.",
       "alignment": "Alignment",
       "turnInto": "Turn Into",
       "deleteTableAction": "Delete Table",
@@ -7738,7 +7753,9 @@
       "mute": "Mute",
       "closeSearch": "Close search",
       "unreadSuffix": "{name}, unread",
-      "share": "Share"
+      "share": "Share",
+      "deleteDescription": "Its chat history is deleted permanently. The tasks and threads it dispatched stay.",
+      "rowOptions": "Options"
     },
     "create": "New",
     "suggestions": "Suggestions",
@@ -7821,7 +7838,8 @@
     "help": "Help",
     "helpDocs": "Documentation",
     "helpShortcuts": "Keyboard shortcuts",
-    "helpFeedback": "Send feedback"
+    "helpFeedback": "Send feedback",
+    "signOutConfirmTitle": "Sign out of Mikka?"
   },
   "Governance": {
     "plan": {
@@ -9622,7 +9640,9 @@
       "taskTitleLabel": "Task title",
       "createChildTitle": "Create subtask",
       "estimateLabel": "Estimate points (0–100)",
-      "deleting": "Deleting..."
+      "deleting": "Deleting...",
+      "taskTitleRequired": "Task title is required",
+      "taskTitlePlaceholder": "Short summary of this task"
     },
     "frame": {
       "copy": "Copy",
@@ -10804,22 +10824,63 @@
       "linear": "Linear",
       "time": "About 1 min",
       "title": "Recommended",
-      "heading": "A few things worth turning on",
+      "heading": "Connect your tools",
       "linearText": "Hand Linear issues to Mikka",
       "thisComputer": "This device",
-      "text": "All optional, and all in Settings later."
+      "text": "All optional — you can change these anytime in Settings.",
+      "connect": "Connect",
+      "openSettings": "Set up",
+      "inviteHeading": "Invite teammates",
+      "inviteRowText": "Invite teammates to collaborate in this workspace",
+      "inviteAction": "Invite",
+      "invitedBadge": "{count} ready",
+      "returnNotice": "Opened authorization in a new tab. Status refreshes automatically when you return."
+    },
+    "localAgents": {
+      "title": "Local agents",
+      "heading": "Connect local agents",
+      "text": "Runs your installed official CLIs directly on this computer.",
+      "scanning": "Scanning this computer for installed CLIs…",
+      "detectedCount": "{count} detected on this computer",
+      "noneDetected": "No local CLIs detected yet",
+      "rescan": "Rescan",
+      "detectedBadge": "Detected",
+      "detectedPlanBadge": "Detected · {plan}",
+      "signInNeeded": "Sign in via CLI",
+      "notInstalled": "Not installed",
+      "showMore": "Show {count} more supported CLIs",
+      "hideMore": "Hide uninstalled CLIs",
+      "selectedCount": "{count} selected",
+      "antigravityNote": "Runs via the official agy CLI on this computer.",
+      "grokBuildNote": "Runs via the official {command} CLI on this computer.",
+      "officialCliNote": "Runs your installed official {command} CLI locally.",
+      "installHint": "Install {command} and click Rescan to enable."
     },
     "workspace": {
       "title": "Workspace",
       "time": "About 1 min",
       "heading": "Set up your workspace",
-      "text": "Give it a name and an address, and tell people what to call you."
+      "personalHeading": "Welcome to Mikka",
+      "personalText": "Confirm your name and workspace name to get started.",
+      "text": "Set your name and your workspace name and address.",
+      "readOnlyHint": "Managed by workspace admins."
     },
     "detected": {
       "codex": "Detected: Codex is signed in with ChatGPT on this computer",
       "claudePlan": "Detected: Claude Code is signed in with {plan} on this computer",
       "codexPlan": "Detected: Codex is signed in with ChatGPT {plan} on this computer",
       "claude": "Detected: Claude Code is signed in on this computer"
+    },
+    "invite": {
+      "title": "Invite team",
+      "heading": "Invite your team",
+      "text": "Add teammates to collaborate in this workspace, or skip and invite them later.",
+      "importCsv": "Import CSV",
+      "importedCsv": "Added {count} email(s) from CSV",
+      "importCsvEmpty": "No valid email addresses found in that file.",
+      "copyLink": "Copy workspace link",
+      "copiedLink": "Copied",
+      "shareHint": "Or share this workspace link with workspace members directly"
     },
     "plan": {
       "time": "Under 1 min",
@@ -10832,7 +10893,13 @@
       "models": "Every model on the gateway, no keys to bring",
       "heading": "Pick a plan",
       "name": "Mikka Pro",
-      "text": "Plans include monthly usage, switch anytime."
+      "text": "Monthly usage included. Switch or cancel anytime.",
+      "ownModelsHint": "You already connected your own models — Free is ready now, or add Mikka Pro for cloud sandboxes and hosted credits.",
+      "activeHeading": "Your plan is active",
+      "activeText": "This workspace is on {plan} and ready to go.",
+      "continueFree": "Continue on Free",
+      "freeSummary": "Free includes using your own subscriptions or API keys.",
+      "unavailable": "Plan pricing is unavailable right now."
     },
     "slugHint": "Lowercase letters, numbers and dashes",
     "slugInvalid": "An address is 3 to 64 lowercase letters, numbers and dashes.",
@@ -10855,12 +10922,25 @@
     "model": {
       "needed": "Pick a model to continue.",
       "pick": "Default model",
-      "text": "Use a subscription or key you already pay for, or start on Mikka credits. You can change it anytime.",
+      "text": "Use your existing subscription or API key to run agents in the cloud.",
       "apiKey": "API key",
       "time": "About 1 min",
-      "apiKeyText": "DeepSeek, Kimi or any compatible service, added in Settings",
+      "apiKeyText": "Anthropic, OpenAI, DeepSeek, Kimi, or custom",
       "title": "Model",
-      "heading": "Pick a model"
+      "heading": "Bring a model subscription",
+      "connect": "Connect",
+      "addKey": "Add key",
+      "addKeyTitle": "Add API key",
+      "addedKeys": "{count} added",
+      "empty": "Connect a subscription or add an API key above to pick a default model.",
+      "connectionsLabel": "Model sources",
+      "creditsNote": "Mikka credits cover model use without a subscription. Switch models anytime in the composer.",
+      "detectedBadge": "Detected",
+      "testConnection": "Test & detect models",
+      "testingConnection": "Testing connection…",
+      "testConnected": "Connected · {count} models detected",
+      "testConnectedEmpty": "Connected · no models returned",
+      "testModelsMore": "+{count} more"
     },
     "nameLabel": "Workspace name",
     "emails": "Email addresses",
@@ -10880,6 +10960,7 @@
     "slugLabel": "Workspace address",
     "connectAria": "Connect {name}",
     "personLabel": "Your name",
+    "personPlaceholder": "Your name",
     "finish": "Finish",
     "checklist": "Setup checklist",
     "nextComputerText": "Manage cloud environments or add an optional E2B key in Settings › Secrets & Credentials.",
@@ -10889,12 +10970,12 @@
     "nextTaskText": "Write what needs doing; Mikka hands it to an Agent.",
     "skip": "Skip for now",
     "roleAdmin": "Admin",
-    "sub": "Two steps, then your first thread",
+    "sub": "A few quick steps before your first thread",
     "computer": "Cloud computer",
     "code": {
       "title": "Code",
       "heading": "Connect your code",
-      "text": "Mikka works in the repositories you pick and sends changes as pull requests. You can change this in Settings anytime"
+      "text": "Work in your repositories and open pull requests"
     }
   },
   "GroupTask": {
@@ -11018,7 +11099,7 @@
     "card": "Computer task",
     "status": {
       "user": "You're in control",
-      "approval": "Needs your approval",
+      "approval": "Needs you",
       "waking": "Waking",
       "running": "Running",
       "done": "Done",
@@ -11118,14 +11199,14 @@
       "sheetOpenAiCompatibleHint": "OpenAI-compatible endpoints work with Claude Code and Codex",
       "sheetApiKeyHint": "Works with Claude Code and Codex via gateway",
       "sheetAnthropicHint": "Works with Claude Code",
-      "sheetPersonalOnly": "Personal only, never shared with workspace",
+      "sheetPersonalOnly": "Personal only, used only for your runs",
       "sheetOptionalName": "Label (optional)",
-      "sheetNamePlaceholder": "e.g. Personal / Team key",
+      "sheetNamePlaceholder": "e.g. Personal / Workspace connection",
       "sheetEditTitle": "Edit connection",
       "sheetRotateKeyPlaceholder": "Leave blank to keep current key",
       "enabledSummary": "{on}/{total} models enabled",
       "enabledSummaryWithAgents": "{on}/{total} models enabled · {agents}",
-      "sharedBy": "Shared by {name}",
+      "sharedBy": "Added by {name}",
       "selectAllModels": "Select all models",
       "expandModels": "Expand models for {name}",
       "collapseModels": "Collapse models for {name}",
@@ -11140,7 +11221,7 @@
       "moveToPersonal": "Move to personal connections",
       "removeConnection": "Remove connection",
       "emptyPersonal": "No personal connections yet",
-      "emptyWorkspace": "No shared workspace connections yet",
+      "emptyWorkspace": "No workspace connections yet",
       "effortLabel": "Effort",
       "faster": "Faster",
       "smarter": "Smarter",
@@ -11159,8 +11240,8 @@
       "presetCustom": "Custom endpoint",
       "fallbackHint": "Switches only to another connection for the same model, never another model or Agent",
       "connectionTested": "Connected · {count, plural, one {# model} other {# models}}",
-      "modelIdPlaceholder": "e.g. gpt-5.4",
-      "apiKeyPlaceholder": "sk-...",
+      "modelIdPlaceholder": "e.g. model-id",
+      "apiKeyPlaceholder": "sk-…",
       "baseUrlPlaceholder": "https://api.example.com/v1",
       "apiCrossLink": "Mikka API tokens",
       "openApiAction": "Open API",

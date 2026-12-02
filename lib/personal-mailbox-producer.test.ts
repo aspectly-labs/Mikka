@@ -148,7 +148,7 @@ test('actual cloud producer pins the existing host-authorized Bot/workspace with
       return { rows: [] }
     }
     // The person's own keys and the workspace's own keys, in one read (decision 2026-11-27-1740).
-    if (sql === `SELECT id,"ownerId","workspaceId"::text AS "workspaceId",provider,name,"baseUrl",protocol,last4,models,"modelsError","responsesApi",features,to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",to_jsonb(model_api_keys)->'daybreak' AS daybreak FROM model_api_keys
+    if (sql === `SELECT id,"ownerId","workspaceId"::text AS "workspaceId",provider,name,"baseUrl",protocol,last4,models,"modelsError","responsesApi",features,to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",to_jsonb(model_api_keys)->'daybreak' AS daybreak,to_jsonb(model_api_keys)->'customHeaders' AS "customHeaders" FROM model_api_keys
     WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid) ORDER BY ("ownerId" IS NULL),"createdAt",id`) {
       assert.equal(params[0], owner)
       return { rows: [] }

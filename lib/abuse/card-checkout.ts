@@ -30,7 +30,7 @@ export async function createCardSetup(actorId: string, currentWorkspaceId: strin
   if (!config?.webhookSecret || !origin) throw new WorkspaceError('billingNotConfigured')
   const workspaceId = await personalBillingWorkspace(actorId, locale)
   const [trustedOrigin] = authTrustedOrigins({ BETTER_AUTH_URL: origin, NODE_ENV: env.NODE_ENV, CI: env.CI })
-  const back = new URL(withBasePath(`${locale === 'en' ? '/en' : ''}/settings`), trustedOrigin)
+  const back = new URL(withBasePath('/settings'), trustedOrigin)
   back.searchParams.set('section', 'billing')
   back.searchParams.set('workspace', workspaceId)
   try {

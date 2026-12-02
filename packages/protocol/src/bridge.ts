@@ -235,12 +235,55 @@ export type PickRepoResult = z.infer<typeof pickRepoResult>
 
 /**
  * What this computer's official CLIs are signed in with (as other desktop
- * agent apps read it): `claude auth status --json` and `codex login status`. Only the
- * login kind and plan name, never a credential.
+ * agent apps read it): `claude auth status --json`, `codex login status`, and
+ * read-only `--version` presence checks for other official local CLIs. Only
+ * status, transport kind, short binary name, and optional plan label leave
+ * main — never a credential, token, file path, or account id.
  */
 export const agentLoginKind = z.enum(["missing", "signed-out", "api-key", "subscription", "unknown"])
 export const agentLogin = z.object({ login: agentLoginKind, plan: z.string().max(60).nullable() })
-export const agentLogins = z.object({ claudeCode: agentLogin, codex: agentLogin })
+export const LOCAL_AGENT_IDS = [
+  "claude_code",
+  "codex",
+  "antigravity",
+  "grok",
+  "grok_build",
+  "opencode",
+  "github_copilot",
+  "qwen_code",
+  "devin",
+  "cline",
+  "kiro_cli",
+  "auggie",
+  "hermes",
+  "openclaw",
+  "fx",
+  "dsh",
+  "amp",
+  "qoder_cli",
+  "zcode",
+  "droid",
+  "omp",
+  "muse_code",
+] as const
+export type LocalAgentId = (typeof LOCAL_AGENT_IDS)[number]
+export const localAgentTransport = z.enum(["sdk", "rpc", "acp", "stream-json"])
+export type LocalAgentTransport = z.infer<typeof localAgentTransport>
+export const localAgentStatusKind = z.enum(["ready", "installed", "signed-out", "missing", "unknown"])
+export type LocalAgentStatusKind = z.infer<typeof localAgentStatusKind>
+export const localAgentProbe = z.object({
+  id: z.enum(LOCAL_AGENT_IDS),
+  status: localAgentStatusKind,
+  transport: localAgentTransport,
+  command: z.string().max(64).nullable(),
+  plan: z.string().max(60).nullable(),
+})
+export type LocalAgentProbe = z.infer<typeof localAgentProbe>
+export const agentLogins = z.object({
+  claudeCode: agentLogin,
+  codex: agentLogin,
+  localAgents: z.array(localAgentProbe).optional(),
+})
 export type AgentLogin = z.infer<typeof agentLogin>
 export type AgentLogins = z.infer<typeof agentLogins>
 

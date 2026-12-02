@@ -1,6 +1,8 @@
 import { z } from 'zod'
+import { isReservedWorkspaceSlug, WORKSPACE_SLUG_PATTERN } from '@/lib/workspace-slug'
 
-const workspaceSlugSchema = z.string().trim().toLowerCase().min(3).max(64).regex(/^[a-z0-9]([a-z0-9-]{1,62}[a-z0-9])$/)
+const workspaceSlugSchema = z.string().trim().toLowerCase().min(3).max(64).regex(WORKSPACE_SLUG_PATTERN)
+  .refine(slug => !isReservedWorkspaceSlug(slug), { message: 'workspaceSlugReserved' })
 
 export const updateWorkspaceInput = z.strictObject({
   name: z.string().trim().min(1).max(120).optional(),
