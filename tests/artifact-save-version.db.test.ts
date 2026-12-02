@@ -102,18 +102,38 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
     'INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId",payload) VALUES ($1,$2,$3,\'user_message\',$4,$5,\'{"text":"Fixture"}\')',
     [factoryEventId, owner, botId, randomUUID(), acceptanceIssueId],
   )
-  await pool.query(
-    'INSERT INTO factory_tasks (id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason) VALUES ($1,$2,$3,$4,$5,$6,$7,\'publish\',\'passed\',1,$8,\'Fixture\')',
-    [factoryTaskId, owner, workspace.id, botId, acceptanceIssueId, factoryEventId, { issueId: acceptanceIssueId, sourceEventId: factoryEventId, eventId: factoryEventId, rationale: 'Fixture', missingInformation: [], missingPermissions: [], needsSpec: false }, factoryAttemptId],
-  )
-  await pool.query(
-    'INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,\'fixture/repo\',\'test\',\'fixture\',$4)',
-    [factoryCandidateId, factoryTaskId, 'a'.repeat(40), runId],
-  )
-  await pool.query(
-    'INSERT INTO factory_acceptance_artifacts ("taskId","artifactId","candidateId","runId",sha256) VALUES ($1,$2,$3,$4,$5)',
-    [factoryTaskId, acceptance.id, factoryCandidateId, runId, createHash('sha256').update(acceptance.content).digest('hex')],
-  )
+  // `factory_tasks_attempt_fk` is DEFERRABLE INITIALLY DEFERRED against `factory_attempts`,
+  // so insert task, candidate, attempt, and acceptance link in one transaction.
+  const fixtureClient = await pool.connect()
+  try {
+    await fixtureClient.query('BEGIN')
+    await fixtureClient.query(
+      'INSERT INTO factory_tasks (id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason) VALUES ($1,$2,$3,$4,$5,$6,$7,\'publish\',\'passed\',1,$8,\'Fixture\')',
+      [factoryTaskId, owner, workspace.id, botId, acceptanceIssueId, factoryEventId, { issueId: acceptanceIssueId, sourceEventId: factoryEventId, eventId: factoryEventId, rationale: 'Fixture', missingInformation: [], missingPermissions: [], needsSpec: false }, factoryAttemptId],
+    )
+    await fixtureClient.query(
+      'INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,\'fixture/repo\',\'test\',\'fixture\',$4)',
+      [factoryCandidateId, factoryTaskId, 'a'.repeat(40), runId],
+    )
+    await fixtureClient.query(
+      'INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"candidateId","runId","sessionId",reason,"finishedAt") VALUES ($1,$2,\'publish\',1,1,\'passed\',$3,$4,$5,\'Fixture\',now())',
+      [factoryAttemptId, factoryTaskId, factoryCandidateId, runId, `artifact-edit-fixture:${randomUUID()}`],
+    )
+    await fixtureClient.query(
+      'UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1',
+      [factoryTaskId, factoryCandidateId],
+    )
+    await fixtureClient.query(
+      'INSERT INTO factory_acceptance_artifacts ("taskId","artifactId","candidateId","runId",sha256) VALUES ($1,$2,$3,$4,$5)',
+      [factoryTaskId, acceptance.id, factoryCandidateId, runId, createHash('sha256').update(acceptance.content).digest('hex')],
+    )
+    await fixtureClient.query('COMMIT')
+  } catch (error) {
+    await fixtureClient.query('ROLLBACK')
+    throw error
+  } finally {
+    fixtureClient.release()
+  }
 
   await t.test('owner edits a run-created Markdown artifact into immutable v2 while preserving v1, diff, and run provenance', async () => {
     const edited = '# Plan\n\n- Step 1\n- Step 2 (human edit)\n'
