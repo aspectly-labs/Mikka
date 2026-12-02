@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Pool } from 'pg'
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, withChatFiles, type ChatFileScope } from '@mikka/protocol/chat-attachments'
+import { observePoolCommits } from '@/lib/db/commit-effects'
 import {
   dbUrl,
   seedUser,
@@ -19,6 +20,7 @@ test(
   { skip: !dbUrl },
   async (t) => {
     const database = new Pool({ connectionString: dbUrl, max: 3 })
+    observePoolCommits(database)
     const store = await import('./store')
     const { pool } = await import('@/lib/db')
     const { workspacePool } = await import('@/lib/workspace-db')
