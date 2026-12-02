@@ -4687,5 +4687,47 @@
     "behavior": "Adds environment scope, owner and repository rows and the task 环境 table to the installation database, and copies each task's unambiguous Project environment and each Project repository's branch and 主仓库 onto them.",
     "test": "tests/environment-scope-migration.db.test.ts",
     "suite": "test:project-resources-db"
+  },
+  "lib/github/pull-actions.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Executes pull request thread reply, thread resolve/unresolve, top-level comment, lifecycle mutations (draft/ready, close/reopen, update branch), and file viewed sync using the signed-in person's own GitHub token after admitted-repository and thread-ownership verification.",
+    "test": "lib/github/pull-actions.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/threads/reply/route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "A signed-in person replies to an inline pull request review thread verified to belong to an admitted repository PR using their own GitHub token.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/threads/resolve/route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "A signed-in person resolves or unresolves an inline pull request review thread verified to belong to an admitted repository PR using their own GitHub token.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/comments/route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "A signed-in person posts a top-level discussion comment on an admitted repository pull request using their own GitHub token.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/lifecycle/route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "A signed-in person toggles Draft/Ready, closes or reopens, or updates the branch of an admitted repository pull request using their own GitHub token.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/files/viewed/route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "A signed-in person syncs a changed file's Viewed/Unviewed state on GitHub for an admitted repository pull request using their own GitHub token.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
   }
 }
