@@ -112,7 +112,7 @@ test('web auth routing preserves real PKCE, refused handoff, account addition an
   location.searchParams.delete('addAccount')
   location.searchParams.append('desktop_state', 'duplicate-refused')
   assert.equal(webAuthentication(location).desktopFlow, null)
-  assert.equal(authenticatedReturn(new URL('https://app.example/mikka/en/sign-in?next=https://foreign.example')), '/mikka/en/')
+  assert.equal(authenticatedReturn(new URL('https://app.example/mikka/en/sign-in?next=https://foreign.example')), '/mikka')
   // A refused company SSO sign-in brings its own notice (auth-sso slot); other errors keep the OAuth one.
   assert.equal(webAuthentication(new URL('https://app.example/mikka/en/sign-in?sso=failed&error=ENTERPRISE_DIRECTORY_INACTIVE')).oauthFailed, false)
   assert.equal(webAuthentication(new URL('https://app.example/mikka/en/sign-in?error=access_denied')).oauthFailed, true)

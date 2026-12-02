@@ -253,5 +253,39 @@ Write a COE from [`docs/engineering/templates/coe-postmortem.md`](templates/coe-
 
 1. **Blameless systems analysis:** Focus strictly on missing primitives, ambiguous specs, blind tests, or leaky release gates. "Someone forgot to check X" is never a root cause.
 2. **Five Whys to the structural root:** Ask *Why?* iteratively until you reach a systemic cause that a computer can enforce automatically.
-3. **Mandatory mechanical close-out:** A COE is incomplete until at least one permanent **Stage 1–5 mechanical guard** (a compile-time primitive, static AST policy rule, layout invariant, pixel-diff route, or fail-closed release check) is merged and proven red→green on the exact failure mode.
+3. **Mandatory mechanical close-out:** A COE is incomplete until at least one permanent **Stage 1–5 mechanical guard** (a compile-time primitive, static AST policy rule, layout invariant, pixel-diff route, or fail-closed release check) is merged and proven red→green on the exact failure mode. Choose the highest feasible layer under the [escalation ladder](#escalation-ladder-and-living-log-freshness).
 4. **Close the documentation loop:** If the incident revealed a stale Tier 1 rule or an undocumented supersession, update the Tier 1 document and affected Tier 2 ADR `Status:` header in the same pull request.
+
+---
+
+## Escalation ladder and living-log freshness
+
+Keep `AGENTS.md`, `HANDBOOK.md`, and `.claude/skills/` free of prose sediment by enforcing recurring engineering lessons at the strongest feasible layer and giving temporary field notes explicit expiration conditions.
+
+### Escalation ladder (`structure > lint > rule > style`)
+
+Whenever a defect, review miss, or operational footgun is discovered, choose the highest feasible layer from the ladder below:
+
+| Layer | Mechanism | Mikka examples | When to choose |
+| --- | --- | --- | --- |
+| **1. Structure** *(strongest)* | Make invalid states unrepresentable via types, Pit-of-Success primitives, schemas, or API boundaries | `lib/primitives/define-route.ts`, `lib/primitives/error-contract.ts`, `lib/primitives/jsonb-predicates.ts`, `lib/feature-flags.ts` (`FlagKey`) | Default choice whenever the invariant can be encoded at compile time or inside a single owning primitive |
+| **2. Lint / CI gate** | Fail closed mechanically in static AST policies, CI scripts, or targeted regression tests | `pnpm lint:code`, `pnpm lint:semantic`, `pnpm check:route-guard`, `pnpm check:sql-safety`, `pnpm check:handbook`, `pnpm docs:check` | Whenever violations are syntactically or behaviorally detectable before merge |
+| **3. Rule** | Numbered review rule or explicit binary gate checked by an independent reviewer in a Tier 1 standard or canonical skill | `mikka-hosted-ui/docs/design/rules.md`, `docs/review-checklist.md`, `.claude/skills/mikka-zero-base-ui-review/SKILL.md` | Only when mechanical detection is currently infeasible and human or fresh-auditor review must verify it |
+| **4. Style / Field note** *(weakest)* | Prose note in a skill or living operational log | `.agents/acceptance/common-mistakes.md` | Temporary stopgap only; **requires an explicit `why_not_code` justification** stating what blocks Layers 1–2 today |
+
+**Mandatory second-recurrence escalation:**
+- If a defect class recurs a **second time**, it **must escalate up at least one layer** (`style → rule`, `rule → lint`, or `lint → structure`).
+- Never pile another soft prose reminder onto `AGENTS.md`, `HANDBOOK.md`, or a skill file for a defect that has already recurred. Promote the guard upward and delete the superseded prose reminder in the same pull request.
+
+### Living-log freshness (`since` + `holds-while`)
+
+Living operational field-note logs (such as `.agents/acceptance/common-mistakes.md`) record active integration gotchas, not permanent policy. Every active entry must carry explicit expiration metadata:
+
+- **`since`:** ISO date (`YYYY-MM-DD`) when the observation was first recorded.
+- **`holds-while`:** falsifiable condition under which the lesson still applies (naming the specific seam, build boundary, or unguarded manual step).
+- **`why_not_code`:** why Layers 1–2 cannot enforce it yet (required for every Layer 4 note).
+
+Audit living logs and the `.claude/skills/` catalog with [`.claude/skills/skills-audit/SKILL.md`](../../.claude/skills/skills-audit/SKILL.md):
+- **Retire** any entry whose `holds-while` condition no longer holds (remove the stale note; keep provenance in git history or the linked issue/ADR).
+- **Escalate** any entry whose failure mode recurred a second time up at least one layer on `structure > lint > rule > style`.
+- **Consolidate or prune** overlapping or off-stack skills rather than accumulating competing instructions in agent context.

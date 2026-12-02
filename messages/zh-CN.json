@@ -204,7 +204,7 @@
       "explicitReason": "使用你为这次任务指定的 Agent 配置",
       "skills": "Skills",
       "automaticShort": "自动选择",
-      "noSkills": "没有可用的 Skills",
+      "noSkills": "暂无可用技能",
       "skillNotLoaded": "未加载",
       "saving": "保存中…",
       "profileMissing": "Agent 配置已归档或已删除",
@@ -292,7 +292,7 @@
       },
       "git": {
         "keywords": "提交 分支 PR 审阅",
-        "title": "Git 与拉取请求"
+        "title": "Git 与 PR"
       },
       "environments": {
         "title": "云端环境"
@@ -332,8 +332,8 @@
         "title": "计费"
       },
       "cloud": {
-        "title": "Mikka 云服务",
-        "keywords": "cloud Mikka 云服务 自托管 self-hosted"
+        "title": "Mikka Cloud",
+        "keywords": "cloud Mikka Cloud 自托管 self-hosted"
       },
       "organization": {
         "nav": "组织",
@@ -477,7 +477,7 @@
       "taskPrefix": "任务编号前缀",
       "deleteKept": "成员的个人账户和模型订阅不会删除。",
       "deletePoints": "未用完的 {points} 另购额度",
-      "workspaceWorkHint": "成员没选自己的默认时使用",
+      "workspaceWorkHint": "成员未设置个人默认时使用。",
       "replay": "重新播放",
       "transferPick": "选择成员",
       "replaying": "正在重新播放…",
@@ -647,7 +647,7 @@
       "disconnectFailed": "无法断开此账户。",
       "githubNoMatch": "没有匹配的仓库",
       "githubVerificationSaveUnconfirmed": "保存未确认，修改已保留",
-      "githubCloudConnection": "Mikka 云服务",
+      "githubCloudConnection": "Mikka Cloud",
       "updateFailed": "无法更新此账户。",
       "default": "默认",
       "statusExpired": "已过期",
@@ -691,7 +691,7 @@
       "githubSwitchAccount": "切换账号",
       "callbackVerificationFailed": "Composio 无法确认此连接属于当前 Mikka 账号。请使用发起连接的账号登录后重试。",
       "connectAnotherAccount": "连接另一个账户",
-      "githubDescription": "Agent 在你授权的仓库里读代码、推送分支、开 PR，并读取 Issue 和 CI 检查。",
+      "githubDescription": "Agent 在你授权的仓库中读代码、推送分支、开 PR，并读取任务和 CI 检查。",
       "githubAppConfigured": "已配置",
       "githubVerification": "验证命令",
       "githubConnectionHeading": "连接",
@@ -701,7 +701,7 @@
       "githubNotAuthorized": "未授权",
       "renameFailed": "无法重命名此账户。",
       "githubVerificationSaved": "验证命令已保存",
-      "linkGoogle": "关联 Google",
+      "linkGoogle": "连接 Google",
       "githubAbilitiesHeading": "能力",
       "githubLinkOtherAccount": "浏览器登录的是 {browser}，App 里是 {app}",
       "githubReconnectRequired": "GitHub 授权已失效，请重新关联。",
@@ -827,7 +827,7 @@
       "save": "保存",
       "github": "GitHub",
       "pageSubtitle": "登录时如何确认你的身份",
-      "passwordPromptLabel": "账号密码",
+      "passwordPromptLabel": "账户密码",
       "githubHint": "使用 GitHub 账号登录",
       "deviceSingle": "设备绑定",
       "emailCode": "邮箱验证码",
@@ -860,7 +860,7 @@
       "enableTwoFactorTitle": "启用两步验证",
       "passwordPromptPlaceholder": "输入当前密码",
       "errorTwoFactorRequired": "管理通行密钥前需先完成当前登录的两步验证。",
-      "signInSubtitle": "可用于登录此账号的方式",
+      "signInSubtitle": "可用于登录此账户的方式",
       "totpCodeLabel": "6 位验证码或恢复码",
       "authenticatorOnHint": "已绑定验证器应用",
       "emailCodeSent": "验证码发往 {email}",
@@ -958,7 +958,8 @@
         "key": "API Key",
         "missing": "未设置",
         "set": "设置",
-        "keyPlaceholder": "e2b_..."
+        "keyPlaceholder": "e2b_…",
+        "removeConfirmTitle": "移除 E2B API Key？"
       },
       "lineError": {
         "reserved": "第 {line} 行 · {name} 是保留名称",
@@ -979,12 +980,12 @@
         "repository": "仓库",
         "all": "全部"
       },
-      "masked": "在输出里遮住",
+      "masked": "在输出中隐藏",
       "loading": "正在加载密钥",
       "name": "名称",
       "pickFileLimit": "最大 2 MB",
       "shadowConfirmMany": "{workspace} 已有 {names}，在你的运行里用你自己的值？",
-      "notMasked": "不遮住",
+      "notMasked": "不隐藏",
       "pickFile": "选择 .env 文件",
       "kinds": {
         "secret": "密钥"
@@ -1015,7 +1016,7 @@
       "importDone": "已添加 {created} 个，替换 {replaced} 个，跳过 {kept} 个。",
       "heading": "密钥",
       "addCount": "添加 {count} 个",
-      "shortValueNotMasked": "{name} 少于 8 个字符，输出里不会遮住。",
+      "shortValueNotMasked": "{name} 少于 8 个字符，输出中不会隐藏。",
       "note": "说明",
       "repository": "仓库",
       "addTitle": "添加密钥",
@@ -1030,7 +1031,7 @@
       "valuePlaceholder": "粘贴密钥值",
       "notePlaceholder": "备注（选填）",
       "repositoryPlaceholder": "例如：owner/repo",
-      "bulkPlaceholder": "API_KEY=sk-...\nWEBHOOK_SECRET=whsec_...",
+      "bulkPlaceholder": "API_KEY=sk-…\nWEBHOOK_SECRET=whsec_…",
       "backToSecrets": "密钥与凭证",
       "environmentsCrossLink": "启动脚本与运行变量",
       "openEnvironmentsAction": "前往云端环境",
@@ -1065,7 +1066,8 @@
           "ownership_transferred": "把工作区转让给 {target}",
           "slug_changed": "把地址从 {from} 改为 {to}",
           "deleted": "删除了工作区",
-          "entitlements_changed": "将工作区权益从 {fromPlan} 调整为 {toPlan}"
+          "entitlements_changed": "将工作区权益从 {fromPlan} 调整为 {toPlan}",
+          "settings_updated": "更新了工作区设置"
         },
         "credential": {
           "revoked": "撤销凭据",
@@ -1274,7 +1276,7 @@
       "secretsWriteOnlyTitle": "写入后不可读 · 环境变量引用",
       "auditRange24h": "过去 24 小时",
       "envHarness": "Agent",
-      "stateOpenBadge": "开放",
+      "stateOpenBadge": "未关闭",
       "columnActions": "操作",
       "labelsSourceTasks": "任务",
       "auditRange90d": "过去 90 天",
@@ -1353,9 +1355,9 @@
       "advanced": "高级颜色",
       "altEnter": "⌥ / Alt + Enter",
       "systemDefault": "系统默认",
-      "altEnterHint": "运行中按 ⌥ / Alt + Enter 的作用",
+      "altEnterHint": "运行中按 ⌥ / Alt + Enter 的作用。",
       "hiddenAll": "全部折叠",
-      "theme_sakura": "暖灰",
+      "theme_sakura": "樱花粉",
       "theme_lilac": "淡紫",
       "theme_contrast": "高对比",
       "diffColorHint": "蓝色／橙色可用于红绿色觉差异",
@@ -1407,29 +1409,29 @@
       "dashboardBackground": "仪表盘背景",
       "displayMode": "显示模式",
       "title": "外观",
-      "enterHint": "运行中按 Enter 的作用",
+      "enterHint": "运行中按 Enter 的作用。",
       "noPermission": "你没有权限修改这项",
       "openInApp": "在桌面应用打开链接",
       "codeLarge": "大",
       "hiddenFoldHint": "灰显且不计入变更行数",
       "modEnter": "⌘ / Ctrl + Enter",
       "wallpaperSaved": "已保存当前背景。",
-      "hiddenFold": "在拉取请求中折叠",
-      "theme_terminal": "终端蓝",
+      "hiddenFold": "在 PR 中折叠",
+      "theme_terminal": "终端绿",
       "language": "界面语言",
       "input": "输入",
       "sync": "外观同步",
       "themeLead": "编辑主题时会创建你的副本。",
       "columns": "分栏",
       "wallpaper": "账号壁纸",
-      "pinPagesHint": "将任务和拉取请求放在 Bot 和线程前面。",
+      "pinPagesHint": "将任务和 PR 放在 Bot 和线程前面。",
       "codeSizeHint": "差异、文件和代码块中的文字大小",
       "theme_midnight": "午夜",
       "sidebarPagesHint": "选择侧栏显示哪些页面。",
       "createTheme": "创建主题",
       "theme_slate": "蓝灰",
       "diffSplit": "并排",
-      "theme_bright": "纸白",
+      "theme_bright": "琥珀暖",
       "system": "系统",
       "hiddenHide": "隐藏",
       "systemLabel": "跟随系统",
@@ -1446,7 +1448,7 @@
       "interrupt": "中断当前运行",
       "colors": "颜色",
       "enter": "Enter",
-      "modEnterHint": "运行中按 ⌘ / Ctrl + Enter 的作用",
+      "modEnterHint": "运行中按 ⌘ / Ctrl + Enter 的作用。",
       "diffBlue": "蓝色／橙色",
       "synced": "已同步",
       "theme_forest": "森林",
@@ -1510,7 +1512,7 @@
         "onlineDevices": "在线设备",
         "onlineDevicesSub": "已绑定 {bound} 台 · {bots} 个活跃 Bot",
         "storage": "工作区存储",
-        "mergedPrs": "合并的拉取请求",
+        "mergedPrs": "合并的 PR",
         "contributionChange": "{points} 个百分点"
       },
       "filterMemberLabel": "筛选成员",
@@ -1522,14 +1524,14 @@
       "dailyThreadsChartLabel": "每日新线程数量",
       "channelsHeading": "渠道与设备",
       "events": {
-        "externalApproved": "已批准操作：{action}",
+        "externalApproved": "已确认操作：{action}",
         "externalDeclined": "已拒绝操作：{action}",
         "reminder": "{source} · {title}",
         "credentialUse": "访问站点凭据 {site}（{result}）"
       },
       "queuesHeading": "队列深度",
       "pendingCards": {
-        "mergedPrs": "合并的拉取请求趋势",
+        "mergedPrs": "完成任务与合并 PR 趋势",
         "weekdayHours": "Agent 工时 · 星期与时段",
         "feedbackLoops": "审阅反馈循环",
         "contributions": "工作区贡献热力图"
@@ -1556,9 +1558,9 @@
         "boardAssistantToggle": "切换看板 AI 助手",
         "reviewOpen": "打开审阅或切换右栏",
         "taskCreate": "新建任务",
-        "pullPrev": "上一个拉取请求",
-        "pullFilter": "筛选拉取请求",
-        "pullNext": "下一个拉取请求",
+        "pullPrev": "上一个 PR",
+        "pullFilter": "筛选 PR",
+        "pullNext": "下一个 PR",
         "devicesAdd": "添加设备",
         "listPrev": "列表上一项",
         "listNext": "列表下一项",
@@ -1575,7 +1577,7 @@
       "scopes": {
         "listFocused": "列表",
         "splitDivider": "分栏分隔线",
-        "pullListIdle": "拉取请求列表",
+        "pullListIdle": "PR 列表",
         "board": "看板",
         "always": "始终",
         "boardCardIdle": "看板卡片",
@@ -1637,7 +1639,7 @@
       "triggersError": "重新生成时机更新失败",
       "instructionsWorkspace": "Mikka 给这个工作区里每个线程起名时遵循这些",
       "regenerate": "何时重新生成标题",
-      "archiveHint": "置顶线程和有开放拉取请求的线程会保留。",
+      "archiveHint": "置顶线程和有未合并 PR 的线程会保留。",
       "none": "无指令",
       "pullOpened": "打开 PR 时",
       "cleared": "标题说明已清除",
@@ -1675,7 +1677,7 @@
         "modelNotReported": "{count, plural, =1 {{device} 没报告能跑这个模型} other {# 台电脑没报告能跑这个模型}}",
         "none": "还没有连接电脑",
         "offline": "{count, plural, =1 {{device} 离线} other {# 台电脑离线}}",
-        "notInstalled": "{count, plural, =1 {{device} 没装 {harness}} other {# 台电脑没装 {harness}}}",
+        "notInstalled": "{count, plural, =1 {{device} 未安装 {harness}} other {# 台电脑未安装 {harness}}}",
         "needsUpdate": "{count, plural, =1 {{device} 的 Mikka 需要更新} other {# 台电脑的 Mikka 需要更新}}"
       },
       "moveDown": "下移",
@@ -1718,7 +1720,7 @@
       },
       "dragStart": "拿起 {model}，第 {position} 个",
       "removed": "已移出 {model}",
-      "fallbackNeedsKey": "需先添加 API 密钥并连接订阅。",
+      "fallbackNeedsKey": "需先添加 API Key 并连接订阅。",
       "preferredAgent": "Agent",
       "placeComputers": "电脑",
       "connectSubscription": "连接订阅",
@@ -1746,7 +1748,7 @@
       "cloud": "云端",
       "e2bKeySet": "已填",
       "openDevices": "打开设备",
-      "firstHere": "会先用",
+      "firstHere": "优先使用",
       "remove": "移出列表",
       "emptyNoCredential": "还没有订阅或 API Key",
       "dragCancel": "取消移动 {model}",
@@ -1839,7 +1841,7 @@
       "authorEmail": "提交邮箱",
       "authorName": "提交作者",
       "conflictHandling": "冲突处理",
-      "titlePrefixHint": "应用于新建拉取请求标题",
+      "titlePrefixHint": "应用于新建 PR 标题",
       "titlePrefixPlaceholder": "[team]",
       "resetInherit": "恢复继承",
       "signedCommitsHint": "运行环境禁用 GPG 私钥签名",
@@ -1849,7 +1851,7 @@
       "invalidAuthorEmail": "邮箱格式无效",
       "prDescriptionPersonal": "个人设置继承工作区默认值。",
       "titleWithSource": "{title} · {source}",
-      "conflictHandlingHint": "拉取请求出现合并冲突时",
+      "conflictHandlingHint": "PR 出现合并冲突时",
       "branchPrefixPlaceholder": "mikka/",
       "scopeWorkspace": "工作区",
       "followUpValue": "跟进",
@@ -1861,11 +1863,11 @@
       "prNewStateHint": "草稿可在准备就绪后请求审阅",
       "prReady": "准备就绪",
       "prNewState": "新 PR 状态",
-      "prTitle": "拉取请求",
+      "prTitle": "PR",
       "loadError": "Git 设置读取失败",
       "showValue": "显示",
       "noneValue": "无",
-      "ciResultHint": "已发布拉取请求的检查失败或结束时",
+      "ciResultHint": "已发布 PR 的检查失败或结束时",
       "resetError": "恢复默认设置失败",
       "authorNamePlaceholder": "Mikka Agent",
       "scopeLabel": "适用范围",
@@ -1880,7 +1882,7 @@
       "authorEmailPlaceholder": "you@example.test",
       "humanFeedback": "人工反馈",
       "defaultAuthorFallback": "默认身份",
-      "openInMikkaHint": "在 Mikka 创建的拉取请求内显示",
+      "openInMikkaHint": "在 Mikka 创建的 PR 内显示",
       "authorEmailHint": "留空时沿用仓库本地配置或运行默认邮箱",
       "prAutoMerge": "自动合并",
       "gitTitle": "Git",
@@ -1915,17 +1917,17 @@
       "quotaPlan": "Mikka Pro",
       "resetFilters": "重置筛选",
       "sources": {
-        "byok": "订阅 / API 密钥",
+        "byok": "订阅 / API Key",
         "all": "全部",
         "billed": "Mikka 额度"
       },
-      "emptyByok": "所选时间段暂无订阅或 API 密钥运行记录。",
+      "emptyByok": "所选时间段暂无订阅或 API Key 运行记录。",
       "byModelHeading": "按模型",
       "dimensions": {
         "total": "总计",
         "environment": "按云端环境",
         "model": "按模型",
-        "byok": "订阅 / API 密钥",
+        "byok": "订阅 / API Key",
         "member": "按成员"
       },
       "reservedLegend": "预留费用",
@@ -1992,7 +1994,7 @@
       "systemRowHint": "线程完成或需要你时显示系统通知",
       "previewSound": "试听提示音",
       "dndDaysHint": "选择每周启用免打扰的日期",
-      "dndWindowHint": "按账号所在时区每日生效，支持跨零点时段",
+      "dndWindowHint": "按账户所在时区每日生效，支持跨零点时段",
       "emailInvitations": "邮件",
       "testRowHint": "按线程完成的实际方式提醒此设备",
       "day_wed": "周三",
@@ -2019,16 +2021,16 @@
       "category_finished": "线程完成",
       "customSoundRow": "自定义提示音",
       "pushWhenRow": "推送时机",
-      "openIntegrations": "前往集成",
+      "openIntegrations": "前往连接器",
       "slackRow": "Slack",
       "sound_subtle": "轻柔",
       "soundRowHint": "线程完成或需要你时播放",
       "testPlayedSound": "已播放提示音（浏览器通知未开启）",
       "enabledBadge": "已启用",
-      "category_review_hint": "拉取请求或 Artifact 已就绪等待审阅",
+      "category_review_hint": "PR 或 Artifact 已就绪等待审阅",
       "enableOnDevice": "在此设备启用",
       "sound_default": "默认",
-      "category_decide_hint": "线程等待你的确认、审批或回复",
+      "category_decide_hint": "线程等待你的确认或回复",
       "retry": "重试",
       "sound_none": "无",
       "pushWhenHint": "选择何时向设备发送通知",
@@ -2054,7 +2056,7 @@
       "matrixSubtitle": "选择每个渠道接收哪些线程完成与提醒通知。",
       "dndHeading": "定时免打扰",
       "matrixDesktopHeader": "桌面",
-      "emailRowHint": "账号、账单与组织邀请",
+      "emailRowHint": "账户、账单与组织邀请",
       "devicesSubtitle": "Mikka 关闭后，推送仍可到达这些浏览器和已安装的应用。",
       "dndStartLabel": "开始时间",
       "category_briefing_hint": "工作区与待办事项摘要",
@@ -2157,7 +2159,7 @@
       "badgePaused": "已暂停",
       "badgeConnected": "已连接",
       "removeAction": "移除",
-      "githubRowDescription": "仓库、拉取请求与发布身份",
+      "githubRowDescription": "仓库、PR 与发布身份",
       "noSearchMatches": "没有匹配项",
       "skillSlugLabel": "技能标识",
       "toggleSkillAria": "启用技能 {name}",
@@ -2192,7 +2194,7 @@
       "connectionStatusLabel": "连接状态",
       "slackRowDescription": "从 Slack 启动线程并在频道回复",
       "ownerWorkspaceDescription": "工作区成员均可使用。",
-      "enableServerDescription": "在获准使用它的线程中生效。",
+      "enableServerDescription": "在你发起的线程中生效。",
       "openSearchAria": "搜索插件和 MCP 服务器",
       "badgeNotConnected": "未连接",
       "noHeaders": "暂无请求标头",
@@ -2350,13 +2352,13 @@
       "topUp": "去 Mikka Cloud 充值",
       "account": "个人账号",
       "billing": "额度来源",
-      "title": "Mikka 云服务",
+      "title": "Mikka Cloud",
       "loading": "正在加载",
       "serverKey": "服务器密钥",
       "revoked": "授权已撤销",
       "defaultModel": "Mikka 额度上的模型（Mikka Cloud）",
       "pushContent": "推送内容",
-      "confirmDisconnectServer": "断开此服务器的所有 Mikka 云服务连接？",
+      "confirmDisconnectServer": "断开此服务器的所有 Mikka Cloud 连接？",
       "pushReminder": "只提醒",
       "server": "服务器",
       "connected": "已连接",
@@ -2373,7 +2375,8 @@
       "services": "服务",
       "serverKeyPlaceholder": "粘贴服务器密钥",
       "serverUrlPlaceholder": "https://mikka.example.com",
-      "byoE2bHeading": "自有 E2B API Key"
+      "byoE2bHeading": "自有 E2B API Key",
+      "confirmDisconnectPersonal": "断开个人账号连接？"
     },
     "telegram": {
       "newLink": "重新生成链接",
@@ -2451,7 +2454,9 @@
       },
       "protocolName": {
         "openai": "OpenAI",
-        "anthropic": "Anthropic"
+        "anthropic": "Anthropic",
+        "openai_responses": "OpenAI Responses",
+        "gemini": "Gemini"
       },
       "verifying": "正在验证…",
       "modelCount": "{count} 个模型",
@@ -2466,7 +2471,7 @@
       "addConfirm": "添加",
       "othersUsage": "团队成员可以用它跑自己的 Bot，用量算在你的 API 账单上。",
       "namePlaceholder": "例如：OpenRouter",
-      "apiKeyPlaceholder": "sk-...",
+      "apiKeyPlaceholder": "sk-…",
       "baseUrlPlaceholder": "https://api.example.com/v1"
     },
     "environments": {
@@ -2599,7 +2604,7 @@
       "title": "团队技能",
       "cancel": "取消",
       "approve": "批准",
-      "actError": "未能更改，请重试。",
+      "actError": "更改失败。",
       "loadError": "无法读取团队技能注册表。"
     },
     "memoryPage": {
@@ -2719,7 +2724,7 @@
       "icon": "图标",
       "actions": "{name} 的操作",
       "moveUp": "上移",
-      "namePlaceholder": "例如：审阅中",
+      "namePlaceholder": "例如：评审中",
       "mergeLabel": "合并标签"
     },
     "subscriptions": {
@@ -2752,7 +2757,7 @@
       "disconnect": "断开连接",
       "cancelFailed": "暂时无法确认是否已取消连接",
       "remove": "移除",
-      "signedOut": "登录已过期，请重新登录后再连接。",
+      "signedOut": "登录已过期，重新登录后再连接。",
       "usedBy": "使用中：",
       "codexPlan": "ChatGPT {plan}",
       "quotaLeft": "剩余 {percent}%",
@@ -2762,7 +2767,7 @@
       "loading": "正在读取模型订阅…",
       "modelsRefreshed": "{label}：{count, plural, other {# 个模型}}",
       "codePlaceholder": "粘贴授权码",
-      "refusedStore": "Mikka 的凭据存储暂时不可用,{provider} 没有连接。你的账号没有问题,稍后再试",
+      "refusedStore": "Mikka 的凭据存储暂时不可用，{provider} 未连接。你的账号没有问题，稍后再试。",
       "unavailable": "此连接暂不可用。",
       "disconnectTitle": "断开 {label}？",
       "heading": "模型订阅",
@@ -2795,7 +2800,8 @@
       "codexProduct": "ChatGPT",
       "refusedOff": "此部署未开启模型订阅",
       "quotaWeeklyModel": "每周 · {model}",
-      "disconnectedNotice": "已从 Mikka 断开。你可能还需要在服务商网站撤销授权。"
+      "disconnectedNotice": "已从 Mikka 断开。你可能还需要在服务商网站撤销授权。",
+      "removeTitle": "移除 {label}？"
     },
     "searchPlaceholder": "搜索设置…",
     "paymentDesignation": {
@@ -2803,7 +2809,10 @@
       "until": "{name}的卡 · {date} 停止支付",
       "payerTitle": "付款卡",
       "payer": "{name}的卡",
-      "mine": "由我的卡支付这个团队"
+      "mine": "由我的卡支付这个团队",
+      "confirmEnableTitle": "由我的卡支付这个工作区？",
+      "confirmDisableTitle": "停止由我的卡支付这个工作区？",
+      "stopAction": "停止"
     },
     "subscriptionShare": {
       "othersRuntime": "任务运行时，凭据会临时放到跑任务的那台电脑上，可能是成员自己的电脑；任务结束后删除。",
@@ -2813,13 +2822,13 @@
       "others": "分享给团队成员",
       "othersTrust": "只分享给你信任的人。部分服务商的条款不允许共享账号，请自行确认。"
     },
-    "billingUnavailableNotice": "计费只在 Mikka 云服务中",
+    "billingUnavailableNotice": "计费仅在 Mikka Cloud 中可用",
     "noResults": "没有匹配的设置",
     "sharePolicy": {
-      "detail": "禁止后只停用分享给别人的部分，每个人自己照常能用",
+      "detail": "允许时优先使用成员自己的订阅与 API Key，再用工作区连接；禁止时仅使用工作区连接和 Mikka 额度",
       "heading": "订阅与 API Key",
-      "label": "成员把自己的 API Key 分享给队友",
-      "loading": "正在加载分享设置"
+      "label": "成员在此工作区使用自己的订阅与 API Key",
+      "loading": "正在加载订阅与 API Key 设置"
     },
     "modelScope": {
       "currentWorkspace": "当前工作区",
@@ -2841,7 +2850,7 @@
       "organizationInvitationEmails": "组织邀请邮件",
       "away": "电脑不在用时"
     },
-    "cloudUnavailableNotice": "Mikka 云服务只对自托管服务器的管理员开放",
+    "cloudUnavailableNotice": "Mikka Cloud 仅对自托管服务器的管理员开放",
     "groups": {
       "yourTeams": "你的团队",
       "administration": "管理",
@@ -2854,7 +2863,9 @@
     "loadingPage": "正在加载设置",
     "creditShare": {
       "sharers": "分享额度的成员",
-      "mine": "我的额度也可用于这个团队"
+      "mine": "我的额度也可用于这个团队",
+      "confirmEnableTitle": "允许这个工作区使用我的额度？",
+      "confirmDisableTitle": "停止让这个工作区使用我的额度？"
     },
     "appPolicy": {
       "access": {
@@ -3073,7 +3084,7 @@
         "auditExportChanged": "导出的记录与创建时不一致，请重新创建导出。",
         "auditExportUnavailable": "导出已过期或不可用，请重新创建。",
         "auditExportLimitExceeded": "范围内的事件超过 50,000 条，请缩短范围后再导出。",
-        "default": "导出没有完成，请重试。"
+        "default": "导出未完成。"
       },
       "workspaceEventsLink": "打开审计日志",
       "apply": "应用筛选",
@@ -3146,10 +3157,10 @@
         "label": "允许的模型来源",
         "note": "组织工作区里的运行只能使用勾选的来源。"
       },
-      "description": "决定成员能否把自己的 API Key 和 MCP 共享到组织工作区（订阅只给主人自己用，不能共享）。共享仍需要资源原有的授权；策略只能进一步收紧。",
+      "description": "决定成员的个人订阅和 API Key 能否在组织工作区中使用。策略只能进一步收紧。",
       "approvals": {
         "from": "{owner} · {workspace}",
-        "description": "「需审批」时，成员共享资源会在这里等待审批。拒绝会撤回该资源在工作区中的共享；批准不会绕过资源原有的授权。",
+        "description": "等待处理的组织资源请求会显示在这里。拒绝会撤回该请求；通过不会绕过资源原有的授权。",
         "kinds": {
           "api_key": "API 密钥",
           "skill": "技能",
@@ -3510,7 +3521,8 @@
       "personOwner": "{name} 的",
       "costSentence": "{model}，{runtime}，{mikka}。",
       "costModelLogin": "模型用电脑上已登录的 Agent 账号运行",
-      "e2bKey": "{owner} E2B key"
+      "e2bKey": "{owner} E2B key",
+      "workspaceConnection": "工作区连接"
     },
     "artifacts": {
       "captures": "截图和录屏",
@@ -3666,9 +3678,9 @@
     "stopping": "正在停止…",
     "deliveryMode": "运行时的发送方式",
     "versionRerun": "重跑回复",
-    "versionPullRequest": "打开拉取请求",
+    "versionPullRequest": "打开 PR",
     "errorDetails": "详情",
-    "versionEffects": "将从这条消息开始一次新的运行。已有的提交、拉取请求和先前的回复都会保留。",
+    "versionEffects": "将从这条消息开始一次新的运行。已有的提交、PR 和先前的回复都会保留。",
     "changesFiles": "{count} 个文件",
     "changesFileList": "文件列表",
     "changesScroll": "横向滚动",
@@ -3777,7 +3789,9 @@
       "add": "添加",
       "remove": "删除",
       "failed": "环境变量更新失败。",
-      "replaces": "同名变量已存在，添加会覆盖已保存的值。"
+      "replaces": "同名变量已存在，添加会覆盖已保存的值。",
+      "invalidName": "仅支持字母、数字和下划线，且不能以数字开头。",
+      "removeConfirmTitle": "移除环境变量 {name}？"
     },
     "threadMenu": {
       "copyLink": "复制线程链接",
@@ -4061,7 +4075,7 @@
     "loading": "正在加载设备",
     "ssh": {
       "stepState": {
-        "running": "进行中",
+        "running": "运行中",
         "pending": "等待",
         "failed": "失败",
         "done": "完成"
@@ -4167,7 +4181,7 @@
     "neverOnline": "从未上线",
     "offlineNoRuns": "离线 · 不会被派任务",
     "online": "在线",
-    "noAgentYet": "还没装 Agent",
+    "noAgentYet": "未安装 Agent",
     "lastHeartbeat": "最后心跳 {time}",
     "namePlaceholder": "例如：MacBook Pro",
     "yourDevices": "你的设备"
@@ -4182,7 +4196,7 @@
         "usedUntil": "{service} 订阅到 {time} 前用完了",
         "subscription": "用你的 {service} 订阅",
         "credits": "用 Mikka 额度，按厂商原价",
-        "sharedKey": "用 {name} 共享的 {vendor} API Key，不扣 Mikka 额度",
+        "sharedKey": "使用工作区连接（{name} · {vendor}），不扣 Mikka 额度",
         "apiKeyPlain": "用 {vendor} API Key，不扣 Mikka 额度",
         "apiKey": "用 {vendor} API Key（尾号 {last4}），不扣 Mikka 额度",
         "usedUp": "{service} 订阅额度用完了"
@@ -4516,7 +4530,7 @@
     "contextHeld": "下一轮携带的估算 token",
     "contextUsage": "上下文：下一轮约 {used} token，达 {compactAt} 时折叠",
     "replyToolUnavailable": "回复未完成，请重试",
-    "sendRateLimited": "请求过于频繁，请稍后重试。",
+    "sendRateLimited": "请求过于频繁，稍后重试。",
     "contextKeepRecent": "折叠后保留的近文",
     "waitingQuestions": "{count, plural, other {# 个任务在等你回答}}",
     "placeholder": "让 Coordinator 开始处理一个 issue…",
@@ -4761,7 +4775,7 @@
     "memberNotRegistered": "无法添加该账号，请确认对方已注册且不是你自己。",
     "timeZoneInvalid": "时区名称无效。",
     "inviteExpired": "邀请已失效，请向管理员索取新的链接。",
-    "generic": "操作未成功，请稍后重试。",
+    "generic": "操作未成功，稍后重试。",
     "decisionUnavailable": "你已无法回答这个问题。",
     "deviceSaveFailed": "保存失败，请重试。",
     "projectVisibilityChanged": "此项目的默认可见性已更改。请核对当前设置后重试。",
@@ -4928,9 +4942,9 @@
         "reason": {
           "paused": "已暂停",
           "idle": "暂不处理",
-          "review": "待审阅",
+          "review": "等待你",
           "blocked_by": "等其他任务",
-          "pr_review": "待审阅",
+          "pr_review": "等待你",
           "needsReply": "等你回复",
           "running": "运行中",
           "confirm": "等你确认",
@@ -4954,7 +4968,7 @@
           "blocked": "受阻",
           "queued": "排队中",
           "todo": "待办",
-          "waiting": "等你处理",
+          "waiting": "等待你",
           "done": "完成",
           "failed": "失败"
         },
@@ -4992,7 +5006,7 @@
         "untitled": "未命名线程",
         "loadError": "概览读取失败",
         "kinds": {
-          "approval": "等待审批",
+          "approval": "等待你",
           "question": "等待回答",
           "limit": "已达用量上限"
         },
@@ -5108,7 +5122,7 @@
         },
         "discuss": "讨论",
         "agent": {
-          "waiting": "等你处理",
+          "waiting": "等待你",
           "running": "Agent 运行中",
           "blocked": "Agent 出错"
         },
@@ -5356,7 +5370,7 @@
       "bots": "Bot",
       "device": "运行的机器",
       "expand": "放大窗口",
-      "startWorkPrompt": "开始做任务 {task}「{title}」（issue {id}）：{context}。",
+      "startWorkPrompt": "开始做任务 {task}「{title}」（编号 {id}）：{context}。",
       "createAndDispatch": "创建并派发",
       "noAssignee": "无负责人",
       "intent": "创建方式",
@@ -5420,7 +5434,7 @@
       "modelUnavailable": "没有可运行的默认模型",
       "bot": "交给哪个 Bot",
       "noDueDate": "无截止日期",
-      "startWorkPromptWithNote": "开始做任务 {task}「{title}」（issue {id}）：{context}。{note}",
+      "startWorkPromptWithNote": "开始做任务 {task}「{title}」（编号 {id}）：{context}。{note}",
       "workspaceUnconfirmed": "无法确认工作区，任务没有创建。已保留你输入的内容。",
       "cloud": "Mikka Cloud",
       "loadingPlacement": "正在检查运行设置…",
@@ -5516,7 +5530,7 @@
     "profileMark": {
       "state": {
         "working": "运行中",
-        "needs-you": "等你处理",
+        "needs-you": "等待你",
         "failed": "失败",
         "idle": "空闲"
       }
@@ -5530,12 +5544,12 @@
         "blocked": "受阻",
         "idle": "空闲",
         "resolved": "已解决",
-        "running": "进行中",
+        "running": "运行中",
         "waiting": "等待你"
       },
       "yesterday": "昨天",
       "group": {
-        "running": "进行中（{count}）",
+        "running": "运行中（{count}）",
         "waiting": "等待你（{count}）",
         "blocked": "受阻（{count}）",
         "idle": "空闲（{count}）",
@@ -5603,7 +5617,7 @@
     "checkState": {
       "review": {
         "blocked": "审阅受阻",
-        "running": "审阅中",
+        "running": "评审中",
         "failed": "审阅未通过",
         "waiting": "审阅等待你回答",
         "pending": "等待审阅"
@@ -5995,10 +6009,10 @@
       "default": "服务商拒绝了 API 密钥，请在模型设置中检查密钥。"
     },
     "cloud_invalid_request": {
-      "configuration": "Mikka 云服务连接配置或授权请求无效。",
-      "protocol": "Mikka 云服务连接配置或授权请求无效。",
-      "state": "Mikka 云服务连接配置或授权请求无效。",
-      "default": "Mikka 云服务连接配置或授权请求无效。"
+      "configuration": "Mikka Cloud 连接配置或授权请求无效。",
+      "protocol": "Mikka Cloud 连接配置或授权请求无效。",
+      "state": "Mikka Cloud 连接配置或授权请求无效。",
+      "default": "Mikka Cloud 连接配置或授权请求无效。"
     },
     "subscription_hosted_runtime_unavailable": {
       "run_closed": "线程已停止，运行未启动",
@@ -6019,9 +6033,9 @@
       "computer_unavailable": "此运行无法操作电脑"
     },
     "cloud_access_denied": {
-      "default": "没有权限执行此 Mikka 云服务操作。",
-      "origin": "没有权限执行此 Mikka 云服务操作。",
-      "administrator": "没有权限执行此 Mikka 云服务操作。"
+      "default": "没有权限执行此 Mikka Cloud 操作。",
+      "origin": "没有权限执行此 Mikka Cloud 操作。",
+      "administrator": "没有权限执行此 Mikka Cloud 操作。"
     },
     "web_connection_origin_refused": {
       "default": "请求地址不属于当前服务器。"
@@ -6093,7 +6107,7 @@
       "default": "请求超出限制，请减少文件数量或缩小行范围。"
     },
     "cloud_rate_limited": {
-      "default": "Mikka 云服务请求过于频繁，请稍后再试。"
+      "default": "Mikka Cloud 请求过于频繁，稍后再试。"
     },
     "run_model_unavailable": {
       "default": "此模型当前不可用或已退役，请选择其他模型。"
@@ -6179,7 +6193,7 @@
       "default": "终端环境或授权已变化。"
     },
     "cloud_quota_exhausted": {
-      "default": "Mikka 云服务额度不足或已达到团队上限。"
+      "default": "Mikka Cloud 额度不足或已达到团队上限。"
     },
     "map_unavailable": {
       "default": "地图无法加载，请重试。",
@@ -6248,12 +6262,12 @@
       "default": "操作未能完成"
     },
     "cloud_unavailable": {
-      "response": "Mikka 云服务暂时不可用。",
-      "network": "Mikka 云服务暂时不可用。",
-      "protocol": "Mikka 云服务暂时不可用。",
-      "storage": "Mikka 云服务暂时不可用。",
-      "refresh_uncertain": "Mikka 云服务暂时不可用。",
-      "default": "Mikka 云服务暂时不可用。"
+      "response": "Mikka Cloud 暂时不可用。",
+      "network": "Mikka Cloud 暂时不可用。",
+      "protocol": "Mikka Cloud 暂时不可用。",
+      "storage": "Mikka Cloud 暂时不可用。",
+      "refresh_uncertain": "Mikka Cloud 暂时不可用。",
+      "default": "Mikka Cloud 暂时不可用。"
     },
     "desktop_account_limit_reached": {
       "default": "已登录五个账号"
@@ -6267,7 +6281,7 @@
       "default": "当前环境尚未接入任务终端。"
     },
     "cloud_not_connected": {
-      "default": "尚未连接 Mikka 云服务。"
+      "default": "尚未连接 Mikka Cloud。"
     },
     "workspace_request_expired": {
       "default": "文件引用已过期，请重新选择源码。"
@@ -6359,7 +6373,7 @@
       "default": "请求超出了模型的上下文长度限制，请缩短输入或选择其他模型。"
     },
     "cloud_server_revoked": {
-      "default": "Mikka 云服务授权已撤销，请重新连接。"
+      "default": "Mikka Cloud 授权已撤销，需重新连接。"
     },
     "map_invalid_request": {
       "invalid_token": "地图分页凭据无效，请重新加载地图。",
@@ -6416,7 +6430,7 @@
       "default": "服务商无法接受这次请求，请查看错误详情。"
     },
     "cloud_scope_missing": {
-      "default": "Mikka 云服务授权不包含此服务。"
+      "default": "Mikka Cloud 授权不包含此服务。"
     },
     "run_network_error": {
       "default": "无法连接模型服务商，请检查连接后重试。"
@@ -6528,7 +6542,8 @@
         "once": "地址只显示这一次。忘了就重新生成，旧地址会失效。",
         "copy": "复制地址",
         "saveFirst": "保存后可以生成地址。",
-        "batchMinutes": "{minutes} 分钟内的请求合成一次运行"
+        "batchMinutes": "{minutes} 分钟内的请求合成一次运行",
+        "remakeConfirm": "重新生成后，旧地址会立即失效，新地址只会显示一次。"
       },
       "start": "开始",
       "triggers": "满足任一条件就运行",
@@ -6761,7 +6776,7 @@
       "pull_request_pushed": "PR 有新提交",
       "review_submitted": "提交 review",
       "pull_request_opened": "PR 打开",
-      "issue_opened": "Issue 打开",
+      "issue_opened": "任务打开",
       "review_comment": "review 行内评论",
       "pull_request_closed": "PR 关闭未合并",
       "comment": "新评论"
@@ -7025,7 +7040,7 @@
       "duplicate": "复制",
       "textStyle": "文本样式",
       "quote": "引用",
-      "deleteTableDescription": "以及其中的每一行都会从页面移除，直到你撤销。",
+      "deleteTableDescription": "{name}及其中的所有行都会从页面移除，直到你撤销。",
       "alignment": "对齐",
       "turnInto": "转换为",
       "deleteTableAction": "删除表格",
@@ -7598,7 +7613,7 @@
       "projectPlaceholder": "搜索或输入项目名称…",
       "removePrAria": "移除 PR #{number}",
       "projectAria": "所属项目：{name}",
-      "labelNamePlaceholder": "例如：Feature",
+      "labelNamePlaceholder": "例如：功能",
       "assignee": "负责人",
       "projectNameAria": "项目名称",
       "projectGroup": "所属项目",
@@ -7726,7 +7741,7 @@
       "clearFilters": "清除筛选",
       "threadArchived": "已归档「{name}」",
       "linkCopied": "已复制链接",
-      "failed": "没有完成，请重试。",
+      "failed": "操作未完成。",
       "archivedToast": "已归档「{name}」",
       "following": "订阅的 Bot",
       "deletedToast": "已删除「{name}」",
@@ -7738,7 +7753,9 @@
       "mute": "静音",
       "closeSearch": "关闭搜索",
       "unreadSuffix": "{name}，未读",
-      "share": "共享"
+      "share": "共享",
+      "deleteDescription": "它的聊天记录会被永久删除，它派出的任务和线程会保留。",
+      "rowOptions": "选项"
     },
     "create": "新建",
     "suggestions": "建议",
@@ -7821,7 +7838,8 @@
     "help": "帮助",
     "helpDocs": "文档",
     "helpShortcuts": "快捷键",
-    "helpFeedback": "反馈"
+    "helpFeedback": "反馈",
+    "signOutConfirmTitle": "退出登录 Mikka？"
   },
   "Governance": {
     "plan": {
@@ -7952,7 +7970,7 @@
     },
     "agentMark": {
       "working": "Agent 运行中",
-      "waiting": "等你处理",
+      "waiting": "等待你",
       "error": "Agent 出错"
     },
     "scope": {
@@ -8277,7 +8295,7 @@
     "anyAuthor": "全部作者",
     "list": "PR 列表",
     "copyLinks": "复制链接",
-    "resizePreview": "调整拉取请求预览宽度",
+    "resizePreview": "调整 PR 预览宽度",
     "countAll": "共 {count} 个",
     "openGitHub": "在 GitHub 打开",
     "none": "无",
@@ -8876,7 +8894,7 @@
         "members": "成员",
         "incomingDependencies": "依赖本项目的项目",
         "environments": "环境绑定",
-        "activeRuns": "进行中的运行",
+        "activeRuns": "运行中的任务",
         "factoryTasks": "Factory 任务",
         "teams": "团队",
         "dependencies": "依赖项目",
@@ -9408,7 +9426,7 @@
     "favorites": "收藏的任务",
     "breadcrumb": "当前位置",
     "loadingCreate": "正在加载新建任务…",
-    "signOutFailed": "退出失败，请稍后重试。",
+    "signOutFailed": "退出登录失败。",
     "documentTitle": "{name} · Mikka",
     "nameRequired": "工作区名称不能为空"
   },
@@ -9516,7 +9534,7 @@
     "typeMore": "再多输入一个字",
     "loadFailed": "暂时无法加载 skills.sh 技能目录。",
     "ownDescription": {
-      "github": "仓库、PR 和 issue",
+      "github": "仓库、PR 和任务",
       "slack": "在 Slack 接收提及与私信",
       "linear": "任务和项目",
       "telegram": "在 Telegram 里和你的 Bot 聊天"
@@ -9622,7 +9640,9 @@
       "taskTitleLabel": "任务标题",
       "createChildTitle": "创建子任务",
       "estimateLabel": "估算点数（0–100）",
-      "deleting": "正在删除…"
+      "deleting": "正在删除…",
+      "taskTitleRequired": "任务标题不能为空",
+      "taskTitlePlaceholder": "简短描述这项任务"
     },
     "frame": {
       "copy": "复制",
@@ -9802,7 +9822,7 @@
       "queued": "排队中",
       "blocked": "受阻",
       "failed": "失败",
-      "waiting": "等你处理"
+      "waiting": "等待你"
     },
     "selectText": "选择文本",
     "approved": "已批准",
@@ -10144,7 +10164,7 @@
       "quota": "检查模型额度后继续运行。",
       "review": "打开任务审查更改。"
     },
-    "inProgress": "进行中",
+    "inProgress": "运行中",
     "running": "{count} 个任务还在进行",
     "dismissed": "已忽略",
     "accepted": "已交给 Coordinator",
@@ -10159,7 +10179,7 @@
     "until": "提醒时间",
     "answer": "写下你的回答…",
     "more": "加载更多",
-    "waitingOnYou": "等你处理",
+    "waitingOnYou": "等待你",
     "needsReview": "等你审阅",
     "invalidTime": "请选择未来的时间。",
     "snoozed": "稍后处理",
@@ -10174,7 +10194,7 @@
     "suggestion": "建议",
     "emptyPending": "没有待处理的条目",
     "handOver": "交给 Coordinator",
-    "open": "待处理",
+    "open": "等待你",
     "handle": "去处理",
     "markAllRead": "全部标为已读",
     "customTime": "自定义时间"
@@ -10202,7 +10222,7 @@
     "file": "文件",
     "back": "Artifact",
     "archiveFolder": "归档文件夹",
-    "archivedFolders": "已归档的个人文件夹",
+    "archivedFolders": "已归档",
     "create": "创建",
     "fileVersion": "版本 {seq} · {date}",
     "folderNameTaken": "已有同名文件夹，请换一个名称。",
@@ -10218,7 +10238,7 @@
     "upload": "上传文件",
     "personalFolder": "我的文件 · {name}",
     "loadError": "无法加载个人文件。",
-    "activeFolders": "在用文件夹",
+    "activeFolders": "在用",
     "fileHistoryAction": "文件版本历史",
     "currentVersion": "当前版本",
     "restore": "恢复版本",
@@ -10269,7 +10289,7 @@
       "rateLimitedFor": "尝试太频繁，{seconds} 秒后再试",
       "loginPending": "另一次登录还在进行"
     },
-    "securedBy": "安全保护",
+    "securedBy": "Secured by",
     "hidePassword": "隐藏密码",
     "title": "登录 {site}",
     "showPassword": "显示密码",
@@ -10286,51 +10306,51 @@
     "sso": {
       "placeholder": "you@company.com",
       "label": "工作邮箱或公司域名",
-      "failed": "无法开始企业 SSO 登录，请重试。",
-      "tooMany": "尝试次数过多，请稍后再试。",
-      "notFound": "没有找到这个邮箱或域名的企业登录方式。请确认组织已完成域名验证，或改用其他方式登录。",
+      "failed": "无法开始企业 SSO 登录，稍后重试。",
+      "tooMany": "请求次数过多，稍后再试。",
+      "notFound": "未找到该邮箱或域名的企业登录方式。确认组织已完成域名验证，或改用其他方式登录。",
       "cancel": "返回",
       "open": "使用单点登录",
-      "invalid": "请输入工作邮箱或域名，例如 acme.com。",
+      "invalid": "输入工作邮箱或域名，例如 acme.com。",
       "continue": "继续",
-      "returnedFailed": "企业 SSO 登录没有完成。请重试，或联系你们组织的管理员。",
+      "returnedFailed": "企业 SSO 登录未完成。重试，或联系组织管理员。",
       "hint": "会跳转到你们组织的身份提供方登录。"
     },
     "password": "密码",
     "namePlaceholder": "怎么称呼你",
-    "appleRevocationBody": "删除账户后，请在 Apple 账户的「登录与安全」→「使用 Apple 登录」中选择 Mikka 并停止使用。",
-    "requestProcessed": "请求已处理。如账号符合条件，请检查邮箱；此提示不代表邮件已送达。",
+    "appleRevocationBody": "删除账户后，在 Apple 账户的「登录与安全」→「使用 Apple 登录」中选择 Mikka 并停止使用。",
+    "requestProcessed": "请求已处理。如账号符合条件，查看邮箱；此提示不代表邮件已送达。",
     "submitReset": "更新密码",
     "forgotTitle": "重置密码",
     "browserOpened": "已在浏览器中打开登录页；完成后会自动返回 Mikka。",
     "passwordLength": "密码需为 8 到 128 位字符。",
     "signInRefusal": {
       "emailNotVerified": "邮箱还没有验证",
-      "signInRateLimited": "尝试次数过多，请稍后再试",
+      "signInRateLimited": "请求次数过多，稍后再试",
       "invalidCredentials": "邮箱或密码不正确"
     },
     "connectionFailed": "暂时无法连接。",
     "tagline": "任务与文档，保持同步。",
     "signupRefusal": {
-      "turnstileUnavailable": "人机验证暂不可用，请稍后重试。",
-      "disposableEmail": "不支持临时邮箱，请使用常用邮箱。",
-      "signupRateLimited": "注册请求过多，请稍后重试。",
-      "emailRegistered": "该邮箱已注册，请直接登录。",
+      "turnstileUnavailable": "人机验证暂不可用，稍后重试。",
+      "disposableEmail": "不支持临时邮箱，改用常用邮箱。",
+      "signupRateLimited": "注册请求过多，稍后重试。",
+      "emailRegistered": "该邮箱已注册，直接登录。",
       "turnstileFailed": "人机验证未通过"
     },
     "testWorkspaceFailed": "暂时无法进入测试工作台。",
     "continueGoogle": "使用 Google 继续",
-    "resetLinkInvalid": "重置链接无效或已过期，请重新获取。",
-    "googleLinkHint": "如果此邮箱已注册 Mikka，请先用邮箱密码登录，再到「设置 → 账户」关联 Google。",
-    "sessionNotKept": "登录已响应，但浏览器未能保持会话。请允许此预览的第三方 Cookie，或在独立标签页打开后登录。",
-    "testIssueLayoutTitle": "【测试】Issue 详情页布局与阅读体验",
+    "resetLinkInvalid": "重置链接无效或已过期，重新获取。",
+    "googleLinkHint": "如果此邮箱已注册 Mikka，先用邮箱密码登录，再到「设置 → 账户」关联 Google。",
+    "sessionNotKept": "登录已响应，但浏览器未能保持会话。允许此预览的第三方 Cookie，或在独立标签页打开后登录。",
+    "testIssueLayoutTitle": "【测试】任务详情页布局与阅读体验",
     "newPassword": "新密码",
     "addAccountTitle": "添加账户",
     "home": "Mikka 首页",
     "testIssueSwitchDescription": "用于验证上一条／下一条任务切换。再次进入测试工作台时会复用账号和已有任务。",
-    "recoveryUnavailable": "密码恢复暂不可用，请稍后重试。",
+    "recoveryUnavailable": "密码恢复暂不可用，稍后重试。",
     "testWorkspaceHint": "仅开发预览可用 · 专用测试账号",
-    "tabOpened": "请在新标签页完成登录；完成后可刷新此预览。",
+    "tabOpened": "在新标签页完成登录；完成后刷新此预览。",
     "resetDescription": "新密码至少 8 位字符。",
     "manageAppleAuthorization": "管理 Apple 授权",
     "requestNewLink": "重新获取链接",
@@ -10340,13 +10360,13 @@
     "signInLabel": "登录账号",
     "sendVerification": "发送验证链接",
     "githubStartFailed": "暂时无法开始 GitHub 登录。",
-    "resetDone": "密码已更新，其他已登录的设备也已退出。请使用新密码登录。",
+    "resetDone": "密码已更新，其他已登录设备也已退出。使用新密码登录。",
     "backToSignIn": "返回登录",
     "testIssueLayoutDescription": "这是一条独立测试任务。可验证标题编辑、正文排版、属性修改与自动保存，不会影响其他账号的数据。",
-    "mobileEmailNotVerified": "邮箱未验证，请先完成邮件验证。",
+    "mobileEmailNotVerified": "邮箱未验证，先完成邮件验证。",
     "appleAuthorizationTitle": "Apple 授权",
     "returnToCurrentAccount": "取消，返回当前账户",
-    "continueNotice": "请点击下方对应的登录按钮，在此标签页完成授权。",
+    "continueNotice": "点击下方对应的登录按钮，在此标签页完成授权。",
     "confirmPassword": "确认新密码",
     "createTitle": "创建 Mikka 账号",
     "continueAs": "以 {name} 继续",
@@ -10360,15 +10380,15 @@
     "sendResetLink": "发送重置链接",
     "emailInvalid": "邮箱格式无效",
     "resendLink": "重新发送",
-    "oauthFailed": "OAuth 登录未完成，可能已取消或授权已过期。重新尝试。",
-    "githubAccountNotLinked": "此 GitHub 账号尚未关联 Mikka。请使用已关联的方式登录，或先创建 Mikka 账号。",
-    "browserFailed": "无法打开浏览器，请重试。",
+    "oauthFailed": "OAuth 登录未完成，可能已取消或授权已过期。",
+    "githubAccountNotLinked": "此 GitHub 账号尚未关联 Mikka。使用已关联的方式登录，或先创建 Mikka 账号。",
+    "browserFailed": "无法打开浏览器，重试。",
     "accountDeletionUnconfirmed": "账户删除状态未确认。",
     "verifyEmailLink": "验证邮箱或重新发送验证邮件",
     "noAccountShort": "还没有账号？",
     "name": "称呼",
-    "testWorkspaceSessionFailed": "浏览器未能保持测试会话。请允许第三方 Cookie，或在独立标签页打开预览后再试。",
-    "submitFailed": "操作未成功，请检查填写的信息或稍后重试。",
+    "testWorkspaceSessionFailed": "浏览器未能保持测试会话。允许第三方 Cookie，或在独立标签页打开预览后再试。",
+    "submitFailed": "操作未成功，检查填写的信息或稍后重试。",
     "createAccount": "创建账号",
     "signingIn": "登录中",
     "passwordPlaceholder": "至少 8 位字符",
@@ -10381,21 +10401,21 @@
     "submitCreate": "创建账号",
     "welcome": "登录或注册 Mikka",
     "testWorkspaceCta": "跳过登录，进入测试工作台",
-    "tabBlocked": "浏览器阻止了新标签页，请允许弹出窗口后重试。",
+    "tabBlocked": "浏览器阻止了新标签页，允许弹出窗口后重试。",
     "signUpLabel": "注册账号",
     "googleStartFailed": "暂时无法开始 Google 登录。",
-    "verifyLinkInvalid": "验证链接无效、已过期或已使用。如邮箱尚未验证，请重新发送。",
+    "verifyLinkInvalid": "验证链接无效、已过期或已使用。如邮箱尚未验证，重新发送。",
     "submitSignIn": "继续",
     "testIssueSwitchTitle": "【测试】任务切换与线程复用",
-    "googleAccountNotLinked": "此 Google 账号尚未关联 Mikka。请先用已有方式登录，再到「设置 → 账户」关联 Google。",
+    "googleAccountNotLinked": "此 Google 账号尚未关联 Mikka。先用已有方式登录，再到「设置 → 账户」关联 Google。",
     "passwordTooShort": "密码至少 8 位字符",
-    "browserUpdateRequired": "请更新 Mikka 后再使用 Google 或 GitHub 登录。",
+    "browserUpdateRequired": "更新 Mikka 后再使用 Google 或 GitHub 登录。",
     "forgotPassword": "忘记密码？",
     "mobileProviderUnavailable": "此登录方式暂不可用。",
     "switchAccount": "换个账号",
-    "verificationPending": "请先完成人机验证后再继续。",
+    "verificationPending": "完成人机验证后再继续。",
     "continuePasskey": "使用通行密钥继续",
-    "passkeyFailed": "通行密钥登录未完成，请重试。",
+    "passkeyFailed": "通行密钥登录未完成，重试。",
     "showPassword": "显示密码",
     "hidePassword": "隐藏密码",
     "passwordTitle": "输入密码",
@@ -10406,7 +10426,7 @@
     "accountLine": "当前账号 {email}",
     "notYou": "不是你？",
     "switchAccountLink": "切换账号",
-    "switchAccountFailed": "退出登录未完成，请重试。",
+    "switchAccountFailed": "退出登录未完成，重试。",
     "submitPassword": "登录",
     "welcomeBack": "欢迎回来",
     "ssoTitle": "使用单点登录",
@@ -10422,11 +10442,11 @@
     "resetSignsOut": "会退出你在其他设备上的登录",
     "checkEmailTitle": "查看邮箱",
     "verifyDescription": "输入注册时使用的邮箱，我们会重新发送验证链接",
-    "verifySent": "如果 {email} 已注册且尚未验证，我们已发送验证链接。请在开始注册的同一设备和浏览器中打开",
+    "verifySent": "如果 {email} 已注册且尚未验证，验证链接已发送。在开始注册的同一设备和浏览器中打开",
     "verifyExpiredTitle": "链接已过期",
-    "verifyExpiredBody": "验证链接已过期，请重新获取",
+    "verifyExpiredBody": "验证链接已过期，重新获取",
     "verifyFailedTitle": "验证失败",
-    "verifyFailedBody": "链接无效或已被使用，请重新获取",
+    "verifyFailedBody": "链接无效或已被使用，重新获取",
     "forgotDescription": "我们会把重置链接发到你的邮箱",
     "resetSent": "如果 {email} 已注册，重置链接已发送，15 分钟内有效",
     "codeLabel": "验证码",
@@ -10434,7 +10454,7 @@
     "codeInvalid": "验证码无效或已过期",
     "resendCode": "重新发送验证码",
     "useCodeInstead": "改用验证码登录",
-    "createRefused": "无法使用该邮箱创建账号，请尝试登录或重置密码。"
+    "createRefused": "无法使用该邮箱创建账号，改用登录或重置密码。"
   },
   "DesktopServer": {
     "cancel": "取消",
@@ -10540,7 +10560,7 @@
     "signedInAs": "当前登录：{email}",
     "pendingCount": "{count} 位待邀请",
     "switchAccount": "切换账号",
-    "description": "邀请同事加入{workspace}，可输入邮箱或拖入 CSV 批量导入。",
+    "description": "邀请同事加入 {workspace}，可输入邮箱或拖入 CSV 批量导入。",
     "viewServerAndApps": "查看服务器信息与客户端下载",
     "inviteLinkFor": "{email} 的邀请链接",
     "createLinks": "创建邀请链接",
@@ -10804,22 +10824,63 @@
       "linear": "Linear",
       "time": "约 1 分钟",
       "title": "推荐",
-      "heading": "值得打开的几项",
-      "linearText": "在 Linear 里把 Issue 交给 Mikka",
+      "heading": "连接常用工具",
+      "linearText": "在 Linear 中将任务交给 Mikka",
       "thisComputer": "这台设备",
-      "text": "都是可选的，之后都能在设置里打开。"
+      "text": "都是可选的，之后随时可以在设置里调整。",
+      "connect": "连接",
+      "openSettings": "去设置",
+      "inviteHeading": "邀请成员",
+      "inviteRowText": "邀请团队成员加入此工作区协作",
+      "inviteAction": "邀请",
+      "invitedBadge": "待发送 {count} 人",
+      "returnNotice": "已在新标签页打开授权，完成并返回后状态会自动刷新。"
+    },
+    "localAgents": {
+      "title": "本地 Agent",
+      "heading": "连接本地 Agent",
+      "text": "直接调用本机已安装的官方 CLI。",
+      "scanning": "正在检测本机已安装的官方 CLI…",
+      "detectedCount": "本机检测到 {count} 个可用 CLI",
+      "noneDetected": "暂未检测到本机 CLI",
+      "rescan": "重新检测",
+      "detectedBadge": "已检测到",
+      "detectedPlanBadge": "已检测到 · {plan}",
+      "signInNeeded": "需在终端登录",
+      "notInstalled": "未安装",
+      "showMore": "查看其余 {count} 个支持的本地 CLI",
+      "hideMore": "收起未安装的 CLI",
+      "selectedCount": "已选择 {count} 个",
+      "antigravityNote": "通过本机官方 agy CLI 运行。",
+      "grokBuildNote": "通过本机官方 {command} CLI 运行。",
+      "officialCliNote": "通过本机已安装的官方 {command} CLI 运行。",
+      "installHint": "安装 {command} 后点击「重新检测」即可启用。"
     },
     "workspace": {
       "title": "工作区",
       "time": "约 1 分钟",
       "heading": "设置工作区",
-      "text": "起一个名字和地址，再告诉大家怎么称呼你。"
+      "personalHeading": "欢迎使用 Mikka",
+      "personalText": "确认你的名字和工作区名称即可开始。",
+      "text": "设置你的名字以及工作区的名称和地址。",
+      "readOnlyHint": "由工作区管理员设置。"
     },
     "detected": {
       "codex": "已检测到：这台电脑的 Codex 已用 ChatGPT 登录",
       "claudePlan": "已检测到：这台电脑的 Claude Code 已登录 {plan}",
       "codexPlan": "已检测到：这台电脑的 Codex 已用 ChatGPT {plan} 登录",
       "claude": "已检测到：这台电脑的 Claude Code 已登录"
+    },
+    "invite": {
+      "title": "邀请成员",
+      "heading": "邀请团队成员",
+      "text": "添加同事一起在这个工作区协作，也可以先跳过稍后再邀请。",
+      "importCsv": "导入 CSV",
+      "importedCsv": "已从 CSV 导入 {count} 个邮箱",
+      "importCsvEmpty": "文件中未找到有效的邮箱地址。",
+      "copyLink": "复制工作区链接",
+      "copiedLink": "已复制",
+      "shareHint": "或直接将工作区链接发给工作区成员"
     },
     "plan": {
       "time": "不到 1 分钟",
@@ -10832,7 +10893,13 @@
       "models": "网关上的全部模型，不用自己带 Key",
       "heading": "选择套餐",
       "name": "Mikka Pro",
-      "text": "套餐每月包含用量，随时可换。"
+      "text": "包含每月额度，随时可以更换或取消。",
+      "ownModelsHint": "你已连接自己的模型，免费版即可直接使用；如需云端沙盒和托管额度，可开通 Mikka Pro。",
+      "activeHeading": "当前套餐已生效",
+      "activeText": "当前工作区已开通 {plan}，可以直接开始使用。",
+      "continueFree": "先用免费版",
+      "freeSummary": "免费版支持连接你自己的订阅或 API Key 使用。",
+      "unavailable": "暂时无法读取套餐价格。"
     },
     "slugHint": "小写字母、数字和连字符",
     "slugInvalid": "地址要 3 到 64 个字符，只能用小写字母、数字和连字符。",
@@ -10855,12 +10922,25 @@
     "model": {
       "needed": "选一个模型再继续。",
       "pick": "默认模型",
-      "text": "用你已经付费的订阅或 Key，或者先用 Mikka 额度。之后随时可以换。",
+      "text": "使用你已有的订阅或 API Key 以在云端运行 Agent。",
       "apiKey": "API Key",
       "time": "约 1 分钟",
-      "apiKeyText": "DeepSeek、Kimi 或任何兼容的服务，在设置里添加",
+      "apiKeyText": "支持 Anthropic、OpenAI、DeepSeek、Kimi 等",
       "title": "模型",
-      "heading": "选择模型"
+      "heading": "连接模型订阅或 API Key",
+      "connect": "连接",
+      "addKey": "添加 Key",
+      "addKeyTitle": "添加 API Key",
+      "addedKeys": "已添加 {count} 个",
+      "empty": "先在上方连接订阅或添加 API Key，再选择默认模型。",
+      "connectionsLabel": "模型来源",
+      "creditsNote": "不绑定也可以，Mikka 额度同样覆盖模型调用，具体模型在输入框里随时切换。",
+      "detectedBadge": "已检测到",
+      "testConnection": "测试并获取模型",
+      "testingConnection": "正在测试连接…",
+      "testConnected": "连接成功 · 已检测到 {count} 个可用模型",
+      "testConnectedEmpty": "连接成功 · 未返回模型列表",
+      "testModelsMore": "+{count} 个"
     },
     "nameLabel": "工作区名称",
     "emails": "邮箱地址",
@@ -10880,6 +10960,7 @@
     "slugLabel": "工作区地址",
     "connectAria": "连接 {name}",
     "personLabel": "你的名字",
+    "personPlaceholder": "你的名字",
     "finish": "完成",
     "checklist": "设置清单",
     "nextComputerText": "可在「设置 › 密钥与凭证」管理自有 E2B Key，或在「云端环境」配置沙盒。",
@@ -10889,12 +10970,12 @@
     "nextTaskText": "写下要做的事，Mikka 派给 Agent。",
     "skip": "先跳过",
     "roleAdmin": "管理员",
-    "sub": "两步，之后就能开始第一个线程",
+    "sub": "简单几步，开始你的第一个线程",
     "computer": "云电脑",
     "code": {
       "title": "代码",
       "heading": "连接代码",
-      "text": "Mikka 在你选的仓库里工作，改动以 PR 提交。之后随时可以在设置里改"
+      "text": "在你选的仓库里工作，改动以 PR 提交"
     }
   },
   "GroupTask": {
@@ -10905,7 +10986,7 @@
       "blocked": "被阻塞",
       "passed": "本阶段通过",
       "waiting": "等待输入",
-      "running": "进行中",
+      "running": "运行中",
       "failed": "本阶段未通过",
       "pending": "待处理"
     },
@@ -10998,7 +11079,7 @@
     "changeRequestChip": "要求修改 · PR #{number}",
     "reviewChanges": "审阅有意见",
     "rerunChecks": "重跑检查",
-    "checksPendingNote": "{count} 项进行中",
+    "checksPendingNote": "{count} 项运行中",
     "mergeConfirm": "合并",
     "branch": "分支"
   },
@@ -11018,7 +11099,7 @@
     "card": "电脑任务",
     "status": {
       "user": "你在操作",
-      "approval": "等你审批",
+      "approval": "等待你",
       "waking": "唤醒中",
       "running": "运行中",
       "done": "完成",
@@ -11029,9 +11110,9 @@
     "open": "打开",
     "viewer": {
       "otherControls": "别人在操作",
-      "handbackFailed": "无法交还控制权，请重试。",
+      "handbackFailed": "无法交还控制权。",
       "takenByOther": "别人正在操作这台电脑。",
-      "takeoverFailed": "无法取得控制权，请重试。",
+      "takeoverFailed": "无法取得控制权。",
       "handback": "交还给 Bot",
       "takeover": "取得控制权",
       "youControl": "你在操作",
@@ -11043,7 +11124,7 @@
     "openScreen": "全屏查看 {name} 的屏幕",
     "loading": "正在连接电脑",
     "addE2BKey": "添加 E2B API Key",
-    "wakeFailed": "唤醒失败，请重试。",
+    "wakeFailed": "唤醒失败。",
     "waking": "唤醒中",
     "retry": "重试",
     "wake": "唤醒",
@@ -11118,14 +11199,14 @@
       "sheetOpenAiCompatibleHint": "OpenAI 兼容端点可用于 Claude Code 和 Codex",
       "sheetApiKeyHint": "可通过网关用于 Claude Code 和 Codex",
       "sheetAnthropicHint": "用于 Claude Code",
-      "sheetPersonalOnly": "仅个人连接可用，不会共享给团队",
+      "sheetPersonalOnly": "仅个人可用，不会用于其他成员的运行",
       "sheetOptionalName": "名称（可选）",
-      "sheetNamePlaceholder": "例如：个人 / 团队主 Key",
+      "sheetNamePlaceholder": "例如：个人 / 工作区连接",
       "sheetEditTitle": "编辑连接",
       "sheetRotateKeyPlaceholder": "留空保持当前 Key 不变",
       "enabledSummary": "已启用 {on}/{total} 个模型",
       "enabledSummaryWithAgents": "已启用 {on}/{total} 个模型 · {agents}",
-      "sharedBy": "由 {name} 共享",
+      "sharedBy": "由 {name} 添加的工作区连接",
       "selectAllModels": "全选模型",
       "expandModels": "展开 {name} 的模型列表",
       "collapseModels": "收起 {name} 的模型列表",
@@ -11140,7 +11221,7 @@
       "moveToPersonal": "移至个人连接",
       "removeConnection": "移除连接",
       "emptyPersonal": "还没有个人连接",
-      "emptyWorkspace": "还没有共享的工作区连接",
+      "emptyWorkspace": "暂无工作区连接",
       "effortLabel": "推理强度",
       "faster": "更快",
       "smarter": "更聪明",
@@ -11159,13 +11240,13 @@
       "presetCustom": "自定义兼容端点",
       "fallbackHint": "仅改用同一模型的下一条可用连接，不更换模型，也不切换 Agent",
       "connectionTested": "连接正常 · {count} 个模型",
-      "modelIdPlaceholder": "例如：gpt-5.4",
-      "apiKeyPlaceholder": "sk-...",
+      "modelIdPlaceholder": "例如：model-id",
+      "apiKeyPlaceholder": "sk-…",
       "baseUrlPlaceholder": "https://api.example.com/v1",
       "apiCrossLink": "Mikka 访问令牌",
       "openApiAction": "前往 API",
       "routingOrderLabel": "路由与扣费顺序",
-      "routingOrderValue": "订阅 → API 密钥 → Mikka 额度"
+      "routingOrderValue": "订阅 → API Key → Mikka 额度"
     },
     "memory": {
       "learned": "从已连接的 App 学到",
@@ -11349,7 +11430,7 @@
     "tabThreads": "线程",
     "tabTasks": "任务",
     "tabProjects": "项目",
-    "tabPulls": "拉取请求",
+    "tabPulls": "PR",
     "tabInbox": "收件箱",
     "tabPlugins": "插件",
     "tabAutomations": "自动化",
@@ -11392,13 +11473,13 @@
     "deleteView": "删除视图 {name}",
     "bulkError": "部分线程未能更新，请重试。",
     "loading": "正在加载线程…",
-    "waiting": "待处理",
+    "waiting": "等待你",
     "search": "搜索线程",
     "retry": "重试",
     "viewAll": "查看全部",
     "title": "线程",
     "writeError": "未能保存已读状态，请重试。",
-    "working": "进行中",
+    "working": "运行中",
     "idle": "空闲",
     "archiveIdle": "闲置线程自动归档",
     "archiveUnavailable": "此服务器不支持闲置线程自动归档。",
@@ -11420,13 +11501,13 @@
     "automationUnknown": "这个自动化",
     "emptyTitle": "还没有线程",
     "archiveOff": "关闭",
-    "activeGroup": "进行中与等待回复",
+    "activeGroup": "运行中与等待你",
     "recentGroup": "最近线程"
   },
   "ThreadReferences": {
     "empty": "没有匹配的引用",
     "task": "任务",
-    "pr": "拉取请求",
+    "pr": "PR",
     "references": "引用",
     "error": "引用加载失败",
     "searching": "正在搜索…",
@@ -11436,7 +11517,7 @@
     "commands": "命令",
     "tasks": "任务",
     "threads": "线程",
-    "pullRequests": "拉取请求",
+    "pullRequests": "PR",
     "broken": "已删除或无权查看"
   },
   "HostedPlugins": {
@@ -11761,7 +11842,7 @@
     "title": "子 Agent",
     "status": {
       "working": "运行中",
-      "needs-you": "等你",
+      "needs-you": "等待你",
       "done": "完成",
       "failed": "失败",
       "queued": "排队"
@@ -11871,8 +11952,8 @@
         "description": "查看这个线程改了哪些文件"
       },
       "pullRequests": {
-        "title": "拉取请求",
-        "description": "这个线程开出的拉取请求"
+        "title": "PR",
+        "description": "这个线程开出的 PR"
       },
       "tasks": {
         "title": "任务",
@@ -11987,7 +12068,7 @@
     "githubPermission": "GitHub 权限不足，无法合并",
     "checksFailed": "{count} 项检查失败",
     "checksPassed": "{count} 项通过",
-    "checksPending": "{count} 项进行中",
+    "checksPending": "{count} 项运行中",
     "checksTitle": "检查",
     "checksLoadFailed": "检查读取失败",
     "retry": "重试",
@@ -12130,7 +12211,7 @@
   },
   "DesktopNotificationAccess": {
     "title": "Mikka 的系统通知已关闭",
-    "description": "打开后，线程等你、失败、有人 @ 你或拉取请求合并时会提醒你",
+    "description": "打开后，线程等你、失败、有人 @ 你或 PR 合并时会提醒你",
     "open": "打开系统设置",
     "notNow": "以后再说"
   },

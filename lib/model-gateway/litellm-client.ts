@@ -11,18 +11,20 @@ import { modelKeyOf, PRO_MODELS } from '../model-capabilities'
 import { isGatewayGenerationId } from './gateway-generation-id.mjs'
 import { decodeHostedCallId } from './hosted-call-id.mjs'
 import { managedSearchRoute, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './provider-config'
+import { parseCustomHeaders } from '../model-api-key-providers'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type ModelCallOptions = Parameters<Model['doStream']>[0]
 type ModelStreamResult = Awaited<ReturnType<Model['doStream']>>
 
 type Credential = {
-  provider: 'anthropic' | 'openai'
+  provider: 'anthropic' | 'openai' | 'gemini'
   apiKey: string
   baseUrl: string
   modelId: string
   nativeResponses?: true
   nativeMessages?: true
+  customHeaders?: Record<string, string>
 }
 
 function managedHaikuModel(config: ReturnType<typeof connection>, modelId: string, callId?: string) {
@@ -173,11 +175,13 @@ export function liteLLMGenerationId(metadata: unknown): string | undefined {
 }
 
 function providerFields(credential: Credential) {
+  const extraHeaders = credential.customHeaders ? parseCustomHeaders(credential.customHeaders) : undefined
   return {
     model: credential.provider + '/' + credential.modelId,
     custom_llm_provider: credential.provider,
     api_base: credential.baseUrl.replace(/\/+$/, ''),
     api_key: credential.apiKey,
+    ...(extraHeaders ? { extra_headers: extraHeaders } : {}),
     disable_fallbacks: true,
     num_retries: 0,
   }

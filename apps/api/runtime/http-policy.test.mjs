@@ -42,7 +42,7 @@ test('a literal trailing slash redirects before machine dispatch for GET and POS
   assert.equal(encodedFinal.headers.has('location'), false)
 })
 
-test('page locale uses the same last valid cookie as the installed SDK', async () => {
+test('page locale uses the same last valid cookie as the installed SDK without redirecting to /en', async () => {
   for (const name of ['mikka-locale', 'NEXT_LOCALE']) for (const [template, expected] of FROZEN_LOCALES) {
     const cookie = template.replaceAll('C=', `${name}=`)
     const input = request('/mikka/settings', { headers: { cookie, 'accept-language': 'zh-CN', 'sec-fetch-dest': 'document' } })
@@ -50,8 +50,9 @@ test('page locale uses the same last valid cookie as the installed SDK', async (
     // undecodable or unknown value falls back to the default locale.
     assert.equal(localizePage(input).locale, expected, cookie)
     const response = await pageResponse(input, render)
-    if (expected === 'en') assert.equal(response.headers.get('location'), 'https://example.test/mikka/en/settings')
-    else assert.match(await response.text(), /lang="zh-CN"/)
+    assert.equal(response.status, 200, cookie)
+    assert.equal(response.headers.get('location'), null, cookie)
+    assert.match(await response.text(), new RegExp(`lang="${expected}"`), cookie)
     assert.equal(input.headers.get('cookie'), cookie)
   }
 })
@@ -65,20 +66,21 @@ const page = (path, cookie, dest = 'document') => pageResponse(request(path, { h
 
 test('a document with only the legacy cookie keeps the choice and writes it under both names', async () => {
   const english = await page('/mikka/settings?section=general', 'NEXT_LOCALE=en; other=kept')
-  assert.equal(english.status, 307)
-  assert.equal(english.headers.get('location'), 'https://example.test/mikka/en/settings?section=general')
+  assert.equal(english.status, 200)
+  assert.equal(english.headers.get('location'), null)
+  assert.match(await english.text(), /lang="en"/)
   assert.deepEqual(english.headers.getSetCookie(), BOTH_EN)
   const chinese = await page('/mikka/settings', 'NEXT_LOCALE=zh-CN')
   assert.equal(chinese.status, 200)
   assert.match(await chinese.text(), /lang="zh-CN"/)
   assert.deepEqual(chinese.headers.getSetCookie(), BOTH_ZH)
-  // The browser stores both before following the redirect, so the next document is quiet.
-  assert.deepEqual((await page('/mikka/en/settings?section=general', 'other=kept; mikka-locale=en; NEXT_LOCALE=en')).headers.getSetCookie(), [])
+  // Once the browser stores both cookies, the next unprefixed document is quiet.
+  assert.deepEqual((await page('/mikka/settings?section=general', 'other=kept; mikka-locale=en; NEXT_LOCALE=en')).headers.getSetCookie(), [])
   // A legacy value that names no locale is ignored, as before, and overwritten.
   assert.deepEqual((await page('/mikka/settings', 'NEXT_LOCALE=fr')).headers.getSetCookie(), BOTH_ZH)
   // No response in this phase expires the legacy cookie.
   for (const cookie of ['NEXT_LOCALE=en', 'NEXT_LOCALE=zh-CN; mikka-locale=en', 'mikka-locale=en']) {
-    for (const value of (await page('/mikka/en', cookie)).headers.getSetCookie()) assert.doesNotMatch(value, /Max-Age=0|Expires=/, cookie)
+    for (const value of (await page('/mikka', cookie)).headers.getSetCookie()) assert.doesNotMatch(value, /Max-Age=0|Expires=/, cookie)
   }
 })
 
@@ -87,26 +89,31 @@ test('the new cookie wins over the legacy one, and Set-Cookie goes out only whil
     const input = request('/mikka/settings', { headers: { cookie, 'accept-language': 'zh-CN', 'sec-fetch-dest': 'document' } })
     assert.equal(localizePage(input).locale, 'en', cookie)
     const response = await pageResponse(input, render)
-    assert.equal(response.headers.get('location'), 'https://example.test/mikka/en/settings')
+    assert.equal(response.status, 200, cookie)
+    assert.match(await response.text(), /lang="en"/, cookie)
     assert.deepEqual(response.headers.getSetCookie(), BOTH_EN, cookie)
   }
   // A new cookie that names no locale falls back to the legacy choice and both are rewritten.
-  assert.deepEqual((await page('/mikka/en', 'mikka-locale=fr; NEXT_LOCALE=en')).headers.getSetCookie(), BOTH_EN)
+  assert.deepEqual((await page('/mikka', 'mikka-locale=fr; NEXT_LOCALE=en')).headers.getSetCookie(), BOTH_EN)
   // A browser that holds only the new cookie (after a rollback from phase 2) gets the old one back.
-  assert.deepEqual((await page('/mikka/en/settings', 'mikka-locale=en')).headers.getSetCookie(), BOTH_EN)
-  for (const [path, cookie] of [['/mikka/en/settings', 'mikka-locale=en; NEXT_LOCALE=en'], ['/mikka/settings', 'NEXT_LOCALE=zh-CN; mikka-locale=zh-CN']]) {
+  assert.deepEqual((await page('/mikka/settings', 'mikka-locale=en')).headers.getSetCookie(), BOTH_EN)
+  for (const [path, cookie] of [['/mikka/settings', 'mikka-locale=en; NEXT_LOCALE=en'], ['/mikka/settings', 'NEXT_LOCALE=zh-CN; mikka-locale=zh-CN']]) {
     const response = await page(path, cookie)
     assert.equal(response.status, 200)
     assert.deepEqual(response.headers.getSetCookie(), [], cookie)
   }
-  // An explicit language in the path replaces the stored one under both names, once.
-  assert.deepEqual((await page('/mikka/en', 'mikka-locale=zh-CN; NEXT_LOCALE=zh-CN')).headers.getSetCookie(), BOTH_EN)
+  // A legacy prefixed path replaces the stored locale under both names and redirects to the unprefixed path.
+  const legacyEn = await page('/mikka/en', 'mikka-locale=zh-CN; NEXT_LOCALE=zh-CN')
+  assert.equal(legacyEn.status, 307)
+  assert.equal(legacyEn.headers.get('location'), 'https://example.test/mikka')
+  assert.deepEqual(legacyEn.headers.getSetCookie(), BOTH_EN)
 })
 
 test('only document requests write; other requests still read the legacy choice', async () => {
   for (const dest of ['empty', null]) {
     const response = await page('/mikka/settings', 'NEXT_LOCALE=en', dest)
-    assert.equal(response.headers.get('location'), 'https://example.test/mikka/en/settings')
+    assert.equal(response.status, 200)
+    assert.match(await response.text(), /lang="en"/)
     assert.deepEqual(response.headers.getSetCookie(), [])
   }
 })
@@ -117,12 +124,25 @@ test('page-only locale and legacy redirects retain query while machine paths nev
     assert.equal(isMachinePath(path), true, path)
     assert.equal((await pageResponse(request(path), render)).status, 404, path)
   }
-  const translated = await pageResponse(request('/mikka/en/settings?workspace=1'), render)
-  assert.match(await translated.text(), /lang="en"/)
-  assert.equal(translated.headers.get('vary'), 'Accept-Language, Cookie')
-  assert.equal((await pageResponse(request('/mikka/zh-CN/settings?workspace=1'), render)).headers.get('location'), 'https://example.test/mikka/settings?workspace=1')
+  const legacyEn = await pageResponse(request('/mikka/en/settings?workspace=1', { headers: { 'sec-fetch-dest': 'document' } }), render)
+  assert.equal(legacyEn.status, 307)
+  assert.equal(legacyEn.headers.get('location'), 'https://example.test/mikka/settings?workspace=1')
+  assert.equal(legacyEn.headers.get('vary'), 'Accept-Language, Cookie')
+  assert.deepEqual(legacyEn.headers.getSetCookie(), BOTH_EN)
+  const legacyZh = await pageResponse(request('/mikka/zh-CN/settings?workspace=1', { headers: { 'sec-fetch-dest': 'document' } }), render)
+  assert.equal(legacyZh.status, 307)
+  assert.equal(legacyZh.headers.get('location'), 'https://example.test/mikka/settings?workspace=1')
+  assert.deepEqual(legacyZh.headers.getSetCookie(), BOTH_ZH)
+  const legacyAlias = await pageResponse(request('/mikka/zh/settings?workspace=1', { headers: { 'sec-fetch-dest': 'document' } }), render)
+  assert.equal(legacyAlias.status, 307)
+  assert.equal(legacyAlias.headers.get('location'), 'https://example.test/mikka/settings?workspace=1')
+  assert.deepEqual(legacyAlias.headers.getSetCookie(), BOTH_ZH)
+  const acceptEn = await pageResponse(request('/mikka/settings?workspace=1', { headers: { 'accept-language': 'en-US,en;q=0.9' } }), render)
+  assert.equal(acceptEn.status, 200)
+  assert.match(await acceptEn.text(), /lang="en"/)
+  assert.equal(acceptEn.headers.get('vary'), 'Accept-Language, Cookie')
   const preview = await pageResponse(request('/mikka/en/preview/settings?workspace=1&invite=1&secret=drop'), render, { production: true })
-  assert.equal(preview.headers.get('location'), 'https://example.test/mikka/en/settings/members?workspace=1&invite=1')
+  assert.equal(preview.headers.get('location'), 'https://example.test/mikka/settings/members?workspace=1&invite=1')
 })
 
 test('security projection preserves body stream, raw cookies, status and route-specific headers', async () => {

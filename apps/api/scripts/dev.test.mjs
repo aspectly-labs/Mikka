@@ -71,33 +71,33 @@ test('only machine paths proxy, retaining the browser Host and exact encoded pat
 test('development applies real locale, document cookie and private-link policies before HTML transformation', async () => {
   let transformed = 0
   const render = async () => { transformed++; return html }
-  const redirected = await developmentDocument(request('/mikka?workspace=x', { headers: { 'Accept-Language': 'en' } }), render)
-  assert.equal(redirected.status, 307)
-  assert.equal(redirected.headers.get('location'), 'http://localhost:3000/mikka/en?workspace=x')
-  assert.equal(transformed, 0)
-  const localized = await developmentDocument(request('/mikka/en/reset-password?token=opaque', { headers: { Cookie: 'mikka-locale=zh-CN', 'Sec-Fetch-Dest': 'document' } }), render)
-  assert.equal(localized.status, 200)
-  assert.match(await localized.text(), /<html lang="en"/)
-  assert.equal(localized.headers.get('referrer-policy'), 'no-referrer')
-  assert.equal(localized.headers.get('cache-control'), 'no-store')
-  assert.equal(localized.headers.get('vary'), 'Accept-Language, Cookie')
+  const english = await developmentDocument(request('/mikka?workspace=x', { headers: { 'Accept-Language': 'en' } }), render)
+  assert.equal(english.status, 200)
+  assert.match(await english.text(), /<html lang="en"/)
+  assert.equal(transformed, 1)
+  const legacyRedirect = await developmentDocument(request('/mikka/en/reset-password?token=opaque', { headers: { Cookie: 'mikka-locale=zh-CN', 'Sec-Fetch-Dest': 'document' } }), render)
+  assert.equal(legacyRedirect.status, 307)
+  assert.equal(legacyRedirect.headers.get('location'), 'http://localhost:3000/mikka/reset-password?token=opaque')
+  assert.equal(legacyRedirect.headers.get('referrer-policy'), 'no-referrer')
+  assert.equal(legacyRedirect.headers.get('cache-control'), 'no-store')
+  assert.equal(legacyRedirect.headers.get('vary'), 'Accept-Language, Cookie')
   // Phase 1 of the cookie rename writes both names alike (i18n/locale-cookie.mjs).
-  assert.deepEqual(localized.headers.getSetCookie(), ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'])
+  assert.deepEqual(legacyRedirect.headers.getSetCookie(), ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'])
   assert.equal(transformed, 1)
   const nonDocument = await developmentDocument(request('/mikka/en', { headers: { Cookie: 'mikka-locale=zh-CN', 'Sec-Fetch-Dest': 'empty' } }), render)
   assert.equal(nonDocument.headers.get('set-cookie'), null)
 })
 
 test('page redirects retain the allowed browser host and configured HTTPS preview origin', async () => {
-  const incoming = host => ({ method: 'GET', url: '/', originalUrl: '/mikka', headers: { host }, rawHeaders: ['Host', host, 'Accept-Language', 'en', 'Cookie', 'mikka-locale=en'] })
+  const incoming = host => ({ method: 'GET', url: '/', originalUrl: '/mikka/en', headers: { host }, rawHeaders: ['Host', host, 'Accept-Language', 'en', 'Cookie', 'mikka-locale=en'] })
   const local = developmentRequest(incoming('127.0.0.1:3000'), 'https://preview.example.invalid')
-  assert.equal(local.url, 'http://127.0.0.1:3000/mikka')
+  assert.equal(local.url, 'http://127.0.0.1:3000/mikka/en')
   const secure = developmentRequest(incoming('preview.example.invalid'), 'https://preview.example.invalid')
   const response = await developmentDocument(secure, () => { throw new Error('unexpected render') })
-  assert.equal(response.headers.get('location'), 'https://preview.example.invalid/mikka/en')
+  assert.equal(response.headers.get('location'), 'https://preview.example.invalid/mikka')
   const forgedForwarded = incoming('localhost:3000')
   forgedForwarded.rawHeaders.push('X-Forwarded-Host', 'untrusted.example.invalid')
-  assert.equal(developmentRequest(forgedForwarded, 'http://localhost:3000').url, 'http://localhost:3000/mikka')
+  assert.equal(developmentRequest(forgedForwarded, 'http://localhost:3000').url, 'http://localhost:3000/mikka/en')
 })
 
 test('HEAD does not transform a document; unknown APIs/assets and writes never get the SPA', async () => {

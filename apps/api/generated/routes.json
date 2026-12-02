@@ -1563,6 +1563,15 @@
       "sourceHash": "3baf91064971618e892ffed0eb0c69e4b53bde5227ff8d89734065af7f4ebcd3"
     },
     {
+      "path": "/mikka/api/integrations/github/repositories/pulls/file",
+      "template": "/api/integrations/github/repositories/pulls/file",
+      "source": "app/api/integrations/github/repositories/pulls/file/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "03b6109d491689f0fe3ab4cb57f0d96ebbef04239efca424b232348165238d95"
+    },
+    {
       "path": "/mikka/api/integrations/github/repositories/pulls/files",
       "template": "/api/integrations/github/repositories/pulls/files",
       "source": "app/api/integrations/github/repositories/pulls/files/route.ts",
@@ -4572,7 +4581,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "e207afa88b242ff91e9abcc22ad475aa77f46b34084eb3907b29930f42a8c0ac"
+      "sourceHash": "b68c471f7614fa04b4ea94444ae4163756c69f000ff1ca844083be70d2d1eb4e"
     }
   ]
 }

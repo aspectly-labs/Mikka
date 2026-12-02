@@ -1,12 +1,16 @@
-// Reads how this computer's official Claude Code and Codex CLIs are signed in,
-// as other desktop agent apps do: `claude auth status --json` and
-// `codex login status`. Fixed commands and arguments only, no renderer input;
-// only the login kind and plan leave main, never a credential or account id.
+// Reads how this computer's official local coding-agent CLIs are installed and
+// signed in. Fixed commands and arguments only, no renderer input; only status,
+// transport kind, executable name, and optional plan leave main — never a
+// credential, token, file path, or account id.
+//
+// For Google Antigravity (`agy`), this ONLY probes binary availability via the
+// unmodified official CLI (`agy --version`). Mikka never reads, extracts,
+// copies, or proxies Google/AGY OAuth tokens.
 
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import type { AgentLogin, AgentLogins } from '@mikka/protocol/bridge'
+import type { AgentLogin, AgentLogins, LocalAgentId, LocalAgentProbe, LocalAgentStatusKind, LocalAgentTransport } from '@mikka/protocol/bridge'
 
 const TIMEOUT_MS = 5_000
 const MAX_OUTPUT = 65_536
@@ -15,7 +19,9 @@ interface Probe { missing: boolean; stdout: string; stderr: string }
 
 /** GUI apps start with a short PATH; add where these CLIs usually install. */
 export function agentSearchPath(current = process.env.PATH ?? '', platform = process.platform, home = homedir()): string {
-  const extra = platform === 'win32' ? [] : [join(home, '.local', 'bin'), join(home, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin']
+  const extra = platform === 'win32'
+    ? []
+    : [join(home, '.local', 'bin'), join(home, '.claude', 'local'), join(home, '.opencode', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
   return [...new Set([...current.split(delimiter), ...extra])].filter(Boolean).join(delimiter)
 }
 
@@ -59,11 +65,87 @@ export function parseCodexStatus(probe: Probe): AgentLogin {
   return { login: 'unknown', plan: null }
 }
 
+function loginToLocalStatus(login: AgentLogin['login']): LocalAgentStatusKind {
+  if (login === 'subscription' || login === 'api-key') return 'ready'
+  if (login === 'signed-out') return 'signed-out'
+  if (login === 'missing') return 'missing'
+  return 'installed'
+}
+
+/** Read-only presence check for an official CLI that manages its own login state. */
+export function parseCliPresence(
+  id: LocalAgentId,
+  transport: LocalAgentTransport,
+  candidates: readonly { command: string; probe: Probe }[],
+): LocalAgentProbe {
+  for (const candidate of candidates) {
+    if (!candidate.probe.missing) {
+      return { id, status: 'installed', transport, command: candidate.command, plan: null }
+    }
+  }
+  return { id, status: 'missing', transport, command: null, plan: null }
+}
+
+const PRESENCE_SPECS: readonly {
+  id: LocalAgentId
+  transport: LocalAgentTransport
+  commands: readonly string[]
+}[] = [
+  // Antigravity (`agy`): read-only `--version` presence check only; never reads Google tokens.
+  { id: 'antigravity', transport: 'stream-json', commands: ['agy'] },
+  // Two distinct xAI harnesses: Grok CLI (`grok agent stdio`) and Grok Build (formerly Cursor: `agent` / `cursor-agent`).
+  { id: 'grok', transport: 'acp', commands: ['grok'] },
+  { id: 'grok_build', transport: 'acp', commands: ['agent', 'cursor-agent'] },
+  { id: 'opencode', transport: 'acp', commands: ['opencode'] },
+  { id: 'github_copilot', transport: 'rpc', commands: ['copilot'] },
+  { id: 'qwen_code', transport: 'acp', commands: ['qwen'] },
+  { id: 'devin', transport: 'acp', commands: ['devin'] },
+  { id: 'cline', transport: 'acp', commands: ['cline'] },
+  { id: 'kiro_cli', transport: 'acp', commands: ['kiro-cli'] },
+  { id: 'auggie', transport: 'acp', commands: ['auggie'] },
+  { id: 'hermes', transport: 'acp', commands: ['hermes'] },
+  { id: 'openclaw', transport: 'acp', commands: ['openclaw'] },
+  { id: 'fx', transport: 'acp', commands: ['fx'] },
+  { id: 'dsh', transport: 'acp', commands: ['dsh'] },
+  { id: 'amp', transport: 'stream-json', commands: ['amp'] },
+  { id: 'qoder_cli', transport: 'stream-json', commands: ['qodercli'] },
+  { id: 'zcode', transport: 'stream-json', commands: ['zcode'] },
+  { id: 'droid', transport: 'rpc', commands: ['droid'] },
+  { id: 'omp', transport: 'rpc', commands: ['omp'] },
+  { id: 'muse_code', transport: 'rpc', commands: ['muse'] },
+]
+
 export async function agentLogins(): Promise<AgentLogins> {
   const path = agentSearchPath()
-  const [claude, codex] = await Promise.all([
+  const [claude, codex, ...presenceResults] = await Promise.all([
     run('claude', ['auth', 'status', '--json'], path),
     run('codex', ['login', 'status'], path),
+    ...PRESENCE_SPECS.map(async spec => {
+      const probes = await Promise.all(spec.commands.map(async command => ({
+        command,
+        probe: await run(command, ['--version'], path),
+      })))
+      return parseCliPresence(spec.id, spec.transport, probes)
+    }),
   ])
-  return { claudeCode: parseClaudeStatus(claude), codex: parseCodexStatus(codex) }
+  const claudeCode = parseClaudeStatus(claude)
+  const codexLogin = parseCodexStatus(codex)
+  const localAgents: LocalAgentProbe[] = [
+    {
+      id: 'claude_code',
+      status: loginToLocalStatus(claudeCode.login),
+      transport: 'sdk',
+      command: claudeCode.login === 'missing' ? null : 'claude',
+      plan: claudeCode.plan,
+    },
+    {
+      id: 'codex',
+      status: loginToLocalStatus(codexLogin.login),
+      transport: 'rpc',
+      command: codexLogin.login === 'missing' ? null : 'codex',
+      plan: codexLogin.plan,
+    },
+    ...presenceResults,
+  ]
+  return { claudeCode, codex: codexLogin, localAgents }
 }

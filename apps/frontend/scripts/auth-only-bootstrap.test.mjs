@@ -188,7 +188,7 @@ for (const [kind, prefix, card] of [
         signedIn = true
         await f.owner(session('invited-member', 'new-session'))
         await f.settle()
-        assert.equal(f.window.location.pathname, `/mikka/en${invitation}`)
+        assert.equal(f.window.location.pathname, `/mikka${invitation}`)
         assert.ok(f.container.querySelector(card))
         assert.equal(f.state.workspaceMounts, 0)
         assert.equal(f.state.requests.filter(item => item.action === 'desktop.bootstrap').length, 0)
