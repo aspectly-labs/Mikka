@@ -459,7 +459,7 @@ export const desktopActionSchemas = {
   'onboarding.completeOnboarding': none,
   'onboarding.resetOnboarding': none,
   'onboarding.onboardingStart': inWorkspace,
-  'onboarding.saveOnboardingStep': tuple(object({ step: z.number().int().min(0).max(4), status: z.record(z.string().regex(/^[0-3]$/), z.enum(['done', 'skipped'])) })),
+  'onboarding.saveOnboardingStep': tuple(object({ step: z.number().int().min(0).max(5), status: z.record(z.string().regex(/^[0-5]$/), z.enum(['done', 'skipped'])) })),
   'onboarding.setupChecklist': tuple(uuid),
   'onboarding.dismissSetupChecklist': tuple(uuid),
   'onboarding.restoreSetupChecklist': tuple(uuid),
