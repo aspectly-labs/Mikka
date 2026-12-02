@@ -1,4 +1,4 @@
-import { extractWorkspaceSlug } from './workspace-slug'
+import { extractWorkspaceSlug } from './workspace-slug.ts'
 
 /** Authentication and app handoffs remain available on a server whose full
  * community UI is disabled. This is a presentation boundary, not permission

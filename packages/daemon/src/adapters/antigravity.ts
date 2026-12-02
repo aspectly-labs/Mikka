@@ -545,14 +545,14 @@ export class AntigravityAdapter {
     // Zero token/credential leakage: never forward options.credential or any
     // Google/AGY/OAuth/token environment variable.
     const cleanEnv = sanitizeAntigravityEnv(options.env)
+    const readOnly = options.policy?.readOnly === true
     const child = await spawnCli(this.options.sandbox, argv, {
       cwd: options.cwd,
       env: cleanEnv,
       policy: {
-        worktree: options.cwd,
-        runDir,
-        writablePaths: [],
-        networkAllow: [],
+        allowWrite: readOnly ? [runDir] : [options.cwd, runDir],
+        ...(readOnly ? { denyWrite: [options.cwd] } : {}),
+        allowDomains: ["*"],
       },
       pidFile: paths.pidFile,
       marker: runDir,

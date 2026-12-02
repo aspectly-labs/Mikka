@@ -1,4 +1,5 @@
 -- target: MIKKA_DATABASE_URL
+-- migrate: reviewed-data #3747 Widen model_api_keys_protocol_check to include openai_responses and gemini and add nullable "customHeaders" jsonb; additive and idempotent, modifies zero existing rows.
 
 -- Expand custom API key protocol support to include OpenAI Responses API and
 -- Google Gemini, and add optional validated custom HTTP headers for custom

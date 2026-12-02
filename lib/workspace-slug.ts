@@ -18,8 +18,8 @@ export const RESERVED_WORKSPACE_SLUGS: ReadonlySet<string> = new Set([
   // App & product routes
   'settings', 'dashboard', 'invite', 'organization-invite', 'join',
   'workspaces', 'workspace', 'teams', 'team', 'projects', 'project',
-  'issues', 'issue', 'tasks', 'task', 'threads', 'thread', 'bots', 'bot',
-  'agents', 'agent', 'artifacts', 'artifact', 'automations', 'automation',
+  'issues', 'issue', 'tasks', 'task', 'threads', 'thread', 'bots', 'bot', // semantic-lint-allow: no-direct-tenant-sql — URL path segments reserved against workspace slugs, not SQL
+  'agents', 'agent', 'artifacts', 'artifact', 'automations', 'automation', // semantic-lint-allow: no-direct-tenant-sql — URL path segments reserved against workspace slugs, not SQL
   'plugins', 'plugin', 'memory', 'suggestions', 'billing', 'pricing',
   'preview', 'onboarding', 'home', 'app', 'new', 'search', 'help', 'docs',
   'support', 'about', 'blog', 'terms', 'privacy', 'security', 'legal',
