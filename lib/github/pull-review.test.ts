@@ -140,3 +140,53 @@ test("pullReviewDependencies sends exact GitHub review payload and maps 422/403 
   );
   assert.deepEqual(forbiddenRes, { kind: "refused", code: "githubReviewForbidden" });
 });
+
+test("pullReviewDependencies submits multi-comment reviews with suggestion blocks and maps invalid diff line 422", async () => {
+  const sentBodies: unknown[] = [];
+  let nextStatus = 200;
+  let nextJson: unknown = { id: 888 };
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    sentBodies.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify(nextJson), { status: nextStatus, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+
+  const suggestion = "Use spread:\n```suggestion\n  return [...rows];\n```";
+  const deps = pullReviewDependencies({ deadline: Date.now() + 10_000, signal: new AbortController().signal });
+  const submitted = await requestPullChanges(
+    "u1",
+    {
+      repo: "Owner/Repo",
+      number: 12,
+      event: "COMMENT",
+      expectedHeadSha: HEAD_SHA,
+      comments: [
+        { path: "lib/foo.ts", line: 18, side: "RIGHT", body: suggestion },
+        { path: "lib/foo.ts", line: 24, side: "RIGHT", startLine: 20, body: "Combine lines" },
+      ],
+    },
+    { ...deps, detail: async () => sampleDetail(), userToken: async () => "tok" },
+  );
+  assert.deepEqual(submitted, { kind: "submitted", id: 888 });
+  assert.deepEqual(sentBodies[0], {
+    event: "COMMENT",
+    commit_id: HEAD_SHA,
+    comments: [
+      { path: "lib/foo.ts", line: 18, side: "RIGHT", body: suggestion },
+      { path: "lib/foo.ts", line: 24, side: "RIGHT", start_line: 20, start_side: "RIGHT", body: "Combine lines" },
+    ],
+  });
+
+  nextStatus = 422;
+  nextJson = { message: "Validation Failed", errors: [{ message: "Line must be part of the diff" }] };
+  const invalidLine = await requestPullChanges(
+    "u1",
+    {
+      repo: "Owner/Repo",
+      number: 12,
+      event: "COMMENT",
+      comments: [{ path: "lib/foo.ts", line: 999, body: "Outside hunk" }],
+    },
+    { ...deps, detail: async () => sampleDetail(), userToken: async () => "tok" },
+  );
+  assert.deepEqual(invalidLine, { kind: "refused", code: "githubReviewLineInvalid" });
+});

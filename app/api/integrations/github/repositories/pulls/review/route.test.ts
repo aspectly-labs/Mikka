@@ -94,5 +94,49 @@ test("POST /pulls/review enforces auth, origin, and head-SHA/body validation", a
   originOk = true;
   assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "APPROVE" }))).status, 400);
   assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "COMMENT", body: "  " }))).status, 400);
+  assert.equal(
+    (
+      await route.POST(
+        post({
+          repo: "Owner/Repo",
+          number: 7,
+          event: "COMMENT",
+          comments: [{ path: "../bad.ts", line: 1, body: "no" }],
+        }),
+      )
+    ).status,
+    400,
+  );
   assert.equal(calls.length, 0);
+
+  const inlineRes = await route.POST(
+    post({
+      repo: "Owner/Repo",
+      number: 7,
+      event: "COMMENT",
+      expectedHeadSha: HEAD_SHA,
+      comments: [
+        { path: "lib/a.ts", line: 12, body: "```suggestion\nconst ok = true;\n```" },
+      ],
+    }),
+  );
+  assert.equal(inlineRes.status, 200);
+  assert.deepEqual(calls[0], [
+    "owner",
+    {
+      repo: "Owner/Repo",
+      number: 7,
+      event: "COMMENT",
+      body: "",
+      expectedHeadSha: HEAD_SHA,
+      comments: [
+        {
+          path: "lib/a.ts",
+          line: 12,
+          side: "RIGHT",
+          body: "```suggestion\nconst ok = true;\n```",
+        },
+      ],
+    },
+  ]);
 });

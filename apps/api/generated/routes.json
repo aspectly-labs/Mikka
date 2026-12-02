@@ -1544,6 +1544,16 @@
       "sourceHash": "7a2736e16d8e613e659540135060a79019a094bec815348611d671367a8a4c96"
     },
     {
+      "path": "/mikka/api/integrations/github/repositories/pulls/comments",
+      "template": "/api/integrations/github/repositories/pulls/comments",
+      "source": "app/api/integrations/github/repositories/pulls/comments/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "maxDuration": 60,
+      "sourceHash": "a6e61f6617074899203193cb4a9974eef720ea7c1c8fe2970253a7baf0999592"
+    },
+    {
       "path": "/mikka/api/integrations/github/repositories/pulls/detail",
       "template": "/api/integrations/github/repositories/pulls/detail",
       "source": "app/api/integrations/github/repositories/pulls/detail/route.ts",
@@ -1560,6 +1570,26 @@
         "GET"
       ],
       "sourceHash": "d769a96085ea04e3a11a42486613d15be956cb4281b44015ed783a5532d93411"
+    },
+    {
+      "path": "/mikka/api/integrations/github/repositories/pulls/files/viewed",
+      "template": "/api/integrations/github/repositories/pulls/files/viewed",
+      "source": "app/api/integrations/github/repositories/pulls/files/viewed/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "maxDuration": 60,
+      "sourceHash": "50dd8c08527d4332c8cda21bcdbd9d986b8c0973caef0618de56a0188b1c1257"
+    },
+    {
+      "path": "/mikka/api/integrations/github/repositories/pulls/lifecycle",
+      "template": "/api/integrations/github/repositories/pulls/lifecycle",
+      "source": "app/api/integrations/github/repositories/pulls/lifecycle/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "maxDuration": 60,
+      "sourceHash": "469be1bfac485d01bb9e1478d8ce0b39ec53f1f25dde7f9cb5d4c233ef0fdad2"
     },
     {
       "path": "/mikka/api/integrations/github/repositories/pulls/merge",
@@ -1580,6 +1610,26 @@
       ],
       "maxDuration": 60,
       "sourceHash": "ca9da0c39f35555f7fba730b39a3cdc64844a39df40f76a944009858a7b13fd9"
+    },
+    {
+      "path": "/mikka/api/integrations/github/repositories/pulls/threads/reply",
+      "template": "/api/integrations/github/repositories/pulls/threads/reply",
+      "source": "app/api/integrations/github/repositories/pulls/threads/reply/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "maxDuration": 60,
+      "sourceHash": "f33ad375ab95f2dde034b077e8bc5f5fae3ebc28fade72a83f22c8c4c75aa794"
+    },
+    {
+      "path": "/mikka/api/integrations/github/repositories/pulls/threads/resolve",
+      "template": "/api/integrations/github/repositories/pulls/threads/resolve",
+      "source": "app/api/integrations/github/repositories/pulls/threads/resolve/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "maxDuration": 60,
+      "sourceHash": "352e4d2738c0fdd388565143ee5e5cfae38e0b73c69f4998eb2e1ca8c2e4eb6f"
     },
     {
       "path": "/mikka/api/integrations/github/repositories/tree",
