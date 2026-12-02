@@ -25,7 +25,7 @@ Record and check:
 1. **Counts**: total directories in `.claude/skills/`, real directories vs symlinks in `.agents/skills/`, and whether any directory is missing `SKILL.md`.
 2. **Symlink health**: confirm every symlink in `.agents/skills/` resolves to a live `../../.claude/skills/<name>` directory (zero dangling or circular links), and confirm every Mikka-authored skill that Codex must reach has a matching `.agents/skills/<name>` link.
 3. **Registry & license parity**: confirm every directory in `.claude/skills/` is documented in `.claude/skills/README.md` (with upstream commit or Mikka-authored status) and retains its license entry in `.claude/skill-licenses/` or its own directory.
-4. **No-scripts rule for Mikka-authored skills**: Mikka-authored skills and adapters must be **pure Markdown with zero executable scripts**. Flag any script file added inside a Mikka-authored skill directory, and note vendored upstream scripts separately.
+4. **No-scripts rule for Mikka-authored skills (public `aspectly-labs/Mikka`)**: In public `aspectly-labs/Mikka`, Mikka-authored skills and adapters must be **pure Markdown with zero executable scripts**. Flag any script file added inside a public Mikka-authored skill directory, and note vendored upstream scripts separately. Private `mikka-hosted-ui` prototype and design-loop tooling under `mikka-design-prototype` (such as `scripts/build-runtime.{sh,mjs}`) and `.agents/design-loop/` is explicitly exempt.
 
 *Done when*: full inventory counts, symlink checks, registry drift, and any unexpected scripts are listed with exact paths.
 
