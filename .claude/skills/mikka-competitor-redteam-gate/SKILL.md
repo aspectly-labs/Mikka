@@ -17,7 +17,7 @@ Use this skill before finalizing any UI redesign, PR review, or before-and-after
 2. Inspect real competitor benchmarks before writing UI code:
    - Query **Mobbin MCP** (`best-practices` → `search` → `search_screens`) for the exact platform (`ios` or `web`) and screen type (ChatGPT, Claude, Cursor, Linear, GitHub, v0).
    - For Agent workflows (tool calls, sidebar/captains/crew, PRs, threads, secrets), inspect the reference Electron **frontend + backend** protocol rather than mimicking surface visuals alone.
-3. Load `.hosted-ui/.claude/skills/kubai-design-tips/SKILL.md` (especially `004 Continuous corners`, `009 Overlays`, `010 Liquid glass`, `011 Easing curves`, `015 UI continuity`, `016 Toast`, `017 Loading states`, `020 Choice controls`, `022 Empty states`) and `.claude/skills/ux-heuristics/SKILL.md`.
+3. Load `.hosted-ui/.claude/skills/kubai-design-tips/SKILL.md` (especially `004 Continuous corners`, `009 Overlays`, `010 Liquid glass`, `011 Easing curves`, `015 UI continuity`, `016 Toast`, `017 Loading states`, `020 Choice controls`, `022 Empty states`) and pair with `.hosted-ui/.agents/skills/` (`mikka-ux-audit`, `impeccable-audit`) plus Nielsen H1–H10 heuristics.
 
 ## Gate 2 — Apple HIG & Native iOS (`mobile-next`) Hard-0 Checklist
 Audit **both** `features/mikka/*` **and** inherited `features/threads/*`, `features/pull-requests/*`, `components/ui/*`:
