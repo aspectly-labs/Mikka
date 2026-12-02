@@ -45,7 +45,12 @@ async function handleGET(
     const file = await readChatFile(actor.userId, id)
     if ((await authorizeFileScope(actor.userId, fileScope(file))) !== workspace) throw Error('scope')
     if (!file.usedAt) return Response.json({ error: 'Unavailable' }, { status: 404, headers })
-    if (chatFileExpired(file)) return Response.json({ error: 'expired' }, { status: 410, headers })
+    if (chatFileExpired(file)) {
+      if (new URL(request.url).searchParams.get('expired') === 'metadata')
+        return Response.json({ id: file.id, name: file.name, size: file.size, mediaType: file.mediaType,
+          text: file.textContent, expired: true }, { headers })
+      return Response.json({ error: 'expired' }, { status: 410, headers })
+    }
     const streaming = new URL(request.url).searchParams.get('transfer') === 'stream'
     if (!streaming && file.size > CHAT_FILE_BUFFERED_MAX_BYTES)
       return Response.json({ error: 'Upgrade the Mikka daemon to download this attachment.' }, { status: 422, headers })

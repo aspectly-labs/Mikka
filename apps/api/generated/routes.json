@@ -4412,7 +4412,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "2fa88f1c654863efc0307da51a7e4d584a3642846ec96f88b3fcdf8bf2cadc09"
+      "sourceHash": "4a66e25edd4f4d756381fe0b7eeb86de143396475cc6627920bbe40bf8ba2738"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",

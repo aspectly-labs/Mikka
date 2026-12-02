@@ -87,18 +87,24 @@ export async function recordDriveBlob(client: Pick<PoolClient, 'query'>, blob: S
 export async function uploadDriveBlob(database: Pick<Pool,'connect'|'query'>, input: {
   ownerId: string; workspaceId: string; bytes: Uint8Array<ArrayBuffer>; shared?: SharedStorage
 }) {
-  const policy = await readStoragePolicy(database, input.workspaceId)
-  await storageTransaction(database, async client => {
+  const sha256 = driveSha256(input.bytes)
+  const blob = await storageTransaction(database, async client => {
     await lockWorkspaceStorage(client, input.workspaceId)
+    const existing = await client.query<{ sizeBytes: number }>(
+      `SELECT b."sizeBytes" FROM drive_blob_admissions a JOIN drive_blobs b ON b."ownerId"=a."ownerId" AND b.sha256=a.sha256
+       WHERE a."ownerId"=$1 AND a."workspaceId"=$2 AND a.sha256=$3`,
+      [input.ownerId, input.workspaceId, sha256],
+    )
+    if (existing.rows[0]) return { ownerId: input.ownerId, sha256, sizeBytes: existing.rows[0].sizeBytes }
+    const policy = await readStoragePolicy(client, input.workspaceId)
     await reserveWorkspaceUpload(client, input.workspaceId, input.bytes.byteLength, 'drive', policy)
+    const stored = await storeDriveBlob(input.ownerId, input.bytes, input.shared)
+    await recordDriveBlob(client, stored, input.bytes)
+    await client.query(`INSERT INTO drive_blob_admissions("ownerId",sha256,"workspaceId") VALUES($1,$2,$3)
+      ON CONFLICT("ownerId",sha256,"workspaceId") DO NOTHING`, [input.ownerId, stored.sha256, input.workspaceId])
+    return stored
   })
   armDueTimerSoon('account-deletions')
-  const blob = await storeDriveBlob(input.ownerId, input.bytes, input.shared)
-  await storageTransaction(database, async client => {
-    await recordDriveBlob(client, blob, input.bytes)
-    await client.query(`INSERT INTO drive_blob_admissions("ownerId",sha256,"workspaceId") VALUES($1,$2,$3)
-      ON CONFLICT("ownerId",sha256,"workspaceId") DO NOTHING`, [input.ownerId, blob.sha256, input.workspaceId])
-  })
   return blob
 }
 

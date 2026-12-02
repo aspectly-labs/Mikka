@@ -31,10 +31,11 @@ export const ACCOUNT_DELETIONS_DUE_SQL = `SELECT min(CASE WHEN "blockedReasons" 
       coalesce("uploadExpiresAt" + interval '1 millisecond', '-infinity'))) FROM chat_attachments WHERE "usedAt" IS NULL AND ${availableDraft}
   UNION ALL SELECT min("uploadExpiresAt") + interval '1 millisecond' FROM chat_attachments WHERE "uploadKey" IS NOT NULL AND ${availableDraft}
   UNION ALL SELECT min("notBefore") FROM chat_attachment_retirements WHERE ${availableRetirement}
-  UNION ALL SELECT min(${TASK_INLINE_FILE_EXPIRY_SQL}) FROM task_attachments WHERE placement='inline' AND "unreferencedAt" IS NOT NULL`
+  UNION ALL SELECT min(${TASK_INLINE_FILE_EXPIRY_SQL}) FROM task_attachments WHERE placement='inline' AND "unreferencedAt" IS NOT NULL
+  UNION ALL SELECT mikka_storage_next_due()`
 
 /** The earliest account-deletion work due (epoch ms, rounded up from PostgreSQL microseconds), or null. */
 export async function nextAccountDeletionsDue(pool: Pick<Pool, 'query'>): Promise<number | null> {
-  const { rows } = await pool.query<{ at: string | null }>(`SELECT ceil(extract(epoch FROM least(min(at),mikka_storage_next_due()))*1000)::bigint::text AS at FROM (${ACCOUNT_DELETIONS_DUE_SQL}) due`)
+  const { rows } = await pool.query<{ at: string | null }>(`SELECT ceil(extract(epoch FROM min(at))*1000)::bigint::text AS at FROM (${ACCOUNT_DELETIONS_DUE_SQL}) due`)
   return rows[0]?.at == null ? null : Number(rows[0].at)
 }

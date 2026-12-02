@@ -588,6 +588,12 @@ test(
         await assert.rejects(begin('rate.zip', 1), {
           code: 'dailyQuotaExceeded', detail: { used24hBytes: 84, dailyLimitBytes: 84 },
         })
+        assert.deepEqual(await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(24) }), blob)
+        const replay = await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+          expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
+        })
+        assert.equal(replay.replayed, true)
+        assert.equal((await readWorkspaceStorageUsage(database, tenant.id)).uploadedLast24hBytes, 84)
       } finally {
         await database.query('DELETE FROM drive_volumes WHERE "workspaceId"=$1', [tenant.id])
         await database.query('DELETE FROM drive_blobs WHERE "ownerId"=$1', [user])
