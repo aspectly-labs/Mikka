@@ -6,7 +6,12 @@ import {
   linkedPullDirectory,
   pullDirectoryState,
   pullFilesQuery,
+  pullFileViewedInput,
+  pullIssueCommentInput,
+  pullLifecycleInput,
   pullReviewInput,
+  pullThreadReplyInput,
+  pullThreadResolveInput,
   pullFromAddress,
   pullPageHref,
   pullPageInput,
@@ -367,5 +372,72 @@ test("pullReviewInput supports APPROVE, REQUEST_CHANGES, and COMMENT with backwa
     { repo: "Owner/Repo", number: 7, event: "APPROVE", expectedHeadSha: headSha, extra: true },
   ]) {
     assert.equal(pullReviewInput.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+});
+
+test("pullReviewInput supports multi-comment reviews with suggestion blocks and validates inline anchors", () => {
+  const suggestionBody = "Avoid mutation:\n```suggestion\n  const next = [...items];\n```";
+  const parsed = pullReviewInput.parse({
+    repo: "Owner/Repo",
+    number: 7,
+    event: "COMMENT",
+    comments: [
+      { path: "src/index.ts", line: 42, body: suggestionBody },
+      { path: "src/index.ts", line: 50, side: "LEFT", startLine: 48, startSide: "LEFT", body: "Extract helper" },
+    ],
+  });
+  assert.equal(parsed.body, "");
+  assert.equal(parsed.comments?.length, 2);
+  assert.equal(parsed.comments?.[0]?.side, "RIGHT");
+  assert.equal(parsed.comments?.[0]?.body, suggestionBody);
+  assert.equal(parsed.comments?.[1]?.startLine, 48);
+
+  for (const bad of [
+    { repo: "Owner/Repo", number: 7, event: "COMMENT", comments: [] },
+    { repo: "Owner/Repo", number: 7, event: "COMMENT", comments: [{ path: "../secret.ts", line: 1, body: "nope" }] },
+    { repo: "Owner/Repo", number: 7, event: "COMMENT", comments: [{ path: "/abs.ts", line: 1, body: "nope" }] },
+    { repo: "Owner/Repo", number: 7, event: "COMMENT", comments: [{ path: "src/a.ts", line: 5, startLine: 8, body: "inverted" }] },
+    { repo: "Owner/Repo", number: 7, event: "COMMENT", comments: [{ path: "src/a.ts", line: 5, body: "   " }] },
+  ]) {
+    assert.equal(pullReviewInput.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+});
+
+test("thread reply, thread resolve, issue comment, lifecycle, and file viewed schemas validate strictly", () => {
+  const headSha = "a".repeat(40);
+  assert.equal(
+    pullThreadReplyInput.parse({ repo: "Owner/Repo", number: 7, threadId: "PRRT_kwDO123=", body: "Fixed in next commit" }).threadId,
+    "PRRT_kwDO123=",
+  );
+  assert.equal(
+    pullThreadResolveInput.parse({ repo: "Owner/Repo", number: 7, threadId: "PRRT_kwDO123=", resolved: true }).resolved,
+    true,
+  );
+  assert.equal(
+    pullIssueCommentInput.parse({ repo: "Owner/Repo", number: 7, body: "@Mergifyio queue" }).body,
+    "@Mergifyio queue",
+  );
+  for (const action of ["mark_ready", "convert_to_draft", "close", "reopen", "update_branch"] as const) {
+    assert.equal(
+      pullLifecycleInput.parse({ repo: "Owner/Repo", number: 7, action, expectedHeadSha: headSha }).action,
+      action,
+    );
+  }
+  assert.equal(
+    pullFileViewedInput.parse({ repo: "Owner/Repo", number: 7, path: ".github/workflows/ci.yml", viewed: true }).viewed,
+    true,
+  );
+
+  for (const bad of [
+    () => pullThreadReplyInput.safeParse({ repo: "Owner/Repo", number: 7, threadId: "bad id!", body: "hi" }),
+    () => pullThreadReplyInput.safeParse({ repo: "Owner/Repo", number: 7, threadId: "PRRT_1", body: "   " }),
+    () => pullThreadResolveInput.safeParse({ repo: "Owner/Repo", number: 7, threadId: "PRRT_1", resolved: "yes" }),
+    () => pullIssueCommentInput.safeParse({ repo: "Owner/Repo", number: 7, body: "" }),
+    () => pullLifecycleInput.safeParse({ repo: "Owner/Repo", number: 7, action: "merge" }),
+    () => pullLifecycleInput.safeParse({ repo: "Owner/Repo", number: 7, action: "update_branch", expectedHeadSha: "short" }),
+    () => pullFileViewedInput.safeParse({ repo: "Owner/Repo", number: 7, path: "../escape.ts", viewed: true }),
+    () => pullFileViewedInput.safeParse({ repo: "Owner/Repo", number: 7, path: "a\\b.ts", viewed: true }),
+  ]) {
+    assert.equal(bad().success, false);
   }
 });
