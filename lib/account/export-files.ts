@@ -17,6 +17,7 @@ export interface ExportFile {
   workspaceId: string | null
   resourceKind?: 'artifact' | 'thread' | 'chat' | 'group'
   resourceId?: string
+  storageEtag?: string | null
 }
 const CHUNK_BYTES = 64 * 1024
 
@@ -33,7 +34,7 @@ async function openFile(scope: TenantScope, database: Pool, file: ExportFile, si
   if ('patch' in row && row.patch) return inlineStream(row.patch as Uint8Array)
   if ('inlineContent' in row && row.inlineContent !== null && row.inlineContent !== undefined) return inlineStream(typeof row.inlineContent === 'string' ? Buffer.from(row.inlineContent, 'utf8') : row.inlineContent as Uint8Array)
   if (!('storageKey' in row) || !row.storageKey) throw new Error('Account export file storage is missing')
-  return getArtifactObjectStream(row.storageKey as string, signal)
+  return getArtifactObjectStream(row.storageKey as string, signal, undefined, file.storageEtag ?? undefined)
 }
 
 export interface ExportFileManifest { complete: boolean; files: number; exported: number; unavailable: number; bytes: number }
@@ -60,19 +61,22 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
     await checkpoint(file, Boolean(file.unavailable))
     if (!first) yield encoder.encode(',')
     first = false; files++
-    const { workspaceId: _tenant, resourceKind: _resourceKind, resourceId: _resourceId, ...portable } = file
+    const { workspaceId: _tenant, resourceKind: _resourceKind, resourceId: _resourceId, storageEtag: _storageEtag, sha256, ...portable } = file
     const metadata = { ...portable, encoding: 'base64' }
     if (file.unavailable) {
       unavailable++
-      yield encoder.encode(JSON.stringify({ ...metadata, content: null }))
+      yield encoder.encode(JSON.stringify({ ...metadata, sha256, content: null }))
       continue
     }
-    if (file.size === null || !Number.isSafeInteger(file.size) || file.size < 0 || !file.sha256 || !/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error('Account export file integrity metadata is missing')
+    const versionedAttachment = file.kind === 'attachment' && file.storageEtag && /^"[a-f0-9]+(?:-\d+)?"$/i.test(file.storageEtag)
+    if (file.size === null || !Number.isSafeInteger(file.size) || file.size < 0 ||
+        (sha256 === null ? !versionedAttachment : !/^[a-f0-9]{64}$/.test(sha256)))
+      throw new Error('Account export file integrity metadata is missing')
     const reader = (await openFile(scope, database, file, options.signal)).getReader()
     const hash = createHash('sha256')
     let seen = 0, carry = Buffer.alloc(0), ended = false
     try {
-      yield encoder.encode(`${JSON.stringify(metadata).slice(0, -1)},"content":"`)
+      yield encoder.encode(`${JSON.stringify(sha256 ? { ...metadata, sha256 } : metadata).slice(0, -1)},"content":"`)
       while (true) {
         options.signal.throwIfAborted()
         const next = await reader.read()
@@ -91,11 +95,12 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
           carry = joined.subarray(length)
         }
       }
-      if (seen !== file.size || hash.digest('hex') !== file.sha256) throw new Error('Account export file integrity mismatch')
+      const checksum = hash.digest('hex')
+      if (seen !== file.size || (sha256 && checksum !== sha256)) throw new Error('Account export file integrity mismatch')
       await checkpoint(file)
       options.signal.throwIfAborted()
       if (carry.length) yield encoder.encode(carry.toString('base64'))
-      yield encoder.encode('"}')
+      yield encoder.encode(sha256 ? '"}' : `","sha256":"${checksum}"}`)
       exported++; bytes += seen
     } finally {
       if (!ended) await reader.cancel().catch(() => {})

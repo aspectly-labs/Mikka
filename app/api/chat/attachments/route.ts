@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {
   CHAT_FILE_CHUNK_BYTES,
-  CHAT_FILE_MAX_BYTES,
+  CHAT_FILE_BUFFERED_MAX_BYTES,
   chatFileScopeSchema,
 } from '@mikka/protocol/chat-attachments'
 import { apiWorkspaceAllowed } from '@/lib/api-auth'
@@ -44,7 +44,7 @@ export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(
             const next = await reader.read()
             if (next.done) break
             size += next.value.length
-            if (size > (part === null ? CHAT_FILE_MAX_BYTES : CHAT_FILE_CHUNK_BYTES)) {
+            if (size > (part === null ? CHAT_FILE_BUFFERED_MAX_BYTES : CHAT_FILE_CHUNK_BYTES)) {
               await reader.cancel()
               throw new ChatFileError('tooLarge')
             }
@@ -72,7 +72,7 @@ export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(
       const code = error instanceof ChatFileError ? error.code
         : error instanceof z.ZodError || error instanceof SyntaxError ? 'unreadable' : 'unavailable'
       return Response.json({ error: code }, {
-        status: code === 'notFound' ? 404 : code === 'tooLarge' ? 413 : code === 'unavailable' ? 503 : 400,
+        status: code === 'notFound' ? 404 : code === 'tooLarge' || code === 'imageTooLarge' ? 413 : code === 'unavailable' ? 503 : 400,
         headers,
       })
     }

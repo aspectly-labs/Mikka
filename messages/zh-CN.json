@@ -5490,7 +5490,8 @@
     "attachments": {
       "errors": {
         "notFound": "文件已不可用",
-        "tooLarge": "文件超过 25 MB",
+        "tooLarge": "文件超过 {limit}",
+        "imageTooLarge": "图片超过 {limit}",
         "unavailable": "上传失败",
         "unsupported": "不支持此文件格式",
         "tooLong": "文件内容超过 200,000 字",

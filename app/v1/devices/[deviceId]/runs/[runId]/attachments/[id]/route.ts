@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { createHash } from 'node:crypto'
+import { CHAT_FILE_BUFFERED_MAX_BYTES } from '@mikka/protocol/chat-attachments'
 import { pool } from '@/lib/db'
 import { withDeviceRoute } from '@/lib/device-route'
 import { admitsRunDeviceTokenSql, authenticateDevice } from '@/lib/device-link'
@@ -41,10 +43,14 @@ async function handleGET(
     const file = await readChatFile(actor.userId, id)
     if ((await authorizeFileScope(actor.userId, fileScope(file))) !== workspace) throw Error('scope')
     if (!file.usedAt) return Response.json({ error: 'Unavailable' }, { status: 404, headers })
-    const downloadUrl = await chatFileDownloadUrl(file)
+    const streaming = new URL(request.url).searchParams.get('transfer') === 'stream'
+    if (!streaming && file.size > CHAT_FILE_BUFFERED_MAX_BYTES)
+      return Response.json({ error: 'Upgrade the Mikka daemon to download this attachment.' }, { status: 422, headers })
+    const downloadUrl = streaming || file.sha256 ? await chatFileDownloadUrl(file) : null
+    const bytes = downloadUrl ? null : Buffer.from(await chatFileBytes(file))
     const transfer = downloadUrl
-      ? { downloadUrl }
-      : { data: Buffer.from(await chatFileBytes(file)).toString('base64') }
+      ? { downloadUrl, ...(file.storageEtag ? { storageEtag: file.storageEtag } : {}) }
+      : { data: bytes!.toString('base64') }
     await readChatFile(actor.userId, id)
     return Response.json(
       {
@@ -52,7 +58,7 @@ async function handleGET(
         name: file.name,
         mediaType: file.mediaType,
         size: file.size,
-        sha256: file.sha256,
+        sha256: file.sha256 ?? (bytes && createHash('sha256').update(bytes).digest('hex')),
         ...transfer,
         text: file.textContent,
       },

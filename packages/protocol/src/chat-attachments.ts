@@ -1,7 +1,11 @@
 import { z } from 'zod'
 
 export const CHAT_FILE_CHUNK_BYTES = 3 * 1024 * 1024
-export const CHAT_FILE_MAX_BYTES = 25 * 1024 * 1024
+export const CHAT_FILE_MAX_BYTES = 100 * 1024 * 1024
+export const CHAT_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+/** Upper bound for legacy daemon transfers, inline storage and extraction. */
+export const CHAT_FILE_BUFFERED_MAX_BYTES = 25 * 1024 * 1024
+export const CHAT_FILE_UPLOAD_GRANT_SECONDS = 5 * 60
 export const CHAT_FILE_MAX_COUNT = 10
 export const CHAT_FILE_MAX_TEXT = 200_000
 export const chatFileScopeSchema = z
@@ -16,15 +20,20 @@ export const chatFileSchema = z.object({
 })
 export type ChatFile = z.infer<typeof chatFileSchema>
 export const chatFileDownloadSchema = chatFileSchema.extend({
-  data: z.string().max(Math.ceil(CHAT_FILE_MAX_BYTES / 3) * 4 + 4),
+  data: z.string().max(Math.ceil(CHAT_FILE_BUFFERED_MAX_BYTES / 3) * 4 + 4),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   text: z.string().max(CHAT_FILE_MAX_TEXT).nullable(),
 })
 export const chatFileTransferSchema = z.union([
   chatFileDownloadSchema,
-  chatFileDownloadSchema.omit({ data: true }).extend({ downloadUrl: z.url() }),
+  chatFileDownloadSchema.omit({ data: true }).extend({
+    sha256: chatFileDownloadSchema.shape.sha256.nullable(),
+    storageEtag: z.string().regex(/^"[a-f0-9]+(?:-\d+)?"$/i).optional(),
+    downloadUrl: z.url(),
+  }).refine(file => file.sha256 !== null || file.storageEtag !== undefined),
 ])
 export type ChatFileDownload = z.infer<typeof chatFileDownloadSchema>
+export type ChatFileTransfer = z.infer<typeof chatFileTransferSchema>
 
 const TEXT_EXTENSIONS =
   'txt md markdown mdx rst csv tsv json jsonl ndjson yaml yml toml xml svg html htm css scss sass less log js jsx ts tsx mjs cjs mts cts py ipynb go rs java rb sh bash zsh fish sql c h cc cpp cxx hpp cs swift kt kts scala php vue svelte dart ex exs erl hs lua pl r jl tex ini cfg conf properties diff patch graphql gql proto dockerfile makefile env gitignore gitconfig editorconfig'

@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { chatFileDownloadUrl } from '@/lib/chat-attachments/store'
+import { chatFileBrowserDownloadUrl } from '@/lib/chat-attachments/store'
+import { withBasePath } from '@/lib/base-path'
 import { threadMachineAction } from '@/lib/cloud-computer/thread-machines'
 
 /** #2940 item 2: the files uploaded against this thread's chain. Each row is
@@ -17,7 +18,7 @@ export async function listThreadUploads(database: Pick<Pool, 'query'>, ownerId: 
   return rows
 }
 
-/** A fresh short-lived signed download URL for one of the thread's uploads —
+/** A download URL for one of the thread's uploads —
  * the file must belong to the owner and this chain, same denial as the list. */
 export async function threadUploadDownloadUrl(database: Pick<Pool, 'query'>, ownerId: string, runIds: readonly string[], fileId: string): Promise<{ downloadUrl: string | null } | null> {
   const { rows: [row] } = await database.query<{ name: string; mediaType: string; storageKey: string | null }>(
@@ -25,7 +26,7 @@ export async function threadUploadDownloadUrl(database: Pick<Pool, 'query'>, own
       WHERE id=$1 AND "userId"=$2 AND "runId"=ANY($3::uuid[]) AND state='ready' AND "removedAt" IS NULL`,
     [fileId, ownerId, [...runIds]])
   if (!row) return null
-  return { downloadUrl: await chatFileDownloadUrl(row as never) }
+  return { downloadUrl: await chatFileBrowserDownloadUrl(row) ?? withBasePath(`/api/chat/attachments/${fileId}?download`) }
 }
 
 /** #2940 item 2: the projection of files this thread changed — the latest

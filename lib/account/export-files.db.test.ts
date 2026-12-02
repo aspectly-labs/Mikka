@@ -25,10 +25,15 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   const ownerAgent = await seedAgent(database, owner), peerAgent = await seedAgent(database, peer)
   const ownerRun = await seedRun(database, { userId: owner, agentId: ownerAgent }), peerRun = await seedRun(database, { userId: peer, agentId: peerAgent })
   const objects = new Map<string, Buffer>(), fetched: string[] = []
+  const versions = new Map<string, string>()
   const server = createServer((request, response) => {
     const key = request.url!.slice(1), bytes = objects.get(key)
     fetched.push(key)
     if (!bytes) { response.writeHead(404).end(); return }
+    if (versions.has(key) && request.headers['if-match'] !== versions.get(key)) {
+      response.writeHead(412).end()
+      return
+    }
     response.writeHead(200)
     // Deliberately split byte triples; the export must preserve binary base64 across chunk boundaries.
     for (let offset = 0; offset < bytes.length; offset += 65531) response.write(bytes.subarray(offset, offset + 65531))
@@ -36,8 +41,8 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   const address = server.address(); assert.ok(address && typeof address === 'object')
-  mock.module('../artifacts/storage.ts', { namedExports: { getArtifactObjectStream: async (key: string, signal: AbortSignal) => {
-    const response = await fetch(`http://127.0.0.1:${address.port}/${key}`, { signal })
+  mock.module('../artifacts/storage.ts', { namedExports: { getArtifactObjectStream: async (key: string, signal: AbortSignal, _area?: string, etag?: string) => {
+    const response = await fetch(`http://127.0.0.1:${address.port}/${key}`, { signal, ...(etag ? { headers: { 'if-match': etag } } : {}) })
     if (!response.ok || !response.body) throw Error('Object fixture unavailable')
     return response.body
   } } })
@@ -186,6 +191,32 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   assert.deepEqual(thread(ownerRun)?.messages.map((row: { text: string }) => row.text), ['first', 'second'])
   assert.deepEqual(thread(emptyRun)?.messages, [])
   assert.equal(thread(peerRun), undefined)
+
+  await t.test('exports a copied attachment with a fresh SHA-256 after checking the stored object version', async () => {
+    const id = randomUUID()
+    const key = `copied-${id}`
+    const bytes = Buffer.from([0, 1, 2, 253, 254, 255, 7])
+    const etag = '"aabbcc"'
+    objects.set(key, bytes)
+    versions.set(key, etag)
+    await database.query(`INSERT INTO chat_attachments(id,"userId","runId",name,"mediaType",size,state,"storageKey","storageEtag","usedAt")
+      VALUES($1,$2,$3,'archive.zip','application/zip',$4,'ready',$5,$6,now())`, [id, owner, ownerRun, bytes.length, key, etag])
+    try {
+      const { files } = await collectFiles(owner)
+      const attachment = files.find(file => file.id === id)
+      assert.ok(attachment)
+      assert.equal(attachment.sha256, hash(bytes))
+      assert.equal(attachment.content, bytes.toString('base64'))
+      assert.equal('storageEtag' in attachment, false)
+      versions.set(key, '"ccddee"')
+      await assert.rejects(collectFiles(owner), /Object fixture unavailable/)
+    } finally {
+      await database.query('DELETE FROM chat_attachments WHERE id=$1', [id])
+      await database.query('DELETE FROM chat_attachment_retirements WHERE "storageKey"=$1', [key])
+      versions.delete(key)
+      objects.delete(key)
+    }
+  })
 
   await t.test('all owned versions, binary capture and masked checkpoint round-trip; peer object IDs never reach storage', async () => {
     const rows: Array<{ id: string }> = []

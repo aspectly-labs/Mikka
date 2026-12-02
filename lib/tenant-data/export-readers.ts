@@ -290,13 +290,13 @@ export async function* scopedAccountExportFileRows(scope: TenantScope, database:
     baseCommit: row.baseCommit, files: row.files, takenAt: row.takenAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     size: row.size, sha256: row.sha256, ...(row.unavailableReason ? { unavailable: `checkpoint_${row.unavailableReason}` } : {}) }))
 
-  yield* scopedRows<Row & { id: string; name: string; size: number; sha256: string; mediaType: string; tenant: string; resourceKind: 'chat' | 'thread' | 'group'; resourceId: string }, ExportFile>(scope, database, authorization, {
-    select: 'f.id,f.name,f.size,f.sha256,f."mediaType",f."workspaceId" AS tenant,f."createdAt",f."resourceKind",f."resourceId"',
+  yield* scopedRows<Row & { id: string; name: string; size: number; sha256: string | null; storageEtag: string | null; mediaType: string; tenant: string; resourceKind: 'chat' | 'thread' | 'group'; resourceId: string }, ExportFile>(scope, database, authorization, {
+    select: 'f.id,f.name,f.size,f.sha256,f."storageEtag",f."mediaType",f."workspaceId" AS tenant,f."createdAt",f."resourceKind",f."resourceId"',
     from: 'chat_attachments f',
     where: `f.state='ready' AND f."removedAt" IS NULL AND f."workspaceId"=ANY($2::uuid[]) AND ${attachmentAuthorization('f', '$1')}`,
     order: ['f."createdAt"', 'f.id'],
   }, row => [row.createdAt, row.id], row => ({ kind: 'attachment', id: row.id, workspaceId: row.tenant,
-    resourceKind: row.resourceKind, resourceId: row.resourceId, name: row.name, contentType: row.mediaType, size: row.size, sha256: row.sha256 }))
+    resourceKind: row.resourceKind, resourceId: row.resourceId, name: row.name, contentType: row.mediaType, size: row.size, sha256: row.sha256, storageEtag: row.storageEtag }))
 }
 
 /**

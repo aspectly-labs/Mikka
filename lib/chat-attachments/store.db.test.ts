@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Pool } from 'pg'
-import { withChatFiles, type ChatFileScope } from '@mikka/protocol/chat-attachments'
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, withChatFiles, type ChatFileScope } from '@mikka/protocol/chat-attachments'
 import {
   dbUrl,
   seedUser,
@@ -86,21 +86,48 @@ test(
       return file
     }
     await t.test('R2 keeps a recoverable owner through a rolled-back publication, retry and cleanup', async (t) => {
-      const objects = new Map<string, Buffer>()
+      const objects = new Map<string, { data: Buffer; size: number; etag: string }>()
+      const requests: string[] = []
       const server = createServer(async (request, response) => {
-        const path = request.url!
-        if (!request.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ')) {
+        const parsed = new URL(request.url!, 'http://localhost')
+        const path = parsed.pathname
+        const existing = objects.get(path)
+        const source = request.headers['x-amz-copy-source']
+        requests.push(source ? 'COPY' : request.method!)
+        if (!request.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ') &&
+            !parsed.searchParams.has('X-Amz-Signature')) {
           response.writeHead(403).end()
+        } else if (typeof source === 'string') {
+          const staged = objects.get(source)
+          if (!staged || staged.etag !== request.headers['x-amz-copy-source-if-match']) {
+            response.writeHead(412).end()
+            return
+          }
+          objects.set(path, staged)
+          response.writeHead(200).end('<CopyObjectResult><ETag>' + staged.etag + '</ETag></CopyObjectResult>')
         } else if (request.method === 'PUT') {
           const chunks: Buffer[] = []
-          for await (const chunk of request) chunks.push(Buffer.from(chunk))
-          objects.set(path, Buffer.concat(chunks))
+          const hash = createHash('sha256')
+          const small = Number(request.headers['content-length']) < 1024 * 1024
+          let size = 0
+          for await (const chunk of request) {
+            if (small) chunks.push(Buffer.from(chunk))
+            size += chunk.length
+            hash.update(chunk)
+          }
+          objects.set(path, { data: Buffer.concat(chunks), size, etag: '"' + hash.digest('hex') + '"' })
           response.writeHead(200).end()
         } else if (request.method === 'DELETE') {
           objects.delete(path)
           response.writeHead(204).end()
+        } else if (!existing) {
+          response.writeHead(404).end()
+        } else if (request.headers['if-match'] && request.headers['if-match'] !== existing.etag) {
+          response.writeHead(412).end()
+        } else if (request.method === 'HEAD') {
+          response.writeHead(200, { 'content-length': existing.size, etag: existing.etag }).end()
         } else {
-          response.writeHead(objects.has(path) ? 200 : 404).end(objects.get(path))
+          response.writeHead(200, { etag: existing.etag }).end(existing.data)
         }
       })
       server.listen(0, '127.0.0.1')
@@ -124,11 +151,71 @@ test(
       const storage = await import('@/lib/artifacts/storage')
       const data = Buffer.from('initial body')
       const changed = Buffer.from('changed body')
-      const start = () => store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+      const scope = { kind: 'bot', id: bot } as const
+      const start = () => store.beginChatFile(owner, scope, {
         name: 'receipt.txt', mediaType: 'text/plain', size: data.length,
+      })
+      async function uploadDirect(
+        grant: Awaited<ReturnType<typeof store.beginChatFile>>,
+        body: Buffer | AsyncIterable<Uint8Array>,
+      ) {
+        assert.ok(grant.uploadUrl)
+        const signed = new URL(grant.uploadUrl)
+        assert.equal(signed.searchParams.get('X-Amz-Expires'), '300')
+        assert.match(signed.searchParams.get('X-Amz-SignedHeaders')!, /content-length;content-type/)
+        const result = await fetch(grant.uploadUrl, {
+          method: 'PUT',
+          headers: grant.headers,
+          body: body as BodyInit,
+          duplex: 'half',
+        } as RequestInit)
+        assert.equal(result.status, 200)
+      }
+      await t.test('100 MiB uses one browser PUT and one conditional CopyObject with no original read or inline bytes', async () => {
+        await assert.rejects(store.beginChatFile(owner, scope, {
+          name: 'limit.png', mediaType: 'image/png', size: CHAT_IMAGE_MAX_BYTES + 1024 * 1024,
+        }), { code: 'imageTooLarge' })
+        await assert.rejects(store.beginChatFile(owner, scope, {
+          name: 'limit.zip', mediaType: '', size: CHAT_FILE_MAX_BYTES + 1024 * 1024,
+        }), { code: 'tooLarge' })
+        const archive = await store.beginChatFile(owner, scope, {
+          name: 'archive.zip', mediaType: 'application/zip', size: CHAT_FILE_MAX_BYTES,
+        })
+        const start = requests.length
+        async function* archiveBody() {
+          const chunk = new Uint8Array(1024 * 1024)
+          for (let sent = 0; sent < CHAT_FILE_MAX_BYTES; sent += chunk.length) yield chunk
+        }
+        await uploadDirect(archive, archiveBody())
+        await assert.rejects(store.uploadChatFilePart(owner, archive.id, 0, data), { code: 'notFound' })
+        const ready = await store.completeChatFile(owner, archive.id)
+        assert.equal(ready.mediaType, 'application/zip')
+        assert.deepEqual(await store.completeChatFile(owner, archive.id), ready)
+        assert.deepEqual(requests.slice(start), ['PUT', 'HEAD', 'COPY', 'DELETE'])
+        const file = await store.readChatFile(owner, archive.id)
+        assert.equal(file.inlineData, null)
+        assert.equal(file.sha256, null)
+        assert.match(file.storageEtag!, /^"[a-f0-9]+"$/)
+        assert.equal(file.size, CHAT_FILE_MAX_BYTES)
+        assert.ok(file.uploadKey && file.storageKey)
+        const key = '/chat-attachment-test/' + file.storageKey
+        const immutable = objects.get(key)
+        assert.equal(immutable?.size, CHAT_FILE_MAX_BYTES)
+        // A still-valid grant can overwrite staging, but cannot overwrite the ready file.
+        const replay = '/chat-attachment-test/' + file.uploadKey
+        objects.set(replay, { data, size: data.length, etag: '"replayed"' })
+        assert.deepEqual(await store.completeChatFile(owner, archive.id), ready)
+        assert.equal(objects.get(key), immutable)
+        await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=$1`, [archive.id])
+        await store.cleanupChatFiles()
+        assert.equal(objects.has(replay), false)
+        await store.removeChatFile(owner, archive.id)
+        await store.cleanupChatFiles()
       })
       const first = await start()
       const abandoned = await start()
+      await uploadDirect(first, data)
+      await uploadDirect(abandoned, data)
       const readKey = (id: string, bytes: Buffer) =>
         `chat-files/${owner}/${id}/${createHash('sha256').update(bytes).digest('hex')}`
       // Fail the metadata write in PostgreSQL after the actual signed HTTP PUT.
@@ -136,9 +223,9 @@ test(
       await database.query(`ALTER TABLE chat_attachments ADD CONSTRAINT ${constraint}
         CHECK (id NOT IN ('${first.id}', '${abandoned.id}') OR state <> 'ready') NOT VALID`)
       try {
-        await assert.rejects(store.completeChatFile(peer, first.id, data), { code: 'notFound' })
+        await assert.rejects(store.completeChatFile(peer, first.id), { code: 'notFound' })
         for (const { id } of [first, abandoned]) {
-          await assert.rejects(store.completeChatFile(owner, id, data), { code: '23514' })
+          await assert.rejects(store.completeChatFile(owner, id), { code: '23514' })
           const key = readKey(id, data)
           const saved = await database.query('SELECT state,"storageKey" FROM chat_attachments WHERE id=$1', [id])
           assert.deepEqual(saved.rows[0], { state: 'uploading', storageKey: key })
@@ -148,9 +235,10 @@ test(
       } finally {
         await database.query(`ALTER TABLE chat_attachments DROP CONSTRAINT ${constraint}`)
       }
+      await uploadDirect(first, changed)
       const [published, replay] = await Promise.all([
-        store.completeChatFile(owner, first.id, changed),
-        store.completeChatFile(owner, first.id, changed),
+        store.completeChatFile(owner, first.id),
+        store.completeChatFile(owner, first.id),
       ])
       assert.deepEqual(published, replay)
       await t.test('the account job erases only its own uploaded files and retries after a transactional rollback', async (t) => {
@@ -160,17 +248,19 @@ test(
         const owned = await store.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
           name: 'private.txt', mediaType: 'text/plain', size: data.length,
         })
-        await store.completeChatFile(departed, owned.id, data)
+        await uploadDirect(owned, data)
+        await store.completeChatFile(departed, owned.id)
         const ownedKey = (await store.readChatFile(departed, owned.id)).storageKey!
         assert.deepEqual(Buffer.from(await storage.getArtifactObjectBytes(ownedKey)), data)
         await assert.rejects(store.readChatFile(owner, owned.id), { code: 'notFound' })
         const blockedDraft = await store.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
           name: 'expired.txt', mediaType: 'text/plain', size: data.length,
         })
-        await store.completeChatFile(departed, blockedDraft.id, data)
+        await uploadDirect(blockedDraft, data)
+        await store.completeChatFile(departed, blockedDraft.id)
         await store.removeChatFile(departed, blockedDraft.id)
         await store.removeChatFile(owner, abandoned.id)
-        await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=ANY($1::uuid[])`, [[blockedDraft.id, abandoned.id]])
+        await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=ANY($1::uuid[])`, [[owned.id, blockedDraft.id, abandoned.id]])
         const { requestAccountDeletion } = await import('@/lib/account/deletion-jobs')
         const { deleteAccount } = await import('@/lib/account/delete')
         const email = departed + '@example.invalid'

@@ -4,8 +4,8 @@ import { apiWorkspaceAllowed } from '@/lib/api-auth'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import {
   authorizeFileScope,
-  chatFileBytes,
-  chatFileDownloadUrl,
+  chatFileBrowserDownloadUrl,
+  chatFileDownloadBody,
   fileScope,
   readChatFile,
   removeChatFile,
@@ -30,15 +30,16 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
       if (new URL(request.url).searchParams.has('info'))
         return Response.json({ id: file.id, name: file.name, mediaType: file.mediaType, size: file.size }, { headers })
       const query = new URL(request.url).searchParams
-      const downloadUrl = await chatFileDownloadUrl(file, query.has('download') || query.has('download-url'))
+      const download = query.has('download') || query.has('download-url')
+      const downloadUrl = await chatFileBrowserDownloadUrl(file, download)
       if (query.has('download-url'))
         return Response.json({ downloadUrl: downloadUrl ?? `${new URL(request.url).origin}${new URL(request.url).pathname}?download` }, { headers })
       if (downloadUrl) return new Response(null, { status: 307, headers: { ...headers, Location: downloadUrl } })
-      return new Response(new Uint8Array(await chatFileBytes(file)), {
+      return new Response(await chatFileDownloadBody(file, request.signal), {
         headers: {
           ...headers,
           'Content-Type': file.mediaType,
-          'Content-Disposition': chatFileContentDisposition(file.name, file.mediaType, query.has('download')),
+          'Content-Disposition': chatFileContentDisposition(file.name, file.mediaType, download),
           'Content-Security-Policy': "default-src 'none'; sandbox",
         },
       })

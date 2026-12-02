@@ -1,4 +1,4 @@
-import { chatFileSchema, type ChatFile, type ChatFileScope } from '@mikka/protocol/chat-attachments'
+import { CHAT_FILE_UPLOAD_GRANT_SECONDS, chatFileSchema, type ChatFile, type ChatFileScope } from '@mikka/protocol/chat-attachments'
 import { pageRefreshSignal } from '@/lib/app-build'
 import { withBasePath } from '@/lib/base-path'
 
@@ -13,7 +13,7 @@ export class ChatUploadError extends Error {
 async function result(response: Response) {
   const body = await response.json().catch(() => ({}))
   if (!response.ok)
-    throw new ChatUploadError(typeof body.error === 'string' ? body.error : 'unavailable', true)
+    throw new ChatUploadError(typeof body.error === 'string' ? body.error : 'unavailable', response.status < 500)
   return body
 }
 interface UploadTicket {
@@ -85,7 +85,9 @@ export async function uploadChatFile(
   if (started) {
     const recovered = await fetch(`${endpoint}/${started.id}?info`, { credentials: 'same-origin', signal })
     if (recovered.ok) return chatFileSchema.parse(await recovered.json())
-    if (started.uploadUrl && !started.completeAttempted && Date.now() - started.createdAt > 240_000) {
+    if (started.uploadUrl && Date.now() - started.createdAt > (started.completeAttempted
+      ? CHAT_FILE_UPLOAD_GRANT_SECONDS
+      : CHAT_FILE_UPLOAD_GRANT_SECONDS - 60) * 1000) {
       void fetch(`${endpoint}/${started.id}`, { method: 'DELETE', credentials: 'same-origin' }).catch(
         () => {},
       )
@@ -153,8 +155,10 @@ export async function uploadChatFile(
         xhr.withCredentials = !direct
         for (const [key, value] of Object.entries(
           direct ? (ticket.headers ?? {}) : { 'content-type': 'application/octet-stream' },
-        ))
-          xhr.setRequestHeader(key, String(value))
+        )) {
+          // The browser sets this signed header from the Blob length.
+          if (key.toLowerCase() !== 'content-length') xhr.setRequestHeader(key, String(value))
+        }
         xhr.upload.onprogress = (event) => {
           if (event.lengthComputable)
             progress(
@@ -166,7 +170,7 @@ export async function uploadChatFile(
           signal.removeEventListener('abort', abort)
           reject(new ChatUploadError('unavailable'))
         }
-        xhr.timeout = 120_000
+        xhr.timeout = direct ? (CHAT_FILE_UPLOAD_GRANT_SECONDS - 60) * 1000 : 120_000
         xhr.ontimeout = xhr.onerror
         xhr.onload = () => {
           signal.removeEventListener('abort', abort)
@@ -185,7 +189,7 @@ export async function uploadChatFile(
                   : xhr.status === 413
                     ? 'tooLarge'
                     : 'unavailable',
-                true,
+                !direct || xhr.status === 413,
               ),
             )
         }

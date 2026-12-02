@@ -5490,7 +5490,8 @@
     "attachments": {
       "errors": {
         "notFound": "File unavailable",
-        "tooLarge": "File exceeds 25 MB",
+        "tooLarge": "File exceeds {limit}",
+        "imageTooLarge": "Image exceeds {limit}",
         "unavailable": "Upload failed",
         "unsupported": "Unsupported file format",
         "tooLong": "File content exceeds 200,000 characters",
