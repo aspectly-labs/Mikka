@@ -42,10 +42,11 @@ test('local routing preserves workspace history state, locale, query and fragmen
   const external = []
   window.mikka = { app: { openExternal: async url => { external.push(url) } } }
   navigation.installNavigation()
-  window.history.replaceState({ mikkaEntry: { index: 3, task: { start: 1, doc: 'document', list: true } }, untouched: 'retained' }, '', '/mikka/en')
+  window.history.replaceState({ mikkaEntry: { index: 3, task: { start: 1, doc: 'document', list: true } }, untouched: 'retained' }, '', '/mikka')
   const state = window.history.state
-  navigation.navigate({ pathname: '/settings', query: { section: 'models', workspace: 'own' }, hash: 'preferred' }, false, { scroll: false }, true)
-  assert.equal(window.location.href, 'mikka://app/mikka/en/settings?section=models&workspace=own#preferred')
+  navigation.navigate({ pathname: '/settings', query: { section: 'models', workspace: 'own' }, hash: 'preferred' }, false, { scroll: false, locale: 'en' }, true)
+  assert.equal(window.location.href, 'mikka://app/mikka/settings?section=models&workspace=own#preferred')
+  assert.equal(navigation.getClientLocale(), 'en')
   assert.deepEqual(window.history.state, state)
   assert.equal(navigation.withoutLocale('/mikka/en/settings'), '/settings')
   assert.equal(navigation.localeOf('/mikka/en/settings'), 'en')
@@ -54,7 +55,7 @@ test('local routing preserves workspace history state, locale, query and fragmen
   for (const path of ['/mikka/api/desktop/return?state=fixture', '/mikka/api/rpc', '/mikka/v1/devices', '/mikka/.well-known/oauth-authorization-server']) {
     assert.equal(navigation.isClientRoute(new URL(path, window.location.href)), false)
   }
-  for (const path of ['/mikka/en/settings?section=models', '/mikka/en/a/shared-fixture', '/mikka/en/w/fixture-workspace']) {
+  for (const path of ['/mikka/settings?section=models', '/mikka/a/shared-fixture', '/mikka/w/fixture-workspace', '/mikka/fixture-workspace']) {
     assert.equal(navigation.isClientRoute(new URL(path, window.location.href)), true)
   }
   const before = window.location.href

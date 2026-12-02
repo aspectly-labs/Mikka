@@ -13,7 +13,7 @@ const info = async (input: Request) => new Response(input.method === 'HEAD' ? nu
 test('the retired option cannot select an alternate workbench; cloud serves its application', async () => {
   for (const [env, cloud] of [[{}, false], [{ MIKKA_COMMUNITY_UI: '1' }, false],
     [{ MIKKA_EDITION: 'cloud' }, true]] as const) {
-    for (const path of ['/mikka', '/mikka/en', '/mikka/settings', '/mikka/en/settings/members']) {
+    for (const path of ['/mikka', '/mikka/settings', '/mikka/settings/members']) {
       const response = await serverPageResponse(request(path), html, info, env)
       assert.equal(response.status, 200)
       assert.match(response.headers.get('cache-control')!, /no-store/)
@@ -21,18 +21,28 @@ test('the retired option cannot select an alternate workbench; cloud serves its 
       if (cloud) { assert.match(body, /<html\b/); assert.doesNotMatch(body, /data-mikka-server-page/) }
       else assert.deepEqual(JSON.parse(body), view)
     }
+    const legacy = await serverPageResponse(request('/mikka/en/settings/members'), html, info, env)
+    if (cloud) {
+      assert.equal(legacy.status, 307)
+      assert.equal(legacy.headers.get('location'), 'https://self.example/mikka/settings/members')
+    } else {
+      assert.equal(legacy.status, 200)
+    }
   }
 })
 
 test('authentication documents keep their flows and server marker in both locales', async () => {
-  for (const locale of ['', '/en']) for (const path of ['/sign-in?web=1&web_state=opaque', '/sign-up', '/device?user_code=TEST',
+  for (const cookie of ['mikka-locale=zh-CN', 'mikka-locale=en']) for (const path of ['/sign-in?web=1&web_state=opaque', '/sign-up', '/device?user_code=TEST',
     '/forgot-password', '/reset-password?token=opaque', '/verify-email?token=opaque', '/oauth/consent', '/workspaces/new',
-    '/threads/shared/share-token-abc123', `/invite/${'a'.repeat(64)}`, `/organization-invite/${'b'.repeat(64)}`]) {
-    const response = await serverPageResponse(request(`/mikka${locale}${path}`), html, async () => { throw new Error('AUTH_MUST_RETAIN_EXISTING_FORM') }, {})
-    assert.equal(response.status, 200)
+    '/threads/shared/share-token-abc123', `/invite/${'a'.repeat(64)}`, `/organization-invite/${'b'.repeat(64)}`, '/acme-team']) {
+    const response = await serverPageResponse(request(`/mikka${path}`, { headers: { cookie } }), html, async () => { throw new Error('AUTH_MUST_RETAIN_EXISTING_FORM') }, {})
+    assert.equal(response.status, 200, path)
     assert.match(await response.text(), /data-mikka-server-page="authentication"/)
     assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
   }
+  const legacyAuth = await serverPageResponse(request('/mikka/en/sign-in?web=1&web_state=opaque'), html, async () => { throw new Error('AUTH_MUST_RETAIN_EXISTING_FORM') }, {})
+  assert.equal(legacyAuth.status, 307)
+  assert.equal(legacyAuth.headers.get('location'), 'https://self.example/mikka/sign-in?web=1&web_state=opaque')
   assert.equal(serverPageKind(new URL('https://self.example/mikka/threads/shared/tok/extra')), null)
   assert.equal(serverPageKind(new URL('https://self.example/mikka/threads/shared/')), null)
 })
@@ -72,7 +82,7 @@ test('a browser gets the public status and client links from one read; machine c
     return new Response(req.method === 'HEAD' ? null : JSON.stringify(publicView), { status: 503, headers: { 'content-type': 'application/json' } })
   }
   const headers = { accept: 'text/html,application/xhtml+xml', 'accept-language': 'en' }
-  const page = await serverPageResponse(request('/mikka/en', { headers }), shell, unavailable, {})
+  const page = await serverPageResponse(request('/mikka', { headers }), shell, unavailable, {})
   assert.equal(page.status, 503)
   assert.match(page.headers.get('vary') ?? '', /Accept/i)
   const text = await page.text()
@@ -82,9 +92,9 @@ test('a browser gets the public status and client links from one read; machine c
   assert.ok(data)
   assert.deepEqual(JSON.parse(data[1]), publicView)
   assert.equal(reads, 1)
-  const head = await serverPageResponse(request('/mikka/en', { method: 'HEAD', headers }), shell, unavailable, {})
+  const head = await serverPageResponse(request('/mikka', { method: 'HEAD', headers }), shell, unavailable, {})
   assert.equal(head.status, 503)
   assert.equal(await head.text(), '')
-  const json = await serverPageResponse(request('/mikka/en', { headers: { accept: 'application/json' } }), shell, unavailable, {})
+  const json = await serverPageResponse(request('/mikka', { headers: { accept: 'application/json' } }), shell, unavailable, {})
   assert.deepEqual(await json.json(), publicView)
 })

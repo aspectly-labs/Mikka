@@ -80,13 +80,11 @@ export function pageRedirect(request, { production = envValue('NODE_ENV') === 'p
   if (path === '/.well-known/oauth-authorization-server' || path === '/.well-known/oauth-authorization-server/mikka/api/auth') return redirect('/mikka/.well-known/oauth-authorization-server')
   if (path === '/.well-known/oauth-protected-resource/mikka/api/mcp') return redirect('/mikka/.well-known/oauth-protected-resource')
   const device = /^\/mikka(\/(?:en|zh-CN))?\/devices$/.exec(path)
-  if (device) { const target = new URL(url); target.pathname = `/mikka${device[1] ?? ''}/settings`; target.searchParams.set('section', 'devices'); return new Response(null, { status: 307, headers: { location: target.href } }) }
+  if (device) { const target = new URL(url); target.pathname = '/mikka/settings'; target.searchParams.set('section', 'devices'); return new Response(null, { status: 307, headers: { location: target.href } }) }
   if (!isPagePath(path)) return undefined
-  const alias = /^\/mikka\/(zh|zh-cn)(?=\/|$)/i.exec(path)
-  if (alias && !path.startsWith('/mikka/zh-CN')) return redirect(`/mikka/zh-CN${path.slice(alias[0].length)}`)
   const preview = /^\/mikka(\/(?:en|zh-CN))?\/preview(\/settings)?$/.exec(path)
   if (production && preview) {
-    const target = new URL(url); target.pathname = `/mikka${preview[1] ?? ''}${preview[2] ? '/settings/members' : ''}`; target.search = ''
+    const target = new URL(url); target.pathname = `/mikka${preview[2] ? '/settings/members' : ''}`; target.search = ''
     if (preview[2]) { if (url.searchParams.has('workspace')) target.searchParams.set('workspace', url.searchParams.get('workspace')); if (url.searchParams.get('invite') === '1') target.searchParams.set('invite', '1') }
     return new Response(null, { status: 307, headers: { location: target.href } })
   }
@@ -96,9 +94,16 @@ export function pageRedirect(request, { production = envValue('NODE_ENV') === 'p
  * serves, and sends Set-Cookie only when one of them is missing or holds
  * another value. Which names are written is the migration phase's choice
  * (i18n/locale-cookie.mjs).
+ *
+ * URLs no longer carry `/en` or `/zh-CN` prefixes: locale is driven by cookie
+ * and Accept-Language. Legacy `/mikka/en/...`, `/mikka/zh-CN/...`, and
+ * `/mikka/zh/...` links redirect cleanly to their unprefixed path while
+ * updating the locale cookie to preserve the link's language.
  * @returns {{locale:'en'|'zh-CN', redirect?:Response, cookies?:string[]}} */
 export function localizePage(request) {
-  const url = new URL(request.url), explicit = /^\/mikka\/(en|zh-CN)(?=\/|$)/.exec(url.pathname)?.[1]
+  const url = new URL(request.url)
+  const explicitMatch = /^\/mikka\/(en|zh-cn|zh)(?=\/|$)/i.exec(url.pathname)
+  const explicit = explicitMatch ? (explicitMatch[1].toLowerCase() === 'en' ? 'en' : 'zh-CN') : undefined
   const cookies = parseRequestCookies(request.headers.get('cookie'))
   let locale = explicit ?? storedLocale(name => cookies.get(name))
   if (!locale) {
@@ -106,9 +111,7 @@ export function localizePage(request) {
     catch { locale = 'zh-CN' }
   }
   if (locale !== 'en') locale = 'zh-CN'
-  let destination
-  if (explicit === 'zh-CN') destination = url.pathname.replace(/^\/mikka\/zh-CN/, '/mikka')
-  else if (!explicit && locale === 'en') destination = url.pathname.replace(/^\/mikka/, '/mikka/en')
+  const destination = explicitMatch ? (`/mikka${url.pathname.slice(explicitMatch[0].length)}`) : undefined
   const update = request.headers.get('sec-fetch-dest') === 'document' && !localeCookiesCurrent(name => cookies.get(name), locale)
   const result = { locale, ...(update ? { cookies: localeCookies(locale) } : {}) }
   if (destination) { url.pathname = destination; return { ...result, redirect: new Response(null, { status: 307, headers: { location: url.href } }) } }

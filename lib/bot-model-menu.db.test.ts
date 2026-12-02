@@ -46,6 +46,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     await pool.query(`CREATE TABLE IF NOT EXISTS agent_runs (id uuid PRIMARY KEY,"userId" text,status text,"agentDefinition" jsonb,"stopRequestedAt" timestamptz,"leaseExpiresAt" timestamptz,"updatedAt" timestamptz);
       CREATE TABLE IF NOT EXISTS model_order_entries (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"sourceKind" text,"sourceId" uuid)`);
     await pool.query(await readFile(new URL("../drizzle/20261127173719_model_api_keys_personal_or_workspace.sql", import.meta.url), "utf8"));
+    const protocolsAndHeadersSql = await readFile(new URL("../drizzle/20261201134506_model_api_key_protocols_and_custom_headers.sql", import.meta.url), "utf8");
+    await pool.query(protocolsAndHeadersSql);
+    await pool.query(protocolsAndHeadersSql);
     // Resource policy still runs against real non-Org rows in this isolated schema.
     await pool.query(await readFile(new URL("../drizzle/20261109035020_organization_governance.sql", import.meta.url), "utf8"));
 

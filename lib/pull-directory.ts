@@ -68,6 +68,27 @@ export const pullFilesQuery = z.strictObject({
     .refine((value) => Number.isSafeInteger(Number(value)), "invalid number"),
 });
 
+const PULL_FILE_SHA = /^[0-9a-f]{40}$/;
+const PULL_FILE_PATH_PATTERN = /^[^/\\][^\\]{0,1023}$/;
+const pullRepoFilePath = z
+  .string()
+  .regex(PULL_FILE_PATH_PATTERN)
+  .refine(
+    (value) =>
+      !value.includes("\u0000") &&
+      value.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
+    "invalid path",
+  );
+
+/** The query for one pull request file's base and head contents (app/api/integrations/github/repositories/pulls/file). */
+export const pullFileQuery = z.strictObject({
+  repo: pullPageInput.shape.repo,
+  baseSha: z.string().regex(PULL_FILE_SHA),
+  headSha: z.string().regex(PULL_FILE_SHA),
+  path: pullRepoFilePath,
+  oldPath: pullRepoFilePath.optional(),
+});
+
 /**
  * A row's pull request as the review page opens it: `repo` holds `owner/name` on
  * the row, and the page needs the two halves apart. Null when the row does not

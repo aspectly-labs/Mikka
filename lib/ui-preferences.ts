@@ -202,8 +202,24 @@ function migrateStored(stored: unknown) {
 }
 
 export function normalizeUi(stored: unknown): UiPreferences {
-  const patch = uiPreferencesSchema.safeParse(migrateStored(stored) ?? {})
-  const { wallpaper, ...value } = patch.success ? patch.data : {}
+  const migrated = migrateStored(stored)
+  const patch = uiPreferencesSchema.safeParse(migrated ?? {})
+  let data: UiPreferencesPatch
+  if (patch.success) {
+    data = patch.data
+  } else if (migrated && typeof migrated === 'object' && !Array.isArray(migrated)) {
+    // Validate per-field so one stale/legacy setting never discards every other valid user preference.
+    const kept: Record<string, unknown> = {}
+    for (const [key, val] of Object.entries(migrated as Record<string, unknown>)) {
+      if (!(key in uiPreferencesSchema.shape)) continue
+      const single = uiPreferencesSchema.safeParse({ [key]: val })
+      if (single.success && key in single.data) kept[key] = (single.data as Record<string, unknown>)[key]
+    }
+    data = kept as UiPreferencesPatch
+  } else {
+    data = {}
+  }
+  const { wallpaper, ...value } = data
   return { ...DEFAULT_UI, ...value, background: wallpaper === 'color' ? wallpaper : value.background ?? DEFAULT_UI.background,
     sidebarPages: value.sidebarPages ?? DEFAULT_UI.sidebarPages }
 }

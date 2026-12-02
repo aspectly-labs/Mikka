@@ -64,6 +64,7 @@ text is at [`../skill-licenses/anthropic-frontend-design/LICENSE`](../skill-lice
   `docs/README.md` and preserve Mikka's document ownership. `AGENTS.md` routes
   Codex and other coding agents to the same vendored files.
 
+- **Zero-base UI provenance & pixel review**: `mikka-zero-base-ui-review` (Mikka-authored, exposed to Codex via `.agents/skills/mikka-zero-base-ui-review`). Use before shipping UI changes or auditing any screen against Cursor / Codex / Capy / Linear: enforces one authority per surface, fresh-auditor screenshot + DOM geometry checks, a 100% visible-element provenance table (`KEEP (Ref)` / `KEEP (Owner)` / `MISSING (Ref)` / `CONTEXT-LEAK` / `HALLUCINATED` / `STALE-RULE`), anti-rule-poisoning (existing code/tests never count as provenance), and owner sign-off before semantic add/remove changes.
 - **UI design and review**: `interface-design`, with
   `/interface-design:design-review` (craft review with a pass bar) and
   `/interface-design:design-deslop` (diff-scoped cleanup). Its design-system

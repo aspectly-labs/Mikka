@@ -21,6 +21,8 @@ test('onboarding backfill, new accounts and session-owned idempotent completion'
     await pool.query(migration)
     const progressMigration = await readFile(new URL('../drizzle/20261115214951_onboarding_progress_and_setup_checklist.sql', import.meta.url), 'utf8')
     await pool.query(progressMigration)
+    const sixStepsMigration = await readFile(new URL('../drizzle/20261202113020_onboarding_progress_six_steps.sql', import.meta.url), 'utf8')
+    await pool.query(sixStepsMigration)
     let sessionUser: string | null = 'bob'
     mock.module('@/lib/db', { namedExports: { db: drizzle(pool) } })
     mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers() } })
@@ -66,13 +68,14 @@ test('onboarding backfill, new accounts and session-owned idempotent completion'
       assert.deepEqual(await saveOnboardingStep({ step: 2, status: { 0: 'done', 1: 'skipped' } }), { step: 2, status: { 0: 'done', 1: 'skipped' } })
       assert.deepEqual(await readOnboardingProgress('bob'), { step: 2, status: { 0: 'done', 1: 'skipped' } })
       // The latest save wins, as from another device; an impossible place is reduced, not stored.
-      await Reflect.apply(saveOnboardingStep, undefined, [{ step: 7, status: { 3: 'done', 9: 'done' } }])
-      assert.deepEqual(await readOnboardingProgress('bob'), { step: 3, status: { 3: 'done' } })
+      await Reflect.apply(saveOnboardingStep, undefined, [{ step: 7, status: { 3: 'done', 5: 'skipped', 9: 'done' } }])
+      assert.deepEqual(await readOnboardingProgress('bob'), { step: 5, status: { 3: 'done', 5: 'skipped' } })
       assert.equal(await readOnboardingProgress('carol'), null)
       await completeOnboarding()
       assert.equal(await onboardingDone('bob'), true)
       assert.equal(await readOnboardingProgress('bob'), null)
       await pool.query(progressMigration)
+      await pool.query(sixStepsMigration)
     })
 
     await t.test('the setup checklist is hidden per person and workspace, idempotently', async () => {
