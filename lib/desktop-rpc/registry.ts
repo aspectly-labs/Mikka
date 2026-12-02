@@ -156,6 +156,8 @@ const functions = {
   'artifacts.getArtifactText': actions3.getArtifactText,
   'artifacts.shareArtifact': actions3.shareArtifact,
   'artifacts.stopSharingArtifact': actions3.stopSharingArtifact,
+  // semantic-lint-allow: no-direct-tenant-sql — RPC action key literal, not SQL
+  'artifacts.saveArtifactVersion': actions3.saveArtifactVersion,
   'audit-log.listAuditLog': actions4.listAuditLog,
   'billing.getBilling': actions5.getBilling,
   'billing.getCreditBilling': actions5.getCreditBilling,

@@ -18,6 +18,7 @@ export type FromFrame =
   | { source: 'mikka-frame'; type: 'ready' }
   | { source: 'mikka-frame'; type: 'quote'; selector: string; label: string; text: string; name?: string; context?: string }
   | { source: 'mikka-frame'; type: 'select-off' }
+  | { source: 'mikka-frame'; type: 'runtime-error'; message: string; line?: number; column?: number }
 
 /**
  * Headers for the frame response. `sandbox allow-scripts` without
@@ -69,6 +70,29 @@ function frameScript() {
   const send = (message: Record<string, unknown>) => parentWindow.postMessage(Object.assign({ source: 'mikka-frame' }, message), '*')
   const text = (element: Element) => (element.textContent || '').replace(/\s+/g, ' ').trim()
   const clip = (value: string, max: number) => value.length > max ? `${value.slice(0, max - 1)}…` : value
+
+  // Report uncaught runtime errors and unhandled promise rejections to the
+  // viewer (bounded to avoid postMessage storms from broken render loops).
+  let reportedErrors = 0
+  function reportRuntimeError(rawMessage: unknown, line?: number, column?: number) {
+    if (reportedErrors >= 10) return
+    const cleaned = clip(String(rawMessage || '').replace(/\s+/g, ' ').trim(), 500)
+    if (!cleaned) return
+    reportedErrors += 1
+    const payload: Record<string, unknown> = { type: 'runtime-error', message: cleaned }
+    if (typeof line === 'number' && Number.isFinite(line) && line > 0) payload.line = line
+    if (typeof column === 'number' && Number.isFinite(column) && column > 0) payload.column = column
+    send(payload)
+  }
+  window.addEventListener('error', event => {
+    const err = event.error as { message?: unknown } | null | undefined
+    reportRuntimeError((err && err.message) || event.message || 'Runtime error', event.lineno, event.colno)
+  })
+  window.addEventListener('unhandledrejection', event => {
+    const reason = event.reason as { message?: unknown } | string | null | undefined
+    const msg = reason && typeof reason === 'object' && 'message' in reason ? reason.message : reason
+    reportRuntimeError(msg || 'Unhandled promise rejection')
+  })
 
   function role(element: Element): string {
     const tag = element.tagName.toLowerCase()

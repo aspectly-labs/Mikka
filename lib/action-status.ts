@@ -9,6 +9,7 @@ import type { ActionErrorCode } from './action-result'
 export const ACTION_ERROR_STATUS: Partial<Record<ActionErrorCode, number>> = {
   authRequired: 401,
   accessChangeConfirmationRequired: 409,
+  artifactVersionConflict: 409,
 }
 
 export function actionErrorStatus(code: ActionErrorCode): number {

@@ -391,3 +391,27 @@ test('retired model favorite RPCs are removed while model menu, route and option
   assert.equal(desktopActionSchemas['model-api-keys.refreshApiKeyDaybreak'].safeParse(['not-a-uuid']).success, false)
 })
 
+test('artifacts.saveArtifactVersion RPC is registered and rejects forged authority or malformed inputs', () => {
+  const registry = readFileSync(new URL('./registry.ts', import.meta.url), 'utf8')
+  const action = 'artifacts.saveArtifactVersion'
+  assert.equal(Object.hasOwn(desktopActionSchemas, action), true)
+  assert.equal(registry.includes(`'${action}':`), true)
+  const schema = desktopActionSchemas[action]
+  assert.equal(schema.safeParse([owner, { content: '# Edited' }]).success, true)
+  assert.equal(schema.safeParse([owner, { title: 'Spec v2', content: '# Edited', expectedVersion: 2 }]).success, true)
+  for (const args of [
+    [],
+    [owner],
+    ['not-a-uuid', { content: '# Edited' }],
+    [owner, { content: '# Edited', expectedVersion: 0 }],
+    [owner, { content: '# Edited', expectedVersion: 1.5 }],
+    [owner, { content: '# Edited', userId: peer }],
+    [owner, { content: '# Edited', workspaceId: peer }],
+    [owner, { content: '# Edited', authorName: 'Forged' }],
+    [owner, { content: '# Edited', kind: 'html' }],
+    [owner, { content: '# Edited' }, 'extra'],
+  ]) {
+    assert.equal(schema.safeParse(args).success, false, JSON.stringify(args))
+  }
+})
+
