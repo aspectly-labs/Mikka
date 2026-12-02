@@ -539,13 +539,19 @@ test(
             VALUES($1,$2,$3) ON CONFLICT ("workspaceId") DO UPDATE SET plan=$2`, [tenant.id, plan, grantSource])
           assert.equal((await readStoragePolicy(database, tenant.id)).storageLimitBytes, limit)
         }
-        await override(50, 64)
+        const retentionRequest = () => new Request('http://localhost/mikka/api/workspaces/' + tenant.id + '/storage', {
+          method: 'PATCH', body: JSON.stringify({ largeAttachmentRetentionDays: 200 }),
+        })
+        assert.equal((await workspaceStorageResponse(retentionRequest(), tenant.id, actor(member))).status, 404)
+        const retained = await workspaceStorageResponse(retentionRequest(), tenant.id, actor(user))
+        assert.deepEqual(await retained.json(), { largeAttachmentRetentionDays: 200 })
+        await override(50, 84)
         const volume = await createDriveVolume(database, driveActor,
           { name: 'Quota Drive', workspaceId: tenant.id, driveScope: 'user', scopeId: user },
           text => createHash('sha256').update(text).digest('hex'))
         const blob = await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(24) })
         const put = (path: string) => ({ op: 'put' as const, path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
-        await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+        const head = await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
           expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
         })
         const begin = (name: string, size = 20) => store.beginChatFile(user, quotaScope, { name, size, mediaType: 'application/zip' })
@@ -559,6 +565,11 @@ test(
         assert.deepEqual(await readWorkspaceStorageUsage(database, tenant.id), {
           chatAttachmentBytes: 20, driveBytes: 24, uploadedLast24hBytes: 44,
         })
+        const extra = await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(20) })
+        await assert.rejects(applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+          expectedDigest: head.headDigest, mutationId: 'quota-write-2',
+          changes: [{ ...put('new.bin'), sha256: extra.sha256, sizeBytes: extra.sizeBytes }],
+        }), { code: 'storageFull', detail: { usedBytes: 44, limitBytes: 50 } })
         const { id } = winners[0]
         await store.completeChatFile(user, id, Buffer.alloc(20))
         const summary = await workspaceStorageResponse(request('GET'), tenant.id, actor(user))
@@ -567,12 +578,15 @@ test(
         const denied = await workspaceStorageResponse(request('DELETE', [id]), tenant.id, actor(member))
         assert.equal(denied.status, 404)
         assert.equal((await workspaceStorageResponse(request('GET'), tenant.id, actor(outside))).status, 404)
+        const invalidBatch = await workspaceStorageResponse(request('DELETE', [id, randomUUID()]), tenant.id, actor(user))
+        assert.equal(invalidBatch.status, 404)
+        assert.equal((await readWorkspaceStorageUsage(database, tenant.id)).chatAttachmentBytes, 20)
         const removed = await workspaceStorageResponse(request('DELETE', [id]), tenant.id, actor(user))
         assert.deepEqual(await removed.json(), { deletedIds: [id] })
         const next = await begin('third.zip')
         assert.ok(next.id)
         await assert.rejects(begin('rate.zip', 1), {
-          code: 'dailyQuotaExceeded', detail: { used24hBytes: 64, dailyLimitBytes: 64 },
+          code: 'dailyQuotaExceeded', detail: { used24hBytes: 84, dailyLimitBytes: 84 },
         })
       } finally {
         await database.query('DELETE FROM drive_volumes WHERE "workspaceId"=$1', [tenant.id])

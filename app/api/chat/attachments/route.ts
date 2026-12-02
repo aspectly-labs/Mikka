@@ -12,7 +12,7 @@ import {
   completeChatFile,
   uploadChatFilePart,
 } from '@/lib/chat-attachments/store'
-import { WorkspaceStorageError } from '@/lib/workspace-storage/quota'
+import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import { defineRoute } from '@/lib/primitives/define-route'
 

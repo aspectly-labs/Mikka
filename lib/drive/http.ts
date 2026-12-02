@@ -1,5 +1,5 @@
 import 'server-only'
-import { WorkspaceStorageError } from '@/lib/workspace-storage/quota'
+import { WorkspaceStorageError } from '../workspace-storage/error'
 import { DriveError } from './store'
 import { DriveVolumeError } from './volumes'
 

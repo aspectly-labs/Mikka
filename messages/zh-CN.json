@@ -6084,8 +6084,8 @@
     "interop_drive_unavailable": {
       "default": "Drive 不可用。",
       "file_too_large": "文件过大。",
-      "storageFull": "工作区存储已满",
-      "dailyQuotaExceeded": "已达到 24 小时上传上限"
+      "storage_full": "工作区存储已满",
+      "daily_quota_exceeded": "已达到 24 小时上传上限"
     },
     "interop_send_unavailable": {
       "run_not_active": "运行已结束。",

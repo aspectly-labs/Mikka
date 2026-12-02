@@ -1,5 +1,3 @@
-import { workspaceListChanged } from '@/lib/live/lists'
-import { checkDriveStorage, lockWorkspaceStorage, readStoragePolicy } from '@/lib/workspace-storage/quota'
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
@@ -227,6 +225,7 @@ async function commitVersion(
   expectedDigest: string | null,
 ): Promise<DriveWriteResult> {
   if (volume.workspaceId) {
+    const { checkDriveStorage, lockWorkspaceStorage, readStoragePolicy } = await import('../workspace-storage/quota')
     const policy = await readStoragePolicy(client, volume.workspaceId)
     await lockWorkspaceStorage(client, volume.workspaceId)
     await checkDriveStorage(client, volume.workspaceId, volume.id, volume.ownerId, manifest, policy)
@@ -264,7 +263,10 @@ async function commitVersion(
     await client.query(`INSERT INTO drive_mutations ("volumeId","mutationId","requestDigest","versionId","expectedDigest","resultDigest")
       VALUES ($1,$2,$3,$4,$5,$6)`, [volume.id, mutationId, requestDigest, versionId, expectedDigest, digest])
   }
-  if (volume.workspaceId) await workspaceListChanged(client, volume.workspaceId, ['workspace_settings'])
+  if (volume.workspaceId) {
+    const { workspaceListChanged } = await import('../live/lists')
+    await workspaceListChanged(client, volume.workspaceId, ['workspace_settings'])
+  }
   return { headVersionId: versionId, headDigest: digest, seq: nextSeq, entryCount: manifest.length, totalBytes, replayed: false }
 }
 

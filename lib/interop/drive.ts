@@ -1,5 +1,5 @@
 import 'server-only'
-import { WorkspaceStorageError } from '@/lib/workspace-storage/quota'
+import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { pool } from '@/lib/db'
@@ -218,7 +218,7 @@ export async function writeInteropDriveFile(principal: InteropPrincipal, raw: un
     return { scope: target.scope, scopeId: target.scopeId, volumeId: volume.id, headVersionId: result.headVersionId, headDigest: result.headDigest, replayed: result.replayed }
   } catch (error) {
     if (error instanceof WorkspaceStorageError)
-      throw new InteropError('interop_drive_unavailable', { detail: error.code, cause: error })
+      throw new InteropError('interop_drive_unavailable', { detail: error.code === 'storageFull' ? 'storage_full' : 'daily_quota_exceeded', cause: error })
     if (error instanceof DriveError) {
       if (error.code === 'drive_version_conflict') throw new InteropDriveConflict(error)
       if (error.code === 'drive_not_found') denied(error)

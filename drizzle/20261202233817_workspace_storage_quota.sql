@@ -105,6 +105,14 @@ RETURNS void LANGUAGE sql AS $$
     AND "removedAt" IS NULL AND size>5242880;
 $$;
 
+CREATE FUNCTION mikka_storage_reschedule_attachments(tenant uuid, retention_days integer)
+RETURNS void LANGUAGE sql AS $$
+  UPDATE chat_attachments a SET "storageExpiresAt"="usedAt" + make_interval(days => retention_days)
+  WHERE coalesce("storageWorkspaceId","workspaceId")=tenant AND "usedAt" IS NOT NULL AND size>5242880
+    AND "expiredAt" IS NULL AND "removedAt" IS NULL
+    AND NOT EXISTS (SELECT 1 FROM account_deletion_guards g WHERE g."subjectId"=a."userId");
+$$;
+
 CREATE FUNCTION mikka_storage_attachment_backfill(batch integer)
 RETURNS TABLE(id uuid,tenant uuid) LANGUAGE sql STABLE AS $$
   SELECT a.id,coalesce(a."storageWorkspaceId",a."workspaceId")

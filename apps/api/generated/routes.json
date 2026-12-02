@@ -464,7 +464,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "7495d3c193771baa9e1abe6fa1d05a48f61cba3fb8934659533dc0e1f4acef98"
+      "sourceHash": "f57e80c4b10eadd32582795fcc3a42f0a5130bd7e17458f3574214d2a968f9e1"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",
@@ -4253,9 +4253,10 @@
       "template": "/api/workspaces/[workspaceId]/storage",
       "source": "app/api/workspaces/[workspaceId]/storage/route.ts",
       "methods": [
-        "GET"
+        "GET",
+        "PATCH"
       ],
-      "sourceHash": "6784dbfff8bef880145a323db8d5a8eec8d6f731d78e5f4d87e1561f74187540"
+      "sourceHash": "a10fb3c6159325f190cbe7e9a78e1ac3796fda6abc92fd5f097ffe203a242f34"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/storage/attachments",

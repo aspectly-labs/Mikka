@@ -1,19 +1,11 @@
 import 'server-only'
+import { WorkspaceStorageError } from './error'
 import type { Pool, PoolClient } from 'pg'
 import { loadWorkspaceEntitlements } from '@/lib/workspace-access'
 import { resolveStoragePolicy, type StoragePolicy } from '@/lib/billing/resource-plan'
 
 type Query = Pick<PoolClient, 'query'>
 type Usage = { chatAttachmentBytes: number; driveBytes: number; uploadedLast24hBytes: number }
-
-export class WorkspaceStorageError extends Error {
-  constructor(readonly code: 'storageFull' | 'dailyQuotaExceeded', readonly detail:
-    { usedBytes: number; limitBytes: number } | { used24hBytes: number; dailyLimitBytes: number }) {
-    super(code)
-  }
-
-  get status() { return this.code === 'storageFull' ? 413 : 429 }
-}
 
 export async function readStoragePolicy(database: Query, workspaceId: string): Promise<StoragePolicy> {
   const [{ plan }, { rows: [override] }] = await Promise.all([
