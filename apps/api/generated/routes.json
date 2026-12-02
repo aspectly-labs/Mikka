@@ -164,6 +164,15 @@
       "sourceHash": "7b891ea3bc570da54f7a4a69937907827515ae68c6c19ed1e235899697a51f35"
     },
     {
+      "path": "/mikka/api/artifacts/[artifactId]/versions",
+      "template": "/api/artifacts/[artifactId]/versions",
+      "source": "app/api/artifacts/[artifactId]/versions/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "e32ebd38eb9c010a177616032207c611bead27e0477e7fe603b304c282357fdd"
+    },
+    {
       "path": "/mikka/api/artifacts/[artifactId]/versions/[version]/download",
       "template": "/api/artifacts/[artifactId]/versions/[version]/download",
       "source": "app/api/artifacts/[artifactId]/versions/[version]/download/route.ts",

@@ -19,6 +19,7 @@ import { artifactChanged } from '@/lib/live/artifacts'
 import { taskActivityChanged } from '@/lib/factory/activity-live'
 import { artifactAccess, artifactReadAccess, artifactWorkspace, submissionWorkspace, type ArtifactReader } from './access'
 import { activeTaskWorkspaces, activeWorkspaceShareIssuer, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
+import { tokenWorkspace } from '@/lib/tokens/principal'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { readWorkspaceSharingDefaults } from '@/lib/settings/workspace-sharing'
 import { artifactShareVisibilityInput } from './share-input'
@@ -47,7 +48,40 @@ export type SubmitResult =
   | { artifactId: string; version: number; title: string; kind: ArtifactKind }
   | { error: 'too_large' | 'empty' | 'not_found' | 'kind_mismatch'; message: string }
 
+/** The signed-in workspace user saving an edited version of their own artifact. */
+export interface ArtifactEditor {
+  id: string
+  authorName: string
+  [tokenWorkspace]?: string
+  [enterprisePrincipal]?: EnterprisePrincipal
+}
+
+export interface SaveArtifactVersionInput {
+  title?: string
+  content: string
+  expectedVersion?: number
+}
+
+export type SaveArtifactVersionResult =
+  | {
+      artifactId: string
+      version: number
+      title: string
+      kind: ArtifactKind
+      authorName: string
+      authorHarness: null
+      createdAt: string
+    }
+  | {
+      error: 'empty' | 'too_large' | 'not_found' | 'not_editable' | 'version_conflict'
+      message: string
+      currentVersion?: number
+    }
+
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** The Factory task whose acceptance report this artifact is (#1276), so a card can show the PR's state; null for any other artifact. */
+const acceptanceTask = sql<string | null>`(SELECT f."taskId" FROM factory_acceptance_artifacts f WHERE f."artifactId"=${artifacts.id} LIMIT 1)`
 
 /**
  * Stores a new artifact, or a new version of `artifactId`, and tells the
@@ -99,9 +133,94 @@ export async function submitArtifact(submitter: ArtifactSubmitter, input: { titl
   }))
 }
 
+/**
+ * Saves an inline human edit as a new immutable version (`latestVersion + 1`)
+ * on an owned native Markdown artifact. Older versions remain untouched so
+ * Markdown diffs across agent and human edits keep working.
+ */
+export async function saveArtifactVersion(
+  editor: ArtifactEditor,
+  artifactId: string,
+  input: SaveArtifactVersionInput,
+): Promise<SaveArtifactVersionResult> {
+  if (!UUID.test(artifactId)) return { error: 'not_found', message: 'No artifact with that id for this person.' }
+  const content = stripDiffMarkers(input.content)
+  const requestedTitle = input.title === undefined ? undefined : cleanTitle(input.title)
+  if (!content.trim() || (input.title !== undefined && !requestedTitle)) {
+    return { error: 'empty', message: 'Title and content must not be empty.' }
+  }
+  if (input.expectedVersion !== undefined && (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1)) {
+    return { error: 'version_conflict', message: 'Expected version must be a positive integer.' }
+  }
+  const size = utf8Bytes(content)
+  const workspaceId = await artifactWorkspace(editor, artifactId)
+  if (!workspaceId) return { error: 'not_found', message: 'No artifact with that id for this person.' }
+  const { userId } = taskReaderScope(editor)
+  const authorName = cleanTitle(editor.authorName) || 'User'
+
+  return withTaskWorkspace(editor, workspaceId, () => db.transaction(async tx => {
+    await tx.execute(sql`select mikka_account_assert_writable(${userId})`)
+    const [existing] = await tx.select({
+      kind: artifacts.kind,
+      engine: artifacts.engine,
+      title: artifacts.title,
+      latestVersion: artifacts.latestVersion,
+      acceptanceTaskId: acceptanceTask,
+    })
+      .from(artifacts)
+      .where(and(eq(artifacts.id, artifactId), eq(artifacts.userId, userId), eq(artifacts.workspaceId, workspaceId)))
+      .for('update', { of: artifacts })
+    if (!existing) return { error: 'not_found' as const, message: 'No artifact with that id for this person.' }
+    if (existing.engine !== 'native' || existing.kind !== 'markdown' || existing.acceptanceTaskId !== null) {
+      return { error: 'not_editable' as const, message: 'This artifact cannot be edited directly.' }
+    }
+    if (size > ARTIFACT_MAX_BYTES[existing.kind]) {
+      return { error: 'too_large' as const, message: `At most ${ARTIFACT_MAX_BYTES[existing.kind]} bytes for ${existing.kind}.` }
+    }
+    if (input.expectedVersion !== undefined && existing.latestVersion !== input.expectedVersion) {
+      return {
+        error: 'version_conflict' as const,
+        message: `Artifact is now at version ${existing.latestVersion}.`,
+        currentVersion: existing.latestVersion,
+      }
+    }
+    const version = existing.latestVersion + 1
+    const title = requestedTitle ?? existing.title
+    const hash = sha256(content)
+    const storage = artifactStorage()
+    const storageKey = `${userId}/${artifactId}/v${version}-${hash.slice(0, 12)}.${ARTIFACT_EXTENSIONS[existing.kind]}`
+    const now = new Date()
+    // The file goes up before the row commits, so a row never points at a missing object.
+    if (storage === 'r2') await putArtifactObject(storageKey, content, ARTIFACT_CONTENT_TYPES[existing.kind])
+    await tx.update(artifacts)
+      .set({ title, latestVersion: version, updatedAt: now })
+      .where(and(eq(artifacts.id, artifactId), eq(artifacts.userId, userId), eq(artifacts.workspaceId, workspaceId)))
+    await tx.insert(artifactVersions).values({
+      id: crypto.randomUUID(),
+      artifactId,
+      version,
+      storageKey,
+      inlineContent: storage === 'inline' ? content : null,
+      sha256: hash,
+      size,
+      authorName,
+      executionIdentity: null,
+      createdAt: now,
+    })
+    await artifactChanged(tx, userId, artifactId)
+    return {
+      artifactId,
+      version,
+      title,
+      kind: existing.kind,
+      authorName,
+      authorHarness: null,
+      createdAt: now.toISOString(),
+    }
+  }))
+}
+
 /** Titles and latest versions of the person's artifacts among `ids`, for cards in the chat. */
-/** The Factory task whose acceptance report this artifact is (#1276), so a card can show the PR's state; null for any other artifact. */
-const acceptanceTask = sql<string | null>`(SELECT f."taskId" FROM factory_acceptance_artifacts f WHERE f."artifactId"=${artifacts.id} LIMIT 1)`
 
 export async function artifactSummaries(reader: ArtifactReader, ids: readonly string[]): Promise<Record<string, ArtifactSummary>> {
   if (!ids.length) return {}
@@ -125,13 +244,11 @@ async function detail(where: ReturnType<typeof and>, options: { shareToken?: str
     .from(artifactVersions).where(eq(artifactVersions.artifactId, row.id)).orderBy(asc(artifactVersions.version))
   // A version the run handed over is the run's Agent's (R-78), also when an older row stored the dispatching Bot's name.
   const agent = row.runId ? (await runAgents([row.runId])).get(row.runId) : undefined
-  // Other authors are bots: shown with their own bloub, found by name, else by the run that handed the artifact over.
+  // Named bots keep their own bloub; human editors have no bot match and keep authorColor/authorShape/authorHarness null.
   const names = [...new Set(versions.map(version => version.authorName.toLowerCase()))]
   const named = names.length ? await db.select({ name: bots.name, color: bots.color, shape: bots.shape }).from(bots)
     .where(and(eq(bots.ownerId, row.userId), row.workspaceId ? eq(bots.workspaceId, row.workspaceId) : sql`false`, inArray(sql`lower(${bots.name})`, names))) : []
-  const [runBot] = row.runId ? await db.select({ color: bots.color, shape: bots.shape }).from(agentRuns)
-    .innerJoin(bots, eq(bots.id, agentRuns.botId)).where(eq(agentRuns.id, row.runId)).limit(1) : []
-  const look = (name: string) => named.find(bot => bot.name.toLowerCase() === name.toLowerCase()) ?? runBot ?? null
+  const look = (name: string) => named.find(bot => bot.name.toLowerCase() === name.toLowerCase()) ?? null
   const { userId: _owner, workspaceId: _workspace, ...summary } = row
   return {
     ...summary,
@@ -164,8 +281,6 @@ export async function reportIssueKey(reader: ArtifactReader, found: ArtifactDeta
     runId: found.runId, issueId: found.issueId, botId: null, authorName: null, updatedAt: new Date() }])
   return keyed?.issueKey ?? null
 }
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * A Factory acceptance report's recordings (#1276): the capture ids its
