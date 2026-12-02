@@ -309,6 +309,39 @@ test(
         )
       },
     )
+    await t.test(
+      'SVG and binary archives complete cleanly and never enter LLM vision image blocks',
+      async () => {
+        const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+        const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])
+        const heicBytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])
+        const svgStart = await store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+          name: 'vector.svg', size: svgBytes.length, mediaType: 'image/svg+xml',
+        })
+        const svgFile = await store.completeChatFile(owner, svgStart.id, svgBytes)
+        assert.equal(svgFile.mediaType, 'image/svg+xml')
+        const zipStart = await store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+          name: 'bundle.zip', size: zipBytes.length, mediaType: 'application/zip',
+        })
+        const zipFile = await store.completeChatFile(owner, zipStart.id, zipBytes)
+        assert.equal(zipFile.mediaType, 'application/zip')
+        const heicStart = await store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+          name: 'photo.heic', size: heicBytes.length, mediaType: 'image/heic',
+        })
+        const heicFile = await store.completeChatFile(owner, heicStart.id, heicBytes)
+        assert.equal(heicFile.mediaType, 'image/heic')
+
+        const prompt = withChatFiles('inspect', [svgFile, zipFile, heicFile])
+        await store.validateChatFiles(owner, { kind: 'bot', id: bot }, prompt)
+        const parts = await store.chatFileContent(owner, { kind: 'bot', id: bot }, prompt)
+        assert.equal(parts.every((part) => part.type === 'text'), true)
+        const serialized = JSON.stringify(parts)
+        assert.match(serialized, /vector\.svg/)
+        assert.match(serialized, /<svg/)
+        assert.match(serialized, /bundle\.zip/)
+        assert.match(serialized, /photo\.heic/)
+      },
+    )
     await t.test('group drafts stay private; sent files follow current membership', async () => {
       const file = await upload({ kind: 'group', id: group })
       await assert.rejects(store.readChatFile(peer, file.id), { code: 'notFound' })

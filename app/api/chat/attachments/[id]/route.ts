@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { chatFileContentDisposition } from '@mikka/protocol/chat-attachments'
 import { apiWorkspaceAllowed } from '@/lib/api-auth'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import {
@@ -33,12 +34,11 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
       if (query.has('download-url'))
         return Response.json({ downloadUrl: downloadUrl ?? `${new URL(request.url).origin}${new URL(request.url).pathname}?download` }, { headers })
       if (downloadUrl) return new Response(null, { status: 307, headers: { ...headers, Location: downloadUrl } })
-      const inline = /^(image\/(png|jpeg|webp|gif)|application\/pdf|audio\/)/.test(file.mediaType) && !new URL(request.url).searchParams.has('download')
       return new Response(new Uint8Array(await chatFileBytes(file)), {
         headers: {
           ...headers,
           'Content-Type': file.mediaType,
-          'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          'Content-Disposition': chatFileContentDisposition(file.name, file.mediaType, query.has('download')),
           'Content-Security-Policy': "default-src 'none'; sandbox",
         },
       })
