@@ -10,6 +10,7 @@ import type {
   PullAutoMergeRequest,
   PullCheck,
   PullCommit,
+  PullCommitAuthor,
   PullDetail,
   PullIssueComment,
   PullLabel,
@@ -120,7 +121,11 @@ const query = `query PullDetail($owner: String!, $name: String!, $number: Int!) 
             messageHeadline
             committedDate
             url
-            author { name user { login } }
+            additions
+            deletions
+            changedFilesIfAvailable
+            author { name avatarUrl user { login avatarUrl } }
+            authors(first: 4) { nodes { name avatarUrl user { login avatarUrl } } }
           }
         }
       }
@@ -178,6 +183,7 @@ const query = `query PullDetail($owner: String!, $name: String!, $number: Int!) 
               fullDatabaseId
               body
               bodyText
+              diffHunk
               createdAt
               updatedAt
               url
@@ -213,6 +219,17 @@ const actor = z
     avatarUrl: z.string().url().optional().nullable(),
   })
   .nullable();
+const commitActor = z.object({
+  name: z.string().nullable().optional(),
+  avatarUrl: z.string().url().nullable().optional().catch(null),
+  user: z
+    .object({
+      login: z.string(),
+      avatarUrl: z.string().url().nullable().optional().catch(null),
+    })
+    .nullable()
+    .optional(),
+});
 
 const context = z.union([
   z.object({
@@ -381,13 +398,22 @@ const pull = z.object({
               messageHeadline: z.string(),
               committedDate: date.nullable().optional(),
               url: link.optional().catch(undefined),
-              author: z
-                .object({
-                  name: z.string().nullable().optional(),
-                  user: z.object({ login: z.string() }).nullable().optional(),
-                })
+              additions: z.number().int().nonnegative().optional(),
+              deletions: z.number().int().nonnegative().optional(),
+              changedFilesIfAvailable: z
+                .number()
+                .int()
+                .nonnegative()
                 .nullable()
                 .optional(),
+              author: commitActor.nullable().optional(),
+              authors: z
+                .object({
+                  nodes: z.array(commitActor.nullable()).max(4),
+                })
+                .nullable()
+                .optional()
+                .catch(undefined),
             }),
           }),
         )
@@ -465,6 +491,7 @@ const pull = z.object({
                     fullDatabaseId: numericId.nullable().optional().catch(null),
                     body: z.string().optional(),
                     bodyText: z.string().optional(),
+                    diffHunk: z.string().nullable().optional(),
                     createdAt: date.nullable().optional().catch(null),
                     updatedAt: date.nullable().optional().catch(null),
                     url: link.optional().catch(null),
@@ -537,6 +564,39 @@ function mapMergeMethod(
 function boundedText(value: string | null | undefined, max: number): string {
   if (!value) return "";
   return value.length > max ? value.slice(0, max) : value;
+}
+
+function normalizeCommitAuthors(
+  authorsNodes: readonly (z.infer<typeof commitActor> | null)[] | null | undefined,
+  primaryAuthor: z.infer<typeof commitActor> | null | undefined,
+): PullCommitAuthor[] {
+  const collect = (
+    nodes: readonly (z.infer<typeof commitActor> | null)[],
+  ): PullCommitAuthor[] => {
+    const seen = new Map<string, PullCommitAuthor>();
+    for (const node of nodes) {
+      if (!node) continue;
+      const login = node.user?.login?.trim()
+        ? boundedText(node.user.login.trim(), 200)
+        : null;
+      const name = node.name?.trim() ? boundedText(node.name.trim(), 200) : null;
+      if (!login && !name) continue;
+      const avatarUrl =
+        safeAvatarUrl(node.user?.avatarUrl) ?? safeAvatarUrl(node.avatarUrl);
+      const key = (login ?? name)!.toLowerCase();
+      const existing = seen.get(key);
+      if (existing) {
+        if (!existing.name && name) existing.name = name;
+        if (!existing.avatarUrl && avatarUrl) existing.avatarUrl = avatarUrl;
+        continue;
+      }
+      seen.set(key, { login, name, avatarUrl });
+    }
+    return [...seen.values()];
+  };
+  const fromList = authorsNodes?.length ? collect(authorsNodes) : [];
+  if (fromList.length > 0) return fromList;
+  return primaryAuthor ? collect([primaryAuthor]) : [];
 }
 
 /** GitHub's check vocabulary in the page's four words. */
@@ -678,14 +738,26 @@ export async function readPullDetail(
       : undefined;
 
   const commits: PullCommit[] | undefined = row.commitList
-    ? row.commitList.nodes.map(({ commit: item }) => ({
-        oid: item.oid,
-        shortOid: item.abbreviatedOid || item.oid.slice(0, 7),
-        message: item.messageHeadline.slice(0, 500),
-        author: item.author?.user?.login ?? item.author?.name ?? null,
-        committedAt: item.committedDate ?? null,
-        url: item.url ?? null,
-      }))
+    ? row.commitList.nodes.map(({ commit: item }) => {
+        const authors = normalizeCommitAuthors(item.authors?.nodes, item.author);
+        const firstAuthor = authors[0]
+          ? (authors[0].login ?? authors[0].name)
+          : (item.author?.user?.login ?? item.author?.name ?? null);
+        return {
+          oid: item.oid,
+          shortOid: item.abbreviatedOid || item.oid.slice(0, 7),
+          message: item.messageHeadline.slice(0, 500),
+          author: firstAuthor,
+          ...(authors.length > 0 ? { authors } : {}),
+          committedAt: item.committedDate ?? null,
+          url: item.url ?? null,
+          ...(item.additions !== undefined ? { additions: item.additions } : {}),
+          ...(item.deletions !== undefined ? { deletions: item.deletions } : {}),
+          ...(typeof item.changedFilesIfAvailable === "number"
+            ? { changedFiles: item.changedFilesIfAvailable }
+            : {}),
+        };
+      })
     : undefined;
   const commitCount = row.commitList
     ? (row.commitList.totalCount ?? commits?.length ?? 0)
@@ -742,6 +814,12 @@ export async function readPullDetail(
               comment.body ?? comment.bodyText ?? "",
               65536,
             );
+            const diffHunk =
+              comment.diffHunk !== undefined
+                ? comment.diffHunk
+                  ? boundedText(comment.diffHunk, 16384)
+                  : null
+                : undefined;
             return {
               id: comment.id,
               databaseId: comment.fullDatabaseId ?? null,
@@ -750,6 +828,7 @@ export async function readPullDetail(
               authorType: comment.author?.__typename ?? null,
               body,
               bodyText,
+              ...(diffHunk !== undefined ? { diffHunk } : {}),
               createdAt: comment.createdAt ?? null,
               updatedAt: comment.updatedAt ?? null,
               url: safeGitHubUrl(comment.url),
@@ -763,6 +842,7 @@ export async function readPullDetail(
           thread.comments.pageInfo?.hasNextPage ||
             totalComments > threadComments.length,
         );
+        const threadDiffHunk = threadComments[0]?.diffHunk;
         return {
           id: thread.id ?? threadComments[0]?.id ?? `thread-${index}`,
           isResolved: thread.isResolved,
@@ -776,6 +856,7 @@ export async function readPullDetail(
           originalStartLine: thread.originalStartLine ?? null,
           side: thread.diffSide ?? null,
           startSide: thread.startDiffSide ?? null,
+          ...(threadDiffHunk !== undefined ? { diffHunk: threadDiffHunk } : {}),
           comments: threadComments,
           totalComments,
           hasMoreComments,

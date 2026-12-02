@@ -57,6 +57,7 @@ const REPLY_THREAD_MUTATION = `mutation ReplyPullReviewThread($threadId: ID!, $b
       fullDatabaseId
       body
       bodyText
+      diffHunk
       createdAt
       updatedAt
       url
@@ -356,6 +357,7 @@ const replyResponseSchema = z.object({
         fullDatabaseId: numericId.nullable().optional().catch(null),
         body: z.string().optional(),
         bodyText: z.string().optional(),
+        diffHunk: z.string().nullable().optional(),
         createdAt: date.nullable().optional().catch(null),
         updatedAt: date.nullable().optional().catch(null),
         url: link.optional().catch(null),
@@ -459,6 +461,12 @@ export function pullActionsDependencies(
       const parsed = replyResponseSchema.safeParse(raw);
       if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
       const comment = parsed.data.data.addPullRequestReviewThreadReply.comment;
+      const diffHunk =
+        comment.diffHunk !== undefined
+          ? comment.diffHunk
+            ? boundedText(comment.diffHunk, 16384)
+            : null
+          : undefined;
       return {
         id: comment.id,
         databaseId: comment.fullDatabaseId ?? null,
@@ -467,6 +475,7 @@ export function pullActionsDependencies(
         authorType: comment.author?.__typename ?? null,
         body: boundedText(comment.body ?? comment.bodyText ?? body, 65536),
         bodyText: boundedText(comment.bodyText ?? comment.body ?? body, 65536),
+        ...(diffHunk !== undefined ? { diffHunk } : {}),
         createdAt: comment.createdAt ?? null,
         updatedAt: comment.updatedAt ?? null,
         url: safeGitHubUrl(comment.url),

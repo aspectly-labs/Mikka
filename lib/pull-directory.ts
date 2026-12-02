@@ -410,13 +410,22 @@ export type PullReview = {
   bodyMarkdown?: string | null;
   url?: string | null;
 };
+export type PullCommitAuthor = {
+  login: string | null;
+  name: string | null;
+  avatarUrl: string | null;
+};
 export type PullCommit = {
   oid: string;
   shortOid: string;
   message: string;
   author: string | null;
+  authors?: readonly PullCommitAuthor[];
   committedAt: string | null;
   url: string | null;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
 };
 export type PullLabel = {
   name: string;
@@ -452,6 +461,7 @@ export type PullThreadComment = {
   authorType: string | null;
   body: string;
   bodyText: string;
+  diffHunk?: string | null;
   createdAt: string | null;
   updatedAt: string | null;
   url: string | null;
@@ -470,6 +480,7 @@ export type PullReviewThread = {
   originalStartLine: number | null;
   side: "LEFT" | "RIGHT" | null;
   startSide: "LEFT" | "RIGHT" | null;
+  diffHunk?: string | null;
   comments: PullThreadComment[];
   totalComments: number;
   hasMoreComments: boolean;
