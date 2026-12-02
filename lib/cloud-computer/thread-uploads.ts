@@ -14,8 +14,8 @@ export async function readThreadUploads(pool: Pool, actor: Actor, runId: string)
   )).rows[0]
   if (!run) throw new ComputerError(404, 'Thread unavailable')
 
-  const rows = (await pool.query<Pick<FileRow, 'id' | 'name' | 'mediaType' | 'size' | 'storageKey' | 'usedAt'>>(
-    `SELECT id,name,"mediaType",size,"storageKey","usedAt"
+  const rows = (await pool.query<FileRow>(
+    `SELECT id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"
      FROM chat_attachments WHERE "runId"=$1 AND "userId"=$2 AND state='ready' AND "removedAt" IS NULL ORDER BY "usedAt" DESC NULLS LAST, id`,
     [runId, actor.userId],
   )).rows

@@ -107,7 +107,7 @@ test(
           response.writeHead(200).end('<CopyObjectResult><ETag>' + staged.etag + '</ETag></CopyObjectResult>')
         } else if (request.method === 'PUT') {
           const chunks: Buffer[] = []
-          const hash = createHash('sha256')
+          const hash = createHash('md5')
           const small = Number(request.headers['content-length']) < 1024 * 1024
           let size = 0
           for await (const chunk of request) {
@@ -195,9 +195,9 @@ test(
         const file = await store.readChatFile(owner, archive.id)
         assert.equal(file.inlineData, null)
         assert.equal(file.sha256, null)
-        assert.match(file.storageEtag!, /^"[a-f0-9]+"$/)
         assert.equal(file.size, CHAT_FILE_MAX_BYTES)
         assert.ok(file.uploadKey && file.storageKey)
+        assert.match(file.storageKey, /\/etag-[a-f0-9]{32}$/)
         const key = '/chat-attachment-test/' + file.storageKey
         const immutable = objects.get(key)
         assert.equal(immutable?.size, CHAT_FILE_MAX_BYTES)

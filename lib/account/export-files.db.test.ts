@@ -194,13 +194,14 @@ test('portable account files preserve owned bytes/versions and abort missing, al
 
   await t.test('exports a copied attachment with a fresh SHA-256 after checking the stored object version', async () => {
     const id = randomUUID()
-    const key = `copied-${id}`
+    const version = 'aabbccdd'.repeat(4)
+    const key = `chat-files/${owner}/${id}/etag-${version}`
     const bytes = Buffer.from([0, 1, 2, 253, 254, 255, 7])
-    const etag = '"aabbcc"'
+    const etag = `"${version}"`
     objects.set(key, bytes)
     versions.set(key, etag)
-    await database.query(`INSERT INTO chat_attachments(id,"userId","runId",name,"mediaType",size,state,"storageKey","storageEtag","usedAt")
-      VALUES($1,$2,$3,'archive.zip','application/zip',$4,'ready',$5,$6,now())`, [id, owner, ownerRun, bytes.length, key, etag])
+    await database.query(`INSERT INTO chat_attachments(id,"userId","runId",name,"mediaType",size,state,"storageKey","usedAt")
+      VALUES($1,$2,$3,'archive.zip','application/zip',$4,'ready',$5,now())`, [id, owner, ownerRun, bytes.length, key])
     try {
       const { files } = await collectFiles(owner)
       const attachment = files.find(file => file.id === id)

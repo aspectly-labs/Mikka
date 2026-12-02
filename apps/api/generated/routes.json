@@ -4384,7 +4384,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "85f6a7f9b79c3a0bd5d59676e35e7bd3151e022494953737ee0217b34cf9b2bb"
+      "sourceHash": "a81e05fc2c022a5008f9663e1e10c39ca350b7529b9275b1195d3a7b60349346"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",

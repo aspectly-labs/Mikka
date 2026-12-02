@@ -33,6 +33,7 @@ import {
   presignArtifactGet,
   presignArtifactPut,
 } from '@/lib/artifacts/storage'
+import { chatAttachmentStorageEtag } from './storage-version'
 import { readRunChain } from '@/lib/run-chain'
 import {
   binaryChatFileMediaType,
@@ -51,7 +52,6 @@ export interface FileRow extends ChatFile {
   state: 'uploading' | 'ready'
   sha256: string | null
   storageKey: string | null
-  storageEtag: string | null
   uploadKey: string | null
   inlineData: Buffer | null
   textContent: string | null
@@ -60,7 +60,7 @@ export interface FileRow extends ChatFile {
   removedAt: Date | null
 }
 const columns =
-  'id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","storageEtag","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"'
+  'id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"'
 const publicFile = ({ id, name, size, mediaType }: ChatFile): ChatFile => ({ id, name, size, mediaType })
 export const fileScope = (file: Pick<FileRow, 'botId' | 'conversationId' | 'runId'>): ChatFileScope =>
   file.botId
@@ -301,7 +301,9 @@ export async function completeChatFile(
     if (!copy && bytes?.length !== row.size) throw new ChatFileError('unreadable')
     const hash = bytes ? createHash('sha256').update(bytes).digest('hex') : null
     // Put and copy retries use the same owned key for the same content version.
-    const version = hash ?? createHash('sha256').update(head!.etag!).digest('hex')
+    const stagedVersion = head?.etag?.match(/^"([a-f0-9]{32})"$/)?.[1]
+    if (copy && !stagedVersion) throw new ChatFileError('unreadable')
+    const version = hash ?? `etag-${stagedVersion}`
     const key = artifactStorage() === 'r2' ? `chat-files/${userId}/${id}/${version}` : null
     if (key !== row.storageKey) {
       // Keep the final object discoverable to the existing draft/account cleanup trigger,
@@ -334,13 +336,14 @@ export async function completeChatFile(
     }
     stage = 'store'
     if (key && bytes) await putArtifactObject(key, new Uint8Array(bytes), mediaType)
-    const storageEtag = copy && key
-      ? await copyArtifactObject(stagingKey, key, mediaType, head!.etag!, AbortSignal.timeout(60_000))
-      : null
+    if (copy && key) {
+      const copiedEtag = await copyArtifactObject(stagingKey, key, mediaType, head!.etag!, AbortSignal.timeout(60_000))
+      if (copiedEtag !== head!.etag) throw new ChatFileError('unreadable')
+    }
     stage = 'commit'
     await client.query(
-      `UPDATE chat_attachments SET state='ready',sha256=$3,"storageKey"=$4,"inlineData"=$5,"textContent"=$6,"mediaType"=$7,"storageEtag"=$8 WHERE id=$1 AND "userId"=$2`,
-      [id, userId, hash, key, key || !bytes ? null : Buffer.from(bytes), text, mediaType, storageEtag],
+      `UPDATE chat_attachments SET state='ready',sha256=$3,"storageKey"=$4,"inlineData"=$5,"textContent"=$6,"mediaType"=$7 WHERE id=$1 AND "userId"=$2`,
+      [id, userId, hash, key, key || !bytes ? null : Buffer.from(bytes), text, mediaType],
     )
     await client.query('COMMIT')
     // Retain the staging key in the row: a holder can PUT again until expiry.
@@ -387,7 +390,7 @@ export async function chatFileBytes(file: FileRow): Promise<Uint8Array> {
     file.inlineData ??
     (file.storageKey
       ? await boundedChatFileBytes(
-          await getArtifactObjectStream(file.storageKey, AbortSignal.timeout(60_000), undefined, file.storageEtag ?? undefined),
+          await getArtifactObjectStream(file.storageKey, AbortSignal.timeout(60_000), undefined, chatAttachmentStorageEtag(file.storageKey)),
           file.size,
         )
       : null)
@@ -402,7 +405,7 @@ export async function chatFileBytes(file: FileRow): Promise<Uint8Array> {
 
 export async function chatFileDownloadBody(file: FileRow, signal: AbortSignal) {
   return file.storageKey
-    ? getArtifactObjectStream(file.storageKey, signal, undefined, file.storageEtag ?? undefined)
+    ? getArtifactObjectStream(file.storageKey, signal, undefined, chatAttachmentStorageEtag(file.storageKey))
     : new Uint8Array(await chatFileBytes(file))
 }
 export async function removeChatFile(userId: string, id: string, tokenWorkspaceId?: string) {

@@ -4,6 +4,7 @@ import { CHAT_FILE_BUFFERED_MAX_BYTES } from '@mikka/protocol/chat-attachments'
 import { pool } from '@/lib/db'
 import { withDeviceRoute } from '@/lib/device-route'
 import { admitsRunDeviceTokenSql, authenticateDevice } from '@/lib/device-link'
+import { chatAttachmentStorageEtag } from '@/lib/chat-attachments/storage-version'
 import { isDeviceAuthorityError } from '@/lib/db/device-scope'
 import {
   authorizeFileScope,
@@ -48,8 +49,9 @@ async function handleGET(
       return Response.json({ error: 'Upgrade the Mikka daemon to download this attachment.' }, { status: 422, headers })
     const downloadUrl = streaming || file.sha256 ? await chatFileDownloadUrl(file) : null
     const bytes = downloadUrl ? null : Buffer.from(await chatFileBytes(file))
+    const storageEtag = chatAttachmentStorageEtag(file.storageKey)
     const transfer = downloadUrl
-      ? { downloadUrl, ...(file.storageEtag ? { storageEtag: file.storageEtag } : {}) }
+      ? { downloadUrl, ...(storageEtag ? { storageEtag } : {}) }
       : { data: bytes!.toString('base64') }
     await readChatFile(actor.userId, id)
     return Response.json(
