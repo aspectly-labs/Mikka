@@ -61,7 +61,7 @@ export const entityContracts = [
   { entity: 'Connected app', detail: ['components/plugins/connected-apps.tsx', 'ConnectedAppDetail'],
     sources: [['components/plugins/connected-apps.tsx', 'useAppDetail']] },
   { entity: 'Artifact', detail: ['components/artifacts/artifact-viewer.tsx', 'ArtifactViewer'],
-    sources: [['app/actions/artifacts.ts', 'getArtifact', 'getArtifactText', 'shareArtifact', 'stopSharingArtifact']] },
+    sources: [['app/actions/artifacts.ts', 'getArtifact', 'getArtifactText', 'shareArtifact', 'stopSharingArtifact', 'saveArtifactVersion']] },
   { entity: 'Group conversation',
     sources: [['lib/group-messages.ts', 'groupMessagesUrl', 'postGroupMessage']] },
   { entity: 'Bot name', detail: ['components/nav/bot-overview.tsx', 'BotOverviewBody'],

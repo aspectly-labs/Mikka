@@ -72,7 +72,7 @@ test('an artifact key reaches only its owner home, after the real artifact write
     for (const [workspace, userId] of [[home, 'owner'], [team, 'owner'], [team, 'peer'], [peerHome, 'peer']]) {
       await database.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,$2,$2,'member','active')`, [workspace, userId])
     }
-    const { submitArtifact, createShare, revokeShares } = await import('../artifacts/store')
+    const { submitArtifact, saveArtifactVersion, createShare, revokeShares } = await import('../artifacts/store')
     const { deleteOwnArtifact } = await import('../artifacts/delete')
     const submit = (artifactId?: string) => submitArtifact({ userId: 'owner', workspaceId: home, runId: null, issueId: null, authorName: 'Fixture' },
       { title: 'Release notes', kind: 'markdown', content: `# Notes ${randomUUID()}`, ...(artifactId ? { artifactId } : {}) })
@@ -104,6 +104,28 @@ test('an artifact key reaches only its owner home, after the real artifact write
       assert.deepEqual(wakes.splice(0), ['owner'])
       const events = await database.query(`SELECT "dedupeKey" FROM coordinator_events WHERE "userId"='owner' AND kind='artifact_submitted' ORDER BY "dedupeKey"`)
       assert.deepEqual(events.rows.map(row => row.dedupeKey), [1, 2].map(version => `artifact_submitted:${artifactId}:${version}`))
+    })
+
+    await t.test('inline human edit publishes one artifact invalidation after COMMIT and nothing on conflict or rollback', async () => {
+      const editor = { id: 'owner', authorName: 'Owner Human' }
+      const conflict = await scope.run(() => saveArtifactVersion(editor, artifactId, { content: '# Stale', expectedVersion: 1 }))
+      assert.ok('error' in conflict && conflict.error === 'version_conflict' && conflict.currentVersion === 2)
+      assert.deepEqual(await deliveries(), [])
+      assert.deepEqual(wakes, [])
+
+      await assert.rejects(scope.run(() => db.transaction(outer => withDatabaseTransaction(outer, async () => {
+        const nested = await saveArtifactVersion(editor, artifactId, { content: '# Rolled back', expectedVersion: 2 })
+        assert.ok(!('error' in nested) && nested.version === 3)
+        await drain()
+        throw new Error('edit rollback')
+      }))), /edit rollback/)
+      assert.deepEqual(await deliveries(), [])
+      assert.equal((await database.query('SELECT "latestVersion" FROM artifacts WHERE id=$1', [artifactId])).rows[0].latestVersion, 2)
+
+      const saved = await scope.run(() => saveArtifactVersion(editor, artifactId, { title: 'Edited release notes', content: '# Edited by human', expectedVersion: 2 }))
+      assert.ok(!('error' in saved) && saved.version === 3 && saved.authorHarness === null)
+      assert.deepEqual(await deliveries(), ownerHome(artifactId))
+      assert.deepEqual(wakes, [], 'human edits do not wake the Coordinator')
     })
 
     await t.test('share links and deletion publish once; a no-op revoke and a foreign owner publish nothing', async () => {
