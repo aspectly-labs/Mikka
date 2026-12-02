@@ -32,7 +32,7 @@ Vendored on 2026-10-29, unmodified, from these pinned commits:
 | [uizze.sh](https://uizze.sh/.well-known/skills/index.json) (skills.sh listing `uizze.sh/ios-design`) | fetched 2026-10-31, checksums in `CHECKSUMS.sha256` | Apache-2.0 with MIT notices (`LICENSE`, `NOTICE`) | `ios-design` (vendored 2026-10-31 at Alex's request). Changed: `scripts/verify-visual-evidence.mjs` left out under the no-scripts rule below; every other file is unmodified |
 | [mattpocock/skills](https://github.com/mattpocock/skills) | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | MIT, (c) 2026 Matt Pocock | Version 1.3.2; originally vendored 2026-11-02, with `code-review` added 2026-11-13 from the same revision. Flattened from `skills/<group>/<name>/`: `ask-matt`, `code-review`, `codebase-design`, `diagnosing-bugs`, `domain-modeling`, `grill-me`, `grill-with-docs`, `grilling`, `handoff`, `implement`, `implement-spec`, `improve-codebase-architecture`, `loop-me`, `pr`, `prototype`, `research`, `retro`, `software-factory`, `tdd`, `teach`, `to-questionnaire`, `to-spec`, `to-tickets`, `triage`, `wait-what`, `wayfinder`, `writing-beats`, `writing-for-agents`, `writing-fragments`, `writing-shape`. Removed later as irrelevant to Mikka (2026-11-03): `migrate-to-shoehorn` (no shoehorn dependency) and `scaffold-exercises` (no course exercises). Changed: `diagnosing-bugs/scripts/hitl-loop.template.sh` left out under the no-scripts rule. Not vendored: `git-guardrails-claude-code` (installs a hook script into settings.json), `wizard` (reads real `.env` files; ships a script template), `chief-of-staff` (acts on its own, posts to the tracker, makes unrequested repo-wide changes), `claude-handoff` (starts an unsupervised background `claude --bg`), `setup-pre-commit` (stages and commits every changed file), `setup-matt-pocock-skills` and `setup-ts-deep-modules` (write CLAUDE.md/AGENTS.md and CI config) |
 | [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | `3a13158ff1f32156cbe144108de48eda2ecaed9a` | MIT, (c) 2024 Next Level Builder | `ui-ux-pro-max` (vendored 2026-11-02, from `.claude/skills/ui-ux-pro-max/`). Changed: `scripts/` (Python search over the CSVs in `data/`) and `data/` intentionally left out. On 2026-11-12 its local `SKILL.md` was rewritten as a reference-only Mikka adapter so it no longer instructs agents to invoke missing `search.py`; upstream pinned version remains documented |
-| [uxcel-lab/product-skills](https://github.com/uxcel-lab/product-skills) | `5007cd0241ccaa51ae2e4681f9618912dc10e239` | MIT, (c) 2026 Uxcel Lab | `ux-information-architecture-audit` (`ux/audits/information-architecture`), `ux-navigation` (`ux/components/navigation`), `ux-settings` (`ux/screens/settings`), vendored 2026-11-02, unmodified. `ux-heuristics-audit` from the same revision was removed 2026-11-19: `ux-heuristics` already covers Nielsen's 10 heuristics with severity ratings and the 10-point score. Their mentions of `docs/orchestration-policy.md` and sibling `ux-*` skills point at files not vendored; the skills say to proceed without them |
+| [uxcel-lab/product-skills](https://github.com/uxcel-lab/product-skills) | `5007cd0241ccaa51ae2e4681f9618912dc10e239` | MIT, (c) 2026 Uxcel Lab | `ux-information-architecture-audit` (`ux/audits/information-architecture`), `ux-navigation` (`ux/components/navigation`), vendored 2026-11-02, unmodified. `ux-heuristics-audit` was removed 2026-11-19 (`ux-heuristics` already covers Nielsen's 10 heuristics with severity ratings and the 10-point score); `ux-settings` was removed 2026-12-02 (`settings-pages` is the single settings entry point, and `ux-settings` relied on unvendored `ux-*` siblings). Their mentions of `docs/orchestration-policy.md` and sibling `ux-*` skills point at files not vendored; the skills say to proceed without them |
 | [obra/superpowers](https://github.com/obra/superpowers) | `2ce8aa15d05bd57213e6f746f953aafb7ded7a8b` | MIT, (c) 2025 Jesse Vincent | `verification-before-completion`, vendored 2026-11-03 at Alex’s request. `systematic-debugging` from the same revision was removed 2026-11-19 as a duplicate of `diagnosing-bugs`; `diagnosing-bugs` is now the single debugging entry point. |
 | [wondelai/skills](https://github.com/wondelai/skills) | `d8d5d75f83da9f16d8aad5bab5f5b341a4770a30` | MIT, (c) 2025 Wondel.ai sp. z o.o. | `ux-heuristics` (vendored 2026-11-04 at Alex's request), unmodified. Krug's "Don't Make Me Think" laws plus Nielsen's 10 heuristics, with severity ratings and a 10-point score. Its book links and mentions of sibling skills (`refactoring-ui`, `cro-methodology`) are references only; those skills were not vendored |
 | [mastepanoski/claude-skills](https://github.com/mastepanoski/claude-skills) | `ac3023830834f9c7c181649f31fbfd48c91837d3` | MIT, (c) 2026 mastepanoski | `cognitive-walkthrough` (`skills/cognitive-walkthrough/`, vendored 2026-11-04 at Alex's request), unmodified. Its mentions of sibling skills (Nielsen Heuristics, Don Norman Principles, WCAG Accessibility) point at skills not vendored; use `ux-heuristics` instead |
@@ -90,7 +90,7 @@ text is at [`../skill-licenses/anthropic-frontend-design/LICENSE`](../skill-lice
 - **iOS app UI** (`mikka-hosted-ui/mobile-next`): load `expo-overview` first and the Expo skills it routes to (`expo-native-ui`, `expo-router`, `expo-animation`, `expo-ui`, `expo-design-system`), with `react-native-skills` for list, animation and UI patterns. An iOS UI PR carries Expo Web screenshots and a checklist of what Alex checks on TestFlight after the OTA. `ios-design` stays a review checklist (native controls first, gestures as springs, keyboard through `react-native-keyboard-controller`); its Uizze MCP steps are optional and not connected here. Where it and the Expo skills differ on how to build something in Expo, the Expo skills decide.
 
 - **Flow usability (glanceable, simple user flow)**: before a design or UI change is handed in, run `ux-heuristics` (score every screen out of 10; below 8 is not ready) and `cognitive-walkthrough` on each key task, counting clicks, scrolls and page switches per step. Report both results with the design. The author's own score is only a reference: the review that decides is done by an independent reviewer that did not author the design, against full-size screenshots and the live product, and it also checks R-84 to R-90 in `mikka-hosted-ui/docs/design/rules.md` (Design review) one by one, including R-90: every part reuses an existing component.
-- **Product UX checks**: `ux-heuristics` (Nielsen's 10 heuristics with severity ratings and the 10-point score), `ux-information-architecture-audit`, `ux-navigation`, `ux-settings` (with `settings-pages`); `ui-ux-pro-max` references as a UI checklist. `docs/design/` and `interface-design` still decide.
+- **Product UX checks**: `ux-heuristics` (Nielsen's 10 heuristics with severity ratings and the 10-point score), `ux-information-architecture-audit`, `ux-navigation`, `settings-pages`; `ui-ux-pro-max` references as a UI checklist. `docs/design/` and `interface-design` still decide.
 - **Architecture remediation** uses `improve-codebase-architecture` with
   `codebase-design` to trace callers and test whether a layer can be removed.
   Use `domain-modeling` to locate the owning writer, `diagnosing-bugs` and
@@ -113,23 +113,50 @@ text is at [`../skill-licenses/anthropic-frontend-design/LICENSE`](../skill-lice
   changes and destructive confirmations. It mentions sibling skills
   (`forms-and-validation`, `data-tables`, `modals-and-dialogs`,
   `billing-and-pricing`) that were deliberately not vendored.
+- **Skills & living-log governance**: [`skills-audit`](skills-audit/SKILL.md)
+  (Mikka-authored, pure Markdown with zero scripts; exposed to Codex via
+  `.agents/skills/skills-audit`). Inventories `.claude/skills/` and
+  `.agents/skills/` (including symlinks), detects overlapping triggers and
+  frontmatter/invocation drift, requires a repo-wide `git grep` safety check
+  before pruning, and audits living field-note logs (such as
+  `.agents/acceptance/common-mistakes.md`) for `since`/`holds-while` freshness
+  and Escalation Ladder (`structure > lint > rule > style`) promotion.
 
 Why the other skills were removed was recorded in the 2026-10-29 SaaS skill review (deleted 2026-11-03; see git history).
+
+### Canonical entry points vs subordinate references
+
+When several skills cover the same domain (especially UI/UX review), start at the **Canonical entry point** and load **Subordinate references** only when routed or scoped to that sub-problem:
+
+| Domain / job | Canonical entry point (start here) | Subordinate references (load when routed or scoped) | Authority rule |
+| --- | --- | --- | --- |
+| **UI provenance & visual craft** | `mikka-zero-base-ui-review` | `impeccable-audit`, `interface-design`, `frontend-design`, `unslop`, `break-ui`, `emil-design-eng` | Top-product reference (`2026-11-27-1409`) and `mikka-hosted-ui/docs/design/` win; `interface-design` decides visual craft disagreements |
+| **Cross-product UX & action audit** | `mikka-ux-quality-audit` | `mikka-action-coverage`, `ux-heuristics`, `cognitive-walkthrough`, `web-design-guidelines`, `ui-ux-pro-max`, `ux-information-architecture-audit`, `ux-navigation`, `settings-pages` | `mikka-ux-quality-audit` routes journeys; `mikka-action-coverage` verifies command ↔ UI parity; `ux-heuristics` + `cognitive-walkthrough` score usability |
+| **Competitor & native craft red-team** | `mikka-competitor-redteam-gate` | `apple-design`, `mobile-native`, `review-animations`, `animate`, `animate-expo`, `gestures`, `animation-performance`, `remove-animations` | Rendered screenshots + HIG/Mobbin checks required before visual pass; competitor source internals stay in private `mikka-hosted-ui` |
+| **Mobile iOS (`mikka-hosted-ui/mobile-next/`)** | `swiftui-expert-skill` + `expo-overview` | `expo-native-ui`, `expo-router`, `expo-animation`, `expo-ui`, `expo-design-system`, `react-native-skills`, `swiftui-ui-patterns`, `swiftui-liquid-glass`, `swiftui-view-refactor`, `swiftui-performance-audit`, `ios-design`, `react-navigation`, `write-swift` | Expo skills decide Expo/RN mechanism; `swiftui-expert-skill`, `apple-design`, and `mobile-native` decide native iOS result |
+| **Browser QA & user-flow verification** | `mikka-browser-qa` + `test-audit` | `webapp-testing`, `agent-browser`, `tdd` | Pin exact public + hosted SHAs; no repo-wide browser E2E CI gate (`2026-11-27-1100`) |
+| **PR & code review** | `code-review` + `merge-risk` | `differential-review`, `code-simplification`, `audit-context-building`, `verification-before-completion` | Merge only through `@Mergifyio queue` (`2026-11-29-1700`); verify claims against live diff and test output |
+| **Debugging & incidents** | `diagnosing-bugs` (incidents: `incident` → `diagnosing-bugs`) | `perf`, `node-ops`, `variant-analysis` | Reproduce red→green first; convert outages into Stage 1–5 gates per `docs/engineering/HANDBOOK.md` Stage 6 |
+| **Docs & skill governance** | `update-docs` + `writing-for-agents` + `skills-audit` | `technical-documentation`, `documentation-and-adrs`, `skill-creator` | `docs/engineering/HANDBOOK.md` Three-Tier architecture + Escalation Ladder (`structure > lint > rule > style`) win |
+| **PostgreSQL & schema** | `db-review` | `neon-postgres`, `postgresql-table-design`, `sql-optimization-patterns`, `supabase-postgres-best-practices` | Expand-backfill-contract (`scripts/check-migrations.mjs`) and `lib/primitives/jsonb-predicates.ts` win |
+| **Security & trust boundaries** | `security` | `security-best-practices`, `security-threat-model`, `sharp-edges`, `fp-check`, `agentic-actions-auditor`, `supply-chain-risk-auditor`, `security-ownership-map`, `trailofbits-codeql`, `trailofbits-semgrep` | `defineRoute`, tenant isolation, and secret hygiene in `AGENTS.md` always win |
 
 ## Updating
 
 Replace a whole skill directory from a new pinned upstream commit, update the
 table above, and keep the upstream license in `../skill-licenses/`. A vendored
-skill keeps its upstream `scripts/` and other support files. Do not add a skill
-that tells the agent to invoke skills unconditionally.
+skill keeps its upstream `scripts/` and other support files; Mikka-authored
+skills remain pure Markdown with zero scripts. Do not add a skill that tells
+the agent to invoke skills unconditionally, and run `skills-audit` before
+adding or pruning skills to avoid competing entry points.
 
 ## Capy Explore catalog (vendored 2026-11-19)
 
-67 skills taken from Capy's public Explore catalog (`https://capy.ai/explore?tab=skill`),
+60 skills currently remain from Capy's public Explore catalog (`https://capy.ai/explore?tab=skill`),
 one directory per skill, complete with each skill's own `references/`, `scripts/`
 and assets. Each entry is pinned to the upstream commit Capy's listing recorded.
 
-The catalog held 169 skills when it was vendored. 102 were removed because
+The catalog held 169 skills when it was vendored. 102 were removed on 2026-11-19 because
 Mikka has no code, deployment target or dependency for the technology they
 cover: Angular, Flutter/Dart, .NET, Svelte, Apollo/GraphQL, Rust; AWS
 (DynamoDB, CDK, CloudFormation, IAM, Lambda), Azure, Google Cloud, Pulumi,
@@ -137,9 +164,17 @@ Terraform, Kubernetes, Netlify, Railway, Buildkite; ClickHouse, CockroachDB,
 Elasticsearch, MongoDB, Prisma, Firestore; Clerk, WorkOS, Entra ID; Convex,
 Supabase, Firebase; Temporal, Inngest, Upstash, Resend, Sentry, Twilio,
 LiveKit, RevenueCat; k6, PromQL, KQL; plus document-generator and
-writing-style skills with no engineering role here. Mikka's own stack is
-PostgreSQL + drizzle, Cloudflare Workers, React/Next, Expo and Stripe, and the
-remaining entries cover it.
+writing-style skills with no engineering role here. Seven more were pruned on
+2026-12-02 after a zero-reference `skills-audit` pass: `securing-s3-buckets`
+(off-stack AWS S3), `find-skills` (unpinned external `npx skills add`
+installer), `git-advanced-workflows` (promotes interactive rebase/force-push
+contrary to `AGENTS.md`), `postmortem-writing` (duplicates `HANDBOOK.md`
+Stage 6 COE), `e2e-testing-patterns` (duplicates `webapp-testing` /
+`mikka-browser-qa` and promotes retired repo-wide browser E2E CI),
+`doc-coauthoring` (duplicates `update-docs` / `technical-documentation`), and
+`spec-driven-development` (duplicates `HANDBOOK.md` Stage 1–2 templates and
+`to-spec`). Mikka's own stack is PostgreSQL + drizzle, Cloudflare Workers,
+React, Expo and Stripe, and the remaining entries cover it.
 
 Four names Capy lists were already vendored here from the same upstream and were
 skipped: `codebase-design`, `handoff`, `pr`, `react-native-skills`.
@@ -147,11 +182,10 @@ skipped: `codebase-design`, `handoff`, `pr`, `react-native-skills`.
 | Source repository | Commit | Skills |
 | --- | --- | --- |
 | [PostHog/skills](https://github.com/PostHog/skills) | `4ffcd7c0cc069f62124c55943ee72330cf8e526c` | `posthog-instrument-error-tracking`, `posthog-instrument-integration`, `posthog-instrument-llm-analytics` |
-| [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | `1be8e34187e34647bb83adc3a1323b26ae6f6abe` | `api-and-interface-design`, `ci-cd-and-automation`, `code-simplification`, `deprecation-and-migration`, `documentation-and-adrs`, `git-workflow-and-versioning`, `spec-driven-development` |
+| [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | `1be8e34187e34647bb83adc3a1323b26ae6f6abe` | `api-and-interface-design`, `ci-cd-and-automation`, `code-simplification`, `deprecation-and-migration`, `documentation-and-adrs`, `git-workflow-and-versioning` |
 | [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) | `4eb71d92a39cab44ad40ac9d8a6a5ccb4029d6c2` | `docker-patterns` |
 | [anthropics/skills](https://github.com/anthropics/skills) | `683bc88e56f3e09ba94f7055977f3d3aa499f202` | `frontend-design`, `mcp-builder`, `skill-creator` |
-| [anthropics/skills](https://github.com/anthropics/skills) | `e4bb5d960d87126ff3b3a8af1a104b7db67560ba` | `doc-coauthoring`, `docx`, `pdf`, `pptx`, `xlsx` |
-| [aws/agent-toolkit-for-aws](https://github.com/aws/agent-toolkit-for-aws) | `2cb0fa1c2e668e1bb075028800b6b27efb95779e` | `securing-s3-buckets` |
+| [anthropics/skills](https://github.com/anthropics/skills) | `e4bb5d960d87126ff3b3a8af1a104b7db67560ba` | `docx`, `pdf`, `pptx`, `xlsx` |
 | [callstackincubator/agent-skills](https://github.com/callstackincubator/agent-skills) | `59e9d17446a248b21d86f078fcd0bd2d36db1ca4` | `react-navigation`, `upgrading-react-native` |
 | [cloudflare/skills](https://github.com/cloudflare/skills) | `c430dd965cea3a8faf0ef035e3b3d73b38518081` | `cloudflare-agents-sdk`, `cloudflare-durable-objects`, `cloudflare-email-service`, `cloudflare-web-perf`, `cloudflare-workers-best-practices`, `wrangler` |
 | [emilkowalski/skills](https://github.com/emilkowalski/skills) | `64eb3deb9a5fbfa041faf783e0bc3fd635872e9c` | `animate`, `animate-expo`, `animation-performance`, `animation-vocabulary`, `apple-design`, `ask-emil`, `ask-sonner`, `break-ui`, `choreograph`, `emil-design-eng`, `find-animation-opportunities`, `gestures`, `improve-animations`, `learn-taste`, `mobile-native`, `pick-ui-library`, `remove-animations`, `review-animations`, `write-swift` (whole set at Alex's request 2026-11-24, MIT, each with upstream `LICENSE`; `break-ui` and `emil-design-eng` updated from `e8a175de`. Upstream `prototype` left out: Mikka already has a different `prototype` skill) |
@@ -165,8 +199,7 @@ skipped: `codebase-design`, `handoff`, `pr`, `react-native-skills`.
 | [trailofbits/skills](https://github.com/trailofbits/skills) | `442fc9d6c89b1e937e6f7a477e7071ea75fcbea4` | `agentic-actions-auditor`, `audit-context-building`, `differential-review`, `fp-check`, `mutation-testing`, `property-based-testing`, `sharp-edges`, `supply-chain-risk-auditor`, `trailofbits-codeql`, `trailofbits-semgrep`, `variant-analysis` |
 | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | `b06e2533ba9b3823b8a96c859d455cb55f4d7893` | `agent-browser` |
 | [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) | `063bee94c3f4df8453406c830b0a7df0f2860278` | `vercel-composition-patterns`, `vercel-react-best-practices`, `vercel-react-view-transitions` |
-| [vercel-labs/skills](https://github.com/vercel-labs/skills) | `50894c1d98bc45ca1ab127213e59d6525065b5e7` | `find-skills` |
-| [wshobson/agents](https://github.com/wshobson/agents) | `46891e7e60da0e52baf1050b7b6391b64e84c6d9` | `bash-defensive-patterns`, `dependency-upgrade`, `e2e-testing-patterns`, `git-advanced-workflows`, `postgresql-table-design`, `postmortem-writing`, `python-testing-patterns`, `sql-optimization-patterns`, `typescript-advanced-types` |
+| [wshobson/agents](https://github.com/wshobson/agents) | `46891e7e60da0e52baf1050b7b6391b64e84c6d9` | `bash-defensive-patterns`, `dependency-upgrade`, `postgresql-table-design`, `python-testing-patterns`, `sql-optimization-patterns`, `typescript-advanced-types` |
 
 ## Mikka UX-quality skill adapters (2026-11-12)
 
