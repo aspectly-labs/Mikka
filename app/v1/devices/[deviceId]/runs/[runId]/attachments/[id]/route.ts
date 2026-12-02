@@ -51,9 +51,11 @@ async function handleGET(
           text: file.textContent, expired: true }, { headers })
       // Released daemons require original bytes. Send an explicitly named
       // text summary so an expired reference can still start or resume a run.
+      // The extension selects the local cache path on released daemons.
+      const summaryExtension = /\.txt$/i.test(file.name) ? 'text' : 'txt'
       const summary = Buffer.from(`Original attachment ${JSON.stringify(file.name)} has expired.${file.textContent ? `\n\n${file.textContent}` : ''}`)
       return Response.json({
-        id: file.id, name: `${file.name.slice(0, 240)}.expired.txt`, mediaType: 'text/plain', size: summary.length,
+        id: file.id, name: `${file.name.slice(0, 240)}.expired.${summaryExtension}`, mediaType: 'text/plain', size: summary.length,
         data: summary.toString('base64'), sha256: createHash('sha256').update(summary).digest('hex'), text: null,
       }, { headers })
     }

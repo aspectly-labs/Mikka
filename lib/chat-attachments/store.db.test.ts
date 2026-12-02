@@ -70,9 +70,9 @@ test(
       await Promise.all([database.end(), pool.end(), workspacePool.end()])
     })
     const bytes = Buffer.from('# 需求说明\n\n保留 Markdown 和原始文件。\n')
-    const upload = async (scope: ChatFileScope) => {
+    const upload = async (scope: ChatFileScope, name = '需求说明.md') => {
       const started = await store.beginChatFile(owner, scope, {
-        name: '需求说明.md',
+        name,
         size: bytes.length,
         mediaType: 'text/markdown',
       })
@@ -448,7 +448,7 @@ test(
       'authenticated Agent download requires an actual live run reference and its assigned device',
       async () => {
         const { GET } = await import('@/app/v1/devices/[deviceId]/runs/[runId]/attachments/[id]/route')
-        const file = await upload({ kind: 'thread', id: run })
+        const file = await upload({ kind: 'thread', id: run }, '需求说明.TXT')
         await store.validateChatFiles(owner, { kind: 'thread', id: run }, withChatFiles('read', [file]))
         const request = (fileId: string, deviceId = device, credential = token, query = '') =>
           GET(
@@ -490,7 +490,7 @@ test(
         assert.equal(current.expired, true)
         assert.match(current.text, /保留 Markdown/)
         const legacy = await (await request(file.id)).json()
-        assert.match(legacy.name, /\.expired\.txt$/)
+        assert.match(legacy.name, /\.expired\.text$/)
         assert.match(Buffer.from(legacy.data, 'base64').toString('utf8'), /has expired[\s\S]*保留 Markdown/)
 
       },
