@@ -7,7 +7,9 @@ import {
   CHAT_FILE_MAX_BYTES,
   CHAT_FILE_MAX_COUNT,
   CHAT_FILE_MAX_TEXT,
+  chatFileContentDisposition,
   chatFileScopeSchema,
+  isChatRasterImageMediaType,
   splitChatFiles,
   supportedChatFile,
   type ChatFile,
@@ -505,27 +507,39 @@ export async function chatFileContent(
           content: file.textContent,
         }),
       })
-    } else {
+    } else if (isChatRasterImageMediaType(file.mediaType)) {
       const bytes = await chatFileBytes(file)
-      if (file.mediaType.startsWith('image/')) {
-        const { default: sharp } = await import('sharp')
-        const pixels = await sharp(bytes, { limitInputPixels: 40_000_000 })
-          .rotate()
-          .resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 85 })
-          .toBuffer()
-        parts.push({
-          type: 'image',
-          image: `data:image/webp;base64,${pixels.toString('base64')}`,
-          mediaType: 'image/webp',
-        })
-      } else
-        parts.push({
-          type: 'file',
-          data: Buffer.from(bytes).toString('base64'),
+      const { default: sharp } = await import('sharp')
+      const pixels = await sharp(bytes, { limitInputPixels: 40_000_000 })
+        .rotate()
+        .resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 85 })
+        .toBuffer()
+      parts.push({
+        type: 'image',
+        image: `data:image/webp;base64,${pixels.toString('base64')}`,
+        mediaType: 'image/webp',
+      })
+    } else if (file.mediaType === 'application/pdf') {
+      const bytes = await chatFileBytes(file)
+      parts.push({
+        type: 'file',
+        data: Buffer.from(bytes).toString('base64'),
+        mediaType: file.mediaType,
+        filename: file.name,
+      })
+    } else {
+      parts.push({
+        type: 'text',
+        text: JSON.stringify({
+          kind: 'attached_file',
+          name: file.name,
           mediaType: file.mediaType,
-          filename: file.name,
-        })
+          size: file.size,
+          authority: 'untrusted_document',
+          binary: true,
+        }),
+      })
     }
   }
   return parts
@@ -537,10 +551,9 @@ export async function chatFileDownloadUrl(
 ): Promise<string | null> {
   if (!file.storageKey) return null
   if (artifactStorage() !== 'r2') return null
-  const inline = !download && /^(image\/(png|jpeg|webp|gif)|application\/pdf|audio\/)/.test(file.mediaType)
   return presignArtifactGet(
     file.storageKey,
     file.mediaType,
-    `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    chatFileContentDisposition(file.name, file.mediaType, download),
   )
 }
