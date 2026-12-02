@@ -464,7 +464,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "c17e7f88fa029153a4b070dc3773ca97c8ffb92ccdd83a368b6b38d7be9fd522"
+      "sourceHash": "7495d3c193771baa9e1abe6fa1d05a48f61cba3fb8934659533dc0e1f4acef98"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",
@@ -474,7 +474,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "5b6660b807fa25fde640a17030a2077434f04c5a94646016bf9cacd0113315fd"
+      "sourceHash": "475446267124d89aea0e9a0dfd4c6c64e7679fd5cabcf7d0db52a96f60753b48"
     },
     {
       "path": "/mikka/api/chat/dictation",
@@ -4249,6 +4249,24 @@
       "sourceHash": "31a7e9d119a262badd35b58a65b8315e693c01282358adb641da884a6aee0a28"
     },
     {
+      "path": "/mikka/api/workspaces/[workspaceId]/storage",
+      "template": "/api/workspaces/[workspaceId]/storage",
+      "source": "app/api/workspaces/[workspaceId]/storage/route.ts",
+      "methods": [
+        "GET"
+      ],
+      "sourceHash": "6784dbfff8bef880145a323db8d5a8eec8d6f731d78e5f4d87e1561f74187540"
+    },
+    {
+      "path": "/mikka/api/workspaces/[workspaceId]/storage/attachments",
+      "template": "/api/workspaces/[workspaceId]/storage/attachments",
+      "source": "app/api/workspaces/[workspaceId]/storage/attachments/route.ts",
+      "methods": [
+        "DELETE"
+      ],
+      "sourceHash": "a083ae0757ab19c82f96e8c23d5bfc451f008dc5e38d1c0ad7d8ab7ad68aa1ea"
+    },
+    {
       "path": "/mikka/api/workspaces/[workspaceId]/task-labels",
       "template": "/api/workspaces/[workspaceId]/task-labels",
       "source": "app/api/workspaces/[workspaceId]/task-labels/route.ts",
@@ -4393,7 +4411,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "a81e05fc2c022a5008f9663e1e10c39ca350b7529b9275b1195d3a7b60349346"
+      "sourceHash": "2fa88f1c654863efc0307da51a7e4d584a3642846ec96f88b3fcdf8bf2cadc09"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",

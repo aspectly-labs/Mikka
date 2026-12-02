@@ -35,6 +35,6 @@ export const ACCOUNT_DELETIONS_DUE_SQL = `SELECT min(CASE WHEN "blockedReasons" 
 
 /** The earliest account-deletion work due (epoch ms, rounded up from PostgreSQL microseconds), or null. */
 export async function nextAccountDeletionsDue(pool: Pick<Pool, 'query'>): Promise<number | null> {
-  const { rows } = await pool.query<{ at: string | null }>(`SELECT ceil(extract(epoch FROM min(at))*1000)::bigint::text AS at FROM (${ACCOUNT_DELETIONS_DUE_SQL}) due`)
+  const { rows } = await pool.query<{ at: string | null }>(`SELECT ceil(extract(epoch FROM least(min(at),mikka_storage_next_due()))*1000)::bigint::text AS at FROM (${ACCOUNT_DELETIONS_DUE_SQL}) due`)
   return rows[0]?.at == null ? null : Number(rows[0].at)
 }

@@ -5496,6 +5496,9 @@
         "notFound": "文件已不可用",
         "tooLarge": "文件超过 {limit}",
         "imageTooLarge": "图片超过 {limit}",
+        "storageFull": "工作区存储已满",
+        "dailyQuotaExceeded": "已达到 24 小时上传上限",
+        "expired": "原文件已到期清理",
         "unavailable": "上传失败",
         "unsupported": "不支持此文件格式",
         "tooLong": "文件内容超过 200,000 字",
@@ -6080,7 +6083,9 @@
     },
     "interop_drive_unavailable": {
       "default": "Drive 不可用。",
-      "file_too_large": "文件过大。"
+      "file_too_large": "文件过大。",
+      "storageFull": "工作区存储已满",
+      "dailyQuotaExceeded": "已达到 24 小时上传上限"
     },
     "interop_send_unavailable": {
       "run_not_active": "运行已结束。",

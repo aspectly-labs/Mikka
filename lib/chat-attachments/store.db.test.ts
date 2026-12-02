@@ -509,5 +509,100 @@ test(
         bytes,
       )
     })
+    await t.test('storage quota serializes concurrent uploads with Drive and refunds deleted capacity', async () => {
+      const user = await seedUser(database, 'storage-owner')
+      const member = await seedUser(database, 'storage-member')
+      const tenant = await seedWorkspace(database, user, [{ userId: user, role: 'admin' }, { userId: member, role: 'member' }])
+      const quotaBot = await seedBot(database, tenant.id, user)
+      const quotaScope = { kind: 'bot', id: quotaBot } as const
+      const { workspaceStorageResponse } = await import('@/lib/workspace-storage/http')
+      const { readWorkspaceStorageUsage, readStoragePolicy } = await import('@/lib/workspace-storage/quota')
+      const { uploadDriveBlob } = await import('@/lib/drive/blobs')
+      const { createDriveVolume } = await import('@/lib/drive/volumes')
+      const { applyDriveWrite } = await import('@/lib/drive/store')
+      const driveActor = { ownerId: user, authorName: 'Storage fixture' }
+      const actor = (id: string) => ({ id } as Parameters<typeof workspaceStorageResponse>[2])
+      const request = (method: 'GET' | 'DELETE', selected?: string[]) =>
+        new Request('http://localhost/mikka/api/workspaces/' + tenant.id + '/storage', {
+          method, ...(selected ? { body: JSON.stringify({ ids: selected }) } : {}),
+        })
+      const override = (total: number, daily: number) => database.query(
+        `INSERT INTO workspace_storage_overrides("workspaceId","storageLimitBytes","dailyUploadLimitBytes")
+         VALUES($1,$2,$3) ON CONFLICT ("workspaceId") DO UPDATE SET "storageLimitBytes"=$2,"dailyUploadLimitBytes"=$3`,
+        [tenant.id, total, daily],
+      )
+      try {
+        const { deploymentMode } = await import('@/lib/governance/edition')
+        const grantSource = deploymentMode() === 'cloud' ? 'cloud' : 'license'
+        for (const [plan, limit] of [['free', 1e9], ['pro', 25e9], ['enterprise', 100e9]] as const) {
+          await database.query(`INSERT INTO mikka_workspace_entitlements("workspaceId",plan,source)
+            VALUES($1,$2,$3) ON CONFLICT ("workspaceId") DO UPDATE SET plan=$2`, [tenant.id, plan, grantSource])
+          assert.equal((await readStoragePolicy(database, tenant.id)).storageLimitBytes, limit)
+        }
+        await override(50, 64)
+        const volume = await createDriveVolume(database, driveActor,
+          { name: 'Quota Drive', workspaceId: tenant.id, driveScope: 'user', scopeId: user },
+          text => createHash('sha256').update(text).digest('hex'))
+        const blob = await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(24) })
+        const put = (path: string) => ({ op: 'put' as const, path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
+        await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+          expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
+        })
+        const begin = (name: string, size = 20) => store.beginChatFile(user, quotaScope, { name, size, mediaType: 'application/zip' })
+        const concurrent = await Promise.allSettled([begin('first.zip'), begin('second.zip')])
+        const winners = concurrent.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+        const errors = concurrent.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+        assert.equal(winners.length, 1)
+        assert.equal(errors.length, 1)
+        assert.equal(errors[0].code, 'storageFull')
+        assert.deepEqual(errors[0].detail, { usedBytes: 44, limitBytes: 50 })
+        assert.deepEqual(await readWorkspaceStorageUsage(database, tenant.id), {
+          chatAttachmentBytes: 20, driveBytes: 24, uploadedLast24hBytes: 44,
+        })
+        const { id } = winners[0]
+        await store.completeChatFile(user, id, Buffer.alloc(20))
+        const summary = await workspaceStorageResponse(request('GET'), tenant.id, actor(user))
+        assert.equal(summary.status, 200)
+        assert.equal((await summary.json()).usedBytes, 44)
+        const denied = await workspaceStorageResponse(request('DELETE', [id]), tenant.id, actor(member))
+        assert.equal(denied.status, 404)
+        assert.equal((await workspaceStorageResponse(request('GET'), tenant.id, actor(outside))).status, 404)
+        const removed = await workspaceStorageResponse(request('DELETE', [id]), tenant.id, actor(user))
+        assert.deepEqual(await removed.json(), { deletedIds: [id] })
+        const next = await begin('third.zip')
+        assert.ok(next.id)
+        await assert.rejects(begin('rate.zip', 1), {
+          code: 'dailyQuotaExceeded', detail: { used24hBytes: 64, dailyLimitBytes: 64 },
+        })
+      } finally {
+        await database.query('DELETE FROM drive_volumes WHERE "workspaceId"=$1', [tenant.id])
+        await database.query('DELETE FROM drive_blobs WHERE "ownerId"=$1', [user])
+        await database.query('DELETE FROM chat_attachments WHERE "userId"=$1', [user])
+        await database.query('DELETE FROM workspace_storage_uploads WHERE "workspaceId"=$1', [tenant.id])
+        await database.query('DELETE FROM workspace_storage_overrides WHERE "workspaceId"=$1', [tenant.id])
+        await database.query('DELETE FROM bots WHERE id=$1', [quotaBot])
+        await database.query('DELETE FROM mikka_workspaces WHERE id=$1', [tenant.id])
+        await database.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [[user, member]])
+      }
+    })
+    await t.test('expiry clears only a large original and retains its name and extracted text', async () => {
+      const legacyLarge = randomUUID()
+      const small = randomUUID()
+      const insert = (id: string, data: Buffer) => database.query(`
+        INSERT INTO chat_attachments(id,"userId","botId",name,"mediaType",size,state,sha256,"inlineData","textContent","usedAt")
+        VALUES($1,$2,$3,'notes.pdf','application/pdf',$4,'ready',$5,$6,'Extracted notes',now()-interval '400 days')`,
+        [id, owner, bot, data.length, createHash('sha256').update(data).digest('hex'), data])
+      await insert(legacyLarge, Buffer.alloc(5 * 1024 * 1024 + 1))
+      await insert(small, Buffer.alloc(10))
+      await store.cleanupChatFiles()
+      const expired = await store.readChatFile(owner, legacyLarge)
+      assert.equal(store.chatFileExpired(expired), true)
+      assert.equal(expired.name, 'notes.pdf')
+      assert.equal(expired.textContent, 'Extracted notes')
+      await assert.rejects(store.chatFileBytes(expired), { code: 'expired' })
+      const context = await store.chatFileContent(owner, { kind: 'bot', id: bot }, withChatFiles('Read', [expired]))
+      assert.match(JSON.stringify(context), /Extracted notes/)
+      assert.equal(store.chatFileExpired(await store.readChatFile(owner, small)), false)
+    })
   },
 )

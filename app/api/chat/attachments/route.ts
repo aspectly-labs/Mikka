@@ -12,6 +12,7 @@ import {
   completeChatFile,
   uploadChatFilePart,
 } from '@/lib/chat-attachments/store'
+import { WorkspaceStorageError } from '@/lib/workspace-storage/quota'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import { defineRoute } from '@/lib/primitives/define-route'
 
@@ -71,6 +72,8 @@ export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(
         new URL(request.url).searchParams.get('transport') === 'direct'
       return Response.json(await beginChatFile(user.id, data.scope, data, direct), { headers })
     } catch (error) {
+      if (error instanceof WorkspaceStorageError)
+        return Response.json({ error: error.code, ...error.detail }, { status: error.status, headers })
       const code = error instanceof ChatFileError ? error.code
         : error instanceof z.ZodError || error instanceof SyntaxError ? 'unreadable' : 'unavailable'
       return Response.json({ error: code }, {

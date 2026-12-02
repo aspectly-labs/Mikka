@@ -1,3 +1,5 @@
+import { workspaceListChanged } from '@/lib/live/lists'
+import { checkDriveStorage, lockWorkspaceStorage, readStoragePolicy } from '@/lib/workspace-storage/quota'
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
@@ -165,8 +167,8 @@ export async function applyDriveWrite(
     // The row lock is the whole concurrency story: the digest it protects cannot
     // move between the comparison and the write that depends on it.
     const { rows: [volume] } = await client.query<{
-      id: string; ownerId: string; driveScope: DriveScope; headVersionId: string; headDigest: string; entryCount: number; totalBytes: string
-    }>('SELECT id,"ownerId","driveScope","headVersionId","headDigest","entryCount","totalBytes" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
+      id: string; ownerId: string; workspaceId: string | null; driveScope: DriveScope; headVersionId: string; headDigest: string; entryCount: number; totalBytes: string
+    }>('SELECT id,"ownerId","workspaceId","driveScope","headVersionId","headDigest","entryCount","totalBytes" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
     if (!volume || volume.ownerId !== scope.ownerId) throw new DriveError('drive_not_found', 404)
     if (scope.driveScope && volume.driveScope !== scope.driveScope) throw new DriveError('drive_not_found', 404)
 
@@ -214,7 +216,7 @@ export async function applyDriveWrite(
  */
 async function commitVersion(
   client: PoolClient,
-  volume: { id: string; ownerId: string },
+  volume: { id: string; ownerId: string; workspaceId: string | null },
   current: readonly DriveManifestEntry[],
   manifest: readonly DriveManifestEntry[],
   actor: DriveActor,
@@ -224,6 +226,11 @@ async function commitVersion(
   requestDigest: string | null,
   expectedDigest: string | null,
 ): Promise<DriveWriteResult> {
+  if (volume.workspaceId) {
+    const policy = await readStoragePolicy(client, volume.workspaceId)
+    await lockWorkspaceStorage(client, volume.workspaceId)
+    await checkDriveStorage(client, volume.workspaceId, volume.id, volume.ownerId, manifest, policy)
+  }
   const digest = manifestDigestOf(manifest)!
   const nextSeq = await nextSequence(client, volume.id)
   const versionId = versionIdFor()
@@ -257,6 +264,7 @@ async function commitVersion(
     await client.query(`INSERT INTO drive_mutations ("volumeId","mutationId","requestDigest","versionId","expectedDigest","resultDigest")
       VALUES ($1,$2,$3,$4,$5,$6)`, [volume.id, mutationId, requestDigest, versionId, expectedDigest, digest])
   }
+  if (volume.workspaceId) await workspaceListChanged(client, volume.workspaceId, ['workspace_settings'])
   return { headVersionId: versionId, headDigest: digest, seq: nextSeq, entryCount: manifest.length, totalBytes, replayed: false }
 }
 
@@ -389,8 +397,8 @@ export async function restoreDriveVersion(
   const requestDigest = sha256Hex(JSON.stringify(['restore', scope.volumeId, input.versionId, input.expectedDigest]))
   return withTransaction(database, async client => {
     const { rows: [volume] } = await client.query<{
-      id: string; ownerId: string; headVersionId: string; headDigest: string
-    }>('SELECT id,"ownerId","headVersionId","headDigest" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
+      id: string; ownerId: string; workspaceId: string | null; headVersionId: string; headDigest: string
+    }>('SELECT id,"ownerId","workspaceId","headVersionId","headDigest" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
     if (!volume || volume.ownerId !== scope.ownerId) throw new DriveError('drive_not_found', 404)
 
     if (input.mutationId) {
