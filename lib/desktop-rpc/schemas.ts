@@ -2,7 +2,7 @@ import { snapshotInput } from '@/lib/project-resources/environment-snapshot-cont
 import { candidatesSchema } from '@/lib/platform/desktop-notification-input'
 import { settingsPatchInput, settingsResetInput } from '@/lib/settings/registry'
 import { reviewRepositoryInput, reviewRepositoryKey } from '@/lib/code-review/settings-contract'
-import { artifactShareInput } from '@/lib/artifacts/share-input'
+import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 import { deviceConcurrencyInput } from '@/lib/settings/device-input'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
 import { deletePasskeyInputSchema, renamePasskeyInputSchema } from '@/lib/account/passkeys-contract'
@@ -254,6 +254,8 @@ export const desktopActionSchemas = {
   'artifacts.getArtifactText': tuple(uuid, positive),
   'artifacts.shareArtifact': artifactShareInput,
   'artifacts.stopSharingArtifact': oneId,
+  // semantic-lint-allow: no-direct-tenant-sql — RPC action key literal, not SQL
+  'artifacts.saveArtifactVersion': artifactSaveVersionInput,
   'audit-log.listAuditLog': tuple(object({ filter: z.enum(['all', 'security']).optional(), cursor: text(200).nullish() }).optional(), workspace),
   'billing.getBilling': inWorkspace,
   'billing.getCreditBilling': inWorkspace,
