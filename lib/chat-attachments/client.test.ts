@@ -151,6 +151,76 @@ test('caller cancellation aborts the upload and keeps the existing cleanup behav
   assert.deepEqual({ aborted, deletes }, { aborted: 1, deletes: 1 })
 })
 
+test('uploads arbitrary file types including .zip, .svg, and extensionless files with empty browser MIME', async (t) => {
+  const scope = { kind: 'thread' as const, id: '60000000-0000-4000-8000-000000000001' }
+  const cases = [
+    {
+      id: '60000000-0000-4000-8000-000000000010',
+      file: new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], 'bundle.zip', { type: 'application/zip' }),
+      serverMediaType: 'application/zip',
+    },
+    {
+      id: '60000000-0000-4000-8000-000000000011',
+      file: new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'logo.svg', { type: 'image/svg+xml' }),
+      serverMediaType: 'image/svg+xml',
+    },
+    {
+      id: '60000000-0000-4000-8000-000000000012',
+      file: new File([new Uint8Array([0x00, 0x01, 0x02])], 'README', { type: '' }),
+      serverMediaType: 'application/octet-stream',
+    },
+  ] as const
+  const initialized: Array<{ name: string; size: number; mediaType: string }> = []
+  class Upload {
+    upload = { onprogress: undefined }
+    status = 200
+    responseText = '{}'
+    onload?: () => void
+    onerror?: () => void
+    open() {}
+    setRequestHeader() {}
+    abort() {}
+    send() {
+      queueMicrotask(() => this.onload?.())
+    }
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest')
+  Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: Upload })
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'XMLHttpRequest', descriptor)
+    else Reflect.deleteProperty(globalThis, 'XMLHttpRequest')
+  })
+  t.mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body))
+    if (body.operation === 'init') {
+      initialized.push({ name: body.name, size: body.size, mediaType: body.mediaType })
+      const matched = cases.find((entry) => entry.file.name === body.name)!
+      return Response.json({ id: matched.id, chunkSize: 3 * 1024 * 1024 })
+    }
+    const matched = cases.find((entry) => entry.id === body.id)!
+    return Response.json({
+      id: matched.id,
+      name: matched.file.name,
+      size: matched.file.size,
+      mediaType: matched.serverMediaType,
+    })
+  })
+  for (const entry of cases) {
+    const uploaded = await uploadChatFile(entry.file, scope, new AbortController().signal, () => {})
+    assert.deepEqual(uploaded, {
+      id: entry.id,
+      name: entry.file.name,
+      size: entry.file.size,
+      mediaType: entry.serverMediaType,
+    })
+  }
+  assert.deepEqual(initialized, [
+    { name: 'bundle.zip', size: 4, mediaType: 'application/zip' },
+    { name: 'logo.svg', size: 41, mediaType: 'image/svg+xml' },
+    { name: 'README', size: 3, mediaType: '' },
+  ])
+})
+
 test('requiring refresh aborts same-origin parts and direct uploads without cleanup requests or new work', async t => {
   const uploads: { url: string; aborted: boolean }[] = []
   let fetches = 0, deletes = 0, completions = 0

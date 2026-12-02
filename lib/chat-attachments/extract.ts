@@ -6,6 +6,7 @@ import {
   CHAT_IMAGE_EXTENSIONS,
   CHAT_TEXT_EXTENSIONS,
   fileExtension,
+  supportedChatFile,
 } from '@mikka/protocol/chat-attachments'
 
 export class ChatFileError extends Error {
@@ -42,17 +43,67 @@ const MIME: Record<string, string> = {
   mp4: 'audio/mp4',
   webm: 'audio/webm',
 }
+/** Safe non-inline MIME types for common binary, archive, media, design, and data files stored as raw attachments. */
+const BINARY_MIME = new Map<string, string>([
+  // Archives
+  ['zip', 'application/zip'],
+  ['tar', 'application/x-tar'],
+  ['gz', 'application/gzip'],
+  ['tgz', 'application/gzip'],
+  ['bz2', 'application/x-bzip2'],
+  ['xz', 'application/x-xz'],
+  ['7z', 'application/x-7z-compressed'],
+  ['rar', 'application/vnd.rar'],
+  // Extended image & design formats (never inline, never sharp, never LLM vision)
+  ['avif', 'image/avif'],
+  ['heic', 'image/heic'],
+  ['heif', 'image/heif'],
+  ['bmp', 'image/bmp'],
+  ['ico', 'image/x-icon'],
+  ['tif', 'image/tiff'],
+  ['tiff', 'image/tiff'],
+  ['psd', 'image/vnd.adobe.photoshop'],
+  ['ai', 'application/postscript'],
+  ['fig', 'application/octet-stream'],
+  ['sketch', 'application/octet-stream'],
+  // Video
+  ['mov', 'video/quicktime'],
+  ['avi', 'video/x-msvideo'],
+  ['mkv', 'video/x-matroska'],
+  ['m4v', 'video/x-m4v'],
+  // Data, fonts, certificates & common dev files
+  ['sqlite', 'application/vnd.sqlite3'],
+  ['sqlite3', 'application/vnd.sqlite3'],
+  ['db', 'application/octet-stream'],
+  ['parquet', 'application/vnd.apache.parquet'],
+  ['wasm', 'application/wasm'],
+  ['ttf', 'font/ttf'],
+  ['otf', 'font/otf'],
+  ['woff', 'font/woff'],
+  ['woff2', 'font/woff2'],
+  ['ics', 'text/calendar'],
+  ['vcf', 'text/vcard'],
+  ['eml', 'message/rfc822'],
+  ['pem', 'application/x-pem-file'],
+  ['crt', 'application/x-x509-ca-cert'],
+  ['cer', 'application/pkix-cert'],
+])
 export async function extractChatFile(
   name: string,
   inputType: string,
   data: Uint8Array,
 ): Promise<{ mediaType: string; text: string | null }> {
+  if (!supportedChatFile(name, inputType)) throw new ChatFileError('unsupported')
   if (!data.length) throw new ChatFileError('unreadable')
   if (data.length > CHAT_FILE_MAX_BYTES) throw new ChatFileError('tooLarge')
   const ext = fileExtension(name)
   if (
     CHAT_TEXT_EXTENSIONS.has(ext) ||
-    (inputType.startsWith('text/') && !CHAT_DOCUMENT_EXTENSIONS.has(ext))
+    (inputType.startsWith('text/') &&
+      !CHAT_DOCUMENT_EXTENSIONS.has(ext) &&
+      !CHAT_IMAGE_EXTENSIONS.has(ext) &&
+      !CHAT_AUDIO_EXTENSIONS.has(ext) &&
+      !BINARY_MIME.has(ext))
   ) {
     let text: string
     try {
@@ -63,7 +114,12 @@ export async function extractChatFile(
     if (text.includes('\0')) throw new ChatFileError('unreadable')
     if (text.length > CHAT_FILE_MAX_TEXT) throw new ChatFileError('tooLong')
     return {
-      mediaType: ext === 'md' || ext === 'markdown' || ext === 'mdx' ? 'text/markdown' : 'text/plain',
+      mediaType:
+        ext === 'md' || ext === 'markdown' || ext === 'mdx'
+          ? 'text/markdown'
+          : ext === 'svg'
+            ? 'image/svg+xml'
+            : 'text/plain',
       text,
     }
   }
@@ -96,43 +152,45 @@ export async function extractChatFile(
     }
     return { mediaType: MIME[ext], text: null }
   }
-  if (!CHAT_DOCUMENT_EXTENSIONS.has(ext)) throw new ChatFileError('unsupported')
-  try {
-    let text: string
-    if (ext === 'xls') {
-      const xlsx = await import('@e965/xlsx')
-      const book = xlsx.read(data, { type: 'array', cellDates: true })
-      text = book.SheetNames.map(
-        (sheet) => `# ${sheet}\n${xlsx.utils.sheet_to_csv(book.Sheets[sheet])}`,
-      ).join('\n\n')
-    } else {
-      const { OfficeParser } = await import('officeparser')
-      const doc = await OfficeParser.parseOffice(data, {
-        fileType: ext as 'pdf',
-        extractAttachments: false,
-        decompressionLimits: { maxUncompressedBytes: 64 * 1024 * 1024, maxZipEntries: 5000 },
-      })
-      if (doc.warnings.some((warning) => /LIMIT|TRUNCATED/.test(warning.code)))
-        throw new ChatFileError('tooLong')
-      if (ext === 'xlsx' || ext === 'ods') {
-        const sheets = [...doc.content],
-          rendered: string[] = []
-        for (const sheet of sheets) {
-          doc.content = [sheet]
-          rendered.push(
-            `# ${sheet.type === 'sheet' ? (sheet.metadata?.sheetName ?? 'Sheet') : 'Sheet'}\n${(await doc.to('md', { includeImages: 'none' })).value}`,
-          )
-        }
-        text = rendered.join('\n\n')
-      } else text = (await doc.to('md', { includeImages: 'none' })).value as string
+  if (CHAT_DOCUMENT_EXTENSIONS.has(ext)) {
+    try {
+      let text: string
+      if (ext === 'xls') {
+        const xlsx = await import('@e965/xlsx')
+        const book = xlsx.read(data, { type: 'array', cellDates: true })
+        text = book.SheetNames.map(
+          (sheet) => `# ${sheet}\n${xlsx.utils.sheet_to_csv(book.Sheets[sheet])}`,
+        ).join('\n\n')
+      } else {
+        const { OfficeParser } = await import('officeparser')
+        const doc = await OfficeParser.parseOffice(data, {
+          fileType: ext as 'pdf',
+          extractAttachments: false,
+          decompressionLimits: { maxUncompressedBytes: 64 * 1024 * 1024, maxZipEntries: 5000 },
+        })
+        if (doc.warnings.some((warning) => /LIMIT|TRUNCATED/.test(warning.code)))
+          throw new ChatFileError('tooLong')
+        if (ext === 'xlsx' || ext === 'ods') {
+          const sheets = [...doc.content],
+            rendered: string[] = []
+          for (const sheet of sheets) {
+            doc.content = [sheet]
+            rendered.push(
+              `# ${sheet.type === 'sheet' ? (sheet.metadata?.sheetName ?? 'Sheet') : 'Sheet'}\n${(await doc.to('md', { includeImages: 'none' })).value}`,
+            )
+          }
+          text = rendered.join('\n\n')
+        } else text = (await doc.to('md', { includeImages: 'none' })).value as string
+      }
+      if (text.length > CHAT_FILE_MAX_TEXT) throw new ChatFileError('tooLong')
+      if (!text.trim() && ext !== 'pdf') throw new ChatFileError('unreadable')
+      return { mediaType: MIME[ext] ?? 'application/octet-stream', text: text.trim() || null }
+    } catch (error) {
+      if (error instanceof ChatFileError) throw error
+      throw Object.assign(new ChatFileError('unreadable'), { cause: error })
     }
-    if (text.length > CHAT_FILE_MAX_TEXT) throw new ChatFileError('tooLong')
-    if (!text.trim() && ext !== 'pdf') throw new ChatFileError('unreadable')
-    return { mediaType: MIME[ext] ?? 'application/octet-stream', text: text.trim() || null }
-  } catch (error) {
-    if (error instanceof ChatFileError) throw error
-    throw Object.assign(new ChatFileError('unreadable'), { cause: error })
   }
+  return { mediaType: BINARY_MIME.get(ext) ?? 'application/octet-stream', text: null }
 }
 
 /** Enforce the declared upload budget while reading remote storage, before buffering the object. */
