@@ -465,7 +465,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "30f4b878904b6ef684aabedd67121056644f89a70dc359ed1158845401b585a2"
+      "sourceHash": "78db9d5cc12a5cb189bdb734692b58537e6ab5a15657e98e4d84f552e0858540"
     },
     {
       "path": "/mikka/api/chat/dictation",
