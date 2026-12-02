@@ -64,6 +64,11 @@ text is at [`../skill-licenses/anthropic-frontend-design/LICENSE`](../skill-lice
   `docs/README.md` and preserve Mikka's document ownership. `AGENTS.md` routes
   Codex and other coding agents to the same vendored files.
 
+- **5-stage design & review loop (public engine skills exposed to Codex via `.agents/skills/`; UI/Figma/Craft stages live in private `mikka-hosted-ui`)**:
+  - **Stage 1 · Frame (public `Mikka`)** — [`product-design`](product-design/SKILL.md): pre-design domain/API grounding (`P-14`), Real API Allowed-Claims Checklist, single unambiguous mental model, majority-benchmark feature intersection, and early Distill/Clarify pruning before drawing UI or writing code.
+  - **Stages 2–4 · UI, Figma, Prototype & UX-Audit (private `mikka-hosted-ui`)** — route all UI specification, prototyping, Figma gating, and craft/UX audits to `.hosted-ui/.agents/design-loop/` and `.hosted-ui/.agents/skills/` (`mikka-ux`, `mikka-design-prototype`, `figma-prototype-review`, `mikka-ux-audit`, `impeccable-audit`).
+  - **Stage 5 · Independent Code & PR Review (public `Mikka`)** — [`deep-review`](deep-review/SKILL.md): isolated reviewer anti-self-approval, anti-hallucination verification, codebase/lifespan calibration, and Mikka-tuned executable dimensions (Light default; explicit `/deep-review` parallel wave + verification + consolidation before `@Mergifyio queue`), paired with `merge-risk`.
+
 - **Zero-base UI provenance & pixel review**: `mikka-zero-base-ui-review` (Mikka-authored, exposed to Codex via `.agents/skills/mikka-zero-base-ui-review`). Use before shipping UI changes or auditing any screen against Cursor / Codex / Capy / Linear: enforces one authority per surface, fresh-auditor screenshot + DOM geometry checks, a 100% visible-element provenance table (`KEEP (Ref)` / `KEEP (Owner)` / `MISSING (Ref)` / `CONTEXT-LEAK` / `HALLUCINATED` / `STALE-RULE`), anti-rule-poisoning (existing code/tests never count as provenance), and owner sign-off before semantic add/remove changes.
 - **UI design and review**: `interface-design`, with
   `/interface-design:design-review` (craft review with a pass bar) and
@@ -168,12 +173,14 @@ skipped: `codebase-design`, `handoff`, `pr`, `react-native-skills`.
 | [vercel-labs/skills](https://github.com/vercel-labs/skills) | `50894c1d98bc45ca1ab127213e59d6525065b5e7` | `find-skills` |
 | [wshobson/agents](https://github.com/wshobson/agents) | `46891e7e60da0e52baf1050b7b6391b64e84c6d9` | `bash-defensive-patterns`, `dependency-upgrade`, `e2e-testing-patterns`, `git-advanced-workflows`, `postgresql-table-design`, `postmortem-writing`, `python-testing-patterns`, `sql-optimization-patterns`, `typescript-advanced-types` |
 
-## Mikka UX-quality skill adapters (2026-11-12)
+## Mikka design, UX-quality & review skill adapters (2026-11-12; expanded 2026-12-02)
 
 The files below are **Mikka-authored procedural adapters**, not verbatim vendored upstream repositories or installed external executables. Existing `AGENTS.md`, design/permission/paid-block/source constraints always take precedence. No external scripts, automatic network fetches, browser binaries, data tables or new design tokens are installed.
 
 | Mikka skill | Function | Upstream reference |
 | --- | --- | --- |
+| `product-design` | Stage 1 pre-design framing (`Discover`/`Frame`/`Materialize`, `P-14`, Real API Allowed-Claims, majority-benchmark intersection, early Distill/Clarify); linked from `.agents/skills/product-design` | Inspired by [lobehub/lobehub `product-design` at 061f4d9](https://github.com/lobehub/lobehub/tree/061f4d9fa334d5555b06bd7d95a0ce6078e9153c/.agents/skills/product-design) & Mikka framing methodology (original markdown adaptation, zero scripts) |
+| `deep-review` | Stage 5 independent multi-agent diff/PR review (Light default + explicit Deep parallel wave, adversarial verification, global consolidation, 9 Mikka-calibrated dimensions); linked from `.agents/skills/deep-review` | Inspired by [lobehub/lobehub `deep-review` at 061f4d9](https://github.com/lobehub/lobehub/tree/061f4d9fa334d5555b06bd7d95a0ce6078e9153c/.agents/skills/deep-review) (original Mikka adaptation, zero scripts) |
 | `mikka-ux-quality-audit` | Cross-domain router, severity, evidence and issue/PR lifecycle | Mikka-owned synthesis of the preexisting skills |
 | `mikka-competitor-redteam-gate` | Competitor-benchmarked pre-ship UI/UX red-team gate (Mobbin, Electron FE+BE, Kubai, Apple HIG, rendered visual proof); linked from `.agents/skills/mikka-competitor-redteam-gate` | Mikka-owned gate |
 | `mikka-action-coverage` | Two-way backend command ↔ authorized UI affordance and durable effect | Mikka-owned, linked to #2212/#1979/#1980 |
@@ -182,5 +189,7 @@ The files below are **Mikka-authored procedural adapters**, not verbatim vendore
 | `webapp-testing` | Real browser + HTTP/PG acceptance with project test runner, **no upstream Python helpers** | [webapp-testing at 2c5958e](https://github.com/anthropics/skills/tree/2c5958ecac7cee2b583967a2c4981d0f4a75c579/skills/webapp-testing), Apache-2.0 |
 | `impeccable-audit` | Visual craft/UX audit without alternative design system or paid UI restyling | [Impeccable at b4bff16](https://github.com/pbakaus/impeccable/tree/b4bff1626c344067788c2679f048a20057c7cc5a), Apache-2.0 |
 | `ui-ux-pro-max` | Existing MIT reference checklists, adapted to use `references/` without absent search scripts | [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) pinned above |
+
+UI, Figma, prototype, and craft-critique loop skills (`mikka-ux`, `mikka-design-prototype`, `figma-prototype-review`, `mikka-ux-audit`, and upgraded `impeccable-audit`) live in private `mikka-hosted-ui` under `.hosted-ui/.agents/design-loop/` and `.hosted-ui/.agents/skills/` alongside `mikka-hosted-ui/docs/design/`.
 
 Upstream methods are acknowledged, not copied as executable dependencies. For availability, Mikka's built-in `pnpm lint:ui` does not cover every private/native UI: use the role-aware matrix and actual source-pinned official runtime. Browser observations are **not** an automatic main-branch E2E CI gate. See [audit baseline](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/ux-quality-audit.md) and [#2212](https://github.com/alexj11324/Mikka/issues/2212).
