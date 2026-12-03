@@ -2,8 +2,9 @@ import { withRunWorkspace } from './run-completion'
 import { withProjectResourceLease } from './project-resources/store'
 import 'server-only'
 import { serverRunFailure } from './run-failure-details'
+import { and, eq, isNull } from 'drizzle-orm'
 import { db, pool, withDatabaseClient } from './db'
-import type { agentRuns } from './db/schema'
+import { agentRuns } from './db/schema'
 import { ActionFailureError } from './action-error'
 import { ExecutionIdentityError, rebindExecutionDevice } from './execution-identity'
 import { acceptLocalRun, acceptedEventStillMatches, admittedRepositoryRetryMatches } from './run-admission-store'
@@ -56,7 +57,7 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
         requestEpoch = task.sourceEventId
       }
       const { rows: [run] } = await tx.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [original.id, original.userId])
-      if (!run || run.workspaceId !== stored?.workspaceId || run.stopRequestedAt || (queued ? run.status !== 'queued' : !LEASED_RUN_STATUSES.includes(run.status as typeof LEASED_RUN_STATUSES[number]) || !run.leaseExpiresAt || new Date(run.leaseExpiresAt) >= now)) return { retried: false }
+      if (!run || run.deletedAt || run.workspaceId !== stored?.workspaceId || run.stopRequestedAt || (queued ? run.status !== 'queued' : !LEASED_RUN_STATUSES.includes(run.status as typeof LEASED_RUN_STATUSES[number]) || !run.leaseExpiresAt || new Date(run.leaseExpiresAt) >= now)) return { retried: false }
       if (run.attempt >= MAX_RUN_ATTEMPTS) return { retried: false, blocked: 'No authorized recovery attempt remains. Choose an available device to retry this task.' }
       // Re-enter already-held policy locks after the Factory/run locks, so the
       // original frozen team/project hierarchy is checked without reversing
@@ -124,8 +125,11 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
       const retryId = crypto.randomUUID()
       // The active-task admission gate must see A as terminal. Token revocation
       // and B's fresh receipt commit atomically; a failed admission rolls back.
-      await tx.query(`UPDATE agent_runs SET status='failed',"stopReason"='device_lost',error=$2,"finishedAt"=$3,"updatedAt"=$3,"failureDetails"=$4::jsonb WHERE id=$1`,
-        [run.id, `The machine went offline; handed to another device as attempt ${run.attempt + 1} of ${MAX_RUN_ATTEMPTS}.`, now, JSON.stringify(serverRunFailure(run.id, now))])
+      const [ended] = await db.update(agentRuns)
+        .set({ status: 'failed', stopReason: 'device_lost', error: `The machine went offline; handed to another device as attempt ${run.attempt + 1} of ${MAX_RUN_ATTEMPTS}.`, finishedAt: now, updatedAt: now, failureDetails: serverRunFailure(run.id, now) })
+        .where(and(eq(agentRuns.id, run.id), isNull(agentRuns.deletedAt)))
+        .returning({ id: agentRuns.id })
+      if (!ended) return { retried: false }
       await revokeRunTokens(run.id)
       await acceptLocalRun({ id: retryId, userId: run.userId, issueId: run.issueId, botId: run.botId, source: run.source,
         // A device-bound repository retry keeps the original entry; a legacy
