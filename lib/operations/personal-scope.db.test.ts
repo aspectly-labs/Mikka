@@ -68,7 +68,8 @@ test('full migrations preserve personal direct writes and all deletion fences', 
     assert.equal(original.ownerId, owner)
     assert.equal(original.status, 'succeeded')
     const guards = await db.query('SELECT tgname FROM pg_trigger WHERE tgrelid=\'operation_ledger\'::regclass AND NOT tgisinternal AND tgenabled=\'O\' ORDER BY tgname')
-    assert.deepEqual(guards.rows.map(row => row.tgname), ['account_deletion_insert_guard', 'account_deletion_workspace_guard'])
+    assert.deepEqual(guards.rows.map(row => row.tgname), ['account_deletion_insert_guard', 'account_deletion_personal_ledger_delete_guard',
+      'account_deletion_workspace_guard', 'account_deletion_workspace_ledger_delete_guard'])
 
     const insert = async (workspaceId: string) => {
       const id = randomUUID()
@@ -80,7 +81,7 @@ test('full migrations preserve personal direct writes and all deletion fences', 
       await assert.rejects(insert('personal:another-owner'), { code: '22P02' })
       await assert.rejects(insert('not-a-workspace'), { code: '22P02' })
     })
-    await t.test('a real UUID workspace still honors its deletion freeze on insert and update', async () => {
+    await t.test('a real UUID workspace still honors its deletion freeze on insert, update and delete', async () => {
       const workspace = randomUUID(), frozen = randomUUID()
       const id = await insert(workspace)
       await db.query('INSERT INTO account_deletion_workspace_guards("workspaceId","jobId") VALUES($1,$2)', [frozen, randomUUID()])
@@ -88,12 +89,30 @@ test('full migrations preserve personal direct writes and all deletion fences', 
       await db.query('INSERT INTO account_deletion_workspace_guards("workspaceId","jobId") VALUES($1,$2)', [workspace, randomUUID()])
       await assert.rejects(db.query('UPDATE operation_ledger SET "updatedAt"=clock_timestamp() WHERE "operationId"=$1', [id]),
         { code: '55000', message: 'account_deletion_pending' })
-    })
-    await t.test('a personal owner deletion freeze blocks both inserts and updates', async () => {
-      await db.query('INSERT INTO account_deletion_guards("subjectId","jobId") VALUES($1,$2)', [owner, randomUUID()])
-      await assert.rejects(insert('personal:' + owner), { code: '55000', message: 'account_deletion_pending' })
-      await assert.rejects(db.query('UPDATE operation_ledger SET "updatedAt"=clock_timestamp() WHERE "operationId"=$1', [proposed.actionId]),
+      await assert.rejects(db.query('DELETE FROM operation_ledger WHERE "operationId"=$1', [id]),
         { code: '55000', message: 'account_deletion_pending' })
+    })
+    await t.test('a frozen personal operation requires the active account cleanup capability for deletes', async () => {
+      const job = randomUUID()
+      await db.query(`INSERT INTO account_deletion_jobs(id,"subjectUserId","subjectEmailHash",stage) VALUES($1,$2,$3,'main_deleted')`,
+        [job, owner, createHash('sha256').update(owner).digest('hex')])
+      await db.query('INSERT INTO account_deletion_guards("subjectId","jobId") VALUES($1,$2)', [owner, job])
+      const denied = { code: '55000', message: 'account_deletion_pending' }
+      await assert.rejects(insert('personal:' + owner), denied)
+      await assert.rejects(db.query('UPDATE operation_ledger SET "updatedAt"=clock_timestamp() WHERE "operationId"=$1', [proposed.actionId]), denied)
+      const sql = 'DELETE FROM operation_ledger WHERE "operationId"=$1'
+      await assert.rejects(db.query(sql, [proposed.actionId]), denied)
+      const client = await db.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))', [`mikka-deletion-scope:${randomUUID()}`])
+        await assert.rejects(client.query(sql, [proposed.actionId]), denied)
+        await client.query('ROLLBACK')
+        await db.query("UPDATE account_deletion_jobs SET stage='completed' WHERE id=$1", [job])
+        await client.query('BEGIN')
+        await client.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))', [`mikka-deletion-scope:${job}`])
+        await assert.rejects(client.query(sql, [proposed.actionId]), denied)
+      } finally { await client.query('ROLLBACK'); client.release() }
       assert.equal((await db.query('SELECT count(*)::int AS n FROM operation_ledger WHERE "ownerId"=$1', [owner])).rows[0].n, 2)
       assert.equal(executions, 1, 'deletion rejection never retries an external action')
     })

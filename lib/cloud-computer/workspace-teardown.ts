@@ -1,5 +1,5 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { cleanupErrorIdentifier } from '@/lib/account/cleanup-result'
@@ -16,6 +16,7 @@ export type KillSandbox = (ownerId: string, sandboxId: string) => Promise<string
 export const teardownKill: KillSandbox = (ownerId, sandboxId) => threadMachineProvider.kill(sandboxId, ownerId, { teardown: true })
 
 interface Pending { sandboxId: string; ownerId: string; attempts?: number }
+type TeardownOptions = { exceptOwner?: string; kill?: KillSandbox }
 
 /** A kill that keeps failing waits longer each time: 1, 2, 4 … minutes, at most 6 hours. */
 const NEXT_ATTEMPT_SQL = `now() + least(interval '1 minute' * power(2, least(attempts, 20)), interval '6 hours')`
@@ -26,7 +27,7 @@ const NEXT_ATTEMPT_SQL = `now() + least(interval '1 minute' * power(2, least(att
  * provider text: it could carry a key or account detail) and is logged, so a
  * kill that cannot go through is seen, not retried in silence. Never throws.
  */
-async function attempt(database: Pick<Pool, 'query'>, kill: KillSandbox, row: Pending) {
+async function attempt(database: Pick<PoolClient, 'query'>, kill: KillSandbox, row: Pending) {
   let keyId: string | void = undefined
   try { keyId = await kill(row.ownerId, row.sandboxId) }
   catch (error) {
@@ -55,10 +56,8 @@ async function attempt(database: Pick<Pool, 'query'>, kill: KillSandbox, row: Pe
  * (retrySandboxKills). `exceptOwner` skips machines an earlier step already
  * cleaned up for that person (lib/account/runtime-cleanup.ts).
  */
-export async function teardownWorkspaceMachines(database: Pool, workspaceId: string, options: { exceptOwner?: string; kill?: KillSandbox } = {}) {
-  const except = options.exceptOwner ?? null
-  const client = await database.connect()
-  let pending: Pending[]
+async function prepareWorkspaceMachineTeardown(client: PoolClient, workspaceId: string, exceptOwner?: string) {
+  const except = exceptOwner ?? null
   try {
     await client.query('BEGIN')
     const threads = (await client.query<{ runId: string; ownerId: string; sandboxId: string | null; deviceId: string | null }>(
@@ -72,14 +71,32 @@ export async function teardownWorkspaceMachines(database: Pool, workspaceId: str
     // device_tokens are keyed by boundWorkspaceId, not "workspaceId": deleting the workspace's rows would leave them valid.
     await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=ANY($1::uuid[])', [devices])
     await client.query('UPDATE devices SET "removedAt"=COALESCE("removedAt",now()) WHERE id=ANY($1::uuid[]) AND kind=\'cloud\'', [devices])
-    pending = machines.flatMap(row => row.sandboxId ? [{ sandboxId: row.sandboxId, ownerId: row.ownerId }] : [])
+    const pending = machines.flatMap(row => row.sandboxId ? [{ sandboxId: row.sandboxId, ownerId: row.ownerId }] : [])
     if (pending.length) await client.query(`INSERT INTO sandbox_kill_retries ("sandboxId","ownerId") SELECT * FROM unnest($1::text[],$2::text[]) ON CONFLICT ("sandboxId") DO NOTHING`,
       [pending.map(row => row.sandboxId), pending.map(row => row.ownerId)])
     if (pending.length) armDueTimerAfterCommit(client, 'run-recovery')
     await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
-  const killed = await Promise.all(pending.map(row => attempt(database, options.kill ?? teardownKill, row)))
+    return pending
+  } catch (error) { await client.query('ROLLBACK'); throw error }
+}
+
+async function attemptWorkspaceSandboxKills(database: Pick<PoolClient, 'query'>, pending: Pending[], kill: KillSandbox) {
+  const killed = await Promise.all(pending.map(row => attempt(database, kill, row)))
   return { killed: killed.filter(Boolean).length, pending: killed.filter(done => !done).length }
+}
+
+export async function teardownWorkspaceMachines(database: Pool, workspaceId: string, options: TeardownOptions = {}) {
+  const client = await database.connect()
+  let pending: Pending[]
+  try { pending = await prepareWorkspaceMachineTeardown(client, workspaceId, options.exceptOwner) }
+  finally { client.release() }
+  return attemptWorkspaceSandboxKills(database, pending, options.kill ?? teardownKill)
+}
+
+/** The deletion job retains ownership of its locked session throughout teardown. */
+export async function teardownWorkspaceMachinesWithClient(client: PoolClient, workspaceId: string, options: TeardownOptions = {}) {
+  const pending = await prepareWorkspaceMachineTeardown(client, workspaceId, options.exceptOwner)
+  return attemptWorkspaceSandboxKills(client, pending, options.kill ?? teardownKill)
 }
 
 /**

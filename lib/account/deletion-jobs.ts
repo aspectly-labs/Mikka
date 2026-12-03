@@ -236,11 +236,13 @@ export async function resumeAccountDeletion(id: string, options: AccountDeletion
           await client.query('UPDATE account_deletion_jobs SET stage=\'main_deleted\',plan=$4,"pendingObjects"=$2,"storageNotBefore"=$3,"blockedReasons"=\'[]\',"updatedAt"=now() WHERE id=$1',
             [id, JSON.stringify(objects.keys), notBefore, JSON.stringify(retained)])
           assertHeld()
+          await client.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))', [`mikka-deletion-scope:${id}`])
           await deleteMainAccountData(client, job.subjectUserId, retained)
           return retained
         })
         assertHeld()
         // Workspace row locks remain held across the main commit; this is explicitly two commits.
+        await workspaceClient.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))', [`mikka-deletion-scope:${id}`])
         await deleteWorkspaceData(drizzle(workspaceClient), job.subjectUserId, job.subjectEmailHash, retained, removedOrgIds)
         assertHeld()
       })
@@ -259,6 +261,7 @@ export async function resumeAccountDeletion(id: string, options: AccountDeletion
         assertHeld()
         await guard(client, job.subjectUserId, id, job.requestedAt)
         const retained = await freezeProjectRetention(drizzle(client), job.subjectUserId, job.plan!)
+        await client.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))', [`mikka-deletion-scope:${id}`])
         await deleteWorkspaceData(drizzle(client), job.subjectUserId, job.subjectEmailHash, retained, removedOrganizationIds)
         assertHeld()
         return retained

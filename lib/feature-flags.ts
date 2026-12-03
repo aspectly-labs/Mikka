@@ -67,7 +67,14 @@ export interface ReleaseFlagDefinition {
  * 100% delete the entry, the flag and the dead branch.
  * scripts/feature-flags-policy.mjs enforces the dates.
  */
-export const releaseFlags = {} as const satisfies Record<string, ReleaseFlagDefinition>
+export const releaseFlags = {
+  'mikka-workspace-deletion-journal': {
+    owner: 'workspace-governance',
+    description: 'Journal-backed workspace deletion production, enabled only after the consumer/resumer deployment is the rollback floor.',
+    added: '2026-11-30',
+    removeBy: '2027-01-29',
+  },
+} as const satisfies Record<string, ReleaseFlagDefinition>
 
 export type ReleaseFlag = keyof typeof releaseFlags
 

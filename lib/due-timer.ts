@@ -33,8 +33,9 @@ export const dueJobs: Record<DueKind, DueJob> = {
   },
   'account-deletions': {
     run: async () => {
-      const [{ sweepAccountDeletions }, { cleanupChatFiles }] = await Promise.all([import('./account/deletion-jobs'), import('./chat-attachments/store')])
+      const [{ sweepAccountDeletions }, { cleanupChatFiles }, { sweepWorkspaceDeletions }] = await Promise.all([import('./account/deletion-jobs'), import('./chat-attachments/store'), import('./workspace-admin/general')])
       await sweepAccountDeletions()
+      await sweepWorkspaceDeletions()
       await cleanupChatFiles()
       return accountDeletionsNextDue()
     },

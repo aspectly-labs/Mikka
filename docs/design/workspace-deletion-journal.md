@@ -73,13 +73,33 @@ session lock、失锁检测、条件更新和单调阶段转换。请求身份�
 
 ## 发布与回滚
 
-扩展迁移只创建表和索引，不修改旧表、历史 SQL、旧删除记录或已有触发器。目标是
-`MIKKA_DATABASE_URL`；主库与工作区库分离时不要求跨库外键，同库测试也适用。
+本行为 PR 的默认部署形态是 **consumer/floor 先行**：迁移、恢复器、既有
+`account-deletions` 与 `reconcile` 通道、写入 fence 和终态清理都会生效，但
+`deleteWorkspaceData` 的生产者默认关闭并继续执行合并前的直接删除路径。唯一激活点是既有
+PostHog release flag `mikka-workspace-deletion-journal`；不新增第二套调度、配置或 flag
+系统。flag 只决定是否创建新 journal，不决定是否消费：任何已经存在的非终态 journal
+都会在 flag 关闭时继续由恢复器完成，因此可以单独验证 consumer 的代码行为。
+这不证明该构建已经部署为正式回滚地板，也不证明发布器强制执行删除 journal 的最低
+consumer 版本；这两项需要发布所有者的不可变制品及部署门禁证据，缺失时标为未验。
 
-先发布并验证这一保留规则，再发布完整行为 PR。启用生产者之前，须核实所有可能调用
-工作区清理的在役 API 与固定旧部署的删除任务都支持保留本表，按既有流程迁移或排空
-旧执行者。产生任务后，回滚基线必须仍包含该保留规则；更老的清理器会把 journal
-当成普通租户行删除，不能拿它作为安全回滚目标。代码回滚不撤销扩展迁移。
+推荐顺序：
+
+1. 部署本 PR 时保持 flag 关闭。验证 service/action、cron、reconcile、split 与 shared
+   PostgreSQL 17 后，由发布所有者登记并验证该不可变构建作为最低回滚地板。
+2. owner 在 PostHog 中显式把 `mikka-workspace-deletion-journal` 打开为**全局 boolean true**，
+   不按人/百分比灰度。这是操作纪律，不是完整性前提：per-user 求值和最长 5 分钟缓存仍可能
+   在切换窗口形成 mixed producers。安全性不依赖消灭该窗口——legacy 先提交时 prepare 在
+   freeze lock 下重新核验 workspace authority，stale journal 取消而不伪造空 scope/zero receipt；
+   journal 先 prepare 时 INSERT/UPDATE/DELETE fence 会让 legacy/direct writer 失败关闭。
+   激活后的新删除请求先写 `requested` journal，再进入同一恢复路径。
+3. 一旦环境可能已有非终态 journal，不得回滚到不包含本恢复器的构建。旧二进制不会仅因
+   未知 journal 行崩溃或主动扩大删除；在保留规则存在时它只是忽略这些行，但也无法完成
+   journal。已提交的写入 barrier 同时拦 INSERT/UPDATE/DELETE，会让旧二进制在 frozen scope
+   上失败关闭；只有持有匹配 job 的物理后端清理能力的事务能执行内部拆除。紧急回滚必须先关闭 flag、
+   让非终态 journal drain 到终态；若必须应急回退，随后只能向前修复/重新升级到含
+   consumer 的构建，由 resumer 接管未完成行。
+4. 代码回滚不撤销任何已执行迁移。100% 激活并稳定后，按 `lib/feature-flags.ts` 的
+   release-flag 生命周期删除 flag、legacy direct-delete 分支和本条目，而不是长期保留双路径。
 
 ## 验证范围
 

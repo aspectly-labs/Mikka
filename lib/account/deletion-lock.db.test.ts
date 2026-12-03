@@ -66,6 +66,7 @@ test('the custody child loses its narrow PostgreSQL permission when the deletion
   await assert.rejects(child.query(hide,[connection]), {code:'55000'})
   await lease.client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', ['mikka-account-byos-cleanup:' + job + ':' + grant])
   await assert.rejects(child.query('UPDATE byos_connections SET paused=true WHERE id=$1',[connection]), {code:'55000'})
+  await assert.rejects(child.query('DELETE FROM byos_connections WHERE id=$1',[connection]), {code:'55000'}, 'the custody acknowledgement grant never authorizes DELETE')
   assert.equal((await child.query(hide,[connection])).rowCount, 1)
   const {rows:[backend]} = await lease.client.query('SELECT pg_backend_pid() AS pid')
   assert.equal((await main.query('SELECT pg_terminate_backend($1::integer,5000) AS terminated', [backend.pid])).rows[0].terminated, true)

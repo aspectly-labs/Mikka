@@ -20,6 +20,7 @@ stub('../../../../lib/coordinator/wake.ts', { retryCoordinatorWakes: async () =>
 stub('../../../../lib/schedules/runtime.ts', { sweepSchedules: async () => { ran.push('schedules'); return { executed: 1 } } })
 stub('../../../../lib/run-recovery.ts', { recoverRuns: async (groupTurns: (work: () => Promise<unknown>) => unknown) => { ran.push('recovery'); groupTurns(async () => {}); return { owners: 1, ...(recoveryFailedSweeps.length ? { failedSweeps: recoveryFailedSweeps } : {}) } } })
 stub('../../../../lib/account/deletion-jobs.ts', { sweepAccountDeletions: async () => { ran.push('deletions'); return { scanned: 1, completed: 1, pending: 0 } } })
+stub('../../../../lib/workspace-admin/general.ts', { sweepWorkspaceDeletions: async () => { ran.push('workspaceDeletions'); return { scanned: 1, completed: 1, pending: 0, expired: 0 } } })
 stub('../../../../lib/artifacts/retirement.ts', { sweepArtifactRetirements: async () => { ran.push('artifactRetirements'); return { scanned: 1, removed: 1 } } })
 stub('../../../../lib/chat-attachments/store.ts', { cleanupChatFiles: async () => { ran.push('files'); return { retired: 0 } } })
 stub('../../../../lib/workspace-db.ts', { workspacePool: {} })
@@ -65,7 +66,7 @@ test('each job with lost work runs, and its due timer is re-armed', async () => 
   ran.length = 0
   due = { ...idle, deletions: true }
   await call()
-  assert.deepEqual(ran, ['check', 'deletions', 'files', 'arm:account-deletions'])
+  assert.deepEqual(ran, ['check', 'deletions', 'workspaceDeletions', 'files', 'arm:account-deletions'])
   ran.length = 0
   due = { ...idle, audit: true }
   await call()

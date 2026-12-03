@@ -100,8 +100,8 @@ const handleGET = defineRoute(
       }
       if (due.deletions) {
         const deletionCounts = await runDomain('deletions', 'account-deletions', async () => {
-          const [{ sweepAccountDeletions }, { cleanupChatFiles }] = await Promise.all([import('@/lib/account/deletion-jobs'), import('@/lib/chat-attachments/store')])
-          return { ...await sweepAccountDeletions(), attachments: await cleanupChatFiles() }
+          const [{ sweepAccountDeletions }, { cleanupChatFiles }, { sweepWorkspaceDeletions }] = await Promise.all([import('@/lib/account/deletion-jobs'), import('@/lib/chat-attachments/store'), import('@/lib/workspace-admin/general')])
+          return { ...await sweepAccountDeletions(), workspace: await sweepWorkspaceDeletions(), attachments: await cleanupChatFiles() }
         })
         if (deletionCounts !== undefined) counts.deletionCounts = deletionCounts
       }

@@ -733,7 +733,7 @@
         "GET"
       ],
       "maxDuration": 60,
-      "sourceHash": "16a8b0b507b50981559e9057e30d062abf97871d91649c1f080aad5c1b833b69"
+      "sourceHash": "cd4b34b8f5e42e1381caa52d1d0d12b05122691975dbaca392d49eb8ed516917"
     },
     {
       "path": "/mikka/api/cron/audit-retention",
@@ -803,7 +803,7 @@
         "GET"
       ],
       "maxDuration": 300,
-      "sourceHash": "d4d302ec48a2afd9de051a516d38172f3deae1d6f3ba8c08b2fba4748a5e30ac"
+      "sourceHash": "6bf65c4d95d1851c0cb94eed805d53dccfbd3c4c32fc81d36d2e09a50d2685f5"
     },
     {
       "path": "/mikka/api/cron/run-recovery",

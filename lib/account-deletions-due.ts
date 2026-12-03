@@ -31,7 +31,9 @@ export const ACCOUNT_DELETIONS_DUE_SQL = `SELECT min(CASE WHEN "blockedReasons" 
       coalesce("uploadExpiresAt" + interval '1 millisecond', '-infinity'))) FROM chat_attachments WHERE "usedAt" IS NULL AND ${availableDraft}
   UNION ALL SELECT min("uploadExpiresAt") + interval '1 millisecond' FROM chat_attachments WHERE "uploadKey" IS NOT NULL AND ${availableDraft}
   UNION ALL SELECT min("notBefore") FROM chat_attachment_retirements WHERE ${availableRetirement}
-  UNION ALL SELECT min(${TASK_INLINE_FILE_EXPIRY_SQL}) FROM task_attachments WHERE placement='inline' AND "unreferencedAt" IS NOT NULL`
+  UNION ALL SELECT min(${TASK_INLINE_FILE_EXPIRY_SQL}) FROM task_attachments WHERE placement='inline' AND "unreferencedAt" IS NOT NULL
+  UNION ALL SELECT min("nextAttemptAt") FROM workspace_deletion_jobs WHERE stage NOT IN ('completed','cancelled')
+  UNION ALL SELECT min("retentionUntil") FROM workspace_deletion_jobs WHERE stage IN ('completed','cancelled')`
 
 /** The earliest account-deletion work due (epoch ms, rounded up from PostgreSQL microseconds), or null. */
 export async function nextAccountDeletionsDue(pool: Pick<Pool, 'query'>): Promise<number | null> {
