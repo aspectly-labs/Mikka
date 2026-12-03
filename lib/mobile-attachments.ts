@@ -5,7 +5,7 @@ import { enterpriseWorkspaceAllowed } from '@/lib/enterprise/access'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import {
   authorizeFileScope,
-  chatFileDownloadUrl,
+  chatFileBrowserDownloadUrl,
   fileScope,
   type FileRow,
 } from '@/lib/chat-attachments/store'
@@ -33,7 +33,7 @@ const SELECT_COLUMNS =
   'id,"userId","botId","conversationId","runId",name,"mediaType",size,"storageKey","usedAt","createdAt"'
 
 async function toItem(row: StoredAttachmentRow, download: boolean): Promise<MobileAttachmentItem> {
-  const downloadUrl = await chatFileDownloadUrl(row, download)
+  const downloadUrl = await chatFileBrowserDownloadUrl(row, download)
   return {
     id: row.id,
     name: row.name,

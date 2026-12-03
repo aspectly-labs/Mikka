@@ -18,6 +18,12 @@ import {
 } from '@mikka/protocol/chat-attachments'
 import { boundedChatFileBytes, extractChatFile } from './extract'
 
+test('raster images have their own size limit before decoding', async () => {
+  await assert.rejects(extractChatFile('large.png', 'image/png', new Uint8Array(21 * 1024 * 1024)), {
+    code: 'imageTooLarge',
+  })
+})
+
 const id = '10000000-0000-4000-8000-000000000001'
 const file = { id, name: '中文需求说明 [最终版].md' }
 test('file references preserve original names, whitespace, repeated sends and attachment-only messages', () => {

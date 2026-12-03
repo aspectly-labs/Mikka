@@ -4,11 +4,13 @@ import type { PoolClient } from 'pg'
 import type { UserModelMessage } from 'ai'
 import {
   CHAT_FILE_CHUNK_BYTES,
-  CHAT_FILE_MAX_BYTES,
+  CHAT_FILE_BUFFERED_MAX_BYTES,
+  CHAT_FILE_UPLOAD_GRANT_SECONDS,
   CHAT_FILE_MAX_COUNT,
   CHAT_FILE_MAX_TEXT,
   chatFileContentDisposition,
   chatFileScopeSchema,
+  isChatInlineMediaType,
   isChatRasterImageMediaType,
   splitChatFiles,
   supportedChatFile,
@@ -21,13 +23,26 @@ import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { workspacePool } from '@/lib/workspace-db'
 import {
   artifactStorage,
+  canDirectUploadArtifactFromBrowser,
+  copyArtifactObject,
   deleteArtifactObject,
   getArtifactObjectStream,
+  headArtifactObject,
+  ObjectStorageReadError,
   putArtifactObject,
   presignArtifactGet,
+  presignArtifactPut,
 } from '@/lib/artifacts/storage'
+import { chatAttachmentStorageEtag } from './storage-version'
 import { readRunChain } from '@/lib/run-chain'
-import { boundedChatFileBytes, ChatFileError, extractChatFile } from './extract'
+import {
+  binaryChatFileMediaType,
+  boundedChatFileBytes,
+  ChatFileError,
+  checkChatFileSize,
+  extractChatFile,
+  needsChatFileExtraction,
+} from './extract'
 
 export interface FileRow extends ChatFile {
   userId: string
@@ -124,6 +139,7 @@ export async function beginChatFile(
   userId: string,
   scope: ChatFileScope,
   input: { name: string; size: number; mediaType: string },
+  allowDirect = true,
 ) {
   await authorizeFileScope(userId, scope)
   const name =
@@ -135,16 +151,20 @@ export async function beginChatFile(
       ?.trim() ?? ''
   if (!name || name.length > 255 || !supportedChatFile(name, input.mediaType))
     throw new ChatFileError('unsupported')
-  if (!Number.isSafeInteger(input.size) || input.size <= 0 || input.size > CHAT_FILE_MAX_BYTES)
-    throw new ChatFileError('tooLarge')
+  checkChatFileSize(name, input.mediaType, input.size)
   const count = await pool.query(
     `SELECT count(*)::int AS n FROM chat_attachments WHERE "userId"=$1 AND "usedAt" IS NULL AND "removedAt" IS NULL AND "createdAt">now()-interval '1 day'`,
     [userId],
   )
   if (count.rows[0].n >= 100) throw new ChatFileError('tooMany')
-  artifactStorage() // Fail before uploading if production storage is not configured.
+  const direct = artifactStorage() === 'r2' && allowDirect && canDirectUploadArtifactFromBrowser()
+  if (!direct && input.size > CHAT_FILE_BUFFERED_MAX_BYTES) throw new ChatFileError('tooLarge')
   const id = randomUUID()
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60_000)
+  const uploadKey = direct ? `chat-uploads/${userId}/${id}` : null
+  const expiresAt = new Date(Date.now() + (direct ? CHAT_FILE_UPLOAD_GRANT_SECONDS : 24 * 60 * 60) * 1000)
+  const grant = uploadKey
+    ? await presignArtifactPut(uploadKey, 'application/octet-stream', CHAT_FILE_UPLOAD_GRANT_SECONDS, input.size)
+    : null
   await pool.query(
     `INSERT INTO chat_attachments(id,"userId","botId","conversationId","runId",name,"mediaType",size,"uploadKey","uploadExpiresAt") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [
@@ -156,13 +176,13 @@ export async function beginChatFile(
       name,
       input.mediaType.slice(0, 100),
       input.size,
-      null,
+      uploadKey,
       expiresAt,
     ],
   )
-  // An unused upload is cleaned up a day later by the account-deletions due timer (#1371).
+  // The existing timer retires replayable staging keys once the grant expires.
   armDueTimerSoon('account-deletions')
-  return { id, chunkSize: CHAT_FILE_CHUNK_BYTES }
+  return grant ? { id, uploadUrl: grant.url, headers: grant.headers } : { id, chunkSize: CHAT_FILE_CHUNK_BYTES }
 }
 
 /** Same-origin parts stay below the platform's body limit; each accepted offset is immutable on retry. */
@@ -176,7 +196,7 @@ export async function uploadChatFilePart(
   if (
     !Number.isSafeInteger(part) ||
     part < 0 ||
-    part >= Math.ceil(CHAT_FILE_MAX_BYTES / CHAT_FILE_CHUNK_BYTES)
+    part >= Math.ceil(CHAT_FILE_BUFFERED_MAX_BYTES / CHAT_FILE_CHUNK_BYTES)
   )
     throw new ChatFileError('unreadable')
   const client = await pool.connect()
@@ -192,6 +212,7 @@ export async function uploadChatFilePart(
       !row ||
       row.removedAt ||
       row.state !== 'uploading' ||
+      row.uploadKey ||
       !row.uploadExpiresAt ||
       row.uploadExpiresAt.getTime() < Date.now()
     )
@@ -264,18 +285,27 @@ export async function completeChatFile(
       await client.query('COMMIT')
       return publicFile(row)
     }
-    const bytes =
-      inline ??
-      row.inlineData ??
-      (row.uploadKey
-        ? await boundedChatFileBytes(
-            await getArtifactObjectStream(row.uploadKey, AbortSignal.timeout(60_000)),
-            row.size,
-          )
-        : undefined)
-    if (!bytes || bytes.length !== row.size) throw new ChatFileError('unreadable')
-    const hash = createHash('sha256').update(bytes).digest('hex')
-    const key = artifactStorage() === 'r2' ? `chat-files/${userId}/${id}/${hash}` : null
+    const stagingKey = row.uploadKey
+    if (stagingKey && inline) throw new ChatFileError('unreadable')
+    const head = stagingKey ? await headArtifactObject(stagingKey) : null
+    if (stagingKey && (!head?.etag || head.size !== row.size)) {
+      if (head) await deleteArtifactObject(stagingKey, AbortSignal.timeout(10_000))
+      throw new ChatFileError('unreadable')
+    }
+    const copy = stagingKey && !needsChatFileExtraction(row.name, row.mediaType, row.size)
+    const bytes = copy ? null : stagingKey
+      ? await boundedChatFileBytes(
+          await getArtifactObjectStream(stagingKey, AbortSignal.timeout(60_000), undefined, head!.etag!),
+          row.size,
+        )
+      : inline ?? row.inlineData
+    if (!copy && bytes?.length !== row.size) throw new ChatFileError('unreadable')
+    const hash = bytes ? createHash('sha256').update(bytes).digest('hex') : null
+    // Put and copy retries use the same owned key for the same content version.
+    const stagedVersion = head?.etag?.match(/^"([a-f0-9]{32})"$/)?.[1]
+    if (copy && !stagedVersion) throw new ChatFileError('unreadable')
+    const version = hash ?? `etag-${stagedVersion}`
+    const key = artifactStorage() === 'r2' ? `chat-files/${userId}/${id}/${version}` : null
     if (key !== row.storageKey) {
       // Keep the final object discoverable to the existing draft/account cleanup trigger,
       // including when the process disappears after PUT but before the ready row commits.
@@ -294,25 +324,37 @@ export async function completeChatFile(
       if (row.storageKey !== key) throw new ChatFileError('unavailable')
     }
     stage = 'extract'
-    const extracted = await extractChatFile(row.name, row.mediaType, bytes)
+    const extracted = bytes
+      ? await extractChatFile(row.name, row.mediaType, bytes)
+      : { mediaType: binaryChatFileMediaType(row.name), text: null }
     let { text } = extracted
     const { mediaType } = extracted
-    if (mediaType.startsWith('audio/')) {
+    if (bytes && mediaType.startsWith('audio/')) {
       stage = 'transcribe'
       const { transcribeChatAudio } = await import('./transcribe')
       text = await transcribeChatAudio(userId, workspaceId, bytes, client)
       if (text.length > CHAT_FILE_MAX_TEXT) throw new ChatFileError('tooLong')
     }
     stage = 'store'
-    if (key) await putArtifactObject(key, new Uint8Array(bytes), mediaType)
+    if (key && bytes) await putArtifactObject(key, new Uint8Array(bytes), mediaType)
+    if (copy && key) {
+      const copiedEtag = await copyArtifactObject(stagingKey, key, mediaType, head!.etag!, AbortSignal.timeout(60_000))
+      if (copiedEtag !== head!.etag) throw new ChatFileError('unreadable')
+    }
     stage = 'commit'
     await client.query(
       `UPDATE chat_attachments SET state='ready',sha256=$3,"storageKey"=$4,"inlineData"=$5,"textContent"=$6,"mediaType"=$7 WHERE id=$1 AND "userId"=$2`,
-      [id, userId, hash, key, key ? null : Buffer.from(bytes), text, mediaType],
+      [id, userId, hash, key, key || !bytes ? null : Buffer.from(bytes), text, mediaType],
     )
     await client.query('COMMIT')
+    // Retain the staging key in the row: a holder can PUT again until expiry.
+    if (stagingKey) await deleteArtifactObject(stagingKey, AbortSignal.timeout(10_000)).catch(() => {})
     return publicFile({ ...row, mediaType })
   } catch (error) {
+    if (error instanceof ObjectStorageReadError && (error.code === 404 || error.code === 412)) {
+      await client.query('ROLLBACK')
+      throw Object.assign(new ChatFileError('unreadable'), { cause: error })
+    }
     if (!(error instanceof ChatFileError)) {
       // Do not log file names, contents, database details or signed storage URLs.
       const diagnostic = error as { name?: unknown; code?: unknown; cause?: { code?: unknown }; message?: unknown }
@@ -349,17 +391,23 @@ export async function chatFileBytes(file: FileRow): Promise<Uint8Array> {
     file.inlineData ??
     (file.storageKey
       ? await boundedChatFileBytes(
-          await getArtifactObjectStream(file.storageKey, AbortSignal.timeout(60_000)),
+          await getArtifactObjectStream(file.storageKey, AbortSignal.timeout(60_000), undefined, chatAttachmentStorageEtag(file.storageKey)),
           file.size,
         )
       : null)
   if (
     !bytes ||
     bytes.length !== file.size ||
-    createHash('sha256').update(bytes).digest('hex') !== file.sha256
+    (file.sha256 !== null && createHash('sha256').update(bytes).digest('hex') !== file.sha256)
   )
     throw new ChatFileError('unreadable')
   return bytes
+}
+
+export async function chatFileDownloadBody(file: FileRow, signal: AbortSignal) {
+  return file.storageKey
+    ? getArtifactObjectStream(file.storageKey, signal, undefined, chatAttachmentStorageEtag(file.storageKey))
+    : new Uint8Array(await chatFileBytes(file))
 }
 export async function removeChatFile(userId: string, id: string, tokenWorkspaceId?: string) {
   const client = await pool.connect()
@@ -556,4 +604,9 @@ export async function chatFileDownloadUrl(
     file.mediaType,
     chatFileContentDisposition(file.name, file.mediaType, download),
   )
+}
+
+/** Non-inline browser downloads use the authenticated route with its security headers. */
+export function chatFileBrowserDownloadUrl(file: Pick<FileRow, 'storageKey' | 'mediaType' | 'name'>, download = true) {
+  return isChatInlineMediaType(file.mediaType) ? chatFileDownloadUrl(file, download) : null
 }

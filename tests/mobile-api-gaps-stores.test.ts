@@ -185,7 +185,7 @@ before(async () => {
   mock.module('@/lib/chat-attachments/store', {
     namedExports: {
       authorizeFileScope: async () => fileScopeWorkspace,
-      chatFileDownloadUrl: async () => 'https://r2.example.invalid/signed',
+      chatFileBrowserDownloadUrl: async () => 'https://r2.example.invalid/signed',
       fileScope: (row: { botId?: string | null; conversationId?: string | null; runId?: string | null }) =>
         row.botId
           ? { kind: 'bot', id: row.botId }
