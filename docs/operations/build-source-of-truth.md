@@ -85,6 +85,8 @@ only its selected files to Docker. Eve installs, compiles, and bundles from an
 isolated copy of its selected inputs. Non-code resources and explicitly declared
 packaging inputs are kept, along with shared modules imported from its entry
 points. An unrelated shared module can change without invalidating Eve's image.
+Web excludes the listed server-only attachment and Drive storage implementation files from its context.
+The release planner verifies their server-only import, which the browser bundler rejects if any renderer tries to include it.
 
 Before building, `service-plan` checks for a successful original service job
 and its unexpired artifact for each context. It reads the container manifest
