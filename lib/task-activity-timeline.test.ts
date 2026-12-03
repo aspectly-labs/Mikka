@@ -37,7 +37,7 @@ test('each sentence reads as Capy\'s English, actor first', () => {
   assert.equal(line({ kind: 'unassigned', assigneeName: 'Maya' }), 'Ada unassigned Maya')
   assert.equal(line({ kind: 'parent', targetId: 'task-2' }), 'Ada set the parent to CAP-13')
   assert.equal(line({ kind: 'parent', removed: true }), 'Ada removed the parent')
-  assert.equal(line({ kind: 'subtask', targetId: 'task-2' }), 'Ada added sub-issue CAP-13')
+  assert.equal(line({ kind: 'subtask', targetId: 'task-2' }), 'Ada added subtask CAP-13')
   assert.equal(line({ kind: 'relation', relation: 'blockedBy', targetId: 'task-2' }), 'Ada marked CAP-12 as blocked by CAP-13')
   assert.equal(line({ kind: 'relation', relation: 'related', targetId: 'task-2' }), 'Ada marked CAP-12 as related to CAP-13')
   assert.equal(line({ kind: 'relation', relation: 'related', targetId: 'task-2', removed: true }), 'Ada removed the relation to CAP-13')

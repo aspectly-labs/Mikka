@@ -67,8 +67,8 @@ export function extractActionErrorCodes(source) {
  * Agent never dispatches, so 「{agent} 派出」 fails too.
  */
 const THREAD_OWNER = {
-  'zh-CN': [/所属\s*Bot/i, /(?:Bot|Coordinator|\{(?:agent|bot|botName)\})\s*的线程/i, /它们的线程/, /\{agent\}\s*派出/],
-  en: [/\bbots?(?:['’]s?)?\s+threads?\b/i, /\{(?:agent|bot|botName)\}(?:['’]s)?\s+threads?\b/, /\bbots?\b[^.]*\btheir threads\b/i, /\{agent\}\s+dispatched|dispatched by \{agent\}/i],
+  'zh-CN': [/所属\s*Bot/i, /(?:Bot|Coordinator|\{(?:agent|bot|botName)\})\s*的[^，。]{0,6}线程/i, /它们的线程/, /\{agent\}\s*派出/],
+  en: [/\bbots?(?:['’]s?)?\s+threads?\b/i, /\{(?:agent|bot|botName)\}(?:['’]s)?\s+threads?\b/, /\bbots?\b[^.]*\btheir threads\b/i, /\bthreads?\s+of\s+(?:this\s+)?bot\b/i, /\{agent\}\s+dispatched|dispatched by \{agent\}/i],
 }
 
 export function findThreadOwnership(messages) {
@@ -93,6 +93,20 @@ export function findBannedThreadWords(messages) {
     if (typeof value !== 'string') continue
     if (/执行线程|运行链/.test(value)) problems.push(`zh-CN: "${key}" says 执行线程 or 运行链 ("${value}"); a thread is 线程`)
     if (/对话(?!框)/.test(value)) problems.push(`zh-CN: "${key}" says 对话 ("${value}"); a thread or chat is 线程 (对话框 only for a dialog box)`)
+  }
+  return problems
+}
+
+/**
+ * Tier-1 glossary bans (docs/design/glossary.md): tenant workspace is 「工作区」 (never 「工作空间」),
+ * and pull request is 「PR」 outside search `*.keywords`.
+ */
+export function findBannedGlossaryWords(messages) {
+  const problems = []
+  for (const [key, value] of flattenMessages(messages['zh-CN'] ?? {})) {
+    if (typeof value !== 'string') continue
+    if (/工作空间/.test(value)) problems.push(`zh-CN: "${key}" says 工作空间 ("${value}"); use 工作区`)
+    if (!key.endsWith('.keywords') && /拉取请求/.test(value)) problems.push(`zh-CN: "${key}" says 拉取请求 ("${value}"); use PR`)
   }
   return problems
 }
@@ -414,6 +428,7 @@ export function checkRepository() {
   problems.push(...compareMessages(messages))
   problems.push(...findThreadOwnership(messages))
   problems.push(...findBannedThreadWords(messages))
+  problems.push(...findBannedGlossaryWords(messages))
   const businessBaselineFile = path.join(ROOT, I18N_BUSINESS_LITERALS_BASELINE_PATH)
   problems.push(...findBusinessLiteralsInMessages(messages, fs.existsSync(businessBaselineFile) ? { baselinePath: businessBaselineFile } : {}))
   const codeFile = path.join(ROOT, 'lib/action-result.ts')
