@@ -17,7 +17,7 @@ import {
 import { db, pool } from '@/lib/db'
 import { agentRuns } from '@/lib/db/schema'
 import { LARGE_CHAT_ATTACHMENT_BYTES } from '@/lib/billing/resource-plan'
-import { readStoragePolicy } from '@/lib/workspace-storage/quota'
+import { readStoragePolicy } from '@/lib/workspace-storage/policy'
 import { workspaceListChanged } from '@/lib/live/lists'
 import { chatStorageCleanupOwner } from '@/lib/account-deletions-due'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
