@@ -4322,7 +4322,7 @@
         "notFound": "没有找到",
         "factoryInvalid": "参数不对",
         "factoryNotFound": "没有找到 Factory 任务",
-        "factoryQuestionClosed": "提问已关闭",
+        "factoryQuestionClosed": "问题已关闭",
         "timeout": "超时"
       },
       "thinking": "思考中",
@@ -4419,10 +4419,10 @@
       "runPaused": "订阅额度用完，已暂停",
       "other": "有一条新动态",
       "runDeviceBack": "设备已上线，即将开始",
-      "aSchedule": "一个定时任务",
-      "aTask": "一个任务",
+      "aSchedule": "定时任务",
+      "aTask": "任务",
       "issueCommented": "{name} 发表了评论",
-      "anAgent": "一个 Agent",
+      "anAgent": "Agent",
       "artifactTitled": "交来了「{title}」",
       "runSwitched": "订阅额度用完，改用 API Key 继续",
       "scheduleEnded": {
@@ -4432,7 +4432,7 @@
         "cancelled": "已取消",
         "succeeded": "已执行"
       },
-      "aThread": "一个线程",
+      "aThread": "线程",
       "issueMentionedSomeone": "提到了这个 Bot",
       "scheduleDue": "到点了",
       "runQuestion": "在等你回答",
@@ -4533,7 +4533,7 @@
     "sendRateLimited": "请求过于频繁，稍后重试。",
     "contextKeepRecent": "折叠后保留的近文",
     "waitingQuestions": "{count, plural, other {# 个任务在等你回答}}",
-    "placeholder": "让 Coordinator 开始处理一个 issue…",
+    "placeholder": "派发任务给 Coordinator…",
     "sendUpdateRequired": "请刷新客户端后重试。消息已保存在这里。",
     "loadError": "线程加载失败。",
     "contextEstimated": "按存储文本估算，非模型实际 token 计数",
@@ -6505,18 +6505,18 @@
       },
       "effortDefault": "按模型默认",
       "missing": {
-        "title": "写上名称才能保存",
+        "title": "需填写名称",
         "interval": "间隔要在 1 分钟到 1 年之间",
         "repository": "每个 GitHub 事件都要选仓库",
         "cron": "cron 表达式要有 5 段",
-        "agent": "选一个 Agent 才能保存",
-        "team": "选一个 Linear 团队",
-        "channel": "选一个 Slack 频道",
-        "prompt": "写上要它做什么才能保存",
-        "thread": "选一个线程才能保存",
+        "agent": "需选择执行 Agent",
+        "team": "需选择 Linear 团队",
+        "channel": "需选择 Slack 频道",
+        "prompt": "需填写执行内容",
+        "thread": "需选择目标线程",
         "slackAuthors": "每个事件最多可填写 20 个有效的 Slack 成员 ID",
         "time": "这个时间不存在或格式不对",
-        "fold": "选较早或较晚后才能保存"
+        "fold": "需选择较早或较晚"
       },
       "duplicatedPaused": "已复制并暂停。已清除：{fields}",
       "linear": {
@@ -6810,7 +6810,7 @@
     "filterCreator": "我创建的",
     "templates": {
       "slackQuestion": {
-        "title": "回答 Slack 里的提问",
+        "title": "回答 Slack 问题",
         "prompt": "回答这条 Slack 消息里的问题，必要时查代码和文档，答案要简短。"
       },
       "prReview": {
@@ -6898,7 +6898,7 @@
       "weeklyDeps": "每周开一次依赖升级 PR",
       "prReview": "每个新 PR 先审一遍",
       "linearTriage": "给新的 Linear 议题定优先级并分给合适的人",
-      "slackQuestion": "根据代码和文档回答 Slack 里的提问"
+      "slackQuestion": "根据代码和文档回答 Slack 问题"
     },
     "groupStatus": "状态",
     "displayMenu": "显示",
@@ -7698,7 +7698,7 @@
   "Nav": {
     "workspaceLoadFailed": "读取工作区失败",
     "botMenu": {
-      "noFilterMatches": "没有符合筛选「{filters}」的结果",
+      "noFilterMatches": "无匹配「{filters}」的线程",
       "noMatchesFor": "没有与「{query}」匹配的结果",
       "clearNamedFilters": "清除筛选：{filters}",
       "moveTo": "移到",
@@ -7736,7 +7736,7 @@
       "searchThreads": "搜索线程",
       "groupNone": "无",
       "groupUnread": "未读",
-      "pinLimit": "置顶已满，先取消一个置顶。",
+      "pinLimit": "已达置顶上限，请先取消一项",
       "unfollow": "取消订阅",
       "groupWorking": "正在工作",
       "filters": "筛选",
@@ -9087,7 +9087,7 @@
       "common": "常用",
       "related": "相关",
       "terminals": "终端",
-      "crew": "Crew"
+      "crew": "子线程"
     },
     "toolKinds": {
       "failed": "{failed} 个失败",
@@ -9162,7 +9162,7 @@
     "answerOwn": "其他回答…",
     "toolsFailed": "用了 {count} 个工具 · {failed} 个失败",
     "upload": "上传文件",
-    "placeholder": "想让它做什么？",
+    "placeholder": "输入任务或消息，/ 调用命令…",
     "markRead": "标为已读",
     "answeredBelow": "回答在下面",
     "add": "添加",
@@ -10785,7 +10785,7 @@
     "selectElement": "选择元素",
     "download": "下载",
     "copyLink": "复制链接",
-    "loadError": "成果无法打开",
+    "loadError": "无法打开 Artifact",
     "kindPage": "网页",
     "quoteLabel": "引用：{text}",
     "shareRecheckFailed": "分享状态还没确认，请稍后再查一次。",
@@ -11616,7 +11616,7 @@
   "HostedShell": {
     "tools": "工具",
     "closeTab": "关闭此标签页",
-    "collapseWorkArea": "收起工作区",
+    "collapseWorkArea": "收起右栏",
     "searchOrUrl": "搜索或输入网址",
     "suggested": "推荐",
     "closeNamedTab": "关闭 {name}",
@@ -11624,7 +11624,7 @@
     "noSuggestions": "暂时没有推荐",
     "newTab": "新标签页",
     "closeFollowingTabs": "关闭后面的标签页",
-    "expandWorkArea": "展开工作区",
+    "expandWorkArea": "展开右栏",
     "openTabs": "已打开的标签页",
     "moreFor": "{name} 的更多操作",
     "tabActions": "标签页操作",
@@ -11632,8 +11632,8 @@
     "relatedThreads": "相关线程",
     "closeOtherTabs": "关闭其他标签页",
     "sidebarNavigation": "侧栏导航",
-    "searchTabs": "搜索面板",
-    "noTabsFound": "没有找到标签。",
+    "searchTabs": "搜索标签页",
+    "noTabsFound": "未找到标签页",
     "nothingHere": "这里还没有内容",
     "search": "搜索",
     "searchShortcut": "搜索 ⌘K",
