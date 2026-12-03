@@ -9,6 +9,8 @@ import { requiresEveProductApproval } from './approval-bridge'
 import { snapshotMailboxTools } from '../personal-mailbox-capability'
 import type { EveScope } from './scope'
 import type { ProductCatalogueEntry } from './product-rpc'
+import { supportsWritePlanning } from '../operations/write-planning-model'
+import type { ProductCatalogueOperation } from './catalogue-operation'
 
 type Scope = EveScope
 type ExecutionBinding = { sessionId: string; turnId: string; executionId?: string | null }
@@ -27,20 +29,30 @@ export const describeProductTools = (tools: ToolSet): Promise<ProductCatalogueEn
 )
 
 /** Native discovery uses the Bot's business policy; actions resolve their own execution. */
-export async function productCatalogue(scope: Scope, binding: Pick<ExecutionBinding, 'sessionId' | 'turnId'>,
+export function productCatalogue(scope: Scope, binding: Pick<ExecutionBinding, 'sessionId' | 'turnId'>,
   policy: Pick<DefinitionSnapshot, 'definition' | 'effectiveTools'> | null, runtime: HostedRuntimeSnapshot,
   request: { sourceEventId?: string; scheduledRead: ScheduledRead | null }): Promise<ProductCatalogueEntry[]> {
+  return describeNativeCatalogue(scope, binding, policy ? {
+    effectiveTools: policy.effectiveTools,
+    mailboxTools: snapshotMailboxTools(policy),
+  } : null, runtime, supportsWritePlanning(runtime), request)
+}
+
+type CataloguePolicy = ProductCatalogueOperation['policy']
+
+async function describeNativeCatalogue(scope: Scope, binding: Pick<ExecutionBinding, 'sessionId' | 'turnId'>,
+  policy: CataloguePolicy, runtime: HostedRuntimeSnapshot, writePlanning: boolean,
+  { scheduledRead, sourceEventId }: { sourceEventId?: string; scheduledRead: ScheduledRead | null }): Promise<ProductCatalogueEntry[]> {
   return asProductPrincipal(scope, async () => {
     const steps = await import('../../workflows/coordinator/steps')
     const { coordinatorTools, coordinatorWriteCatalogue, readCoordinatorSwitches } = await import('../../workflows/coordinator/tools')
-    const mailboxTools = snapshotMailboxTools(policy)
-    const { scheduledRead, sourceEventId } = request
+    const mailboxTools = policy?.mailboxTools ?? []
     const tools = coordinatorTools(scope.ownerId, scope.botId,
       scheduledRead ? { scheduledRead: { botId: scope.botId, occurrence: scheduledRead } } : undefined, {
         policy: policy ?? undefined, runtime, sourceEventId, switches: readCoordinatorSwitches(),
         coordinator: await steps.isCoordinatorChat(scope.ownerId, scope.botId),
         computerEnabled: !scheduledRead && await steps.computerToolsEnabled(),
-        writeEnabled: Boolean(policy) && !scheduledRead && await steps.personalWriteToolsEnabled(),
+        writeEnabled: Boolean(policy) && writePlanning && !scheduledRead && await steps.personalWriteToolsEnabled(),
         mailboxEnabled: !scheduledRead && mailboxTools.length > 0 && await steps.mailboxToolsEnabled(), mailboxTools,
         writeTools: { catalog: coordinatorWriteCatalogue, submit: async call => (await productRpc<{ output: unknown }>(scope, {
           ...binding, operation: 'execute', name: call.action, input: call.input, callId: call.toolCallId,
@@ -50,6 +62,16 @@ export async function productCatalogue(scope: Scope, binding: Pick<ExecutionBind
     return describeProductTools(Object.fromEntries(Object.entries(tools).filter(([name]) =>
       !['load_skill', 'read_personal_skill', 'list_personal_mcp_tools', 'call_personal_mcp_tool'].includes(name))))
   })
+}
+
+export async function readProductCatalogue(scope: Scope, input: ProductCatalogueOperation) {
+  const { sourceEventId } = await productSource(scope, input)
+  const scheduledRead = sourceEventId ? await (await import('./scheduled-read')).loadScheduledRead(scope, sourceEventId) : null
+  const runtime = { harness: input.runtime.harness, model: input.runtime.model }
+  const binding = { sessionId: input.sessionId, turnId: input.turnId }
+  const entries = await describeNativeCatalogue(scope, binding, input.policy, runtime,
+    input.runtime.managed && supportsWritePlanning(runtime), { sourceEventId, scheduledRead })
+  return { version: 1 as const, entries }
 }
 
 /** Actual native actions allocate the existing business execution before calling the app. */
@@ -80,14 +102,18 @@ async function productExecution(scope: Scope, input: ExecutionBinding): Promise<
   return agentKitStore.readExecution(await agentScope(scope.ownerId, scope.botId), input.executionId, `${input.sessionId}:${input.turnId}:0`)
 }
 
-export async function productContext(scope: Scope, binding: ExecutionBinding) {
-  const execution = await productExecution(scope, binding)
+async function productSource(scope: Scope, binding: Pick<ExecutionBinding, 'sessionId' | 'turnId'>) {
   const { pool } = await import('../db')
   const source = (await pool.query<{ source_event_id: string; id: string | null; payload: Record<string, unknown> }>(`SELECT t.source_event_id,e.id,e.payload FROM eve_turn_sources t
     LEFT JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=$3 AND e."botId"=$4
     WHERE t.session_id=$1 AND t.turn_id=$2`, [binding.sessionId, binding.turnId, scope.ownerId, scope.botId])).rows[0]
   if (source && !source.id) throw new Error('notFound')
-  const sourceEventId = source?.source_event_id
+  return { source, sourceEventId: source?.source_event_id }
+}
+
+export async function productContext(scope: Scope, binding: ExecutionBinding) {
+  const execution = await productExecution(scope, binding)
+  const { source, sourceEventId } = await productSource(scope, binding)
   const requestSource = source ? await (await import('./retry-source')).eveOriginalRequestSource(scope, source.source_event_id, source.payload) : undefined
   const taskEventId = requestSource ? await (await import('./retry-source')).eveTaskRequestSource(scope, requestSource.id, requestSource.payload) : undefined
   const scheduledRead = sourceEventId ? await (await import('./scheduled-read')).loadScheduledRead(scope, sourceEventId) : null
