@@ -30,7 +30,7 @@ mock.module(new URL('./product-rpc.ts', import.meta.url).href, { namedExports: {
     return { instructions: 'factory host instructions' }
   },
 } })
-mock.module(new URL('./product-definitions.ts', import.meta.url).href, { namedExports: {
+mock.module(new URL('./product-principal.ts', import.meta.url).href, { namedExports: {
   async asProductPrincipal(value: EveScope, work: () => Promise<unknown>) {
     principal = value
     try { return await work() } finally { principal = null }

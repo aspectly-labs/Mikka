@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { beforeEach, mock, test } from 'node:test'
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { z } from 'zod'
-import type { EveScope } from './scope'
+import { scopeAuth, type EveScope } from './scope'
 import type { DynamicModelContext } from 'eve'
 import type { HostedRuntimeSnapshot } from '../hosted-model-selection'
+import { productCatalogueOperation } from './catalogue-operation'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 
 const scope: EveScope = {
@@ -27,10 +29,6 @@ let leaseDenied = false, preparationEnabled = true, agentKitEnabled = true, sett
 let sourceReads = 0, leaseChecks = 0
 let latestRuntime: HostedRuntimeSnapshot = runtime
 
-mock.module(new URL('./scope.ts', import.meta.url).href, { namedExports: { scopeFromAuth: () => scope } })
-mock.module(new URL('./product-rpc.ts', import.meta.url).href, { namedExports: {
-  productRpc: async () => { throw new Error('Definition HTTP callbacks are forbidden') },
-} })
 mock.module(new URL('../acting-user.ts', import.meta.url).href, { namedExports: {
   async actAs(principal: unknown, work: () => Promise<unknown>) { principals.push(principal); return work() },
 } })
@@ -119,9 +117,9 @@ const { beginProductAction, productCatalogue, productContext, productTools, read
 const { turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
 const { default: nativeProductTools } = await import('../../apps/eve/agent/tools/product')
-const context = { session: { id: binding.sessionId, auth: { current: { attributes: scope } } }, turn: { id: binding.turnId } } as unknown as DynamicModelContext
+const context = { session: { id: binding.sessionId, auth: { current: scopeAuth(scope) } }, turn: { id: binding.turnId } } as unknown as DynamicModelContext
 
-beforeEach(() => {
+beforeEach(t => {
   reservations.length = reads.length = principals.length = toolOptions.length = allocationQueries.length = 0
   executionClosed = leaseDenied = false
   writesEnabled = settled = false
@@ -129,7 +127,26 @@ beforeEach(() => {
   latestRuntime = runtime
   source = undefined
   definitions = fetches = sourceReads = leaseChecks = 0
-  mock.method(globalThis, 'fetch', async () => { fetches++; throw new Error('Definition HTTP callbacks are forbidden') })
+  const testMock = 'mock' in t ? t.mock : mock
+  testMock.property(process, 'env', {
+    ...process.env,
+    MIKKA_EDITION: 'community',
+    MIKKA_API_INGRESS: '',
+    MIKKA_EVE_HOST: 'local',
+    MIKKA_APP_ORIGIN: 'https://mikka-installation.example.invalid',
+    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+  })
+  testMock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) => {
+    fetches++
+    const request = new Request(url, options)
+    assert.equal(request.url, 'https://mikka-installation.example.invalid/mikka/api/internal/eve/tools')
+    assert.match(request.headers.get('authorization') ?? '', /^Bearer mev_/)
+    const operation = productCatalogueOperation.parse(await request.json())
+    assert.equal(operation.runtime.model, turnModel.get()?.model)
+    assert.equal(operation.runtime.managed, turnModel.get()?.modelSelection === undefined)
+    assert.equal(operation.turnId, binding.turnId)
+    return Response.json(await readProductCatalogue(scope, operation))
+  })
 })
 
 test('native discovery reads business capabilities without allocating or reading action executions', async () => {
@@ -143,10 +160,10 @@ test('native discovery reads business capabilities without allocating or reading
     assert.deepEqual(Object.keys(await evaluate(context)), ['list_issues'])
     assert.equal(reservations.length, 0)
     assert.equal(reads.length, 0)
-    assert.equal(sourceReads, 0)
+    assert.equal(sourceReads, 2)
     assert.equal(leaseChecks, 0)
     assert.equal(definitions, 2)
-    assert.equal(fetches, 0)
+    assert.equal(fetches, 2)
   })
 })
 

@@ -25,7 +25,7 @@ export default defineHook({events:{
     if (originalSource) await pool.query(`INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) SELECT $1,$2,e.id FROM coordinator_events e WHERE e.id=$3 AND e."userId"=$4 AND e."botId"=$5 ON CONFLICT DO NOTHING`,[ctx.session.id,event.data.turnId,originalSource,scope.ownerId,scope.botId])
     const scheduled = originalSource ? await (await import('../../../../lib/eve/scheduled-read')).loadScheduledRead(scope,originalSource) : null
     turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line }))
-    const { asProductPrincipal } = await import('../../../../lib/eve/product-definitions')
+    const { asProductPrincipal } = await import('../../../../lib/eve/product-principal')
     await asProductPrincipal(scope, async () => {
       const [{ botRuntime }, { agentKitEnabled, agentKitStore, agentKitDefaults }] = await Promise.all([
         import('../../../../workflows/coordinator/agent-kit-steps'), import('../../../../lib/agent-kit/service'),
