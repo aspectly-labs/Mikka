@@ -6,6 +6,9 @@ import { createHash } from 'node:crypto'
 import { artifactStorage, getArtifactObjectStream, putArtifactObject } from '@/lib/artifacts/storage'
 import { DRIVE_MAX_FILE_BYTES } from './contract'
 import { DriveError } from './store'
+import { driveStorageKey } from './blob-key'
+
+export { driveStorageKey } from './blob-key'
 
 /**
  * Drive's blobs: the same object storage and the same sha256 convention the
@@ -25,22 +28,9 @@ import { DriveError } from './store'
  * person name another person's digest and read bytes they never stored.
  */
 
-export const DRIVE_STORAGE_PREFIX = 'drive/'
-
 /** sha256 of the bytes, as the manifest and the blob table both spell it. */
 export function driveSha256(bytes: Uint8Array<ArrayBuffer>): string {
   return createHash('sha256').update(bytes).digest('hex')
-}
-
-/**
- * A content-addressed key, scoped to its owner. The two hex characters after
- * the owner fan objects across prefixes, because a bucket listing or a
- * lifecycle rule works per prefix and one flat namespace is slow to operate.
- */
-export function driveStorageKey(ownerId: string, sha256: string): string {
-  // The owner is a user id, which is opaque text; encode it so a key can never
-  // grow a path separator or an empty segment out of it.
-  return `${DRIVE_STORAGE_PREFIX}${encodeURIComponent(ownerId)}/${sha256.slice(0, 2)}/${sha256}`
 }
 
 type SharedStorage = { workspaceId: string; projectId?: string }
