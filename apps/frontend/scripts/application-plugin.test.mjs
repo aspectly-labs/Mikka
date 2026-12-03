@@ -108,7 +108,7 @@ test('Vite uses the same existing Lightning CSS color space and neutral mixing a
   }
   assert.equal(await resolveTheme('--sidebar-primary', light), '#0060e2')
   assert.equal(await resolveTheme('--sidebar', light), '#f2f2f4')
-  assert.equal(await resolveTheme('--sidebar-primary', dark), '#5b9aff')
+  assert.equal(await resolveTheme('--sidebar-primary', dark), '#87b8ff')
   assert.equal(await resolveTheme('--sidebar', dark), '#0e0e10')
   // Cartesian mixing keeps the primary blue on the neutral sidebar ground.
   assert.match(await resolveTheme('--sidebar-primary-soft', light), /color-mix\(in oklab,\s*var\(--sidebar-primary\)\s*15%,\s*var\(--sidebar\)\)/)
