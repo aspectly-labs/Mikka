@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
@@ -89,6 +89,12 @@ test(
     }
 
     await t.test('the signed Eve attachment operation records custody once in the registered Bot chat', async (t) => {
+      t.mock.property(process, 'env', {
+        ...process.env,
+        BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+        MIKKA_API_INGRESS: '',
+        MIKKA_EVE_HOST: 'local',
+      })
       const [{ handleEveProductRequest }, { internalEveAuthorization }, { registerSession }] = await Promise.all([
         import('../eve/product-gateway'), import('../eve/auth'), import('../eve/scope'),
       ])
