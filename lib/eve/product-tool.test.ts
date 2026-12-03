@@ -115,7 +115,7 @@ test('actual review and execution bind the existing app contract only when invok
   const allocations: unknown[] = []
   const requests: ProductOperation[] = []
   let closed = false
-  mock.module(new URL('./product-definitions.ts', import.meta.url).href, { namedExports: {
+  mock.module(new URL('./product-execution.ts', import.meta.url).href, { namedExports: {
     async beginProductAction(actual: EveScope, current: typeof pendingBinding) {
       assert.deepEqual(actual, scope)
       assert.deepEqual(current, pendingBinding)
@@ -126,7 +126,7 @@ test('actual review and execution bind the existing app contract only when invok
   } })
   const rpc: typeof productRpc = async <T>(_scope: EveScope, request: ProductOperation) => {
     // The deployed app requires this ID and rechecks its running execution key.
-    assert.equal(request.executionId, binding.executionId)
+    assert.equal('executionId' in request ? request.executionId : undefined, binding.executionId)
     requests.push(request)
     return (request.operation === 'approval' ? { status: 'not-applicable' } : { output: 'sent' }) as T
   }
