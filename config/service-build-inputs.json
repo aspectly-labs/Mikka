@@ -101,6 +101,12 @@
       "paths": [
         "cloudflare/web/**"
       ],
+      "serverOnlyInputs": [
+        "lib/chat-attachments/upload.ts",
+        "lib/workspace-storage/quota.ts",
+        "lib/drive/blobs.ts",
+        "lib/drive/store.ts"
+      ],
       "entrypoints": [
         "apps/frontend/scripts/build.mjs",
         "apps/frontend/src/web/**",

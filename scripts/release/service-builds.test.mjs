@@ -40,6 +40,25 @@ async function fixture(t) {
   return { directory, put, git, inputs }
 }
 
+test('browser service digests omit explicit server-only storage modules and guard that boundary', async t => {
+  const { directory, put, git, inputs } = await fixture(t)
+  const storage = 'shared/storage.mjs'
+  inputs.services.web.serverOnlyInputs = [storage]
+  await put(storage, "import 'server-only'\nexport const quota = 1\n")
+  git(['add', storage])
+  const first = (await buildContexts({ directory, inputs })).services
+  assert.ok(first.api.files.includes(storage))
+  assert.ok(!first.web.files.includes(storage))
+  await put(storage, "import 'server-only'\nexport const quota = 2\n")
+  const second = (await buildContexts({ directory, inputs })).services
+  assert.equal(first.web.contextDigest, second.web.contextDigest)
+  assert.notEqual(first.api.contextDigest, second.api.contextDigest)
+  await put('web/index.mjs', "export { quota } from '../shared/storage.mjs'\n")
+  await assert.rejects(assertInputCoverage({ directory, inputs }), /Service build inputs omit imported files/)
+  await put(storage, 'export const quota = 3\n')
+  await assert.rejects(buildContexts({ directory, inputs }), /Excluded browser build input must import server-only/)
+})
+
 const runtime = { imports: [], lockfileVersion: '9.0', nodeMajor: 24, packages: [] }
 function plan(contexts = {}) {
   return { version: 1, sourceCommit: firstSource, overlayCommit: firstSource,

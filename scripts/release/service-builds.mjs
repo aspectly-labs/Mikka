@@ -40,7 +40,7 @@ function selectedFiles(inputs, service, files, { omitGroups = [] } = {}) {
     assert.ok(Array.isArray(inputs.groups[group]), 'Unknown input group')
     return inputs.groups[group]
   }), ...definition.paths].map(pattern)
-  const exclude = inputs.exclude.map(pattern)
+  const exclude = [...inputs.exclude.map(pattern), ...(definition.serverOnlyInputs ?? []).map(pattern)]
   const required = (definition.requiredInputs ?? []).map(pattern)
   return files.filter(file => required.some(match => match.test(file))
     || (include.some(match => match.test(file)) && !exclude.some(match => match.test(file)))).sort()
@@ -75,6 +75,11 @@ export async function buildContexts({ directory = root, inputs, overlayCommit = 
   let resolveImport
   for (const name of serviceNames) {
     const definition = inputs.services[name]
+    const serverOnlyInputs = (definition.serverOnlyInputs ?? []).map(pattern)
+    for (const file of files.filter(file => serverOnlyInputs.some(match => match.test(file)))) {
+      const source = await readFile(join(directory, file), 'utf8')
+      assert.match(source, /^import ['"]server-only['"];?(?:\r?\n|$)/, 'Excluded browser build input must import server-only: ' + file)
+    }
     let selected = selectedFiles(inputs, name, files)
     const reachableGroups = definition.reachableGroups ?? []
     if (reachableGroups.length) {
