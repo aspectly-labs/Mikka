@@ -234,7 +234,7 @@ test(
           for (let sent = 0; sent < CHAT_FILE_MAX_BYTES; sent += chunk.length) yield chunk
         }
         await uploadDirect(archive, archiveBody())
-        await assert.rejects(uploadOperations.uploadChatFilePart(owner, archive.id, 0, data), { code: 'notFound' })
+        await assert.rejects(store.uploadChatFilePart(owner, archive.id, 0, data), { code: 'notFound' })
         const ready = await uploadOperations.completeChatFile(owner, archive.id)
         assert.equal(ready.mediaType, 'application/zip')
         assert.deepEqual(await uploadOperations.completeChatFile(owner, archive.id), ready)
@@ -399,23 +399,23 @@ test(
         )
         const first = Buffer.alloc(CHAT_FILE_CHUNK_BYTES, 65),
           last = Buffer.alloc(17, 66)
-        await assert.rejects(uploadOperations.uploadChatFilePart(owner, started.id, 1, last), { code: 'unreadable' })
-        await assert.rejects(uploadOperations.uploadChatFilePart(peer, started.id, 0, first), { code: 'notFound' })
-        assert.deepEqual(await uploadOperations.uploadChatFilePart(owner, started.id, 0, first), {
+        await assert.rejects(store.uploadChatFilePart(owner, started.id, 1, last), { code: 'unreadable' })
+        await assert.rejects(store.uploadChatFilePart(peer, started.id, 0, first), { code: 'notFound' })
+        assert.deepEqual(await store.uploadChatFilePart(owner, started.id, 0, first), {
           received: first.length,
         })
-        assert.deepEqual(await uploadOperations.uploadChatFilePart(owner, started.id, 0, first), {
+        assert.deepEqual(await store.uploadChatFilePart(owner, started.id, 0, first), {
           received: first.length,
         })
-        await assert.rejects(uploadOperations.uploadChatFilePart(owner, started.id, 0, Buffer.alloc(first.length, 67)), {
+        await assert.rejects(store.uploadChatFilePart(owner, started.id, 0, Buffer.alloc(first.length, 67)), {
           code: 'unreadable',
         })
-        assert.deepEqual(await uploadOperations.uploadChatFilePart(owner, started.id, 1, last), {
+        assert.deepEqual(await store.uploadChatFilePart(owner, started.id, 1, last), {
           received: first.length + last.length,
         })
         await assert.rejects(uploadOperations.completeChatFile(owner, started.id), { code: 'tooLong' })
         await store.removeChatFile(owner, started.id)
-        await assert.rejects(uploadOperations.uploadChatFilePart(owner, started.id, 1, last), { code: 'notFound' })
+        await assert.rejects(store.uploadChatFilePart(owner, started.id, 1, last), { code: 'notFound' })
       },
     )
     await t.test(

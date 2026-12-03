@@ -4,6 +4,8 @@ import type { PoolClient } from 'pg'
 import type { UserModelMessage } from 'ai'
 import { and, eq } from 'drizzle-orm'
 import {
+  CHAT_FILE_BUFFERED_MAX_BYTES,
+  CHAT_FILE_CHUNK_BYTES,
   CHAT_FILE_MAX_COUNT,
   CHAT_FILE_MAX_TEXT,
   chatFileContentDisposition,
@@ -24,9 +26,15 @@ import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { workspacePool } from '@/lib/workspace-db'
 import {
   artifactStorage,
+  canDirectUploadArtifactFromBrowser,
+  copyArtifactObject,
   deleteArtifactObject,
   getArtifactObjectStream,
+  headArtifactObject,
+  ObjectStorageReadError,
   presignArtifactGet,
+  presignArtifactPut,
+  putArtifactObject,
 } from '@/lib/artifacts/storage'
 import { chatAttachmentStorageEtag } from './storage-version'
 import { readRunChain } from '@/lib/run-chain'
@@ -34,6 +42,18 @@ import {
   boundedChatFileBytes,
   ChatFileError,
 } from './extract'
+
+export {
+  artifactStorage,
+  canDirectUploadArtifactFromBrowser,
+  copyArtifactObject,
+  deleteArtifactObject,
+  getArtifactObjectStream,
+  headArtifactObject,
+  ObjectStorageReadError,
+  presignArtifactPut,
+  putArtifactObject,
+}
 
 export interface FileRow extends ChatFile {
   userId: string
@@ -50,7 +70,7 @@ export interface FileRow extends ChatFile {
   uploadExpiresAt: Date | null
   removedAt: Date | null
 }
-export const chatFileColumns =
+const chatFileColumns =
   'id,"userId","botId","conversationId","runId",name,"mediaType",size,state,sha256,"storageKey","uploadKey","inlineData","textContent","usedAt","uploadExpiresAt","removedAt"'
 export const fileScope = (file: Pick<FileRow, 'botId' | 'conversationId' | 'runId'>): ChatFileScope =>
   file.botId
@@ -127,6 +147,145 @@ export async function authorizeFileScope(
   )
   if (!active.rowCount) throw new ChatFileError('notFound')
   return workspace
+}
+
+
+export async function assertChatFileDraftCapacity(client: PoolClient, userId: string) {
+  const count = await client.query(
+    `SELECT count(*)::int AS n FROM chat_attachments WHERE "userId"=$1 AND "usedAt" IS NULL AND "removedAt" IS NULL AND "createdAt">now()-interval '1 day'`,
+    [userId],
+  )
+  if (count.rows[0].n >= 100) throw new ChatFileError('tooMany')
+}
+
+export async function insertChatFileDraft(client: PoolClient, draft: {
+  id: string
+  userId: string
+  scope: ChatFileScope
+  name: string
+  mediaType: string
+  size: number
+  uploadKey: string | null
+  expiresAt: Date
+}) {
+  const { id, userId, scope, name, mediaType, size, uploadKey, expiresAt } = draft
+  await client.query(
+    `INSERT INTO chat_attachments(id,"userId","botId","conversationId","runId",name,"mediaType",size,"uploadKey","uploadExpiresAt") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [
+      id,
+      userId,
+      scope.kind === 'bot' ? scope.id : null,
+      scope.kind === 'group' ? scope.id : null,
+      scope.kind === 'thread' ? scope.id : null,
+      name,
+      mediaType.slice(0, 100),
+      size,
+      uploadKey,
+      expiresAt,
+    ],
+  )
+}
+
+/** Same-origin parts stay below the platform's body limit; each accepted offset is immutable on retry. */
+export async function uploadChatFilePart(
+  userId: string,
+  id: string,
+  part: number,
+  bytes: Uint8Array,
+  tokenWorkspaceId?: string,
+) {
+  if (
+    !Number.isSafeInteger(part) ||
+    part < 0 ||
+    part >= Math.ceil(CHAT_FILE_BUFFERED_MAX_BYTES / CHAT_FILE_CHUNK_BYTES)
+  )
+    throw new ChatFileError('unreadable')
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const row = (
+      await client.query<FileRow & { received: number }>(
+        `SELECT ${chatFileColumns.replace('"inlineData",', '')},coalesce(octet_length("inlineData"),0) AS received FROM chat_attachments WHERE id=$1 AND "userId"=$2 FOR UPDATE`,
+        [id, userId],
+      )
+    ).rows[0]
+    if (
+      !row ||
+      row.removedAt ||
+      row.state !== 'uploading' ||
+      row.uploadKey ||
+      !row.uploadExpiresAt ||
+      row.uploadExpiresAt.getTime() < Date.now()
+    )
+      throw new ChatFileError('notFound')
+    const workspace = await authorizeFileScope(userId, fileScope(row), client)
+    if (tokenWorkspaceId && workspace !== tokenWorkspaceId) throw new ChatFileError('notFound')
+    await client.query('SELECT mikka_account_assert_writable($1)', [userId])
+    const offset = part * CHAT_FILE_CHUNK_BYTES
+    const expected = Math.min(CHAT_FILE_CHUNK_BYTES, row.size - offset)
+    if (expected <= 0 || bytes.length !== expected || offset > row.received)
+      throw new ChatFileError('unreadable')
+    if (offset < row.received) {
+      const same = (
+        await client.query<{ same: boolean }>(
+          'SELECT substring("inlineData" FROM $2 FOR $3)=$4::bytea AS same FROM chat_attachments WHERE id=$1',
+          [id, offset + 1, bytes.length, Buffer.from(bytes)],
+        )
+      ).rows[0]?.same
+      if (!same) throw new ChatFileError('unreadable')
+    } else {
+      await client.query(
+        'UPDATE chat_attachments SET "inlineData"=coalesce("inlineData",\'\'::bytea)||$2::bytea WHERE id=$1',
+        [id, Buffer.from(bytes)],
+      )
+    }
+    await client.query('COMMIT')
+    return { received: Math.max(row.received, offset + bytes.length) }
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+export async function lockChatFileForCompletion(
+  client: PoolClient,
+  userId: string,
+  id: string,
+  tokenWorkspaceId?: string,
+) {
+  const row = (
+    await client.query<FileRow>(
+      `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=$1 AND "userId"=$2 FOR UPDATE`,
+      [id, userId],
+    )
+  ).rows[0]
+  if (!row || row.removedAt) throw new ChatFileError('notFound')
+  const workspaceId = await authorizeFileScope(userId, fileScope(row), client)
+  if (tokenWorkspaceId && workspaceId !== tokenWorkspaceId) throw new ChatFileError('notFound')
+  await client.query('SELECT mikka_account_assert_writable($1)', [userId])
+  if (row.state !== 'ready' && (!row.uploadExpiresAt || row.uploadExpiresAt.getTime() < Date.now()))
+    throw new ChatFileError('unavailable')
+  return { row, workspaceId }
+}
+
+export async function updateChatFileDraftKey(client: PoolClient, id: string, key: string | null) {
+  await client.query('UPDATE chat_attachments SET "storageKey"=$2 WHERE id=$1', [id, key])
+}
+
+export async function publishChatFileDraft(client: PoolClient, id: string, userId: string, content: {
+  hash: string | null
+  key: string | null
+  inlineData: Buffer | null
+  text: string | null
+  mediaType: string
+}) {
+  const { hash, key, inlineData, text, mediaType } = content
+  await client.query(
+    `UPDATE chat_attachments SET state='ready',sha256=$3,"storageKey"=$4,"inlineData"=$5,"textContent"=$6,"mediaType"=$7 WHERE id=$1 AND "userId"=$2`,
+    [id, userId, hash, key, inlineData, text, mediaType],
+  )
 }
 
 export async function readChatFile(userId: string, id: string): Promise<FileRow> {
