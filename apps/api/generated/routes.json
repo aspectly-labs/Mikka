@@ -464,7 +464,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "f57e80c4b10eadd32582795fcc3a42f0a5130bd7e17458f3574214d2a968f9e1"
+      "sourceHash": "bcf3d6411de8b7f1d51d56682f729768467e0d564927f58d85ddfeb39367e646"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",

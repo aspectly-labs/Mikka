@@ -22,6 +22,7 @@ test(
     const database = new Pool({ connectionString: dbUrl, max: 3 })
     observePoolCommits(database)
     const store = await import('./store')
+    const uploadOperations = await import('./upload')
     const { pool } = await import('@/lib/db')
     const { workspacePool } = await import('@/lib/workspace-db')
     const owner = await seedUser(database, 'files-owner'),
@@ -73,15 +74,15 @@ test(
     })
     const bytes = Buffer.from('# 需求说明\n\n保留 Markdown 和原始文件。\n')
     const upload = async (scope: ChatFileScope, name = '需求说明.md') => {
-      const started = await store.beginChatFile(owner, scope, {
+      const started = await uploadOperations.beginChatFile(owner, scope, {
         name,
         size: bytes.length,
         mediaType: 'text/markdown',
       })
       assert.equal('uploadUrl' in started, false, 'isolated acceptance uses the inline storage adapter')
-      const file = await store.completeChatFile(owner, started.id, bytes)
+      const file = await uploadOperations.completeChatFile(owner, started.id, bytes)
       assert.deepEqual(
-        await store.completeChatFile(owner, started.id, bytes),
+        await uploadOperations.completeChatFile(owner, started.id, bytes),
         file,
         'completion retry preserves the immutable identity',
       )
@@ -198,11 +199,11 @@ test(
       const data = Buffer.from('initial body')
       const changed = Buffer.from('changed body')
       const scope = { kind: 'bot', id: bot } as const
-      const start = () => store.beginChatFile(owner, scope, {
+      const start = () => uploadOperations.beginChatFile(owner, scope, {
         name: 'receipt.txt', mediaType: 'text/plain', size: data.length,
       })
       async function uploadDirect(
-        grant: Awaited<ReturnType<typeof store.beginChatFile>>,
+        grant: Awaited<ReturnType<typeof uploadOperations.beginChatFile>>,
         body: Buffer | AsyncIterable<Uint8Array>,
       ) {
         assert.ok(grant.uploadUrl)
@@ -218,13 +219,13 @@ test(
         assert.equal(result.status, 200)
       }
       await t.test('100 MiB uses one browser PUT and one conditional CopyObject with no original read or inline bytes', async () => {
-        await assert.rejects(store.beginChatFile(owner, scope, {
+        await assert.rejects(uploadOperations.beginChatFile(owner, scope, {
           name: 'limit.png', mediaType: 'image/png', size: CHAT_IMAGE_MAX_BYTES + 1024 * 1024,
         }), { code: 'imageTooLarge' })
-        await assert.rejects(store.beginChatFile(owner, scope, {
+        await assert.rejects(uploadOperations.beginChatFile(owner, scope, {
           name: 'limit.zip', mediaType: '', size: CHAT_FILE_MAX_BYTES + 1024 * 1024,
         }), { code: 'tooLarge' })
-        const archive = await store.beginChatFile(owner, scope, {
+        const archive = await uploadOperations.beginChatFile(owner, scope, {
           name: 'archive.zip', mediaType: 'application/zip', size: CHAT_FILE_MAX_BYTES,
         })
         const start = requests.length
@@ -234,9 +235,9 @@ test(
         }
         await uploadDirect(archive, archiveBody())
         await assert.rejects(store.uploadChatFilePart(owner, archive.id, 0, data), { code: 'notFound' })
-        const ready = await store.completeChatFile(owner, archive.id)
+        const ready = await uploadOperations.completeChatFile(owner, archive.id)
         assert.equal(ready.mediaType, 'application/zip')
-        assert.deepEqual(await store.completeChatFile(owner, archive.id), ready)
+        assert.deepEqual(await uploadOperations.completeChatFile(owner, archive.id), ready)
         assert.deepEqual(requests.slice(start), ['PUT', 'HEAD', 'COPY', 'DELETE'])
         const file = await store.readChatFile(owner, archive.id)
         assert.equal(file.inlineData, null)
@@ -250,7 +251,7 @@ test(
         // A still-valid grant can overwrite staging, but cannot overwrite the ready file.
         const replay = '/chat-attachment-test/' + file.uploadKey
         objects.set(replay, { data, size: data.length, etag: '"replayed"' })
-        assert.deepEqual(await store.completeChatFile(owner, archive.id), ready)
+        assert.deepEqual(await uploadOperations.completeChatFile(owner, archive.id), ready)
         assert.equal(objects.get(key), immutable)
         await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=$1`, [archive.id])
         await store.cleanupChatFiles()
@@ -269,9 +270,9 @@ test(
       await database.query(`ALTER TABLE chat_attachments ADD CONSTRAINT ${constraint}
         CHECK (id NOT IN ('${first.id}', '${abandoned.id}') OR state <> 'ready') NOT VALID`)
       try {
-        await assert.rejects(store.completeChatFile(peer, first.id), { code: 'notFound' })
+        await assert.rejects(uploadOperations.completeChatFile(peer, first.id), { code: 'notFound' })
         for (const { id } of [first, abandoned]) {
-          await assert.rejects(store.completeChatFile(owner, id), { code: '23514' })
+          await assert.rejects(uploadOperations.completeChatFile(owner, id), { code: '23514' })
           const key = readKey(id, data)
           const saved = await database.query('SELECT state,"storageKey" FROM chat_attachments WHERE id=$1', [id])
           assert.deepEqual(saved.rows[0], { state: 'uploading', storageKey: key })
@@ -283,27 +284,27 @@ test(
       }
       await uploadDirect(first, changed)
       const [published, replay] = await Promise.all([
-        store.completeChatFile(owner, first.id),
-        store.completeChatFile(owner, first.id),
+        uploadOperations.completeChatFile(owner, first.id),
+        uploadOperations.completeChatFile(owner, first.id),
       ])
       assert.deepEqual(published, replay)
       await t.test('the account job erases only its own uploaded files and retries after a transactional rollback', async (t) => {
         const departed = await seedUser(database, 'attachment-delete-owner')
         const personal = await seedWorkspace(database, departed, [{ userId: departed, role: 'admin' }])
         const privateBot = await seedBot(database, personal.id, departed)
-        const owned = await store.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
+        const owned = await uploadOperations.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
           name: 'private.txt', mediaType: 'text/plain', size: data.length,
         })
         await uploadDirect(owned, data)
-        await store.completeChatFile(departed, owned.id)
+        await uploadOperations.completeChatFile(departed, owned.id)
         const ownedKey = (await store.readChatFile(departed, owned.id)).storageKey!
         assert.deepEqual(Buffer.from(await storage.getArtifactObjectBytes(ownedKey)), data)
         await assert.rejects(store.readChatFile(owner, owned.id), { code: 'notFound' })
-        const blockedDraft = await store.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
+        const blockedDraft = await uploadOperations.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
           name: 'expired.txt', mediaType: 'text/plain', size: data.length,
         })
         await uploadDirect(blockedDraft, data)
-        await store.completeChatFile(departed, blockedDraft.id)
+        await uploadOperations.completeChatFile(departed, blockedDraft.id)
         await store.removeChatFile(departed, blockedDraft.id)
         await store.removeChatFile(owner, abandoned.id)
         await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=ANY($1::uuid[])`, [[owned.id, blockedDraft.id, abandoned.id]])
@@ -391,7 +392,7 @@ test(
       'same-origin chunks reject gaps, altered retries and other owners while allowing exact repeats',
       async () => {
         const { CHAT_FILE_CHUNK_BYTES } = await import('@mikka/protocol/chat-attachments')
-        const started = await store.beginChatFile(
+        const started = await uploadOperations.beginChatFile(
           owner,
           { kind: 'bot', id: bot },
           { name: 'chunk-budget.md', mediaType: 'text/markdown', size: CHAT_FILE_CHUNK_BYTES + 17 },
@@ -412,7 +413,7 @@ test(
         assert.deepEqual(await store.uploadChatFilePart(owner, started.id, 1, last), {
           received: first.length + last.length,
         })
-        await assert.rejects(store.completeChatFile(owner, started.id), { code: 'tooLong' })
+        await assert.rejects(uploadOperations.completeChatFile(owner, started.id), { code: 'tooLong' })
         await store.removeChatFile(owner, started.id)
         await assert.rejects(store.uploadChatFilePart(owner, started.id, 1, last), { code: 'notFound' })
       },
@@ -451,20 +452,20 @@ test(
         const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
         const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])
         const heicBytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])
-        const svgStart = await store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+        const svgStart = await uploadOperations.beginChatFile(owner, { kind: 'bot', id: bot }, {
           name: 'vector.svg', size: svgBytes.length, mediaType: 'image/svg+xml',
         })
-        const svgFile = await store.completeChatFile(owner, svgStart.id, svgBytes)
+        const svgFile = await uploadOperations.completeChatFile(owner, svgStart.id, svgBytes)
         assert.equal(svgFile.mediaType, 'image/svg+xml')
-        const zipStart = await store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+        const zipStart = await uploadOperations.beginChatFile(owner, { kind: 'bot', id: bot }, {
           name: 'bundle.zip', size: zipBytes.length, mediaType: 'application/zip',
         })
-        const zipFile = await store.completeChatFile(owner, zipStart.id, zipBytes)
+        const zipFile = await uploadOperations.completeChatFile(owner, zipStart.id, zipBytes)
         assert.equal(zipFile.mediaType, 'application/zip')
-        const heicStart = await store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+        const heicStart = await uploadOperations.beginChatFile(owner, { kind: 'bot', id: bot }, {
           name: 'photo.heic', size: heicBytes.length, mediaType: 'image/heic',
         })
-        const heicFile = await store.completeChatFile(owner, heicStart.id, heicBytes)
+        const heicFile = await uploadOperations.completeChatFile(owner, heicStart.id, heicBytes)
         assert.equal(heicFile.mediaType, 'image/heic')
 
         const prompt = withChatFiles('inspect', [svgFile, zipFile, heicFile])
@@ -545,7 +546,7 @@ test(
       const file = await upload({ kind: 'thread', id: run })
       await store.removeChatFile(owner, file.id)
       await assert.rejects(store.readChatFile(owner, file.id), { code: 'notFound' })
-      await assert.rejects(store.completeChatFile(owner, file.id, bytes), { code: 'notFound' })
+      await assert.rejects(uploadOperations.completeChatFile(owner, file.id, bytes), { code: 'notFound' })
       await assert.rejects(
         store.validateChatFiles(owner, { kind: 'thread', id: run }, withChatFiles('', [file])),
         { code: 'notFound' },
@@ -572,7 +573,7 @@ test(
       const { readWorkspaceStorageUsage } = await import('@/lib/workspace-storage/quota')
       const before = await readWorkspaceStorageUsage(database, workspace.id)
       try {
-        const started = await store.beginChatFile(owner, { kind: 'thread', id: teamRun }, {
+        const started = await uploadOperations.beginChatFile(owner, { kind: 'thread', id: teamRun }, {
           name: 'quota.txt', mediaType: 'text/plain', size: 10,
         })
         assert.ok(started.id)
@@ -627,7 +628,7 @@ test(
         const head = await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
           expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
         })
-        const begin = (name: string, size = 20) => store.beginChatFile(user, quotaScope, { name, size, mediaType: 'application/zip' })
+        const begin = (name: string, size = 20) => uploadOperations.beginChatFile(user, quotaScope, { name, size, mediaType: 'application/zip' })
         const concurrent = await Promise.allSettled([begin('first.zip'), begin('second.zip')])
         const winners = concurrent.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
         const errors = concurrent.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
@@ -644,7 +645,7 @@ test(
           changes: [{ ...put('new.bin'), sha256: extra.sha256, sizeBytes: extra.sizeBytes }],
         }), { code: 'storageFull', detail: { usedBytes: 44, limitBytes: 50 } })
         const { id } = winners[0]
-        await store.completeChatFile(user, id, Buffer.alloc(20))
+        await uploadOperations.completeChatFile(user, id, Buffer.alloc(20))
         const summary = await workspaceStorageResponse(request('GET'), tenant.id, actor(user))
         assert.equal(summary.status, 200)
         assert.equal((await summary.json()).usedBytes, 44)
