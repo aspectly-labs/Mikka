@@ -5545,7 +5545,7 @@
     },
     "attachUnsupported": "Only text files up to {max} characters can be attached",
     "openList": "Expand bot list",
-    "searchPlaceholder": "Search bots, chats, groups, tasks and projects",
+    "searchPlaceholder": "Search bots, threads, groups and tasks",
     "newConversation": "New thread",
     "threads": {
       "state": {

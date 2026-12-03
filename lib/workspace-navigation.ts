@@ -27,17 +27,27 @@ export const SECTION_TITLE_KEYS: Record<WorkspaceSection, string> = {
 }
 
 /** Sections a reload or a shared link reopens; the others start from their parent page. The Coordinator's chat is the default and needs none. */
-const URL_SECTIONS = ['pulls', 'conversations', 'agent', 'plugins', 'suggestions', 'artifacts', 'memory', 'automations', 'all-issues', 'projects'] as const satisfies readonly WorkspaceSection[]
-const READ_SECTIONS: readonly string[] = [...URL_SECTIONS, 'coordinator']
+const URL_SECTIONS = ['pulls', 'conversations', 'agent', 'plugins', 'suggestions', 'artifacts', 'memory', 'automations', 'all-issues'] as const satisfies readonly WorkspaceSection[]
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-/** Query keys that belong to a page inside a section (the plugins page's app and category, an open automation, a PR's own page); a new place drops them. */
-const PAGE_KEYS = ['app', 'category', 'automation', 'pull'] as const
+/** Accepts both canonical UUIDs and safe slug/fixture automation IDs (e.g. `auto-1`) for `directoryAutomation`. */
+const SCHEDULE_ID = /^[0-9a-z][0-9a-z_-]{0,127}$/i
+/** Query keys that belong to a page inside a section (the plugins page's app, category and tab, an open automation, a PR's own page); a new place drops them. */
+const PAGE_KEYS = ['app', 'category', 'tab', 'automation', 'pull'] as const
 
 /** The retired 任务 page's address. Tasks have one entry, the board (2026-11-13-1405): an old link opens it in its list view. */
 export const LEGACY_TASKS_SECTION = 'tasks'
+/** Retired standalone Linear-style Projects pages normalize to the unified Tasks view. */
+const LEGACY_PROJECTS_SECTIONS = new Set(['projects', 'team-projects'])
+/** Alias for the Inbox page, which historically lived at `section=suggestions`. */
+export const INBOX_SECTION_ALIAS = 'inbox'
+/** Alias for the Plugins page opened on its Custom MCP tab (`?section=plugins&tab=mcp`). */
+export const MCP_SECTION_ALIAS = 'mcp'
+const READ_SECTIONS: readonly string[] = [...URL_SECTIONS, 'coordinator', INBOX_SECTION_ALIAS, MCP_SECTION_ALIAS]
 
 export function sectionFromQuery(section: string | undefined): WorkspaceSection {
-  if (section === LEGACY_TASKS_SECTION) return 'all-issues'
+  if (section === LEGACY_TASKS_SECTION || (section !== undefined && LEGACY_PROJECTS_SECTIONS.has(section))) return 'all-issues'
+  if (section === INBOX_SECTION_ALIAS) return 'suggestions'
+  if (section === MCP_SECTION_ALIAS) return 'plugins'
   return READ_SECTIONS.includes(section ?? '') ? section as WorkspaceSection : 'coordinator'
 }
 
@@ -78,22 +88,26 @@ export type WorkspaceLocation = {
 }
 
 /** Team pages, under 看板 (R-82); each needs its team. */
-const TEAM_SECTIONS: readonly string[] = ['team-home', 'team-issues', 'team-projects'] satisfies readonly WorkspaceSection[]
-/** Pages that can show one project. */
-const PROJECT_SECTIONS: readonly string[] = ['projects', 'team-projects'] satisfies readonly WorkspaceSection[]
+const TEAM_SECTIONS: readonly string[] = ['team-home', 'team-issues'] satisfies readonly WorkspaceSection[]
+/** Standalone Projects pages are retired; keep empty so legacy `project=` params drop out. */
+const PROJECT_SECTIONS: readonly string[] = []
 /** Keys this file owns besides `section`, in the order a new address writes them. */
 const PLACE_KEYS = ['bot', 'directoryBot', 'directoryAutomation', 'group', 'session', 'team', 'project', 'issue', 'mainThread', 'task', 'thread', 'artifact', 'threads'] as const satisfies readonly (keyof WorkspaceLocation)[]
 /** What is in the centre; the thread sits beside it and the Artifact window over it. */
 const CENTRE_KEYS = ['section', 'bot', 'directoryBot', 'directoryAutomation', 'group', 'session', 'team', 'project', 'issue', 'mainThread'] as const satisfies readonly (keyof WorkspaceLocation)[]
 
-/** A team page without a team is the workspace-wide page it would scope. */
+/** A team page without a team is the workspace-wide page it would scope; retired aliases and projects sections normalize to their canonical section. */
 export function sectionFor(section: WorkspaceSection, team: string | null): WorkspaceSection {
+  if (LEGACY_PROJECTS_SECTIONS.has(section)) return 'all-issues'
+  if (section === INBOX_SECTION_ALIAS) return 'suggestions'
+  if ((section as string) === MCP_SECTION_ALIAS) return 'plugins'
   if (!TEAM_SECTIONS.includes(section) || team) return section
-  return section === 'team-projects' ? 'projects' : section === 'team-issues' ? 'all-issues' : 'coordinator'
+  return section === 'team-issues' ? 'all-issues' : 'coordinator'
 }
 
 export function readLocation(params: URLSearchParams): WorkspaceLocation {
   const id = (key: string) => { const value = params.get(key); return value && UUID.test(value) ? value : null }
+  const scheduleId = (key: string) => { const value = params.get(key); return value && SCHEDULE_ID.test(value) ? value : null }
   const asked = params.get('section') ?? undefined
   const team = id('team')
   let section = sectionFromQuery(asked)
@@ -102,7 +116,7 @@ export function readLocation(params: URLSearchParams): WorkspaceLocation {
   return {
     section,
     ...(section === 'conversations' && id('directoryBot') ? { directoryBot: id('directoryBot') } : {}),
-    ...(section === 'conversations' && id('directoryAutomation') ? { directoryAutomation: id('directoryAutomation') } : {}),
+    ...(section === 'conversations' && scheduleId('directoryAutomation') ? { directoryAutomation: scheduleId('directoryAutomation') } : {}),
     bot: section === 'coordinator' ? id('bot') : null,
     group: section === 'group' ? id('group') : null,
     session: section === 'agent' ? id('session') : null,
@@ -131,15 +145,20 @@ export type TaskOrigin = { section: WorkspaceSection; bot: string | null }
 export function taskOrigin(params: URLSearchParams): TaskOrigin | null {
   const location = readLocation(params)
   if (location.bot) return { section: 'coordinator', bot: location.bot }
-  return READ_SECTIONS.includes(params.get('section') ?? '') ? { section: location.section, bot: null } : null
+  const raw = params.get('section') ?? ''
+  return READ_SECTIONS.includes(raw) || raw === LEGACY_TASKS_SECTION || LEGACY_PROJECTS_SECTIONS.has(raw)
+    ? { section: location.section, bot: null }
+    : null
 }
 
 function buildHref(current: URL, change: Partial<WorkspaceLocation>, nameCoordinator: boolean): string {
   const url = new URL(current.href)
   const params = url.searchParams
   const before = readLocation(params)
-  const named = params.get('section') === 'coordinator'
+  const rawSection = params.get('section')
+  const named = rawSection === 'coordinator'
   const next = { ...before, ...change }
+  const requestedMcp = (change.section as string | undefined) === MCP_SECTION_ALIAS
   next.section = sectionFor(next.section, next.team)
   if (next.section !== 'conversations') { delete next.directoryBot; delete next.directoryAutomation }
   if (next.section !== 'coordinator') next.bot = null
@@ -156,6 +175,7 @@ function buildHref(current: URL, change: Partial<WorkspaceLocation>, nameCoordin
   // The Artifact window sits over the page it was opened from: another place, or another thread, closes it unless the move names one.
   if ((centreMoved || next.thread !== before.thread) && !('artifact' in change)) next.artifact = null
   if (next.section !== before.section || next.bot !== before.bot) for (const key of PAGE_KEYS) params.delete(key)
+  if ((requestedMcp || rawSection === MCP_SECTION_ALIAS) && next.section === 'plugins' && !params.has('tab')) params.set('tab', 'mcp')
   // A task opened from the Coordinator's chat says so (a bare `?issue=` is a plain link), so ✕ and its first crumb return there.
   // A team page reads as its team, so it names no chat.
   if (next.issue && next.section === 'coordinator' && !next.bot && (named || (nameCoordinator && !before.issue && !next.team))) params.set('section', 'coordinator')

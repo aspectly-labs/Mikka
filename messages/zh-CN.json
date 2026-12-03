@@ -5545,7 +5545,7 @@
     },
     "attachUnsupported": "只能附加 {max} 字以内的文本文件",
     "openList": "展开 Bot 列表",
-    "searchPlaceholder": "搜索 Bot、线程、群聊、任务和项目",
+    "searchPlaceholder": "搜索 Bot、线程、群聊和任务",
     "newConversation": "新线程",
     "threads": {
       "state": {
