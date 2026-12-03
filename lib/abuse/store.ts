@@ -23,6 +23,12 @@ const releaseMachineHold = `"machineCompute"="machineCompute"||'{"outcome":"meas
   "machineComputeReviewAt"=NULL`
 type Query = Pick<PoolClient, 'query'>
 
+function grantAllocationEntriesSql(column: 'planAllocations' | 'purchasedAllocations') {
+  const value = `u."${column}"`
+  // The old keyed lookup ignored non-objects. The per-row debt calculation below keeps its own rules.
+  return `jsonb_each_text(CASE WHEN jsonb_typeof(${value})='object' THEN ${value} ELSE '{}'::jsonb END)`
+}
+
 function reduceBucketAllocations(
   allocations: Record<string, number>,
   newBucketTotal: number,
@@ -184,16 +190,35 @@ export class HostedUsageStore {
     const {
       rows: [row],
     } = await tx.query(
-      `WITH balances AS (SELECT
+      `WITH usage AS MATERIALIZED (
+        SELECT "planAllocations","purchasedAllocations","purchasedMicroUsd","reservedPurchased",state
+        FROM hosted_usage WHERE "workspaceId"=$1
+      ), grants AS MATERIALIZED (
+        SELECT g.id,g.bucket,g."expiresAt",
+          (g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint AS credit
+        FROM workspace_credit_grants g
+        WHERE g."workspaceId"=$1 AND g."parentGrantId" IS NULL AND g.points>0
+          AND (g.bucket='purchased' OR (g.bucket='plan' AND (g."periodStart" IS NULL OR g."periodStart"<=$3) AND (g."expiresAt" IS NULL OR g."expiresAt">$3)))
+      ), allocated AS MATERIALIZED (
+        SELECT g.id,sum(${jsonbSafeBigIntExprSql('a.value')}) AS spent
+        FROM usage u
+        CROSS JOIN LATERAL (
+          SELECT 'plan' AS bucket,key,value FROM ${grantAllocationEntriesSql('planAllocations')}
+          UNION ALL
+          SELECT 'purchased' AS bucket,key,value FROM ${grantAllocationEntriesSql('purchasedAllocations')}
+        ) a
+        JOIN grants g ON g.bucket=a.bucket AND g.id::text=a.key COLLATE "C"
+        GROUP BY g.id
+      ), balances AS MATERIALIZED (SELECT
       (EXISTS(SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1) OR EXISTS(SELECT 1 FROM workspace_credit_grants WHERE "workspaceId"=$1 AND points>0 AND ((bucket='purchased' AND ("expiresAt" IS NULL OR "expiresAt">$3)) OR (bucket='plan' AND ("periodStart" IS NULL OR "periodStart"<=$3) AND ("expiresAt" IS NULL OR "expiresAt">$3))))) AS verified,
       COALESCE((SELECT remaining FROM hosted_allowances WHERE "workspaceId"=$1),0) AS free,
-      COALESCE((SELECT sum(GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('u."planAllocations"->>g.id::text')}) FROM hosted_usage u WHERE u."workspaceId"=$1),0)))
-        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='plan' AND g."parentGrantId" IS NULL AND g.points>0 AND (g."periodStart" IS NULL OR g."periodStart"<=$3) AND (g."expiresAt" IS NULL OR g."expiresAt">$3)),0) AS plan,
-      COALESCE((SELECT sum(GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('u."purchasedAllocations"->>g.id::text')}) FROM hosted_usage u WHERE u."workspaceId"=$1),0)))
-        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='purchased' AND g."parentGrantId" IS NULL AND g.points>0 AND (g."expiresAt" IS NULL OR g."expiresAt">$3)),0)
-      -COALESCE((SELECT sum(GREATEST(0,COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('u."purchasedAllocations"->>g.id::text')}) FROM hosted_usage u WHERE u."workspaceId"=$1),0)-(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint))
-        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='purchased' AND g."parentGrantId" IS NULL AND g.points>0),0)
-      -COALESCE((SELECT sum(GREATEST(0,u."purchasedMicroUsd"-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('v.value')}) FROM jsonb_each_text(COALESCE(u."purchasedAllocations",'{}'::jsonb)) v),0))+CASE WHEN u.state IN ('pending','unknown') THEN u."reservedPurchased" ELSE 0 END) FROM hosted_usage u WHERE u."workspaceId"=$1),0)
+      COALESCE((SELECT sum(GREATEST(0,g.credit-COALESCE(a.spent,0)))
+        FROM grants g LEFT JOIN allocated a USING (id) WHERE g.bucket='plan'),0) AS plan,
+      COALESCE((SELECT sum(GREATEST(0,g.credit-COALESCE(a.spent,0)))
+        FROM grants g LEFT JOIN allocated a USING (id) WHERE g.bucket='purchased' AND (g."expiresAt" IS NULL OR g."expiresAt">$3)),0)
+      -COALESCE((SELECT sum(GREATEST(0,COALESCE(a.spent,0)-g.credit))
+        FROM grants g LEFT JOIN allocated a USING (id) WHERE g.bucket='purchased'),0)
+      -COALESCE((SELECT sum(GREATEST(0,u."purchasedMicroUsd"-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('v.value')}) FROM jsonb_each_text(COALESCE(u."purchasedAllocations",'{}'::jsonb)) v),0))+CASE WHEN u.state IN ('pending','unknown') THEN u."reservedPurchased" ELSE 0 END) FROM usage u),0)
       -COALESCE((SELECT sum(-points::bigint)*$2::bigint FROM workspace_credit_grants WHERE "workspaceId"=$1 AND bucket='purchased' AND "parentGrantId" IS NULL AND points<0),0) AS purchased)
       SELECT verified,GREATEST(0,free+LEAST(0,purchased+plan))::float8 AS free,
         GREATEST(0,plan+LEAST(0,purchased))::float8 AS plan,GREATEST(0,purchased)::float8 AS purchased FROM balances`,
@@ -444,9 +469,19 @@ export class HostedUsageStore {
     const col = bucket === 'plan' ? 'planAllocations' : 'purchasedAllocations'
     const periodFilter = bucket === 'plan' ? `AND (g."periodStart" IS NULL OR g."periodStart"<=$3)` : ''
     const grants = await tx.query<{ id: string; remaining: number }>(
-      `SELECT g.id,GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql(`u."${col}"->>g.id::text`)}) FROM hosted_usage u WHERE u."workspaceId"=$1),0))::float8 AS remaining
-       FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='${bucket}' AND g."parentGrantId" IS NULL AND g.points>0 ${periodFilter} AND (g."expiresAt" IS NULL OR g."expiresAt">$3)
-       ORDER BY g."expiresAt" ASC NULLS LAST,g.id`,
+      `WITH grants AS MATERIALIZED (
+        SELECT g.id,g.points,g."expiresAt"
+        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='${bucket}' AND g."parentGrantId" IS NULL AND g.points>0 ${periodFilter} AND (g."expiresAt" IS NULL OR g."expiresAt">$3)
+      ), allocated AS (
+        SELECT g.id,sum(${jsonbSafeBigIntExprSql('v.value')}) AS spent
+        FROM hosted_usage u CROSS JOIN LATERAL ${grantAllocationEntriesSql(col)} v
+        JOIN grants g ON g.id::text=v.key COLLATE "C"
+        WHERE u."workspaceId"=$1
+        GROUP BY g.id
+      )
+      SELECT g.id,GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE(a.spent,0))::float8 AS remaining
+      FROM grants g LEFT JOIN allocated a USING (id)
+      ORDER BY g."expiresAt" ASC NULLS LAST,g.id`,
       [workspaceId, MICRO_USD_PER_POINT, createdAt],
     )
     let remaining = amountMicroUsd
