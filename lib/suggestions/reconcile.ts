@@ -11,7 +11,7 @@ import { ensureComposioTriggers } from './sources'
 import { TRIGGER_CHECK_INTERVAL_MS } from './triggers'
 import { ingestNotifications } from './store'
 import { clearComposioNeedsReconnect, markComposioNeedsReconnect } from '@/lib/composio-account-store'
-import { decisionFailureScope, type ObservedDecisionFailure } from '@/lib/coordinator/decision-failure'
+import { decisionFailureScope, type DecisionBillingFailureCode, type ObservedDecisionFailure } from '@/lib/coordinator/decision-failure'
 
 // The hourly backfill behind the webhooks (app/api/cron/suggestions-reconcile).
 // It reads what each source holds now and ingests it like a webhook delivery;
@@ -115,9 +115,12 @@ export interface ReconcileResult {
 
 async function ingestGmail(notifications: ExternalNotification[]): Promise<void> {
   const reasons = new Set<ObservedDecisionFailure>()
+  const billingCodes = new Set<DecisionBillingFailureCode>()
   try {
-    await decisionFailureScope.run({ onFailure: (purpose, reason) => {
-      if (purpose === 'attention') reasons.add(reason)
+    await decisionFailureScope.run({ onFailure: (purpose, reason, billingCode) => {
+      if (purpose !== 'attention') return
+      reasons.add(reason)
+      if (reason === 'billing_refused' && billingCode) billingCodes.add(billingCode)
     } }, () => ingestNotifications(notifications))
   } catch (error) {
     // Record all observed reasons without overwriting concurrent Gmail passes.
@@ -126,6 +129,7 @@ async function ingestGmail(notifications: ExternalNotification[]): Promise<void>
       const prefix = 'mikka.cron.suggestions_reconcile.gmail_ingest_'
       span?.setAttribute(prefix + 'failed', true)
       for (const reason of reasons) span?.setAttribute(prefix + reason, true)
+      for (const code of billingCodes) span?.setAttribute(prefix + 'billing_code_' + code, true)
     } catch { /* tracing never changes the failed pass */ }
     throw error
   }
