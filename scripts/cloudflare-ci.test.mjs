@@ -180,8 +180,14 @@ test('the unified service producer retains the existing image qualification gate
   const build = await readFile(new URL('./release/service-build-ci.mjs', import.meta.url), 'utf8')
   for (const gate of ["run('node', ['--test', ...tests], 'TASK_TESTS')",
     "run('python3', ['cloudflare/task-sandbox/native-history.test.py'], 'TASK_HISTORY')",
-    "run('bash', ['scripts/release/verify-task-image.sh', tag], 'TASK_VERIFY')",
-    "run('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')"]) assert.ok(build.includes(gate), gate)
+    "run('bash', ['scripts/release/verify-task-image.sh', tag], 'TASK_VERIFY')"]) assert.ok(build.includes(gate), gate)
+  const eve = build.slice(build.indexOf('const sourceDirectory = await mkdtemp'), build.indexOf("await artifact('worker', 'workers/eve-runtime.mjs')"))
+  for (const gate of [
+    'await stageContext(sourceDirectory, input.files)',
+    'await install(service, context, sourceDirectory)',
+    'command(bin, args, { cwd: sourceDirectory, env, stage })',
+    "runEve('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')",
+  ]) assert.ok(eve.includes(gate), gate)
   for (const script of ['cloudflare/litellm/worker.test.mjs', 'deploy/litellm/offline-check.sh', 'deploy/litellm/conversion-check.sh']) assert.equal(build.split(script).length - 1, 2, 'new and cached images both qualify: ' + script)
   const task = await readFile(new URL('./release/verify-task-image.sh', import.meta.url), 'utf8')
   for (const gate of ['--network none --cap-drop ALL --security-opt=no-new-privileges', '--user 1000:1000',
