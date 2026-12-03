@@ -4533,7 +4533,7 @@
     "sendRateLimited": "Too many requests. Try again in a moment.",
     "contextKeepRecent": "Recent turns kept after a fold",
     "waitingQuestions": "{count, plural, one {# task is waiting for your answer} other {# tasks are waiting for your answer}}",
-    "placeholder": "Ask the Coordinator to start an issue…",
+    "placeholder": "Ask Coordinator to start a task…",
     "sendUpdateRequired": "Update the app before retrying. Your message is saved here.",
     "loadError": "Could not load the thread.",
     "contextEstimated": "Estimated from stored text, not a provider token count",
@@ -6505,18 +6505,18 @@
       },
       "effortDefault": "Model default",
       "missing": {
-        "title": "Add a name to save",
+        "title": "Add a name",
         "interval": "The interval must be between 1 minute and 1 year",
         "repository": "Choose a repository for each GitHub event",
         "cron": "A cron expression has 5 fields",
-        "agent": "Choose an Agent to save",
-        "team": "Choose a Linear team",
-        "channel": "Choose a Slack channel",
-        "prompt": "Say what it should do to save",
-        "thread": "Choose a thread to save",
+        "agent": "Select an Agent",
+        "team": "Select a Linear team",
+        "channel": "Select a Slack channel",
+        "prompt": "Add instructions",
+        "thread": "Select a thread",
         "slackAuthors": "Use up to 20 valid Slack member IDs for each event",
         "time": "That time does not exist or is not valid",
-        "fold": "Choose earlier or later to save"
+        "fold": "Select earlier or later"
       },
       "duplicatedPaused": "Duplicated and paused. Cleared: {fields}",
       "linear": {
@@ -6810,7 +6810,7 @@
     "filterCreator": "Created by me",
     "templates": {
       "slackQuestion": {
-        "title": "Answer questions in Slack",
+        "title": "Answer Slack questions",
         "prompt": "Answer the question in this Slack message, checking the code and docs when needed; keep the answer short."
       },
       "prReview": {
@@ -6898,7 +6898,7 @@
       "weeklyDeps": "Open dependency update PRs once a week",
       "prReview": "Give every new pull request a first review",
       "linearTriage": "Prioritize and route new Linear issues",
-      "slackQuestion": "Answer questions in Slack from the code and docs"
+      "slackQuestion": "Answer Slack questions from the code and docs"
     },
     "groupStatus": "State",
     "displayMenu": "Display",
@@ -7698,7 +7698,7 @@
   "Nav": {
     "workspaceLoadFailed": "Couldn't load workspaces",
     "botMenu": {
-      "noFilterMatches": "Nothing matches the filter “{filters}”",
+      "noFilterMatches": "No threads match “{filters}”",
       "noMatchesFor": "Nothing matches “{query}”",
       "clearNamedFilters": "Clear filters: {filters}",
       "moveTo": "Move to",
@@ -7736,7 +7736,7 @@
       "searchThreads": "Search threads",
       "groupNone": "None",
       "groupUnread": "Unread",
-      "pinLimit": "Pins are full. Unpin one first.",
+      "pinLimit": "Pin limit reached. Unpin one first.",
       "unfollow": "Unfollow",
       "groupWorking": "Working",
       "filters": "Filters",
@@ -9162,7 +9162,7 @@
     "answerOwn": "Something else…",
     "toolsFailed": "{count, plural, one {Ran a tool} other {Ran # tools}} · {failed} failed",
     "upload": "Upload a file",
-    "placeholder": "What should it do?",
+    "placeholder": "Ask anything, or type / for commands…",
     "markRead": "Mark as read",
     "answeredBelow": "answered below",
     "add": "Add",
@@ -10785,7 +10785,7 @@
     "selectElement": "Select element",
     "download": "Download",
     "copyLink": "Copy link",
-    "loadError": "Artifact could not open",
+    "loadError": "Could not open Artifact",
     "kindPage": "Web page",
     "quoteLabel": "Quote: {text}",
     "shareRecheckFailed": "Couldn't check the share status yet. Try again in a moment.",
@@ -11632,8 +11632,8 @@
     "relatedThreads": "Related threads",
     "closeOtherTabs": "Close other tabs",
     "sidebarNavigation": "Sidebar navigation",
-    "searchTabs": "Search panels",
-    "noTabsFound": "No tabs found.",
+    "searchTabs": "Search tabs",
+    "noTabsFound": "No tabs found",
     "nothingHere": "Nothing here yet",
     "search": "Search",
     "searchShortcut": "Search ⌘K",
