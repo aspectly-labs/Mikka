@@ -9,6 +9,7 @@ import { buildMigrationContext, validateHistoricalMigrations, validateMigrationM
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const sha = /^[a-f0-9]{40}$/
 const digest = /^sha256:[a-f0-9]{64}$/
+const moduleSource = /\.[cm]?[jt]sx?$/
 export const serviceNames = ['web', 'api', 'eve', 'task', 'world', 'litellm']
 const hash = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
 const canonical = value => JSON.stringify(value, Object.keys(value).sort())
@@ -32,10 +33,10 @@ export async function readBuildInputs(directory = root) {
   return inputs
 }
 
-function selectedFiles(inputs, service, files) {
+function selectedFiles(inputs, service, files, { omitGroups = [] } = {}) {
   const definition = inputs.services[service]
   assert.ok(definition, 'Unknown release service')
-  const include = [...definition.groups.flatMap(group => {
+  const include = [...definition.groups.filter(group => !omitGroups.includes(group)).flatMap(group => {
     assert.ok(Array.isArray(inputs.groups[group]), 'Unknown input group')
     return inputs.groups[group]
   }), ...definition.paths].map(pattern)
@@ -71,9 +72,19 @@ export async function buildContexts({ directory = root, inputs, overlayCommit = 
   const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: directory, encoding: 'utf8' }).trim()
   assert.match(sourceCommit, sha)
   const services = {}
+  let resolveImport
   for (const name of serviceNames) {
     const definition = inputs.services[name]
-    const selected = selectedFiles(inputs, name, files)
+    let selected = selectedFiles(inputs, name, files)
+    const reachableGroups = definition.reachableGroups ?? []
+    if (reachableGroups.length) {
+      assert.ok(reachableGroups.every(group => definition.groups.includes(group)), 'Reachable inputs must come from declared groups')
+      resolveImport ??= await importResolver(directory, files)
+      const always = new Set(selectedFiles(inputs, name, files, { omitGroups: reachableGroups }))
+      const { visited, missing } = await traceImports(directory, definition, selected, resolveImport)
+      assert.equal(missing.length, 0, 'Service build inputs omit imported files: ' + JSON.stringify(missing))
+      selected = selected.filter(file => always.has(file) || !moduleSource.test(file) || visited.has(file))
+    }
     assert.ok(selected.length > 0, 'Empty service build context')
     const parameters = { version: 1, service: name, definition,
       ...(definition.overlay ? { overlayCommit, publicSettings: canonical(publicSettings) } : {}) }
@@ -96,15 +107,13 @@ function imports(source) {
   return [...results]
 }
 
-/** Follow application imports from actual entry points, including workspace exports. */
-export async function assertInputCoverage({ directory = root, inputs } = {}) {
-  inputs ??= await readBuildInputs(directory)
-  const files = trackedFiles(directory), all = new Set(files), packages = []
+async function importResolver(directory, files) {
+  const all = new Set(files), packages = []
   for (const file of files.filter(file => /^(?:packages|apps)\/[^/]+\/package\.json$/.test(file))) {
     const data = JSON.parse(await readFile(join(directory, file), 'utf8'))
     if (data.name) packages.push({ directory: dirname(file), ...data })
   }
-  const resolveImport = (specifier, importer) => {
+  return (specifier, importer) => {
     let path
     if (specifier.startsWith('@/')) path = specifier.slice(2)
     else if (specifier.startsWith('.')) path = posix.normalize(posix.join(posix.dirname(importer), specifier))
@@ -119,24 +128,36 @@ export async function assertInputCoverage({ directory = root, inputs } = {}) {
     const base = path.replace(/\.(?:m?js|cjs)$/, '')
     return [path, ...['.ts', '.tsx', '.mjs', '.js', '.json', '/index.ts', '/index.tsx', '/index.mjs', '/index.js'].map(ext => base + ext)].find(file => all.has(file)) ?? null
   }
+}
+
+async function traceImports(directory, definition, files, resolveImport) {
+  const selected = new Set(files)
+  const entries = definition.entrypoints.map(pattern)
+  const pending = files.filter(file => entries.some(match => match.test(file)) && moduleSource.test(file))
+  const visited = new Set(), missing = []
+  for (let index = 0; index < pending.length; index++) {
+    const file = pending[index]
+    if (visited.has(file)) continue
+    visited.add(file)
+    const source = await readFile(join(directory, file), 'utf8')
+    for (const specifier of imports(source)) {
+      const imported = resolveImport(specifier, file)
+      if (!imported) continue
+      if (!selected.has(imported)) missing.push({ importer: file, imported })
+      else if (moduleSource.test(imported)) pending.push(imported)
+    }
+  }
+  return { visited, missing }
+}
+
+/** Follow application imports from actual entry points, including workspace exports. */
+export async function assertInputCoverage({ directory = root, inputs } = {}) {
+  inputs ??= await readBuildInputs(directory)
+  const files = trackedFiles(directory), resolveImport = await importResolver(directory, files)
   const failures = []
   for (const name of serviceNames) {
-    const selected = new Set(selectedFiles(inputs, name, files))
-    const entries = inputs.services[name].entrypoints.map(pattern)
-    const pending = [...selected].filter(file => entries.some(match => match.test(file)) && /\.[cm]?[jt]sx?$/.test(file))
-    const visited = new Set()
-    for (let index = 0; index < pending.length; index++) {
-      const file = pending[index]
-      if (visited.has(file)) continue
-      visited.add(file)
-      const source = await readFile(join(directory, file), 'utf8')
-      for (const specifier of imports(source)) {
-        const imported = resolveImport(specifier, file)
-        if (!imported) continue
-        if (!selected.has(imported)) failures.push({ service: name, importer: file, imported })
-        else if (/\.[cm]?[jt]sx?$/.test(imported)) pending.push(imported)
-      }
-    }
+    const { missing } = await traceImports(directory, inputs.services[name], selectedFiles(inputs, name, files), resolveImport)
+    failures.push(...missing.map(finding => ({ service: name, ...finding })))
   }
   assert.equal(failures.length, 0, 'Service build inputs omit imported files: ' + JSON.stringify(failures))
   return { services: serviceNames.length }
