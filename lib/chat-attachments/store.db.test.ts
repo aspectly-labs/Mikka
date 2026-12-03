@@ -87,6 +87,44 @@ test(
       )
       return file
     }
+
+    await t.test('the signed Eve attachment operation records custody once in the registered Bot chat', async (t) => {
+      const [{ handleEveProductRequest }, { internalEveAuthorization }, { registerSession }] = await Promise.all([
+        import('../eve/product-gateway'), import('../eve/auth'), import('../eve/scope'),
+      ])
+      const stored = await upload({ kind: 'bot', id: bot }, 'eve-gateway.md')
+      const scope = { ownerId: owner, botId: bot, workspaceId: workspace.id, surface: 'web' as const }
+      const other = { ...scope, botId: otherBot }
+      const session = randomUUID(), otherSession = randomUUID()
+      t.after(async () => {
+        await database.query('DELETE FROM eve_sessions WHERE session_id=ANY($1::text[])', [[session, otherSession]])
+      })
+      await registerSession(scope, session)
+      await registerSession(other, otherSession)
+      const send = (sessionId: string, principal = scope) => handleEveProductRequest(new Request(
+        'http://127.0.0.1/mikka/api/internal/eve/tools', {
+          method: 'POST', headers: { authorization: internalEveAuthorization(principal), 'content-type': 'application/json' },
+          body: JSON.stringify({ operation: 'validateChatAttachments', version: 1, sessionId, fileIds: [stored.id] }),
+        },
+      ))
+      const usedAt = async () => (await database.query<{ usedAt: Date | null }>(
+        'SELECT "usedAt" FROM chat_attachments WHERE id=$1', [stored.id],
+      )).rows[0].usedAt
+      assert.equal((await send(otherSession)).status, 404)
+      const wrongBot = await send(otherSession, other)
+      assert.deepEqual(await wrongBot.json(), { status: 'rejected', code: 'notFound' })
+      assert.equal(await usedAt(), null)
+      const accepted = await send(session)
+      assert.deepEqual(await accepted.json(), { status: 'validated' })
+      const custody = await usedAt()
+      assert.ok(custody instanceof Date)
+      assert.deepEqual(await (await send(session)).json(), { status: 'validated' })
+      assert.deepEqual(await usedAt(), custody)
+      await database.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspace.id, owner])
+      try { assert.equal((await send(session)).status, 404) }
+      finally { await database.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspace.id, owner]) }
+    })
+
     await t.test('R2 keeps a recoverable owner through a rolled-back publication, retry and cleanup', async (t) => {
       const objects = new Map<string, { data: Buffer; size: number; etag: string }>()
       const requests: string[] = []
