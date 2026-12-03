@@ -70,7 +70,7 @@ both SQL and the code and runtime that check and execute it.
 | --- | --- | --- |
 | Web | Frontend, shared client/server contracts, public build settings and pinned official UI | Worker plus `web.tar.gz` containing `site/` and `proof/renderer-manifest.json` |
 | API | Node API, shared application code, runtime resources, World business adapter, and the frontend shell currently embedded by the API compiler | OCI image, ingress Worker and the generated `routes.json` |
-| Eve | Eve application and shared server code/resources; the standalone resource packager removes the former API/frontend compilation prerequisite | OCI image and runtime Worker |
+| Eve | Eve entry points, reachable shared modules, and declared tools and runtime resources | OCI image and runtime Worker |
 | Task | Daemon/protocol sources, pinned CLI harness, task runtime, sandbox Dockerfile and image qualification inputs | OCI image and machine Worker |
 | World | Cloudflare World source and its shared deployment/session-control contracts | Original World module archive format |
 | LiteLLM | Proxy image/configuration, Worker and its shared protocol-fields module | OCI image and runtime Worker |
@@ -81,16 +81,21 @@ LiteLLM protocol gate executes the application's gateway handler. That gate is
 separate from image content: every trusted candidate runs it, using the cached
 immutable image when the proxy inputs are unchanged. A change
 confined to `deploy/litellm` leaves the other five contexts unchanged. Task sends
-only its selected files to Docker; API, Eve and LiteLLM retain their narrow image
-contexts.
+only its selected files to Docker. Eve installs, compiles, and bundles from an
+isolated copy of its selected inputs. Non-code resources and explicitly declared
+packaging inputs are kept, along with shared modules imported from its entry
+points. An unrelated shared module can change without invalidating Eve's image.
 
-Before building, `service-plan` queries the Cloudflare OCI manifest endpoint for
-each container's context tag. Only HTTP 404 means an absent image. Reuse requires
-the original successful service job and its unexpired artifact; a tag without
-that proof is rebuilt and qualified. Authentication or digest failures stop the
-run. Service/cache artifacts are retained for 90 days; expiration never permits
-unproved reuse. New publication verifies the Registry manifest digest
-against Docker's published digest and records the local image ID for the private
+Before building, `service-plan` checks for a successful original service job
+and its unexpired artifact for each context. It reads the container manifest
+from Cloudflare by the image digest recorded in that receipt, so a later
+publication under the context tag cannot displace a verified image. If no
+verified image is available, the context tag is checked for build diagnostics
+and the service is rebuilt and qualified. Only HTTP 404 means an absent image.
+Authentication or digest failures stop the run. Service/cache artifacts are
+retained for 90 days, and expiration requires fresh qualification. New
+publication verifies the Registry manifest digest against Docker's published
+digest and records the local image ID for the private
 publisher's independent platform-image check. Release decisions use immutable
 digests, never a mutable tag.
 
