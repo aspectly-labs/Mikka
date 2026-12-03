@@ -115,7 +115,7 @@ mock.module(new URL('./product-tool.ts', import.meta.url).href, { namedExports: 
   },
 } })
 
-const { beginProductAction, productCatalogue, productContext, productTools } = await import('./product-definitions')
+const { beginProductAction, productCatalogue, productContext, productTools, readProductCatalogue } = await import('./product-definitions')
 const { turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
 const { default: nativeProductTools } = await import('../../apps/eve/agent/tools/product')
@@ -160,6 +160,25 @@ test('native catalogue preserves schemas and supplies the scheduled occurrence d
   assert.deepEqual((toolOptions[0] as { readToolIds: string[] }).readToolIds, ['list_issues'])
   assert.deepEqual(principals, [{ id: scope.ownerId, [tokenWorkspace]: scope.workspaceId }])
   assert.equal(sourceReads + leaseChecks + reservations.length + reads.length, 0)
+})
+
+test('the versioned catalogue resolves turn source and fails if its scheduled authority is lost', async () => {
+  const input = {
+    operation: 'catalogue' as const, version: 1 as const, sessionId: binding.sessionId, turnId: binding.turnId,
+    policy: { effectiveTools: policy?.effectiveTools ?? [], mailboxTools: [] },
+    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
+  }
+  source = { source_event_id: 'fixture-source', id: 'fixture-source', payload: {} }
+  leaseDenied = true
+  await assert.rejects(readProductCatalogue(scope, input), /scheduleReadAuthorityLost/)
+  assert.equal(definitions, 0)
+  leaseDenied = false
+  const result = await readProductCatalogue(scope, input)
+  assert.equal(result.version, 1)
+  assert.deepEqual(result.entries.map(entry => entry.name), ['list_issues', 'inspect_computer'])
+  assert.equal(sourceReads, 2)
+  assert.equal(leaseChecks, 2)
+  assert.equal(reservations.length, 0)
 })
 
 test('the first action allocates its existing business execution and binds the current running key', async () => {

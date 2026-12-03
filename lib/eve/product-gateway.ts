@@ -2,7 +2,8 @@ import 'server-only'
 import { asSchema } from 'ai'
 import { z } from 'zod'
 import type { EveScope } from './scope'
-import { asProductPrincipal, productContext, productTools } from './product-definitions'
+import { asProductPrincipal, productContext, productTools, readProductCatalogue } from './product-definitions'
+import { productCatalogueOperation } from './catalogue-operation'
 import { hostedApiKeySnapshotSchema, selectionScope } from '../hosted-model-selection'
 import { eveAttachmentOperation, eveAttachmentResult } from './attachment-operation'
 
@@ -16,6 +17,7 @@ const approvalResponder = z.object({
   attributes: z.object({ botId: z.uuid(), workspaceId: z.uuid(), surface: z.enum(['web', 'slack']) }).strict(),
 }).strict()
 const requestSchema = z.discriminatedUnion('operation', [
+  productCatalogueOperation,
   z.object({ ...toolCall, operation: z.literal('approval') }).strict(),
   z.object({ ...toolCall, operation: z.literal('execute'), approvalResponder: approvalResponder.optional(), webSearchModel: hostedApiKeySnapshotSchema.nullable().optional() }).strict(),
   z.object({ ...common, operation: z.literal('finish'), outcome: z.enum(['completed', 'failed', 'cancelled']), messages: z.array(z.unknown()).optional() }).strict(),
@@ -65,6 +67,8 @@ export async function handleEveProductRequest(request: Request, services: EvePro
           || (frozen && (frozen.ownerId !== scope.ownerId || frozen.botId !== scope.botId || frozen.workspaceId !== scope.workspaceId)))
         return Response.json({ error: 'notFound' }, { status: 404 })
     }
+    if (parsed.data.operation === 'catalogue' && scope.surface === 'factory')
+      return Response.json({ error: 'notFound' }, { status: 404 })
     await services.assertSession(scope, parsed.data.sessionId)
     const result = await services.run(scope, parsed.data, request.signal, request)
     return Response.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
@@ -86,6 +90,10 @@ const defaultServices: EveProductGatewayServices = {
     await assertSessionScope(scope, sessionId)
   },
   async run(scope, input, signal, request) {
+    if (input.operation === 'catalogue') {
+      signal.throwIfAborted()
+      return readProductCatalogue(scope, input)
+    }
     return asProductPrincipal(scope, async () => {
       if (input.operation === 'validateChatAttachments') {
         signal.throwIfAborted()
