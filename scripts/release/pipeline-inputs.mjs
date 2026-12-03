@@ -140,7 +140,7 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
     ...(body ? { body: JSON.stringify(body) } : {}),
   }
   let response
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       response = await fetch(url, { ...options, signal: AbortSignal.timeout(60_000) })
     } catch { throw new Error('pipeline_github_request_failed') }
