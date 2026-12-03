@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3765 Widen the attachment size check and allow immutable R2 version keys; all existing rows remain valid and no rows are rewritten.
 SET LOCAL lock_timeout = '5s';
 
 -- The previous validated checks were stricter. Enforce these on new writes
