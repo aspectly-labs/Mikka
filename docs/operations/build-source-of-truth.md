@@ -84,13 +84,16 @@ confined to `deploy/litellm` leaves the other five contexts unchanged. Task send
 only its selected files to Docker; API, Eve and LiteLLM retain their narrow image
 contexts.
 
-Before building, `service-plan` queries the Cloudflare OCI manifest endpoint for
-each container's context tag. Only HTTP 404 means an absent image. Reuse requires
-the original successful service job and its unexpired artifact; a tag without
-that proof is rebuilt and qualified. Authentication or digest failures stop the
-run. Service/cache artifacts are retained for 90 days; expiration never permits
-unproved reuse. New publication verifies the Registry manifest digest
-against Docker's published digest and records the local image ID for the private
+Before building, `service-plan` checks for a successful original service job
+and its unexpired artifact for each context. It reads the container manifest
+from Cloudflare by the image digest recorded in that receipt, so a later
+publication under the context tag cannot displace a verified image. If no
+verified image is available, the context tag is checked for build diagnostics
+and the service is rebuilt and qualified. Only HTTP 404 means an absent image.
+Authentication or digest failures stop the run. Service/cache artifacts are
+retained for 90 days, and expiration requires fresh qualification. New
+publication verifies the Registry manifest digest against Docker's published
+digest and records the local image ID for the private
 publisher's independent platform-image check. Release decisions use immutable
 digests, never a mutable tag.
 

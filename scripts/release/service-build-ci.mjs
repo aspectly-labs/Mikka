@@ -196,9 +196,9 @@ async function readCacheArtifact(artifact) {
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-async function cachedService(name, context, image) {
+export async function cachedService(name, context, registry) {
   const artifactName = 'service-cache-' + name + '-' + context.contextDigest.slice(7)
-  const { artifacts } = await github('actions/artifacts?per_page=100&name=' + artifactName)
+  const artifacts = await githubItems('actions/artifacts?name=' + artifactName, 'artifacts')
   for (const artifact of artifacts) {
     if (artifact.name !== artifactName || artifact.expired || artifact.workflow_run?.repository_id !== 1427517699
       || artifact.workflow_run?.head_repository_id !== 1427517699) continue
@@ -207,7 +207,7 @@ async function cachedService(name, context, image) {
       : origin.event === 'push' && trustedPushActor(origin.actor) && trustedPushTrigger(origin)
     if (!trustedOrigin || origin.path !== '.github/workflows/' + workflow || origin.head_branch !== 'main') continue
     const receipt = await readCacheArtifact(artifact)
-    if (receipt.contextDigest !== context.contextDigest || (context.kind === 'container' && receipt.imageDigest !== image?.imageDigest)) continue
+    if (receipt.contextDigest !== context.contextDigest) continue
     // A matching image built on an unmerged branch is not a main release source.
     try { git(['merge-base', '--is-ancestor', receipt.sourceCommit, 'HEAD']) }
     catch { continue }
@@ -219,6 +219,12 @@ async function cachedService(name, context, image) {
     const original = await github('actions/artifacts/' + receipt.build.artifactId, true)
     if (!original || original.expired) continue
     checkedServiceCache(name, receipt, run, jobs, original)
+    if (context.kind === 'container') {
+      // A later or failed build can advance the context tag without changing these verified bytes.
+      const image = await registryImage({ ...registry, imageDigest: receipt.imageDigest })
+      if (!image) continue
+      assert.equal(image.image, receipt.image, 'Registry image differs from the verified build receipt')
+    }
     return { ...receipt, reused: true }
   }
   return null
@@ -235,12 +241,10 @@ async function plan(directory) {
   const matrix = [], cached = {}
   for (const name of serviceNames) {
     const next = context.services[name]
-    let image = null
-    if (next.kind === 'container') {
-      image = await registryImage({ account: process.env.CLOUDFLARE_ACCOUNT_ID, repository: next.repository,
-        contextDigest: next.contextDigest, username: process.env.CF_RUNTIME_REGISTRY_USERNAME, password: process.env.CF_RUNTIME_REGISTRY_PASSWORD })
-    }
-    const prior = next.kind === 'worker' || image ? await cachedService(name, next, image) : null
+    const registry = { account: process.env.CLOUDFLARE_ACCOUNT_ID, repository: next.repository,
+      contextDigest: next.contextDigest, username: process.env.CF_RUNTIME_REGISTRY_USERNAME, password: process.env.CF_RUNTIME_REGISTRY_PASSWORD }
+    const prior = await cachedService(name, next, registry)
+    const image = !prior && next.kind === 'container' ? await registryImage(registry) : null
     if (prior) cached[name] = prior
     else matrix.push({ service: name })
     console.log(JSON.stringify({ service: name, contextDigest: next.contextDigest,

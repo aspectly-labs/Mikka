@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from '
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkedServiceCache, selectServicePublications, stageContext, trustedBuildSource, writeServiceReceipt } from './service-build-ci.mjs'
+import { cachedService, checkedServiceCache, selectServicePublications, stageContext, trustedBuildSource, writeServiceReceipt } from './service-build-ci.mjs'
 import { registryImage, serviceDigest, serviceNames } from './service-builds.mjs'
 import { OVERLAY_APPLICATION, uiOverlay } from '../../lib/ui-overlay.mjs'
 
@@ -287,8 +287,9 @@ test('registry reuse verifies raw manifest bytes and only treats HTTP 404 as a c
   const bytes = JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.manifest.v1+json' })
   const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
   let response = new Response(bytes, { headers: { 'docker-content-digest': digest } })
+  let reference = 'd'.repeat(64)
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'https://registry.cloudflare.com/v2/' + input.account + '/mikka-litellm/manifests/' + 'd'.repeat(64))
+    assert.equal(url, 'https://registry.cloudflare.com/v2/' + input.account + '/mikka-litellm/manifests/' + reference)
     assert.equal(options.redirect, 'error')
     assert.equal(options.headers.authorization, 'Basic ' + Buffer.from(input.username + ':' + input.password).toString('base64'))
     return response
@@ -301,6 +302,72 @@ test('registry reuse verifies raw manifest bytes and only treats HTTP 404 as a c
   await assert.rejects(registryImage(input), error => error.message === 'REGISTRY_LOOKUP_FAILED' && error.cause?.message === 'HTTP_403')
   response = new Response(bytes, { headers: { 'docker-content-digest': 'sha256:' + 'e'.repeat(64) } })
   await assert.rejects(registryImage(input), /Registry manifest digest differs/)
+  reference = 'sha256:' + 'e'.repeat(64)
+  response = new Response(bytes, { headers: { 'docker-content-digest': digest } })
+  await assert.rejects(registryImage({ ...input, imageDigest: reference }), /Registry response differs from the requested image digest/)
+})
+
+test('the Eve build planner reuses the original verified digest even when its mutable tag has advanced', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-cache-immutable-eve-'))
+  const prior = { GH_TOKEN: process.env.GH_TOKEN, RUNNER_TEMP: process.env.RUNNER_TEMP }
+  t.after(async () => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(directory, { recursive: true, force: true })
+  })
+  process.env.GH_TOKEN = 'fixture-actions-token'
+  process.env.RUNNER_TEMP = directory
+  const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: new URL('../..', import.meta.url), encoding: 'utf8' }).trim()
+  const sha256 = data => 'sha256:' + createHash('sha256').update(data).digest('hex')
+  const bytes = '{"schemaVersion":2}'
+  const context = { kind: 'container', contextDigest: 'sha256:' + 'd'.repeat(64) }
+  const registry = { account: 'c'.repeat(32), repository: 'mikka-eve', contextDigest: context.contextDigest,
+    username: 'fixture-registry-user', password: 'fixture-registry-password' }
+  const imageDigest = sha256(bytes)
+  const receipt = { ...context, sourceCommit, overlayCommit: null, reused: false,
+    image: 'registry.cloudflare.com/' + registry.account + '/' + registry.repository + '@' + imageDigest,
+    imageDigest, localImageId: imageDigest, artifacts: { worker: { path: 'workers/eve-runtime.mjs', digest: imageDigest } },
+    build: { runId: '101', runAttempt: '1', artifactId: '201', workflow: 'cloudflare-api-image.yml' } }
+  receipt.digest = serviceDigest(receipt)
+  await writeFile(join(directory, 'service-receipt.json'), JSON.stringify(receipt))
+  execFileSync('zip', ['-q', 'receipt.zip', 'service-receipt.json'], { cwd: directory })
+  const archive = await readFile(join(directory, 'receipt.zip'))
+  const repo = { id: 1427517699, full_name: 'alexj11324/Mikka', private: false, fork: false }
+  const origin = { id: 101, run_attempt: 1, head_sha: sourceCommit, repository: repo, head_repository: repo,
+    event: 'push', head_branch: 'main', path: '.github/workflows/cloudflare-api-image.yml', status: 'completed',
+    conclusion: 'success', actor: { id: 183887963, login: 'alexj11324' }, triggering_actor: { id: 183887963, login: 'alexj11324' } }
+  const workflowRun = { id: origin.id, head_sha: sourceCommit, repository_id: repo.id, head_repository_id: repo.id }
+  const original = { id: 201, name: 'service-eve-101-1', expired: false, workflow_run: workflowRun }
+  const cache = { id: 202, name: 'service-cache-eve-' + context.contextDigest.slice(7), expired: false,
+    workflow_run: workflowRun, digest: sha256(archive), size_in_bytes: archive.length }
+  const job = { name: 'service-build (eve)', run_id: origin.id, run_attempt: 1, status: 'completed', conclusion: 'success',
+    head_sha: sourceCommit, steps: ['Build and verify service', 'Publish immutable service image', 'Upload service artifact',
+      'Upload service cache receipt'].map(name => ({ name, conclusion: 'success' })) }
+  const downloads = 'https://fixture.actions.githubusercontent.com/cache.zip'
+  const api = 'https://api.github.com/repositories/1427517699'
+  const requested = []
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = String(input)
+    if (url.startsWith('https://registry.cloudflare.com/')) {
+      requested.push(url.split('/').at(-1))
+      const manifest = url.endsWith(imageDigest) ? bytes : '{"unqualified":true}'
+      return new Response(manifest, { headers: { 'docker-content-digest': sha256(manifest) } })
+    }
+    if (url.startsWith(api + '/actions/artifacts?')) return Response.json({ total_count: 1, artifacts: [cache] })
+    if (url === api + '/actions/runs/101' || url === api + '/actions/runs/101/attempts/1') return Response.json(origin)
+    if (url === api + '/actions/artifacts/202/zip') return Response.redirect(downloads)
+    if (url === downloads) return new Response(archive)
+    if (url.startsWith(api + '/actions/runs/101/attempts/1/jobs?')) return Response.json({ jobs: [job] })
+    if (url === api + '/actions/artifacts/201') return Response.json(original)
+    assert.fail('Unexpected cache request')
+  })
+  assert.deepEqual(await cachedService('eve', context, registry), { ...receipt, reused: true })
+  assert.deepEqual(requested, [imageDigest])
+  original.expired = true
+  assert.equal(await cachedService('eve', context, registry), null)
+  assert.deepEqual(requested, [imageDigest])
 })
 
 test('a successful service survives a sibling failure, but missing provenance or a skipped gate cannot become a cache hit', () => {
