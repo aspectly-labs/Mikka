@@ -305,6 +305,18 @@ test('host settlement receipts preserve product publication across native RPC re
         return handleEveProductRequest(request)
       })
       const tools = await productCatalogue(scope, binding, execution.snapshot, execution.snapshot.runtime, { scheduledRead: null })
+      const { internalEveAuthorization } = await import('./auth')
+      const { snapshotMailboxTools } = await import('../personal-mailbox-capability')
+      const catalogue = await handleEveProductRequest(new Request('https://app.example/mikka/api/internal/eve/tools', {
+        method: 'POST', headers: { authorization: internalEveAuthorization(scope) },
+        body: JSON.stringify({
+          operation: 'catalogue', version: 1, sessionId, turnId,
+          policy: { effectiveTools: execution.snapshot.effectiveTools, mailboxTools: snapshotMailboxTools(execution.snapshot) },
+          runtime: { harness: 'codex', model: null, managed: true },
+        }),
+      }))
+      assert.equal(catalogue.status, 200)
+      assert.deepEqual(await catalogue.json(), JSON.parse(JSON.stringify({ version: 1, entries: tools })))
       const read = tools.find(tool => tool.name === 'list_issues')!
       const write = tools.find(tool => tool.name === 'send_email')!
       const input = {}
