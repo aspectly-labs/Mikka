@@ -23,7 +23,7 @@ import { MCP_CHECK_HEADER } from '@mikka/protocol/mcp-check'
 // `DeviceGatewayRequiredError`; any other 4xx is a refusal (`DaemonError`)
 // that retrying cannot fix.
 import { z } from "zod"
-import { chatFileDownloadSchema, chatFileTransferSchema, CHAT_FILE_MAX_BYTES } from '@mikka/protocol/chat-attachments'
+import { CHAT_FILE_BUFFERED_MAX_BYTES, chatFileTransferSchema } from '@mikka/protocol/chat-attachments'
 import { ToolApprovalGate } from "./agents/tool-approval"
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION, POLICY_SNAPSHOT_REFRESH_MS, policyDistributionContextSchema, policyIssuer, signedPolicySnapshotSchema } from '@mikka/protocol/policy-snapshot'
 import { TASK_SECRETS_HEADER, TASK_SECRETS_VERSION } from '@mikka/protocol/task-secrets'
@@ -172,18 +172,20 @@ export class HttpServerLink implements ServerLink {
     this.upgradeListeners.add(listener)
   }
   async downloadChatFile(assignment: RunAssignment, id: string, signal: AbortSignal) {
-    const transfer = await this.call('GET', `/v1/devices/${seg(assignment.deviceId)}/runs/${seg(assignment.runId)}/attachments/${seg(id)}`, { schema: chatFileTransferSchema, signal, timeoutMs: 60000 })
+    const transfer = await this.call('GET', `/v1/devices/${seg(assignment.deviceId)}/runs/${seg(assignment.runId)}/attachments/${seg(id)}?transfer=stream`, { schema: chatFileTransferSchema, signal, timeoutMs: 60000 })
     if ('data' in transfer) return transfer
     const url = new URL(transfer.downloadUrl)
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.r2.cloudflarestorage.com') || url.username || url.password || url.port) throw Error('Invalid attachment storage origin')
     // The capability is sufficient: never forward the device session to storage.
-    const response = await this.taskFetch(assignment.runId, 'storage_transfer', url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]) })
+    const deadline = Math.ceil(transfer.size / CHAT_FILE_BUFFERED_MAX_BYTES) * 60_000
+    const response = await this.taskFetch(assignment.runId, 'storage_transfer', url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(deadline)]) })
     if (!response.ok || !response.body) throw Error('Attachment storage unavailable')
-    const reader = response.body.getReader(), chunks: Uint8Array[] = []
-    let size = 0
-    try { while (true) { const next = await reader.read(); if (next.done) break; size += next.value.length; if (size > transfer.size || size > CHAT_FILE_MAX_BYTES) { await reader.cancel(); throw Error('Attachment content mismatch') }; chunks.push(next.value) } } finally { reader.releaseLock() }
-    if (size !== transfer.size) throw Error('Attachment content mismatch')
-    return chatFileDownloadSchema.parse({ ...transfer, data: Buffer.concat(chunks).toString('base64') })
+    if (transfer.storageEtag && response.headers.get('etag') !== transfer.storageEtag) {
+      await response.body.cancel()
+      throw Error('Attachment content mismatch')
+    }
+    const { downloadUrl: _downloadUrl, ...metadata } = transfer
+    return { ...metadata, stream: response.body }
   }
   /** Run entry and resume both call this before repository/setup execution. */
   async verifyRunPolicy(assignment: RunAssignment, signal: AbortSignal) {

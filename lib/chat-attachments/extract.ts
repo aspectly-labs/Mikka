@@ -1,11 +1,14 @@
 import {
   CHAT_AUDIO_EXTENSIONS,
   CHAT_DOCUMENT_EXTENSIONS,
+  CHAT_FILE_BUFFERED_MAX_BYTES,
   CHAT_FILE_MAX_BYTES,
+  CHAT_IMAGE_MAX_BYTES,
   CHAT_FILE_MAX_TEXT,
   CHAT_IMAGE_EXTENSIONS,
   CHAT_TEXT_EXTENSIONS,
   fileExtension,
+  isChatRasterImageMediaType,
   supportedChatFile,
 } from '@mikka/protocol/chat-attachments'
 
@@ -14,6 +17,7 @@ export class ChatFileError extends Error {
     readonly code:
       | 'unsupported'
       | 'tooLarge'
+      | 'imageTooLarge'
       | 'unreadable'
       | 'tooLong'
       | 'notFound'
@@ -88,6 +92,38 @@ const BINARY_MIME = new Map<string, string>([
   ['crt', 'application/x-x509-ca-cert'],
   ['cer', 'application/pkix-cert'],
 ])
+export function checkChatFileSize(name: string, inputType: string, size: number) {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > CHAT_FILE_MAX_BYTES)
+    throw new ChatFileError('tooLarge')
+  if (size > CHAT_IMAGE_MAX_BYTES &&
+      (CHAT_IMAGE_EXTENSIONS.has(fileExtension(name)) || isChatRasterImageMediaType(inputType.toLowerCase())))
+    throw new ChatFileError('imageTooLarge')
+}
+
+function isText(ext: string, inputType: string) {
+  return CHAT_TEXT_EXTENSIONS.has(ext) ||
+    (inputType.startsWith('text/') &&
+      !CHAT_DOCUMENT_EXTENSIONS.has(ext) &&
+      !CHAT_IMAGE_EXTENSIONS.has(ext) &&
+      !CHAT_AUDIO_EXTENSIONS.has(ext) &&
+      !BINARY_MIME.has(ext))
+}
+
+function isAudio(ext: string, inputType: string) {
+  return CHAT_AUDIO_EXTENSIONS.has(ext) && !inputType.startsWith('video/')
+}
+
+export function needsChatFileExtraction(name: string, inputType: string, size: number) {
+  const ext = fileExtension(name)
+  return size <= CHAT_FILE_BUFFERED_MAX_BYTES &&
+    (isText(ext, inputType) || CHAT_IMAGE_EXTENSIONS.has(ext) ||
+      isAudio(ext, inputType) || CHAT_DOCUMENT_EXTENSIONS.has(ext))
+}
+
+export function binaryChatFileMediaType(name: string) {
+  return BINARY_MIME.get(fileExtension(name)) ?? 'application/octet-stream'
+}
+
 export async function extractChatFile(
   name: string,
   inputType: string,
@@ -95,16 +131,9 @@ export async function extractChatFile(
 ): Promise<{ mediaType: string; text: string | null }> {
   if (!supportedChatFile(name, inputType)) throw new ChatFileError('unsupported')
   if (!data.length) throw new ChatFileError('unreadable')
-  if (data.length > CHAT_FILE_MAX_BYTES) throw new ChatFileError('tooLarge')
+  checkChatFileSize(name, inputType, data.length)
   const ext = fileExtension(name)
-  if (
-    CHAT_TEXT_EXTENSIONS.has(ext) ||
-    (inputType.startsWith('text/') &&
-      !CHAT_DOCUMENT_EXTENSIONS.has(ext) &&
-      !CHAT_IMAGE_EXTENSIONS.has(ext) &&
-      !CHAT_AUDIO_EXTENSIONS.has(ext) &&
-      !BINARY_MIME.has(ext))
-  ) {
+  if (isText(ext, inputType)) {
     let text: string
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(data)
@@ -133,7 +162,7 @@ export async function extractChatFile(
       throw Object.assign(new ChatFileError('unreadable'), { cause: imageError })
     return { mediaType: MIME[meta.format === 'jpeg' ? 'jpg' : meta.format!], text: null }
   }
-  if (CHAT_AUDIO_EXTENSIONS.has(ext)) {
+  if (isAudio(ext, inputType)) {
     if (ext !== 'pcm') {
       let audioError: unknown
       const { parseBuffer, TrackType } = await import('music-metadata')
@@ -190,31 +219,32 @@ export async function extractChatFile(
       throw Object.assign(new ChatFileError('unreadable'), { cause: error })
     }
   }
-  return { mediaType: BINARY_MIME.get(ext) ?? 'application/octet-stream', text: null }
+  return { mediaType: binaryChatFileMediaType(name), text: null }
 }
 
 /** Enforce the declared upload budget while reading remote storage, before buffering the object. */
 export async function boundedChatFileBytes(
   body: ReadableStream<Uint8Array>,
   expectedSize: number,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (expectedSize > CHAT_FILE_BUFFERED_MAX_BYTES) throw new ChatFileError('tooLarge')
   const reader = body.getReader()
-  const chunks: Uint8Array[] = []
+  const bytes = new Uint8Array(expectedSize)
   let size = 0
   try {
     while (true) {
       const next = await reader.read()
       if (next.done) break
-      size += next.value.length
-      if (size > expectedSize || size > CHAT_FILE_MAX_BYTES) {
+      if (size + next.value.length > expectedSize) {
         await reader.cancel()
         throw new ChatFileError('tooLarge')
       }
-      chunks.push(next.value)
+      bytes.set(next.value, size)
+      size += next.value.length
     }
   } finally {
     reader.releaseLock()
   }
   if (size !== expectedSize) throw new ChatFileError('unreadable')
-  return Buffer.concat(chunks)
+  return bytes
 }
