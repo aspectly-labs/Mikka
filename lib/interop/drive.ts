@@ -1,4 +1,5 @@
 import 'server-only'
+import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { pool } from '@/lib/db'
@@ -6,7 +7,7 @@ import { workspacePool } from '@/lib/workspace-db'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { ActionFailureError } from '@/lib/action-error'
 import { agentDriveOwner, DRIVE_MAX_FILE_BYTES, isDrivePath, isVolumeId, type DriveScope } from '@/lib/drive/contract'
-import { driveBytes, readDriveBlobObject, recordDriveBlob, storeDriveBlob } from '@/lib/drive/blobs'
+import { driveBytes, readDriveBlobObject, uploadDriveBlob } from '@/lib/drive/blobs'
 import { applyDriveWrite, DriveError, readDriveVersion } from '@/lib/drive/store'
 import { createDriveVolume, DriveVolumeError, listDriveVolumes, readDriveVolume, type DriveVolumeSummary } from '@/lib/drive/volumes'
 import { InteropError } from './errors'
@@ -201,21 +202,23 @@ export async function writeInteropDriveFile(principal: InteropPrincipal, raw: un
       if (!volume) throw error
     }
   }
-  const changes = []
-  if (input.content === undefined) changes.push({ op: 'delete' as const, path: input.path })
-  else {
-    const bytes = driveBytes(Buffer.from(input.content, input.encoding ?? 'utf8'))
-    if (bytes.byteLength > Math.min(INTEROP_DRIVE_WRITE_LIMIT, DRIVE_MAX_FILE_BYTES)) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
-    const blob = await storeDriveBlob(target.storageOwner, bytes, { workspaceId: target.workspaceId })
-    await recordDriveBlob(pool, blob, bytes)
-    changes.push({ op: 'put' as const, path: input.path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
-  }
   try {
+    const changes = []
+    if (input.content === undefined) changes.push({ op: 'delete' as const, path: input.path })
+    else {
+      const bytes = driveBytes(Buffer.from(input.content, input.encoding ?? 'utf8'))
+      if (bytes.byteLength > Math.min(INTEROP_DRIVE_WRITE_LIMIT, DRIVE_MAX_FILE_BYTES)) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
+      const blob = await uploadDriveBlob(pool, { ownerId: target.storageOwner,
+        workspaceId: target.workspaceId, bytes, shared: { workspaceId: target.workspaceId } })
+      changes.push({ op: 'put' as const, path: input.path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
+    }
     const result = await applyDriveWrite(pool, { ownerId: target.storageOwner, volumeId: volume.id, driveScope: target.driveScope },
       { ownerId: target.storageOwner, authorName, threadId: target.driveScope === 'thread' ? target.scopeId : null },
       { expectedDigest: input.expectedDigest, mutationId: input.mutationId, changes })
     return { scope: target.scope, scopeId: target.scopeId, volumeId: volume.id, headVersionId: result.headVersionId, headDigest: result.headDigest, replayed: result.replayed }
   } catch (error) {
+    if (error instanceof WorkspaceStorageError)
+      throw new InteropError('interop_drive_unavailable', { detail: error.code === 'storageFull' ? 'storage_full' : 'daily_quota_exceeded', cause: error })
     if (error instanceof DriveError) {
       if (error.code === 'drive_version_conflict') throw new InteropDriveConflict(error)
       if (error.code === 'drive_not_found') denied(error)

@@ -21,6 +21,7 @@ export class ChatFileError extends Error {
       | 'unreadable'
       | 'tooLong'
       | 'notFound'
+      | 'expired'
       | 'tooMany'
       | 'unavailable'
       | 'audioKeyRequired',

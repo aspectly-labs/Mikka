@@ -14,7 +14,7 @@ import { organizationSession } from '@/lib/enterprise/http'
 import { workspacePool } from '@/lib/workspace-db'
 import { workspaceListChanged } from '@/lib/live/lists'
 import { DRIVE_MAX_CHANGES, DRIVE_MAX_FILE_BYTES, isDrivePath, isVolumeId, isVolumeVersionId } from './contract'
-import { boundedDriveBytes, driveBytes, driveSha256, readDriveBlobObject, recordDriveBlob, storeDriveBlob } from './blobs'
+import { boundedDriveBytes, driveBytes, driveSha256, readDriveBlobObject, uploadDriveBlob } from './blobs'
 import { applyDriveWrite, DriveError, readDriveFileHistory, readDriveHistory, readDriveVersion, restoreDriveVersion } from './store'
 import { createDriveVolume, findDriveVolumeLocation, listDriveVolumes, readDriveVolume, setOrganizationDriveArchive, setPersonalDriveArchive } from './volumes'
 import { driveFileLocation, organizationDriveVersionFileUrl } from './location'
@@ -230,23 +230,19 @@ export async function driveResponse(request: Request, operation: Operation, para
           if (admitted.rows.length !== digests.length) throw new DriveError('drive_blob_unknown', 422)
         }
         const result = await applyDriveWrite(pool, { ownerId: actor.ownerId, volumeId: volume.id, driveScope: scope.driveScope }, actor, input)
-        changed = !result.replayed
         return json(result)
       }
       if (operation === 'restore') {
         const input = (params.organizationId ? organizationRestore : restore).parse(await body(request))
         const result = await restoreDriveVersion(pool, { ownerId: actor.ownerId, volumeId: volume.id }, actor, input)
-        changed = !result.replayed
         if (!params.organizationId) return json(result)
         const version = await readDriveVersion(pool, actor, volume.id, result.headVersionId)
         return json(organizationManifest(volume.id, version))
       }
       if (operation === 'upload') {
         const content = await boundedDriveBytes(request.body, DRIVE_MAX_FILE_BYTES)
-        const blob = await storeDriveBlob(actor.ownerId, content, storage)
-        await recordDriveBlob(pool, blob, content)
-        await pool.query(`INSERT INTO drive_blob_admissions("ownerId",sha256,"workspaceId") VALUES($1,$2,$3)
-          ON CONFLICT("ownerId",sha256,"workspaceId") DO NOTHING`, [actor.ownerId, blob.sha256, workspaceId])
+        const blob = await uploadDriveBlob(pool, { ownerId: actor.ownerId,
+          workspaceId, bytes: content, shared: storage })
         return json({ sha256: blob.sha256, sizeBytes: blob.sizeBytes }, 201)
       }
       // A link always follows the current live path. Resolve its visibility, path and

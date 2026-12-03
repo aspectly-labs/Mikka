@@ -17,7 +17,7 @@ if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Reconcile tests r
 
 const TABLES = ['coordinator_events', 'coordinator_sessions', 'user_schedules', 'schedule_occurrences', 'inbox_snoozes', 'inbox_conversation_snoozes', 'agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage',
   'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns', 'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events',
-  'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'account_storage_retirements', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments',
+  'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'account_storage_retirements', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments', 'workspace_storage_uploads',
   'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions']
 
 test('the safety-net check names exactly the jobs with work already due', { skip: !valid }, async t => {
@@ -30,6 +30,12 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   const originTrigger = (await admin.query<{ definition: string }>(`SELECT pg_get_triggerdef(oid) AS definition
     FROM pg_trigger WHERE tgrelid='public.user_schedules'::regclass AND tgname='schedule_request_origin'`)).rows[0]
   if (originTrigger) await admin.query(originTrigger.definition.replace('ON public.user_schedules ', `ON ${schema}.user_schedules `))
+  for (const signature of ['mikka_storage_attachment_backfill(integer)', 'mikka_storage_next_due()']) {
+    const { rows: [functionRow] } = await admin.query<{ definition: string }>(
+      'SELECT pg_get_functiondef($1::regprocedure) AS definition', [signature],
+    )
+    await admin.query(functionRow.definition.replace('FUNCTION public.', `FUNCTION ${schema}.`))
+  }
   const pool = new Pool({ connectionString: target, options: `-c search_path=${schema}`, max: 2 })
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   const due = (factoryLifecycle = true) => reconcileDue(pool, { factoryLifecycle, workspace: pool })
@@ -40,6 +46,14 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   await t.test('idle: nothing is due, so the sweep does nothing else', async () => {
     assert.deepEqual(await due(), none)
   })
+
+  await t.test('expired upload receipts wake account cleanup if its timer was lost', async () => {
+    await pool.query(`INSERT INTO workspace_storage_uploads (id,"workspaceId","sizeBytes","createdAt")
+      VALUES(1,$1,16,now()-interval '25 hours')`, [randomUUID()])
+    assert.deepEqual(await due(), { ...none, deletions: true })
+    await clear()
+  })
+
 
   await t.test('artifact retirement only selects a due typed key for a writable account', async () => {
     await pool.query(`INSERT INTO account_storage_retirements ("userId","storageKey","artifactRetryAt") VALUES
