@@ -59,8 +59,8 @@ export function mikkaEveChannel() {
     async onMessage(ctx, message) {
       const scope = scopeFromAuth(ctx.eve.caller)
       const { acceptEveMessage } = await import('./submission')
-      const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request, ctx.eve.sessionId,
-        steeringRequests.has(ctx.eve.request) ? 'steer' : undefined).catch(error => {
+      const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request,
+        steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId).catch(error => {
         if (error instanceof ActionFailureError && error.code === 'accessChangeConfirmationRequired' && error.confirmable) accessRefusals.add(ctx.eve.request)
         throw error
       })
