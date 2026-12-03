@@ -359,39 +359,6 @@ export const EVE_AVAILABLE_COMMANDS: readonly AvailableCommand[] = [
     description: 'Compact conversation context',
     _meta: { source: 'eve' },
   },
-  {
-    name: 'clear',
-    description: 'Clear conversation history',
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'schedules',
-    description: 'Inspect or manage schedules',
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'memory',
-    description: 'Inspect or update memory',
-    input: { hint: '[instructions]' },
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'subagents',
-    description: 'List or inspect subagents',
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'web-search',
-    description: 'Search the web',
-    input: { hint: '<query>' },
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'dispatch',
-    description: 'Dispatch a task to a worker',
-    input: { hint: '<task>' },
-    _meta: { source: 'eve' },
-  },
 ]
 
 export function normalizeEveCommands(
@@ -417,19 +384,36 @@ export function normalizeEveCommands(
 
 // --- Mikka host commands -----------------------------------------------------
 
+export interface HostCommandModelCapabilities {
+  efforts?: readonly string[]
+  speedModes?: readonly ('fast' | 'ultrafast')[]
+  pro?: boolean
+}
+
 export interface HostCommandOptions {
-  /** Include coding-thread controls like `/changes`, `/task`, `/machine`, `/fork`, `/side`. */
+  /** Include coding-thread controls like `/machine`, `/tags`, `/folder`, `/fork`, `/fork-summary`, `/side`. */
   threadSurface?: 'coding' | 'bot'
-  /** Whether `/stop` is currently relevant. */
+  /** Whether `/stop` is currently relevant. Emitted only when explicitly `true`. */
   canStop?: boolean
-  /** Whether a linked task exists for `/task`. */
+  /** @deprecated Retained for caller compatibility; `/task` is no longer advertised in the `/` menu. */
   hasTask?: boolean
+  /**
+   * Active model+route capabilities. Model control commands (`/reasoning`, `/fast`,
+   * `/ultrafast`, `/pro`) fail closed when omitted or `null`, and are emitted only
+   * when explicitly supported by the active model and route.
+   */
+  modelCapabilities?: HostCommandModelCapabilities | null
 }
 
 export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCommand[] {
   const surface = options.threadSurface ?? 'coding'
+  const caps = options.modelCapabilities ?? null
   const base: AvailableCommand[] = [
-    { name: 'new', description: 'Start a new thread', _meta: { source: 'mikka' } },
+    {
+      name: 'new',
+      description: 'Start a new thread',
+      _meta: { source: 'mikka', aliases: ['clear'] },
+    },
   ]
   if (surface === 'coding') {
     base.push(
@@ -443,32 +427,37 @@ export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCo
       },
     )
   }
-  if (options.canStop !== false) {
+  if (options.canStop === true) {
     base.push({ name: 'stop', description: 'Stop the active run', _meta: { source: 'mikka' } })
   }
-  base.push(
-    { name: 'model', description: 'Switch model', _meta: { source: 'mikka' } },
-    {
+  base.push({
+    name: 'model',
+    description: 'Switch model',
+    _meta: { source: 'mikka', aliases: ['models'] },
+  })
+  if ((caps?.efforts?.length ?? 0) > 0) {
+    base.push({
       name: 'reasoning',
       description: 'Adjust reasoning effort',
       _meta: { source: 'mikka', aliases: ['effort'] },
-    },
-    { name: 'fast', description: 'Toggle Fast mode', _meta: { source: 'mikka' } },
-    { name: 'ultrafast', description: 'Toggle Ultrafast mode', _meta: { source: 'mikka' } },
-    { name: 'pro', description: 'Toggle Pro mode', _meta: { source: 'mikka' } },
-  )
+    })
+  }
+  if (caps?.speedModes?.includes('fast') === true) {
+    base.push({ name: 'fast', description: 'Toggle Fast mode', _meta: { source: 'mikka' } })
+  }
+  if (caps?.speedModes?.includes('ultrafast') === true) {
+    base.push({ name: 'ultrafast', description: 'Toggle Ultrafast mode', _meta: { source: 'mikka' } })
+  }
+  if (caps?.pro === true) {
+    base.push({ name: 'pro', description: 'Toggle Pro mode', _meta: { source: 'mikka' } })
+  }
   if (surface === 'coding') {
     base.push(
       { name: 'machine', description: 'Select machine size for next run', _meta: { source: 'mikka' } },
       { name: 'tags', description: 'Manage thread tags', _meta: { source: 'mikka' } },
       { name: 'folder', description: 'Move thread to a folder', _meta: { source: 'mikka' } },
-      { name: 'changes', description: 'Open changed files', _meta: { source: 'mikka' } },
     )
-    if (options.hasTask) {
-      base.push({ name: 'task', description: 'Open linked task', _meta: { source: 'mikka' } })
-    }
   }
-  base.push({ name: 'help', description: 'Show available commands', _meta: { source: 'mikka' } })
   return base
 }
 
