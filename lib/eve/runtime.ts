@@ -100,7 +100,7 @@ export async function instructionsForSession(ctx: DynamicModelContext) {
   const { scheduledRead } = turnRequest.get()
   if (scheduledRead) return `This is an authorized scheduled read-only task. Use only the provided read tools. Do not request approval, create schedules or perform writes. Return the result for the original chat.\n${scheduledRead.prompt}`
   // Slack gets product policy but never private web history, memory or profile.
-  const { asProductPrincipal } = await import('./product-definitions')
+  const { asProductPrincipal } = await import('./product-principal')
   if (scope.surface === 'slack') {
     const { COORDINATOR_INSTRUCTIONS } = await import('../coordinator/instructions')
     const { instructionsWithWorkspace } = await import('../coordinator/context')

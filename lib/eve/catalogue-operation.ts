@@ -24,3 +24,13 @@ export const productCatalogueOperation = z.strictObject({
 })
 
 export type ProductCatalogueOperation = z.infer<typeof productCatalogueOperation>
+
+export const productCatalogueResult = z.strictObject({
+  version: z.literal(1),
+  entries: z.array(z.strictObject({
+    name: toolId,
+    description: z.string(),
+    inputSchema: z.record(z.string(), z.json()),
+    needsApprovalReview: z.boolean().optional(),
+  })).max(256),
+})
