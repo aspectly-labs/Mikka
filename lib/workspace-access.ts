@@ -134,12 +134,13 @@ async function readWorkspaceContext(userId: string, email: string, name: string,
   }
 }
 
-async function loadWorkspaceCapabilities(workspaceId: string, kind: 'personal' | 'team'): Promise<WorkspaceCapabilities> {
+export async function loadWorkspaceEntitlements(workspaceId: string, fallbackKind: 'personal' | 'team' = 'personal') {
   const mode = deploymentMode()
   const capabilityOverrides = getRuntimeConfig('planEntitlementOverrides')
   try {
     const [grants] = await workspaceDb
       .select({
+        kind: workspaces.kind,
         local: workspaceEntitlements,
         organization: organizationEntitlements,
       })
@@ -152,10 +153,10 @@ async function loadWorkspaceCapabilities(workspaceId: string, kind: 'personal' |
       .limit(1)
     return resolveEntitlements({
       mode,
-      kind,
+      kind: grants?.kind ?? fallbackKind,
       grants: [grants?.local, grants?.organization],
       capabilityOverrides,
-    }).capabilities
+    })
   } catch (error) {
     const err = error && typeof error === 'object' ? (error as { code?: unknown; cause?: unknown }) : null
     const cause = err?.cause && typeof err.cause === 'object' ? (err.cause as { code?: unknown }) : null
@@ -165,7 +166,7 @@ async function loadWorkspaceCapabilities(workspaceId: string, kind: 'personal' |
     // Fail closed to base plan capabilities only when entitlement tables are
     // absent (PostgreSQL undefined_table SQLSTATE 42P01).
     if (pgCode === '42P01') {
-      return resolveEntitlements({ mode, kind, capabilityOverrides }).capabilities
+      return resolveEntitlements({ mode, kind: fallbackKind, capabilityOverrides })
     }
     throw error
   }
@@ -182,7 +183,7 @@ export async function loadWorkspaceSettings(requestedId?: string, authenticatedU
       ? workspaceDb.select({ id: workspaceInvitations.id, email: workspaceInvitations.email, role: workspaceInvitations.role, status: workspaceInvitations.status, createdAt: workspaceInvitations.createdAt, expiresAt: workspaceInvitations.expiresAt })
         .from(workspaceInvitations).where(and(eq(workspaceInvitations.workspaceId, workspaceId), eq(workspaceInvitations.status, 'pending'))).orderBy(asc(workspaceInvitations.createdAt))
       : [],
-    loadWorkspaceCapabilities(workspaceId, context.workspace.kind),
+    loadWorkspaceEntitlements(workspaceId, context.workspace.kind).then(entitlements => entitlements.capabilities),
   ])
   // Auth profiles are only queried for members already authorized by the selected workspace.
   const profiles = members.length ? await db.select({ id: users.id, image: users.image }).from(users)

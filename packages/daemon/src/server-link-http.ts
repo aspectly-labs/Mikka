@@ -172,8 +172,8 @@ export class HttpServerLink implements ServerLink {
     this.upgradeListeners.add(listener)
   }
   async downloadChatFile(assignment: RunAssignment, id: string, signal: AbortSignal) {
-    const transfer = await this.call('GET', `/v1/devices/${seg(assignment.deviceId)}/runs/${seg(assignment.runId)}/attachments/${seg(id)}?transfer=stream`, { schema: chatFileTransferSchema, signal, timeoutMs: 60000 })
-    if ('data' in transfer) return transfer
+    const transfer = await this.call('GET', `/v1/devices/${seg(assignment.deviceId)}/runs/${seg(assignment.runId)}/attachments/${seg(id)}?transfer=stream&expired=metadata`, { schema: chatFileTransferSchema, signal, timeoutMs: 60000 })
+    if ('data' in transfer || 'expired' in transfer) return transfer
     const url = new URL(transfer.downloadUrl)
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.r2.cloudflarestorage.com') || url.username || url.password || url.port) throw Error('Invalid attachment storage origin')
     // The capability is sufficient: never forward the device session to storage.

@@ -6,6 +6,7 @@ import {
   authorizeFileScope,
   chatFileBrowserDownloadUrl,
   chatFileDownloadBody,
+  chatFileExpired,
   fileScope,
   readChatFile,
   removeChatFile,
@@ -28,8 +29,9 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
       const file = await readChatFile(user.id, parsed.data)
       if (!apiWorkspaceAllowed(session, await authorizeFileScope(user.id, fileScope(file)))) throw new ChatFileError('notFound')
       if (new URL(request.url).searchParams.has('info'))
-        return Response.json({ id: file.id, name: file.name, mediaType: file.mediaType, size: file.size }, { headers })
+        return Response.json({ id: file.id, name: file.name, mediaType: file.mediaType, size: file.size, ...(chatFileExpired(file) ? { expired: true } : {}) }, { headers })
       const query = new URL(request.url).searchParams
+      if (chatFileExpired(file)) return Response.json({ error: 'expired' }, { status: 410, headers })
       const download = query.has('download') || query.has('download-url')
       const downloadUrl = await chatFileBrowserDownloadUrl(file, download)
       if (query.has('download-url'))

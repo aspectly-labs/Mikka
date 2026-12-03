@@ -24,8 +24,14 @@ export const chatFileDownloadSchema = chatFileSchema.extend({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   text: z.string().max(CHAT_FILE_MAX_TEXT).nullable(),
 })
+export const expiredChatFileSchema = chatFileSchema.extend({
+  expired: z.literal(true),
+  text: chatFileDownloadSchema.shape.text,
+})
+export type ExpiredChatFile = z.infer<typeof expiredChatFileSchema>
 export const chatFileTransferSchema = z.union([
   chatFileDownloadSchema,
+  expiredChatFileSchema,
   chatFileDownloadSchema.omit({ data: true }).extend({
     sha256: chatFileDownloadSchema.shape.sha256.nullable(),
     storageEtag: z.string().regex(/^"[a-f0-9]+(?:-\d+)?"$/i).optional(),

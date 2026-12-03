@@ -1,6 +1,8 @@
 import 'server-only'
+import type { Pool, PoolClient } from 'pg'
+import { lockWorkspaceStorage, readStoragePolicy, reserveWorkspaceUpload, storageTransaction } from '@/lib/workspace-storage/quota'
+import { armDueTimerSoon } from '@/lib/due-timer'
 import { createHash } from 'node:crypto'
-import type { PoolClient } from 'pg'
 import { artifactStorage, getArtifactObjectStream, putArtifactObject } from '@/lib/artifacts/storage'
 import { DRIVE_MAX_FILE_BYTES } from './contract'
 import { DriveError } from './store'
@@ -63,11 +65,11 @@ export function driveBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
  * of the same bytes re-puts it, and `if-none-match` makes that a 412 rather than
  * an overwrite), while a row without an object would be a dangling entry.
  */
-export async function storeDriveBlob(ownerId: string, bytes: Uint8Array<ArrayBuffer>, shared?: SharedStorage): Promise<StoredDriveBlob> {
+export async function storeDriveBlob(ownerId: string, bytes: Uint8Array<ArrayBuffer>, shared?: SharedStorage, signal?: AbortSignal): Promise<StoredDriveBlob> {
   const sha256 = driveSha256(bytes), sizeBytes = bytes.byteLength
   if (sizeBytes > DRIVE_MAX_FILE_BYTES) throw new Error('driveBlobTooLarge')
   // The storage mode is process-wide configuration, so this is one decision, not one per byte.
-  if (artifactStorage() === 'r2') await putArtifactObject(driveStorageKey(ownerId, sha256), bytes, 'application/octet-stream')
+  if (artifactStorage() === 'r2') await putArtifactObject(driveStorageKey(ownerId, sha256), bytes, 'application/octet-stream', signal)
   return { ownerId, sha256, sizeBytes, ...(shared ? { shared } : {}) }
 }
 
@@ -79,6 +81,31 @@ export async function recordDriveBlob(client: Pick<PoolClient, 'query'>, blob: S
   await client.query(`INSERT INTO drive_blobs ("ownerId",sha256,"sizeBytes","storageKey","inlineContent","workspaceId","projectId")
     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT ("ownerId",sha256) DO NOTHING`,
     [blob.ownerId, blob.sha256, blob.sizeBytes, storageKey, storageKey === null ? Buffer.from(bytes) : null, blob.shared?.workspaceId ?? null, blob.shared?.projectId ?? null])
+}
+
+/** Both HTTP and agent-tool blob admission consume the same rolling upload allowance. */
+export async function uploadDriveBlob(database: Pick<Pool,'connect'|'query'>, input: {
+  ownerId: string; workspaceId: string; bytes: Uint8Array<ArrayBuffer>; shared?: SharedStorage
+}) {
+  const sha256 = driveSha256(input.bytes)
+  const blob = await storageTransaction(database, async client => {
+    await lockWorkspaceStorage(client, input.workspaceId)
+    const existing = await client.query<{ sizeBytes: number }>(
+      `SELECT b."sizeBytes" FROM drive_blob_admissions a JOIN drive_blobs b ON b."ownerId"=a."ownerId" AND b.sha256=a.sha256
+       WHERE a."ownerId"=$1 AND a."workspaceId"=$2 AND a.sha256=$3`,
+      [input.ownerId, input.workspaceId, sha256],
+    )
+    if (existing.rows[0]) return { ownerId: input.ownerId, sha256, sizeBytes: existing.rows[0].sizeBytes }
+    const policy = await readStoragePolicy(client, input.workspaceId)
+    await reserveWorkspaceUpload(client, input.workspaceId, input.bytes.byteLength, 'drive', policy)
+    const stored = await storeDriveBlob(input.ownerId, input.bytes, input.shared, AbortSignal.timeout(60_000))
+    await recordDriveBlob(client, stored, input.bytes)
+    await client.query(`INSERT INTO drive_blob_admissions("ownerId",sha256,"workspaceId") VALUES($1,$2,$3)
+      ON CONFLICT("ownerId",sha256,"workspaceId") DO NOTHING`, [input.ownerId, stored.sha256, input.workspaceId])
+    return stored
+  })
+  armDueTimerSoon('account-deletions')
+  return blob
 }
 
 export async function boundedDriveBytes(body: ReadableStream<Uint8Array> | null, limit: number) {
