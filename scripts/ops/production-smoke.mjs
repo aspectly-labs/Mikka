@@ -83,7 +83,7 @@ export async function runSmoke({ env = process.env, fetchImpl = fetch } = {}) {
   const session = await request('/api/auth/get-session')
   const identity = await session.json().catch(() => null)
   if (session.status !== 200 || identity?.user?.email?.toLowerCase() !== email.toLowerCase()) throw new Error('smoke_session_invalid')
-  const shell = await request('/en')
+  const shell = await request('')
   if (shell.status !== 200 || !shell.headers.get('content-type')?.includes('text/html')) throw new Error('smoke_shell_failed')
   // Consume without retaining rendered account data in the report.
   await shell.arrayBuffer()
