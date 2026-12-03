@@ -715,7 +715,8 @@ async function promoterDispatch(api, env, phase) {
 /** Production recovery (`pipeline-recover-production`, a promoter dispatch naming `pipeline_run`): a production
  * promotion that failed, restored every service it had planned, and whose restored-baseline check then failed
  * leaves `rollback.status: failed`, which baselineOrigin refuses until recovered. So does a promotion that failed
- * at `migrations`: it may have committed migrations but deployed no service, so it has no rollback to pass. The named run must still be
+ * at `migrations`: it may have committed migrations but deployed no service, so it has no rollback to pass — including
+ * a migration-only release whose `changedServices` is empty. The named run must still be
  * the latest production writer and its summary must show exactly that. The private publisher writes nothing:
  * it requires production to serve the baseline manifest, re-runs the same baseline verification, and only then
  * uploads a new `deploy-production` summary with `rollback.status: passed` (baselineOrigin's recovered case).
@@ -732,6 +733,8 @@ async function selectRecovery(api, env) {
   const summary = failed.summary
   // The publisher runs migrations before its first service write, so a promotion that failed there deployed
   // nothing, restored nothing and carries no rollback; a failed recovery of it keeps an empty restored list.
+  // A migration-only release plans no service writes (`changedServices: []`); it is still a writer once
+  // migrations began, and recovery must accept that empty planned list with an empty restored list.
   const migrationsOnly = summary.failedStep === 'migrations'
   assert.ok(summary.status === 'failed' && summary.productionPromoted === false
     && (summary.rollback?.status === 'failed' || (migrationsOnly && summary.rollback === undefined)),
@@ -739,8 +742,10 @@ async function selectRecovery(api, env) {
   assert.ok(summary.previousOrigin && summary.bootstrap === false, 'pipeline_recovery_baseline_required')
   const planned = summary.changedServices
   const restored = summary.rollback === undefined ? [] : summary.rollback.services
-  assert.ok(Array.isArray(planned) && planned.length > 0 && Array.isArray(restored) && new Set(restored).size === restored.length
-    && JSON.stringify([...restored].sort()) === JSON.stringify(migrationsOnly ? [] : [...planned].sort()), 'pipeline_recovery_restore_incomplete')
+  assert.ok(Array.isArray(planned) && Array.isArray(restored) && new Set(restored).size === restored.length, 'pipeline_recovery_restore_incomplete')
+  if (migrationsOnly) assert.equal(restored.length, 0, 'pipeline_recovery_restore_incomplete')
+  else assert.ok(planned.length > 0 && JSON.stringify([...restored].sort()) === JSON.stringify([...planned].sort()),
+    'pipeline_recovery_restore_incomplete')
   const selected = await historicalRelease(api, summary.origin?.runId, summary.origin?.runAttempt)
   const previous = await historicalRelease(api, summary.previousOrigin.runId, summary.previousOrigin.runAttempt)
   assert.ok(selected.origin.artifactId === String(summary.origin.artifactId) && selected.manifest.sourceCommit === summary.sourceCommit,
