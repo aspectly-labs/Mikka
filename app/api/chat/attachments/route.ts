@@ -6,12 +6,8 @@ import {
 } from '@mikka/protocol/chat-attachments'
 import { apiWorkspaceAllowed } from '@/lib/api-auth'
 import { writeAllowed } from '@/lib/mobile-api'
-import {
-  authorizeFileScope,
-  beginChatFile,
-  completeChatFile,
-  uploadChatFilePart,
-} from '@/lib/chat-attachments/store'
+import { authorizeFileScope } from '@/lib/chat-attachments/store'
+import { beginChatFile, completeChatFile, uploadChatFilePart } from '@/lib/chat-attachments/upload'
 import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import { defineRoute } from '@/lib/primitives/define-route'
