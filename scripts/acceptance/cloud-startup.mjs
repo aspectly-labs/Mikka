@@ -205,7 +205,7 @@ export function createSessionClient(origin, fetchImpl = fetch) {
   const cookies = new Map()
   async function request(path, init = {}, timeoutMs = 30000) {
     const url = new URL(`/mikka${path}`, origin)
-    assert(url.origin === origin && url.pathname.startsWith('/mikka/'), 'foreign_origin')
+    assert(url.origin === origin && (path === '' || url.pathname.startsWith('/mikka/')), 'foreign_origin')
     let response
     try {
       response = await fetchImpl(url, { ...init, headers: { origin, 'cache-control': 'no-store',
