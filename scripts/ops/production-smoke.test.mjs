@@ -17,7 +17,8 @@ function fixture(overrides = {}, poll = { items: [{ id: botId, name: 'Renamed Co
   const responses = {
     '/api/auth/sign-in/email': () => Response.json({}, { headers: { 'set-cookie': 'session=SECRET_COOKIE; Path=/; Secure; HttpOnly' } }),
     '/api/auth/get-session': () => Response.json({ user: { id: ownerId, email: env.SMOKE_OWNER_EMAIL } }),
-    '/en': () => new Response('<html>account</html>', { headers: { 'content-type': 'text/html' } }),
+    '': () => new Response('<html>account</html>', { headers: { 'content-type': 'text/html' } }),
+    '/en': url => Response.redirect(new URL('/mikka', url), 307),
     '/api/coordinator/runtime': () => Response.json({ runtime: { harness: 'ai_sdk' } }),
     '/api/credentials': () => Response.json({ logins: [] }),
     '/api/approved-writes': () => Response.json({ enabled: false }),
@@ -76,6 +77,7 @@ test('normal login carries session only to same-origin read probes; reports cont
   const report = await runSmoke({ env, fetchImpl: io.fetchImpl })
   assert.equal(report.status, 'pass')
   assert.equal(report.results.length, 4)
+  assert.equal(io.calls[2].path, '/mikka')
   // Its own team: made, selected, read, deleted, and back to the account's own workspace.
   assert.deepEqual(io.actions, ['workspace.createWorkspace', 'workspace.switchWorkspace', 'bots.pollBots',
     'workspace-settings.deleteWorkspace', 'workspace.switchWorkspace'])
