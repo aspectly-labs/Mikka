@@ -7,8 +7,10 @@ import { createHash } from 'node:crypto'
 // safe; all later edits, including runner changes, need public policy review.
 // observe-cloudflare-runtime.yml and ops-scheduler-deploy.yml were re-reviewed at private
 // 487f279d (mikka-cloud#600): same runners; only read-only credential reads and secret delivery.
+// capture-retention.yml adds a bounded upload scope at private 7a2e7d5 (mikka-cloud#698).
+// Its runner, manual trigger, permissions and existing source qualification stay the same.
 const approvedWorkflows = Object.freeze({
-  '.github/workflows/capture-retention.yml': 'ebab36f3a8acac6b818adfd60e85db6d5ec8e26ba14f1fa7ac0671d5445fe702',
+  '.github/workflows/capture-retention.yml': '1fce2686bee3e91dfa0bb259c9b78219adf4d7c5434a71118d566dbed655fd70',
   '.github/workflows/cloudflare-billing-evidence.yml': 'f9182c2cfaa012a27435f1221d4e5ecb521ddc60e429261a82519e45f4f025ca',
   '.github/workflows/container-identity-metadata.yml': '57864183f1bb7b63c82d1ef45f8a581d6d1dd6910512ad4edcbb2cc856037e7a',
   '.github/workflows/docs-gates.yml': 'bb12d5d5471335f34138bbb5a79a3986ce0e8609bc80297df5858eb44ac3a26f',
