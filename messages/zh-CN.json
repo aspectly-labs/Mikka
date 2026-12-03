@@ -9086,7 +9086,7 @@
       "common": "常用",
       "related": "相关",
       "terminals": "终端",
-      "crew": "子线程"
+      "crew": "Crew"
     },
     "toolKinds": {
       "failed": "{failed} 个失败",
@@ -11947,7 +11947,7 @@
       "search": "搜索标签页",
       "common": "打开",
       "related": "相关",
-      "crew": "Crew",
+      "crew": "子线程",
       "terminals": "终端",
       "allThreads": "全部线程",
       "openPanel": "打开右栏",

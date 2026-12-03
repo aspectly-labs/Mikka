@@ -9086,7 +9086,7 @@
       "common": "Common",
       "related": "Related",
       "terminals": "Terminals",
-      "crew": "Subthreads"
+      "crew": "Crew"
     },
     "toolKinds": {
       "failed": "{failed} failed",
@@ -11947,7 +11947,7 @@
       "search": "Search tabs",
       "common": "Open",
       "related": "Related",
-      "crew": "Crew",
+      "crew": "Subthreads",
       "terminals": "Terminals",
       "allThreads": "All threads",
       "openPanel": "Open right column",
