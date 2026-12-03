@@ -49,7 +49,7 @@ test('the desktop shell opens the matching settings section in the system browse
   assert.equal(await openSettingsInBrowser('connections', target), 'desktop')
   assert.equal(await openSettingsInBrowser('account', target), 'desktop')
   assert.deepEqual(opened, [
-    new URL(withBasePath('/settings?section=connections'), 'https://app.example').toString(),
+    new URL(withBasePath('/settings?section=integrations'), 'https://app.example').toString(),
     new URL(withBasePath('/settings?section=connections'), 'https://app.example').toString(),
     new URL(withBasePath('/settings?section=account'), 'https://app.example').toString(),
   ])

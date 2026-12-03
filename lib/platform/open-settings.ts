@@ -14,8 +14,7 @@ export async function openSettingsInBrowser(
   section: BrowserSettingsSection,
   target: MikkaWindow | null | undefined = typeof window === 'undefined' ? null : window as MikkaWindow,
 ): Promise<SettingsHandoff> {
-  const canonical = section === 'integrations' ? 'connections' : section
-  return openPathInBrowser(withBasePath(`/settings?section=${canonical}`), target)
+  return openPathInBrowser(withBasePath(`/settings?section=${section}`), target)
 }
 
 /** Opens the page the person is on in the system browser, keeping its query. */
