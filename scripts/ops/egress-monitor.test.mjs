@@ -12,6 +12,67 @@ test('provider usage respects billing resets; missing and stale data never becom
   const reset=usage();reset.projects[0].periods.push({...reset.projects[0].periods[0],period_start:'2026-10-01T00:00:00Z',period_end:'2026-11-03T10:56:54Z'})
   assert.equal(neonUsage(reset,now).periodBytes,1000)
 })
+
+test('provider collection uses only hourly data on the first UTC day of a billing period', async () => {
+  const capturedAt = Date.parse('2026-12-01T09:35:00Z')
+  const bucket = (start, end, value) => ({
+    timeframe_start: start, timeframe_end: end,
+    metrics: [{ metric_name: 'public_network_transfer_bytes', value }],
+  })
+  const hourly = { projects: [{ project_id: NEON_PROJECT, periods: [
+    {
+      period_start: '2026-11-01T00:00:00Z', period_end: '2026-12-01T00:00:00Z',
+      consumption: [bucket('2026-11-30T23:00:00Z', '2026-12-01T00:00:00Z', 9000)],
+    },
+    {
+      period_start: '2026-12-01T00:00:00Z', period_plan: 'launch',
+      consumption: [
+        bucket('2026-12-01T07:00:00Z', '2026-12-01T08:00:00Z', 500),
+        bucket('2026-12-01T08:00:00Z', '2026-12-01T09:00:00Z', 700),
+      ],
+    },
+  ] }] }
+  const granularities = []
+  const report = await run({ now: capturedAt, providerOnly: true, neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const granularity = new URL(url).searchParams.get('granularity')
+      granularities.push(granularity)
+      // Neon rounds the daily end to midnight and rejects the empty range.
+      return granularity === 'daily' ? new Response(null, { status: 400 }) : Response.json(hourly)
+    },
+  })
+  assert.equal(report.status, 'ok', report.reasons.join(', '))
+  assert.deepEqual(granularities, ['hourly'])
+  assert.equal(report.neon.periodBytes, 1200)
+  assert.equal(report.neon.latestHourBytes, 700)
+})
+
+test('provider collection combines daily and hourly usage from a mid-month billing period', async () => {
+  const capturedAt = Date.parse('2026-12-15T09:35:00Z')
+  const granularities = []
+  const report = await run({ now: capturedAt, providerOnly: true, neonToken: 'fixture-private-key',
+    fetchImpl: async (url) => {
+      const params = new URL(url).searchParams
+      const granularity = params.get('granularity')
+      granularities.push(granularity)
+      const daily = granularity === 'daily'
+      if (daily) {
+        assert.equal(params.get('from'), '2026-12-14T00:00:00.000Z')
+        assert.equal(params.get('to'), '2026-12-15T00:00:00.000Z')
+      }
+      const payload = usage(daily ? 1500 : 700)
+      const period = payload.projects[0].periods[0]
+      period.period_start = '2026-12-14T00:00:00Z'
+      period.consumption[0].timeframe_start = daily ? '2026-12-14T00:00:00Z' : '2026-12-15T08:00:00Z'
+      period.consumption[0].timeframe_end = daily ? '2026-12-15T00:00:00Z' : '2026-12-15T09:00:00Z'
+      return Response.json(payload)
+    },
+  })
+  assert.equal(report.status, 'ok', report.reasons.join(', '))
+  assert.deepEqual(granularities, ['hourly', 'daily'])
+  assert.equal(report.neon.periodBytes, 2200)
+  assert.equal(report.neon.todayBytes, 700)
+})
 test('sample estimates stay separate from billed bytes; reports exclude raw data',()=>{
   const sample={msg:'db_sample',timestamp:new Date(now-1000).toISOString(),sampleRate:.01,statement:'abc123def456',route:'/actions/issues/poll',rows:100,bytes:20000,sql:'PRIVATE',body:'PRIVATE'}
   const request={msg:'api_request',timestamp:sample.timestamp,invocationId:'i',route:'/api/test',status:500,body:'PRIVATE'}
