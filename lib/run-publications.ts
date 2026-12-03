@@ -186,7 +186,7 @@ export async function persistRunCompletion(userId: string, runId: string, comple
 }
 
 async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null) {
-  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
+  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId)).where(owner).limit(1)
   if (!stored?.workspaceId) return null
@@ -260,10 +260,14 @@ async function completionTransaction(userId: string, runId: string, completion: 
         }
       }
       // A paused run holds no lease, so it is never reclaimed as lost; it is not finished yet.
+      // A tombstone stays restorable as the original attempt: never write a
+      // terminal result after deleteThread (prepareRunPublication already refuses).
       ;[run] = await tx.update(agentRuns).set({ status, pauseReason: paused ? 'quota_exhausted' : null, resumeStatus: null, stopReason: completion.stopReason, report: persistedReport ?? null,
         failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(run.stopRequestedAt), sensitiveText: [run.prompt, run.agentDefinition?.instructions ?? ''] }),
         ...(quota ? { quotaResetsAt: resetsAt ? new Date(resetsAt) : null } : {}),
-        ...(paused ? { leaseExpiresAt: null, finishedAt: null } : { finishedAt: sql`clock_timestamp()` }), updatedAt: new Date() }).where(eq(agentRuns.id, runId)).returning()
+        ...(paused ? { leaseExpiresAt: null, finishedAt: null } : { finishedAt: sql`clock_timestamp()` }), updatedAt: new Date() })
+        .where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
+      if (!run) return null
       // The daemon's first terminal completion has a report even when PR publication is still pending.
       if (run.finishedAt) scheduleThreadTitle(tx, runId, userId, 'first_run_ended')
       await runListChanged(tx, runId)
