@@ -1,26 +1,12 @@
 import 'server-only'
 import { WorkspaceStorageError } from './error'
 import type { Pool, PoolClient } from 'pg'
-import { loadWorkspaceEntitlements } from '@/lib/workspace-access'
-import { resolveStoragePolicy, type StoragePolicy } from '@/lib/billing/resource-plan'
+import type { StoragePolicy } from '@/lib/billing/resource-plan'
+
+export { readStoragePolicy } from './policy'
 
 type Query = Pick<PoolClient, 'query'>
 type Usage = { chatAttachmentBytes: number; driveBytes: number; uploadedLast24hBytes: number }
-
-export async function readStoragePolicy(database: Query, workspaceId: string): Promise<StoragePolicy> {
-  const [{ plan }, { rows: [override] }] = await Promise.all([
-    loadWorkspaceEntitlements(workspaceId),
-    database.query<{ storageLimitBytes: string | null; dailyUploadLimitBytes: string | null; largeAttachmentRetentionDays: number | null }>(
-      'SELECT "storageLimitBytes","dailyUploadLimitBytes","largeAttachmentRetentionDays" FROM workspace_storage_overrides WHERE "workspaceId"=$1',
-      [workspaceId],
-    ),
-  ])
-  return resolveStoragePolicy(plan, {
-    ...(override?.storageLimitBytes != null ? { storageLimitBytes: Number(override.storageLimitBytes) } : {}),
-    ...(override?.dailyUploadLimitBytes != null ? { dailyUploadLimitBytes: Number(override.dailyUploadLimitBytes) } : {}),
-    ...(override?.largeAttachmentRetentionDays != null ? { largeAttachmentRetentionDays: override.largeAttachmentRetentionDays } : {}),
-  })
-}
 
 export async function readWorkspaceStorageUsage(database: Query, workspaceId: string): Promise<Usage> {
   const { rows: [row] } = await database.query<{ chat_bytes: string; drive_bytes: string; uploaded_bytes: string }>(
