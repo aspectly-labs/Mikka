@@ -152,7 +152,8 @@ test('actual review and execution bind the existing app contract only when invok
   } })
   const rpc: typeof productRpc = async <T>(_scope: EveScope, request: ProductOperation) => {
     // The deployed app requires this ID and rechecks its running execution key.
-    assert.equal(request.executionId, binding.executionId)
+    assert.notEqual(request.operation, 'validateChatAttachments')
+    assert.equal('executionId' in request ? request.executionId : undefined, binding.executionId)
     requests.push(request)
     return (request.operation === 'approval' ? { status: 'not-applicable' } : { output: 'sent' }) as T
   }
