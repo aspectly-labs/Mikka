@@ -64,12 +64,13 @@ The run writes nothing: production must still serve the baseline manifest, and
 the same baseline verification runs again. Only then does it upload a new
 `deploy-production` summary with `rollback.status: passed`, which makes the
 baseline current. A promotion that failed at `migrations` is recovered the same
-way. It may have committed some migrations, which stay as additive schema, but
-it deployed no service, so it has no rollback and nothing to restore. Its
-recovery checks that production still serves the baseline and runs the baseline
-verification again. A refused or failed recovery changes nothing. A failed
-recovery becomes the latest production writer, so the next dispatch names that
-recovery run, not the original promotion.
+way, including a migration-only release whose `changedServices` is empty. It may
+have committed some migrations, which stay as additive schema, but it deployed
+no service, so it has no rollback and nothing to restore. Its recovery checks
+that production still serves the baseline and runs the baseline verification
+again. A refused or failed recovery changes nothing. A failed recovery becomes
+the latest production writer, so the next dispatch names that recovery run, not
+the original promotion.
 
 `pipeline-stage` supports an emergency replay of a successful
 main producer. Existing reviewed manual phases remain available for the release

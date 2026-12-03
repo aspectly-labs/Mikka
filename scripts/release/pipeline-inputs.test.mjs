@@ -769,33 +769,6 @@ test('canonical GitHub reads keep the Actions and private operations token scope
   ])
 })
 
-test('GitHub evidence reads retry transient gateway failures without retrying writes or ignoring missing evidence', async t => {
-  const path = 'alexj11324/Mikka/actions/runs/1/attempts/1/jobs'
-  let statuses = [502, 503, 200]
-  const fetch = t.mock.method(globalThis, 'fetch', async () => {
-    const status = statuses.shift()
-    return new Response('{"jobs":[]}', { status })
-  })
-  const options = { token: 'fixture' }
-  assert.deepEqual(await github(path, options), { jobs: [] })
-  assert.equal(fetch.mock.callCount(), 3)
-
-  fetch.mock.resetCalls()
-  statuses = [502, 504, 503, 200]
-  await assert.rejects(github(path, options), { message: 'pipeline_github_request_rejected', status: 503, path })
-  assert.equal(fetch.mock.callCount(), 3)
-
-  fetch.mock.resetCalls()
-  statuses = [404, 200]
-  await assert.rejects(github(path, options), { message: 'pipeline_github_request_rejected', status: 404 })
-  assert.equal(fetch.mock.callCount(), 1)
-
-  fetch.mock.resetCalls()
-  statuses = [502, 200]
-  await assert.rejects(github(path, { ...options, method: 'POST', body: {} }), { message: 'pipeline_github_request_rejected', status: 502 })
-  assert.equal(fetch.mock.callCount(), 1)
-})
-
 test('a completed stage-all resets the staging baseline to bootstrap without affecting production or other phases', async () => {
   const stageAllRun = { ...run(), id: 250, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_dispatch' }
   const olderStage = { ...run(), id: 240, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_run' }
@@ -958,6 +931,97 @@ test('GitHub rejections retain a stable code and safe diagnostics through the po
   })
   assert.equal(await fixture.read(), '', 'A refused promotion exports nothing to later steps')
   assert.equal((await readdir(fixture.env.RUNNER_TEMP)).includes('deploy-production'), false)
+})
+
+test('historical Actions jobs GET retries once within its original request deadline', async t => {
+  const path = 'alexj11324/Mikka/actions/runs/45273976938/attempts/1/jobs'
+  const paged = path + '?per_page=100&page=1#private-fragment'
+  const token = 'synthetic-github-read-fixture'
+  const transport = Object.assign(new TypeError('Private:TransportCredential'), { code: 'ECONNRESET' })
+  for (const [label, first, jobsPath = paged] of [
+    ['GitHub 500', () => new Response('private response body', { status: 500 }),
+      'alexj11324/Mikka/actions/runs/44732446490/attempts/1/jobs?per_page=100&page=1'],
+    ['GitHub 502', () => new Response('private response body', { status: 502 })],
+    ['transport failure', () => { throw transport }],
+  ]) await t.test(label, async t => {
+    const signals = []
+    t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+      signals.push(signal)
+      return signals.length === 1 ? first() : Response.json({ total_count: 1, jobs: [{ id: 401 }] })
+    })
+    assert.deepEqual(await github(jobsPath, { token }), { total_count: 1, jobs: [{ id: 401 }] })
+    assert.equal(signals.length, 2)
+    assert.equal(signals[1], signals[0], 'the retry must share the original 60-second deadline')
+  })
+
+  await t.test('repeated HTTP and transport failures retain the terminal code and safe path', async t => {
+    let calls = 0
+    let failure = () => new Response('private response body', { status: 502 })
+    t.mock.method(globalThis, 'fetch', async () => { calls++; return failure() })
+    await assert.rejects(github(paged, { token }), error => {
+      assert.equal(selectionDiagnostic(error), 'pipeline_github_request_rejected status=502 path=' + path)
+      return true
+    })
+    assert.equal(calls, 2)
+    calls = 0
+    failure = () => { throw transport }
+    await assert.rejects(github(paged, { token }), error => {
+      assert.equal(error.cause, transport)
+      assert.equal(selectionDiagnostic(error), 'pipeline_github_request_failed path=' + path)
+      return true
+    })
+    assert.equal(calls, 2)
+  })
+
+  await t.test('other statuses, paths and writes are not retried', async t => {
+    let calls = 0
+    let status = 403
+    t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(null, { status }) })
+    await assert.rejects(github(paged, { token }), { status: 403 })
+    assert.equal(calls, 1)
+    status = 429
+    await assert.rejects(github(paged, { token }), { status: 429 })
+    assert.equal(calls, 2)
+    status = 502
+    await assert.rejects(github('alexj11324/Mikka/actions/runs/45273976938', { token }), { status: 502 })
+    assert.equal(calls, 3)
+    await assert.rejects(github(paged, { token, method: 'POST' }), { status: 502 })
+    assert.equal(calls, 4)
+  })
+
+  await t.test('an exhausted deadline is not retried', async t => {
+    const budget = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', ms => { assert.equal(ms, 60_000); return budget.signal })
+    let calls = 0
+    t.mock.method(globalThis, 'fetch', async () => {
+      calls++
+      budget.abort(new Error('test deadline exhausted'))
+      throw budget.signal.reason
+    })
+    await assert.rejects(github(paged, { token }), error => error.cause === budget.signal.reason)
+    assert.equal(calls, 1)
+  })
+})
+
+test('historical Actions log reads retry a gateway outage and preserve the exact bytes', async t => {
+  const path = 'alexj11324/Mikka/actions/jobs/140990527843/logs'
+  const bytes = Buffer.from('reviewed deployment evidence\r\n')
+  const options = { token: 'synthetic-github-read-fixture', bytes: true }
+  const signals = []
+  let status = 200
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    signals.push(signal)
+    return signals.length === 1 ? new Response('provider busy', { status: 503 }) : new Response(bytes, { status })
+  })
+  assert.deepEqual(await github(path, options), bytes)
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(signals[0], signals[1])
+
+  fetch.mock.resetCalls()
+  signals.length = 0
+  status = 504
+  await assert.rejects(github(path, options), { message: 'pipeline_github_request_rejected', path, status: 504 })
+  assert.equal(fetch.mock.callCount(), 2)
 })
 
 test('selection diagnostics drop untrusted metadata and preserve existing refusal codes', () => {
@@ -1734,9 +1798,19 @@ test('a promoter recovers a production promotion that failed at its migrations a
   const again = await productionRecovery(t, { summary: { ...atMigrations, recovers: { runId: '150', runAttempt: '1' },
     rollback: { status: 'failed', services: [], failure: { status: 'fail', smoke: { status: 'fail', results: [] } } } } })
   assert.equal((await selectPromotion({ env: again.env, api: again.api })).status, 'selected')
+  // A migration-only release plans no service writes; fe247a32 still required a non-empty planned list, so
+  // pipeline-recover-production refused it and left production half-migrated with no dispatch that could clear it.
+  const migrationOnly = await productionRecovery(t, { summary: { ...atMigrations, changedServices: [], retainedServices: [...serviceNames] } })
+  assert.equal((await selectPromotion({ env: migrationOnly.env, api: migrationOnly.api })).status, 'selected')
+  const migrationOnlyFailed = await productionRecovery(t, { summary: { ...atMigrations, changedServices: [], retainedServices: [...serviceNames],
+    recovers: { runId: '150', runAttempt: '1' }, rollback: { status: 'failed', services: [],
+      failure: { status: 'fail', smoke: { status: 'fail', results: [] } } } } })
+  assert.equal((await selectPromotion({ env: migrationOnlyFailed.env, api: migrationOnlyFailed.api })).status, 'selected')
   // Anything restored, or no rollback after a later step, is not this case.
   for (const [summary, code] of [
     [{ ...atMigrations, rollback: { status: 'failed', services: [...serviceNames] } }, /pipeline_recovery_restore_incomplete/],
+    [{ ...atMigrations, changedServices: [], retainedServices: [...serviceNames],
+      rollback: { status: 'failed', services: [...serviceNames] } }, /pipeline_recovery_restore_incomplete/],
     [{ ...atMigrations, rollback: { status: 'passed', services: [] } }, /pipeline_recovery_not_required/],
     [{ ...atMigrations, productionPromoted: true }, /pipeline_recovery_not_required/],
     [{ failedStep: 'api', rollback: undefined }, /pipeline_recovery_not_required/],

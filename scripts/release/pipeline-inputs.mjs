@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { validateHistoricalReleaseManifest, validateReleaseManifest } from './service-builds.mjs'
 import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId, publicRepositoryId } from '../cloudflare-source.mjs'
@@ -130,29 +129,28 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
     ? process.env.MIKKA_PUBLIC_ACTIONS_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN
     : process.env.GH_TOKEN
   assert.ok(token, 'pipeline_github_identity_required')
-  const url = apiRoot + repositoryId + '/' + path.slice(prefix.length)
-  const options = {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  }
-  let response
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const requestPath = path.split(/[?#]/, 1)[0]
+  const retryEvidence = method === 'GET' && repositoryId === publicRepositoryId
+    && /^actions\/(?:runs\/\d+\/attempts\/\d+\/jobs|jobs\/\d+\/logs)$/.test(requestPath.slice(prefix.length))
+  const signal = AbortSignal.timeout(60_000)
+  for (let attempt = 0; ; attempt++) {
+    let response
     try {
-      response = await fetch(url, { ...options, signal: AbortSignal.timeout(60_000) })
-    } catch { throw new Error('pipeline_github_request_failed') }
-    if (attempt === 2 || method !== 'GET' || body || ![502, 503, 504].includes(response.status)) break
-    // Historical evidence is mandatory. Recover from transient gateway errors without skipping a record.
-    await response.body?.cancel().catch(() => {})
-    await delay(250 * 2 ** attempt)
+      response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
+        authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
+      }, ...(body ? { body: JSON.stringify(body) } : {}), signal })
+    } catch (error) {
+      if (retryEvidence && attempt === 0 && !signal.aborted) continue
+      throw Object.assign(new Error('pipeline_github_request_failed', { cause: error }), { path: requestPath })
+    }
+    if (response.ok) return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
+    if (retryEvidence && attempt === 0 && !signal.aborted && [500, 502, 503, 504].includes(response.status)) {
+      await response.body?.cancel().catch(() => {})
+      continue
+    }
+    throw Object.assign(new Error('pipeline_github_request_rejected'), { status: response.status, path: requestPath })
   }
-  if (!response.ok) throw Object.assign(new Error('pipeline_github_request_rejected'), {
-    status: response.status, path: path.split(/[?#]/, 1)[0],
-  })
-  return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
 }
 
 async function pages(api, path, key) {
@@ -720,7 +718,8 @@ async function promoterDispatch(api, env, phase) {
 /** Production recovery (`pipeline-recover-production`, a promoter dispatch naming `pipeline_run`): a production
  * promotion that failed, restored every service it had planned, and whose restored-baseline check then failed
  * leaves `rollback.status: failed`, which baselineOrigin refuses until recovered. So does a promotion that failed
- * at `migrations`: it may have committed migrations but deployed no service, so it has no rollback to pass. The named run must still be
+ * at `migrations`: it may have committed migrations but deployed no service, so it has no rollback to pass — including
+ * a migration-only release whose `changedServices` is empty. The named run must still be
  * the latest production writer and its summary must show exactly that. The private publisher writes nothing:
  * it requires production to serve the baseline manifest, re-runs the same baseline verification, and only then
  * uploads a new `deploy-production` summary with `rollback.status: passed` (baselineOrigin's recovered case).
@@ -737,6 +736,8 @@ async function selectRecovery(api, env) {
   const summary = failed.summary
   // The publisher runs migrations before its first service write, so a promotion that failed there deployed
   // nothing, restored nothing and carries no rollback; a failed recovery of it keeps an empty restored list.
+  // A migration-only release plans no service writes (`changedServices: []`); it is still a writer once
+  // migrations began, and recovery must accept that empty planned list with an empty restored list.
   const migrationsOnly = summary.failedStep === 'migrations'
   assert.ok(summary.status === 'failed' && summary.productionPromoted === false
     && (summary.rollback?.status === 'failed' || (migrationsOnly && summary.rollback === undefined)),
@@ -744,8 +745,10 @@ async function selectRecovery(api, env) {
   assert.ok(summary.previousOrigin && summary.bootstrap === false, 'pipeline_recovery_baseline_required')
   const planned = summary.changedServices
   const restored = summary.rollback === undefined ? [] : summary.rollback.services
-  assert.ok(Array.isArray(planned) && planned.length > 0 && Array.isArray(restored) && new Set(restored).size === restored.length
-    && JSON.stringify([...restored].sort()) === JSON.stringify(migrationsOnly ? [] : [...planned].sort()), 'pipeline_recovery_restore_incomplete')
+  assert.ok(Array.isArray(planned) && Array.isArray(restored) && new Set(restored).size === restored.length, 'pipeline_recovery_restore_incomplete')
+  if (migrationsOnly) assert.equal(restored.length, 0, 'pipeline_recovery_restore_incomplete')
+  else assert.ok(planned.length > 0 && JSON.stringify([...restored].sort()) === JSON.stringify([...planned].sort()),
+    'pipeline_recovery_restore_incomplete')
   const selected = await historicalRelease(api, summary.origin?.runId, summary.origin?.runAttempt)
   const previous = await historicalRelease(api, summary.previousOrigin.runId, summary.previousOrigin.runAttempt)
   assert.ok(selected.origin.artifactId === String(summary.origin.artifactId) && selected.manifest.sourceCommit === summary.sourceCommit,
@@ -801,16 +804,17 @@ export function refusalDetail(error) {
 /** Keep selection codes stable; add only bounded request metadata to CLI failures, including wrapped causes. */
 export function selectionDiagnostic(error) {
   const reason = selectionError(error)
-  const detail = refusalDetail(error)
+  const detail = reason === 'pipeline_github_request_failed' ? '' : refusalDetail(error)
   const message = reason + (detail ? ` (${detail})` : '')
   const seen = new Set()
   for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
     seen.add(cause)
-    if (selectionError(cause) !== 'pipeline_github_request_rejected') continue
+    const requestCode = selectionError(cause)
+    if (requestCode !== 'pipeline_github_request_rejected' && requestCode !== 'pipeline_github_request_failed') continue
     const status = Number.isInteger(cause.status) && cause.status >= 400 && cause.status <= 599 ? ` status=${cause.status}` : ''
     const path = typeof cause.path === 'string' ? cause.path.split(/[?#]/, 1)[0] : ''
     const scopedPath = path.length <= 512 && /^alexj11324\/(?:Mikka|mikka-cloud)\/[A-Za-z0-9._/-]+$/.test(path) ? ` path=${path}` : ''
-    const request = 'pipeline_github_request_rejected' + status + scopedPath
+    const request = requestCode + status + scopedPath
     return cause === error ? request : `${message} (${request})`
   }
   return message
