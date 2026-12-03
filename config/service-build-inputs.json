@@ -161,7 +161,12 @@
         "application",
         "runtimeResources"
       ],
+      "reachableGroups": [
+        "application"
+      ],
       "paths": [
+        ".dockerignore",
+        ".npmrc",
         "apps/eve/**",
         "packages/eve-cloudflare-world/**",
         "cloudflare/eve-runtime/**",
@@ -181,12 +186,19 @@
         "scripts/build-eve.mjs",
         "scripts/package-eve.mjs",
         "scripts/package-cf-eve-host.mjs",
+        "scripts/build-subscription-worker.mjs",
+        "scripts/build-cloudflare-world.mjs",
+        "scripts/release/runtime-resources.mjs",
+        "packages/daemon/src/task-workspace-archive.mjs",
+        "packages/eve-cloudflare-world/src/**",
         "cloudflare/eve-runtime/src/**",
         "cloudflare/eve-runtime/runtime/**"
       ],
       "dockerfile": "cloudflare/eve-runtime/Dockerfile",
       "repository": "mikka-eve",
       "requiredInputs": [
+        "lib/server-only.ts",
+        "packages/daemon/src/task-workspace-archive.mjs",
         "scripts/e2b/*.py",
         "scripts/e2b/*.mjs",
         "scripts/e2b/*.sh"
