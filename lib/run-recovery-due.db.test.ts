@@ -66,6 +66,12 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     await clear()
   })
 
+  await t.test('a soft-deleted leased run does not arm the lease sweep', async () => {
+    await run({ status: 'running', leaseExpiresAt: new Date(Date.now() + 90_000), deletedAt: new Date() })
+    assert.equal(await due(), null)
+    await clear()
+  })
+
   await t.test('an ended, unjudged run is due now; an unanswered try after as long as it waited, at least an hour', async () => {
     await run({ status: 'failed', finishedAt: new Date() })
     near(await due(), await dbNow())
@@ -90,6 +96,14 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     assert.equal(await due(), null, 'no presence clock to wait for: the session report arms the timer')
     await pool.query(`UPDATE devices SET "sessionClosedAt"=clock_timestamp()`)
     near(await due(), await dbNow())
+    await clear()
+  })
+
+  await t.test('a soft-deleted queued retry does not arm the lease sweep when its device is offline', async () => {
+    const device = randomUUID()
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,"sessionOpenedAt","sessionClosedAt") VALUES ($1,'owner','Device',now()-interval '1 minute',now())`, [device])
+    await run({ status: 'queued', retryOf: randomUUID(), deviceId: device, deletedAt: new Date() })
+    assert.equal(await due(), null)
     await clear()
   })
 

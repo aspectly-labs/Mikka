@@ -48,9 +48,12 @@ import { assertRunProjectResources, isProjectExecutionRefusal } from './project-
 export async function sweepExpiredRunLeases(now = new Date()): Promise<{ owners: number; failed: number }> {
   const owners = await db.selectDistinct({ userId: agentRuns.userId }).from(agentRuns)
     .leftJoin(devices, eq(devices.id, agentRuns.deviceId))
-    .where(or(
-      and(inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now)),
-      and(eq(agentRuns.status, 'queued'), isNotNull(agentRuns.retryOf), sql`NOT ${deviceSessionOpen}`),
+    .where(and(
+      isNull(agentRuns.deletedAt),
+      or(
+        and(inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now)),
+        and(eq(agentRuns.status, 'queued'), isNotNull(agentRuns.retryOf), sql`NOT ${deviceSessionOpen}`),
+      ),
     ))
     .orderBy(agentRuns.userId).limit(100)
   let failed = 0
@@ -69,12 +72,13 @@ export async function sweepExpiredRunLeases(now = new Date()): Promise<{ owners:
  * Ends the owner's runs whose lease ran out, and hands each one to another
  * online machine with the same repository (or queues it again on its own
  * device when none fits) unless its retries are used up. Retries that waited too long
- * for an offline device end too. Safe to call concurrently: each run ends
- * once.
+ * for an offline device end too. Soft-deleted threads stay tombstones: recovery
+ * must not mint a live retry or terminalize them, so restore can bring them back.
+ * Safe to call concurrently: each run ends once.
  */
 export async function reclaimLostRuns(userId: string, now = new Date()): Promise<void> {
   const lost = await db.select().from(agentRuns)
-    .where(and(eq(agentRuns.userId, userId), inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now)))
+    .where(and(eq(agentRuns.userId, userId), inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now), isNull(agentRuns.deletedAt)))
     .limit(20)
   for (const run of lost) await reclaimLostRun(run, now)
 
@@ -84,7 +88,7 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId))
     .where(and(
       eq(agentRuns.userId, userId), eq(agentRuns.status, 'queued'), isNotNull(agentRuns.retryOf),
-      sql`NOT ${deviceSessionOpen}`,
+      isNull(agentRuns.deletedAt), sql`NOT ${deviceSessionOpen}`,
     ))
     .limit(20)
   for (const { run } of stranded) {
@@ -104,7 +108,7 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
     if (target) {
       await assertRunProjectResources(pool, { ...run, deviceId: target.deviceId, deviceRepoId: target.deviceRepoId, agentId: target.agentId })
       const moved = await db.update(agentRuns).set({ deviceId: target.deviceId, deviceRepoId: target.deviceRepoId, agentDefinition: await rebindExecutionDevice(pool, run, target.deviceId), updatedAt: now })
-        .where(and(eq(agentRuns.id, run.id), eq(agentRuns.status, 'queued'), isNull(agentRuns.stopRequestedAt))).returning({ id: agentRuns.id })
+        .where(and(eq(agentRuns.id, run.id), eq(agentRuns.status, 'queued'), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt))).returning({ id: agentRuns.id })
       if (moved.length) { await runListChanged(db, run.id); await runChanged(db, run.id) }
       notifyDeviceWork(target.deviceId)
       return
@@ -269,7 +273,7 @@ async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<ty
   const retried = await db.transaction(async tx => {
     const [ended] = await tx.update(agentRuns)
       .set({ status: 'failed', stopReason: 'device_lost', failureDetails: serverRunFailure(run.id, now), error: `The machine went offline; ${where} as attempt ${outcome.attempt} of ${MAX_RUN_ATTEMPTS}.`, finishedAt: now, updatedAt: now })
-      .where(and(eq(agentRuns.id, run.id), inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now), isNull(agentRuns.stopRequestedAt)))
+      .where(and(eq(agentRuns.id, run.id), inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
       .returning({ id: agentRuns.id })
     if (!ended) return false
     await runListChanged(tx, run.id)
@@ -509,7 +513,7 @@ async function endRun(runId: string, from: readonly Run['status'][], end: { stat
   return db.transaction(async tx => {
     const [ended] = await tx.update(agentRuns)
       .set({ status: end.status, pauseReason: null, resumeStatus: null, stopReason: 'device_lost', failureDetails: end.status === 'failed' ? serverRunFailure(runId, now) : null, error: end.error, finishedAt: now, updatedAt: now })
-      .where(and(eq(agentRuns.id, runId), inArray(agentRuns.status, [...from]),
+      .where(and(eq(agentRuns.id, runId), inArray(agentRuns.status, [...from]), isNull(agentRuns.deletedAt),
         end.status === 'failed' ? isNull(agentRuns.stopRequestedAt) : undefined,
         expiredLease ? lt(agentRuns.leaseExpiresAt, now) : undefined))
       .returning()
@@ -529,7 +533,7 @@ export async function failRunForDaemonUpgrade(runId: string, deviceId: string, u
   const ended = await db.transaction(async tx => {
     const [run] = await tx.update(agentRuns)
       .set({ status: 'failed', pauseReason: null, resumeStatus: null, stopReason: 'error', failureDetails: serverRunFailure(runId, now), error: DAEMON_UPGRADE_REQUIRED, finishedAt: now, updatedAt: now })
-      .where(and(eq(agentRuns.id, runId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.userId, userId), eq(agentRuns.status, 'queued'), isNull(agentRuns.stopRequestedAt)))
+      .where(and(eq(agentRuns.id, runId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.userId, userId), eq(agentRuns.status, 'queued'), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
       .returning()
     if (!run) return null
     const event = runFinishedEvent({ ...run, stopReason: 'error', report: null })
@@ -558,7 +562,7 @@ export async function failQueuedSubscriptionRuntime(runId: string, deviceId: str
     const [run] = await tx.update(agentRuns).set({ status: 'failed', pauseReason: null, resumeStatus: null, stopReason: 'error', error: error.message,
       report, failureDetails: serverRunFailure(runId, now, error), finishedAt: now, updatedAt: now })
       .where(and(eq(agentRuns.id, runId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.userId, userId), eq(agentRuns.status, 'queued'),
-        isNull(agentRuns.startedAt), isNull(agentRuns.sessionId), isNull(agentRuns.stopRequestedAt), or(isNull(agentRuns.leaseExpiresAt), lt(agentRuns.leaseExpiresAt, now)),
+        isNull(agentRuns.startedAt), isNull(agentRuns.sessionId), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt), or(isNull(agentRuns.leaseExpiresAt), lt(agentRuns.leaseExpiresAt, now)),
         sql`EXISTS (SELECT 1 FROM agents a WHERE a.id=${agentRuns.agentId} AND a."userId"=${userId}
           AND coalesce(${agentRuns.agentDefinition}->>'harness',a.harness)=${expected.harness})`,
         // Current snapshots pin their subscription; legacy snapshots are null
