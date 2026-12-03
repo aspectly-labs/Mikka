@@ -3,11 +3,15 @@ import type { EveScope } from './scope'
 import type { HostedApiKeySnapshot } from '../hosted-model-selection'
 import type { TurnOutcome } from 'eve/events'
 import type { asSchema } from 'ai'
+import type { z } from 'zod'
+import { CHAT_FILE_MAX_COUNT } from '@mikka/protocol/chat-attachments'
+import { eveAttachmentOperation, eveAttachmentResult } from './attachment-operation'
 import { resolveInternalProductOrigin } from '../env/hosts'
 import { readEnv } from '../env/server'
 
 export interface ProductCatalogueEntry { name:string; description:string; inputSchema:Awaited<ReturnType<typeof asSchema>['jsonSchema']>; needsApprovalReview?:boolean }
 export type ProductOperation = {operation:'approval'|'execute'|'finish';sessionId:string;turnId:string;executionId?:string;name?:string;input?:unknown;callId?:string;outcome?:TurnOutcome;messages?:unknown[];webSearchModel?:HostedApiKeySnapshot|null}
+  | z.input<typeof eveAttachmentOperation>
 
 /** Business actions execute on the app host, whose Workflow World owns task jobs. */
 export async function productRpc<T>(scope:EveScope,operation:ProductOperation,signal?:AbortSignal):Promise<T> {
@@ -22,4 +26,15 @@ export async function productRpc<T>(scope:EveScope,operation:ProductOperation,si
   })
   if (!response.ok) throw new Error('agentToolUnavailable')
   return await response.json() as T
+}
+
+export async function validateEveChatAttachments(scope: EveScope, sessionId: string | undefined, ids: readonly string[], signal: AbortSignal) {
+  if (!sessionId) throw new Error('attachmentChatRequired')
+  if (ids.length > CHAT_FILE_MAX_COUNT) throw new Error('tooMany')
+  const fileIds = eveAttachmentOperation.shape.fileIds.safeParse(ids)
+  if (!fileIds.success) throw new Error('notFound')
+  const result = eveAttachmentResult.parse(await productRpc(scope, {
+    operation: 'validateChatAttachments', version: 1, sessionId, fileIds: fileIds.data,
+  }, signal))
+  if (result.status === 'rejected') throw new Error(result.code)
 }
