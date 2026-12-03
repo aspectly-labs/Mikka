@@ -108,6 +108,36 @@ test('native settlement is scoped and cannot supply its own event or schedule au
   assert.equal(seen.length, 1)
 })
 
+test('catalogue discovery only sends bounded frozen inputs for an authenticated chat turn', async () => {
+  const catalogue = {
+    operation: 'catalogue', version: 1, sessionId: body.sessionId, turnId: body.turnId,
+    policy: { effectiveTools: ['list_issues'], mailboxTools: [] },
+    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
+  }
+  const seen: unknown[] = []
+  const services: EveProductGatewayServices = {
+    authorize: async () => scope,
+    assertSession: async (actual, sessionId) => {
+      assert.deepEqual(actual, scope)
+      assert.equal(sessionId, catalogue.sessionId)
+    },
+    run: async (_scope, input) => {
+      seen.push(input)
+      return { version: 1, entries: [] }
+    },
+  }
+  const accepted = await handleEveProductRequest(request(catalogue), services)
+  assert.deepEqual(await accepted.json(), { version: 1, entries: [] })
+  assert.equal(accepted.headers.get('cache-control'), 'private, no-store')
+  for (const extra of [{ version: 2 }, { sourceEventId: 'forged' }, { scheduledRead: null }, { executionId: body.executionId }]) {
+    assert.equal((await handleEveProductRequest(request({ ...catalogue, ...extra }), services)).status, 400)
+  }
+  assert.equal((await handleEveProductRequest(request(catalogue), {
+    ...services, authorize: async () => ({ ...scope, surface: 'factory' }),
+  })).status, 404)
+  assert.deepEqual(seen, [catalogue])
+})
+
 test('malformed and oversized arguments fail before execution; raw provider failures never leave', async () => {
   const services: EveProductGatewayServices = { authorize: async () => scope, assertSession: async () => {}, run: async () => { throw new Error('provider body: private fixture token') } }
   const failed = await handleEveProductRequest(request(body), services)
