@@ -2,7 +2,7 @@ import { eveChannel, type EveAuthResult } from 'eve/channels/eve'
 import { POST, type RouteHandlerArgs, type HttpRouteDefinition } from 'eve/channels'
 import { z } from 'zod'
 import { ActionFailureError } from '../action-error'
-import { PersonalSubmissionBodyError, readPersonalSubmissionBody } from '../coordinator-submission'
+import { PersonalSubmissionBodyError, readPersonalSubmissionBody } from '../coordinator/submission-body'
 import { authenticateEveRequest, internalEveRequestScope } from './auth'
 import { assertSessionScope, conversationAddress, registerSession, scopeFromAuth, scopeAuth, type EveScope } from './scope'
 import { priorHistory } from './history'
@@ -59,7 +59,8 @@ export function mikkaEveChannel() {
     async onMessage(ctx, message) {
       const scope = scopeFromAuth(ctx.eve.caller)
       const { acceptEveMessage } = await import('./submission')
-      const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request, steeringRequests.has(ctx.eve.request) ? 'steer' : undefined).catch(error => {
+      const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request, ctx.eve.sessionId,
+        steeringRequests.has(ctx.eve.request) ? 'steer' : undefined).catch(error => {
         if (error instanceof ActionFailureError && error.code === 'accessChangeConfirmationRequired' && error.confirmable) accessRefusals.add(ctx.eve.request)
         throw error
       })

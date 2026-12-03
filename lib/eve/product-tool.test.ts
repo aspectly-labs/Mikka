@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import test, { mock } from 'node:test'
 import type { ApprovalConfiguration } from 'eve/tools/approval'
 import { createProductTool } from './product-tool'
-import { productRpc, type ProductCatalogueEntry, type ProductOperation } from './product-rpc'
+import { productRpc, validateEveChatAttachments, type ProductCatalogueEntry, type ProductOperation } from './product-rpc'
 import { internalEveScope } from './auth'
 import { scopeAuth, type EveScope } from './scope'
 
@@ -58,6 +58,32 @@ test('Web Search sends the server-selected model on the original execution and c
   await managed.execute!(misleadingInput as never, context as never)
   assert.deepEqual(requests, [frozen, frozen, null].map(webSearchModel => ({ ...binding, operation: 'execute', name: 'web_search', input: misleadingInput,
     callId: context.callId, webSearchModel })))
+})
+
+test('attachment validation uses the scoped versioned request and preserves rejection codes', async t => {
+  t.mock.property(process, 'env', {
+    ...process.env,
+    MIKKA_EDITION: 'community',
+    MIKKA_EVE_HOST: 'local',
+    MIKKA_APP_ORIGIN: 'https://mikka-installation.example.invalid',
+    BETTER_AUTH_URL: 'https://login.example.invalid',
+    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+  })
+  const fileId = '10000000-0000-4000-8000-000000000004'
+  const signal = new AbortController().signal
+  const fetch = t.mock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) => {
+    assert.equal(options.signal, signal)
+    const request = new Request(url, options)
+    assert.equal(internalEveScope(request.headers.get('authorization'))?.botId, scope.botId)
+    assert.deepEqual(await request.json(), {
+      operation: 'validateChatAttachments', version: 1, sessionId: binding.sessionId, fileIds: [fileId],
+    })
+    return Response.json({ status: 'rejected', code: 'notFound' })
+  })
+  await assert.rejects(validateEveChatAttachments(scope, undefined, [fileId], signal), { message: 'attachmentChatRequired' })
+  assert.equal(fetch.mock.callCount(), 0)
+  await assert.rejects(validateEveChatAttachments(scope, binding.sessionId, [fileId], signal), { message: 'notFound' })
+  assert.equal(fetch.mock.callCount(), 1)
 })
 
 test('self-hosted product RPC uses the configured server and reserves the private capability for Cloudflare', async t => {
