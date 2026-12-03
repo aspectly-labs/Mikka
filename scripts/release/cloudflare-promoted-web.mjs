@@ -220,7 +220,7 @@ export async function readProductionVersion(fetchImpl = fetch, { wait = sleep, a
 async function liveServingRelease(record, fetchImpl, { wait = sleep } = {}) {
   const [version, shell] = await Promise.all([
     readProductionVersion(fetchImpl, { wait }),
-    publicRead(new URL('/mikka/en/sign-in', PRODUCTION_VERSION_URL).href, 'text/html', fetchImpl),
+    publicRead(new URL('/mikka/sign-in', PRODUCTION_VERSION_URL).href, 'text/html', fetchImpl),
   ])
   const gateway = version.headers.get('x-mikka-gateway-version-sha256')
   requireProof(!version.headers.has('x-vercel-id') && version.headers.has('cf-ray')
