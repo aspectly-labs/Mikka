@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #3775 Add storage accounting and adjust the attachment constraint and custody trigger. Existing rows are retained; runtime expiry clears originals and preserves extracted text.
 -- target: MIKKA_DATABASE_URL
 SET LOCAL lock_timeout = '5s';
 
