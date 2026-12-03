@@ -5,7 +5,7 @@ import type { TurnOutcome } from 'eve/events'
 import type { asSchema } from 'ai'
 import type { z } from 'zod'
 import { CHAT_FILE_MAX_COUNT } from '@mikka/protocol/chat-attachments'
-import { eveAttachmentResult, type eveAttachmentOperation } from './attachment-operation'
+import { eveAttachmentOperation, eveAttachmentResult } from './attachment-operation'
 import { resolveInternalProductOrigin } from '../env/hosts'
 import { readEnv } from '../env/server'
 
@@ -31,8 +31,10 @@ export async function productRpc<T>(scope:EveScope,operation:ProductOperation,si
 export async function validateEveChatAttachments(scope: EveScope, sessionId: string | undefined, ids: readonly string[], signal: AbortSignal) {
   if (!sessionId) throw new Error('attachmentChatRequired')
   if (ids.length > CHAT_FILE_MAX_COUNT) throw new Error('tooMany')
+  const fileIds = eveAttachmentOperation.shape.fileIds.safeParse(ids)
+  if (!fileIds.success) throw new Error('notFound')
   const result = eveAttachmentResult.parse(await productRpc(scope, {
-    operation: 'validateChatAttachments', version: 1, sessionId, fileIds: [...ids],
+    operation: 'validateChatAttachments', version: 1, sessionId, fileIds: fileIds.data,
   }, signal))
   if (result.status === 'rejected') throw new Error(result.code)
 }

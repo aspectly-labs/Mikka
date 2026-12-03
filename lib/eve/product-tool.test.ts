@@ -81,6 +81,7 @@ test('attachment validation uses the scoped versioned request and preserves reje
     return Response.json({ status: 'rejected', code: 'notFound' })
   })
   await assert.rejects(validateEveChatAttachments(scope, undefined, [fileId], signal), { message: 'attachmentChatRequired' })
+  await assert.rejects(validateEveChatAttachments(scope, binding.sessionId, ['10000000-0000-4000-0000-000000000004'], signal), { message: 'notFound' })
   assert.equal(fetch.mock.callCount(), 0)
   await assert.rejects(validateEveChatAttachments(scope, binding.sessionId, [fileId], signal), { message: 'notFound' })
   assert.equal(fetch.mock.callCount(), 1)
