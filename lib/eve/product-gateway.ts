@@ -5,6 +5,7 @@ import type { EveScope } from './scope'
 import { asProductPrincipal, productContext, productTools, readProductCatalogue } from './product-definitions'
 import { productCatalogueOperation } from './catalogue-operation'
 import { hostedApiKeySnapshotSchema, selectionScope } from '../hosted-model-selection'
+import { eveAttachmentOperation, eveAttachmentResult } from './attachment-operation'
 
 const id = z.string().min(1).max(256)
 const common = { sessionId: id, turnId: id, executionId: z.uuid().nullable().optional() }
@@ -20,6 +21,7 @@ const requestSchema = z.discriminatedUnion('operation', [
   z.object({ ...toolCall, operation: z.literal('approval') }).strict(),
   z.object({ ...toolCall, operation: z.literal('execute'), approvalResponder: approvalResponder.optional(), webSearchModel: hostedApiKeySnapshotSchema.nullable().optional() }).strict(),
   z.object({ ...common, operation: z.literal('finish'), outcome: z.enum(['completed', 'failed', 'cancelled']), messages: z.array(z.unknown()).optional() }).strict(),
+  eveAttachmentOperation,
 ])
 type Input = z.infer<typeof requestSchema>
 type Scope = EveScope
@@ -56,6 +58,8 @@ export async function handleEveProductRequest(request: Request, services: EvePro
     if (!scope) return Response.json({ error: 'authRequired' }, { status: 401 })
     const parsed = requestSchema.safeParse(await boundedBody(request))
     if (!parsed.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
+    if (parsed.data.operation === 'validateChatAttachments' && scope.surface === 'factory')
+      return Response.json({ error: 'notFound' }, { status: 404 })
     if (parsed.data.operation === 'execute' && parsed.data.webSearchModel !== undefined) {
       const frozen = parsed.data.webSearchModel && selectionScope(parsed.data.webSearchModel)
       // Eve passes its concrete Bot ID to freezeBotModel, including the Coordinator chat.
@@ -91,6 +95,19 @@ const defaultServices: EveProductGatewayServices = {
       return readProductCatalogue(scope, input)
     }
     return asProductPrincipal(scope, async () => {
+      if (input.operation === 'validateChatAttachments') {
+        signal.throwIfAborted()
+        const { validateChatFileIds } = await import('../chat-attachments/store')
+        try {
+          await validateChatFileIds(scope.ownerId, { kind: 'bot', id: scope.botId }, input.fileIds, { workspaceId: scope.workspaceId })
+          return { status: 'validated' }
+        } catch (error) {
+          const { ChatFileError } = await import('../chat-attachments/extract')
+          const rejected = eveAttachmentResult.safeParse({ status: 'rejected', code: error instanceof ChatFileError ? error.code : undefined })
+          if (rejected.success) return rejected.data
+          throw error
+        }
+      }
       if (input.operation === 'finish') {
         const { finishEveTurn } = await import('./settlement')
         return finishEveTurn(scope, input)
