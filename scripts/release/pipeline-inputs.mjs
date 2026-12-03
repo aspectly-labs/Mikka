@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { validateHistoricalReleaseManifest, validateReleaseManifest } from './service-builds.mjs'
 import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId, publicRepositoryId } from '../cloudflare-source.mjs'
@@ -129,13 +130,25 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
     ? process.env.MIKKA_PUBLIC_ACTIONS_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN
     : process.env.GH_TOKEN
   assert.ok(token, 'pipeline_github_identity_required')
-  let response
-  try {
-    response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
+  const url = apiRoot + repositoryId + '/' + path.slice(prefix.length)
+  const options = {
+    method,
+    headers: {
       authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
-    }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60_000) })
-  } catch { throw new Error('pipeline_github_request_failed') }
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  }
+  let response
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await fetch(url, { ...options, signal: AbortSignal.timeout(60_000) })
+    } catch { throw new Error('pipeline_github_request_failed') }
+    if (attempt === 2 || method !== 'GET' || body || ![502, 503, 504].includes(response.status)) break
+    // Historical evidence is mandatory. Recover from transient gateway errors without skipping a record.
+    await response.body?.cancel().catch(() => {})
+    await delay(250 * 2 ** attempt)
+  }
   if (!response.ok) throw Object.assign(new Error('pipeline_github_request_rejected'), {
     status: response.status, path: path.split(/[?#]/, 1)[0],
   })

@@ -769,6 +769,33 @@ test('canonical GitHub reads keep the Actions and private operations token scope
   ])
 })
 
+test('GitHub evidence reads retry transient gateway failures without retrying writes or ignoring missing evidence', async t => {
+  const path = 'alexj11324/Mikka/actions/runs/1/attempts/1/jobs'
+  let statuses = [502, 503, 200]
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    const status = statuses.shift()
+    return new Response('{"jobs":[]}', { status })
+  })
+  const options = { token: 'fixture' }
+  assert.deepEqual(await github(path, options), { jobs: [] })
+  assert.equal(fetch.mock.callCount(), 3)
+
+  fetch.mock.resetCalls()
+  statuses = [502, 504, 503, 200]
+  await assert.rejects(github(path, options), { message: 'pipeline_github_request_rejected', status: 503, path })
+  assert.equal(fetch.mock.callCount(), 3)
+
+  fetch.mock.resetCalls()
+  statuses = [404, 200]
+  await assert.rejects(github(path, options), { message: 'pipeline_github_request_rejected', status: 404 })
+  assert.equal(fetch.mock.callCount(), 1)
+
+  fetch.mock.resetCalls()
+  statuses = [502, 200]
+  await assert.rejects(github(path, { ...options, method: 'POST', body: {} }), { message: 'pipeline_github_request_rejected', status: 502 })
+  assert.equal(fetch.mock.callCount(), 1)
+})
+
 test('a completed stage-all resets the staging baseline to bootstrap without affecting production or other phases', async () => {
   const stageAllRun = { ...run(), id: 250, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_dispatch' }
   const olderStage = { ...run(), id: 240, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_run' }
