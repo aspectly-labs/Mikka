@@ -1,6 +1,5 @@
 import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
-import type { PoolClient } from 'pg'
 import {
   CHAT_FILE_BUFFERED_MAX_BYTES,
   CHAT_FILE_CHUNK_BYTES,
@@ -10,17 +9,6 @@ import {
   type ChatFile,
   type ChatFileScope,
 } from '@mikka/protocol/chat-attachments'
-import {
-  artifactStorage,
-  canDirectUploadArtifactFromBrowser,
-  copyArtifactObject,
-  deleteArtifactObject,
-  getArtifactObjectStream,
-  headArtifactObject,
-  ObjectStorageReadError,
-  presignArtifactPut,
-  putArtifactObject,
-} from '@/lib/artifacts/storage'
 import { pool } from '@/lib/db'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { workspaceListChanged } from '@/lib/live/lists'
@@ -33,7 +21,23 @@ import {
   extractChatFile,
   needsChatFileExtraction,
 } from './extract'
-import { authorizeFileScope, chatFileColumns, fileScope, type FileRow } from './store'
+import {
+  artifactStorage,
+  assertChatFileDraftCapacity,
+  authorizeFileScope,
+  canDirectUploadArtifactFromBrowser,
+  copyArtifactObject,
+  deleteArtifactObject,
+  getArtifactObjectStream,
+  headArtifactObject,
+  insertChatFileDraft,
+  lockChatFileForCompletion,
+  ObjectStorageReadError,
+  presignArtifactPut,
+  publishChatFileDraft,
+  putArtifactObject,
+  updateChatFileDraftKey,
+} from './store'
 
 const publicFile = ({ id, name, size, mediaType }: ChatFile): ChatFile => ({ id, name, size, mediaType })
 
@@ -65,117 +69,17 @@ export async function beginChatFile(
   const policy = await readStoragePolicy(pool, workspaceId)
   await storageTransaction(pool, async client => {
     await lockWorkspaceStorage(client, workspaceId)
-    const count = await client.query(
-      `SELECT count(*)::int AS n FROM chat_attachments WHERE "userId"=$1 AND "usedAt" IS NULL AND "removedAt" IS NULL AND "createdAt">now()-interval '1 day'`,
-      [userId],
-    )
-    if (count.rows[0].n >= 100) throw new ChatFileError('tooMany')
+    await assertChatFileDraftCapacity(client, userId)
     await reserveWorkspaceUpload(client, workspaceId, input.size, 'attachment', policy)
-    await client.query(
-      `INSERT INTO chat_attachments(id,"userId","botId","conversationId","runId",name,"mediaType",size,"uploadKey","uploadExpiresAt") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [
-        id,
-        userId,
-        scope.kind === 'bot' ? scope.id : null,
-        scope.kind === 'group' ? scope.id : null,
-        scope.kind === 'thread' ? scope.id : null,
-        name,
-        input.mediaType.slice(0, 100),
-        input.size,
-        uploadKey,
-        expiresAt,
-      ],
-    )
+    await insertChatFileDraft(client, {
+      id, userId, scope, name, mediaType: input.mediaType, size: input.size, uploadKey, expiresAt,
+    })
     await client.query('SELECT mikka_storage_attribute_attachment($1,$2)', [id, workspaceId])
     await workspaceListChanged(client, workspaceId, ['workspace_settings'])
   })
   // The existing timer retires replayable staging keys once the grant expires.
   armDueTimerSoon('account-deletions')
   return grant ? { id, uploadUrl: grant.url, headers: grant.headers } : { id, chunkSize: CHAT_FILE_CHUNK_BYTES }
-}
-
-/** Same-origin parts stay below the platform's body limit; each accepted offset is immutable on retry. */
-export async function uploadChatFilePart(
-  userId: string,
-  id: string,
-  part: number,
-  bytes: Uint8Array,
-  tokenWorkspaceId?: string,
-) {
-  if (
-    !Number.isSafeInteger(part) ||
-    part < 0 ||
-    part >= Math.ceil(CHAT_FILE_BUFFERED_MAX_BYTES / CHAT_FILE_CHUNK_BYTES)
-  )
-    throw new ChatFileError('unreadable')
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    const row = (
-      await client.query<FileRow & { received: number }>(
-        `SELECT ${chatFileColumns.replace('"inlineData",', '')},coalesce(octet_length("inlineData"),0) AS received FROM chat_attachments WHERE id=$1 AND "userId"=$2 FOR UPDATE`,
-        [id, userId],
-      )
-    ).rows[0]
-    if (
-      !row ||
-      row.removedAt ||
-      row.state !== 'uploading' ||
-      row.uploadKey ||
-      !row.uploadExpiresAt ||
-      row.uploadExpiresAt.getTime() < Date.now()
-    )
-      throw new ChatFileError('notFound')
-    const workspace = await authorizeFileScope(userId, fileScope(row), client)
-    if (tokenWorkspaceId && workspace !== tokenWorkspaceId) throw new ChatFileError('notFound')
-    await client.query('SELECT mikka_account_assert_writable($1)', [userId])
-    const offset = part * CHAT_FILE_CHUNK_BYTES
-    const expected = Math.min(CHAT_FILE_CHUNK_BYTES, row.size - offset)
-    if (expected <= 0 || bytes.length !== expected || offset > row.received)
-      throw new ChatFileError('unreadable')
-    if (offset < row.received) {
-      const same = (
-        await client.query<{ same: boolean }>(
-          'SELECT substring("inlineData" FROM $2 FOR $3)=$4::bytea AS same FROM chat_attachments WHERE id=$1',
-          [id, offset + 1, bytes.length, Buffer.from(bytes)],
-        )
-      ).rows[0]?.same
-      if (!same) throw new ChatFileError('unreadable')
-    } else {
-      await client.query(
-        'UPDATE chat_attachments SET "inlineData"=coalesce("inlineData",\'\'::bytea)||$2::bytea WHERE id=$1',
-        [id, Buffer.from(bytes)],
-      )
-    }
-    await client.query('COMMIT')
-    return { received: Math.max(row.received, offset + bytes.length) }
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
-}
-
-async function lockChatFileForCompletion(
-  client: PoolClient,
-  userId: string,
-  id: string,
-  tokenWorkspaceId?: string,
-) {
-  const row = (
-    await client.query<FileRow>(
-      `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=$1 AND "userId"=$2 FOR UPDATE`,
-      [id, userId],
-    )
-  ).rows[0]
-  if (!row || row.removedAt) throw new ChatFileError('notFound')
-  const workspaceId = await authorizeFileScope(userId, fileScope(row), client)
-  if (tokenWorkspaceId && workspaceId !== tokenWorkspaceId) throw new ChatFileError('notFound')
-  await client.query('SELECT mikka_account_assert_writable($1)', [userId])
-  if (row.state !== 'ready' && (!row.uploadExpiresAt || row.uploadExpiresAt.getTime() < Date.now()))
-    throw new ChatFileError('unavailable')
-  return { row, workspaceId }
 }
 
 /** Freeze the uploaded object under a new immutable key before making it readable. */
@@ -220,7 +124,7 @@ export async function completeChatFile(
       // including when the process disappears after PUT but before the ready row commits.
       // An earlier unpublished attempt used a different body; only its locked draft owns it.
       if (row.storageKey) await deleteArtifactObject(row.storageKey)
-      await client.query('UPDATE chat_attachments SET "storageKey"=$2 WHERE id=$1', [id, key])
+      await updateChatFileDraftKey(client, id, key)
       await client.query('COMMIT')
       await client.query('BEGIN')
       const fresh = await lockChatFileForCompletion(client, userId, id, tokenWorkspaceId)
@@ -251,10 +155,9 @@ export async function completeChatFile(
       if (copiedEtag !== head!.etag) throw new ChatFileError('unreadable')
     }
     stage = 'commit'
-    await client.query(
-      `UPDATE chat_attachments SET state='ready',sha256=$3,"storageKey"=$4,"inlineData"=$5,"textContent"=$6,"mediaType"=$7 WHERE id=$1 AND "userId"=$2`,
-      [id, userId, hash, key, key || !bytes ? null : Buffer.from(bytes), text, mediaType],
-    )
+    await publishChatFileDraft(client, id, userId, {
+      hash, key, inlineData: key || !bytes ? null : Buffer.from(bytes), text, mediaType,
+    })
     await client.query('COMMIT')
     // Retain the staging key in the row: a holder can PUT again until expiry.
     if (stagingKey) await deleteArtifactObject(stagingKey, AbortSignal.timeout(10_000)).catch(() => {})
