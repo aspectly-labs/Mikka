@@ -98,11 +98,11 @@ const CENTRE_KEYS = ['section', 'bot', 'directoryBot', 'directoryAutomation', 'g
 
 /** A team page without a team is the workspace-wide page it would scope; retired aliases and projects sections normalize to their canonical section. */
 export function sectionFor(section: WorkspaceSection, team: string | null): WorkspaceSection {
-  if (LEGACY_PROJECTS_SECTIONS.has(section)) return 'all-issues'
   if (section === INBOX_SECTION_ALIAS) return 'suggestions'
   if ((section as string) === MCP_SECTION_ALIAS) return 'plugins'
+  if (LEGACY_PROJECTS_SECTIONS.has(section) || (section === 'team-issues' && !team)) return 'all-issues'
   if (!TEAM_SECTIONS.includes(section) || team) return section
-  return section === 'team-issues' ? 'all-issues' : 'coordinator'
+  return 'coordinator'
 }
 
 export function readLocation(params: URLSearchParams): WorkspaceLocation {
