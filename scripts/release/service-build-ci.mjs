@@ -258,7 +258,7 @@ async function plan(directory) {
   await output('litellm_reused', String(Boolean(cached.litellm)))
 }
 
-async function install(service, context) {
+async function install(service, context, directory = root) {
   if (['api', 'web'].includes(service)) {
     assert.match(context.overlayCommit ?? '', /^[a-f0-9]{40}$/)
     await withOverlayKey(process.env, async env => {
@@ -271,13 +271,13 @@ async function install(service, context) {
     })
   }
   const env = childEnvironment(process.env, context.sourceCommit, context.overlayCommit)
-  command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...(['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : [])], { env, stage: 'SERVICE_INSTALL' })
+  command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...(['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : [])], { cwd: directory, env, stage: 'SERVICE_INSTALL' })
   if (['api', 'web'].includes(service)) command('corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile'], { env, stage: 'OVERLAY_INSTALL' })
   const local = { api: 'cloudflare/api/ingress', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
   if (local) command('npm', ['ci', '--ignore-scripts', '--prefix', local], { env, stage: 'WORKER_INSTALL' })
 }
 
-/** Docker sees only declared task inputs, including its image qualification test. */
+/** Copy the declared source inputs into an isolated build directory. */
 export async function stageContext(directory, files, sourceDirectory = root) {
   await mkdir(directory, { recursive: true })
   for (const file of files) {
@@ -288,8 +288,8 @@ export async function stageContext(directory, files, sourceDirectory = root) {
   return directory
 }
 
-export async function bundle(directory, configPath, filename, env) {
-  const configuration = resolve(root, configPath)
+export async function bundle(directory, configPath, filename, env, workingDirectory = root) {
+  const configuration = resolve(workingDirectory, configPath)
   const config = await readJson(configuration)
   const target = join(directory, 'bundle-' + basename(filename, '.mjs'))
   const spec = { name: 'mikka-service-build', main: resolve(dirname(configuration), config.main),
@@ -297,7 +297,7 @@ export async function bundle(directory, configPath, filename, env) {
     workers_dev: false, preview_urls: false }
   const configFile = join(directory, basename(filename) + '.json')
   await writeFile(configFile, JSON.stringify(spec))
-  command('corepack', ['pnpm', 'exec', 'wrangler', 'deploy', '--dry-run', '--config', configFile, '--outdir', target], { env, stage: 'SERVICE_WORKER_BUNDLE' })
+  command('corepack', ['pnpm', 'exec', 'wrangler', 'deploy', '--dry-run', '--config', configFile, '--outdir', target], { cwd: workingDirectory, env, stage: 'SERVICE_WORKER_BUNDLE' })
   const emitted = join(target, basename(spec.main).replace(/\.[^.]+$/, '.js'))
   await mkdir(dirname(join(directory, filename)), { recursive: true })
   await cp(emitted, join(directory, filename))
@@ -333,7 +333,7 @@ async function build(service, planFile, directory) {
     publicSettings: JSON.parse(process.env.API_PUBLIC_BUILD_SETTINGS || '{}') })).services[service]
   assert.equal(current.contextDigest, input.contextDigest, 'Build inputs or public settings changed after planning')
   assert.deepEqual(current.files, input.files)
-  await install(service, context)
+  if (service !== 'eve') await install(service, context)
   await mkdir(directory, { recursive: true })
   const release = releaseId(revision, process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT)
   const env = ['api', 'web'].includes(service) ? buildEnvironment(process.env, revision, context.overlayCommit, release)
@@ -379,11 +379,18 @@ async function build(service, planFile, directory) {
     await artifact('gateway', 'workers/app-gateway.mjs')
     await rm(configFile); await rm(packaged, { recursive: true }); await rm(prepared.assets.directory, { recursive: true })
   } else if (service === 'eve') {
-    run('node', ['scripts/build-subscription-worker.mjs'], 'SUBSCRIPTION_WORKER')
-    run('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')
-    run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
-      '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, '-f', 'cloudflare/eve-runtime/Dockerfile', '.'], 'EVE_IMAGE')
-    await bundle(directory, 'cloudflare/eve-runtime/wrangler.jsonc', 'workers/eve-runtime.mjs', env)
+    const sourceDirectory = await mkdtemp(join(process.env.RUNNER_TEMP, 'mikka-eve-source-'))
+    try {
+      // The compiler can only read files covered by its service input digest.
+      await stageContext(sourceDirectory, input.files)
+      await install(service, context, sourceDirectory)
+      const runEve = (bin, args, stage) => command(bin, args, { cwd: sourceDirectory, env, stage })
+      runEve('node', ['scripts/build-subscription-worker.mjs'], 'SUBSCRIPTION_WORKER')
+      runEve('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')
+      runEve('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
+        '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, '-f', 'cloudflare/eve-runtime/Dockerfile', '.'], 'EVE_IMAGE')
+      await bundle(directory, 'cloudflare/eve-runtime/wrangler.jsonc', 'workers/eve-runtime.mjs', env, sourceDirectory)
+    } finally { await rm(sourceDirectory, { recursive: true, force: true }) }
     await artifact('worker', 'workers/eve-runtime.mjs')
   } else if (service === 'task') {
     const tests = (await readdir(join(root, 'cloudflare/task-sandbox'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/task-sandbox/' + file)

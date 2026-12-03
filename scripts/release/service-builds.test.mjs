@@ -189,6 +189,28 @@ test('an unrelated commit and repeat runs retain every context, while a LiteLLM 
   assert.equal(changed.migrations.contextDigest, before.migrations.contextDigest)
 })
 
+test('Eve keeps reachable shared code and resources, while API-only source leaves its digest unchanged', async t => {
+  const { directory, put, git, inputs } = await fixture(t)
+  inputs.services.eve.reachableGroups = ['shared']
+  await put('api/index.mjs', "export { value } from '../shared/api-only.mjs'\n")
+  await put('shared/api-only.mjs', 'export const value = 1\n')
+  await put('shared/runtime.txt', 'generated-workflow resource')
+  git(['add', '.'])
+  const initial = await buildContexts({ directory, inputs })
+  assert.ok(initial.services.eve.files.includes('shared/value.mjs'))
+  assert.ok(initial.services.eve.files.includes('shared/runtime.txt'))
+  assert.ok(!initial.services.eve.files.includes('shared/api-only.mjs'))
+
+  await put('shared/api-only.mjs', 'export const value = 2\n')
+  const apiChanged = await buildContexts({ directory, inputs })
+  assert.notEqual(apiChanged.services.api.contextDigest, initial.services.api.contextDigest)
+  assert.equal(apiChanged.services.eve.contextDigest, initial.services.eve.contextDigest)
+
+  await put('shared/value.mjs', 'export const value = 3\n')
+  const sharedChanged = await buildContexts({ directory, inputs })
+  assert.notEqual(sharedChanged.services.eve.contextDigest, initial.services.eve.contextDigest)
+})
+
 test('overlay and public build settings affect only the declared consumers', async t => {
   const { directory } = await fixture(t)
   const before = await buildContexts({ directory, overlayCommit: firstSource, publicSettings: { NAME: 'old' } })
