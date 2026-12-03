@@ -281,13 +281,14 @@ export function releaseManifest(plan, published, previous = null) {
 }
 
 /** Cloudflare Registry implements the OCI Distribution manifest endpoint. Only 404 is a cache miss. */
-export async function registryImage({ account, repository, contextDigest, username, password }) {
+export async function registryImage({ account, repository, contextDigest, imageDigest: expectedDigest, username, password }) {
   assert.match(account ?? '', /^[a-f0-9]{32}$/)
   assert.match(repository ?? '', /^mikka-[a-z0-9-]+$/)
   assert.match(contextDigest ?? '', digest)
+  if (expectedDigest !== undefined) assert.match(expectedDigest, digest)
   assert.ok(username && password, 'Registry pull credentials required')
   const tag = contextDigest.slice(7)
-  const endpoint = 'https://registry.cloudflare.com/v2/' + account + '/' + repository + '/manifests/' + tag
+  const endpoint = 'https://registry.cloudflare.com/v2/' + account + '/' + repository + '/manifests/' + (expectedDigest ?? tag)
   const response = await fetch(endpoint, { redirect: 'error', signal: AbortSignal.timeout(30000),
     headers: { authorization: 'Basic ' + Buffer.from(username + ':' + password).toString('base64'),
       accept: 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' } })
@@ -299,6 +300,7 @@ export async function registryImage({ account, repository, contextDigest, userna
   const bytes = Buffer.from(await response.arrayBuffer())
   const imageDigest = hash(bytes)
   assert.equal(response.headers.get('docker-content-digest'), imageDigest, 'Registry manifest digest differs')
+  if (expectedDigest !== undefined) assert.equal(imageDigest, expectedDigest, 'Registry response differs from the requested image digest')
   return { image: 'registry.cloudflare.com/' + account + '/' + repository + '@' + imageDigest, imageDigest, tag }
 }
 

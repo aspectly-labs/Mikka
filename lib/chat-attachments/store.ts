@@ -206,20 +206,29 @@ export async function validateChatFiles(
   text: string,
   executor?: PoolClient,
 ) {
-  const refs = splitChatFiles(text).files
-  if (!refs.length) return
-  if (refs.length > CHAT_FILE_MAX_COUNT) throw new ChatFileError('tooMany')
+  return validateChatFileIds(userId, scope, splitChatFiles(text).files.map(ref => ref.id), { executor })
+}
+
+export async function validateChatFileIds(
+  userId: string,
+  scope: ChatFileScope,
+  ids: readonly string[],
+  { executor, workspaceId: expectedWorkspaceId }: { executor?: PoolClient; workspaceId?: string } = {},
+) {
+  if (!ids.length) return
+  if (ids.length > CHAT_FILE_MAX_COUNT) throw new ChatFileError('tooMany')
   const client = executor ?? (await pool.connect())
   try {
     if (!executor) await client.query('BEGIN')
     const workspaceId = await authorizeFileScope(userId, scope, client)
+    if (expectedWorkspaceId && workspaceId !== expectedWorkspaceId) throw new ChatFileError('notFound')
     const files = (
       await client.query<FileRow>(
         `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND state='ready' AND "removedAt" IS NULL ORDER BY id FOR UPDATE`,
-        [refs.map((ref) => ref.id), userId],
+        [ids, userId],
       )
     ).rows
-    if (files.length !== refs.length) throw new ChatFileError('notFound')
+    if (files.length !== ids.length) throw new ChatFileError('notFound')
     let textSize = 0
     for (const file of files) {
       const actual = fileScope(file)
@@ -236,7 +245,7 @@ export async function validateChatFiles(
     if (textSize > CHAT_FILE_MAX_TEXT) throw new ChatFileError('tooLong')
     await client.query(
       'UPDATE chat_attachments SET "usedAt"=coalesce("usedAt",now()) WHERE "userId"=$1 AND id=ANY($2::uuid[])',
-      [userId, refs.map((ref) => ref.id)],
+      [userId, ids],
     )
     const newlySentLarge = files.filter(file => file.size > LARGE_CHAT_ATTACHMENT_BYTES && !file.usedAt)
     if (newlySentLarge.length) {
