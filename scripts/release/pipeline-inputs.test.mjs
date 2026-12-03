@@ -979,8 +979,8 @@ test('historical Actions jobs GET retries once within its original request deadl
     t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(null, { status }) })
     await assert.rejects(github(paged, { token }), { status: 403 })
     assert.equal(calls, 1)
-    status = 503
-    await assert.rejects(github(paged, { token }), { status: 503 })
+    status = 429
+    await assert.rejects(github(paged, { token }), { status: 429 })
     assert.equal(calls, 2)
     status = 502
     await assert.rejects(github('alexj11324/Mikka/actions/runs/45273976938', { token }), { status: 502 })
@@ -1001,6 +1001,27 @@ test('historical Actions jobs GET retries once within its original request deadl
     await assert.rejects(github(paged, { token }), error => error.cause === budget.signal.reason)
     assert.equal(calls, 1)
   })
+})
+
+test('historical Actions log reads retry a gateway outage and preserve the exact bytes', async t => {
+  const path = 'alexj11324/Mikka/actions/jobs/140990527843/logs'
+  const bytes = Buffer.from('reviewed deployment evidence\r\n')
+  const options = { token: 'synthetic-github-read-fixture', bytes: true }
+  const signals = []
+  let status = 200
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    signals.push(signal)
+    return signals.length === 1 ? new Response('provider busy', { status: 503 }) : new Response(bytes, { status })
+  })
+  assert.deepEqual(await github(path, options), bytes)
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(signals[0], signals[1])
+
+  fetch.mock.resetCalls()
+  signals.length = 0
+  status = 504
+  await assert.rejects(github(path, options), { message: 'pipeline_github_request_rejected', path, status: 504 })
+  assert.equal(fetch.mock.callCount(), 2)
 })
 
 test('selection diagnostics drop untrusted metadata and preserve existing refusal codes', () => {
