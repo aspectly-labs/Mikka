@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
-import { dbUrl, seedAgent, seedProject, seedRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedProject, seedRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import type { BillingManagementView } from '../lib/billing/management-contract'
 import type { OveragePolicyView } from '../lib/billing/contract'
 
@@ -147,6 +147,103 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     } finally {
       await pool.query("delete from resource_access_policies where kind='project' and id=any($1::uuid[])", [earlierIds])
     }
+  })
+
+  await t.test('budget Thread labels require finance rights, ownership, a visible root and a saved budget in the same Workspace', async t => {
+    actor = owner
+    const ownAgent = await seedAgent(pool, owner), peerAgent = await seedAgent(pool, member)
+    const visibleTask = await seedIssue(pool, owner, first.id)
+    const hiddenTask = await seedIssue(pool, member, first.id)
+    const deletedTask = await seedIssue(pool, owner, first.id)
+    const threadIds: string[] = []
+    t.after(async () => {
+      await pool.query('delete from billing_resource_budgets where "workspaceId"=any($1::uuid[]) and "scopeId"=any($2::text[])', [ids, threadIds])
+      await pool.query('delete from agent_runs where id=any($1::uuid[])', [threadIds])
+      await pool.query('delete from issues where id=any($1::uuid[])', [[visibleTask, hiddenTask, deletedTask]])
+    })
+    await pool.query("update resource_access_policies set visibility='private' where kind='task' and id=$1", [hiddenTask])
+    await pool.query(`update issues set title='Private task fallback',content='{"type":"doc","attrs":{"mikka":{"deletedAt":"2026-01-01T00:00:00Z"}}}' where id=$1`, [deletedTask])
+
+    const thread = async (name: string | null, input: Partial<Parameters<typeof seedRun>[1]> = {}) => {
+      const id = await seedRun(pool, { userId: owner, agentId: ownAgent, workspaceId: first.id, ...input })
+      threadIds.push(id)
+      await pool.query(`update agent_runs set title=$2,"titleSource"=$3,prompt='Private prompt fallback' where id=$1`,
+        [id, name, name === null ? null : 'manual'])
+      return id
+    }
+    const owned = await thread('Owned budget thread'), linked = await thread('Linked budget thread', { issueId: visibleTask })
+    const fork = await thread('Fork budget thread'), side = await thread('Side budget thread')
+    const unsaved = await thread('Unsaved thread'), runBudget = await thread('Run budget only')
+    const peer = await thread('Peer thread', { userId: member, agentId: peerAgent })
+    const sibling = await thread('Sibling budget thread', { workspaceId: second.id })
+    const hidden = await thread('Hidden task thread', { issueId: hiddenTask })
+    const deletedLinked = await thread('Deleted task thread', { issueId: deletedTask })
+    const titleless = await thread(null, { issueId: visibleTask })
+    const deleted = await thread('Deleted thread'), quarantined = await thread('Quarantined thread')
+    const group = await thread('Group chat'), child = await thread('Subagent')
+    const unclassifiedChild = await thread('Child without a relation'), continuation = await thread('Continuation')
+    await pool.query(`update agent_runs set "parentRunId"=$1,"threadRelation"='fork' where id=$2`, [owned, fork])
+    await pool.query(`update agent_runs set "parentRunId"=$1,"threadRelation"='side' where id=$2`, [owned, side])
+    await pool.query(`update agent_runs set "parentRunId"=$1,"threadRelation"='subagent' where id=$2`, [owned, child])
+    await pool.query(`update agent_runs set "parentRunId"=$1 where id=$2`, [owned, unclassifiedChild])
+    await pool.query(`update agent_runs set "continuesRunId"=$1 where id=$2`, [owned, continuation])
+    await pool.query(`update agent_runs set kind='group_chat' where id=$1`, [group])
+    await pool.query(`update agent_runs set "deletedAt"=now() where id=$1`, [deleted])
+    await pool.query("update resource_access_policies set visibility='quarantined' where kind='thread' and id=$1", [quarantined])
+    await pool.query("update resource_access_policies set visibility='shared' where kind='thread' and id=$1", [peer])
+    await pool.query(`update resource_access_policies set "parentKind"=null,"parentId"=null
+      where kind='thread' and id=any($1::uuid[])`, [[hidden, deletedLinked]])
+    const { rows: taskControls } = await pool.query<{ allowed: boolean }>(`select mikka_resource_acl_allowed('account',$1,$2,'thread',id,'canReadContent') as allowed
+      from unnest($3::uuid[]) id`, [owner, first.id, [hidden, deletedLinked]])
+    assert.deepEqual(taskControls.map(row => row.allowed), [true, true], 'the linked Task controls isolate the Task visibility check from the Thread ACL')
+
+    const budgetThreads = [linked, fork, side, peer, hidden, deletedLinked, titleless, deleted, quarantined, group, child, unclassifiedChild, continuation]
+    const { rows: candidatePolicies } = await pool.query<{ id: string }>(`select id from resource_access_policies
+      where "workspaceId"=$1 and kind='thread' and id=any($2::uuid[])`, [first.id, [group, child, unclassifiedChild, unsaved]])
+    assert.deepEqual(new Set(candidatePolicies.map(row => row.id)), new Set([group, child, unclassifiedChild, unsaved]), 'control rows are actual policy-backed targets')
+    await pool.query(`insert into billing_resource_budgets (id,"workspaceId",scope,"scopeId",period,"limitPoints","warningPercent","updatedBy")
+      select gen_random_uuid(),$1,'thread',id,'month',20,80,$3 from unnest($2::text[]) id`, [first.id, [...budgetThreads, sibling], owner])
+    const budget = (scope: 'thread' | 'run', scopeId: string, limitPoints: number | null) => ({
+      action: 'budget', workspaceId: first.id, budget: { scope, scopeId, period: 'month', limitPoints, warningPercent: 80 },
+    })
+    assert.equal((await post(budget('thread', owned, 20))).status, 200)
+    assert.equal((await post(budget('run', runBudget, 20))).status, 200)
+    assert.equal((await post({ ...budget('thread', sibling, 20), workspaceId: second.id }, second.id)).status, 200)
+
+    const labelsQuery = (workspaceId: string) => `?view=thread-budget-labels&budgetWorkspace=${workspaceId}`
+    const labels = async (workspaceId: string) => {
+      const response = await orgGet(organizationId, {}, labelsQuery(workspaceId))
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get('cache-control'), 'private, no-store')
+      return (await response.json() as { threads: Array<{ id: string; name: string }> }).threads
+    }
+    assert.deepEqual(new Map((await labels(first.id)).map(row => [row.id, row.name])), new Map([
+      [owned, 'Owned budget thread'], [linked, 'Linked budget thread'], [fork, 'Fork budget thread'], [side, 'Side budget thread'],
+    ]))
+    assert.deepEqual(await labels(second.id), [{ id: sibling, name: 'Sibling budget thread' }])
+    assert.equal((await get(first.id, {}, labelsQuery(second.id))).status, 403)
+    assert.equal((await orgGet(organizationId, {}, labelsQuery(foreign.id))).status, 403)
+
+    actor = member
+    assert.equal((await orgGet(organizationId, {}, labelsQuery(first.id))).status, 403, 'ownership alone provides no finance access')
+    actor = admin
+    assert.deepEqual(await labels(first.id), [], 'an active finance admin is not the owner of shared or private Threads')
+    assert.deepEqual(await labels(second.id), [], 'organization authority alone is not Workspace content authority')
+    const finance = await orgGet(organizationId, {}, `?budgetWorkspace=${second.id}`)
+    assert.equal(finance.status, 200)
+    const financeText = await finance.text()
+    assert.ok(financeText.includes(sibling))
+    assert.ok(!financeText.includes('Sibling budget thread'))
+
+    actor = owner
+    await pool.query("update mikka_workspace_members set status='suspended' where \"workspaceId\"=$1 and \"userId\"=$2", [first.id, owner])
+    try {
+      assert.deepEqual(await labels(first.id), [], 'revoking Workspace content admission clears titles immediately')
+    } finally {
+      await pool.query("update mikka_workspace_members set status='active' where \"workspaceId\"=$1 and \"userId\"=$2", [first.id, owner])
+    }
+    assert.equal((await post(budget('thread', owned, null))).status, 200)
+    assert.ok(!(await labels(first.id)).some(row => row.id === owned), 'removing the saved budget immediately removes label eligibility')
   })
 
   await t.test('member budgets include confirmed spend and unknown holds, with zero/removal and immutable audit', async () => {
