@@ -1,8 +1,12 @@
-# Mobile app
+# Native iOS archive
+
+**Archived.** Web and Electron are the active frontends. See the [archive decision](decisions/2026-12-04-1748-archive-native-ios.md) for the source freeze, work intake, and release workflow status.
+
+## Historical implementation
 
 - **Redesign:** Alex dropped the push drawer and accepted the tab-bar design after Comma on 2026-11-06 ([decision](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-06-1300-ios-comma-tabs-accepted.md)); the frames are in [`mobile-comma-redesign.md`](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/mobile-comma-redesign.md). Later task navigation, title, icon and spacing decisions supersede the
   corresponding original frames, as described here.
-- **Status:** implemented baseline; UI/UX acceptance tracked in [#1296](https://github.com/alexj11324/Mikka/issues/1296) (2026-11-05)
+- **Historical acceptance:** implemented baseline tracked in [#1296](https://github.com/alexj11324/Mikka/issues/1296) (2026-11-05)
 - **GitHub:** #1296
 - **Figma:** `zPe5LKycb2XuT1ivCLRw07`; page `268:4750` is archived per #1296 and is not a design authority. Page `358:9186` is a reference to verify. Current main and accepted decisions govern; do not redesign from archived or unaccepted frames.
 - **Owner thread:** `claude/mikka-mobile-tech-choice-jrtbd3`

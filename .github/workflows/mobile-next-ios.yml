@@ -51,7 +51,9 @@ env:
 jobs:
   ios:
     name: Build, sign and upload (macOS)
+    # Native iOS archive. Keep the historical dispatch and existing trust predicate for reference.
     if: >-
+      false &&
       (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && github.ref == 'refs/heads/main'
     # The app needs the iOS 27 SDK, which only the xcode-27 image carries (macos-26 has Xcode 26).
     runs-on: xcode-27

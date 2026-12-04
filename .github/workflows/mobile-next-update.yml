@@ -59,7 +59,9 @@ env:
 jobs:
   update:
     name: Stage, publish or promote mobile-next OTA
+    # Native iOS archive. Disable every dispatch phase before a runner starts.
     if: >-
+      false &&
       (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && github.ref == 'refs/heads/main'
       && (inputs.phase == 'stage' || inputs.phase == '' || (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor)))
     runs-on: ubuntu-24.04
