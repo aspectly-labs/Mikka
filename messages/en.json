@@ -9254,6 +9254,7 @@
     "moveFailed": "Could not move the task. Please try again.",
     "savingProperties": "Saving task properties…",
     "openTask": "Open task: {title}",
+    "readOnlyTask": "Read-only task",
     "creator": "Created by: {name}",
     "task": "Task"
   },

@@ -9,6 +9,7 @@ type Thread = Parameters<typeof botWorkTree>[2][number]
 const issue = (id: string, status = 'doing'): Issue => ({
   id, status, stateId: null, identifier: `MIK-${id}`, issuedIdentifier: `MIK-${id}`, title: `Task ${id}`,
   ownerId: 'owner', ownerName: 'Owner', ownerImage: null, teamId: null,
+  canSteer: true, canDelete: true,
   workspaceId: 'workspace', projectId: null,
   scope: 'personal', priority: 'normal', revision: 1,
   createdAt: new Date('2026-11-10T00:00:00Z'), updatedAt: new Date('2026-11-10T00:00:00Z'),
