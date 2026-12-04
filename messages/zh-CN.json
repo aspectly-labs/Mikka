@@ -3828,8 +3828,8 @@
     },
     "tool": {
       "exitCode": "退出码 {code}",
-      "search": "「{target}」",
-      "searchIn": "在 {scope} 中搜索「{target}」",
+      "search": "\"{target}\"",
+      "searchIn": "\"{target}\" in {scope}",
       "read": "已读取 {target}",
       "reading": "正在读取 {target}",
       "searched": "已搜索「{query}」",

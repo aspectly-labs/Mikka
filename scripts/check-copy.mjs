@@ -115,7 +115,7 @@ export function findCopyProblems(strings, lang) {
       if (!key.endsWith('.keywords') && zhHalfEn.test(prose)) problems.push({ key, rule: 'R-43 中文界面不混用英文 review/crew', value })
       if (zhApiLeak.test(value)) problems.push({ key, rule: 'R-40 不向用户暴露内部接口实现（不用「还没有接口」）', value })
       if (zhBareConfirm.test(value)) problems.push({ key, rule: 'C-08 按钮写具体动作，不用空泛的「确定」', value })
-      if (zhQuotes.test(prose)) problems.push({ key, rule: '排版：中文引号统一使用「」', value })
+      if (!englishToolRowKeys.has(key) && zhQuotes.test(prose)) problems.push({ key, rule: '排版：中文引号统一使用「」', value })
       if (zhHalfWidthPunct.test(prose.replace(/\[[:a-zA-Z0-9_\u4e00-\u9fff]+\]/g, ''))) problems.push({ key, rule: '排版：中文旁不使用半角逗号/冒号/分号', value })
       if (zhCjkDigitSpace.test(prose)) problems.push({ key, rule: '排版：中文与数字之间保留空格', value })
       if (zhOptionalSuffix.test(value)) problems.push({ key, rule: '一致性：选填标识统一使用「（选填）」', value })
@@ -137,6 +137,15 @@ export function applyBaseline(hits, baseline) {
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])
+
+/**
+ * Tool-row note templates kept in English quotes even in zh-CN (Alex, 2026-11-22:
+ * `Search · "target" in scope` pairs with English tool titles without duplicating 「搜索」).
+ */
+const englishToolRowKeys = new Set([
+  'IssueThreads.tool.search',
+  'IssueThreads.tool.searchIn',
+])
 
 /** Keys whose component renders a retry or matching action button beside the text. */
 const retryButtonKeys = new Set([
