@@ -7,10 +7,40 @@ import { namedConversationModelBot } from './named-conversation-model'
 import { acceptTaskDelivery, backlogTaskDraft } from './task-create-form'
 import { isLegacyTaskInstruction } from './task-description'
 import { readPresentationPages, TASK_PRESENTATION_BATCH_LIMIT } from './task-presentation-batch'
+import { setThreadRead, ThreadReadRejectedError } from './thread-read-client'
 import type { ChatDelivery, ChatSubmission } from './hooks/chat-delivery-state'
 import type { IssuePullRequest } from './issue-metadata'
 
 const pr = (url: string, state: IssuePullRequest['state']) => ({ url, state } as IssuePullRequest)
+
+test('thread read updates distinguish an endpoint receipt or refusal from unknown HTTP and transport outcomes', async t => {
+  let outcome: Response | Error = Response.json({ ok: true })
+  const submissions: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (_input: string, init: RequestInit) => {
+    assert.equal(init.method, 'POST')
+    assert.equal(init.credentials, 'same-origin')
+    submissions.push(JSON.parse(String(init.body)))
+    if (outcome instanceof Error) throw outcome
+    return outcome
+  })
+  const change = { action: 'readAll' } as const
+  await setThreadRead(change)
+
+  outcome = Response.json({ error: 'conversationNotFound' }, { status: 404 })
+  await assert.rejects(setThreadRead(change), error => error instanceof ThreadReadRejectedError && error.status === 404)
+
+  for (const unconfirmed of [
+    Response.json({ error: 'conversationNotFound' }, { status: 503 }),
+    Response.json({ error: 'notFound' }, { status: 404 }),
+    new Response('<html>Proxy error</html>', { status: 404 }),
+    new Response('<html>Sign in</html>', { status: 200 }),
+    new TypeError('Lost response'),
+  ]) {
+    outcome = unconfirmed
+    await assert.rejects(setThreadRead(change), error => error instanceof Error && !(error instanceof ThreadReadRejectedError))
+  }
+  assert.deepEqual(submissions, Array.from({ length: 7 }, () => change))
+})
 
 test('one GitHub pull request delivered in several conversations is one directory row, filtered by state', () => {
   const a = { id: 'a', pulls: [pr('https://github.com/o/r/pull/1', 'open'), pr('https://github.com/o/r/pull/2', 'merged')] }
