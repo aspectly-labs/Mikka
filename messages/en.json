@@ -578,7 +578,20 @@
       "copyFilesPlaceholder": ".env.local\n.npmrc",
       "worktreeIncludeHint": "Repo-root .worktreeinclude is auto-detected",
       "setupCommandLabel": "Worktree setup command",
-      "setupCommandPlaceholder": "pnpm install --frozen-lockfile"
+      "setupCommandPlaceholder": "pnpm install --frozen-lockfile",
+      "openInEditor": "Open",
+      "openInTerminal": "Terminal",
+      "revealInFiles": "Files",
+      "chooseFolder": "Choose folder",
+      "pickedPathNotRepo": "The chosen folder is not in a git repository.",
+      "pickLocalPathFailed": "Could not choose a folder.",
+      "repoActionError": {
+        "invalid_input": "Action unavailable.",
+        "invalid_path": "The local path does not exist.",
+        "not_a_repo": "This directory is not a git repository.",
+        "unavailable": "No matching application is available on this computer.",
+        "failed": "Could not open this repository."
+      }
     },
     "integrations": {
       "githubAppCreate": "Create GitHub App",

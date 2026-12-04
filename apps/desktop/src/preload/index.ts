@@ -107,6 +107,10 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     device: {
       status: () => ipcRenderer.invoke(IPC.deviceStatus),
       pickRepo: () => ipcRenderer.invoke(IPC.devicePickRepo),
+      repoEditors: () => ipcRenderer.invoke(IPC.deviceRepoEditors),
+      openRepoEditor: (path: unknown, editorId: unknown) => ipcRenderer.invoke(IPC.deviceOpenRepoEditor, path, editorId),
+      revealRepo: (path: unknown) => ipcRenderer.invoke(IPC.deviceRevealRepo, path),
+      openRepoTerminal: (path: unknown) => ipcRenderer.invoke(IPC.deviceOpenRepoTerminal, path),
       agentLogins: () => ipcRenderer.invoke(IPC.deviceAgentLogins),
     },
     quota: {
