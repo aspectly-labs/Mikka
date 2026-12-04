@@ -2652,6 +2652,7 @@
       "autoApproveHint": "Write high-confidence facts directly.",
       "statusRemembered": "Remembered",
       "addError": "Failed to add memory. Your draft was kept.",
+      "addUnconfirmed": "Save unconfirmed",
       "shareToWorkspace": "Share memory to workspace",
       "deleteFactNamed": "Delete {subject}",
       "manageFacts": "Manage remembered facts",
