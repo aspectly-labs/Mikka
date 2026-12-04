@@ -17,6 +17,7 @@ export const DESKTOP_CAPABILITIES = [
   "notifications.badge",
   "device.localIdentity",
   "device.pickRepo",
+  "device.repoTools",
   "device.agentLogins",
   "quota.snapshot",
   "preview.scheme",
@@ -40,6 +41,7 @@ const NO_CAPABILITIES: PlatformCapabilities = Object.freeze({
   "notifications.badge": false,
   "device.localIdentity": false,
   "device.pickRepo": false,
+  "device.repoTools": false,
   "device.agentLogins": false,
   "quota.snapshot": false,
   "preview.scheme": false,
@@ -74,6 +76,11 @@ export function desktopPlatform(bridge: MikkaBridge): PlatformSnapshot {
       "notifications.badge": isFunction(bridge.notifications?.setBadge),
       "device.localIdentity": isFunction(bridge.device?.status),
       "device.pickRepo": isFunction(bridge.device?.pickRepo),
+      "device.repoTools": isFunction(bridge.device?.inspectRepo)
+        && isFunction(bridge.device?.repoEditors)
+        && isFunction(bridge.device?.openRepoEditor)
+        && isFunction(bridge.device?.revealRepo)
+        && isFunction(bridge.device?.openRepoTerminal),
       "device.agentLogins": isFunction(bridge.device?.agentLogins),
       "quota.snapshot": isFunction(bridge.quota?.get),
       "preview.scheme": isFunction(bridge.preview?.html),

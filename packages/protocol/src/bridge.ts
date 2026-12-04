@@ -233,6 +233,30 @@ export const pickRepoResult = z.discriminatedUnion("status", [
 ])
 export type PickRepoResult = z.infer<typeof pickRepoResult>
 
+/** A local repository action never accepts an executable, command line or arguments from the renderer. */
+export const repoInspectionResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), repo: pickedRepo }),
+  z.object({ status: z.literal("invalid_path") }),
+  z.object({ status: z.literal("not_a_repo") }),
+])
+export type RepoInspectionResult = z.infer<typeof repoInspectionResult>
+
+export const repoEditor = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,40}$/),
+  name: z.string().min(1).max(100),
+})
+export type RepoEditor = z.infer<typeof repoEditor>
+
+export const repoActionResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok") }),
+  z.object({ status: z.literal("invalid_input") }),
+  z.object({ status: z.literal("invalid_path") }),
+  z.object({ status: z.literal("not_a_repo") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("failed") }),
+])
+export type RepoActionResult = z.infer<typeof repoActionResult>
+
 /**
  * What this computer's official CLIs are signed in with (as other desktop
  * agent apps read it): `claude auth status --json`, `codex login status`, and
@@ -456,6 +480,16 @@ export interface MikkaBridge {
     link(workspaceId: string): Promise<LocalDevice>
     /** Native folder picker; main checks the folder is in a git repo. */
     pickRepo(): Promise<PickRepoResult>
+    /** Resolves a folder to its real git worktree top level and public remote. Optional on older shells. */
+    inspectRepo?(path: string): Promise<RepoInspectionResult>
+    /** GUI editors main can open with a fixed launcher. Optional on older shells. */
+    repoEditors?(): Promise<RepoEditor[]>
+    /** Opens the repository in one editor returned by `repoEditors`. Optional on older shells. */
+    openRepoEditor?(path: string, editorId: string): Promise<RepoActionResult>
+    /** Opens the repository in the system file browser. Optional on older shells. */
+    revealRepo?(path: string): Promise<RepoActionResult>
+    /** Opens a terminal whose working directory is the repository. Optional on older shells. */
+    openRepoTerminal?(path: string): Promise<RepoActionResult>
     /** Claude Code / Codex sign-in on this computer and the plan, for 已检测到. Optional on older shells. */
     agentLogins?(): Promise<AgentLogins>
   }

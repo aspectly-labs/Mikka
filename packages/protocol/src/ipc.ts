@@ -54,6 +54,11 @@ export const IPC = {
   deviceStatus: "mikka:device:status",
   deviceLink: "mikka:device:link",
   devicePickRepo: "mikka:device:pick-repo",
+  deviceInspectRepo: "mikka:device:inspect-repo",
+  deviceRepoEditors: "mikka:device:repo-editors",
+  deviceOpenRepoEditor: "mikka:device:open-repo-editor",
+  deviceRevealRepo: "mikka:device:reveal-repo",
+  deviceOpenRepoTerminal: "mikka:device:open-repo-terminal",
   deviceAgentLogins: "mikka:device:agent-logins",
   /** main -> renderer push of AuthState. */
   authChanged: "mikka:auth:changed",
