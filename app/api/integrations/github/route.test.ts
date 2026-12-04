@@ -91,6 +91,20 @@ test('a failed or disconnected provider cannot leave a verified account in the r
   }
 })
 
+test('an unavailable provider only verifies removal when the viewer has no personal row', async () => {
+  for (const error of [new GitHubAccessError('githubNotConfigured', 503), new GitHubAccessError('githubNotConnected', 409)]) {
+    failure = error
+    persistedAccountId = '42'
+    const unknown = await (await route.GET(request())).json()
+    assert.equal(unknown.connected, false)
+    assert.equal(unknown.personalConnectionAccountId, undefined)
+    persistedAccountId = null
+    const absent = await (await route.GET(request())).json()
+    assert.equal(absent.personalConnectionAccountId, null)
+  }
+  assert.deepEqual(disconnects, [])
+})
+
 const disconnectRequest = (body?: unknown, path = '/connection', origin = 'https://mikka.example', authorization?: string) => new Request(
   `https://mikka.example/api/integrations/github${path}`, {
     method: 'DELETE',

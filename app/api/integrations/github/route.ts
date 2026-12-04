@@ -33,7 +33,11 @@ export const GET = defineRoute(
     } catch (error) {
       if (error instanceof CloudServiceError) return Response.json({ ...(viewerId ? { viewerId } : {}), error: error.code }, { status: cloudErrorStatus(error.code), headers })
       if (error instanceof GitHubAccessError) {
-        if (viewerId && (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured')) return Response.json({ viewerId, configured: error.code !== 'githubNotConfigured' && await githubConnectConfigured(), connected: false, personalConnectionAccountId: null, installed: false, repositories: [] }, { headers })
+        if (viewerId && (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured')) {
+          const connection = await githubConnection(viewerId).catch(() => undefined)
+          return Response.json({ viewerId, configured: error.code !== 'githubNotConfigured' && await githubConnectConfigured(),
+            connected: false, personalConnectionAccountId: connection === null ? null : undefined, installed: false, repositories: [] }, { headers })
+        }
         return Response.json({ ...(viewerId ? { viewerId } : {}), error: error.code }, { status: error.status, headers })
       }
       return Response.json({ ...(viewerId ? { viewerId } : {}), error: 'githubUnavailable' }, { status: 502, headers })

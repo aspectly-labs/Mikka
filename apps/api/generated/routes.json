@@ -1495,7 +1495,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "c9d75e14b36b9c80c0c2bc1906c8ec515319cd9da7c87b4b5cf1214586c3d284"
+      "sourceHash": "a98dca93efe9abd8f5830e37f0added21db899b0c6a47e660a73111c6765f17d"
     },
     {
       "path": "/mikka/api/integrations/github/connect",
