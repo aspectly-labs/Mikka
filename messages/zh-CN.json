@@ -723,6 +723,7 @@
       "link": "关联我的 Slack 账号",
       "unlink": "解除我的关联",
       "failed": "Slack 授权未完成。请使用同一 Mikka 账号重试。",
+      "cancelled": "Slack 授权已取消",
       "disable": "停用",
       "toggle": "{action} #{channel}",
       "readFailed": "无法读取 Slack 连接。",

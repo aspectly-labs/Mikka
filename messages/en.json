@@ -723,6 +723,7 @@
       "link": "Link my Slack account",
       "unlink": "Unlink my account",
       "failed": "Slack authorization did not finish. Use the same Mikka account and try again.",
+      "cancelled": "Slack authorization cancelled",
       "disable": "Disable",
       "toggle": "{action} #{channel}",
       "readFailed": "Could not load the Slack connection.",
