@@ -15,6 +15,8 @@ export const hostedUsage = new HostedUsageStore(pool, { metered: isCloudEdition(
  */
 export async function ensureLegacyVerification(workspaceId: string) {
   if (!hostedUsage.metered) return
+  // Hot read paths (model menu, admission) call this on every request; a verified workspace needs no write transaction.
+  if ((await pool.query('SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1', [workspaceId])).rowCount) return
   if (
     (
       await workspacePool.query(
@@ -29,7 +31,6 @@ export async function ensureLegacyVerification(workspaceId: string) {
     [workspaceId],
   )
   if (workspace?.kind !== 'personal') return
-  if ((await pool.query('SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1', [workspaceId])).rowCount) return
   const owned = (
     await workspacePool.query<{ id: string }>('SELECT id FROM mikka_workspaces WHERE "userId"=$1 AND id<>$2', [workspace.userId, workspaceId])
   ).rows.map(row => row.id)
