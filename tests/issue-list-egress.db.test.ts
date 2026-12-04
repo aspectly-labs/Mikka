@@ -14,6 +14,59 @@ const required = process.env.REQUIRE_DB === '1'
 const enabled = disposableDatabase()
 if (required && !enabled) throw new Error('Issue list DB test requires a loopback *_e2e database')
 
+test('the task list projects the current viewer’s editing and deletion capabilities', { skip: !enabled }, async () => {
+  const { pool } = await import('../lib/db')
+  const { actAs } = await import('../lib/acting-user')
+  const { moveIssue, pollIssue, pollIssues } = await import('../app/actions/issues')
+  const { setIssueDeleted } = await import('../app/actions/issue-operations')
+  const { seedIssue, seedUser } = await import('./support/workspace-admin-db')
+  const owner = await seedUser(pool, 'board-owner')
+  const editor = await seedUser(pool, 'board-editor')
+  const reader = await seedUser(pool, 'board-reader')
+  const workspace = await seedFixtureWorkspace(pool, owner, 'team')
+  await pool.query(`insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status)
+    select $1,id,name,email,'member','active' from "user" where id = any($2::text[])`, [workspace, [editor, reader]])
+  const id = await seedIssue(pool, owner, workspace, { registered: true })
+  await pool.query("update resource_access_policies set visibility='private' where kind='task' and id=$1", [id])
+  await pool.query(`insert into resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+    values ('task',$1,'account',$2,array['canReadContent','canSteer']),
+           ('task',$1,'account',$3,array['canReadContent'])`, [id, editor, reader])
+  const as = <T>(user: string, work: () => Promise<T>) => withActivitySession(user, () => actAs(user, work), workspace) as Promise<T>
+  const read = (user: string) => as(user, () => pollIssues())
+  const row = (snapshot: Awaited<ReturnType<typeof pollIssues>>) => {
+    const task = snapshot.items?.find(item => item.id === id)
+    assert.ok(task, 'the authorized viewer can see the task row')
+    return task
+  }
+
+  const readerView = row(await read(reader))
+  const editorSnapshot = await read(editor)
+  const editorView = row(editorSnapshot)
+  const ownerView = row(await read(owner))
+  const detail = await as(reader, () => pollIssue(id))
+  assert.ok('issue' in detail && detail.issue)
+  assert.equal(detail.issue.canSteer, false)
+  const moved = await as(reader, () => moveIssue({ id, status: 'done', revision: readerView.revision }))
+  const deleted = await as(reader, () => setIssueDeleted({ id, revision: readerView.revision }))
+  assert.ok(moved.error)
+  assert.equal(deleted.error, 'issueOwnerOnly')
+  assert.equal(row(await read(owner)).revision, ownerView.revision)
+  assert.equal(readerView.canSteer, false)
+  assert.equal(readerView.canDelete, false)
+  assert.equal(editorView.canSteer, true)
+  assert.equal(editorView.canDelete, false)
+  assert.equal(ownerView.canSteer, true)
+  assert.equal(ownerView.canDelete, true)
+
+  await pool.query(`update resource_access_grants set capabilities=array['canReadContent']
+    where "resourceKind"='task' and "resourceId"=$1 and "subjectId"=$2`, [id, editor])
+  const delta = await as(editor, () => pollIssues(editorSnapshot.version, editorSnapshot.positions))
+  assert.equal(delta.delta, true)
+  assert.deepEqual(delta.items?.map(item => item.id), [id])
+  assert.equal(row(delta).canSteer, false)
+  assert.equal(row(delta).revision, editorView.revision)
+})
+
 test('the task list and a task\'s relations read metadata and checklist counts, not every body', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
   const { actAs } = await import('../lib/acting-user')
