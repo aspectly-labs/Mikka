@@ -24,7 +24,7 @@ function repository(t) {
   git('init', '-b', 'main')
   git('config', 'user.name', 'Archive policy test')
   git('config', 'user.email', 'archive-test@example.invalid')
-  write('app/api/mobile/chat/route.ts', 'native route\n')
+  write('apps/mobile/client.ts', 'native client\n')
   write('docs/README.md', 'fixture docs\n')
   return { root, git, write, commit, base: commit() }
 }
@@ -38,7 +38,11 @@ test('Web, Electron and shared changes pass from a branch behind the release fre
   git('switch', '-c', 'web-change')
   write('apps/frontend/src/headless.ts', 'web renderer\n')
   write('apps/desktop/src/window.ts', 'desktop window\n')
+  write('app/api/mobile/open/route.ts', 'desktop handoff\n')
+  write('app/api/mobile/threads/[id]/route.ts', 'shared thread read\n')
+  write('lib/coordinator/mobile-tool-projection.ts', 'shared endpoint presentation\n')
   write('lib/mobile-web-scope.ts', 'shared handoff\n')
+  write('scripts/mobile-ota-credentials.test.mjs', 'desktop identity tests\n')
   const head = commit()
 
   git('switch', 'main')
@@ -50,8 +54,7 @@ test('Web, Electron and shared changes pass from a branch behind the release fre
 
 test('the gate rejects native changes, including the old path of a rename to documentation', t => {
   const { root, write, commit, base } = repository(t)
-  renameSync(join(root, 'app/api/mobile/chat/route.ts'), join(root, 'docs/archived-route.md'))
-  write('lib/coordinator/mobile-tool-projection.ts', 'native presentation modification\n')
+  renameSync(join(root, 'apps/mobile/client.ts'), join(root, 'docs/archived-client.md'))
   write('apps/ios/client.ts', 'new native client\n')
   write('.github/workflows/mobile-next-update.yml', 'native dispatch modification\n')
   const head = commit()
@@ -61,11 +64,10 @@ test('the gate rejects native changes, including the old path of a rename to doc
   ]) {
     assert.throws(() => checkArchivedSurfaces(root, eventName, event), error => {
       assert.match(error.message, /Native iOS is archived/)
-      assert.match(error.message, /app\/api\/mobile\/chat\/route\.ts/)
-      assert.match(error.message, /lib\/coordinator\/mobile-tool-projection\.ts/)
+      assert.match(error.message, /apps\/mobile\/client\.ts/)
       assert.match(error.message, /apps\/ios\/client\.ts/)
       assert.match(error.message, /\.github\/workflows\/mobile-next-update\.yml/)
-      assert.doesNotMatch(error.message, /docs\/archived-route\.md/)
+      assert.doesNotMatch(error.message, /docs\/archived-client\.md/)
       return true
     })
   }

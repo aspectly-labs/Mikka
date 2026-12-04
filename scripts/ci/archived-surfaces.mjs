@@ -6,13 +6,10 @@ import { fileURLToPath } from 'node:url'
 const ios = {
   name: 'Native iOS',
   decision: 'docs/design/decisions/2026-12-04-1748-archive-native-ios.md',
-  roots: ['app/api/mobile', 'apps/ios', 'apps/mobile', 'mobile-next'],
+  roots: ['apps/ios', 'apps/mobile', 'mobile-next'],
   files: new Set([
     '.github/workflows/mobile-next-ios.yml',
     '.github/workflows/mobile-next-update.yml',
-    'lib/coordinator/mobile-tool-projection.ts',
-    'lib/coordinator/mobile-tool-projection.test.ts',
-    'scripts/mobile-ota-credentials.test.mjs',
     'scripts/release/ios-app-store-signing.mjs',
     'scripts/release/ios-app-store-signing.test.mjs',
     'scripts/release/ios-manual-signing.rb',
