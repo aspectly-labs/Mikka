@@ -3,7 +3,7 @@
 // with legacy ThreadStep fields, and bounded by length only (no regex secret masking
 // or UUID scrubbing — mirrors Codex Electron, Cursor, and Claude Desktop).
 import type { ChatItem, ChatTool } from '@/lib/coordinator/context'
-import { toolAction, toolFailure } from '@/lib/coordinator/tool-activity'
+import { toolAction, toolFailure, toolUnknown } from '@/lib/coordinator/tool-activity'
 import { previewFields } from '@/lib/coordinator/tool-detail'
 import { DYNAMIC_TOOL_NAMES } from '@/lib/coordinator/tool-metadata'
 import type { ThreadItem, ThreadStep } from '@/lib/issue-run-conversation'
@@ -99,6 +99,7 @@ export type MobileChatTool = ChatTool &
   CodexToolProjectionFields & {
     kind: CodexToolKind
     status: CodexToolStatus
+    unknownTool?: true
   }
 
 /**
@@ -1135,6 +1136,13 @@ export function enrichMobileChatTool(
   tool: ChatTool & { startedAtMs?: unknown; completedAtMs?: unknown; durationMs?: unknown; ms?: unknown },
   opts: { itemStopped?: boolean } = {},
 ): MobileChatTool {
+  if (toolUnknown(tool)) {
+    // Keep a readable name for older clients without sending the invented name or SDK payload.
+    return {
+      call: tool.call, name: 'Unknown step', state: 'error', ...(tool.at !== undefined ? { at: tool.at } : {}),
+      unknownTool: true, kind: 'other', status: 'failed', codexKind: 'other', codexStatus: 'failed',
+    }
+  }
   const { startedAtMs: rawStart, completedAtMs: rawEnd, durationMs: rawDuration, ms: rawMs, ...baseTool } = tool
   const rawInputSource = parseRawJson(baseTool.input)
   const inputFields = recordOf(rawInputSource)
@@ -1279,12 +1287,11 @@ export function enrichMobileChatTool(
 export function enrichMobileChatItems<T extends ChatItem>(items: readonly T[]): T[] {
   return items.map(item => {
     if (!item.activity?.tools?.length) return item
+    const tools = item.activity.tools.map(tool => enrichMobileChatTool(tool, { itemStopped: item.stopped === true }))
     return {
       ...item,
-      activity: {
-        ...item.activity,
-        tools: item.activity.tools.map(tool => enrichMobileChatTool(tool, { itemStopped: item.stopped === true })),
-      },
+      tools: tools.some(tool => tool.unknownTool) ? tools.map(tool => tool.name) : item.tools,
+      activity: { ...item.activity, tools },
     }
   })
 }
