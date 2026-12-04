@@ -234,13 +234,6 @@ export const pickRepoResult = z.discriminatedUnion("status", [
 export type PickRepoResult = z.infer<typeof pickRepoResult>
 
 /** A local repository action never accepts an executable, command line or arguments from the renderer. */
-export const repoInspectionResult = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("ok"), repo: pickedRepo }),
-  z.object({ status: z.literal("invalid_path") }),
-  z.object({ status: z.literal("not_a_repo") }),
-])
-export type RepoInspectionResult = z.infer<typeof repoInspectionResult>
-
 export const repoEditor = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]{0,40}$/),
   name: z.string().min(1).max(100),
@@ -480,8 +473,6 @@ export interface MikkaBridge {
     link(workspaceId: string): Promise<LocalDevice>
     /** Native folder picker; main checks the folder is in a git repo. */
     pickRepo(): Promise<PickRepoResult>
-    /** Resolves a folder to its real git worktree top level and public remote. Optional on older shells. */
-    inspectRepo?(path: string): Promise<RepoInspectionResult>
     /** GUI editors main can open with a fixed launcher. Optional on older shells. */
     repoEditors?(): Promise<RepoEditor[]>
     /** Opens the repository in one editor returned by `repoEditors`. Optional on older shells. */

@@ -76,8 +76,7 @@ export function desktopPlatform(bridge: MikkaBridge): PlatformSnapshot {
       "notifications.badge": isFunction(bridge.notifications?.setBadge),
       "device.localIdentity": isFunction(bridge.device?.status),
       "device.pickRepo": isFunction(bridge.device?.pickRepo),
-      "device.repoTools": isFunction(bridge.device?.inspectRepo)
-        && isFunction(bridge.device?.repoEditors)
+      "device.repoTools": isFunction(bridge.device?.repoEditors)
         && isFunction(bridge.device?.openRepoEditor)
         && isFunction(bridge.device?.revealRepo)
         && isFunction(bridge.device?.openRepoTerminal),

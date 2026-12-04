@@ -44,7 +44,6 @@ function bridge(overrides: Partial<MikkaBridge> = {}): MikkaBridge {
         server: null,
       }),
       pickRepo: async () => ({ status: "cancelled" }),
-      inspectRepo: async () => ({ status: "invalid_path" }),
       repoEditors: async () => [],
       openRepoEditor: async () => ({ status: "unavailable" }),
       revealRepo: async () => ({ status: "unavailable" }),

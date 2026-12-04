@@ -27,7 +27,6 @@ export interface BridgeOptions {
   claudeCallback(authorizationUrl: unknown): Promise<string | null>
   localDevice(): Promise<LocalDevice>
   pickRepo?(): Promise<import('@mikka/protocol/bridge').PickRepoResult>
-  inspectRepo?(path: unknown): Promise<import('@mikka/protocol/bridge').RepoInspectionResult>
   repoEditors?(): Promise<import('@mikka/protocol/bridge').RepoEditor[]>
   openRepoEditor?(path: unknown, editorId: unknown): Promise<import('@mikka/protocol/bridge').RepoActionResult>
   revealRepo?(path: unknown): Promise<import('@mikka/protocol/bridge').RepoActionResult>
@@ -101,7 +100,6 @@ export function registerBridge(options: BridgeOptions, sshInstaller?: SshInstall
   handle(IPC.appRequireUpdate, () => options.requireUpdate())
   handle(IPC.deviceStatus, () => options.localDevice())
   handle(IPC.devicePickRepo, () => options.pickRepo?.() ?? { status: 'cancelled' })
-  handle(IPC.deviceInspectRepo, path => options.inspectRepo?.(path) ?? { status: 'invalid_path' })
   handle(IPC.deviceRepoEditors, () => options.repoEditors?.() ?? [])
   handle(IPC.deviceOpenRepoEditor, (path, editorId) => options.openRepoEditor?.(path, editorId) ?? { status: 'unavailable' })
   handle(IPC.deviceRevealRepo, path => options.revealRepo?.(path) ?? { status: 'unavailable' })

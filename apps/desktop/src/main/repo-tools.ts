@@ -7,16 +7,17 @@ import { execFile, spawn, type SpawnOptions } from 'node:child_process'
 import { access, realpath, stat } from 'node:fs/promises'
 import { constants, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, delimiter, isAbsolute, join, sep } from 'node:path'
+import { delimiter, isAbsolute, join, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type { RepoActionResult, RepoEditor, RepoInspectionResult } from '@mikka/protocol/bridge'
+import type { RepoActionResult, RepoEditor } from '@mikka/protocol/bridge'
 
 const exec = promisify(execFile)
 const gitOptions = { timeout: 10_000, maxBuffer: 8192, windowsHide: true }
 const MAX_PATH = 4_000
 
 type Platform = NodeJS.Platform
-type SpawnLike = (command: string, args: readonly string[], options: SpawnOptions) => { unref(): void }
+type Spawned = { once(event: 'error' | 'spawn', listener: () => void): void; unref(): void }
+type SpawnLike = (command: string, args: readonly string[], options: SpawnOptions) => Spawned
 
 export interface RepoToolDeps {
   platform?: Platform
@@ -60,31 +61,6 @@ async function repositoryRoot(value: unknown): Promise<{ root: string } | { erro
     if (actual !== root && !actual.startsWith(`${root}${sep}`)) return { error: 'not_a_repo' }
     return { root }
   } catch { return { error: 'not_a_repo' } }
-}
-
-async function remoteUrl(root: string): Promise<string | null> {
-  let remote = await git(root, ['remote', 'get-url', 'origin'])
-  if (!remote) {
-    const first = (await git(root, ['remote']))?.split('\n')[0]
-    if (first && first !== 'origin') remote = await git(root, ['remote', 'get-url', '--', first])
-  }
-  if (remote && /^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) {
-    try {
-      const url = new URL(remote)
-      url.username = ''; url.password = ''; url.search = ''; url.hash = ''
-      remote = url.href
-    } catch { remote = null }
-  }
-  return remote
-}
-
-export async function inspectRepo(path: unknown): Promise<RepoInspectionResult> {
-  const resolved = await repositoryRoot(path)
-  if ('error' in resolved) return { status: resolved.error }
-  return {
-    status: 'ok',
-    repo: { path: resolved.root, name: basename(resolved.root), remoteUrl: await remoteUrl(resolved.root) },
-  }
 }
 
 export async function revealRepo(path: unknown, deps: RepoToolDeps = {}): Promise<RepoActionResult> {
@@ -155,8 +131,12 @@ async function repoEditorLaunchers(deps: RepoToolDeps = {}): Promise<RepoEditorL
   for (const definition of EDITORS) {
     if (currentPlatform === 'darwin') {
       for (const app of definition.macApps ?? []) {
-        const path = join('/Applications', app)
-        if (existsSync(path)) editors.push({ id: definition.id, name: definition.name, launcher: path })
+        for (const path of [join('/Applications', app), join(home, 'Applications', app)]) {
+          if (existsSync(path)) {
+            editors.push({ id: definition.id, name: definition.name, launcher: path })
+            break
+          }
+        }
       }
       continue
     }
@@ -176,11 +156,19 @@ export async function repoEditors(deps: RepoToolDeps = {}): Promise<RepoEditor[]
   return (await repoEditorLaunchers(deps)).map(({ id, name }) => ({ id, name }))
 }
 
-function openProcess(spawnLike: SpawnLike, command: string, args: readonly string[], options: SpawnOptions): boolean {
-  try {
-    spawnLike(command, args, { ...options, detached: true, stdio: 'ignore', windowsHide: true }).unref()
-    return true
-  } catch { return false }
+function openProcess(spawnLike: SpawnLike, command: string, args: readonly string[], options: SpawnOptions): Promise<boolean> {
+  return new Promise(resolve => {
+    let child: Spawned
+    try {
+      child = spawnLike(command, args, { detached: true, stdio: 'ignore', windowsHide: true, ...options })
+    } catch { resolve(false); return }
+    const finish = (opened: boolean) => {
+      if (opened) child.unref()
+      resolve(opened)
+    }
+    child.once('error', () => finish(false))
+    child.once('spawn', () => finish(true))
+  })
 }
 
 export async function openRepoEditor(path: unknown, editorId: unknown, deps: RepoToolDeps = {}): Promise<RepoActionResult> {
@@ -192,14 +180,18 @@ export async function openRepoEditor(path: unknown, editorId: unknown, deps: Rep
   const spawnLike = deps.spawn ?? spawn
   const currentPlatform = deps.platform ?? process.platform
   const opened = currentPlatform === 'darwin'
-    ? openProcess(spawnLike, 'open', ['-a', editor.launcher, resolved.root], {})
-    : openProcess(spawnLike, editor.launcher, [resolved.root], {})
+    ? await openProcess(spawnLike, 'open', ['-a', editor.launcher, resolved.root], {})
+    : await openProcess(spawnLike, editor.launcher, [resolved.root], {})
   return { status: opened ? 'ok' : 'failed' }
 }
 
-async function terminalCommand(root: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<{ command: string; args: readonly string[]; cwd?: string } | null> {
+async function terminalCommand(root: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<{ command: string; args: readonly string[]; cwd?: string; windowsHide?: boolean } | null> {
   if (platform === 'darwin') return { command: 'open', args: ['-a', 'Terminal', root] }
-  if (platform === 'win32') return { command: 'cmd.exe', args: ['/c', 'start', '', '/D', root] }
+  if (platform === 'win32') {
+    const [terminal] = await pathExecutables(['wt'], env, platform)
+    if (terminal) return { command: terminal, args: ['-d', root] }
+    return { command: 'powershell.exe', args: [], cwd: root, windowsHide: false }
+  }
   const candidates: readonly { command: string; args: (path: string) => readonly string[]; cwd?: boolean }[] = [
     { command: 'gnome-terminal', args: path => [`--working-directory=${path}`] },
     { command: 'kgx', args: path => [`--working-directory=${path}`] },
@@ -221,6 +213,9 @@ export async function openRepoTerminal(path: unknown, deps: RepoToolDeps = {}): 
   const currentPlatform = deps.platform ?? process.platform
   const target = await terminalCommand(resolved.root, currentPlatform, deps.env ?? process.env)
   if (!target) return { status: 'unavailable' }
-  const opened = openProcess(deps.spawn ?? spawn, target.command, target.args, target.cwd ? { cwd: target.cwd } : {})
+  const opened = await openProcess(deps.spawn ?? spawn, target.command, target.args, {
+    ...(target.cwd ? { cwd: target.cwd } : {}),
+    ...(target.windowsHide === false ? { windowsHide: false } : {}),
+  })
   return { status: opened ? 'ok' : 'failed' }
 }
