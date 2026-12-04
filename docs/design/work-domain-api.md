@@ -299,8 +299,8 @@ the current Factory context, so their compatibility state is not guaranteed
 to equal the canonical presentation for a Factory-managed Task. For current
 Factory handoffs, use the canonical batch once per existing list or live update
 in Web and Electron. Validate the mounted readers for #1714 separately from
-the backend contract. The [archived iOS client](mobile.md) retains its published
-API behavior.
+the backend contract. Preserve the published API contract for [existing iOS
+installations](mobile.md) during the native development pause.
 
 ### Mobile-compatible task edits
 

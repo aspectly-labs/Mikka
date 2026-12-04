@@ -72,7 +72,7 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 - [GitHub App setup](github-app-manifest.md), [Telegram](telegram.md),
   [Slack](slack-bot.md) covers integrations. [Linear sync](linear-sync.md) is retired (2026-11-24) and kept for reference.
 - [Desktop](../apps/desktop/README.md) covers the Electron client.
-- [Native iOS archive](design/mobile.md) records the retained source, released client, and historical acceptance evidence.
+- [Native iOS](design/mobile.md) records the retained source, existing releases, and acceptance evidence during the current development pause.
 
 ## Verify and operate
 

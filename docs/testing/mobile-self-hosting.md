@@ -1,6 +1,6 @@
-# Archived iOS self-hosting acceptance
+# iOS self-hosting acceptance reference
 
-This is the historical #1568 acceptance record for the [archived iOS client](../design/mobile.md). It covers the public discovery contract from #1556 and the realtime gateway from #1561. The commands and checklist document the former release process. Use [runtime acceptance](../acceptance.md) for current Web and Electron verification and the [work-domain API contract](../design/work-domain-api.md) for shared API behavior.
+This page retains the #1568 acceptance record during the [native iOS pause](../design/mobile.md). It covers the public discovery contract from #1556 and the realtime gateway from #1561. The commands and checklist document the earlier release process for reference when native development resumes. Use [runtime acceptance](../acceptance.md) for current Web and Electron verification and the [work-domain API contract](../design/work-domain-api.md) for shared API behavior.
 
 ## Automated checks
 

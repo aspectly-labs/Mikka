@@ -82,9 +82,9 @@ Merge them in this order:
 Reverting goes the other way: move the pin back first, then revert the hosted PR,
 then the public one.
 
-## Archived native iOS and shared API
+## Native iOS pause and shared API
 
-The [native iOS archive](design/mobile.md) retains the client at `mobile-next/apps/mobile` in private `mikka-hosted-ui`. The original public 1.x client was removed in [the 2026-11-25 decision](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md).
+[Native iOS development](design/mobile.md) is paused during the current Web and Electron phase. Its source remains at `mobile-next/apps/mobile` in private `mikka-hosted-ui`. The original public 1.x client was removed in [the 2026-11-25 decision](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md).
 
 This repository owns the shared API under `app/api/mobile/**`, its `lib/mobile-*.ts` logic, and its `tests/mobile-*.test.ts` contract checks. Validate active Web and Electron callers and preserve compatibility for existing installations.
 

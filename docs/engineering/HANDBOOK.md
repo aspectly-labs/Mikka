@@ -1,7 +1,7 @@
 # Mikka Engineering Handbook
 
 **Audience:** Engineers, designers, and coding agents shipping product, infrastructure, or operational changes across `aspectly-labs/Mikka`, `aspectly-labs/mikka-hosted-ui`, and `aspectly-labs/mikka-cloud`.
-**Scope:** Mikka's end-to-end 6-stage Software Development Life Cycle (SDLC) and Three-Tier Documentation Architecture across Web, Electron, API, Eve, Task runtime, CLI, daemon, and Cloudflare operations. See the [native iOS archive](../design/mobile.md) for the retained client and evidence.
+**Scope:** Mikka's end-to-end 6-stage Software Development Life Cycle (SDLC) and Three-Tier Documentation Architecture across Web, Electron, API, Eve, Task runtime, CLI, daemon, and Cloudflare operations. [Native iOS development](../design/mobile.md) is paused for this phase.
 **Out of scope:** Secret values, account credentials, and private deployment targets (see private `mikka-cloud/AGENTS.md` and `mikka-cloud/docs/operations/README.md`), per-feature product specifications (`docs/design/`), and frozen pre-2026-11-01 history (`docs/design/decisions.md`).
 
 This handbook is the single Living Standard for how Mikka moves work from specification to production and turns every production incident into a permanent mechanical guard. Start at [`AGENTS.md`](../../AGENTS.md) for agent context routing and [`docs/README.md`](../README.md) for the full documentation index.
@@ -101,7 +101,7 @@ Build inside Mikka's Pit-of-Success primitives so recurring security, SQL, proto
 | Repository | Owns | Forbidden content | Guard |
 | --- | --- | --- | --- |
 | `aspectly-labs/Mikka` (public) | Node API (`apps/api`), Eve, Task runtime, `drizzle/` migrations, `@mikka/protocol`, CLI, `packages/daemon`, public build & CI orchestration | Web/Desktop/Mobile `.tsx`, CSS, fonts, `components/`, `hooks/`, legacy 1.x mobile client tree, `@ui-slot/` imports, paid UI source, private cloud issuers/credentials | `scripts/no-public-ui.test.mjs`, `scripts/cloud-boundary-policy.mjs` |
-| `aspectly-labs/mikka-hosted-ui` (private) | Official Web/Electron UI (`core/`, `web/`, `slots/`, `styles/palette.css`, `components/mikka/`), archived native client (`mobile-next/`), living `/preview/design-system` gallery | Backend API routes, database migrations, production secrets, preview bundles leaking into official builds | `mikka-hosted-ui/scripts/public-build-ownership.test.mjs`, `mikka-hosted-ui/scripts/official-build-excludes-preview.test.mjs` |
+| `aspectly-labs/mikka-hosted-ui` (private) | Official Web/Electron UI (`core/`, `web/`, `slots/`, `styles/palette.css`, `components/mikka/`), native iOS source (`mobile-next/`), living `/preview/design-system` gallery | Backend API routes, database migrations, production secrets, preview bundles leaking into official builds | `mikka-hosted-ui/scripts/public-build-ownership.test.mjs`, `mikka-hosted-ui/scripts/official-build-excludes-preview.test.mjs` |
 | `aspectly-labs/mikka-cloud` (private) | Deployment policy, secret delivery (Infisical OIDC), staging/production promotion, rollback, runtime monitors, ops scheduler | Product application source | `mikka-cloud/scripts/verify-hosted-ui-gates.mjs`, `scripts/ci/private-runner-placement.mjs` |
 
 ### Seven-layer backend and cross-repo primitive architecture
@@ -127,7 +127,7 @@ Every recurring defect class maps to one executable primitive layer (full path m
 - **Three-step breaking API changes (`packages/protocol/src/version.ts`):**
   1. Ship readers accepting both old and new shapes and sending the next `HOSTED_API_VERSION`; retain old keys on servers and add an immutable old-caller regression test.
   2. Release compatible readers for the active installed clients (Electron, CLI, and daemon) from that reader commit or a descendant and record each immutable release receipt. Verify the wire contract for already released iOS installations with immutable old-caller fixtures in server-side protocol tests.
-  3. Remove the old shape and raise `HOSTED_API_FLOOR` in a later PR only after the retained clients' compatibility is accounted for. An explicit product decision is required to retire support for an installed archived client. Clients below the new floor receive HTTP `426` `update_required` while `/api/version` stays readable.
+  3. Remove the old shape and raise `HOSTED_API_FLOOR` in a later PR only after the retained clients' compatibility is accounted for. Preserve compatibility for already released iOS installations during the pause. Clients below the new floor receive HTTP `426` `update_required` while `/api/version` stays readable.
 - **Expand-backfill-contract migrations:** Generate timestamps with `pnpm migration:new MIGRATION_NAME` under `drizzle/` (`YYYYMMDDHHMMSS_<name>.sql`), add tables/columns and compatible code first, backfill, and contract in a separate later PR with a reviewed `-- migrate: contract #<issue> <evidence>` header (`scripts/check-migrations.mjs`). Executed SQL files are immutable forever.
 
 ### Stage 2 exit criteria
@@ -199,7 +199,7 @@ Hosted UI CI runs DOM and behavior assertions against the compiled app. Visual r
    - On `mikka-hosted-ui`, `mikka-hosted-ui/scripts/pr-visual-evidence-check.mjs` enforces the `## 视觉对照` / `## Visual comparison` section naming the reference target and documenting local real-build screenshot verification.
    - The screenshot sweep and pixel diff (`mikka-hosted-ui/scripts/cloudflare-playwright-ci.mjs`, `visual-pixel-diff.mjs`) are manual local tools only.
 5. **PR bundle size budget (`mikka-hosted-ui/scripts/bundle-budget.mjs`):** Runs in `Cloudflare UI Fast Gate` / `Workers Builds` after the official Web Vite build, records raw, gzip-9, and brotli-11 totals in `bundle-report.{json,md}`, and fails CI if Total JS, Total CSS, Largest JS, or Largest CSS exceeds the tight `+8%` ceiling in `mikka-hosted-ui/scripts/bundle-budget.json`.
-6. **Native iOS 26/27 & macOS 26 App Icon gate (`.github/workflows/app-icon.yml`):** Compiles `apps/desktop/build/icon.icon` for both iOS and macOS with Xcode `actool` on `macos-26`, and exports all six Liquid Glass renditions (`Default`, `Dark`, `TintedLight`, `TintedDark`, `ClearLight`, `ClearDark`) with `ictool` into `app-icon-previews`.
+6. **App Icon validation (`.github/workflows/app-icon.yml`)** compiles the shared icon at `apps/desktop/build/icon.icon` with Xcode `actool` on `macos-26`. The existing `app-icon-previews` artifact contains the six Liquid Glass renditions (`Default`, `Dark`, `TintedLight`, `TintedDark`, `ClearLight`, `ClearDark`).
 
 ---
 
