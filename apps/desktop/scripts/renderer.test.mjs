@@ -177,7 +177,7 @@ test('an explicit workspace restores the server selection before returning its f
       requestedWorkspaceSelected: selected, cacheWorkspace: allowed ? { workspaceId: id, role: selected ? 'member' : 'admin' } : null,
     } })
   }
-  assert.deepEqual((await readBootstrap(id)).cacheWorkspace, { workspaceId: id, role: 'member' })
+  assert.deepEqual((await readBootstrap(id.toUpperCase())).cacheWorkspace, { workspaceId: id, role: 'member' })
   assert.deepEqual(requests, [['desktop.bootstrap', [id]], ['workspace.switchWorkspace', [id]], ['desktop.bootstrap', [id]]])
   requests.length = 0
   await readBootstrap(id)
