@@ -184,6 +184,29 @@ test('enrichMobileChatTool classifies MCP, edit, web, search, agent, think and e
   assert.equal(streamingShell.status, 'running')
 })
 
+test('mobile chat projects an unavailable tool as a generic failed step without exposing the stored tool', () => {
+  const unknown = makeChatTool({
+    name: 'none', state: 'error', at: 8, displayName: 'Model generated name',
+    input: '{"target":"internal-target"}',
+    output: "AI_NoSuchToolError: Model tried to call unavailable tool 'none'. Available tools: get_issue.",
+  })
+  const known = makeChatTool({ call: 'call-2', name: 'get_issue', output: '{"identifier":"MIK-101"}' })
+  const stored: ChatItem = {
+    position: 1, from: 'coordinator', text: 'Checking', createdAt: '2026-11-25T14:00:00.000Z',
+    tools: [unknown.name, known.name], threads: [], artifacts: [], activity: { thought: false, tools: [unknown, known] },
+  }
+  const original = structuredClone(stored)
+
+  const [reply] = enrichMobileChatItems([stored])
+  assert.deepEqual(reply.tools, ['Unknown step', 'get_issue'])
+  assert.deepEqual(reply.activity?.tools[0], {
+    call: 'call-1', name: 'Unknown step', state: 'error', at: 8,
+    unknownTool: true, kind: 'other', status: 'failed', codexKind: 'other', codexStatus: 'failed',
+  })
+  assert.deepEqual(reply.activity?.tools[1], enrichMobileChatTool(known))
+  assert.deepEqual(stored, original)
+})
+
 test('enrichMobileChatItems marks in-progress tools on stopped items as declined + interrupted without mutation', () => {
   const original: ChatItem[] = [{
     id: 'm1',
