@@ -7,7 +7,7 @@ import type { CreatedArtifactShare } from '@mikka/protocol/artifact-share'
 import type { ShareVisibility } from '@mikka/protocol/settings'
 import { executionIdentityForRun } from '@/lib/execution-identity'
 import { agentRuns, agents, artifactShares, artifactVersions, artifacts, bots, issueMembers, issues, type ArtifactKind } from '@/lib/db/schema'
-import { runAgentName, runBotName } from '@/lib/run-bot-name'
+import { runAgentName, runBotArtifactAuthors } from '@/lib/run-bot-name'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { artifactSubmittedEvent } from '@/lib/coordinator-events'
 import { ARTIFACT_CONTENT_TYPES, ARTIFACT_EXTENSIONS, ARTIFACT_MAX_BYTES, cleanTitle, utf8Bytes } from '@/lib/artifacts/limits'
@@ -334,9 +334,13 @@ async function withIssueKeys(reader: ArtifactReader, rows: (Omit<ArtifactListIte
 
 /** Each run's Agent: its name and harness, and whether a stored author name is that run's (the Agent, or the Bot that dispatched it). */
 async function runAgents(runIds: string[]) {
-  const rows = runIds.length ? await db.select({ id: agentRuns.id, harness: agents.harness, name: runAgentName, botName: runBotName })
+  const rows = runIds.length ? await db.select({ id: agentRuns.id, harness: agents.harness, name: runAgentName, botAuthors: runBotArtifactAuthors })
     .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).where(inArray(agentRuns.id, [...new Set(runIds)])) : []
-  return new Map(rows.map(row => [row.id, { name: row.name, harness: row.harness, wrote: (author: string | null) => !!author && [row.name, row.botName].some(name => name?.toLowerCase() === author.toLowerCase()) }]))
+  return new Map(rows.map(row => [row.id, {
+    name: row.name,
+    harness: row.harness,
+    wrote: (author: string | null) => !!author && [row.name, ...row.botAuthors].some(name => name.toLowerCase() === author.toLowerCase()),
+  }]))
 }
 
 /** A run's artifacts in a list name the run's Agent as their latest author. */

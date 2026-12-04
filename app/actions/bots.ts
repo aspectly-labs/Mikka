@@ -71,8 +71,8 @@ export async function createBot(input: CreateBotInput, workspaceId?: string): Pr
 }
 
 /**
- * Rename a bot or change its shape and colour, from the right panel. Same rules
- * as createBot. The Coordinator keeps its name and look (the left column draws it).
+ * Update an owned Bot in the current workspace. Name and appearance use the
+ * same validation for default and user-created Bots.
  */
 export async function updateBot(input: UpdateBotInput, workspaceId?: string): Promise<ActionResult<BotView>> {
   return workspaceAction(async () => updateOwnedBot(await getOwner(workspaceId), input))
