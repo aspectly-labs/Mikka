@@ -127,9 +127,9 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
     })
 
     const chunks: { id: string; runId: string; seq: number; chunk: Record<string, unknown>; createdAt: Date }[] = []
-    const toolOutputs = new Map<string, string>()
+    const toolOutputs = new Map<string, { text: string; error: boolean }>()
     for (const message of transcript.messages) {
-      if (message.role === 'tool' && message.toolOutput && message.toolCallId && !toolOutputs.has(message.toolCallId)) toolOutputs.set(message.toolCallId, message.text)
+      if (message.role === 'tool' && message.toolOutput && message.toolCallId && !toolOutputs.has(message.toolCallId)) toolOutputs.set(message.toolCallId, { text: message.text, error: message.toolError === true })
     }
     let textPart = 0
     let toolPart = 0
@@ -143,7 +143,15 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
         const toolCallId = `imported-tool-${toolPart}`
         const output = message.toolCallId ? toolOutputs.get(message.toolCallId) : undefined
         chunks.push({ id: crypto.randomUUID(), runId, seq: seq++, chunk: { type: 'tool-input-available', toolCallId, toolName: message.toolName ?? 'imported_tool', input: { imported: message.text } }, createdAt: date(message.at, createdAt) })
-        chunks.push({ id: crypto.randomUUID(), runId, seq: seq++, chunk: { type: 'tool-output-available', toolCallId, output: output ?? '' }, createdAt: date(message.at, createdAt) })
+        chunks.push({
+          id: crypto.randomUUID(),
+          runId,
+          seq: seq++,
+          chunk: output?.error
+            ? { type: 'tool-output-error', toolCallId, errorText: output.text }
+            : { type: 'tool-output-available', toolCallId, output: output?.text ?? '' },
+          createdAt: date(message.at, createdAt),
+        })
       }
     }
     if (chunks.length) await tx.insert(runChunks).values(chunks)

@@ -16,7 +16,9 @@ test('discovers Claude Code and Codex histories without exposing raw file paths'
   await writeFile(join(claudeDir, 'claude-session.jsonl'), [
     JSON.stringify({ type: 'user', sessionId: 'claude-one', cwd: '/Users/alex/code/Mikka', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: [{ type: 'text', text: 'Fix the flaky test' }] } }),
     JSON.stringify({ type: 'assistant', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'I reproduced it.' }, { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'pnpm test' } }] } }),
-    JSON.stringify({ type: 'user', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '1 passed' }] } }),
+    JSON.stringify({ type: 'user', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '1 passed', is_error: true }] } }),
+    JSON.stringify({ type: 'assistant', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:02Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_search', name: 'tool_search_tool_regex', input: { pattern: 'Read' } }] } }),
+    JSON.stringify({ type: 'user', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:03Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_search', content: { type: 'tool_search_tool_search_result', tool_references: [{ type: 'tool_reference', tool_name: 'Read' }] } }] } }),
   ].join('\n'))
   const codexDir = join(home, '.codex', 'sessions', '2026', '01', '02')
   await mkdir(codexDir, { recursive: true })
@@ -36,7 +38,15 @@ test('discovers Claude Code and Codex histories without exposing raw file paths'
   assert.equal(claude.sessionId, 'claude-one')
   assert.equal(claude.title, 'Mikka')
   assert.equal(claude.projectPath, '/Users/alex/code/Mikka')
-  assert.equal(claude.messageCount, 4)
+  assert.equal(claude.messageCount, 6)
+  const claudeRead = await readAgentHistory(claude.sourceId, home)
+  assert.equal(claudeRead.status, 'ok')
+  if (claudeRead.status === 'ok') {
+    const failed = claudeRead.transcript.messages.find(message => message.toolCallId === 'toolu_1' && message.toolOutput)
+    assert.equal(failed?.toolError, true)
+    const search = claudeRead.transcript.messages.find(message => message.toolCallId === 'toolu_search' && message.toolOutput)
+    assert.equal(search?.text, 'Read')
+  }
 }))
 
 test('reads a discovered transcript by opaque id and rejects renderer-controlled ids', () => fixture(async home => {

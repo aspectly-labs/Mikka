@@ -330,6 +330,7 @@ export const agentHistoryMessage = z.object({
   toolName: z.string().max(120).nullable().optional(),
   toolCallId: z.string().max(200).optional(),
   toolOutput: z.boolean().optional(),
+  toolError: z.boolean().optional(),
 })
 export type AgentHistoryMessage = z.infer<typeof agentHistoryMessage>
 export const agentHistoryTranscript = agentHistoryEntry.extend({

@@ -63,6 +63,32 @@ function contentText(content: unknown, user: boolean): string | null {
   return text(parts.join('\n'))
 }
 
+function toolReferenceText(value: unknown): string | null {
+  const items = Array.isArray(value) ? value : [value]
+  const names: string[] = []
+  for (const item of items) {
+    const reference = record(item)
+    if (reference?.type !== 'tool_reference') continue
+    const name = text(reference.tool_name) ?? text(reference.toolName)
+    if (name) names.push(name)
+  }
+  return names.length ? names.join('\n') : null
+}
+
+function toolResultText(content: unknown): string {
+  const object = record(content)
+  if (object) {
+    const references = toolReferenceText(object.tool_references)
+    if (references) return references
+    if (object.type === 'tool_search_tool_result_error') return text(object.error_code) ?? 'tool search failed'
+  }
+  if (Array.isArray(content)) {
+    const references = toolReferenceText(content)
+    if (references) return references
+  }
+  return contentText(content, false) ?? text(content) ?? ''
+}
+
 function parseClaude(lines: string[], fallbackProject: string | null) {
   const messages: AgentHistoryMessage[] = []
   let sessionId: string | null = null
@@ -95,8 +121,10 @@ function parseClaude(lines: string[], fallbackProject: string | null) {
             messages.push({ role: 'tool', text: text(JSON.stringify(part.input ?? {})) ?? '', at, toolName: name, toolCallId: text(part.id) ?? undefined, toolOutput: false })
           }
           if (role === 'user' && part?.type === 'tool_result') {
-            const output = contentText(part.content, false) ?? text(part.content) ?? ''
-            messages.push({ role: 'tool', text: output, at, toolCallId: text(part.tool_use_id) ?? undefined, toolOutput: true })
+            const output = toolResultText(part.content)
+            const contentObject = record(part.content)
+            const failed = part.is_error === true || part.isError === true || contentObject?.type === 'tool_search_tool_result_error'
+            messages.push({ role: 'tool', text: output, at, toolCallId: text(part.tool_use_id) ?? undefined, toolOutput: true, ...(failed ? { toolError: true } : {}) })
           }
         }
       }
