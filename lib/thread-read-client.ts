@@ -21,7 +21,8 @@ export async function setThreadRead(change: ThreadReadChange) {
   })
   const failure = `Thread read state: ${result.status}`
   const refusalCodes = rejectedCodesByStatus[result.status]
-  if (result.redirected || (!result.ok && !refusalCodes)) throw new Error(failure)
+  const mediaType = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+  if (result.redirected || mediaType !== 'application/json' || (!result.ok && !refusalCodes)) throw new Error(failure)
 
   let receipt: unknown
   try {

@@ -32,6 +32,7 @@ test('thread read updates distinguish an endpoint receipt or refusal from unknow
   for (const unconfirmed of [
     Response.json({ error: 'conversationNotFound' }, { status: 503 }),
     Response.json({ error: 'notFound' }, { status: 404 }),
+    new Response('{"error":"conversationNotFound"}', { status: 404, headers: { 'content-type': 'text/plain' } }),
     new Response('<html>Proxy error</html>', { status: 404 }),
     new Response('<html>Sign in</html>', { status: 200 }),
     new TypeError('Lost response'),
@@ -39,7 +40,7 @@ test('thread read updates distinguish an endpoint receipt or refusal from unknow
     outcome = unconfirmed
     await assert.rejects(setThreadRead(change), error => error instanceof Error && !(error instanceof ThreadReadRejectedError))
   }
-  assert.deepEqual(submissions, Array.from({ length: 7 }, () => change))
+  assert.deepEqual(submissions, Array.from({ length: 8 }, () => change))
 })
 
 test('one GitHub pull request delivered in several conversations is one directory row, filtered by state', () => {
