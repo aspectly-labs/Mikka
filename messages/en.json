@@ -9705,6 +9705,13 @@
     "breadcrumbBoard": "Board",
     "unavailableDescription": "The task may have been deleted, or you do not have access.",
     "propertiesHeading": "Properties",
+    "environment": {
+      "unavailable": "Unavailable",
+      "bindingReadFailed": "Couldn’t read the task environment",
+      "optionsReadFailed": "Couldn’t read the environment list",
+      "retryBinding": "Retry task environment",
+      "retryOptions": "Retry environment list"
+    },
     "nextTask": "Next task",
     "unavailableTitle": "Task unavailable",
     "copySuccess": "Copied to clipboard",
