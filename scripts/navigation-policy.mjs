@@ -13,7 +13,8 @@
 // The files below predate the rule and each keeps exactly the count it has,
 // with its reason. A new call anywhere, or one more in these files, fails.
 import { execFileSync } from 'node:child_process'
-import { officialCoreFiles, readUi, uiExists, unverifiable } from './official-ui-tree.mjs'
+import { existsSync } from 'node:fs'
+import { officialCoreFiles, officialRendererFiles, readUi, uiExists, uiPath, unverifiable } from './official-ui-tree.mjs'
 
 /** The two modules that own the address. */
 export const navigationModules = ['components/workspace/workspace-navigation.ts', 'lib/settings-navigation.ts']
@@ -32,6 +33,19 @@ export const navigationAllowlist = {
   'lib/mobile-web-target.ts': { 'navigation/address': { count: 5, reason: 'validates where the phone app may open the web; it accepts only these exact shapes' } },
   'app/api/integrations/github/connect/route.ts': { 'navigation/address': { count: 1, reason: 'sign-in return to the GitHub app page (section=plugins&app=github)' } },
   'lib/github/connect-callback.ts': { 'navigation/address': { count: 1, reason: 'the GitHub app page (section=plugins&app=github) after its install callback' } },
+  'core/renderer/index.tsx': { 'navigation/history': { count: 1, reason: 'restores the saved main-window tab on cold start before the renderer mounts' } },
+  'features/desktop/desktop-integration.tsx': { 'navigation/router': { count: 1, reason: 'falls back to the outer router when openAppLink cannot handle an incoming desktop link' } },
+  'routes/issue-workspace.tsx': { 'navigation/router': { count: 6, reason: 'leaves for sign-in and supplies outer-router fallbacks for Settings and Settings return' } },
+  'routes/settings-shell.tsx': { 'navigation/router': { count: 2, reason: 'leaves for sign-in and provides an outer-router fallback for Settings' } },
+  'routes/settings-view.tsx': { 'navigation/router': { count: 2, reason: 'replaces inaccessible Settings with preferences and supplies its outer-router fallback' } },
+  'shared/artifacts/artifact-tab.tsx': { 'navigation/address': { count: 1, reason: 'copies the existing artifact address to the clipboard without changing the current route' } },
+  'shared/artifacts/artifact-viewer.tsx': { 'navigation/address': { count: 1, reason: 'copies the existing artifact address to the clipboard without changing the current route' } },
+  'shared/hooks/settings/use-billing.ts': { 'navigation/history': { count: 1, reason: 'consumes the checkout return markers so reloading does not repeat the return flow' } },
+  'shared/hooks/settings/use-google-sign-in.ts': { 'navigation/history': { count: 1, reason: 'removes the Google sign-in return marker after reading it' } },
+  'shared/hooks/settings/use-preferences-page.ts': { 'navigation/router': { count: 1, reason: 'changes the app locale without adding an entry to the workspace history' } },
+  'shared/hooks/settings/use-team-directory.ts': { 'navigation/router': { count: 1, reason: 'provides the outer-router fallback for a Settings teams link' } },
+  'shared/models/location.tsx': { 'navigation/router': { count: 2, reason: 'opens the Computers Settings section from the read-only execution location views' } },
+  'shared/settings-sidebar/settings-sidebar.tsx': { 'navigation/router': { count: 4, reason: 'drives Settings sections, in-page anchors and team Settings with their own route helpers' } },
 }
 
 const canonicalAllowlistAlias = {
@@ -74,10 +88,17 @@ export function auditNavigation(file, source) {
 }
 
 export function navigationPolicyFiles() {
-  return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const legacy = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
     .split('\0')
     .concat(officialCoreFiles())
-    .filter(file => /^(?:app|components|hooks|lib)\/.*\.(?:[cm]?[jt]sx?)$/.test(file) && !/\.test\.[cm]?[jt]sx?$/.test(file) && !file.endsWith('.d.ts') && uiExists(file))
+    .filter(file => /^(?:app|components|hooks|lib)\//.test(file))
+  const files = new Map()
+  for (const file of [...officialRendererFiles(), ...legacy]) {
+    if (!/\.[cm]?[jt]sx?$/.test(file) || /\.(?:test|spec|fixture)\./.test(file) || file.endsWith('.d.ts')) continue
+    const source = uiPath(file)
+    if (!files.has(source) && existsSync(source)) files.set(source, file)
+  }
+  return [...files.values()]
 }
 
 export function auditRepository() {
