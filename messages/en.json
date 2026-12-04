@@ -591,6 +591,21 @@
         "not_a_repo": "This directory is not a git repository.",
         "unavailable": "No matching application is available on this computer.",
         "failed": "Could not open this repository."
+      },
+      "agentHistoryHeading": "Agent history",
+      "agentHistoryDescription": "Import local sessions",
+      "agentHistoryRefresh": "Refresh",
+      "agentHistoryEmpty": "No local history",
+      "agentHistoryMessages": "{count} messages",
+      "agentHistoryImport": "Import",
+      "agentHistoryImported": "History imported",
+      "agentHistoryAlreadyImported": "Already imported",
+      "agentHistoryScanError": "Could not scan history",
+      "agentHistoryImportError": "Could not import history",
+      "agentHistoryReadError": {
+        "invalid_input": "Invalid history item",
+        "not_found": "History not found",
+        "unreadable": "Could not read history"
       }
     },
     "integrations": {
