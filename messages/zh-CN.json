@@ -1622,7 +1622,8 @@
       "scopeGlobal": "全局",
       "scopeWorkspace": "工作区",
       "fixedHeading": "固定快捷键",
-      "resetDescription": "{count, plural, other {# 项自定义快捷键将恢复为默认按键。}}"
+      "resetDescription": "{count, plural, other {# 项自定义快捷键将恢复为默认按键。}}",
+      "resetUnconfirmed": "无法确认是否已恢复默认快捷键"
     },
     "threadTitles": {
       "triggers": "重新生成标题的时机",

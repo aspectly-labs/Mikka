@@ -1622,7 +1622,8 @@
       "scopeGlobal": "Global",
       "scopeWorkspace": "Workspace",
       "fixedHeading": "Built-in shortcuts",
-      "resetDescription": "{count, plural, one {# custom shortcut returns to its default keys.} other {# custom shortcuts return to their default keys.}}"
+      "resetDescription": "{count, plural, one {# custom shortcut returns to its default keys.} other {# custom shortcuts return to their default keys.}}",
+      "resetUnconfirmed": "Restore not confirmed"
     },
     "threadTitles": {
       "triggers": "Regenerate the title when",
