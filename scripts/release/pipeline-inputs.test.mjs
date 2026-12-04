@@ -1517,9 +1517,47 @@ function history({ target = 'staging', enqueue = 'equal', laterStep = {}, laterS
 }
 
 for (const target of ['staging', 'production']) {
+  test(`${target}: an authenticated recent writer bounds historical job reads`, async () => {
+    const f = history({ target, reverseListing: true })
+    const runs = [f.later, ...Array.from({ length: 996 }, (_, index) => ({
+      ...f.earlier, id: 1_000 + index, updated_at: '2026-11-28T14:22:59Z',
+    }))]
+    const api = async path => {
+      if (path.includes('workflows/cloudflare-app-deploy.yml/runs?')) {
+        const page = Number(new URLSearchParams(path.split('?')[1]).get('page'))
+        return { total_count: runs.length, workflow_runs: runs.slice((page - 1) * 100, page * 100) }
+      }
+      return f.api(path)
+    }
+    const prior = await priorDeployment(api, '204', undefined, target)
+    assert.equal(prior.run.id, f.later.id)
+  })
+
+  test(`${target}: a run that may overlap the verified writer still requires job evidence`, async () => {
+    for (const updated of [
+      undefined, 0, 'invalid', 'Sat, 28 Nov 2026 14:22:59 GMT', '2026-11-28T14:00:00Z',
+      '2026-11-28T14:23:00Z', '2026-11-28T15:00:00Z',
+    ]) {
+      const f = history({ target, reverseListing: true })
+      f.earlier.updated_at = updated
+      assert.equal((await f.read()).run.id, f.later.id)
+      assert.ok(f.calls.some(path => path.includes(`/runs/${f.earlier.id}/attempts/1/jobs?`)), updated)
+    }
+  })
+
+  test(`${target}: a rerun still requires job evidence when the run timestamp is older`, async () => {
+    const f = history({ target, reverseListing: true })
+    f.earlier.run_attempt = 2
+    f.earlier.updated_at = '2026-11-28T14:22:59Z'
+    assert.equal((await f.read()).run.id, f.later.id)
+    assert.ok(f.calls.some(path => path.includes(`/runs/${f.earlier.id}/attempts/2/jobs?`)))
+  })
+
   test(`${target}: enqueue clocks and listing order cannot conceal the latest nonoverlapping writer`, async () => {
     for (const enqueue of ['equal', 'inverted']) for (const reverseListing of [false, true]) {
       const f = history({ target, enqueue, reverseListing })
+      f.earlier.updated_at = '2026-11-28T14:18:01Z'
+      f.later.updated_at = '2026-11-28T14:29:01Z'
       const prior = await f.read()
       assert.equal(prior.run.id, f.later.id)
       assert.equal(prior.run.run_attempt, 2)
