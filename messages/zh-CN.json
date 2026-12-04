@@ -578,7 +578,20 @@
       "copyFilesPlaceholder": ".env.local\n.npmrc",
       "worktreeIncludeHint": "自动读取仓库根目录 .worktreeinclude",
       "setupCommandLabel": "新工作树准备命令",
-      "setupCommandPlaceholder": "pnpm install --frozen-lockfile"
+      "setupCommandPlaceholder": "pnpm install --frozen-lockfile",
+      "openInEditor": "打开",
+      "openInTerminal": "终端",
+      "revealInFiles": "文件夹",
+      "chooseFolder": "选择文件夹",
+      "pickedPathNotRepo": "所选文件夹不在 Git 仓库中。",
+      "pickLocalPathFailed": "无法选择文件夹。",
+      "repoActionError": {
+        "invalid_input": "操作不可用。",
+        "invalid_path": "本地路径不存在。",
+        "not_a_repo": "此目录不是 Git 仓库。",
+        "unavailable": "此电脑没有可用的应用。",
+        "failed": "无法打开此仓库。"
+      }
     },
     "integrations": {
       "githubAppCreate": "创建 GitHub App",
