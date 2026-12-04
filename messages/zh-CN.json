@@ -9705,6 +9705,13 @@
     "breadcrumbBoard": "看板",
     "unavailableDescription": "任务可能已删除，或你没有访问权限。",
     "propertiesHeading": "属性",
+    "environment": {
+      "unavailable": "环境不可用",
+      "bindingReadFailed": "无法读取任务环境",
+      "optionsReadFailed": "无法读取环境列表",
+      "retryBinding": "重试读取任务环境",
+      "retryOptions": "重试读取环境列表"
+    },
     "nextTask": "下一个任务",
     "unavailableTitle": "任务不可用",
     "copySuccess": "已复制到剪贴板",
