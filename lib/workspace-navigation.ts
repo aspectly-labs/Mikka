@@ -201,15 +201,17 @@ export function workspaceSearch(place: Partial<WorkspaceLocation>): string {
 }
 
 /** An app-root link to a place, e.g. `/?issue=<id>`; prefix the base path and locale where the caller needs them. */
-export function workspaceLink(place: Partial<WorkspaceLocation>): string {
-  return `/${workspaceSearch(place)}`
+export function workspaceLink(place: Partial<WorkspaceLocation>, workspaceId?: string): string {
+  const search = workspaceSearch(place)
+  if (workspaceId === undefined) return `/${search}`
+  const params = new URLSearchParams(search)
+  params.set('workspace', workspaceId)
+  return `/?${params}`
 }
 
 /** Open one existing rail destination in an explicitly selected tenant. */
 export function workspaceSectionLink(section: WorkspaceSection, workspaceId: string): string {
-  const link = new URL(workspaceLink({ section }), 'https://mikka.invalid')
-  link.searchParams.set('workspace', workspaceId)
-  return link.pathname + link.search
+  return workspaceLink({ section }, workspaceId)
 }
 
 /**
