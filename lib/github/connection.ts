@@ -55,6 +55,7 @@ export async function startGitHubConnect(userId: string) {
   url.search = new URLSearchParams({ client_id: clientId, redirect_uri: callbackURL(), state, allow_signup: 'false' }).toString()
   return {
     url: url.toString(),
+    state,
     cookie: { name: GITHUB_CONNECT_COOKIE, value: `${state}.${userId}`, options: { httpOnly: true, sameSite: 'lax' as const, secure: callbackURL().startsWith('https:'), path: GITHUB_CALLBACK_PATH, maxAge: STATE_TTL_SECONDS } },
   }
 }
