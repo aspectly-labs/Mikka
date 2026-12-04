@@ -1,12 +1,9 @@
 import { sql } from 'drizzle-orm'
 import { agentRuns, agents } from '@/lib/db/schema'
 
-/** A bot's name as the app shows it: the person's Coordinator is always "Coordinator", whatever its row is called. */
-const shownName = sql.raw(`case when exists (select 1 from coordinator_bots cb where cb."botId"=b.id) then 'Coordinator' else b.name end`)
-
 /** A standalone execution identity uses its owning Bot, or the Coordinator for local work. */
 export const executionBotName = sql<string>`coalesce(
-  (select ${shownName} from bot_cloud_runtimes bcr join bots b on b.id=bcr."botId" and b."ownerId"=bcr."ownerId"
+  (select b.name from bot_cloud_runtimes bcr join bots b on b.id=bcr."botId" and b."ownerId"=bcr."ownerId"
     where bcr."agentId"=${agents.id} and bcr."ownerId"=${agents.userId} limit 1),
   case when ${agents.name} ~ '^(claude_code|codex|mock) [0-9a-f-]{36}$' then 'Coordinator' else ${agents.name} end
 )`
@@ -23,13 +20,13 @@ export const executionBotName = sql<string>`coalesce(
  * Coordinator, which is the Bot that ran them. A run with no recorded identity has nothing to
  * read, so it too falls through: a gap in the record, not a claim about who dispatched it.
  */
-const dispatchedBotName = sql<string | null>`(select ${shownName} from bots b
+const dispatchedBotName = sql<string | null>`(select b.name from bots b
   where b.id::text = ${agentRuns.agentDefinition}->'executionIdentity'->>'botId')`
 
 /** The dispatching Bot wins; hidden execution identities never become conversation names. */
 export const runBotName = sql<string>`coalesce(
-  (select ${shownName} from computer_run_bindings crb join bots b on b.id=crb."botId" and b."ownerId"=crb."ownerId" where crb."runId"=${agentRuns.id}),
-  (select ${shownName} from bots b where b.id=${agentRuns.botId} and b."ownerId"=${agentRuns.userId}),
+  (select b.name from computer_run_bindings crb join bots b on b.id=crb."botId" and b."ownerId"=crb."ownerId" where crb."runId"=${agentRuns.id}),
+  (select b.name from bots b where b.id=${agentRuns.botId} and b."ownerId"=${agentRuns.userId}),
   ${dispatchedBotName},
   ${executionBotName}
 )`
