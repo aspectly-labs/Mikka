@@ -6694,6 +6694,7 @@
       "create": "创建",
       "takeOver": "接手",
       "postAsRunner": "以运行身份的成员发帖",
+      "postAsRunnerOnly": "仅运行身份本人可开启。",
       "lateness": "最多迟到",
       "misfireCatchUp": "补跑一次",
       "autoPaused": "已自动暂停：{reason}",

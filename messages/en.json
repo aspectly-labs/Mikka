@@ -6694,6 +6694,7 @@
       "create": "Create",
       "takeOver": "Take over",
       "postAsRunner": "Post as the person it runs as",
+      "postAsRunnerOnly": "Only the person it runs as can turn this on.",
       "lateness": "Run up to",
       "misfireCatchUp": "Run it once",
       "autoPaused": "Paused automatically: {reason}",
