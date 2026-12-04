@@ -25,6 +25,8 @@ export const needsOfficialUi = officialUiSkip(officialCore, 'MIKKA_UI_OVERLAY_DI
 const slash = value => value.split(sep).join('/')
 const LAYER_SHIM_STATEMENT = /export\s+(?:type\s+)?(?:\*(?:\s+as\s+[$\w]+)?|\{[^}]*\})\s+from\s+['"]@hosted\/((?:ui|shared|features|routes)\/[^'"\n]+)['"]\s*;?/g
 const MODULE_EXTENSIONS = ['', '.tsx', '.ts', '.jsx', '.js', '.mjs', '/index.tsx', '/index.ts', '/index.jsx', '/index.js']
+const rendererLayers = ['ui', 'shared', 'features', 'routes', 'core/renderer', 'web', 'slots', 'components/mikka']
+const isRendererLayerPath = file => rendererLayers.some(layer => file.startsWith(`${layer}/`))
 
 /**
  * Policy-tracked legacy core/ paths mapped to their canonical 4-layer paths in mikka-hosted-ui (#379).
@@ -136,7 +138,7 @@ export function uiPath(file) {
   }
   const fallback = CORE_LAYER_FALLBACKS[rel] && resolveOfficialUiFile(CORE_LAYER_FALLBACKS[rel])
   if (fallback) return fallback
-  if (/^(?:ui|shared|features|routes|web|slots|components\/mikka)\//.test(rel)) {
+  if (isRendererLayerPath(rel)) {
     const direct = resolveOfficialUiFile([rel])
     if (direct) return direct
   }
@@ -147,6 +149,7 @@ export const uiExists = file => existsSync(uiPath(file))
 export const isOfficialUiPath = file => /^(?:components|hooks)\//.test(file) || /^app\/(?:globals\.css|fonts\/)/.test(file)
   || /^lib\/(?:presence-gate\.tsx|use-presence\.ts|client-runtime\/(?:dynamic|lazy-dialog|link|localized-navigation|script)\.tsx)$/.test(file)
   || /^lib\/(?:hooks\/use-(?:check-on-return|delayed-visible)|platform\/use-(?:platform|agent-logins)|conversation\/folded)\.ts$/.test(file)
+  || isRendererLayerPath(file)
 /** An allowlist entry for a moved file is checked where the file is; without the checkout it cannot be, and is skipped. */
 export const unverifiable = file => !officialCore && isOfficialUiPath(file)
 /** A file's text as the policy reads it: the checkout's `@hosted/` layer imports read as `@/`. */
@@ -161,19 +164,30 @@ export const readUi = file => {
     .replaceAll('@hosted/shared/client-runtime/', '@/lib/client-runtime/')
 }
 
-/** Every source file of the checkout's core/ (plus policy-tracked core/ files whose legacy shims were retired). */
-export function officialCoreFiles() {
-  if (!officialCore) return []
-  const found = new Set()
+function filesUnder(root, start) {
+  const found = []
   const walk = directory => {
     for (const entry of readdirSync(directory)) {
       if (entry === 'node_modules' || entry.startsWith('.')) continue
       const path = join(directory, entry)
       if (statSync(path).isDirectory()) walk(path)
-      else found.add(slash(relative(officialCore, path)))
+      else found.push(slash(relative(root, path)))
     }
   }
-  walk(officialCore)
+  if (existsSync(start)) walk(start)
+  return found
+}
+
+/** Renderer code whose source paths are outside the legacy policy view. */
+export function officialRendererFiles() {
+  if (!officialCheckout) return []
+  return rendererLayers.flatMap(layer => filesUnder(officialCheckout, join(officialCheckout, layer)))
+}
+
+/** Every source file of the checkout's core/ (plus policy-tracked core/ files whose legacy shims were retired). */
+export function officialCoreFiles() {
+  if (!officialCore) return []
+  const found = new Set(filesUnder(officialCore, officialCore))
   for (const [legacyRel, candidates] of Object.entries(CORE_LAYER_FALLBACKS)) {
     if (!found.has(legacyRel) && resolveOfficialUiFile(candidates)) found.add(legacyRel)
   }
