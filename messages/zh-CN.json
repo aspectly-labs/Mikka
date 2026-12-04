@@ -11817,7 +11817,10 @@
       "afterTurn": "本轮结束后发送",
       "whenContinued": "线程继续后发送",
       "sendNow": "立即发送",
-      "delete": "删除"
+      "delete": "删除",
+      "deleteTitle": "删除排队消息？",
+      "returnToComposer": "移回输入框",
+      "recoveredMessage": "已找回的排队消息"
     },
     "paused": {
       "label": "因用量上限暂停",
