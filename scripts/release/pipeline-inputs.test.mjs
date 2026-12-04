@@ -1534,12 +1534,23 @@ for (const target of ['staging', 'production']) {
   })
 
   test(`${target}: a run that may overlap the verified writer still requires job evidence`, async () => {
-    for (const updated of [undefined, 0, 'invalid', '2026-11-28T14:00:00Z', '2026-11-28T14:23:00Z', '2026-11-28T15:00:00Z']) {
+    for (const updated of [
+      undefined, 0, 'invalid', 'Sat, 28 Nov 2026 14:22:59 GMT', '2026-11-28T14:00:00Z',
+      '2026-11-28T14:23:00Z', '2026-11-28T15:00:00Z',
+    ]) {
       const f = history({ target, reverseListing: true })
       f.earlier.updated_at = updated
       assert.equal((await f.read()).run.id, f.later.id)
       assert.ok(f.calls.some(path => path.includes(`/runs/${f.earlier.id}/attempts/1/jobs?`)), updated)
     }
+  })
+
+  test(`${target}: a rerun still requires job evidence when the run timestamp is older`, async () => {
+    const f = history({ target, reverseListing: true })
+    f.earlier.run_attempt = 2
+    f.earlier.updated_at = '2026-11-28T14:22:59Z'
+    assert.equal((await f.read()).run.id, f.later.id)
+    assert.ok(f.calls.some(path => path.includes(`/runs/${f.earlier.id}/attempts/2/jobs?`)))
   })
 
   test(`${target}: enqueue clocks and listing order cannot conceal the latest nonoverlapping writer`, async () => {

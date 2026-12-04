@@ -235,11 +235,11 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
     const isCurrent = String(latest.id) === String(currentRun)
     if (!isCurrent && latest.status !== 'completed') continue
     assert.ok(Number.isSafeInteger(latest.run_attempt) && latest.run_attempt > 0, 'pipeline_deployment_attempt_required')
-    if (!selectedRun && !isCurrent && foundInterval) {
-      const updated = typeof latest.updated_at === 'string' ? Date.parse(latest.updated_at) : NaN
-      const started = typeof latest.run_started_at === 'string' ? Date.parse(latest.run_started_at) : NaN
-      // A completed run last updated before the verified Deploy step began
-      // cannot contain a newer or overlapping writer, even across attempts.
+    if (!selectedRun && !isCurrent && found && latest.run_attempt === 1) {
+      const updated = githubRunTime(latest.updated_at)
+      const started = githubRunTime(latest.run_started_at)
+      // A completed first attempt last updated before the verified Deploy step began
+      // cannot contain a newer or overlapping writer. Reruns still need per-attempt evidence.
       if (updated >= started && updated < foundInterval.start) {
         checkedRunScope(latest, deployment)
         checkedRunMetadata(latest, { successful: false })
@@ -371,6 +371,13 @@ const attemptStart = run => {
   const at = Date.parse(run.run_started_at ?? '')
   assert.ok(Number.isFinite(at), 'pipeline_deployment_start_required')
   return at
+}
+
+const githubRunTime = value => {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN
+  if (!Number.isFinite(at)) return NaN
+  const iso = new Date(at).toISOString()
+  return value === iso || value === iso.replace(/\.000Z$/, 'Z') ? at : NaN
 }
 
 const deploymentInterval = step => {
