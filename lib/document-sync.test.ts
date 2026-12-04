@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import * as Y from 'yjs'
 
-type Call = { update?: string; known?: string; restore?: { versionId: string; revision: number; documentVersion: string } }
+type Call = { seed?: string; update?: string; known?: string; restore?: { versionId: string; revision: number; documentVersion: string } }
 const calls: Call[] = []
 let answer: (call: Call) => { update?: string; version: string; restored?: { versionId: string; issue: { id: string; revision: number } } }
 mock.module('@/app/actions/collaboration', { namedExports: { exchangeDocument: async (input: Call) => { calls.push(input); return answer(input) } } })
@@ -39,6 +39,15 @@ test('a poll with no local edits sends the version it holds, not the document', 
   await sync.exchange()
   assert.equal(calls.at(-1)?.update, undefined)
   assert.equal(calls.at(-1)?.known, 'b'.repeat(32))
+  sync.doc.getMap('threads').set('local', 'draft')
+  await sync.refresh()
+  const checked = calls.at(-1)
+  assert.equal(checked?.known, 'b'.repeat(32))
+  assert.equal(checked?.seed, undefined)
+  assert.equal(checked?.update, undefined)
+  assert.equal(checked?.restore, undefined)
+  assert.equal(sync.doc.getMap('threads').get('local'), 'draft')
+  assert.equal(sync.getSnapshot().pending, true)
   sync.destroy()
 })
 

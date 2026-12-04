@@ -80,6 +80,13 @@ export class DocumentSync {
     const result = await this.runExchange({ id, vector, restore: { versionId, revision, documentVersion } }, this.version)
     return result.restored?.issue
   }
+  /** Recheck the server document without uploading or acknowledging local changes. */
+  async refresh() {
+    if (this.flight) await this.flight
+    if (this.flight || !this.id || !this.known) return
+    const vector = encode(Y.encodeStateVector(this.doc))
+    await this.runExchange({ id: this.id, vector, known: this.known }, this.acknowledged)
+  }
   private runExchange(input: Parameters<typeof exchangeDocument>[0], sentVersion: number) {
     this.publish({ syncing: true })
     this.flight = (async () => {
