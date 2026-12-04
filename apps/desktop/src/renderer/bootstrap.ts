@@ -52,7 +52,9 @@ export async function readBootstrap(workspaceId?: string | null, isCurrent?: () 
 }
 
 async function fetchBootstrap(workspaceId?: string | null, isCurrent?: () => boolean): Promise<DesktopBootstrap> {
-  const requested = workspaceId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workspaceId) ? workspaceId : undefined
+  const requested = workspaceId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workspaceId)
+    ? workspaceId.toLowerCase()
+    : undefined
   try {
     let value = await callAction<WireBootstrap>('desktop.bootstrap', requested ? [requested] : [], isCurrent)
     let workspaceError: string | true | undefined
