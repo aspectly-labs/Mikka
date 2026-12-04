@@ -591,6 +591,8 @@
       "madeDefault": "{account} is now the default",
       "githubLinkFailed": "GitHub authorization did not finish. The account is not linked.",
       "githubDisconnectFailed": "Could not disconnect GitHub.",
+      "githubDisconnectConsequence": "Any access from GitHub sign-in stays available.",
+      "githubPersonalDisconnected": "Personal GitHub connection removed.",
       "slack": "Slack",
       "toolsHeading": "Tools",
       "githubNotConfigured": "Not set up",
