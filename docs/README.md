@@ -39,8 +39,8 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
   `mikka-hosted-ui/docs/research/`); links into it work for people with access.
 - [Design System v2](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/design-system.md) is the executable visual and
   interaction standard (tokens, restricted primitives, viewport budgets, the
-  7-state contract, copy density and automated enforcement) across Web, Desktop
-  and iOS.
+  7-state contract, copy density and automated enforcement) across Web and
+  Electron, including their narrow layouts.
 - [Glossary](design/glossary.md) defines bots, chats, threads and Agents.
 - [Rules](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/rules.md), [components](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/components.md) and
   [copy](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/copy.md) guide product and UI changes.
@@ -72,7 +72,7 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 - [GitHub App setup](github-app-manifest.md), [Telegram](telegram.md),
   [Slack](slack-bot.md) covers integrations. [Linear sync](linear-sync.md) is retired (2026-11-24) and kept for reference.
 - [Desktop](../apps/desktop/README.md) covers the Electron client.
-- [Mobile](design/mobile.md) covers the iOS client specification (the app source lives in private `mikka-hosted-ui/mobile-next/apps/mobile`; legacy 1.x `apps/mobile` is deleted per [decision 2026-11-25-0915](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md)).
+- [Native iOS archive](design/mobile.md) records the retained source, released client, and historical acceptance evidence.
 
 ## Verify and operate
 

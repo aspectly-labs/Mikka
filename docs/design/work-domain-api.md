@@ -274,7 +274,7 @@ read for up to 200 requested Task UUIDs:
 }
 ```
 
-iOS uses its existing Cookie-authenticated mobile transport:
+The existing cookie-authenticated mobile-compatible endpoint remains available:
 
 ```ts
 api('/api/mobile/task-presentations', {
@@ -296,14 +296,15 @@ Task status or adding another timer.
 The legacy `GET /api/mobile/tasks` and `GET /api/mobile/tasks/:id` reuse the
 shared state mapper with their existing Run/schedule facts. They do not read
 the current Factory context, so their compatibility state is not guaranteed
-to equal the canonical presentation for a Factory-managed Task. The #1714
-Web/Desktop/iOS integration must consume this bounded batch once per existing
-list/live update to display current Factory handoffs consistently. Supplying
-the backend contract does not complete that UI integration.
+to equal the canonical presentation for a Factory-managed Task. For current
+Factory handoffs, use the canonical batch once per existing list or live update
+in Web and Electron. Validate the mounted readers for #1714 separately from
+the backend contract. The [archived iOS client](mobile.md) retains its published
+API behavior.
 
-### Native task edits
+### Mobile-compatible task edits
 
-The phone edits a Task through the Web's own actions, run as the signed-in
+These endpoints edit a Task through the Web's own actions, run as the signed-in
 person (`actAs`), so the Task ACL (`canSteer`), membership, revision fence,
 history, live keys and Linear effects are the Web's. Each route answers the
 detail shape of `GET /api/mobile/tasks/:id`, which now also carries
@@ -335,11 +336,12 @@ A Task the person cannot read, or can read but not steer, answers
 mobile origin policy (`403 originNotAllowed`); a malformed body is
 `400 validationGeneric`.
 
-### Native mobile conversation, proactive, profile and billing APIs
+### Mobile-compatible conversation, proactive, profile and billing APIs
 
-Native clients (`apps/mobile` / `mobile-next`) consume these REST endpoints
-under `app/api/mobile/*` using the existing Bearer/Expo session auth,
-`writeAllowed` mobile origin policy, and workspace/PAT token fences:
+These shared REST endpoints under `app/api/mobile/*` retain the existing
+Bearer/Expo session auth, `writeAllowed` mobile origin policy, and workspace/PAT
+token fences. Web and Electron may use this namespace alongside the published
+mobile callers. The routes include:
 
 - **Message search:** `GET /api/mobile/search/messages?q=&workspaceId=&scope=all|bot|group|thread&botId=&conversationId=&limit=&cursor=`
   searches visible Bot chat messages (`coordinator_messages`, excluding hidden,

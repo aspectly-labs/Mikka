@@ -1,12 +1,10 @@
-# Mobile self-hosting acceptance
+# Archived iOS self-hosting acceptance
 
-Scope: #1568, using the public discovery contract from #1556 and the realtime
-gateway from #1561. This checklist separates executable logic checks from Expo
-Web visuals and installed iOS behavior.
+This is the historical #1568 acceptance record for the [archived iOS client](../design/mobile.md). It covers the public discovery contract from #1556 and the realtime gateway from #1561. The commands and checklist document the former release process. Use [runtime acceptance](../acceptance.md) for current Web and Electron verification and the [work-domain API contract](../design/work-domain-api.md) for shared API behavior.
 
 ## Automated checks
 
-Run from the repository root:
+The original checklist ran these commands from the repository root:
 
 ```sh
 pnpm test:mobile
@@ -58,8 +56,7 @@ development container. Screenshot execution was blocked: the Browser plugin
 had no originating extension context, and the cloud browser could not reach
 that container's local preview; its URL policy then refused the error-page
 observation. No screenshots or native-device results are claimed by that run.
-The matrix remains a release acceptance item until a connected preview browser
-or a published preview is available.
+That run left the screenshot matrix and installed-device checks unverified.
 
 ## TestFlight checklist
 
