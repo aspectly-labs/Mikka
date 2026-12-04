@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { Socket } from 'node:net'
 import test from 'node:test'
 import * as Y from 'yjs'
+import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 
 // Only a disposable loopback *_e2e database is admissible; required in CI.
@@ -82,5 +83,86 @@ test('a document poll with no edits on either side reads a version, not the body
     await pool.query('delete from issue_versions where "userId"=$1', [owner])
     await pool.query('delete from issues where "userId"=$1', [owner])
     await pool.query('delete from "user" where id = any($1)', [[owner, stranger]])
+  }
+})
+
+test('description restore commits the document and history together, and ordinary edits continue after reopening', { skip: !enabled }, async () => {
+  const { pool } = await import('../lib/db')
+  const { actAs } = await import('../lib/acting-user')
+  const { listIssueVersions, saveIssue } = await import('../app/actions/issues')
+  const { exchangeDocument } = await import('../app/actions/collaboration')
+  const { issueDocumentSeed } = await import('../lib/issue-document-seed')
+  const { serverIssueSchema } = await import('../lib/issue-editor-schema-snapshot')
+  const owner = `description-restore-${randomUUID()}`
+  const client = new Y.Doc()
+  const reopened = new Y.Doc()
+  const textDoc = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] })
+  const historical = textDoc('Historical task description')
+  const current = textDoc('Current task description')
+  const edited = textDoc('Ordinary editing after restore')
+  function edit(doc: Y.Doc, body: ReturnType<typeof textDoc>) {
+    const fragment = doc.getXmlFragment('default')
+    doc.transact(() => {
+      fragment.delete(0, fragment.length)
+      prosemirrorJSONToYXmlFragment(serverIssueSchema(), body, fragment)
+    })
+    return encode(Y.encodeStateAsUpdate(doc))
+  }
+  try {
+    await pool.query('insert into "user"(id,name,email,"emailVerified","createdAt","updatedAt") values($1,$1,$2,false,now(),now())', [owner, `${owner}@example.invalid`])
+    const fields = { title: 'Restore description fixture', status: 'todo', priority: 'normal' }
+    const created = await actAs(owner, () => saveIssue({ ...fields, content: historical }))
+    assert.ok('issue' in created && created.issue)
+    const { id, revision } = created.issue
+    const [source] = await actAs(owner, () => listIssueVersions(id))
+    assert.ok(source)
+    const seed = issueDocumentSeed(serverIssueSchema(), historical, id)
+    assert.ok(seed)
+    const first = await actAs(owner, () => exchangeDocument({ id, seed: encode(seed) }))
+    assert.ok(first.update)
+    Y.applyUpdate(client, Buffer.from(first.update, 'base64'))
+
+    const currentState = await actAs(owner, () => exchangeDocument({ id, update: edit(client, current) }))
+    const saved = await actAs(owner, () => saveIssue({ ...fields, id, revision, content: current }))
+    assert.ok('issue' in saved && saved.issue)
+    const expected = { versionId: source.id, revision: saved.issue.revision, documentVersion: currentState.version }
+    const snapshot = async () => (await pool.query('select i.content,i.revision,d.state from issues i join issue_documents d on d."issueId"=i.id where i.id=$1', [id])).rows[0]
+    const before = await snapshot()
+    const versionsBefore = await actAs(owner, () => listIssueVersions(id))
+    await assert.rejects(actAs(owner, () => exchangeDocument({ id, restore: { ...expected, documentVersion: '0'.repeat(32) } })), { code: 'issueStale' })
+    assert.deepEqual(await snapshot(), before)
+    assert.deepEqual(await actAs(owner, () => listIssueVersions(id)), versionsBefore)
+
+    const restored = await actAs(owner, () => exchangeDocument({ id, vector: encode(Y.encodeStateVector(client)), restore: expected }))
+    assert.ok(restored.restored?.issue)
+    const committed = restored.restored.issue
+    assert.equal(restored.restored.versionId, source.id)
+    assert.equal(committed.title, fields.title)
+    assert.equal(committed.revision, expected.revision + 1)
+    assert.deepEqual(committed.content.content, historical.content)
+    assert.ok(restored.update)
+    Y.applyUpdate(client, Buffer.from(restored.update, 'base64'))
+    assert.deepEqual(yXmlFragmentToProsemirrorJSON(client.getXmlFragment('default')), historical)
+    const versions = await actAs(owner, () => listIssueVersions(id))
+    assert.equal(versions.length, versionsBefore.length + 1)
+    assert.equal(versions[0]?.revision, committed.revision)
+    assert.deepEqual(versions[0]?.content, committed.content)
+
+    const openedAgain = await actAs(owner, () => exchangeDocument({ id, vector: encode(Y.encodeStateVector(reopened)) }))
+    assert.ok(openedAgain.update)
+    Y.applyUpdate(reopened, Buffer.from(openedAgain.update, 'base64'))
+    assert.deepEqual(yXmlFragmentToProsemirrorJSON(reopened.getXmlFragment('default')), historical)
+    await actAs(owner, () => exchangeDocument({ id, update: edit(reopened, edited) }))
+    const ordinary = await actAs(owner, () => saveIssue({ ...fields, id, revision: committed.revision, content: edited }))
+    assert.ok('issue' in ordinary && ordinary.issue)
+    assert.deepEqual(ordinary.issue.content.content, edited.content)
+    assert.equal(ordinary.issue.revision, expected.revision + 2)
+  } finally {
+    reopened.destroy()
+    client.destroy()
+    await pool.query('delete from issue_documents where "userId"=$1', [owner])
+    await pool.query('delete from issue_versions where "userId"=$1', [owner])
+    await pool.query('delete from issues where "userId"=$1', [owner])
+    await pool.query('delete from "user" where id=$1', [owner])
   }
 })
