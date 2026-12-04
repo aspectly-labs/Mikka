@@ -15,7 +15,8 @@ test('discovers Claude Code and Codex histories without exposing raw file paths'
   await mkdir(claudeDir, { recursive: true })
   await writeFile(join(claudeDir, 'claude-session.jsonl'), [
     JSON.stringify({ type: 'user', sessionId: 'claude-one', cwd: '/Users/alex/code/Mikka', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: [{ type: 'text', text: 'Fix the flaky test' }] } }),
-    JSON.stringify({ type: 'assistant', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'I reproduced it.' }, { type: 'tool_use', name: 'Bash', input: { command: 'pnpm test' } }] } }),
+    JSON.stringify({ type: 'assistant', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'I reproduced it.' }, { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'pnpm test' } }] } }),
+    JSON.stringify({ type: 'user', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '1 passed' }] } }),
   ].join('\n'))
   const codexDir = join(home, '.codex', 'sessions', '2026', '01', '02')
   await mkdir(codexDir, { recursive: true })
@@ -30,11 +31,12 @@ test('discovers Claude Code and Codex histories without exposing raw file paths'
   assert.deepEqual(new Set(entries.map(entry => entry.provider)), new Set(['claude_code', 'codex']))
   assert.ok(entries.every(entry => /^[a-f0-9]{64}$/.test(entry.sourceId)))
   assert.equal(JSON.stringify(entries).includes(home), false)
+  assert.equal(JSON.stringify(entries).includes('Fix the flaky test'), false)
   const claude = entries.find(entry => entry.provider === 'claude_code')!
   assert.equal(claude.sessionId, 'claude-one')
-  assert.equal(claude.title, 'Fix the flaky test')
+  assert.equal(claude.title, 'Mikka')
   assert.equal(claude.projectPath, '/Users/alex/code/Mikka')
-  assert.equal(claude.messageCount, 3)
+  assert.equal(claude.messageCount, 4)
 }))
 
 test('reads a discovered transcript by opaque id and rejects renderer-controlled ids', () => fixture(async home => {
@@ -67,4 +69,19 @@ test('does not follow a history-directory symlink outside the official root', ()
   await mkdir(projects, { recursive: true })
   await symlink(outside, join(projects, '-tmp-linked'), 'dir')
   assert.deepEqual(await agentHistory(home), [])
+}))
+
+test('bounds long transcripts instead of making them unreadable for import', () => fixture(async home => {
+  const dir = join(home, '.claude', 'projects', '-tmp-long')
+  await mkdir(dir, { recursive: true })
+  const lines = [JSON.stringify({ type: 'user', sessionId: 'long', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'start' } })]
+  for (let index = 0; index < 30; index++) lines.push(JSON.stringify({ type: 'assistant', sessionId: 'long', timestamp: `2026-01-01T00:01:${String(index).padStart(2, '0')}Z`, message: { role: 'assistant', content: 'x'.repeat(20_000) } }))
+  await writeFile(join(dir, 'long.jsonl'), lines.join('\n'))
+  const [entry] = await agentHistory(home)
+  const read = await readAgentHistory(entry.sourceId, home)
+  assert.equal(read.status, 'ok')
+  if (read.status !== 'ok') return
+  assert.equal(read.transcript.truncated, true)
+  assert.equal(read.transcript.messages[0]?.text, 'start')
+  assert.ok(read.transcript.messages.reduce((total, message) => total + message.text.length, 0) <= 500_000)
 }))

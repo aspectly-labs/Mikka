@@ -328,6 +328,8 @@ export const agentHistoryMessage = z.object({
   text: z.string().max(20000),
   at: z.iso.datetime().nullable(),
   toolName: z.string().max(120).nullable().optional(),
+  toolCallId: z.string().max(200).optional(),
+  toolOutput: z.boolean().optional(),
 })
 export type AgentHistoryMessage = z.infer<typeof agentHistoryMessage>
 export const agentHistoryTranscript = agentHistoryEntry.extend({
@@ -342,6 +344,11 @@ export const agentHistoryReadResult = z.discriminatedUnion("status", [
   z.object({ status: z.literal("unreadable") }),
 ])
 export type AgentHistoryReadResult = z.infer<typeof agentHistoryReadResult>
+export const agentHistoryImportResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), runId: z.string().min(1).max(100), issueId: z.string().min(1).max(100).nullable(), reused: z.boolean() }),
+  z.object({ status: z.enum(["invalid_input", "not_found", "unreadable", "unavailable", "cancelled", "failed"]) }),
+])
+export type AgentHistoryImportResult = z.infer<typeof agentHistoryImportResult>
 
 /** The `target` of an install on this computer (添加这台电脑) rather than over SSH. */
 export const LOCAL_TARGET = "this-computer"
@@ -524,8 +531,8 @@ export interface MikkaBridge {
     agentLogins?(): Promise<AgentLogins>
     /** Read-only local Claude Code/Codex history discovery. Optional on older shells. */
     agentHistory?(): Promise<AgentHistoryEntry[]>
-    /** Reads one discovered local history by its opaque source id. Optional on older shells. */
-    readAgentHistory?(sourceId: string): Promise<AgentHistoryReadResult>
+    /** Imports one discovered local history by its opaque source id directly from main; transcript content never crosses IPC. Optional on older shells. */
+    importAgentHistory?(sourceId: string): Promise<AgentHistoryImportResult>
   }
   /** Subscription numbers from the local daemon. Never a vendor credential. */
   quota: {

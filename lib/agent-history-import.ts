@@ -69,14 +69,25 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
     const issue = await createIssueForUserInTransaction(tx, userId, backlogTaskDraft(title, description, 'done'), userActor(userId), { workspaceId })
     if (!issue) throw new Error('issue_create_failed')
 
-    const agentId = stableUuid(`agent-history-agent:${userId}:${transcript.provider}`)
-    await tx.insert(agents).values({
-      id: agentId,
-      userId,
-      harness: transcript.provider,
-      name: `Imported ${providerName}`,
-      description: `Read-only ${providerName} history imports`,
-    }).onConflictDoNothing()
+    let agentId: string | null = null
+    for (let attempt = 0; attempt < 5 && !agentId; attempt++) {
+      const candidate = stableUuid(`agent-history-agent:${userId}:${transcript.provider}:${attempt}`)
+      const [existing] = await tx.select({ id: agents.id }).from(agents).where(eq(agents.id, candidate)).limit(1)
+      if (existing) { agentId = candidate; break }
+      try {
+        await tx.insert(agents).values({
+          id: candidate,
+          userId,
+          harness: transcript.provider,
+          name: `Imported ${providerName}${attempt ? ` ${attempt + 1}` : ''}`,
+          description: `Read-only ${providerName} history imports`,
+        })
+        agentId = candidate
+      } catch (error) {
+        if ((error as { code?: string }).code !== '23505') throw error
+      }
+    }
+    if (!agentId) throw new Error('agent_create_failed')
 
     const runId = crypto.randomUUID()
     const createdAt = date(transcript.createdAt, new Date())
@@ -109,6 +120,10 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
     })
 
     const chunks: { id: string; runId: string; seq: number; chunk: Record<string, unknown>; createdAt: Date }[] = []
+    const toolOutputs = new Map<string, string>()
+    for (const message of transcript.messages) {
+      if (message.role === 'tool' && message.toolOutput && message.toolCallId && !toolOutputs.has(message.toolCallId)) toolOutputs.set(message.toolCallId, message.text)
+    }
     let textPart = 0
     let toolPart = 0
     let seq = 0
@@ -116,11 +131,12 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
       if (message.role === 'assistant') {
         textPart += 1
         chunks.push({ id: crypto.randomUUID(), runId, seq: seq++, chunk: { type: 'text-delta', id: `imported-text-${textPart}`, delta: message.text }, createdAt: date(message.at, createdAt) })
-      } else if (message.role === 'tool') {
+      } else if (message.role === 'tool' && !message.toolOutput) {
         toolPart += 1
         const toolCallId = `imported-tool-${toolPart}`
+        const output = message.toolCallId ? toolOutputs.get(message.toolCallId) : undefined
         chunks.push({ id: crypto.randomUUID(), runId, seq: seq++, chunk: { type: 'tool-input-available', toolCallId, toolName: message.toolName ?? 'imported_tool', input: { imported: message.text } }, createdAt: date(message.at, createdAt) })
-        chunks.push({ id: crypto.randomUUID(), runId, seq: seq++, chunk: { type: 'tool-output-available', toolCallId, output: message.text }, createdAt: date(message.at, createdAt) })
+        chunks.push({ id: crypto.randomUUID(), runId, seq: seq++, chunk: { type: 'tool-output-available', toolCallId, output: output ?? '' }, createdAt: date(message.at, createdAt) })
       }
     }
     if (chunks.length) await tx.insert(runChunks).values(chunks)
@@ -130,7 +146,7 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
       runId,
       userId,
       text: message.text,
-      origin: 'imported',
+      origin: 'owner',
       deliveredAt: date(message.at, createdAt),
       createdAt: date(message.at, createdAt),
     }))

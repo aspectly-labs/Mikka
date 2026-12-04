@@ -12,6 +12,7 @@ const MAX_FILES = 200
 const MAX_BYTES = 5 * 1024 * 1024
 const MAX_MESSAGES = 1000
 const MAX_TEXT = 20_000
+const MAX_TRANSCRIPT_CHARS = 500_000
 const SOURCE_ID = /^[a-f0-9]{64}$/
 
 interface SourceFile {
@@ -41,6 +42,10 @@ function trimTitle(value: string | null): string | null {
   if (!value) return null
   const oneLine = value.replace(/\s+/g, ' ').trim()
   return oneLine ? oneLine.slice(0, 200) : null
+}
+function metadataTitle(projectPath: string | null, sessionId: string): string {
+  const name = projectPath?.split(/[\\/]/).filter(Boolean).at(-1)
+  return (name ?? sessionId).slice(0, 200)
 }
 
 function contentText(content: unknown, user: boolean): string | null {
@@ -82,12 +87,16 @@ function parseClaude(lines: string[], fallbackProject: string | null) {
       const role = type === 'user' ? 'user' as const : 'assistant' as const
       const value = contentText(message.content, role === 'user')
       if (value) messages.push({ role, text: value, at })
-      if (role === 'assistant' && Array.isArray(message.content)) {
+      if (Array.isArray(message.content)) {
         for (const rawPart of message.content) {
           const part = record(rawPart)
-          if (part?.type === 'tool_use') {
+          if (role === 'assistant' && part?.type === 'tool_use') {
             const name = text(part.name) ?? 'tool'
-            messages.push({ role: 'tool', text: text(JSON.stringify(part.input ?? {})) ?? '', at, toolName: name })
+            messages.push({ role: 'tool', text: text(JSON.stringify(part.input ?? {})) ?? '', at, toolName: name, toolCallId: text(part.id) ?? undefined, toolOutput: false })
+          }
+          if (role === 'user' && part?.type === 'tool_result') {
+            const output = contentText(part.content, false) ?? text(part.content) ?? ''
+            messages.push({ role: 'tool', text: output, at, toolCallId: text(part.tool_use_id) ?? undefined, toolOutput: true })
           }
         }
       }
@@ -130,7 +139,12 @@ function parseCodex(lines: string[], fallbackProject: string | null) {
       const name = text(payload.name) ?? payloadType
       const raw = payload.arguments ?? payload.input ?? payload.action ?? {}
       const value = typeof raw === 'string' ? raw : JSON.stringify(raw)
-      messages.push({ role: 'tool', text: text(value) ?? '', at, toolName: name })
+      messages.push({ role: 'tool', text: text(value) ?? '', at, toolName: name, toolCallId: text(payload.call_id) ?? text(payload.id) ?? undefined, toolOutput: false })
+    }
+    if ((payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output' || payloadType === 'local_shell_call_output') && payload) {
+      const raw = payload.output ?? payload.result ?? ''
+      const value = typeof raw === 'string' ? raw : JSON.stringify(raw)
+      messages.push({ role: 'tool', text: text(value) ?? '', at, toolCallId: text(payload.call_id) ?? text(payload.id) ?? undefined, toolOutput: true })
     }
   }
   return { sessionId, projectPath, createdAt, updatedAt, messages }
@@ -175,6 +189,25 @@ async function canonicalSources(home: string): Promise<Map<string, SourceFile>> 
   return result
 }
 
+
+function boundedMessages(messages: AgentHistoryMessage[]): { messages: AgentHistoryMessage[]; truncated: boolean } {
+  const total = messages.reduce((sum, message) => sum + message.text.length, 0)
+  if (total <= MAX_TRANSCRIPT_CHARS) return { messages, truncated: false }
+  const firstUserIndex = messages.findIndex(message => message.role === 'user')
+  const firstUser = firstUserIndex >= 0 ? messages[firstUserIndex] : null
+  const selected: AgentHistoryMessage[] = firstUser ? [firstUser] : []
+  let used = firstUser?.text.length ?? 0
+  const tail: AgentHistoryMessage[] = []
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (index === firstUserIndex) continue
+    const message = messages[index]
+    if (used + message.text.length > MAX_TRANSCRIPT_CHARS) continue
+    tail.unshift(message)
+    used += message.text.length
+  }
+  return { messages: [...selected, ...tail], truncated: true }
+}
+
 async function parseSource(file: SourceFile): Promise<AgentHistoryTranscript | null> {
   let raw: string
   try { raw = await readFile(file.path, 'utf8') } catch { return null }
@@ -194,7 +227,9 @@ async function parseSource(file: SourceFile): Promise<AgentHistoryTranscript | n
     updatedAt: parsed.updatedAt ?? (Number.isNaN(file.mtime.getTime()) ? null : file.mtime.toISOString()),
     messageCount: parsed.messages.length,
   }
-  return { ...entry, messages: parsed.messages.slice(0, MAX_MESSAGES), truncated: parsed.messages.length > MAX_MESSAGES }
+  const capped = parsed.messages.slice(0, MAX_MESSAGES)
+  const bounded = boundedMessages(capped)
+  return { ...entry, messages: bounded.messages, truncated: parsed.messages.length > MAX_MESSAGES || bounded.truncated }
 }
 
 /** Claude encodes a project path as a directory name; keep only a best-effort display fallback. */
@@ -212,7 +247,7 @@ export async function agentHistory(home = homedir()): Promise<AgentHistoryEntry[
   return transcripts.flatMap(transcript => {
     if (!transcript) return []
     const { messages: _messages, truncated: _truncated, ...entry } = transcript
-    return [entry]
+    return [{ ...entry, title: metadataTitle(entry.projectPath, entry.sessionId) }]
   })
 }
 

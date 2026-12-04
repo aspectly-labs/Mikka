@@ -84,7 +84,7 @@ export function desktopPlatform(bridge: MikkaBridge): PlatformSnapshot {
         && isFunction(bridge.device?.openRepoTerminal),
       "device.agentLogins": isFunction(bridge.device?.agentLogins),
       "device.agentHistory": isFunction(bridge.device?.agentHistory)
-        && isFunction(bridge.device?.readAgentHistory),
+        && isFunction(bridge.device?.importAgentHistory),
       "quota.snapshot": isFunction(bridge.quota?.get),
       "preview.scheme": isFunction(bridge.preview?.html),
       "settings.local": isFunction(bridge.settings?.getAll),

@@ -60,7 +60,7 @@ export const IPC = {
   deviceOpenRepoTerminal: "mikka:device:open-repo-terminal",
   deviceAgentLogins: "mikka:device:agent-logins",
   deviceAgentHistory: "mikka:device:agent-history",
-  deviceReadAgentHistory: "mikka:device:read-agent-history",
+  deviceImportAgentHistory: "mikka:device:import-agent-history",
   /** main -> renderer push of AuthState. */
   authChanged: "mikka:auth:changed",
 } as const

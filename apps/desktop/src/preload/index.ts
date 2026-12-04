@@ -113,7 +113,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       openRepoTerminal: (path: unknown) => ipcRenderer.invoke(IPC.deviceOpenRepoTerminal, path),
       agentLogins: () => ipcRenderer.invoke(IPC.deviceAgentLogins),
       agentHistory: () => ipcRenderer.invoke(IPC.deviceAgentHistory),
-      readAgentHistory: (sourceId: unknown) => ipcRenderer.invoke(IPC.deviceReadAgentHistory, sourceId),
+      importAgentHistory: (sourceId: unknown) => ipcRenderer.invoke(IPC.deviceImportAgentHistory, sourceId),
     },
     quota: {
       get: () => ipcRenderer.invoke(IPC.quotaGet),
