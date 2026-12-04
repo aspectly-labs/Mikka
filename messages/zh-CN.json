@@ -2590,6 +2590,9 @@
       "lazyRepositories": "按需克隆的仓库",
       "lazyRepositoriesEmpty": "线程用到时才克隆",
       "scopeLabel": "谁可以使用",
+      "scopeChangeUnconfirmed": "共享变更未确认",
+      "scopeAccessNeedsRefresh": "共享已变更，刷新后更新访问权限。",
+      "scopeCheckAgain": "重新检查",
       "pendingTag": "待接入"
     },
     "workspaceUnavailable": "无法读取工作区，请刷新后重试。",
