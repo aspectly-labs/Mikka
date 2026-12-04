@@ -11503,6 +11503,8 @@
     "viewAll": "查看全部",
     "title": "线程",
     "writeError": "未能保存已读状态，请重试。",
+    "writeUnconfirmed": "已读状态更改未确认。",
+    "checkAgain": "重新检查",
     "working": "运行中",
     "idle": "空闲",
     "archiveIdle": "闲置线程自动归档",
