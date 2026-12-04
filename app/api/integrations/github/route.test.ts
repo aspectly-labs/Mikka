@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
+import { GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE } from '@/lib/github/personal-connection-contract'
 
 let owner: string | null = 'owner'
 let resultOwner = 'owner'
@@ -43,7 +44,9 @@ beforeEach(() => {
   owner = 'owner'; resultOwner = 'owner'; cloud = true; failure = null; authorizations = 0
   persistedAccountId = '42'; disconnects.length = 0
 })
-const request = () => new Request('https://mikka.example/api/integrations/github', { headers: { cookie: 'session=synthetic' } })
+const request = (personalConnectionView = true) => new Request('https://mikka.example/api/integrations/github', {
+  headers: { cookie: 'session=synthetic', ...(personalConnectionView ? { accept: GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE } : {}) },
+})
 
 test('verified cloud identity is readable by its owner without exposing credentials or making another authorization call', async () => {
   for (const isCloud of [true, false]) {
@@ -55,10 +58,19 @@ test('verified cloud identity is readable by its owner without exposing credenti
     assert.equal(body.login, cloud ? null : 'test-owner'); assert.equal(body.source, cloud ? 'cloud' : undefined)
     assert.equal(body.connected, true); assert.equal(body.installed, true)
     assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    assert.equal(response.headers.get('content-type'), GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE)
     assert.equal(JSON.stringify(body).includes(token), false)
   }
   assert.equal(authorizations, 2, 'one existing authorized discovery per normal request')
   assert.deepEqual(disconnects, [])
+})
+
+test('the legacy read keeps the original representation', async () => {
+  cloud = false
+  const response = await route.GET(request(false))
+  assert.equal(response.headers.get('content-type'), 'application/json')
+  assert.deepEqual(await response.json(), { viewerId: 'owner', configured: true, connected: true, githubAccountId: '42',
+    login: 'test-owner', installed: true, repositories: [{ fullName: 'test/repository' }] })
 })
 
 test('an account supplied by legacy sign-in or a changed personal row has no confirmed deletion target', async () => {
