@@ -11817,7 +11817,10 @@
       "afterTurn": "Sends after this turn",
       "whenContinued": "Sends when the thread continues",
       "sendNow": "Send now",
-      "delete": "Delete"
+      "delete": "Delete",
+      "deleteTitle": "Delete queued message?",
+      "returnToComposer": "Return to composer",
+      "recoveredMessage": "Recovered queued message"
     },
     "paused": {
       "label": "Paused on usage limit",
