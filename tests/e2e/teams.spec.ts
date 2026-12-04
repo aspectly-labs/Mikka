@@ -249,6 +249,10 @@ test('停用及恢复工作区成员时，同一浏览器会话撤销并恢复�
     await expect(boardCard(member, publicTitle)).toBeVisible()
     await expect(boardCard(member, otherWorkspaceTitle)).toHaveCount(0)
     await expect(member.getByText(privateTitle, { exact: true })).toHaveCount(0)
+    await member.getByRole('button', { name: '工作区菜单', exact: true }).click()
+    const switcher = member.getByRole('menu', { name: '工作区菜单', exact: true })
+    await expect(switcher).toBeVisible()
+    await expect(switcher).toContainText(email)
   } finally {
     await memberContext.close()
     expect(runtime).toEqual([])
