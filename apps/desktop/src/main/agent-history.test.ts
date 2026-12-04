@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -56,5 +56,15 @@ test('omits corrupt files and files outside size limits instead of failing disco
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'bad.jsonl'), '{not json\n'.repeat(10))
   await writeFile(join(dir, 'large.jsonl'), 'x'.repeat(5 * 1024 * 1024 + 1))
+  assert.deepEqual(await agentHistory(home), [])
+}))
+
+test('does not follow a history-directory symlink outside the official root', () => fixture(async home => {
+  const outside = join(home, 'outside')
+  await mkdir(outside, { recursive: true })
+  await writeFile(join(outside, 'secret.jsonl'), JSON.stringify({ type: 'user', sessionId: 'outside', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'secret' } }))
+  const projects = join(home, '.claude', 'projects')
+  await mkdir(projects, { recursive: true })
+  await symlink(outside, join(projects, '-tmp-linked'), 'dir')
   assert.deepEqual(await agentHistory(home), [])
 }))

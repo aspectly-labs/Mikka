@@ -18,6 +18,7 @@ interface SourceFile {
   provider: AgentHistoryProvider
   path: string
   root: string
+  base: string
   bytes: number
   mtime: Date
 }
@@ -135,18 +136,18 @@ function parseCodex(lines: string[], fallbackProject: string | null) {
   return { sessionId, projectPath, createdAt, updatedAt, messages }
 }
 
-async function filesIn(root: string, provider: AgentHistoryProvider, depth = 0): Promise<SourceFile[]> {
+async function filesIn(root: string, provider: AgentHistoryProvider, depth = 0, base = root): Promise<SourceFile[]> {
   if (depth > 8) return []
   let entries
   try { entries = await readdir(root, { withFileTypes: true }) } catch { return [] }
   const out: SourceFile[] = []
   for (const entry of entries) {
     const path = join(root, entry.name)
-    if (entry.isDirectory()) out.push(...await filesIn(path, provider, depth + 1))
+    if (entry.isDirectory()) out.push(...await filesIn(path, provider, depth + 1, base))
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
       try {
         const info = await stat(path)
-        if (info.size > 0 && info.size <= MAX_BYTES) out.push({ provider, path, root, bytes: info.size, mtime: info.mtime })
+        if (info.size > 0 && info.size <= MAX_BYTES) out.push({ provider, path, root, base, bytes: info.size, mtime: info.mtime })
       } catch { /* unreadable files are absent from the manifest */ }
     }
   }
@@ -166,7 +167,7 @@ async function canonicalSources(home: string): Promise<Map<string, SourceFile>> 
   for (const file of files.slice(0, MAX_FILES)) {
     try {
       const actual = await realpath(file.path)
-      const allowedRoot = await realpath(file.root)
+      const allowedRoot = await realpath(file.base)
       if (actual !== allowedRoot && !actual.startsWith(`${allowedRoot}${sep}`)) continue
       result.set(sourceId(file.provider, actual), { ...file, path: actual })
     } catch { /* skip vanished files */ }
