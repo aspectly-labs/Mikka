@@ -191,6 +191,11 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     await pool.query(`update agent_runs set "deletedAt"=now() where id=$1`, [deleted])
     await pool.query("update resource_access_policies set visibility='quarantined' where kind='thread' and id=$1", [quarantined])
     await pool.query("update resource_access_policies set visibility='shared' where kind='thread' and id=$1", [peer])
+    await pool.query(`update resource_access_policies set "parentKind"=null,"parentId"=null
+      where kind='thread' and id=any($1::uuid[])`, [[hidden, deletedLinked]])
+    const { rows: taskControls } = await pool.query<{ allowed: boolean }>(`select mikka_resource_acl_allowed('account',$1,$2,'thread',id,'canReadContent') as allowed
+      from unnest($3::uuid[]) id`, [owner, first.id, [hidden, deletedLinked]])
+    assert.deepEqual(taskControls.map(row => row.allowed), [true, true], 'the linked Task controls isolate the Task visibility check from the Thread ACL')
 
     const budgetThreads = [linked, fork, side, peer, hidden, deletedLinked, titleless, deleted, quarantined, group, child, unclassifiedChild, continuation]
     const { rows: candidatePolicies } = await pool.query<{ id: string }>(`select id from resource_access_policies
