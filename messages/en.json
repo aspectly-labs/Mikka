@@ -11503,6 +11503,8 @@
     "viewAll": "View all",
     "title": "Threads",
     "writeError": "Couldn’t save the read status. Try again.",
+    "writeUnconfirmed": "Read status change unconfirmed.",
+    "checkAgain": "Check again",
     "working": "Working",
     "idle": "Idle",
     "archiveIdle": "Automatically archive idle threads",
