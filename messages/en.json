@@ -2590,6 +2590,9 @@
       "lazyRepositories": "Cloned on demand",
       "lazyRepositoriesEmpty": "Cloned when a thread needs one",
       "scopeLabel": "Who can use it",
+      "scopeChangeUnconfirmed": "Sharing change not confirmed",
+      "scopeAccessNeedsRefresh": "Sharing changed. Check access again.",
+      "scopeCheckAgain": "Check again",
       "pendingTag": "Coming soon"
     },
     "workspaceUnavailable": "Couldn't load the workspace. Refresh and try again.",
