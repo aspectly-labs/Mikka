@@ -1,5 +1,6 @@
 import { isInvitationPath } from './server-pages'
 import { isSettingsSectionParam } from './settings-sections'
+import { isSlackSettingsSection } from './slack/browser-return'
 import { extractWorkspaceSlug, isValidWorkspaceSlug } from './workspace-slug'
 
 export const COMPOSIO_AUTH_CALLBACK_PATH = '/api/integrations/composio/callback'
@@ -36,7 +37,9 @@ export function safeAuthReturn(value?: string) {
   }
   if (url.pathname === '/api/integrations/slack/connect') {
     const intent = url.searchParams.get('intent')
-    return hasOnlyQueryKeys(url, ['intent']) && intent && /^[A-Za-z0-9_-]{43}$/.test(intent) ? url.pathname + url.search : '/'
+    const settings = url.searchParams.get('settings')
+    return hasOnlyQueryKeys(url, ['intent', 'settings']) && intent && /^[A-Za-z0-9_-]{43}$/.test(intent) &&
+      (settings === null || isSlackSettingsSection(settings)) ? url.pathname + url.search : '/'
   }
   if (url.pathname === '/devices' && !url.search) return '/settings?section=devices'
   if (url.pathname === '/device') {

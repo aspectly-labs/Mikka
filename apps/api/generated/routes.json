@@ -1842,7 +1842,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "fb4afb5c62f2e0e4abd1325a047be38e8def1b0719f197f7b91de939345d11c5"
+      "sourceHash": "153f0755368813447faa2fba1a36371fdfb42bc1cdf62a4603c7e3300bb9e7c9"
     },
     {
       "path": "/mikka/api/integrations/slack/connect",
@@ -1851,7 +1851,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "761b200419116bd27ecce25639a87d786f7606391b1f18ea85fa40b18b71e8ba"
+      "sourceHash": "33045264a22e48d513791f8adf3d58d4457ba5859ebbd2bd73123c95b5beb3ce"
     },
     {
       "path": "/mikka/api/internal/eve/slack-credential",
