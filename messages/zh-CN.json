@@ -2388,7 +2388,7 @@
       "loading": "正在检查…",
       "notConnected": "未连接",
       "openTelegram": "打开 Telegram",
-      "disconnectConfirm": "断开 Telegram 并删除此聊天中尚未确认的任务草稿？",
+      "disconnectConfirm": "将删除来自 Telegram 的未确认任务草稿。",
       "notConfigured": "未配置",
       "connected": "已连接",
       "linkTitle": "完成连接"
