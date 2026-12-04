@@ -3,8 +3,10 @@ import { afterEach, before, beforeEach, mock, test } from 'node:test'
 import { z } from 'zod'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
+import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { workspaceMembers } from '../lib/db/workspace-schema'
 import { ActionFailureError } from '../lib/action-error'
+import { actionErrorStatus } from '../lib/action-status'
 import { FactoryError } from '../lib/factory/contract'
 import { threadQuestionView } from '../lib/issue-threads'
 
@@ -14,16 +16,23 @@ const OWNER = 'fixture-owner', ISSUE = '41500000-0000-4000-8000-000000000001'
 const ORIGIN = '41500000-0000-4000-8000-000000000002', CHILD = '41500000-0000-4000-8000-000000000003'
 const GENERATION = '41500000-0000-4000-8000-000000000004'
 const WORKSPACE = '41500000-0000-4000-8000-000000000005'
+const REPOSITORY = '41500000-0000-4000-8000-000000000006'
 const dialect = new PgDialect()
 const failure = { generation: GENERATION, error: 'Original task machine unavailable' }
 let viewer = OWNER, requestHeaders = new Headers({ cookie: 'fixture-session' })
 let currentStatus = 'queued', selectedRun = CHILD, hostError: Error | null = null
 let memberIds: string[] = [], factoryEnabled = true
 let questionState: 'resuming' | 'waiting' | null = 'resuming', wakeFailure: typeof failure | null = failure
+let gitHistoryFailure: Error | null = null
 const wakes: unknown[][] = [], reads: unknown[][] = [], ordinary: unknown[][] = []
 const revisionFailures: unknown[] = []
 afterEach(() => assert.deepEqual(revisionFailures.splice(0), [], 'Live revision SQL cannot fail silently in the wake fixture'))
-const pool = { query: async () => ({ rows: [], rowCount: 0 }) }
+const pool = { query: async (statement?: string, values?: unknown[]) => {
+  if (!gitHistoryFailure) return { rows: [], rowCount: 0 }
+  assert.equal(statement, 'SELECT "deviceRepoId" FROM agent_runs WHERE id=$1')
+  assert.deepEqual(values, [CHILD])
+  return { rows: [{ deviceRepoId: REPOSITORY }], rowCount: 1 }
+} }
 const fixtureRun = () => ({ id: selectedRun, issueId: ISSUE, userId: OWNER, workspaceId: WORKSPACE,
   status: selectedRun === ORIGIN ? 'stopped' : currentStatus, prompt: 'Fixture task', sessionId: null,
   deviceRepoId: null, report: null, error: null, createdAt: new Date(0), finishedAt: null,
@@ -47,6 +56,7 @@ before(async () => {
       const { prompt, report: _report, error: _error, ...row } = fixtureRun()
       return selection([{ ...row, name: prompt, summary: null }])
     }
+    if (gitHistoryFailure && 'userId' in fields && 'workspaceId' in fields) return selection([fixtureRun()])
     return selection('id' in fields ? memberIds.map(id => ({ id })) : [])
   } } })
   stub('../lib/db/request-scope.ts', {
@@ -70,7 +80,23 @@ before(async () => {
       return selection([OWNER, ...memberIds].map(id => ({ id })))
     } }
   } }) }, workspacePool: pool })
-  stub('../lib/workspace-access.ts', { loadWorkspaceContext: () => assert.fail('workspace selection outside task-bound wake fixture') })
+  stub('../lib/workspace-access.ts', { loadWorkspaceContext: () => {
+    assert.ok(gitHistoryFailure, 'workspace selection outside the Git history fixture')
+    return { workspace: { id: WORKSPACE } }
+  } })
+  stub('../lib/api-auth.ts', {
+    getApiSession: () => {
+      assert.ok(gitHistoryFailure, 'API session outside the Git history fixture')
+      return { user: { id: OWNER }, session: { id: 'fixture-human-session' } }
+    },
+  })
+  stub('../lib/coding-workspace/git/service.ts', { listRunGitHistory: (_dependencies: unknown, actor: unknown, run: string, repo: string) => {
+    assert.deepEqual(actor, { userId: OWNER, workspaceId: WORKSPACE, credential: { kind: 'session', id: 'fixture-human-session' } })
+    assert.equal(run, CHILD)
+    assert.equal(repo, REPOSITORY)
+    assert.ok(gitHistoryFailure)
+    throw gitHistoryFailure
+  } })
   stub('../lib/deployment-switches.ts', { deploymentSwitch: () => factoryEnabled })
   stub('../lib/issue-access.ts', { requireIssueAccessWithoutBody: async () => ({ issue: { id: ISSUE, userId: OWNER, workspaceId: WORKSPACE }, user: { id: viewer } }) })
   stub('../lib/device-link.ts', { issueDeviceToken: () => assert.fail('no device token') })
@@ -104,11 +130,24 @@ before(async () => {
 beforeEach(() => {
   viewer = OWNER; requestHeaders = new Headers({ cookie: 'fixture-session' }); currentStatus = 'queued'; selectedRun = CHILD; hostError = null
   memberIds = []; factoryEnabled = true; questionState = 'resuming'; wakeFailure = failure
+  gitHistoryFailure = null
   wakes.length = reads.length = ordinary.length = 0
 })
 const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadMessage({ issueId: ISSUE, runId: CHILD,
   text: 'Retry', retryOriginalSession: true, questionWakeGeneration: GENERATION, ...extra } as Parameters<typeof actions.sendIssueThreadMessage>[0])
 const refused = (code: string) => (error: unknown) => error instanceof ActionFailureError && error.code === code
+
+test('thread Git history exposes only an older cursor conflict as a typed action response', async () => {
+  const conflict = new CodingWorkspaceError('workspace_version_conflict')
+  gitHistoryFailure = conflict
+  await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD, { cursor: 'fixture-old-head:20' }), error =>
+    error instanceof ActionFailureError && error.code === conflict.code && error.cause === conflict
+    && actionErrorStatus(error.code) === 409)
+  await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD), error => error === conflict)
+  const unexpected = new Error('fixture transport failure')
+  gitHistoryFailure = unexpected
+  await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD, { cursor: 'fixture-old-head:20' }), error => error === unexpected)
+})
 
 test('Owner Retry sends the observed generation to the same-child wake service without replaying a message', async () => {
   assert.deepEqual(await retry(), { runId: CHILD, continued: false })
