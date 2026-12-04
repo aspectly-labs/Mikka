@@ -9253,6 +9253,7 @@
     "moveFailed": "移动失败，请重试。",
     "savingProperties": "正在保存任务属性…",
     "openTask": "打开任务：{title}",
+    "readOnlyTask": "只读任务",
     "creator": "创建者：{name}",
     "task": "任务"
   },
