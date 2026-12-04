@@ -12,6 +12,7 @@ let actor: { id: string; tokenWorkspaceId?: string } | null = { id: 'owner-1' }
 const sessionOptionsLog: Array<{ query?: { disableCookieCache?: boolean } }> = []
 const viewCalls: unknown[][] = []
 const mutateCalls: unknown[][] = []
+const projectLabelCalls: unknown[][] = []
 let billingRoute: typeof import('../app/api/workspaces/[workspaceId]/billing/route')
 
 before(async () => {
@@ -52,7 +53,32 @@ before(async () => {
       },
     },
   })
+  mock.module('@/lib/billing/budget-project-labels', {
+    namedExports: {
+      readBudgetProjectLabels: async (...args: unknown[]) => {
+        projectLabelCalls.push(args)
+        return []
+      },
+    },
+  })
   billingRoute = await import('../app/api/workspaces/[workspaceId]/billing/route')
+})
+
+test('the budget Project label view uses a separate read and requires the selected Workspace', async () => {
+  actor = { id: 'owner-1' }
+  const ctx = { params: Promise.resolve({ workspaceId: WORKSPACE_A }) }
+  const base = `https://mikka.test/api/workspaces/${WORKSPACE_A}/billing`
+  const ordinaryReads = viewCalls.length
+  const invalid = await billingRoute.GET(new Request(`${base}?view=project-budget-labels`), ctx)
+  assert.equal(invalid.status, 400)
+  assert.equal(projectLabelCalls.length, 0)
+  const response = await billingRoute.GET(new Request(`${base}?view=project-budget-labels&budgetWorkspace=${WORKSPACE_A}`), ctx)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await response.json(), { projects: [] })
+  assert.equal(projectLabelCalls.length, 1)
+  assert.deepEqual(projectLabelCalls[0].slice(1), [{ kind: 'workspace', id: WORKSPACE_A }, WORKSPACE_A])
+  assert.equal(viewCalls.length, ordinaryReads)
 })
 
 test('billingManagementPath and billingManagementRequest forward optional ?month=YYYY-MM', async t => {
