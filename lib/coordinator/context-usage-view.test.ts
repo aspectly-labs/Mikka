@@ -43,6 +43,8 @@ test('the panel never presents the figure as a measurement or a window share', (
 })
 
 const componentPath = resolveOfficialUiFile([
+  'features/bot-chat/bot-chat-context-usage.tsx',
+  // Remove the previous overlay paths when the official pin includes BotChat.
   'features/coordinator/coordinator-context-usage.tsx',
   'shared/coordinator-context-usage.tsx',
   'web/components/coordinator/coordinator-context-usage.tsx',
