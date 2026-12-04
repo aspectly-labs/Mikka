@@ -1504,7 +1504,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "8e80c8022027acf73eb7250e78b7b2ebc16701ae19360baae1e901e59aa57bb8"
+      "sourceHash": "6702bf1afb110c55efa7118bb7c8d31e092ccd89af62806233863f5cf294169f"
     },
     {
       "path": "/mikka/api/integrations/github/connect/intent",
