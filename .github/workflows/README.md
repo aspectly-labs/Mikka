@@ -102,10 +102,9 @@ exemption runs the candidate gates instead of accepting a draft-only skip.
 See [test ownership and CI cost](../../docs/ci/test-ownership.md) before
 adding or duplicating regression suites.
 
-The active iOS app lives in the private `mikka-hosted-ui` repository
-(`mobile-next/apps/mobile/`). Native iOS builds (`mobile-next-ios.yml`) and OTA
-updates (`mobile-next-update.yml`) are dispatched from `main` against a
-reviewed `mikka-hosted-ui` commit. Legacy 1.x `apps/mobile/**`,
+The [native iOS client](../../docs/design/mobile.md) lives in the private
+`mikka-hosted-ui` repository (`mobile-next/apps/mobile/`). Its build and OTA
+workflows are manually disabled during the current pause. Legacy 1.x `apps/mobile/**`,
 `mobile-update.yml`, `mobile-native.yml`, and `mobile-screenshots.yml` were
 deleted on 2026-11-25.
 
@@ -212,9 +211,11 @@ product regression. Main pushes and merge groups continue normal full coverage.
   their existing dispatch and authorization conditions. The unified
   protected Cloudflare publisher continues to own main image builds.
 
-## Production mobile releases
+## Native iOS release workflows during the pause
 
-- `mobile-next-ios.yml` (dispatch only, from main) builds the active iOS app from
+GitHub Actions has both native workflows manually disabled for the current phase. Their definitions and admission checks are retained for [resumption](../../docs/design/decisions/2026-12-04-1748-archive-native-ios.md).
+
+- `mobile-next-ios.yml` (dispatch only, from main) builds the iOS app from
   `mikka-hosted-ui` `mobile-next` at an exact `overlay_sha` that is already on its `main`, on the `xcode-27` runner (iOS 27 SDK), signs it
   manually with one persistent Apple Distribution identity (`APPLE_IOS_DISTRIBUTION_P12_BASE64`, `APPLE_IOS_DISTRIBUTION_P12_PASSWORD` in Infisical `prod:/platform`) imported into a temporary runner keychain, reuses or creates only the matching App Store provisioning profile through the existing App Store Connect API key (never creating or revoking certificates), and uploads
   it to TestFlight. It keeps no build artifact (this repository is public) and uses no EAS build; its runtime version
