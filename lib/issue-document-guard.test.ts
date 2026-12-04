@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test, { mock } from 'node:test'
 import * as Y from 'yjs'
-import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
+import { prosemirrorJSONToYDoc, yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
 import { issueDocuments, issues, issueVersions } from './db/schema'
-import { loadIssueDocument, upsertThreadMessage, readIssueThreads } from './task-comments/issue-document'
+import { serverIssueSchema } from './issue-editor-schema-snapshot'
 import { readIssueMetadata, withIssueMetadata } from './issue-metadata'
+import { addThread } from './rich-text/comments-model'
+import { readDocumentThreads } from './task-activity-wake'
+import '../scripts/server-test.mjs'
 
 // A fake transaction that records every write exchangeDocument attempts; no database is opened.
 const ISSUE = '6a1f6f4e-6d2c-4a3c-9a52-6a3f2f0d0c11'
@@ -90,17 +93,19 @@ test('valid issues.content with no issue_documents row still seeds and persists'
 })
 
 test('issue creation rejects content the editor schema cannot render', async () => {
+  state.writes = []
   const { createIssueForUserInTransaction } = await import('./issue-create')
   const created = await createIssueForUserInTransaction(tx as never, 'owner', { title: 'T', content: { type: 'doc', content: [{ type: 'mystery' }] }, status: 'todo', priority: 'normal' }, { kind: 'user', id: 'owner' } as never, { workspaceId: WORKSPACE })
   assert.equal(created, null)
-  assert.deepEqual(state.writes, ['issue_documents', 'issues.content'])
+  assert.deepEqual(state.writes, [])
 })
 
 function restoreFixture() {
   const original = paragraph('Current body')
   const historical = paragraph('Historical body')
-  const doc = loadIssueDocument(null, original)
-  upsertThreadMessage(doc, { threadId: 'thread', messageId: 'comment', author: 'Owner', body: 'Keep this comment', at: '2026-12-04T00:00:00Z' })
+  const doc = prosemirrorJSONToYDoc(serverIssueSchema(), original, 'default')
+  const at = '2026-12-04T00:00:00Z'
+  addThread(doc, { id: 'thread', author: 'Owner', authorUserId: 'owner', createdAt: at, messages: [{ author: 'Owner', authorUserId: 'owner', body: 'Keep this comment', at }] }, 'test')
   const encoded = Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
   doc.destroy()
   Object.assign(state, { revision: 4, content: original, stored: [{ state: encoded }], historical: [{ content: historical }], writes: [], versions: [], failVersion: false, wakeWrites: 0 })
@@ -121,10 +126,11 @@ test('description restore publishes the historical body and version together, pr
   assert.equal(state.wakeWrites, 0)
   assert.deepEqual(state.versions.map(({ revision, content, actorType, actorId }) => ({ revision, content, actorType, actorId })),
     [{ revision: 5, content: expected, actorType: 'user', actorId: 'owner' }])
-  const reopened = loadIssueDocument(state.stored[0]!.state, historical)
+  const reopened = new Y.Doc()
   try {
+    Y.applyUpdate(reopened, Buffer.from(state.stored[0]!.state, 'base64'))
     assert.deepEqual(yXmlFragmentToProsemirrorJSON(reopened.getXmlFragment('default')), historical)
-    assert.equal(readIssueThreads(reopened)[0]?.messages[0]?.body, 'Keep this comment')
+    assert.equal(readDocumentThreads(reopened)[0]?.messages[0]?.body, 'Keep this comment')
   } finally { reopened.destroy() }
   await assert.rejects(exchangeDocument({ id: ISSUE, restore }), /issueStale/)
   assert.equal(state.versions.length, 1)
