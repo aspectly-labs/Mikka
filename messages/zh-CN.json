@@ -2652,6 +2652,7 @@
       "autoApproveHint": "高置信事实直接写入。",
       "statusRemembered": "已记住",
       "addError": "添加记忆失败，内容已保留。",
+      "addUnconfirmed": "保存结果未确认",
       "shareToWorkspace": "共享记忆到工作区",
       "deleteFactNamed": "删除 {subject}",
       "manageFacts": "管理已记住的事实",
