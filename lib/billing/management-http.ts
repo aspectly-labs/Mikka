@@ -20,6 +20,11 @@ export async function billingManagementResponse(request: Request, scope: Billing
     if (scope.kind === 'organization') await requireEnterpriseOrganization(session.user.id, z.uuid().parse(scope.id), session.session.id)
     if (request.method === 'GET') {
       const query = new URL(request.url).searchParams
+      if (query.get('view') === 'project-budget-labels') {
+        const workspaceId = z.uuid().parse(query.get('budgetWorkspace'))
+        const { readBudgetProjectLabels } = await import('./budget-project-labels')
+        return json({ projects: await readBudgetProjectLabels(session.user, scope, workspaceId) })
+      }
       return json(await billingManagementView(
         session.user.id,
         scope,

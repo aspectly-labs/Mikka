@@ -4,7 +4,15 @@ import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
 
 export type { BudgetScope, BudgetPeriod, ResourceBudgetView } from './contract'
 import type { BudgetScope, ResourceBudgetView } from './contract'
+import type { BillingManagementView } from './management-contract'
 export type BillingAttribution = NonNullable<ReturnType<typeof hostedBillingScope.getStore>>
+
+export async function readBillingResourceTargets(query: Pick<Pool, 'query'>, workspaceId: string) {
+  const { rows } = await query.query<BillingManagementView['resourceTargets'][number]>(`
+    select id,kind,visibility,"ownerId" from resource_access_policies
+    where "workspaceId"=$1 and kind in ('project','thread') order by kind,id limit 200`, [workspaceId])
+  return rows
+}
 
 /** Same receipt ledger, including unknown-cost holds; no estimates are reported as settled charges. */
 export async function readResourceBudgets(query: Pick<Pool | PoolClient, 'query'>, workspaceIds: string[]): Promise<ResourceBudgetView[]> {
