@@ -92,6 +92,7 @@ const machineSizeSchema = z.enum(Object.keys(MACHINE_SIZES) as [MachineSize, ...
 /** Organize: applied to the thread each run starts, for the automation's creator. Threads have no folders or tags yet. */
 const runsOrganizeSchema = z.object({ pin: z.literal(true).optional() }).strict()
 const DISPATCH_ONLY = ['environmentId', 'singleThreadId', 'model', 'machineSize', 'runs'] as const
+export const MAX_AUTOMATION_EVENT_TRIGGERS = 20
 export const definitionSchema = z.object({
   title: z.string().trim().min(1).max(200), timezone: z.string().min(1).max(100), timing: timingSchema, task: taskSchema,
   /** What the automation is for, shown under its name. */
@@ -113,7 +114,7 @@ export const definitionSchema = z.object({
    * follow-up; 'existing_thread' sends every run to `singleThreadId`. */
   eachRun: z.enum(['new_task', 'same_task', 'existing_thread']).optional(),
   /** 满足任一条件就运行: event triggers beside the timing. Only an automation that hands a Bot a task has them. */
-  events: z.array(eventTriggerSchema).min(1).max(20).optional(),
+  events: z.array(eventTriggerSchema).min(1).max(MAX_AUTOMATION_EVENT_TRIGGERS).optional(),
   /** Webhook: the automation's own URL starts a run; requests within `batchMinutes` of the first go to one run. */
   webhook: z.object({ batchMinutes: z.number().int().min(0).max(60) }).strict().optional(),
   /** 运行后发到 Slack: each finished run is posted to this channel of the workspace's Slack, in the locale saved here. */

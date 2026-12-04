@@ -6503,6 +6503,7 @@
         "interval": "Every"
       },
       "effortDefault": "Model default",
+      "eventTriggerLimit": "Up to {count} event triggers per automation",
       "missing": {
         "title": "Add a name",
         "interval": "The interval must be between 1 minute and 1 year",
