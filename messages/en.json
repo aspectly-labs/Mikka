@@ -1323,7 +1323,7 @@
       "permanentDelete": "Delete permanently",
       "searchSecretsPlaceholder": "Search secret name or repository",
       "auditAllCategories": "All categories",
-      "labelsCount": "{count} labels",
+      "labelsCount": "{count, plural, one {# label} other {# labels}}",
       "addSecretAction": "Add secret",
       "addPersonalItem": "Add personal secret or login",
       "auditRange7d": "Past 7 days",
