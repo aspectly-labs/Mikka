@@ -45,6 +45,6 @@ export const POST = defineRoute(
     const transcript = parseAgentHistoryImport(json)
     if (!transcript) return Response.json({ error: 'invalidTranscript' }, { status: 400, headers })
     const imported = await importAgentHistoryForUser(user.id, workspace.id, transcript)
-    return Response.json(imported, { headers })
+    return Response.json({ status: 'ok', ...imported }, { headers })
   },
 )
