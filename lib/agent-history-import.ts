@@ -9,6 +9,7 @@ import { backlogTaskDraft } from '@/lib/task-create-form'
 import { createIssueForUserInTransaction } from '@/lib/issue-create'
 import { userActor } from '@/lib/activity-actor'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
+import { postgresText } from '@/lib/postgres-text'
 
 const PROVIDER_NAMES = {
   claude_code: 'Claude Code',
@@ -46,9 +47,15 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
   const mask = await secretMaskerFor({ workspaceId, ownerId: userId })
   transcript = {
     ...transcript,
-    title: transcript.title ? mask(transcript.title) : null,
-    projectPath: transcript.projectPath ? mask(transcript.projectPath) : null,
-    messages: transcript.messages.map(message => ({ ...message, text: mask(message.text) })),
+    sessionId: postgresText(transcript.sessionId),
+    title: transcript.title ? postgresText(mask(transcript.title)) : null,
+    projectPath: transcript.projectPath ? postgresText(mask(transcript.projectPath)) : null,
+    messages: transcript.messages.map(message => ({
+      ...message,
+      text: postgresText(mask(message.text)),
+      toolName: message.toolName ? postgresText(message.toolName) : message.toolName,
+      toolCallId: message.toolCallId ? postgresText(message.toolCallId) : message.toolCallId,
+    })),
   }
   const dispatchKey = `agent-history:${transcript.provider}:${transcript.sourceId}`
   const [existing] = await db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns)
