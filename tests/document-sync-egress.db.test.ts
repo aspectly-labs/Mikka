@@ -133,6 +133,22 @@ test('description restore commits the document and history together, and ordinar
     assert.deepEqual(await snapshot(), before)
     assert.deepEqual(await actAs(owner, () => listIssueVersions(id)), versionsBefore)
 
+    // Reject the history insert after both document rows have already been written.
+    await pool.query(`create function reject_restore_history_fixture() returns trigger language plpgsql as $$
+      begin raise exception 'injected restore history failure'; end;
+    $$`)
+    try {
+      await pool.query(`create trigger reject_restore_history_fixture before insert on issue_versions for each row
+        when (new.title = 'Restore description fixture') execute function reject_restore_history_fixture()`)
+      await assert.rejects(actAs(owner, () => exchangeDocument({ id, restore: expected })),
+        (error: unknown) => error instanceof Error && error.cause instanceof Error && error.cause.message === 'injected restore history failure')
+      assert.deepEqual(await snapshot(), before)
+      assert.deepEqual(await actAs(owner, () => listIssueVersions(id)), versionsBefore)
+    } finally {
+      await pool.query('drop trigger if exists reject_restore_history_fixture on issue_versions')
+      await pool.query('drop function reject_restore_history_fixture()')
+    }
+
     const restored = await actAs(owner, () => exchangeDocument({ id, vector: encode(Y.encodeStateVector(client)), restore: expected }))
     assert.ok(restored.restored?.issue)
     const committed = restored.restored.issue

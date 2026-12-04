@@ -13,7 +13,7 @@ const WORKSPACE = '6a1f6f4e-6d2c-4a3c-9a52-6a3f2f0d0c22'
 const HISTORY = '6a1f6f4e-6d2c-4a3c-9a52-6a3f2f0d0c33'
 const paragraph = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] })
 const state = { content: {} as unknown, stored: [] as { state: string }[], writes: [] as string[], revision: 4,
-  historical: [] as { content: unknown }[], versions: [] as Record<string, unknown>[], failVersion: false }
+  historical: [] as { content: unknown }[], versions: [] as Record<string, unknown>[], failVersion: false, wakeWrites: 0 }
 const rows = (table: unknown) => table === issues ? [{ id: ISSUE, userId: 'owner', workspaceId: WORKSPACE, scopeVersion: 1,
   content: state.content, scope: 'personal', linearSyncPolicy: 'disabled', linearSyncBlocked: true, revision: state.revision,
   title: 'Current title', status: 'todo', priority: 'normal' }] : table === issueDocuments ? state.stored : table === issueVersions ? state.historical : []
@@ -71,7 +71,7 @@ mock.module(new URL('./issue-numbering.ts', import.meta.url).href, { namedExport
 mock.module(new URL('./task-workspace.ts', import.meta.url).href, { namedExports: { requireTaskWorkspace: async () => { throw new Error('not reached') } } })
 mock.module(new URL('./task-resource-registration.ts', import.meta.url).href, { namedExports: { registerTaskResourceAccess: async () => { throw new Error('not reached') } } })
 mock.module(new URL('./task-identifier-server.ts', import.meta.url).href, { namedExports: { issueView: (issue: unknown) => issue, syncWorkspaceTaskPrefix: () => { throw new Error('not reached') } } })
-mock.module(new URL('./task-activity-wake-store.ts', import.meta.url).href, { namedExports: { recordTaskActivityWakes: async () => {} } })
+mock.module(new URL('./task-activity-wake-store.ts', import.meta.url).href, { namedExports: { recordTaskActivityWakes: async () => { state.wakeWrites++ } } })
 const exchangeDocument: typeof import('../app/actions/collaboration').exchangeDocument = async input => (await import('../app/actions/collaboration')).exchangeDocument(input)
 
 // What a client without the read-only guard sends: an empty document as the seed.
@@ -88,9 +88,10 @@ test('invalid issues.content with no issue_documents row: a seed is refused and 
 })
 
 test('valid issues.content with no issue_documents row still seeds and persists', async () => {
-  state.content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok' }] }] }; state.stored = []; state.writes = []
+  state.content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok' }] }] }; state.stored = []; state.writes = []; state.wakeWrites = 0
   await exchangeDocument({ id: ISSUE, seed: emptySeed() })
   assert.deepEqual(state.writes, ['issue_documents', 'issues.content'])
+  assert.equal(state.wakeWrites, 1)
 })
 
 test('issue creation rejects content the editor schema cannot render', async () => {
@@ -107,7 +108,7 @@ function restoreFixture() {
   upsertThreadMessage(doc, { threadId: 'thread', messageId: 'comment', author: 'Owner', body: 'Keep this comment', at: '2026-12-04T00:00:00Z' })
   const encoded = Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
   doc.destroy()
-  Object.assign(state, { revision: 4, content: original, stored: [{ state: encoded }], historical: [{ content: historical }], writes: [], versions: [], failVersion: false })
+  Object.assign(state, { revision: 4, content: original, stored: [{ state: encoded }], historical: [{ content: historical }], writes: [], versions: [], failVersion: false, wakeWrites: 0 })
   const restore = { versionId: HISTORY, revision: 4, documentVersion: createHash('md5').update(encoded).digest('hex') }
   return { original, historical, encoded, restore }
 }
@@ -122,6 +123,7 @@ test('description restore publishes the historical body and version together, pr
   assert.equal(result.restored?.versionId, HISTORY)
   assert.equal(result.restored?.issue.revision, 5)
   assert.equal(result.restored?.issue.title, 'Current title')
+  assert.equal(state.wakeWrites, 0)
   assert.deepEqual(state.versions.map(({ revision, content, actorType, actorId }) => ({ revision, content, actorType, actorId })),
     [{ revision: 5, content: expected, actorType: 'user', actorId: 'owner' }])
   const reopened = loadIssueDocument(state.stored[0]!.state, historical)
