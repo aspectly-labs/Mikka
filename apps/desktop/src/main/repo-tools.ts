@@ -185,12 +185,11 @@ export async function openRepoEditor(path: unknown, editorId: unknown, deps: Rep
   return { status: opened ? 'ok' : 'failed' }
 }
 
-async function terminalCommand(root: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<{ command: string; args: readonly string[]; cwd?: string; windowsHide?: boolean } | null> {
+async function terminalCommand(root: string, platform: Platform, env: NodeJS.ProcessEnv): Promise<{ command: string; args: readonly string[]; cwd?: string } | null> {
   if (platform === 'darwin') return { command: 'open', args: ['-a', 'Terminal', root] }
   if (platform === 'win32') {
     const [terminal] = await pathExecutables(['wt'], env, platform)
-    if (terminal) return { command: terminal, args: ['-d', root] }
-    return { command: 'powershell.exe', args: [], cwd: root, windowsHide: false }
+    return terminal ? { command: terminal, args: ['-d', root] } : null
   }
   const candidates: readonly { command: string; args: (path: string) => readonly string[]; cwd?: boolean }[] = [
     { command: 'gnome-terminal', args: path => [`--working-directory=${path}`] },
@@ -213,9 +212,6 @@ export async function openRepoTerminal(path: unknown, deps: RepoToolDeps = {}): 
   const currentPlatform = deps.platform ?? process.platform
   const target = await terminalCommand(resolved.root, currentPlatform, deps.env ?? process.env)
   if (!target) return { status: 'unavailable' }
-  const opened = await openProcess(deps.spawn ?? spawn, target.command, target.args, {
-    ...(target.cwd ? { cwd: target.cwd } : {}),
-    ...(target.windowsHide === false ? { windowsHide: false } : {}),
-  })
+  const opened = await openProcess(deps.spawn ?? spawn, target.command, target.args, target.cwd ? { cwd: target.cwd } : {})
   return { status: opened ? 'ok' : 'failed' }
 }

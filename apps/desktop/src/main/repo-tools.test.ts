@@ -108,11 +108,17 @@ test('openRepoTerminal uses a fixed terminal invocation and reports unavailable 
   } finally { await clean(); await rm(bin, { recursive: true, force: true }) }
 })
 
-test('openRepoTerminal on Windows uses a terminal process with the repository as OS cwd, never cmd text', async () => {
+test('openRepoTerminal on Windows uses only a resolved Windows Terminal executable', async () => {
   const { root, clean } = await fixtureRepo()
+  const bin = await mkdtemp(join(tmpdir(), 'mikka-windows-terminal-bin-'))
+  const terminal = join(bin, 'wt.exe')
+  await writeFile(terminal, '')
+  await chmod(terminal, 0o755)
   const calls: unknown[] = []
+  const spawnLike = spawnRecording(calls)
   try {
-    assert.deepEqual(await openRepoTerminal(root, { platform: 'win32', env: { PATH: '' }, spawn: spawnRecording(calls) }), { status: 'ok' })
-    assert.deepEqual(calls[0], ['powershell.exe', [], { cwd: root, detached: true, stdio: 'ignore', windowsHide: false }])
-  } finally { await clean() }
+    assert.deepEqual(await openRepoTerminal(root, { platform: 'win32', env: { PATH: bin }, spawn: spawnLike }), { status: 'ok' })
+    assert.deepEqual(calls[0], [terminal, ['-d', root], { detached: true, stdio: 'ignore', windowsHide: true }])
+    assert.deepEqual(await openRepoTerminal(root, { platform: 'win32', env: { PATH: '' }, spawn: spawnLike }), { status: 'unavailable' })
+  } finally { await clean(); await rm(bin, { recursive: true, force: true }) }
 })
