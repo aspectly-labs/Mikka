@@ -34,7 +34,7 @@ function pullRequest(base, head) {
 }
 
 test('Web, Electron and shared changes pass from a branch behind the release freeze', t => {
-  const { root, git, write, commit, base } = repository(t)
+  const { root, git, write, commit } = repository(t)
   git('switch', '-c', 'web-change')
   write('apps/frontend/src/headless.ts', 'web renderer\n')
   write('apps/desktop/src/window.ts', 'desktop window\n')
