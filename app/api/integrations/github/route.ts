@@ -24,13 +24,16 @@ export const GET = defineRoute(
       if (result.userId !== viewerId) throw new GitHubAccessError('authRequired', 401)
       const connection = await githubConnection(viewerId)
       const cloud = await useCloudGitHub(viewerId)
+      const personalConnectionAccountId = cloud || !connection ? null
+        : connection.githubAccountId === result.githubAccountId ? connection.githubAccountId : undefined
       return Response.json({ viewerId, configured: true, connected: true, ...(cloud ? { source: 'cloud' } : {}),
         githubAccountId: result.githubAccountId, login: cloud ? null : connection?.githubLogin ?? null,
+        personalConnectionAccountId,
         installed: result.installations.length > 0, repositories: result.repositories }, { headers })
     } catch (error) {
       if (error instanceof CloudServiceError) return Response.json({ ...(viewerId ? { viewerId } : {}), error: error.code }, { status: cloudErrorStatus(error.code), headers })
       if (error instanceof GitHubAccessError) {
-        if (viewerId && (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured')) return Response.json({ viewerId, configured: error.code !== 'githubNotConfigured' && await githubConnectConfigured(), connected: false, installed: false, repositories: [] }, { headers })
+        if (viewerId && (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured')) return Response.json({ viewerId, configured: error.code !== 'githubNotConfigured' && await githubConnectConfigured(), connected: false, personalConnectionAccountId: null, installed: false, repositories: [] }, { headers })
         return Response.json({ ...(viewerId ? { viewerId } : {}), error: error.code }, { status: error.status, headers })
       }
       return Response.json({ ...(viewerId ? { viewerId } : {}), error: 'githubUnavailable' }, { status: 502, headers })
@@ -38,7 +41,7 @@ export const GET = defineRoute(
   },
 )
 
-/** Removes only this user's Plugins → GitHub connection; the GitHub sign-in stays. */
+/** Compatibility for shipped clients. The current UI confirms the account at /github/connection. */
 const DELETEBody = defineRoute(
   {
     route: '/api/integrations/github',

@@ -1495,7 +1495,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "ef150f7025d3e27f406e828e36d2d6b1b034b44133e0a9705e918a9c5826a926"
+      "sourceHash": "c9d75e14b36b9c80c0c2bc1906c8ec515319cd9da7c87b4b5cf1214586c3d284"
     },
     {
       "path": "/mikka/api/integrations/github/connect",
@@ -1524,6 +1524,15 @@
         "POST"
       ],
       "sourceHash": "8ffb445b944a26c3336d0a19785f0b5f0a38c8fdf2e1f7290ca38bdaaaaa4cbc"
+    },
+    {
+      "path": "/mikka/api/integrations/github/connection",
+      "template": "/api/integrations/github/connection",
+      "source": "app/api/integrations/github/connection/route.ts",
+      "methods": [
+        "DELETE"
+      ],
+      "sourceHash": "33afde15b1abd8d4e5f19eedd5a5f92b2d2e83a20b98ac92a1b80581a7c578cc"
     },
     {
       "path": "/mikka/api/integrations/github/install",

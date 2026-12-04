@@ -591,6 +591,8 @@
       "madeDefault": "{account} 已设为默认",
       "githubLinkFailed": "GitHub 授权没有完成，账号未关联。",
       "githubDisconnectFailed": "无法断开 GitHub",
+      "githubDisconnectConsequence": "通过 GitHub 登录获得的访问权限将保留。",
+      "githubPersonalDisconnected": "已移除 GitHub 个人连接。",
       "slack": "Slack",
       "toolsHeading": "工具",
       "githubNotConfigured": "未配置",
