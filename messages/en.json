@@ -2388,7 +2388,7 @@
       "loading": "Checking…",
       "notConnected": "Not connected",
       "openTelegram": "Open Telegram",
-      "disconnectConfirm": "Disconnect Telegram and delete this chat's unconfirmed draft?",
+      "disconnectConfirm": "Unconfirmed task drafts from Telegram will be deleted.",
       "notConfigured": "Not set up",
       "connected": "Connected",
       "linkTitle": "Finish linking"
