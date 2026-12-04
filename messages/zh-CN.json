@@ -4774,6 +4774,7 @@
     "authRequired": "需要先登录",
     "issueTitleInvalid": "请检查新任务标题。",
     "workspaceAccessDenied": "没有管理此工作区的权限，或成员资格已被停用。",
+    "workspaceTaskLabelsAccessDenied": "你没有查看这些标签的权限。",
     "billingCheckoutPending": "上一笔结账仍在对账，请稍后回到计费页继续同一笔购买。",
     "tokenNotFound": "令牌不存在或已被撤销。",
     "inboxInvalid": "请检查请求并选择未来时间。",
