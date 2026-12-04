@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
+import { DESKTOP_RPC_VERSION, decode, encode } from '../../lib/desktop-rpc/wire'
 import { test, expect, register, registerInTeam, rail, browserClientHeaders, watchRuntime, app, BASE_PATH, seedTask, openIssueFromSearch } from './fixtures'
 
 async function createTeam(page: Page, name: string, identifier: string) {
@@ -48,6 +49,14 @@ async function showAllTasks(page: Page) {
 }
 function boardCard(page: Page, title: string) {
   return page.getByRole('region', { name: '任务看板', exact: true }).getByRole('group', { name: title, exact: true })
+}
+
+async function readMemberSession(page: Page) {
+  const response = await page.request.get(app('/api/auth/get-session?disableCookieCache=true'))
+  expect(response.ok()).toBe(true)
+  const identity = await response.json() as { user?: { id: string }; session?: { id: string } }
+  expect(Boolean(identity.user?.id && identity.session?.id), 'the member has an established authenticated session').toBe(true)
+  return { userId: identity.user?.id, sessionId: identity.session?.id }
 }
 
 test('公开团队创建、搜索、编辑、负责人保护、任务归属和项目多团队关联', async ({ page }) => {
@@ -124,7 +133,7 @@ test('公开团队创建、搜索、编辑、负责人保护、任务归属和�
   await expect(page.getByText('工程团队 · 主责', { exact: true })).toBeVisible()
 })
 
-test('公开范围限于工作区，未加入团队可访问，停用成员后撤销访问', async ({ page, browser, baseURL }) => {
+test('停用及恢复工作区成员时，同一浏览器会话撤销并恢复原任务', async ({ page, browser, baseURL }) => {
   test.setTimeout(180000)
   await registerInTeam(page, '/settings/teams')
   await createTeam(page, '共享团队', 'SHARED')
@@ -151,6 +160,37 @@ test('公开范围限于工作区，未加入团队可访问，停用成员后�
   try {
     const member = await memberContext.newPage()
     await register(member, invitePath, email)
+    const personalResponse = await member.request.get(app('/api/workspace'))
+    expect(personalResponse.ok()).toBe(true)
+    const personalWorkspace = (await personalResponse.json()).workspace
+    expect(personalWorkspace.kind).toBe('personal')
+    expect(personalWorkspace.id).not.toBe(workspaceId)
+    const otherWorkspaceTitle = `另一个工作区的任务 ${randomUUID()}`
+    // Record a task through the authenticated fixture account's own workspace.
+    // No bot is assigned or invoked for this setup.
+    const sentinel = await member.request.post(app('/api/rpc'), {
+      headers: { origin: new URL(member.url()).origin, 'x-mikka-rpc': '1' },
+      data: {
+        version: DESKTOP_RPC_VERSION,
+        action: 'issues.saveIssue',
+        args: encode([{
+          workspaceId: personalWorkspace.id,
+          title: otherWorkspaceTitle,
+          content: { type: 'doc', content: [{ type: 'paragraph' }] },
+          status: 'todo', priority: 'normal',
+        }]),
+      },
+    })
+    expect(sentinel.ok()).toBe(true)
+    const created = await sentinel.json()
+    expect(created.ok).toBe(true)
+    const result = decode(created.result) as { issue?: { id: string } }
+    expect(Boolean(result.issue?.id), 'the personal-workspace task is recorded').toBe(true)
+    await member.goto(app('/'))
+    await showAllTasks(member)
+    await expect(boardCard(member, otherWorkspaceTitle)).toBeVisible()
+    await member.goto(app(invitePath))
+
     await member.getByRole('button', { name: '接受邀请并加入', exact: true }).click()
     await expect(member).toHaveURL(/\/settings\/members\?workspace=/)
     expect(new URL(member.url()).searchParams.get('workspace')).toBe(workspaceId)
@@ -168,6 +208,18 @@ test('公开范围限于工作区，未加入团队可访问，停用成员后�
     await showAllTasks(member)
     await expect(boardCard(member, publicTitle)).toBeVisible()
     await expect(member.getByText(privateTitle, { exact: true })).toHaveCount(0)
+    await expect(boardCard(member, otherWorkspaceTitle)).toHaveCount(0)
+    await boardCard(member, publicTitle).click()
+    const taskTitle = member.getByLabel('任务标题', { exact: true })
+    await expect(taskTitle).toHaveValue(publicTitle)
+    await expect(member).toHaveURL(url => Boolean(url.searchParams.get('issue')))
+    const taskUrl = new URL(member.url())
+    const taskId = taskUrl.searchParams.get('issue')
+    expect(taskId).toMatch(/^[a-f0-9-]{36}$/)
+    taskUrl.searchParams.set('workspace', workspaceId)
+    const originalSession = await readMemberSession(member)
+    await member.getByRole('button', { name: '关闭任务详情', exact: true }).click()
+
     await page.goto(app(`/settings/members?workspace=${workspaceId}`))
     const membership = page.getByRole('row').filter({ hasText: email })
     await membership.getByRole('button', { name: /^管理 / }).click()
@@ -179,6 +231,24 @@ test('公开范围限于工作区，未加入团队可访问，停用成员后�
     await expect(member.getByText(publicTitle, { exact: true })).toHaveCount(0)
     await member.goto(app(`/settings/teams?workspace=${workspaceId}`))
     await expect(member.getByRole('alert').filter({ hasText: '成员资格已被停用' })).toBeVisible()
+
+    await membership.getByRole('button', { name: /^管理 / }).click()
+    await page.getByRole('menuitem', { name: '恢复成员', exact: true }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: '确认更新', exact: true }).click()
+    await expect(page.getByRole('alertdialog')).not.toBeVisible()
+
+    // Return through the actual scoped task address in the original browser page.
+    await member.goto(taskUrl.href)
+    await expect(member).toHaveURL(url => url.searchParams.get('workspace') === workspaceId && url.searchParams.get('issue') === taskId)
+    await expect(taskTitle).toHaveValue(publicTitle)
+    const restoredSession = await readMemberSession(member)
+    expect(restoredSession.userId === originalSession.userId && restoredSession.sessionId === originalSession.sessionId,
+      'reactivating membership preserves the original authentication session').toBe(true)
+    await member.getByRole('button', { name: '关闭任务详情', exact: true }).click()
+    await showAllTasks(member)
+    await expect(boardCard(member, publicTitle)).toBeVisible()
+    await expect(boardCard(member, otherWorkspaceTitle)).toHaveCount(0)
+    await expect(member.getByText(privateTitle, { exact: true })).toHaveCount(0)
   } finally {
     await memberContext.close()
     expect(runtime).toEqual([])
