@@ -11817,7 +11817,9 @@
       "whenContinued": "Sends when the thread continues",
       "sendNow": "Send now",
       "delete": "Delete",
-      "deleteTitle": "Delete queued message?"
+      "deleteTitle": "Delete queued message?",
+      "returnToComposer": "Return to composer",
+      "recoveredMessage": "Recovered queued message"
     },
     "paused": {
       "label": "Paused on usage limit",
