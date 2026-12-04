@@ -29,16 +29,11 @@ const tx = {
     return { onConflictDoUpdate: async () => { state.stored = [{ state: value.state }]; state.writes.push('issue_documents') } }
   } }),
   update: () => ({ set: (value: { content: unknown; revision?: number }) => ({ where: () => {
-    const apply = async () => {
-      state.content = value.content
-      if (value.revision !== undefined) state.revision = value.revision
-      state.writes.push('issues.content')
-      return rows(issues)
-    }
-    return {
-      returning: apply,
-      then: (resolve: (value: ReturnType<typeof rows>) => unknown, reject: (error: unknown) => unknown) => apply().then(resolve, reject),
-    }
+    state.content = value.content
+    if (value.revision !== undefined) state.revision = value.revision
+    state.writes.push('issues.content')
+    const result = Promise.resolve(rows(issues))
+    return Object.assign(result, { returning: () => result })
   } }) }),
 }
 mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { db: { transaction: async (fn: (t: typeof tx) => unknown) => {

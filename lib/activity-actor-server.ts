@@ -10,10 +10,10 @@ import { runAgentName } from './run-bot-name'
 type Executor = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 /** Record run provenance only while its immutable task, agent, and workspace binding is verified. */
-export async function issueVersionActor(tx: Executor, userId: string, issueId: string, workspaceId: string) {
+export async function issueVersionActor(tx: Executor, userId: string, issueId: string, workspaceId: string | null) {
   const actor = activityActor(userId)
   if (!actor.sourceRunId) return actor
-  if (actor.actorType !== 'agent' || !actor.actorId) throw new ActionFailureError('workspaceAccessDenied')
+  if (actor.actorType !== 'agent' || !actor.actorId || !workspaceId) throw new ActionFailureError('workspaceAccessDenied')
   const [source] = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(
     eq(agentRuns.id, actor.sourceRunId), eq(agentRuns.userId, userId), eq(agentRuns.issueId, issueId),
     eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.agentId, actor.actorId),
