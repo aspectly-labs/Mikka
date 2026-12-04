@@ -7,14 +7,14 @@ const audit = code => auditMotion('components/example.tsx', code)
 test('a raw duration fails and names the token that replaces it', () => {
   const [problem] = audit('<div className="transition-opacity duration-150" />')
   assert.equal(problem.rule, 'motion/raw-duration')
-  assert.match(problem.message, /--motion-fast/)
-  assert.match(audit('<div className="duration-200" />')[0].message, /--motion-base/)
-  assert.match(audit('<div className="duration-300" />')[0].message, /--motion-slow/)
+  assert.match(problem.message, /duration-fast/)
+  assert.match(audit('<div className="duration-200" />')[0].message, /duration-base/)
+  assert.match(audit('<div className="duration-300" />')[0].message, /duration-slow/)
 })
 
 test('the token form passes', () => {
-  for (const token of ['--motion-fast', '--motion-base', '--motion-slow']) {
-    assert.deepEqual(audit(`<div className="transition-opacity duration-(${token})" />`), [])
+  for (const utility of ['duration-fast', 'duration-base', 'duration-slow', 'duration-slower']) {
+    assert.deepEqual(audit(`<div className="transition-opacity ${utility}" />`), [])
   }
 })
 
@@ -23,7 +23,9 @@ test('duration-0 is not motion: a swipe that follows the finger stays instant', 
 })
 
 test('an arbitrary duration fails too', () => {
-  assert.equal(audit('<div className="duration-[0.35s]" />').length, 1)
+  const [problem] = audit('<div className="duration-[0.35s]" />')
+  assert.equal(problem.rule, 'motion/raw-duration')
+  assert.match(problem.message, /duration-slower/)
 })
 
 test('motion-exempt with a reason, on the line or the two above it', () => {
