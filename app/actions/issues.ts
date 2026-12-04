@@ -220,8 +220,11 @@ async function readIssueSnapshot(workspaceId?: string, known?: string, previous?
   }
   const candidateSelect = {
     id: issues.id, ownerId: issues.userId, issuedIdentifier: issues.issuedIdentifier, ownerName: users.name, ownerImage: users.image,
-    title: issues.title, content: issueAttrsContent.as('content'), checklistTotal: issueChecklistTotal.as('checklistTotal'),
+    // The list decodes only attrs. Its metadata projection can omit the document type.
+    title: issues.title, content: sql<JSONContent>`${issueAttrsContent} - 'type'`.as('content'), checklistTotal: issueChecklistTotal.as('checklistTotal'),
     checklistChecked: issueChecklistChecked.as('checklistChecked'), status: issues.status, stateId: listStateId.as('stateId'),
+    canSteer: resourceAccessPredicate(userId, issues.workspaceId, 'task', issues.id, 'canSteer').as('canSteer'),
+    canDelete: sql<boolean>`(${issues.userId} = ${userId} and ${resourceAccessPredicate(userId, issues.workspaceId, 'task', issues.id, 'canManageAccess')})`.as('canDelete'),
     priority: issues.priority, scope: issues.scope, revision: issues.revision, createdAt: issues.createdAt, updatedAt: issues.updatedAt,
   }
   const notDeleted = sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`
