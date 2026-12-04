@@ -4731,7 +4731,6 @@
     "artifactContentEmpty": "标题和内容不能为空。",
     "artifactContentTooLarge": "Artifact 内容过大，无法保存。",
     "artifactVersionConflict": "该 Artifact 已有更新版本，请先刷新查看最新内容后再保存。",
-    "workspace_version_conflict": "提交历史已更新，请重试。",
     "billingNoSubscription": "工作区还没有订阅。",
     "apiKeyNotFound": "这个 API Key 已不存在。",
     "apiKeySharingRetired": "个人连接和工作区连接分开添加，密钥不能在两者之间移动。请在工作区连接中添加。",

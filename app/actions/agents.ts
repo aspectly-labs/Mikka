@@ -5,6 +5,7 @@ import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { desktopHumanSessionId } from '@/lib/desktop-rpc/session'
+import { RpcConflictError } from '@/lib/desktop-rpc/conflict'
 import { deploymentSwitch } from '@/lib/deployment-switches'
 import { withFreshSession } from '@/lib/fresh-session'
 
@@ -1560,7 +1561,7 @@ export async function getThreadGitHistory(issueId: string | null, runId: string,
         { ...(input?.cursor ? { cursor: input.cursor } : {}), limit: input?.limit ?? 20 })).value
     } catch (error) {
       if (input?.cursor && error instanceof CodingWorkspaceError && error.code === 'workspace_version_conflict') {
-        throw new ActionFailureError(error.code, undefined, undefined, { cause: error })
+        throw new RpcConflictError(error.code, error)
       }
       throw error
     }

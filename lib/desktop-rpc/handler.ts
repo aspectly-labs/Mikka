@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { noteLogRpcAction } from '../request-log'
 import { decode, encode, DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION, UPDATE_REQUIRED } from './wire'
 import { desktopSameOriginRequest } from '../desktop-auth'
+import { RpcConflictError } from './conflict'
 
 export type DesktopAction = { args: z.ZodType; invoke: (args: never[]) => Promise<unknown> }
 export type DesktopActions = Readonly<Record<string, DesktopAction>>
@@ -90,6 +91,7 @@ export async function dispatchRpc<Session>(options: RpcDispatchOptions<Session>,
         const result = await action.invoke(validated.data as never[])
         return Response.json({ version: input.version, ok: true, result: encode(result) }, { headers: { ...noStore, Vary: vary } })
       } catch (error) {
+        if (error instanceof RpcConflictError) return failure(409, error.code, input.version)
         const response = options.error?.(error) ?? { status: 500, code: 'desktop_rpc_failed' }
         return failure(response.status, response.code, input.version)
       }

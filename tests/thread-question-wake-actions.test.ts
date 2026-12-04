@@ -6,7 +6,10 @@ import type { SQL } from 'drizzle-orm'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { workspaceMembers } from '../lib/db/workspace-schema'
 import { ActionFailureError } from '../lib/action-error'
-import { actionErrorStatus } from '../lib/action-status'
+import { RpcConflictError } from '../lib/desktop-rpc/conflict'
+import { createDesktopRpc } from '../lib/desktop-rpc/handler'
+import { desktopActionSchemas } from '../lib/desktop-rpc/schemas'
+import { createBrowserRpc } from '../lib/browser-rpc/handler'
 import { FactoryError } from '../lib/factory/contract'
 import { threadQuestionView } from '../lib/issue-threads'
 
@@ -141,12 +144,39 @@ test('thread Git history exposes only an older cursor conflict as a typed action
   const conflict = new CodingWorkspaceError('workspace_version_conflict')
   gitHistoryFailure = conflict
   await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD, { cursor: 'fixture-old-head:20' }), error =>
-    error instanceof ActionFailureError && error.code === conflict.code && error.cause === conflict
-    && actionErrorStatus(error.code) === 409)
+    error instanceof RpcConflictError && error.code === conflict.code && error.cause === conflict)
   await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD), error => error === conflict)
   const unexpected = new Error('fixture transport failure')
   gitHistoryFailure = unexpected
   await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD, { cursor: 'fixture-old-head:20' }), error => error === unexpected)
+})
+
+test('browser and desktop RPC answer the scoped Git history conflict with 409 and its public code', async () => {
+  const name = 'agents.getThreadGitHistory'
+  const routeOptions = {
+    scope: async (_owner: string, work: () => Promise<Response>) => work(),
+    actions: { [name]: {
+      args: desktopActionSchemas[name],
+      invoke: ([issueId, runId, input]: never[]) => actions.getThreadGitHistory(issueId, runId, input),
+    } },
+    error: () => ({ status: 500, code: 'desktop_rpc_failed' }),
+  }
+  const origin = 'https://app.example'
+  const request = (path: string, headers: Record<string, string>) => new Request(`${origin}/mikka/api/${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ version: 1, action: name, args: [ISSUE, CHILD, { cursor: 'fixture-old-head:20' }] }),
+  })
+  const bearer = 'A'.repeat(32)
+  const desktop = createDesktopRpc({ ...routeOptions, authenticate: async headers => headers.get('authorization') === `Bearer ${bearer}` ? OWNER : null })
+  const browser = createBrowserRpc({ ...routeOptions, trustedBaseURL: origin, authenticate: async headers => headers.get('cookie') === 'session=fixture' ? OWNER : null })
+  gitHistoryFailure = new CodingWorkspaceError('workspace_version_conflict')
+  const desktopResponse = await desktop(request('desktop/rpc', { authorization: `Bearer ${bearer}` }))
+  const browserResponse = await browser(request('rpc', { origin, 'x-mikka-rpc': '1', cookie: 'session=fixture' }))
+  for (const [response, vary] of [[desktopResponse, 'Authorization'], [browserResponse, 'Cookie']] as const) {
+    assert.equal(response.status, 409)
+    assert.equal(response.headers.get('vary'), vary)
+    assert.deepEqual(await response.json(), { version: 1, ok: false, error: { code: 'workspace_version_conflict' } })
+  }
 })
 
 test('Owner Retry sends the observed generation to the same-child wake service without replaying a message', async () => {

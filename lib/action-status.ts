@@ -10,7 +10,6 @@ export const ACTION_ERROR_STATUS: Partial<Record<ActionErrorCode, number>> = {
   authRequired: 401,
   accessChangeConfirmationRequired: 409,
   artifactVersionConflict: 409,
-  workspace_version_conflict: 409,
 }
 
 export function actionErrorStatus(code: ActionErrorCode): number {

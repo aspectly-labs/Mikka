@@ -114,7 +114,6 @@ export const ACTION_ERROR_CODES = [
   'artifactContentEmpty',
   'artifactContentTooLarge',
   'artifactVersionConflict',
-  'workspace_version_conflict',
   'suggestionNotFound',
   'inboxNotFound',
   'inboxInvalid',
