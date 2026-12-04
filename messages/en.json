@@ -278,7 +278,7 @@
       },
       "issue-states": {
         "title": "Task states and labels",
-        "nav": "Issue states and labels"
+        "nav": "Task states & labels"
       },
       "shortcuts": {
         "keywords": "hotkeys keybindings dictation terminal",
@@ -484,7 +484,7 @@
       "copied": "Copied",
       "icon": "Logo",
       "iconHint": "Shown in the workspace switcher.",
-      "unavailable": "No API for this yet",
+      "unavailable": "Not available yet",
       "transferring": "Transferring…",
       "changeIcon": "Change",
       "loading": "Loading workspace",
@@ -555,7 +555,7 @@
       "accessDescription": "Device scope and Agent execution permissions.",
       "schedulingSlotsDescription": "{active} active of {max} max concurrent runs",
       "typeServer": "Server",
-      "pageSubtitle": "Run Mikka on your own devices",
+      "pageSubtitle": "Devices running Mikka",
       "editRepositoryButton": "Edit",
       "sessionEnrolled": "Desktop enrollment",
       "typeLaptop": "Laptop",
@@ -826,7 +826,7 @@
       "unnamed": "Passkey",
       "save": "Save",
       "github": "GitHub",
-      "pageSubtitle": "How you confirm your identity when signing in",
+      "pageSubtitle": "Sign-in verification",
       "passwordPromptLabel": "Account password",
       "githubHint": "Sign in with your GitHub account",
       "deviceSingle": "Device-bound",
@@ -860,7 +860,7 @@
       "enableTwoFactorTitle": "Enable two-step verification",
       "passwordPromptPlaceholder": "Enter current password",
       "errorTwoFactorRequired": "Complete two-step verification for this sign-in before managing passkeys.",
-      "signInSubtitle": "Ways to sign in to this account",
+      "signInSubtitle": "Sign-in methods for this account",
       "totpCodeLabel": "6-digit code or recovery code",
       "authenticatorOnHint": "Authenticator app configured",
       "emailCodeSent": "Code sent to {email}",
@@ -1439,7 +1439,7 @@
       "useTheme": "Use",
       "hidden": "Hidden files",
       "diffViewHint": "How code changes show in a thread",
-      "unavailable": "No API for this yet",
+      "unavailable": "Not available yet",
       "saveFailed": "Could not save the setting.",
       "theme_softPurple": "Soft purple",
       "fill": "Background",
@@ -1541,7 +1541,7 @@
       "dailyThreadsHeading": "Daily new threads",
       "timelineLoadFailed": "Failed to load activity timeline.",
       "timelineEmpty": "No activity records match the current filter.",
-      "subtitle": "What Mikka got done for this workspace",
+      "subtitle": "Workspace activity log",
       "filterBotLabel": "Filter Bot",
       "timelineHeading": "Personal actions and reminders",
       "pendingAnalyticsHeading": "Contribution and review analytics",
@@ -1652,7 +1652,7 @@
       "either": "Either happens",
       "command": "Title instructions",
       "saved": "Title instructions saved",
-      "unavailable": "No API for this yet",
+      "unavailable": "Not available yet",
       "triggersHint": "Titles you set by hand are kept",
       "parallel": "Parallel subagents",
       "subagents": "Subagents",
@@ -2061,7 +2061,7 @@
       "dndStartLabel": "Start time",
       "category_briefing_hint": "Summary of workspace updates and open items",
       "day_thu": "Thu",
-      "pageSubtitle": "How Mikka alerts you when a thread finishes or needs you",
+      "pageSubtitle": "Alerts when threads finish or need input",
       "day_sun": "Sun"
     },
     "issuePrefix": {
@@ -2920,7 +2920,7 @@
     "identityPage": {
       "title": "Identity & access",
       "ssoTitle": "Single sign-on and domains",
-      "unboundTitle": "Bind this workspace to an organization first",
+      "unboundTitle": "No organization linked",
       "unboundNote": "Single sign-on, domain verification and SCIM are set on the organization.",
       "openOrganization": "Open organization"
     }
@@ -4779,7 +4779,7 @@
     "memberNotRegistered": "This account cannot be added. Make sure it is registered and is not your own.",
     "timeZoneInvalid": "That time zone is not valid.",
     "inviteExpired": "This invitation is no longer valid. Ask an admin for a new link.",
-    "generic": "Something went wrong. Please try again.",
+    "generic": "Action failed. Please try again.",
     "decisionUnavailable": "You can no longer answer this question.",
     "deviceSaveFailed": "The save failed. Please try again.",
     "projectVisibilityChanged": "The default visibility for this project changed. Review the current setting and try again.",
@@ -5374,7 +5374,7 @@
       "bots": "Bots",
       "device": "Machine",
       "expand": "Bigger window",
-      "startWorkPrompt": "Start work on task {task} \"{title}\" (issue {id}): {context}.",
+      "startWorkPrompt": "Start work on task {task} \"{title}\" (task {id}): {context}.",
       "createAndDispatch": "Create and dispatch",
       "noAssignee": "No assignee",
       "intent": "Action",
@@ -5438,7 +5438,7 @@
       "modelUnavailable": "No default model can run",
       "bot": "Bot to hand it to",
       "noDueDate": "No due date",
-      "startWorkPromptWithNote": "Start work on task {task} \"{title}\" (issue {id}): {context}. {note}",
+      "startWorkPromptWithNote": "Start work on task {task} \"{title}\" (task {id}): {context}. {note}",
       "workspaceUnconfirmed": "Couldn't confirm the workspace, so nothing was created. Your text is kept.",
       "cloud": "Mikka Cloud",
       "loadingPlacement": "Checking run settings…",
@@ -5793,7 +5793,6 @@
     "theConnectionWasInterruptedRefreshToSee": "The connection was interrupted. Refresh to see saved content.",
     "ThisPartCannotBeDisplayedThe": ". This part cannot be displayed; the rest is preserved.",
     "you": "You",
-    "text": "”.",
     "needsModelNoModels": "No preferred models yet",
     "zoomOut": "Zoom out",
     "requestFailedPleaseTryAgain": "Request failed. Please try again.",
@@ -5807,7 +5806,6 @@
     "reloadWorkspace": "Reload workspace",
     "invalidMessageIDPleaseAskANew": "Invalid message ID. Please ask a new question.",
     "waitingForAResponse": "Waiting for a response",
-    "noImageFoundForundefined": "No image found for “",
     "needsMachineAuto": "Schedule runs on this computer",
     "rejected": "Rejected",
     "breakDownAProject": "Break down a project",
@@ -5995,7 +5993,8 @@
     "activeAgentsGroupNotFound": "Group not found or you are not a member.",
     "diagramStreaming": "The diagram is being written; the preview appears when it is done.",
     "diagramFailed": "The diagram can't be drawn right now; its source is kept below.",
-    "diagramRendering": "Drawing the diagram…"
+    "diagramRendering": "Drawing the diagram…",
+    "noImageFound": "No image found for “{query}”."
   },
   "RunErrors": {
     "run_subscription_expired": {
@@ -6533,7 +6532,7 @@
         "title": "Linear events",
         "teamsError": "Could not load your Linear teams",
         "item": "Linear event {number}",
-        "runWhenPlaceholder": "Condition (optional): e.g. \"the title mentions billing\""
+        "runWhenPlaceholder": "e.g. \"title mentions billing\""
       },
       "takeOverBody": "It will run as you, with your access and your Bots, and report to you. {name} is no longer its creator. Runs that have not started are cancelled.",
       "concurrent": "At most at once",
@@ -6576,7 +6575,7 @@
       },
       "saved": "Saved",
       "slack": {
-        "runWhenPlaceholder": "Condition (optional): e.g. \"the message asks about a deploy\"",
+        "runWhenPlaceholder": "e.g. \"asks about deploy status\"",
         "channel": "Channel",
         "authors": "Authors (optional, comma-separated Slack IDs)",
         "noChannels": "Mikka's Slack app cannot see any channels yet. Add it to a channel first",
@@ -6596,7 +6595,7 @@
       },
       "promptPlaceholder": "What should it do?",
       "github": {
-        "runWhenPlaceholder": "Optional: one sentence on when to run, like “the change touches billing”",
+        "runWhenPlaceholder": "Condition, e.g. \"change touches billing\"",
         "remove": "Remove this event",
         "authorsError": "Could not load PR authors",
         "branches": "Branches (optional)",
@@ -6608,7 +6607,7 @@
         "item": "GitHub event {number}",
         "labels": "Labels (optional)",
         "add": "Add GitHub event",
-        "noRepositories": "No GitHub repository is installed in this workspace",
+        "noRepositories": "No GitHub repositories connected",
         "authorProjectsError": "Could not load projects",
         "title": "GitHub events"
       },
@@ -7257,7 +7256,7 @@
     },
     "mute": "Mute",
     "searchMembers": "Search members",
-    "removeDialogDescription": "{name} will no longer be able to access, edit, or comment on this task. Saved content and versions are kept, and they can be added again at any time.",
+    "removeDialogDescription": "{name} will lose access to this task. Existing content is kept.",
     "roleChangeFailed": "The role could not be changed.",
     "footer": {
       "member": "Only admins can invite members and change access. Contact a workspace admin if you need to make a change.",
@@ -8114,7 +8113,7 @@
     "linked": "Linked this chat to {issue}: {title}",
     "connect": "Connect Telegram from Mikka Settings → Integrations, then open the link here.",
     "linkedUnavailable": "The linked task is no longer available.",
-    "linkUsage": "Use /link MIK-12, /link ALEX-12 or /link <issue UUID>.",
+    "linkUsage": "Use /link MIK-12, /link ALEX-12 or /link <task UUID>.",
     "linkedChat": "This chat is linked to a task. Use /status, /unlink, or /new <title>.",
     "pairConflict": "This Telegram account is already connected to another Mikka account.",
     "status": {
@@ -8128,7 +8127,7 @@
       "todo": "Todo"
     },
     "pairInvalid": "That link has expired or was already used. Generate a fresh one in Mikka Settings → Integrations.",
-    "ambiguous": "That task number is ambiguous. Use its full issue UUID.",
+    "ambiguous": "That task number is ambiguous. Use its full task UUID.",
     "coordinatorMessageRequired": "Send a text message to the Orchestrator.",
     "textDetailsRequired": "Send text details, or use /confirm to create without a description.",
     "unknownCommand": "I did not recognize that command. Send /help for the list.",
@@ -8139,7 +8138,7 @@
     "coordinatorUnavailable": "The Orchestrator is not available right now. Try again shortly.",
     "coordinatorMessageTooLong": "That message is too long. Shorten it and try again.",
     "finishDraft": "Finish or discard the current draft before linking a task.",
-    "help": "Mikka Telegram commands:\n/new <title> — start a task draft\nWhile a draft is open, send details, then /confirm to create it in Backlog\nSend other messages to the Orchestrator; replies return here\n/cancel — discard the draft\n/issues — list recent tasks\n/link ORV-123 or /link <issue UUID> — link this chat to a task\n/status — show the linked task\n/unlink — clear the link",
+    "help": "Mikka Telegram commands:\n/new <title> — start a task draft\nWhile a draft is open, send details, then /confirm to create it in Backlog\nSend other messages to the Orchestrator; replies return here\n/cancel — discard the draft\n/issues — list recent tasks\n/link ORV-123 or /link <task UUID> — link this chat to a task\n/status — show the linked task\n/unlink — clear the link",
     "taskUnavailable": "That task was not found or is not available to this account.",
     "notLinked": "This chat is not linked to a task. Use /link ORV-123.",
     "titleRequired": "Use /new followed by a title up to 200 characters.",
@@ -8264,7 +8263,7 @@
     "search": "Search pull requests",
     "eitherOfStates": "either of {count} states",
     "anyTime": "Any time",
-    "noLinkedTask": "No linked task.",
+    "noLinkedTask": "No linked task",
     "loadedPartial": "{count, plural, one {# pull request loaded · more available} other {# pull requests loaded · more available}}",
     "mergeAnyway": "Merge anyway, {count} failing",
     "copyError": "Could not copy. Try again.",
@@ -9087,7 +9086,7 @@
       "common": "Common",
       "related": "Related",
       "terminals": "Terminals",
-      "crew": "Crew"
+      "crew": "Subthreads"
     },
     "toolKinds": {
       "failed": "{failed} failed",
@@ -9348,9 +9347,9 @@
       "someone": "someone",
       "timelineComments": "Comments",
       "relatedRemoved": "unlinked a related task",
-      "addedSubtask": "added sub-issue {code}",
+      "addedSubtask": "added subtask {code}",
       "timelineEarlierUnknown": "Show earlier",
-      "addedSubtaskCode": "added sub-issue {code}",
+      "addedSubtaskCode": "added subtask {code}",
       "dueDateRemoved": "removed the due date",
       "removedParent": "removed the parent",
       "shortcut": "⌘ / Ctrl + Enter to send",
@@ -9650,7 +9649,7 @@
       "taskTitleLabel": "Task title",
       "createChildTitle": "Create subtask",
       "estimateLabel": "Estimate points (0–100)",
-      "deleting": "Deleting...",
+      "deleting": "Deleting…",
       "taskTitleRequired": "Task title is required",
       "taskTitlePlaceholder": "Short summary of this task"
     },
@@ -9709,13 +9708,13 @@
     "saveCurrentFirst": "Finish saving the current changes first.",
     "deletedTitle": "This task was deleted",
     "descriptionRestored": "Description restored and saved as a new version",
-    "membersDialogDescription": "Manage who can access and edit this task.",
+    "membersDialogDescription": "Manage task access",
     "propertiesRelations": "Properties and relations",
     "restoreTask": "Restore task",
     "unfavorited": "Removed from favorites",
     "taskRestored": "Task restored",
     "undo": "Undo",
-    "operationFailed": "Something went wrong. Please try again.",
+    "operationFailed": "Action failed. Please try again.",
     "autosaveHint": "Title, description, and properties are saved automatically",
     "restoreFailed": "Could not restore the task.",
     "backToWorkspace": "Back to workspace",
@@ -10521,7 +10520,7 @@
     "joinTeam": "Join team",
     "accessibleToAll": "Accessible to all workspace members",
     "leaveTeamEllipsis": "Leave team…",
-    "identifierDescription": "Used to identify issues from this team (e.g. ENG-123)",
+    "identifierDescription": "Used to identify tasks from this team (e.g. ENG-123)",
     "saveChanges": "Save changes",
     "joined": "Joined",
     "createTeam": "Create team",
@@ -10814,7 +10813,7 @@
   "HostedTasks": {
     "steps": "Steps",
     "noTasks": "No tasks",
-    "emptyDoneText": "Finished tasks land here.",
+    "emptyDoneText": "Finished tasks land here",
     "open": "Open task",
     "happened": "Latest",
     "noTask": "No task open",
@@ -10870,7 +10869,7 @@
       "title": "Workspace",
       "time": "About 1 min",
       "heading": "Set up your workspace",
-      "personalHeading": "Welcome to Mikka",
+      "personalHeading": "Set up your personal workspace",
       "personalText": "Confirm your name and workspace name to get started.",
       "text": "Set your name and your workspace name and address.",
       "readOnlyHint": "Managed by workspace admins."
@@ -11037,7 +11036,7 @@
     "failed": "Automation \"{title}\" did not run: {reason}",
     "statusFailed": "Failed",
     "succeeded": "Automation \"{title}\" ran: {task}",
-    "failedUnknown": "Something went wrong; see the run history in Mikka",
+    "failedUnknown": "Automation failed; check the run history in Mikka",
     "statusSucceeded": "Succeeded",
     "footer": "{automation} · Mikka"
   },
@@ -11185,7 +11184,7 @@
       "noApiKeys": "No API keys added",
       "defaultAgent": "Default Agent",
       "defaultAgentHint": "Pre-selected for new tasks and threads",
-      "defaultHarness": "Default agent",
+      "defaultHarness": "Default Agent",
       "defaultHarnessHint": "Agent for new tasks and threads",
       "defaultModel": "Default model",
       "defaultModelHint": "Default model and reasoning for the selected agent",
@@ -11275,7 +11274,7 @@
       "offNote": "Nothing new is learnt from your connected apps. What is here stays.",
       "editing": "Enter to save · Esc to cancel",
       "search": "Search memories",
-      "screenEmpty": "Nothing here yet",
+      "screenEmpty": "No memories yet",
       "all": "All",
       "edited": "You corrected it",
       "closeSearch": "Close search"
@@ -11553,7 +11552,7 @@
       "noTask": "No task",
       "folders": "By task",
       "count": "{count, plural, one {# item} other {# items}}",
-      "noMatch": "No task matches “{query}”.",
+      "noMatch": "No task matches “{query}”",
       "sub": "Documents, pages, pull requests and screenshots the Bots and Agents handed over in tasks, by task."
     },
     "category": {
@@ -11942,13 +11941,13 @@
       "unapproved": "Not approved",
       "copyFiles": "Copied files ({count})",
       "edit": "Edit in settings",
-      "botNote": "New threads of this Bot run in this environment."
+      "botNote": "New threads this Bot dispatches run in this environment."
     },
     "menu": {
       "search": "Search tabs",
       "common": "Open",
       "related": "Related",
-      "crew": "Crew",
+      "crew": "Subthreads",
       "terminals": "Terminals",
       "allThreads": "All threads",
       "openPanel": "Open right column",
@@ -12240,7 +12239,7 @@
   },
   "CreateWorkspace": {
     "title": "Create a shared workspace",
-    "subtitle": "Invite people to share threads, tasks and Bots",
+    "subtitle": "Shared threads, tasks, and Bots",
     "submit": "Create workspace",
     "joinableTitle": "You can join",
     "joinableHint": "Your email domain is verified by these organizations",
