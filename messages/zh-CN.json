@@ -11835,6 +11835,8 @@
     "skills": "技能",
     "pasted": "粘贴的文本 · {lines, plural, other {# 行}}",
     "pastedFile": "粘贴的文本",
+    "pastedReadFailed": "读取失败",
+    "pastedUnavailable": "不可读取",
     "expand": "展开粘贴的文本",
     "removePasted": "移除粘贴的文本",
     "remove": "移除 {name}",
