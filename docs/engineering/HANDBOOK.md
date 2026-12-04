@@ -126,7 +126,7 @@ Every recurring defect class maps to one executable primitive layer (full path m
 
 - **Three-step breaking API changes (`packages/protocol/src/version.ts`):**
   1. Ship readers accepting both old and new shapes and sending the next `HOSTED_API_VERSION`; retain old keys on servers and add an immutable old-caller regression test.
-  2. Release compatible readers for the active installed clients (Electron, CLI, and daemon) from that reader commit or a descendant and record each immutable release receipt. Verify the existing contract for already released iOS installations with the immutable old-caller regression.
+  2. Release compatible readers for the active installed clients (Electron, CLI, and daemon) from that reader commit or a descendant and record each immutable release receipt. Verify the wire contract for already released iOS installations with immutable old-caller fixtures in server-side protocol tests.
   3. Remove the old shape and raise `HOSTED_API_FLOOR` in a later PR only after the retained clients' compatibility is accounted for. An explicit product decision is required to retire support for an installed archived client. Clients below the new floor receive HTTP `426` `update_required` while `/api/version` stays readable.
 - **Expand-backfill-contract migrations:** Generate timestamps with `pnpm migration:new MIGRATION_NAME` under `drizzle/` (`YYYYMMDDHHMMSS_<name>.sql`), add tables/columns and compatible code first, backfill, and contract in a separate later PR with a reviewed `-- migrate: contract #<issue> <evidence>` header (`scripts/check-migrations.mjs`). Executed SQL files are immutable forever.
 
