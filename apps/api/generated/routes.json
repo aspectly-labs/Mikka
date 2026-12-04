@@ -76,7 +76,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "cbe1cdca601140338729ebd845244bc5ed37111e1efadb0d09ff1a2c4d0d1e7c"
+      "sourceHash": "abb54b62e082ac67131ff03c76fc7905ceaa4bb9486267d349f75d05c66be3cf"
     },
     {
       "path": "/mikka/api/agent/images",
