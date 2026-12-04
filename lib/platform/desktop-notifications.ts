@@ -28,7 +28,13 @@ export interface DesktopRunUpdate {
  * current 线程完成 switch for a completion, then asks the Decisions API whether
  * each eligible candidate raises a system notification (desktopNotifyQuestions).
  */
-export function desktopRunUpdate(previous: Map<string, DesktopRun['status']> | null, runs: readonly DesktopRun[], stamp = Date.now(), finished = false): DesktopRunUpdate {
+export function desktopRunUpdate(
+  previous: Map<string, DesktopRun['status']> | null,
+  runs: readonly DesktopRun[],
+  stamp = Date.now(),
+  finished = false,
+  workspaceId?: string,
+): DesktopRunUpdate {
   const badge = runs.filter(run => run.status === 'waiting_input').length
   const next = new Map(runs.map(run => [run.issueId, run.status]))
   if (previous === null) return { badge, notifications: [], next }
@@ -47,7 +53,7 @@ export function desktopRunUpdate(previous: Map<string, DesktopRun['status']> | n
       title: run.issueTitle,
       body: run.agentName,
       // The thread that changed, beside its task (R-82).
-      href: workspaceLink({ issue: run.issueId, thread: run.runId }),
+      href: workspaceLink({ issue: run.issueId, thread: run.runId }, workspaceId),
     })
   }
   return { badge, notifications, next }

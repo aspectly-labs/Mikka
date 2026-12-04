@@ -39,6 +39,21 @@ test('entering 等你 and failing raise one notification each', () => {
   ])
 })
 
+test('a notification link preserves the workspace where its run was read', () => {
+  const workspaceId = '42100000-0000-4000-8000-000000000009'
+  const previous = new Map<string, DesktopRun['status']>([['issue-1', 'running']])
+  const runs = [run({ status: 'failed' })]
+  const scoped = desktopRunUpdate(previous, runs, 1_000, true, workspaceId)
+  const legacy = desktopRunUpdate(previous, runs, 1_000, true)
+  const destination = new URL(scoped.notifications[0].href, 'https://mikka.example')
+
+  assert.equal(destination.searchParams.get('workspace'), workspaceId)
+  assert.equal(destination.searchParams.get('issue'), 'issue-1')
+  assert.equal(destination.searchParams.get('thread'), 'run-issue-1')
+  assert.equal(scoped.notifications[0].id, legacy.notifications[0].id)
+  assert.equal(legacy.notifications[0].href, '/?issue=issue-1&thread=run-issue-1')
+})
+
 test('an unchanged poll stays silent', () => {
   const previous = new Map<string, DesktopRun['status']>([['a', 'waiting_input'], ['b', 'failed']])
   const update = desktopRunUpdate(previous, [
