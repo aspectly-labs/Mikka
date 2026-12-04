@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import yaml from 'js-yaml'
 import {
   formatStepSummary,
   formatUpdateMessage,
@@ -35,12 +34,6 @@ const POLICY = { version: 1, autoProduction: false, mobileProduction: false, pro
 const WORKFLOW_URL = new URL('../../.github/workflows/mobile-next-update.yml', import.meta.url)
 const HELPER_PATH = new URL('./mobile-next-update.mjs', import.meta.url).pathname
 const workflowText = readFileSync(WORKFLOW_URL, 'utf8')
-const jobGuard = yaml.load(workflowText).jobs.update.if
-function workflowAllows(github, inputs, historical = false) {
-  const guard = historical ? jobGuard.replace(/^false && /, '') : jobGuard
-  return new Function('github', 'inputs', 'contains', 'fromJSON', `return ${guard}`)(
-    github, inputs, (list, item) => list.includes(item), JSON.parse)
-}
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
 
 const RUNTIME_CONST = ['MIKKA_NEXT', 'RUNTIME_VERSION'].join('_')
@@ -498,7 +491,9 @@ test('mobile-next-update.yml enforces fail-closed repo/main guard, pinned action
   assert.ok(workflowText.includes('runs-on: ubuntu-24.04'))
   assert.ok(workflowText.includes('EAS_CHANNEL: next'))
 
-  assert.match(jobGuard, /^false && /, 'the archived job must never dispatch')
+  const guardMatch = /if:\s*>-\n\s+([^\n]+)/.exec(workflowText)
+  assert.ok(guardMatch, 'job must declare an explicit repository + main guard')
+  const allowed = github => new Function('github', 'inputs', 'contains', 'fromJSON', `return ${guardMatch[1]}`)(github, {}, () => false, JSON.parse)
   for (const [repository, repository_owner_id, repository_id, ref, expected] of [
     ['aspectly-labs/Mikka', '359279274', '1427517699', 'refs/heads/main', true],
     ['alexj11324/Mikka', '183887963', '1427517699', 'refs/heads/main', true],
@@ -508,9 +503,11 @@ test('mobile-next-update.yml enforces fail-closed repo/main guard, pinned action
     ['foreign/Mikka', '359279274', '1427517699', 'refs/heads/main', false],
     ['aspectly-labs/Mikka', '359279274', '9999999999', 'refs/heads/main', false],
   ]) {
-    const github = { repository, repository_owner_id, repository_id, ref }
-    assert.equal(workflowAllows(github, { phase: 'stage' }, true), expected)
-    assert.equal(workflowAllows(github, { phase: 'stage' }), false)
+    assert.equal(
+      allowed({ repository, repository_owner_id, repository_id, ref }),
+      expected,
+      `${repository}:${repository_owner_id}:${repository_id}:${ref}`,
+    )
   }
 
   assert.ok(!workflowText.includes('--channel production'), 'workflow must never target production channel')
@@ -719,20 +716,20 @@ test('a promoter promotion republishes only an update group a promoter staged fr
   ]) await assert.rejects(verifiedStage(stageFixture(change)), code, JSON.stringify(change))
 })
 
-test('the archive disables all phases and preserves the historical promotion guards', t => {
+test('workflow phases: staging never reaches users, publish and promote are promoter-only, promote republishes the staged group', t => {
+  const guard = /if:\s*>-\n\s+([^\n]+)\n\s+([^\n]+)/.exec(workflowText)
+  const allowed = (github, inputs) => new Function('github', 'inputs', 'contains', 'fromJSON', `return ${guard[1]} ${guard[2]}`)(
+    github, inputs, (list, item) => list.includes(item), JSON.parse)
   const github = { repository: 'aspectly-labs/Mikka', repository_owner_id: '359279274', repository_id: '1427517699', ref: 'refs/heads/main' }
   const outsider = { actor_id: '7', actor: 'outsider', triggering_actor: 'outsider' }
   const devin = { actor_id: '158243242', actor: 'devin-ai-integration[bot]', triggering_actor: 'devin-ai-integration[bot]' }
-  for (const phase of ['', 'stage', 'publish', 'promote']) {
-    assert.equal(workflowAllows({ ...github, ...devin }, { phase }), false, phase)
-  }
-  const historicallyAllowed = (actor, phase) => workflowAllows({ ...github, ...actor }, { phase }, true)
-  assert.equal(historicallyAllowed(outsider, 'stage'), true)
+  // Staging stays open to repository writers; publish and promote start only for a promoter, before any secret.
+  assert.equal(allowed({ ...github, ...outsider }, { phase: 'stage' }), true)
   for (const phase of ['publish', 'promote']) {
-    assert.equal(historicallyAllowed(outsider, phase), false)
-    assert.equal(historicallyAllowed({ ...devin, triggering_actor: 'outsider' }, phase), false, 're-run by a non-promoter')
-    assert.equal(historicallyAllowed(devin, phase), true)
-    assert.equal(historicallyAllowed({ actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }, phase), true)
+    assert.equal(allowed({ ...github, ...outsider }, { phase }), false)
+    assert.equal(allowed({ ...github, ...devin, triggering_actor: 'outsider' }, { phase }), false, 're-run by a non-promoter')
+    assert.equal(allowed({ ...github, ...devin }, { phase }), true)
+    assert.equal(allowed({ ...github, actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }, { phase }), true)
   }
   assert.ok(workflowText.includes("MOBILE_OTA_PHASE: ${{ inputs.phase || 'stage' }}"), 'a dispatch without a phase only stages')
 

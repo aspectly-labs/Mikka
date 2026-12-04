@@ -83,7 +83,7 @@ precedence.
 - **Bug, failing test, or production incident**: `incident` for active outages/degradations, then `diagnosing-bugs` (tight red→green feedback loop, root cause, failing regression before fix).
 - **Testing & local-first CI**: [`.agents/skills/local-first`](../../.agents/skills/local-first/SKILL.md) for Nx-affected selection and isolated verification, `tdd` for test-first work, `test-audit` ([Mikka usage](test-audit/README.md), [test-ownership guide](../../docs/ci/test-ownership.md)) for test authoring or deduplication, and `mikka-browser-qa` + `agent-browser` for source-pinned official renderer checks.
 - **Completion proof**: `verification-before-completion` before claiming any fix or task done. Read actual command/API output and exit status, verify each requirement, and report remaining gaps.
-- **Native iOS** ([archived](../../docs/design/mobile.md)). Expo and SwiftUI skills are historical references for Mikka.
+- **Native iOS** ([paused this phase](../../docs/design/mobile.md)). Resume using the retained Expo and SwiftUI guidance when iOS development resumes.
 - **Cloudflare Workers, Durable Objects & Wrangler**: `cloudflare-workers-best-practices`, `cloudflare-durable-objects`, and `wrangler`.
 - **PostgreSQL, Neon & performance**: `db-review` for schema, index, query, and zero-downtime migration review; `neon-postgres` for Neon pooled/direct connections, branching, and Drizzle search; `postgresql-table-design` for PG-specific types, constraints, and JSONB indexing; `perf` for latency, N+1, caching, and profiling.
 - **Security & billing**: `security` for trust boundaries, auth, injection, and SSRF reviews; `stripe-best-practices` for Stripe billing, checkout, webhooks, and sandbox setup.
@@ -95,7 +95,7 @@ precedence.
 | --- | --- | --- | --- |
 | **Product framing** | `product-design` | `domain-modeling`, `codebase-design` | Real API Allowed-Claims (`P-14`) and `docs/design/glossary.md` win |
 | **UI provenance, UX & action audit** | `mikka-zero-base-ui-review`, `mikka-ux-quality-audit` | `mikka-action-coverage`, `mikka-competitor-redteam-gate`, `frontend-design` (+ private `.hosted-ui/.agents/skills/*`) | Top-product reference (`2026-11-27-1409`) and `mikka-hosted-ui/docs/design/` win |
-| **Native iOS** | [Archived](../../docs/design/mobile.md) | — | Read the archive for scope |
+| **Native iOS** | [Paused this phase](../../docs/design/mobile.md) | — | See the pause scope |
 | **Browser QA & testing** | `mikka-browser-qa` + `test-audit` | `agent-browser`, `tdd`, `.agents/skills/local-first` | Pin exact public + hosted SHAs; no repo-wide browser E2E CI gate (`2026-11-27-1100`) |
 | **PR & code review** | `deep-review` + `merge-risk` | `code-review`, `verification-before-completion` | Merge only through `@Mergifyio queue` (`2026-11-29-1700`); verify claims against live diff and test output |
 | **Debugging, perf & incidents** | `diagnosing-bugs` (incidents: `incident` → `diagnosing-bugs`) | `perf` | Reproduce red→green first; convert outages into Stage 1–5 gates per `docs/engineering/HANDBOOK.md` Stage 6 |

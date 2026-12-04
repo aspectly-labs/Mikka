@@ -5,11 +5,6 @@ candidate="$PWD"
 trusted="$(mktemp -d)"
 trap 'rm -rf "$trusted"' EXIT
 unset CI_POLICY_FALLBACK
-# Use the current main freeze even when a PR still points to an older policy base.
-if [[ "${GITHUB_EVENT_NAME:-}" == pull_request || "${GITHUB_EVENT_NAME:-}" == merge_group ]]; then
-  git show origin/main:scripts/ci/archived-surfaces.mjs > "$trusted/archived-surfaces.mjs"
-  CI_CANDIDATE_ROOT="$candidate" node "$trusted/archived-surfaces.mjs"
-fi
 # Use the base of a PR (including forks); main push uses its previous version.
 # Read event fields as data, never shell interpolation from a PR title/ref.
 trusted_sha="$(node --input-type=module -e '

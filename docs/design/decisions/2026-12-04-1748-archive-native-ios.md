@@ -1,20 +1,20 @@
-# Archive native iOS
+# Pause native iOS for the current phase
 
 - **Status:** Accepted
 - **Date:** 2026-12-04
 - **Decision owner:** Alex
 
-Native iOS is archived. Frontend development and acceptance focus on Web and Electron, including their narrow layouts. Allocate new UI work to those active clients.
+Native iOS development is paused for the current phase. The roadmap retains future iOS work. Frontend development and acceptance focus on Web and Electron, including their narrow layouts.
 
-## Source and delivery
+## During the pause
 
-- Preserve the native client and prior acceptance evidence for historical reference. Treat native client source and dedicated native release tooling as read-only archived scope.
-- The public merge selector reads the archive path check from current `main` and rejects candidate edits, additions, moves and deletions on its listed paths. Hosted UI enforces its owned native paths at its own merge gate.
-- Halt new native sign, build and OTA publishing jobs. Retain historical workflows and access to existing released artifacts.
-- Continue Web and Electron maintenance of shared backend logic, presentation contracts, locales and tokens. The `/api/mobile` namespace includes active Web and Electron callers. Evaluate those shared changes against the active clients.
+- Mark iOS-only work `paused` and leave it out of Agent work and current acceptance checklists.
+- Keep source, tests, prior acceptance evidence, release workflows and access to already published artifacts available.
+- Keep the native validation, build and OTA GitHub Actions workflows manually disabled for this phase.
+- Continue to maintain shared backend logic, presentation contracts, locales and tokens for Web and Electron. The `/api/mobile` namespace has active callers in both frontends.
 
-## Work intake
+## Resume native work
 
-Route iOS-only requests to the archive and mark their work items `archived`. Remove native tasks from active acceptance checklists. Keep archived handoffs and earlier decisions as history. An explicit new product decision is required to reopen native iOS development.
+When the roadmap returns to iOS, resume the retained work items and enable the existing native workflows. Revalidate the existing build and release requirements before publishing a new version.
 
-See the [native client archive](../mobile.md) and [build source of truth](../../operations/build-source-of-truth.md).
+See the [native client reference](../mobile.md) and [build source of truth](../../operations/build-source-of-truth.md).
