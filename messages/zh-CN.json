@@ -6503,6 +6503,7 @@
         "interval": "每隔"
       },
       "effortDefault": "按模型默认",
+      "eventTriggerLimit": "每个自动化最多 {count} 个事件触发条件",
       "missing": {
         "title": "需填写名称",
         "interval": "间隔要在 1 分钟到 1 年之间",
