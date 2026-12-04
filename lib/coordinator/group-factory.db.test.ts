@@ -91,7 +91,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     }
     const first=await scope('create')
     const response=await delegateGroupTask(client,first,adapters)
-    assert.match(response.text,/Factory/);assert.match(response.text,/\[Task\][\s\S]*\[Thread\]/)
+    assert.match(response.text,/Factory/);assert.match(response.text,/\[任务\][\s\S]*\[线程\]/)
     assert.deepEqual(await delegateGroupTask(client,first,adapters),response)
     assert.equal(dispatches,1)
     assert.equal((await trace(first.messageId)).events.filter(event=>event.type==='delegate' && event.outcome==='succeeded').length,1,'a receipt replay must not count another delegation')
@@ -185,6 +185,7 @@ test('localized task, producer thread and artifact links use the application nav
     assert.equal(links[1].searchParams.get('thread'),runId);assert.equal(links[2].searchParams.get('thread'),runId)
     assert.equal(links[3].searchParams.get('artifact'),artifactId)
     assert.match(text,locale==='en'?/Task completed:/:/任务已完成/)
+    assert.match(text,locale==='en'?/\[Task\][\s\S]*\[Thread\]/:/\[任务\][\s\S]*\[线程\]/)
     if(locale==='en')assert.doesNotMatch(text,/[\u3400-\u9fff]/)
     for(const reason of ['repositoryRequired','noDevice','task_tool_disabled','execution_unavailable']) {
       const remedy=groupExecutionRemedy(reason,locale)
