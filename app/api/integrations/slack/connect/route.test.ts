@@ -14,6 +14,7 @@ const handoff = 'h'.repeat(43)
 const oauth = 'o'.repeat(43)
 let viewer: string | null
 let workspaceAccess: boolean
+let providerRejectsCode: boolean
 let jar: Map<string, string>
 let states: Map<string, 'handoff' | 'oauth'>
 let exchanges: number
@@ -64,6 +65,7 @@ stub('../../../../../lib/slack/install-provider.ts', {
   redeemSlackCode: async (_platform: unknown, code: string) => {
     assert.equal(code, 'fixture-code')
     exchanges += 1
+    if (providerRejectsCode) throw new Error('Fixture provider refused the code')
     return { fixture: true }
   },
 })
@@ -77,6 +79,7 @@ before(async () => {
 beforeEach(() => {
   viewer = installer
   workspaceAccess = true
+  providerRejectsCode = false
   jar = new Map()
   states = new Map([[handoff, 'handoff']])
   exchanges = 0
@@ -140,6 +143,14 @@ test('keeps cancelled and failed installs in scoped Settings without contacting 
     assert.equal(dest(await finish(outcome)), settingsPath('connections', outcome))
   }
   assert.equal(exchanges, 0)
+  assert.deepEqual(accepted, [])
+})
+
+test('returns a provider redemption failure to the original Settings panel without accepting an installation', async () => {
+  providerRejectsCode = true
+  await start('integrations')
+  assert.equal(dest(await finish('connected')), settingsPath('integrations', 'failed'))
+  assert.equal(exchanges, 1)
   assert.deepEqual(accepted, [])
 })
 
