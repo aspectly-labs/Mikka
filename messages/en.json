@@ -2591,7 +2591,7 @@
       "lazyRepositoriesEmpty": "Cloned when a thread needs one",
       "scopeLabel": "Who can use it",
       "scopeChangeUnconfirmed": "Sharing change not confirmed",
-      "scopeAccessNeedsRefresh": "Sharing changed. Refresh to update access.",
+      "scopeAccessNeedsRefresh": "Sharing changed. Check access again.",
       "scopeCheckAgain": "Check again",
       "pendingTag": "Coming soon"
     },
