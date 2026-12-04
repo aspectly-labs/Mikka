@@ -120,11 +120,14 @@ Keep the actual deployment failures and recovery results in [#3133](https://gith
 
 Selection compares the actual Deploy-step start and completion times. Run
 creation and start timestamps include concurrency waiting and do not establish
-writer order. A completed step is older only when it ended strictly before the
-selected writer began; equal, overlapping, missing or invalid intervals stop
-selection. Every remaining completed run stays eligible, including reruns of
-older runs. A proven pre-write failure sets no baseline. The original archive,
-provenance and provider readback requirements still apply independently.
+writer order. Once selection authenticates a writer, it can exclude a completed
+first attempt whose GitHub update time is verified to precede that writer's
+Deploy step. Reruns and entries with missing, invalid, equal or later update
+times still require job evidence. Among eligible Deploy steps, a step is older
+only when it ended strictly before the selected writer began. Equal, overlapping,
+missing or invalid intervals stop selection. A proven pre-write failure sets no
+baseline. The original archive, provenance and provider readback requirements
+still apply independently.
 
 ## Production activation
 
