@@ -2,6 +2,8 @@
 
 **Current architectural decision (Alex, 2026-11-13): GitHub Actions builds from public Mikka; Cloudflare deploys the verified artifacts.** The repository containing a source file is not necessarily the CI trigger repository, and the CI provider is not the source of truth. This page supersedes conflicting *instructions* in historical notes, but does not rewrite release evidence.
 
+**Native iOS is archived.** Native build, signing, TestFlight upload and OTA jobs skip before a runner starts. See the [archive decision](../design/decisions/2026-12-04-1748-archive-native-ios.md).
+
 ## One supported product architecture
 
 | Responsibility | Owner | Boundary |
@@ -374,7 +376,7 @@ One reviewed file, private `mikka-cloud`
 | Field | Meaning |
 | --- | --- |
 | `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
-| `mobileProduction` (`false` now) | `true`: `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote`. |
+| `mobileProduction` | Historical iOS OTA policy field. Native OTA jobs are disabled under the archive decision. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
@@ -494,7 +496,7 @@ every listed Desktop check runs. A product commit without that package script
 cannot be released. Desktop never starts by itself from a deployment dispatch
 (`gateway-observe`, `pipeline-promote`).
 
-Mobile (`mobile-next-update.yml` `promote`): see [Mobile OTA while paused](#mobile-ota-while-paused).
+The archived iOS publishing procedure is recorded under [Mobile OTA while paused](#mobile-ota-while-paused).
 
 npm daemon (`publish-daemon.yml`): a main push publishes to the `next` dist-tag
 only. A promoter dispatch with `staged_run` publishes current main to `latest`
@@ -676,12 +678,12 @@ evidence linked in the `mikka-cloud` PR that flips the flag:
 
 ### Mobile OTA while paused
 
-`mobile-next-update.yml` (dispatch only) has three phases:
+**Historical procedure.** This section records the three phases previously offered by `mobile-next-update.yml`.
 
 | Phase | Who | Needs | Publishes to |
 | --- | --- | --- | --- |
 | `stage` (default) | any repository writer | nothing from the policy | EAS branch `next-staging`, which neither the `next` nor the `production` channel may serve; uploads `mobile-ota-stage-<run>-<attempt>` |
-| `publish` | a promoter | `mobileProduction: true` | `next` users directly; refused now |
+| `publish` | a promoter | `mobileProduction: true` | `next` users directly |
 | `promote` | a promoter | a readable policy and a promoter's successful `stage` run | republishes that run's exact update group to `next` |
 
 `publish` and `promote` read the policy before any other secret, then re-read it
@@ -699,7 +701,7 @@ its stage run's own checks plus `eas update:view <group>`. The intended method i
 an EAS build profile (for example `next-staging`, `channel: next-staging`)
 installed through internal TestFlight.
 
-Before setting `mobileProduction` back to `true`, these must exist and pass:
+The historical resumption checklist required these items:
 
 - an end-to-end mobile smoke test on the release build, run against the staged
   update before it reaches `next`;

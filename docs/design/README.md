@@ -47,6 +47,7 @@ original revision and findings.
 There is one UI ([decision](decisions/2026-11-08-2133-one-ui.md)), and all of
 its code lives in `mikka-hosted-ui`
 ([decision](decisions/2026-11-24-1000-all-ui-in-hosted.md)).
+Web and Electron are active. See the [native iOS archive](mobile.md) for its historical implementation.
 
 ## Where things live and who keeps them
 

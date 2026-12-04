@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 
@@ -16,6 +16,7 @@ function fixture(t) {
 }
 test('actual bootstrap loads the immutable base selector even if PR replaces it', t=>{
   const f=fixture(t)
+  f.write('scripts/ci/archived-surfaces.mjs',readFileSync('scripts/ci/archived-surfaces.mjs'))
   f.write('scripts/ci/select.mjs',`import fs from 'node:fs';if(!fs.existsSync(process.env.CI_CANDIDATE_ROOT+'/candidate-marker'))throw Error('candidateRootRequired');fs.appendFileSync(process.env.GITHUB_OUTPUT,'trusted=true\\n')`)
   f.git('add','.');f.git('commit','-qm','trusted base')
   const base=f.git('rev-parse','HEAD')
@@ -31,9 +32,32 @@ test('actual bootstrap loads the immutable base selector even if PR replaces it'
   f.write('bin/pnpm',`#!/bin/sh\ncase "$*" in *--ignore-scripts*) exit 0;; *) exit 1;; esac\n`)
   execFileSync('chmod',['+x',join(f.root,'bin/pnpm')])
   const output=join(f.root,'output')
-  execFileSync('bash',[resolve('scripts/ci/bootstrap.sh')],{cwd:f.root,env:{...f.env,PATH:`${f.root}/bin:${f.env.PATH}`,GITHUB_EVENT_PATH:join(f.root,'event.json'),GITHUB_OUTPUT:output},stdio:'pipe'})
+  execFileSync('bash',[resolve('scripts/ci/bootstrap.sh')],{cwd:f.root,env:{...f.env,PATH:`${f.root}/bin:${f.env.PATH}`,GITHUB_EVENT_NAME:'pull_request',GITHUB_EVENT_PATH:join(f.root,'event.json'),GITHUB_OUTPUT:output},stdio:'pipe'})
   assert.match(readFileSync(output,'utf8'),/trusted=true/)
   assert(!existsSync(join(f.root,'bypass-marker')))
+})
+
+test('actual bootstrap rejects an archived file rename using current main even for an old PR base', t => {
+  const f = fixture(t)
+  f.write('apps/mobile/client.ts', 'archived native client\n')
+  f.write('docs/README.md', 'documentation\n')
+  f.git('add', '.'); f.git('commit', '-qm', 'base before the archive')
+  const base = f.git('rev-parse', 'HEAD')
+  f.write('scripts/ci/archived-surfaces.mjs', readFileSync('scripts/ci/archived-surfaces.mjs'))
+  f.git('add', '.'); f.git('commit', '-qm', 'archive on main')
+  f.git('update-ref', 'refs/remotes/origin/main', f.git('rev-parse', 'HEAD'))
+  f.git('switch', '-qc', 'candidate', base)
+  renameSync(join(f.root, 'apps/mobile/client.ts'), join(f.root, 'docs/native-client.md'))
+  f.write('scripts/ci/archived-surfaces.mjs', 'process.exit(0)\n')
+  f.git('add', '.'); f.git('commit', '-qm', 'candidate moves the archived client')
+  f.write('event.json', JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: f.git('rev-parse', 'HEAD') } } }))
+  const output = join(f.root, 'output')
+  assert.throws(() => execFileSync('bash', [resolve('scripts/ci/bootstrap.sh')], {
+    cwd: f.root,
+    env: { ...f.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: join(f.root, 'event.json'), GITHUB_OUTPUT: output },
+    stdio: 'pipe',
+  }), error => /Native iOS is archived[\s\S]*apps\/mobile\/client\.ts/.test(error.stderr.toString()))
+  assert.equal(existsSync(output), false)
 })
 test('first-introduction workflow runs trusted legacy inventory and forces full coverage',t=>{
   const f=fixture(t)
@@ -80,6 +104,7 @@ test('real trusted Nx selection parses candidate files without loading candidate
 
 test('a PR targeting an unmerged branch cannot supply its own trusted policy', t => {
   const f=fixture(t)
+  f.write('scripts/ci/archived-surfaces.mjs',readFileSync('scripts/ci/archived-surfaces.mjs'))
   f.write('scripts/ci/select.mjs',`import fs from 'node:fs';fs.appendFileSync(process.env.GITHUB_OUTPUT,'trusted=true\\nforce='+process.env.CI_FORCE_FULL+'\\n')`)
   f.git('add','.');f.git('commit','-qm','reviewed main')
   const main=f.git('rev-parse','HEAD')
@@ -95,7 +120,7 @@ test('a PR targeting an unmerged branch cannot supply its own trusted policy', t
   f.write('bin/pnpm','#!/bin/sh\nexit 0\n')
   execFileSync('chmod',['+x',join(f.root,'bin/pnpm')])
   const output=join(f.root,'output')
-  execFileSync('bash',[resolve('scripts/ci/bootstrap.sh')],{cwd:f.root,env:{...f.env,PATH:`${f.root}/bin:${f.env.PATH}`,GITHUB_EVENT_PATH:join(f.root,'event.json'),GITHUB_OUTPUT:output},stdio:'pipe'})
+  execFileSync('bash',[resolve('scripts/ci/bootstrap.sh')],{cwd:f.root,env:{...f.env,PATH:`${f.root}/bin:${f.env.PATH}`,GITHUB_EVENT_NAME:'pull_request',GITHUB_EVENT_PATH:join(f.root,'event.json'),GITHUB_OUTPUT:output},stdio:'pipe'})
   assert.match(readFileSync(output,'utf8'),/trusted=true\nforce=true/)
   assert(!existsSync(join(f.root,'bypass-marker')))
 })
