@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { agentHistory, readAgentHistory } from './agent-history'
+
+async function fixture<T>(run: (home: string) => Promise<T>): Promise<T> {
+  const home = await mkdtemp(join(tmpdir(), 'mikka-agent-history-'))
+  try { return await run(home) } finally { await rm(home, { recursive: true, force: true }) }
+}
+
+test('discovers Claude Code and Codex histories without exposing raw file paths', () => fixture(async home => {
+  const claudeDir = join(home, '.claude', 'projects', '-Users-alex-code-Mikka')
+  await mkdir(claudeDir, { recursive: true })
+  await writeFile(join(claudeDir, 'claude-session.jsonl'), [
+    JSON.stringify({ type: 'user', sessionId: 'claude-one', cwd: '/Users/alex/code/Mikka', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: [{ type: 'text', text: 'Fix the flaky test' }] } }),
+    JSON.stringify({ type: 'assistant', sessionId: 'claude-one', timestamp: '2026-01-01T00:01:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'I reproduced it.' }, { type: 'tool_use', name: 'Bash', input: { command: 'pnpm test' } }] } }),
+  ].join('\n'))
+  const codexDir = join(home, '.codex', 'sessions', '2026', '01', '02')
+  await mkdir(codexDir, { recursive: true })
+  await writeFile(join(codexDir, 'rollout-codex-one.jsonl'), [
+    JSON.stringify({ timestamp: '2026-01-02T00:00:00Z', type: 'session_meta', payload: { id: 'codex-one', cwd: '/Users/alex/code/Mikka' } }),
+    JSON.stringify({ timestamp: '2026-01-02T00:00:01Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Review the diff' }] } }),
+    JSON.stringify({ timestamp: '2026-01-02T00:00:02Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The diff is safe.' }] } }),
+  ].join('\n'))
+
+  const entries = await agentHistory(home)
+  assert.equal(entries.length, 2)
+  assert.deepEqual(new Set(entries.map(entry => entry.provider)), new Set(['claude_code', 'codex']))
+  assert.ok(entries.every(entry => /^[a-f0-9]{64}$/.test(entry.sourceId)))
+  assert.equal(JSON.stringify(entries).includes(home), false)
+  const claude = entries.find(entry => entry.provider === 'claude_code')!
+  assert.equal(claude.sessionId, 'claude-one')
+  assert.equal(claude.title, 'Fix the flaky test')
+  assert.equal(claude.projectPath, '/Users/alex/code/Mikka')
+  assert.equal(claude.messageCount, 3)
+}))
+
+test('reads a discovered transcript by opaque id and rejects renderer-controlled ids', () => fixture(async home => {
+  const dir = join(home, '.codex', 'sessions')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'rollout-one.jsonl'), JSON.stringify({ timestamp: '2026-01-02T00:00:01Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] } }))
+  const [entry] = await agentHistory(home)
+  const read = await readAgentHistory(entry.sourceId, home)
+  assert.equal(read.status, 'ok')
+  if (read.status !== 'ok') return
+  assert.equal(read.transcript.messages.length, 1)
+  assert.equal(read.transcript.messages[0]?.text, 'hello')
+  assert.deepEqual(await readAgentHistory('../secret', home), { status: 'invalid_input' })
+  assert.deepEqual(await readAgentHistory('0'.repeat(64), home), { status: 'not_found' })
+}))
+
+test('omits corrupt files and files outside size limits instead of failing discovery', () => fixture(async home => {
+  const dir = join(home, '.claude', 'projects', '-tmp-x')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'bad.jsonl'), '{not json\n'.repeat(10))
+  await writeFile(join(dir, 'large.jsonl'), 'x'.repeat(5 * 1024 * 1024 + 1))
+  assert.deepEqual(await agentHistory(home), [])
+}))

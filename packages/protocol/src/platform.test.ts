@@ -49,6 +49,8 @@ function bridge(overrides: Partial<MikkaBridge> = {}): MikkaBridge {
       revealRepo: async () => ({ status: "unavailable" }),
       openRepoTerminal: async () => ({ status: "unavailable" }),
       agentLogins: async () => ({ claudeCode: { login: "missing", plan: null }, codex: { login: "missing", plan: null } }),
+      agentHistory: async () => [],
+      readAgentHistory: async () => ({ status: "not_found" }),
     },
     quota: { get: async () => ({ status: "unknown" }) as never },
     preview: { html: async () => "mikka-preview://preview" },

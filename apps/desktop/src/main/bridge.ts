@@ -32,6 +32,8 @@ export interface BridgeOptions {
   revealRepo?(path: unknown): Promise<import('@mikka/protocol/bridge').RepoActionResult>
   openRepoTerminal?(path: unknown): Promise<import('@mikka/protocol/bridge').RepoActionResult>
   agentLogins?(): Promise<import('@mikka/protocol/bridge').AgentLogins>
+  agentHistory?(): Promise<import('@mikka/protocol/bridge').AgentHistoryEntry[]>
+  readAgentHistory?(sourceId: unknown): Promise<import('@mikka/protocol/bridge').AgentHistoryReadResult>
   localAccount(): Promise<LocalDeviceAccount>
   localOwner(): Promise<Pick<LocalDeviceAccount, 'ownerId'>>
   quota(): Promise<QuotaSnapshotReport>
@@ -105,6 +107,8 @@ export function registerBridge(options: BridgeOptions, sshInstaller?: SshInstall
   handle(IPC.deviceRevealRepo, path => options.revealRepo?.(path) ?? { status: 'unavailable' })
   handle(IPC.deviceOpenRepoTerminal, path => options.openRepoTerminal?.(path) ?? { status: 'unavailable' })
   handle(IPC.deviceAgentLogins, () => options.agentLogins?.() ?? { claudeCode: { login: 'unknown', plan: null }, codex: { login: 'unknown', plan: null } })
+  handle(IPC.deviceAgentHistory, () => options.agentHistory?.() ?? [])
+  handle(IPC.deviceReadAgentHistory, sourceId => options.readAgentHistory?.(sourceId) ?? { status: 'not_found' })
   handle(IPC.quotaGet, () => options.quota())
   handle(IPC.notificationsShow, notification => options.notifications.show(notification))
   handle(IPC.notificationsSetBadge, count => options.notifications.setBadge(count))

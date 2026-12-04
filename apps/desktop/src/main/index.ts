@@ -40,6 +40,7 @@ import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { pickRepo } from './repo-picker'
 import { openRepoEditor, openRepoTerminal, repoEditors, revealRepo } from './repo-tools'
 import { agentLogins } from './agent-logins'
+import { agentHistory, readAgentHistory } from './agent-history'
 import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
 import type { DesktopMenuCommand, DesktopNotificationAccess, DesktopTrayState } from '@mikka/protocol/bridge'
@@ -778,6 +779,8 @@ async function start(): Promise<void> {
     revealRepo,
     openRepoTerminal,
     agentLogins,
+    agentHistory,
+    readAgentHistory,
     localAccount: () => readLocalDeviceAccount((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
     localOwner: () => readLocalDeviceOwner((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment?view=owner', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
     quota: localQuota,
