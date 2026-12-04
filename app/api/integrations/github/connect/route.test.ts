@@ -27,7 +27,7 @@ stub('../../../../../lib/db/index.ts', {
   pool: { query: () => { throw new Error('Unexpected integration database query') } },
 })
 mock.module('better-auth/oauth2', { namedExports: { setTokenUtil: async () => 'synthetic-sealed-result', decryptOAuthToken: async () => { throw new Error('Unexpected token decryption') } } })
-const provider = mock.method(globalThis, 'fetch', async input => {
+const provider = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
   assert.equal(String(input), 'https://api.github.com/user')
   return Response.json({ id: 12, login: 'fixture-github' })
 })
