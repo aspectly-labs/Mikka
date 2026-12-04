@@ -4731,6 +4731,7 @@
     "artifactContentEmpty": "Title and content must not be empty.",
     "artifactContentTooLarge": "This artifact is too large to save.",
     "artifactVersionConflict": "A newer version of this artifact was saved. Refresh to review the latest changes before saving.",
+    "workspace_version_conflict": "Commit history changed. Try again.",
     "billingNoSubscription": "This workspace has no subscription yet.",
     "apiKeyNotFound": "This API key no longer exists.",
     "apiKeySharingRetired": "Personal and workspace connections are added separately; a key can’t move between them. Add it under Workspace connections.",
