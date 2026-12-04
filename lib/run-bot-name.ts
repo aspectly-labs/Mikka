@@ -1,12 +1,19 @@
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { agentRuns, agents } from '@/lib/db/schema'
 
+const savedBotName = sql<string>`b.name`
+const fallbackBotName = sql<string>`case when ${agents.name} ~ '^(claude_code|codex|mock) [0-9a-f-]{36}$' then 'Coordinator' else ${agents.name} end`
+
+function executionBotValue<Value>(bot: SQL<Value>, fallback: SQL<Value>) {
+  return sql<Value>`coalesce(
+    (select ${bot} from bot_cloud_runtimes bcr join bots b on b.id=bcr."botId" and b."ownerId"=bcr."ownerId"
+      where bcr."agentId"=${agents.id} and bcr."ownerId"=${agents.userId} limit 1),
+    ${fallback}
+  )`
+}
+
 /** A standalone execution identity uses its owning Bot, or the Coordinator for local work. */
-export const executionBotName = sql<string>`coalesce(
-  (select b.name from bot_cloud_runtimes bcr join bots b on b.id=bcr."botId" and b."ownerId"=bcr."ownerId"
-    where bcr."agentId"=${agents.id} and bcr."ownerId"=${agents.userId} limit 1),
-  case when ${agents.name} ~ '^(claude_code|codex|mock) [0-9a-f-]{36}$' then 'Coordinator' else ${agents.name} end
-)`
+export const executionBotName = executionBotValue(savedBotName, fallbackBotName)
 
 /**
  * A Bot that dispatched a run and still exists, even though it carried no owner for the two
@@ -20,16 +27,23 @@ export const executionBotName = sql<string>`coalesce(
  * Coordinator, which is the Bot that ran them. A run with no recorded identity has nothing to
  * read, so it too falls through: a gap in the record, not a claim about who dispatched it.
  */
-const dispatchedBotName = sql<string | null>`(select b.name from bots b
-  where b.id::text = ${agentRuns.agentDefinition}->'executionIdentity'->>'botId')`
+function runBotValue<Value>(bot: SQL<Value>, fallback: SQL<Value>) {
+  return sql<Value>`coalesce(
+    (select ${bot} from computer_run_bindings crb join bots b on b.id=crb."botId" and b."ownerId"=crb."ownerId" where crb."runId"=${agentRuns.id}),
+    (select ${bot} from bots b where b.id=${agentRuns.botId} and b."ownerId"=${agentRuns.userId}),
+    (select ${bot} from bots b where b.id::text = ${agentRuns.agentDefinition}->'executionIdentity'->>'botId'),
+    ${executionBotValue(bot, fallback)}
+  )`
+}
 
-/** The dispatching Bot wins; hidden execution identities never become conversation names. */
-export const runBotName = sql<string>`coalesce(
-  (select b.name from computer_run_bindings crb join bots b on b.id=crb."botId" and b."ownerId"=crb."ownerId" where crb."runId"=${agentRuns.id}),
-  (select b.name from bots b where b.id=${agentRuns.botId} and b."ownerId"=${agentRuns.userId}),
-  ${dispatchedBotName},
-  ${executionBotName}
-)`
+/** The dispatching Bot wins; hidden execution identities never become thread names. */
+export const runBotName = runBotValue(savedBotName, fallbackBotName)
+
+/** Historical artifacts may have recorded the default Bot as Coordinator. */
+export const runBotArtifactAuthors = runBotValue(sql<string[]>`case
+  when exists (select 1 from coordinator_bots cb where cb."botId"=b.id) then array[b.name, 'Coordinator']
+  else array[b.name]
+end`, sql<string[]>`array[${fallbackBotName}]`)
 
 /** The Bot a run belongs to, found the way `runBotName` finds its name (the Coordinator is one of them); null for a run no bot dispatched (an MCP client's). */
 export const runBotId = sql<string | null>`coalesce(
