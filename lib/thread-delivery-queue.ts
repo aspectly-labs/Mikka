@@ -220,7 +220,7 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
               return 'invalid' as const
             }
             const cmdLower = leadingSlash.name.toLowerCase()
-            if (runtime.harness === 'codex' && cmdLower === 'plan') {
+            if (slashProtocol.isNativeThreadPlanHarness(runtime.harness) && cmdLower === 'plan') {
               await client.query('ROLLBACK')
               return 'invalid' as const
             }

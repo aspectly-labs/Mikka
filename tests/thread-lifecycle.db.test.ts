@@ -446,6 +446,9 @@ test('queued /compact preserves replay across jsonb key order, blocks Send Now w
   // Editing into a blocked Claude slash command is refused without mutating text or control.
   const blockedEdit = await editQueuedThreadReply(pool, owner.id, rootId, queueId, '/login')
   assert.equal(blockedEdit, 'invalid')
+  const planEdit = await editQueuedThreadReply(pool, owner.id, rootId, queueId, '/plan Inspect the fixture')
+  assert.equal(planEdit, 'invalid')
+  assert.equal((await threadDeliveryView(pool, owner.id, rootId, rootId)).queued[0]?.text, '/compact Keep API decisions')
 
   // Editing into plain text clears the stale /compact control atomically and restores canSendNow.
   const plainEdit = await editQueuedThreadReply(pool, owner.id, rootId, queueId, 'Summarize open questions')
