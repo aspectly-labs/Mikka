@@ -38,8 +38,17 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
   assert.deepEqual(completed.map(row => [row.outcome, row.result]), [['completed', null], ['completed', 'complete']])
   assert.equal((await control(defaultGoal, named.id, 'clear')).status, 404)
 
-  const question = await observeEveSession(account, named.id, { sessionId: second.sessionId, timeoutMs: 100_000,
-    onEvent: event => event.type === 'interaction.opened' && event.data.request.prompt === `Goal question ${runId}`,
+  const question = await until(async () => {
+    let observed = false
+    // The test-account transport buffers the response body. Read finite native snapshots while the turn waits.
+    const observer = { request: (path, init, timeout) => account.request(path + '&follow=false', init, timeout) }
+    const result = await observeEveSession(observer, named.id, { sessionId: second.sessionId, timeoutMs: 30_000,
+      onEvent(event) {
+        observed ||= event.type === 'interaction.opened' && event.data.request.prompt === `Goal question ${runId}`
+        return observed
+      },
+    })
+    return observed ? result : null
   })
   assert.equal(question.sessionId, second.sessionId)
   const pauseId = randomUUID()
