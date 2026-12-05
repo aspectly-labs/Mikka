@@ -1208,7 +1208,9 @@ export class RunSupervisor {
     let entry = this.deps.journal.get(runId) as JournalEntry
     const { assignment } = entry
     const planTask = assignment.followUpControl?.kind === 'plan' ? assignment.followUpControl.task : undefined
-    if (planTask && assignment.harness !== 'codex') throw new Error('Plan Mode requires Codex')
+    if (planTask && assignment.harness !== 'codex' && assignment.harness !== 'claude_code') {
+      throw new Error('This harness does not support Plan mode')
+    }
     const canAskPlanQuestion = Boolean(planTask && assignment.factoryExecuteKind && (
       this.deps.startCredential
         ? assignment.subscriptionBinding && assignment.subscriptionContext
@@ -1385,7 +1387,8 @@ export class RunSupervisor {
       // In memory only: the adapter hands it to the run's CLI environment.
       credential: assignment.modelCredential,
     }
-    const prewarm = !goal && !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
+    const prewarm = !goal && !(planTask && assignment.harness === 'claude_code') &&
+      !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom

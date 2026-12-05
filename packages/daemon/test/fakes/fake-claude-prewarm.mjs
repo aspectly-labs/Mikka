@@ -57,6 +57,8 @@ const lines = createInterface({ input: process.stdin })
 lines.on('line', async line => {
   const frame = JSON.parse(line)
   if (frame.type === 'user') {
+    if (flag('--permission-mode') === 'plan')
+      send({ type: 'system', subtype: 'init', session_id: sessionId, claude_code_version: '2.1.305', permissionMode: 'plan' })
     emit({ event: 'user', uuid: frame.uuid, sessionId: frame.session_id, text: frame.message.content[0].text })
     send(frame)
     if (exerciseTools && sdkServers.includes('mikka')) {

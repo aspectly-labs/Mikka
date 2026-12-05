@@ -154,6 +154,23 @@ it('overlaps the actual native initialize with clone, then joins checkout and pa
   await f.supervisor.stop(); await f.supervisor.idle()
 })
 
+it('starts a fresh hosted Claude Plan without a prewarmed execution process', async () => {
+  const f = await fixture()
+  f.assignment.followUpControl = { kind: 'plan', task: 'Plan the fixture change' }
+  f.supervisor.start(f.assignment)
+  await f.cloneEntered.promise
+  expect(f.prepare).not.toHaveBeenCalled()
+  f.cloneRelease.resolve()
+  await f.user.promise
+  expect(f.prepare).not.toHaveBeenCalled()
+  expect(f.ordinary).toHaveBeenCalledOnce()
+  expect(f.ordinary.mock.calls[0]?.[1].planTask).toBe('Plan the fixture change')
+  expect(f.events.filter(event => event.event === 'spawn')).toEqual([
+    expect.objectContaining({ awaitingClaim: false, mcpNames: [] }),
+  ])
+  await f.supervisor.stop(); await f.supervisor.idle()
+})
+
 it('keeps checkout tools available throughout gateway prewarm and binds them to the final Git worktree', async () => {
   const f = await fixture({ checkoutTools: true })
   f.supervisor.start(f.assignment)
