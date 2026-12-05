@@ -12,6 +12,71 @@ import { cleanupTempDirs, makeRepo, tempDir } from "./helpers"
 
 afterEach(cleanupTempDirs)
 
+it("starts a native read-only Claude Plan and finishes without entering execution mode", async () => {
+  const runId = "claude-native-plan"
+  const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")
+  chmodSync(binary, 0o755)
+  const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary })
+  const prompt = "PERMISSION_MODE_TEST"
+  const session = await adapter.start({
+    runId, cwd: await makeRepo(), prompt, planTask: prompt,
+    toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+    env: buildChildEnv(), log: createLogger({ level: "silent" }),
+  })
+  try {
+    const events: AgentEvent[] = []
+    for await (const event of session.events()) events.push(event)
+    const output = events.flatMap(event => event.type === "chunk" && event.chunk.type === "text-delta" ? [event.chunk.delta] : []).join("")
+    expect(JSON.parse(output)).toMatchObject({ permissionMode: "plan", skipPermissions: false })
+    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded", stopReason: "plan_finished" })
+  } finally {
+    await session.detach?.()
+  }
+})
+
+it("publishes a native Claude Plan question on the existing answer path", async () => {
+  const runId = "claude-native-plan-question"
+  const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")
+  chmodSync(binary, 0o755)
+  const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary })
+  const prompt = "PLAN_QUESTION_TEST"
+  const session = await adapter.start({
+    runId, cwd: await makeRepo(), prompt, planTask: prompt, canAskPlanQuestion: true,
+    toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+    env: buildChildEnv(), log: createLogger({ level: "silent" }),
+  })
+  try {
+    const events: AgentEvent[] = []
+    for await (const event of session.events()) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded", stopReason: "asked_human", report: {
+      question: { kind: "decision", question: "Which target should the plan use?", options: ["Existing target", "New target"] },
+    } })
+  } finally {
+    await session.detach?.()
+  }
+})
+
+it("refuses a Claude Plan when the native CLI is too old to advertise the verified mode", async () => {
+  const runId = "claude-old-plan-cli"
+  const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")
+  chmodSync(binary, 0o755)
+  const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary })
+  const prompt = "Plan the fixture change"
+  const session = await adapter.start({
+    runId, cwd: await makeRepo(), prompt, planTask: prompt,
+    toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+    env: { ...buildChildEnv(), FAKE_CLAUDE_NATIVE_VERSION: "2.1.0" }, log: createLogger({ level: "silent" }),
+  })
+  try {
+    const events: AgentEvent[] = []
+    for await (const event of session.events()) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "failed" })
+    expect(events.some(event => event.type === "chunk" && event.chunk.type === "text-delta")).toBe(false)
+  } finally {
+    await session.detach?.()
+  }
+})
+
 async function missingSession() {
   const runId = "claude-missing-session"
   const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")

@@ -29,6 +29,14 @@ export const availableCommandSchema = z.object({
 })
 export type AvailableCommand = z.infer<typeof availableCommandSchema>
 
+export function isNativeThreadPlanHarness(harness: unknown): harness is 'codex' | 'claude_code' {
+  return harness === 'codex' || harness === 'claude_code'
+}
+
+export function isThreadPlanCommand(command: AvailableCommand): boolean {
+  return command.name === 'plan' && (command._meta.source === 'codex' || command._meta.source === 'mikka')
+}
+
 export const availableCommandsChunkDataSchema = z.object({
   harness: z.enum(['claude_code', 'codex', 'eve', 'mock']),
   commands: z.array(availableCommandSchema).max(500),
