@@ -112,8 +112,9 @@ const defaultServices: EveProductGatewayServices = {
         const { finishEveTurn } = await import('./settlement')
         return finishEveTurn(scope, input)
       }
-      const { execution, sourceEventId, scheduledRead, taskEventId, entryOrigin } = await productContext(scope, input)
-      const tools = await productTools(scope, execution, sourceEventId, scheduledRead, taskEventId,entryOrigin,
+      const context = await productContext(scope, input)
+      const { execution, sourceEventId } = context
+      const tools = await productTools(scope, context,
         input.operation === 'execute' ? input.webSearchModel : undefined)
       const tool = Object.hasOwn(tools, input.name) ? tools[input.name] : undefined
       if (!tool?.execute) throw new Error('notFound')

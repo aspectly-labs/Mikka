@@ -204,6 +204,16 @@ describe('slash-commands protocol contract', () => {
     expect(rankAvailableCommands(botMerged, 'models')[0]?.name).toBe('model')
   })
 
+  it('advertises the Bot Plan command to clients that support its queued send', () => {
+    const plans = (options: Parameters<typeof mikkaHostCommands>[0]) =>
+      mikkaHostCommands(options).filter(command => command.name === 'plan')
+    expect(plans({ threadSurface: 'bot' })).toEqual([])
+    expect(plans({ threadSurface: 'coding', botPlan: true })).toEqual([])
+    expect(plans({ threadSurface: 'bot', botPlan: true })).toEqual([
+      { name: 'plan', description: 'Plan the work', input: { hint: '<task>' }, _meta: { source: 'mikka' } },
+    ])
+  })
+
   it('merges host and runtime commands with host winning duplicates, ranks matches, and groups into 4 sections', () => {
     const host = mikkaHostCommands({
       threadSurface: 'coding',
