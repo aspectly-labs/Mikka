@@ -663,5 +663,14 @@ export async function requestRunStop(userId: string, runId: string): Promise<{ s
     }
   }
   if (!stoppedRunIds.length) throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
+  if (authorized.workspaceId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
+    try {
+      const { rows: [run] } = await pool.query<{ botId: string | null; issueId: string | null }>(
+        'SELECT "botId","issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [parsed.data, userId])
+      if (run?.botId && run.issueId) await (await import('./eve/thread-pr-subscriptions')).stopThreadPullRequest({
+        id: parsed.data, userId, workspaceId: authorized.workspaceId, ...run,
+      })
+    } catch (error) { console.warn('Eve PR subscription cleanup failed', { cause: error instanceof Error ? error.name : 'unknown' }) }
+  }
   return { stoppedRunIds }
 }

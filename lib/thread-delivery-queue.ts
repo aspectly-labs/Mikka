@@ -271,6 +271,29 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
   })
 }
 
+/** Retry an admitted event after a host crash using the existing run-recovery wake. */
+export async function recoverGitHubThreadEvents(pool: Pool) {
+  const { rows } = await pool.query<{ userId: string; rootRunId: string }>(`SELECT DISTINCT q."userId",q."rootRunId"
+    FROM thread_queued_messages q JOIN agent_runs r ON r.id=q."runId"
+    WHERE q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
+      AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
+      AND coalesce(q."nextSystemAttemptAt",'-infinity')<=now()
+    ORDER BY q."rootRunId" LIMIT 40`)
+  for (const row of rows) {
+    const chain = await readRunChain(pool, row.userId, row.rootRunId)
+    if (!chain) {
+      await pool.query(`UPDATE thread_queued_messages SET status='cancelled'
+        WHERE "rootRunId"=$1 AND "userId"=$2 AND "systemEvent" IS NOT NULL AND status IN ('queued','delivering')`,
+      [row.rootRunId, row.userId])
+      continue
+    }
+    await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"=now()+interval '60 seconds'
+      WHERE "rootRunId"=$1 AND "userId"=$2 AND "systemEvent" IS NOT NULL AND status IN ('queued','delivering')`, [row.rootRunId,row.userId])
+    await deliverQueuedThreadReply(pool, row.userId, chain.latestRunId, undefined, row.rootRunId)
+  }
+  return rows.length
+}
+
 /** The terminal receipt is the wake. Serializing claims on the root prevents
  * completion replay and concurrent send-now from admitting the same message. */
 export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId: string, sendNowId?: string, systemRoot?: string) {
@@ -333,12 +356,23 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
         return false
       }
       const sent = await sendThreadMessage(userId, claimed.claimRunId, claimed.text,
-        event ? { source: 'orchestrator' } : 'user', claimed.id, claimed.claimMode, undefined, queuedControl, event)
+        event ? { source: 'orchestrator' } : 'user', event ? factoryEventId('github-thread-admission', `${claimed.id}:${claimed.claimRunId}`) : claimed.id,
+        claimed.claimMode, undefined, queuedControl, event)
       await pool.query("UPDATE thread_queued_messages SET status='sent',\"sentRunId\"=$2 WHERE id=$1 AND status='delivering'", [claimed.id, sent.runId])
     } catch (error) {
       // Another replay can be between admission and writing its outcome.
       // Preserve that in-flight claim until its host receipt can be recovered.
       if (error instanceof Error && error.message === 'threadSubmissionOutcomeUnconfirmed') return false
+      if (claimed.systemEvent && !(error instanceof ActionFailureError)) throw error
+      if (claimed.systemEvent && error instanceof ActionFailureError && ['threadReplaced','threadCannotContinue'].includes(error.code)) {
+        const head = await readRunChain(pool, userId, claimed.rootRunId)
+        if (head?.rootRunId === claimed.rootRunId && head.latestRunId !== claimed.claimRunId) {
+          await pool.query(`UPDATE thread_queued_messages SET status='queued',"claimRunId"=NULL,"claimMode"=NULL,"nextSystemAttemptAt"=now()
+            WHERE id=$1 AND status='delivering' AND "claimRunId"=$2`, [claimed.id, claimed.claimRunId])
+          armDueTimerSoon('run-recovery')
+          return false
+        }
+      }
       const failure = error instanceof ActionFailureError ? error.code : 'threadRecoveryUnavailable'
       await pool.query(`UPDATE thread_queued_messages SET status='failed',"failureCode"=$2 WHERE id=$1 AND status='delivering'`,
         [claimed.id, failure])

@@ -118,6 +118,7 @@ export function eventPrompt(event: { kind: CoordinatorEventKind; issueId: string
   const payload = event.payload
   const note = event.tier === 'attention' ? 'Triage: this needs the person; tell them.' : event.tier === 'background' ? 'Triage: background; mention it only if it matters to what you are doing.' : null
   switch (event.kind) {
+    case 'thread_system_event': return ''
     case 'user_message': {
       const artifactContext = payload.source === 'open_artifact_wake' && typeof payload.artifactId === 'string'
         ? `[Artifact${typeof payload.artifactTitle === 'string' && payload.artifactTitle ? ` "${payload.artifactTitle}"` : ''} ([[artifact:${payload.artifactId}]], ${typeof payload.reason === 'string' ? payload.reason : 'request'})]`

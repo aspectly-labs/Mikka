@@ -5,9 +5,12 @@ import { pool, withDatabaseClient } from '@/lib/db'
 import { workspaceDb, workspacePool } from '@/lib/workspace-db'
 import { issueForUser } from '@/lib/issue-access'
 import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
+import { forwardAutomationDelivery, type AutomationDelivery } from '@/lib/eve/automation-events'
+import type { ScheduledOccurrence } from '@/lib/eve/scheduled-occurrence'
+import { eveEventSubscriptionsEnabled } from '@/lib/eve/integration-events'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { readEnv } from '@/lib/env/server'
-import { nextScheduleDue, ScheduleStore, type AutomationSeams, type DispatchRun, type WorkspaceGuard } from './store'
+import { nextScheduleDue, ScheduleStore, type AutomationSeams, type DispatchRun, type Occurrence, type WorkspaceGuard } from './store'
 import type { TaskRunSettings } from '@/lib/task-run-settings'
 import { ScheduleError, type Actor, type Command, type DispatchTask, type ScheduledRead } from './contract'
 
@@ -184,12 +187,17 @@ export async function executeScheduleCommand(owner:string,botId:string|null,sour
 export async function failScheduledRead(claim:{id:string;lease_token:string},error:unknown){await schedules().fail(claim,error);armDueTimerSoon('schedules')}
 /** The earliest persisted due time of any schedule work (epoch ms), or null. */
 export function scheduleNextDue(){return nextScheduleDue(pool)}
-export async function sweepSchedules(){await (await import('@/lib/inbox/runtime')).expireInboxSnoozes();const {wakeOwners,...counts}=await schedules().tick();await Promise.allSettled(wakeOwners.map(owner=>wakeCoordinator(owner)));return counts}
+export async function sweepSchedules(){await (await import('@/lib/inbox/runtime')).expireInboxSnoozes();const {wakeOwners,...counts}=await schedules().tick(50, eveEventSubscriptionsEnabled() ? deliverClockOccurrence : undefined);await Promise.allSettled(wakeOwners.map(owner=>wakeCoordinator(owner)));return counts}
 /**
  * A verified GitHub delivery reaches the automations that run on it. Called before GitHub is acknowledged, so a
  * failure here is retried by GitHub's redelivery; the delivery key makes that redelivery add nothing.
  */
 export async function fireGitHubAutomations(deliveryKey:string,event:string,payload:Record<string,unknown>){
+  const input = { source: 'github', deliveryId: deliveryKey, event, payload } as const
+  return eveEventSubscriptionsEnabled() ? forwardAutomationDelivery<number>(input) : fireGitHubRules(deliveryKey, event, payload)
+}
+
+async function fireGitHubRules(deliveryKey:string,event:string,payload:Record<string,unknown>){
   const {githubAutomationEvents}=await import('./github-events')
   const events=githubAutomationEvents(event,payload)
   if(!events.length)return 0
@@ -204,9 +212,11 @@ export async function fireGitHubAutomations(deliveryKey:string,event:string,payl
 export async function receiveAutomationWebhook(key:string,body:string,requestKey?:string){
   const {webhookKeyHash}=await import('./webhook')
   const keyHash=webhookKeyHash(key)
-  const received=await schedules().receiveWebhook(keyHash,body,requestKey)
-  if(received.status==='queued')armDueTimerSoon('schedules')
-  const {emitIntegrationEvent,eveEventSubscriptionsEnabled}=await import('@/lib/eve/integration-events')
+  const input = { source: 'webhook', keyHash, body, requestKey } as const
+  const received = eveEventSubscriptionsEnabled()
+    ? await forwardAutomationDelivery<Awaited<ReturnType<typeof receiveWebhookRule>>>(input)
+    : await receiveWebhookRule(keyHash, body, requestKey)
+  const {emitIntegrationEvent}=await import('@/lib/eve/integration-events')
   if(eveEventSubscriptionsEnabled()){
     const {rows:[schedule]}=await pool.query<{id:string}>(
       "SELECT id FROM user_schedules WHERE webhook_key_hash=$1 AND status='active' AND definition ? 'webhook'",[keyHash])
@@ -222,27 +232,84 @@ export async function receiveAutomationWebhook(key:string,body:string,requestKey
  * A verified Linear delivery, before it is acknowledged: one run per automation that takes one of its events. A failure
  * here makes the receiver answer 503 so Linear redelivers; the delivery ID makes the redelivery add nothing.
  */
+async function receiveWebhookRule(keyHash: string, body: string, requestKey?: string) {
+  const received = await schedules().receiveWebhook(keyHash, body, requestKey)
+  if (received.status === 'queued') armDueTimerSoon('schedules')
+  return received
+}
+
 export async function fireLinearAutomations(deliveryId:string,payload:Record<string,unknown>){
-  const {linearAutomationEvents,describeLinearEvent}=await import('./linear-events')
+  const input = { source: 'linear', deliveryId, payload } as const
+  if (!eveEventSubscriptionsEnabled()) return fireLinearRules(deliveryId, payload)
+  const queued = await forwardAutomationDelivery<number>(input)
+  const [{linearAutomationEvents,describeLinearEvent},{emitIntegrationEvent}] = await Promise.all([import('./linear-events'),import('@/lib/eve/integration-events')])
+  for(const event of linearAutomationEvents(payload))await emitIntegrationEvent({source:'linear',name:`linear.${event.event}`,id:deliveryId,
+    input:{organization:event.organizationId,team:event.teamId},description:describeLinearEvent(event).slice(0,16_000)})
+  return queued
+}
+
+async function fireLinearRules(deliveryId:string,payload:Record<string,unknown>){
+  const {linearAutomationEvents}=await import('./linear-events')
   const events=linearAutomationEvents(payload)
   if(!events.length)return 0
   const queued=await schedules().fireLinearEvents(`linear:${deliveryId}`,events)
   if(queued)armDueTimerSoon('schedules')
-  const {emitIntegrationEvent}=await import('@/lib/eve/integration-events')
-  for(const event of events)await emitIntegrationEvent({source:'linear',name:`linear.${event.event}`,id:deliveryId,
-    input:{organization:event.organizationId,team:event.teamId},description:describeLinearEvent(event).slice(0,16_000)})
   return queued
 }
 /** A signed Slack event (forwarded by Eve), before it is acknowledged; the Slack event ID makes a retry add nothing. */
 export async function fireSlackAutomations(payload:Record<string,unknown>){
-  const {slackAutomationEvents,describeSlackEvent}=await import('./slack-events')
+  const input = { source: 'slack', payload } as const
+  if (!eveEventSubscriptionsEnabled()) return fireSlackRules(payload)
+  const queued = await forwardAutomationDelivery<number>(input)
+  if (typeof payload.event_id !== 'string') return queued
+  const [{slackAutomationEvents,describeSlackEvent},{emitIntegrationEvent}] = await Promise.all([import('./slack-events'),import('@/lib/eve/integration-events')])
+  for(const event of slackAutomationEvents(payload))await emitIntegrationEvent({source:'slack',name:`slack.${event.event}`,id:payload.event_id,
+    input:{app:event.appId,team:event.teamId,channel:event.channel},description:describeSlackEvent(event).slice(0,16_000)})
+  return queued
+}
+
+async function fireSlackRules(payload:Record<string,unknown>){
+  const {slackAutomationEvents}=await import('./slack-events')
   const events=slackAutomationEvents(payload)
   if(!events.length||typeof payload.event_id!=='string')return 0
   const queued=await schedules().fireSlackEvents(`slack:${events[0]!.teamId}:${payload.event_id}`,events)
   if(queued)armDueTimerSoon('schedules')
-  const {emitIntegrationEvent}=await import('@/lib/eve/integration-events')
-  for(const event of events)await emitIntegrationEvent({source:'slack',name:`slack.${event.event}`,id:payload.event_id,
-    input:{app:event.appId,team:event.teamId,channel:event.channel},description:describeSlackEvent(event).slice(0,16_000)})
   return queued
+}
+/** The Eve channel is the only admission path for previews. Keep product rule
+ * ownership, pause/delete fences and occurrence receipts in the ScheduleStore. */
+export async function dispatchAutomationDelivery(input: Exclude<AutomationDelivery, { source: 'clock' }>) {
+  switch (input.source) {
+    case 'github': return fireGitHubRules(input.deliveryId, input.event, input.payload)
+    case 'linear': return fireLinearRules(input.deliveryId, input.payload)
+    case 'slack': return fireSlackRules(input.payload)
+    case 'webhook': return receiveWebhookRule(input.keyHash, input.body, input.requestKey)
+  }
+}
+export async function readClockOccurrence(input: ScheduledOccurrence) {
+  const { rows: [row] } = await pool.query<{ ownerId: string; workspaceId: string; claim: Occurrence & { due_at: string; created_at: string } }>(
+    `SELECT s.owner_id AS "ownerId",s.workspace_id AS "workspaceId",to_jsonb(o) AS claim
+      FROM schedule_occurrences o JOIN user_schedules s ON s.id=o.schedule_id
+      WHERE o.id=$1 AND o.lease_token=$2 AND o.status='running' AND o.lease_until>now()
+        AND o.version=s.version AND s.status NOT IN ('paused','cancelled')`, [input.id,input.lease])
+  if (!row) return null
+  const { claim } = row
+  return { ownerId: row.ownerId, workspaceId: row.workspaceId,
+    claim: { ...claim, due_at: new Date(claim.due_at), created_at: new Date(claim.created_at) } as Occurrence }
+}
+
+async function deliverClockOccurrence(claim: Occurrence) {
+  if (claim.status !== 'running' || !claim.lease_token) return schedules().execute(claim)
+  try {
+    await forwardAutomationDelivery({ source: 'clock', occurrence: { id: claim.id, lease: claim.lease_token } })
+    return undefined
+  } catch (error) { await schedules().fail(claim, error) }
+}
+
+export async function executeClockOccurrence(input: ScheduledOccurrence, ownerId: string) {
+  const job = await readClockOccurrence(input)
+  if (job?.ownerId !== ownerId) return
+  const owner = await schedules().execute(job.claim)
+  if (owner) await wakeCoordinator(owner)
 }
 export async function assertScheduledRead(owner:string,botId:string|null,scope:ScheduledRead){return schedules().assertRead(owner,botId,scope)}

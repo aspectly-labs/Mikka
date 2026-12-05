@@ -23,12 +23,34 @@ process of an isolated preview. Keep the flag unset on existing deployments
 until the destination thread can be verified for every execution surface.
 Use the same host authorization secret on the API and Eve processes.
 
-The existing GitHub App endpoint forwards the original signed body to Eve's
-GitHub channel. For an instance using Mikka Cloud, the existing authenticated
-relay feeds Eve's custom channel. Slack, Linear and automation webhooks use
-that same custom channel after provider verification. The automation rules
-still use Mikka's rule store and scheduler. The preview flag switches the
-legacy GitHub webhook wakes only for deliveries handled by Eve.
+The GitHub App endpoint forwards the original signed body to Eve's GitHub
+channel. An instance using Mikka Cloud receives the event through the existing
+authenticated relay and emits it to Eve's custom channel. A hosted preview
+using the separate GitHub webhook Worker also needs the flag on that Worker so
+it forwards signed check suites to the paired application. Keep the setting
+limited to the isolated preview.
+
+Codex and Claude Code open the PR with GitHub credentials and register it with
+`watch_pr`. The private Eve session owns the official subscriptions for that
+PR. Mikka places each matching GitHub event on the original execution thread's
+queue. After that thread processes the event, its Run report returns to the
+Bot that dispatched it. The PR badge reflects GitHub state independently of
+task completion. Use a desktop daemon build that advertises `watch_pr` for
+desktop acceptance.
+
+GitHub, Slack, Linear and custom webhooks reach Automation rules through an
+authenticated Eve channel. Mikka stores the rule, its owner and its active or
+paused state. The existing clock claims each occurrence and Eve delivers it
+through its schedule callback. The application uses the same occurrence ID
+when it retries.
+
+Before removing the legacy GitHub wake, verify both Codex and Claude Code with
+preview-owned PRs. Exercise CI success and failure, duplicate delivery,
+delivery during an active Run, and a new commit arriving before the earlier
+checks finish. In the preview, check the GitHub marker, the resumed thread,
+the original Bot's Run report, and a merged PR on a task that remains open.
+Test event and time triggers with an active rule, a paused rule and a resumed
+rule, including a gateway restart between receipt and execution.
 
 ## Node and Docker
 

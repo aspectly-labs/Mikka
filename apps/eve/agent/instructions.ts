@@ -1,10 +1,11 @@
 import { defineDynamic, defineInstructions } from 'eve/instructions'
+import { subscriptionCommand } from '../../../lib/eve/subscription-command'
+import { readEnv } from '../../../lib/env/server'
 
 export default defineDynamic(async ctx => {
   const { instructionsForSession } = await import('../../../lib/eve/runtime')
   const content = await instructionsForSession(ctx)
-  const { eveEventSubscriptionsEnabled } = await import('../../../lib/eve/integration-events')
-  if (!eveEventSubscriptionsEnabled()) return defineInstructions({ content })
+  if (subscriptionCommand(ctx.session.auth.current) || readEnv('MIKKA_EVE_EVENT_SUBSCRIPTIONS') !== '1') return defineInstructions({ content })
   const { evaluationBindingId } = await import('../../../lib/eve/evaluation-context')
   const { eveFactorySessionAuth } = await import('../../../lib/eve/factory/session')
   const auth = ctx.session.auth.current

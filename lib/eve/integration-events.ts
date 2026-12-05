@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { readEnv } from '../env/server'
+import { INTERNAL_PRODUCT_ORIGIN } from '../env/hosts'
 
 export function eveEventSubscriptionsEnabled() {
   return readEnv('MIKKA_EVE_EVENT_SUBSCRIPTIONS') === '1'
@@ -25,7 +26,7 @@ export const eventInput = {
 export const integrationEvent = z.discriminatedUnion('source', [
   z.object({ source: z.literal('linear'), name: z.enum(sourceEvents.linear), input: eventInput.linear, id: z.string().min(1).max(256), description: z.string().max(16_000) }),
   z.object({ source: z.literal('slack'), name: z.enum(sourceEvents.slack), input: eventInput.slack, id: z.string().min(1).max(256), description: z.string().max(16_000) }),
-  z.object({ source: z.literal('github'), name: z.enum(sourceEvents.github), input: eventInput.github, id: z.string().min(1).max(256), description: z.string().max(16_000), githubPayload: z.record(z.string(), z.unknown()).optional() }),
+  z.object({ source: z.literal('github'), name: z.enum(sourceEvents.github), input: eventInput.github, id: z.string().min(1).max(256), description: z.string().max(16_000), githubPayload: z.record(z.string(), z.json()).optional() }),
   z.object({ source: z.literal('webhook'), name: z.enum(sourceEvents.webhook), input: eventInput.webhook, id: z.string().min(1).max(256), description: z.string().max(66_000) }),
 ])
 type IntegrationEvent = z.infer<typeof integrationEvent>
@@ -49,7 +50,7 @@ export async function emitIntegrationEvent(event: IntegrationEvent) {
   const { proxyEveRequest } = await import('../eve-service-proxy')
   const body = JSON.stringify(integrationEvent.parse(event))
   const stamp = String(Date.now())
-  const request = new Request(`https://eve.internal${route}`, {
+  const request = new Request(new URL(route, INTERNAL_PRODUCT_ORIGIN), {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-mikka-integration-proof': `${stamp}.${signature(secret, stamp, body).toString('hex')}` },
     body,

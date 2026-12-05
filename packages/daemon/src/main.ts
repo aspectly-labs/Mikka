@@ -611,6 +611,7 @@ export class Daemon {
           assignment.github?.branch && (assignment.github.token || assignment.mcp || githubEnvironment) ? agentPublishedReceipt({
             runId, repoPath: repo.path, worktree, tree,
             github: { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId },
+            awaitingCi: Boolean(assignment.github.subscribePr && report.awaitingCi),
             privateDir: join(paths.adapterState, 'pids'),
             ...(hosted ? { hosted: true } : {}),
             env: hosted ? process.env : githubReceiptEnvironment(),

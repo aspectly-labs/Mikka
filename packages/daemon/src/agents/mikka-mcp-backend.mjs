@@ -418,7 +418,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
     let response
     try {
       response = await fetch(decisionMcpUrl, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]),
+        method: 'POST', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(PR_WATCH_NAMES.has(params?.name) ? 90_000 : 20_000)]),
         headers: { authorization: 'Bearer ' + decisionMcpToken, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18',
           ...(decisionTraceparent ? { traceparent: decisionTraceparent } : {}) },
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),

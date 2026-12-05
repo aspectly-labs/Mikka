@@ -7,7 +7,7 @@ import { eveEventSubscriptionsEnabled } from './integration-events'
 import { assertEveScope, scopeAuth, scopeFromAuth, type EveScope } from './scope'
 import { subscriptionCommand, subscriptionCommandSchema, type SubscriptionCommand } from './subscription-command'
 import { internalEveHeaders } from './auth'
-import { resolveEveServerEndpoint } from '../env/hosts'
+import { INTERNAL_PRODUCT_ORIGIN } from '../env/hosts'
 import { readRunChain } from '../run-chain'
 import { githubGet, githubRepositoryReadCredential, GitHubAccessError } from '../github/user-access'
 import { githubRepository } from '../github/run-pull-request'
@@ -28,7 +28,7 @@ const githubPull = z.object({
   head: z.object({ ref: z.string(), sha, repo: identity.nullable() }),
   base: z.object({ repo: identity }),
 })
-const receipt = z.object({ sessionId: z.string(), receipts: z.array(z.object({ id: z.string(), status: z.enum(['active', 'stopping']) })) })
+const receipt = z.object({ sessionId: z.string(), receipts: z.array(z.object({ id: z.string(), status: z.literal('active') })) })
 type WorkerRun = { id: string; userId: string; workspaceId?: string; botId: string | null; issueId: string | null }
 type Binding = {
   root_run_id: string; owner_id: string; workspace_id: string; bot_id: string; issue_id: string
@@ -51,15 +51,16 @@ function registerCalls(binding: Binding): SubscriptionCommand['calls'] {
   }))
 }
 
-async function healthyBinding(scope: EveScope, command: SubscriptionCommand) {
+type BindingKey = Pick<SubscriptionCommand, 'rootRunId' | 'generation'>
+
+async function healthyBinding(scope: EveScope, command: BindingKey) {
   await assertEveScope(scope)
   const { rows: [row] } = await pool.query<Binding>(`SELECT b.* FROM eve_thread_pr_bindings b
     JOIN agent_runs r ON r.id=b.root_run_id AND r."userId"=b.owner_id AND r."workspaceId"=b.workspace_id
     JOIN issues i ON i.id=b.issue_id AND i."workspaceId"=b.workspace_id AND i."ownershipState"='bound'
     WHERE b.root_run_id=$1 AND b.generation=$2 AND b.owner_id=$3 AND b.bot_id=$4 AND b.workspace_id=$5
-      AND (b.stopped_at IS NULL OR $6::boolean)
-      AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND r."stopRequestedAt" IS NULL`,
-  [command.rootRunId, command.generation, scope.ownerId, scope.botId, scope.workspaceId, command.calls.every(call => call.name === 'eve__subscription_stop')])
+      AND b.stopped_at IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND r."stopRequestedAt" IS NULL`,
+  [command.rootRunId, command.generation, scope.ownerId, scope.botId, scope.workspaceId])
   return row ?? null
 }
 
@@ -68,10 +69,30 @@ export async function assertSubscriptionCommand(scope: EveScope, command: Subscr
   const row = await healthyBinding(scope, command)
   if (!row) throw new Error('eveThreadSubscriptionForbidden')
   const expected = subscriptionCommandSchema.parse({ ...command, calls: registerCalls(row) }).calls
-  const valid = command.calls.every(call => call.name === 'eve__subscribe'
-    ? expected.some(item => JSON.stringify(item) === JSON.stringify(call))
-    : row.subscriptions?.includes(call.input.id))
-  if (!valid) throw new Error('eveThreadSubscriptionForbidden')
+  if (JSON.stringify(expected) !== JSON.stringify(command.calls)) throw new Error('eveThreadSubscriptionForbidden')
+  if (row.subscriptions && row.session_id) return { sessionId: row.session_id,
+    receipts: row.subscriptions.map(id => ({ id, status: 'active' as const })) }
+  return null
+}
+
+export async function rememberSubscriptionReceipt(command: BindingKey, sessionId: string, ids: string[]) {
+  const result = await pool.query(`UPDATE eve_thread_pr_bindings SET subscriptions=$4::jsonb
+    WHERE root_run_id=$1 AND generation=$2 AND session_id=$3 AND stopped_at IS NULL`,
+  [command.rootRunId, command.generation, sessionId, JSON.stringify(ids)])
+  if (!result.rowCount) throw new Error('eveThreadSubscriptionUnavailable')
+}
+
+export async function endSubscriptionSession(scope: EveScope, command: BindingKey) {
+  await assertEveScope(scope)
+  const { rows: [binding] } = await pool.query<Binding>(`SELECT * FROM eve_thread_pr_bindings
+    WHERE root_run_id=$1 AND generation=$2 AND owner_id=$3 AND bot_id=$4 AND workspace_id=$5 AND stopped_at IS NOT NULL`,
+  [command.rootRunId, command.generation, scope.ownerId, scope.botId, scope.workspaceId])
+  if (!binding?.session_id) return
+  const { sessions } = await import('eve/server')
+  try { await sessions.end(binding.session_id, { auth: scopeAuth(scope), reason: 'PR subscription stopped' }) }
+  catch (error) { if (!(error instanceof Error) || error.name !== 'SessionNotActiveError') throw error }
+  await pool.query('UPDATE eve_thread_pr_bindings SET subscriptions=NULL WHERE root_run_id=$1 AND generation=$2 AND stopped_at IS NOT NULL',
+    [binding.root_run_id, binding.generation])
 }
 
 export async function bindSubscriptionSession(auth: AuthResult | null, sessionId: string) {
@@ -85,19 +106,19 @@ export async function bindSubscriptionSession(auth: AuthResult | null, sessionId
   if (!result.rowCount) throw new Error('eveThreadSubscriptionForbidden')
 }
 
-async function callEve(binding: Binding, calls: SubscriptionCommand['calls'], commandId: string, signal?: AbortSignal) {
-  const scope = scopeFor(binding)
-  const url = new URL(resolveEveServerEndpoint())
-  url.pathname = url.pathname.replace(/\/$/, '') + '/eve/v1/mikka/thread-subscriptions'
-  const response = await fetch(url, { method: 'POST', signal,
-    headers: { ...internalEveHeaders(scope), 'content-type': 'application/json' },
-    body: JSON.stringify({ rootRunId: binding.root_run_id, generation: binding.generation, commandId, calls }),
-  })
+async function callEve(binding: Binding, action: 'subscribe' | 'stop', signal?: AbortSignal) {
+  const { proxyEveRequest } = await import('../eve-service-proxy')
+  const path = `/eve/v1/mikka/thread-subscriptions${action === 'stop' ? '/stop' : ''}`
+  const body = { rootRunId: binding.root_run_id, generation: binding.generation,
+    ...(action === 'subscribe' ? { commandId: randomUUID(), calls: registerCalls(binding) } : {}) }
+  const response = await proxyEveRequest(new Request(new URL(path, INTERNAL_PRODUCT_ORIGIN), { method: 'POST', signal,
+    headers: { ...internalEveHeaders(scopeFor(binding)), 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), path)
   if (!response.ok) {
     await response.body?.cancel()
     throw new Error('eveThreadSubscriptionUnavailable')
   }
-  return receipt.parse(await response.json())
+  if (action === 'subscribe') receipt.parse(await response.json())
 }
 
 function authorizedPull(pull: z.infer<typeof githubPull>, binding: Pick<Binding, 'repository_id' | 'branch' | 'issue_id' | 'pull_number' | 'pull_url'>) {
@@ -147,14 +168,7 @@ export async function watchThreadPullRequest(run: WorkerRun, input: z.infer<type
     RETURNING *`, [chain.rootRunId, run.userId, run.workspaceId, run.botId, run.issueId, remote,
     credential.repository.id, credential.repository.installationId, number, pull.html_url, assignment.branch, input.headSha, randomUUID(), source])
   if (!binding) throw new Error('eveThreadPullRequestMismatch')
-  if (!binding.subscriptions) {
-    const result = await callEve(binding, registerCalls(binding), randomUUID(), signal)
-    if (result.receipts.some(item => item.status !== 'active')) throw new Error('eveThreadSubscriptionUnavailable')
-    const saved = await pool.query(`UPDATE eve_thread_pr_bindings SET subscriptions=$4::jsonb
-      WHERE root_run_id=$1 AND generation=$2 AND session_id=$3 AND stopped_at IS NULL`,
-    [binding.root_run_id, binding.generation, result.sessionId, JSON.stringify(result.receipts.map(item => item.id))])
-    if (!saved.rowCount) throw new Error('eveThreadSubscriptionUnavailable')
-  }
+  if (!binding.subscriptions) await callEve(binding, 'subscribe', signal)
   // The first provider delivery may predate the subscription. Read GitHub
   // after registration, so a result will either be here or be queued for us.
   const checks = await readReviewChecks(async requestPath => (await githubGet(credential.token, requestPath, budget)).data, path, input.headSha)
@@ -170,9 +184,7 @@ export async function stopThreadPullRequest(run: WorkerRun) {
   [chain.rootRunId, run.userId, run.workspaceId, run.botId])
   if (binding) await pool.query(`UPDATE thread_queued_messages SET status='cancelled'
     WHERE "rootRunId"=$1 AND "userId"=$2 AND "systemEvent" IS NOT NULL AND status='queued'`, [binding.root_run_id, run.userId])
-  if (binding?.subscriptions?.length) await callEve(binding, binding.subscriptions.map(id => ({
-    name: 'eve__subscription_stop', input: { id },
-  })), randomUUID())
+  if (binding?.session_id) await callEve(binding, 'stop', AbortSignal.timeout(20_000))
   return { status: 'stopped' as const }
 }
 
@@ -230,10 +242,9 @@ export async function deliverThreadPrSubscription(binding: Binding, event: Event
     headSha: pull.head.sha, event: kind, occurredAt: new Date().toISOString(),
   })
   if ((kind === 'merged' || kind === 'closed') && binding.session_id) {
-    const { sessions } = await import('eve/server')
     await pool.query('UPDATE eve_thread_pr_bindings SET stopped_at=coalesce(stopped_at,now()) WHERE root_run_id=$1 AND generation=$2',
       [binding.root_run_id, binding.generation])
-    await sessions.end(binding.session_id, { auth: scopeAuth(scopeFor(binding)), reason: 'PR closed' })
+    await endSubscriptionSession(scopeFor(binding), { rootRunId: binding.root_run_id, generation: binding.generation })
   }
 }
 

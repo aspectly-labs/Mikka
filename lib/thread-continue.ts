@@ -66,7 +66,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
       requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery, modelChoice: parsed.data.modelChoice, systemEvent,
-      mode: UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.find(attempt => attempt.runId === chain.latestRunId)?.status) ? 'message' : 'continuation' },
+      mode: !systemEvent && active ? 'message' : 'continuation' },
     sourceEventId => {
       // Resolve an exact prior receipt first; only new work checks the current turn.
       if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
@@ -274,7 +274,7 @@ async function continueThread(userId: string, text: string, source: Source,
     [sourceEventId,userId,run.workspaceId,run.id,text])).rows[0] : undefined
   if (delivery === 'version' && !version) throw new ActionFailureError('submissionConflict')
   const result = await dispatchToTask(userId, issueId, {
-    note: text, requireContinuation: Boolean(modelChoice),
+    note: text, requireContinuation: Boolean(modelChoice || systemEvent),
     ...(isSideThread ? { sideRunId: run.id } : {}),
     ...(sourceEventId ? { expectedRunId: run.id } : {}),
     start: async (previous, note) => {
@@ -287,7 +287,13 @@ async function continueThread(userId: string, text: string, source: Source,
       // second Bot inbox message. Preserve the raw turn before adding the
       // execution-only continuation summary to its note.
       let request: { sourceEventId: string; botId: string | null } | undefined
-      if (source === 'user' || (typeof source === 'object' && source.source === 'human')) {
+      if (systemEvent) {
+        const { rows: [factory] } = await pool.query<{ sourceEventId: string; botId: string | null }>(`SELECT t."sourceEventId",t."botId"
+          FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
+          WHERE a."runId"=$1 AND t."userId"=$2 AND t."issueId"=$3 ORDER BY a.position DESC LIMIT 1`, [run.id, userId, issueId])
+        if (!factory) throw new ActionFailureError('threadDeliveryUnavailable')
+        request = factory
+      } else if (source === 'user' || (typeof source === 'object' && source.source === 'human')) {
         const { rows: [factory] } = await pool.query(`SELECT t."botId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 AND t."issueId"=$3 ORDER BY a.position DESC LIMIT 1`, [run.id, userId, issueId])
         const botId = factory ? factory.botId : run.botId
         const eventId = sourceEventId ?? crypto.randomUUID()
@@ -538,7 +544,7 @@ async function queueNextSideRun(
 /** The thread's next run, queued the way its last one was: on the bot's cloud computer, else on the same device. */
 /** `fork`: queue a new thread instead (#2936), keeping the run's place and model; its value names the request. */
 async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, previous: TaskThreadRun, note: string | undefined, request?: { sourceEventId: string; botId: string | null }, modelChoice?: ThreadModelChoice, fork?: string, control?: ThreadMessageControl, systemEventId?: string) {
-  const eventId = request?.sourceEventId ?? systemEventId
+  const eventId = systemEventId ?? request?.sourceEventId
   const issueId = run.issueId!
   const { threadRunModel, latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
   const prior = threadRunModel(run.agentDefinition) ?? await latestThreadRunModel(pool, userId, issueId, run.agentId)
@@ -567,7 +573,7 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     throw new ActionFailureError('executionAccountUnavailable')
   }
   const readOnly = previous.readOnly ? { readOnly: true } : {}
-  const turnSettings = request && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
+  const turnSettings = request && !systemEventId && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
   if (previous.cloud) {
     if (previous.harness !== 'codex' && previous.harness !== 'claude_code') throw new ActionFailureError('threadCannotContinue')
     // The last run's repository belongs to its dedicated task machine. The

@@ -1,4 +1,5 @@
 import { defineAgent, defineDynamic } from 'eve'
+import { SCHEDULE_CLOCK_AUTH } from '../../../lib/eve/scheduled-occurrence'
 import { subscriptionCommand } from '../../../lib/eve/subscription-command'
 import { readEnv } from '../../../lib/env/server'
 
@@ -6,6 +7,8 @@ const workflowTargetWorld = readEnv('WORKFLOW_TARGET_WORLD')
 
 export default defineAgent({
   async approval(ctx) {
+    if (ctx.toolName === 'deliver_schedule_occurrence')
+      return ctx.session.auth.current?.authenticator === SCHEDULE_CLOCK_AUTH ? 'not-applicable' : 'denied'
     const command = subscriptionCommand(ctx.session.auth.current)
     if (command) return command.calls.some(call => call.name === ctx.toolName) ? 'not-applicable' : 'denied'
     const {evaluationBindingId}=await import('../../../lib/eve/evaluation-context')

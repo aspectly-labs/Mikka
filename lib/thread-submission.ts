@@ -27,6 +27,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
 ): Promise<ThreadSubmissionResult> {
   const requestId = z.uuid().parse(input.requestId).toLowerCase()
   const id = factoryEventId('thread-submission', JSON.stringify([input.userId, requestId]))
+  const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
   const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}) }
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
@@ -39,10 +40,10 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     if (queued.rowCount) throw new ActionFailureError('submissionConflict')
     const receipt = await client.query(`INSERT INTO coordinator_events
     (id,"userId","botId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt")
-    VALUES($1,$2,$3,$4,'user_message',$5,$6,'background',now()) ON CONFLICT DO NOTHING RETURNING id`,
+    VALUES($1,$2,$3,$4,$7,$5,$6,'background',now()) ON CONFLICT DO NOTHING RETURNING id`,
   [id, input.userId, input.botId, input.issueId, `thread-submission:${id}`,
     JSON.stringify({ text: input.text, source: 'thread_continuation', previousRunId: input.previousRunId,
-      postedToChat: true, threadSubmission: binding, ...(input.systemEvent ? { threadSystemEvent: input.systemEvent } : {}) })])
+      postedToChat: true, threadSubmission: binding, ...(input.systemEvent ? { threadSystemEvent: input.systemEvent } : {}) }), kind])
     inserted = Boolean(receipt.rowCount)
     await client.query('COMMIT')
   } catch (error) {
@@ -53,7 +54,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     FROM coordinator_events WHERE id=$1`, [id])
   const recorded = event?.payload?.threadSubmission
   if (!event || event.userId !== input.userId || event.botId !== input.botId || event.issueId !== input.issueId
-    || event.kind !== 'user_message' || event.payload?.source !== 'thread_continuation'
+    || event.kind !== kind || event.payload?.source !== 'thread_continuation'
     || event.payload?.threadSystemEvent?.id !== input.systemEvent?.id
     || event.payload?.text !== input.text || recorded?.requestId !== binding.requestId
     || recorded?.delivery !== binding.delivery
@@ -84,6 +85,19 @@ export async function submitThreadOnce(pool: Pool, input: Input,
       FROM coordinator_events WHERE id=$1 AND "userId"=$2`, [id, input.userId])
     const saved = resultSchema.safeParse(current?.result)
     if (saved.success) return saved.data
+    if (input.systemEvent) {
+      const key = `thread:${previousRunId}:${id}`
+      const { rows: [admitted] } = await pool.query<{ id: string }>(`SELECT r.id FROM factory_events e
+        JOIN factory_tasks t ON t.id=e."taskId" JOIN agent_runs r ON r.id::text=e.result->>'runId'
+        WHERE r."userId"=$1 AND r."issueId"=$2 AND r."continuesRunId"=$3
+          AND t."userId"=$1 AND t."issueId"=$2 AND t."botId" IS NOT DISTINCT FROM $4::uuid
+          AND e."eventId"=ANY($5::uuid[]) LIMIT 1`, [input.userId, input.issueId, previousRunId, input.botId,
+        [factoryEventId('host-dispatch', `${input.userId}:${key}`), factoryEventId('host-dispatch', `${input.userId}:coordinator:${key}`)]])
+      if (!admitted) return null
+      const result = { runId: admitted.id, continued: true }
+      await showOnce(result)
+      return saveResult(result)
+    }
     // request_epoch was committed with the target advance. Even if another
     // request has superseded it, this receipt remains accepted history. Never
     // call advance/stop on replay, and never treat result.task as live state.
@@ -132,7 +146,11 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     }
     const answer = recorded.mode === 'continuation' ? await recoverQuestion?.(id, previousRunId, false) : null
     if (answer) return saveResult(answer)
-    throw new ActionFailureError('threadSubmissionOutcomeUnconfirmed')
+    // A queue-owned event can safely retry the exact Factory admission key.
+    // Browser submissions can perform other actions and have no such grant.
+    if (!input.systemEvent || recorded.mode !== 'continuation' || previousRunId !== input.previousRunId) {
+      throw new ActionFailureError(input.systemEvent ? 'threadReplaced' : 'threadSubmissionOutcomeUnconfirmed')
+    }
   }
   try { return await saveResult(await deliver(id)) }
   catch (error) {

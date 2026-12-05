@@ -7,22 +7,20 @@ export const subscriptionRegistration = z.object({
   input: z.record(z.string(), z.union([z.string(), z.number()])),
   ttlMs: z.null(),
 })
-const subscriptionCall = z.discriminatedUnion('name', [
-  z.object({ name: z.literal('eve__subscribe'), input: subscriptionRegistration }),
-  z.object({ name: z.literal('eve__subscription_stop'), input: z.object({ id: z.string().min(1) }) }),
-])
 export const subscriptionCommandSchema = z.object({
   rootRunId: z.uuid(),
   generation: z.uuid(),
   commandId: z.uuid(),
-  calls: z.array(subscriptionCall).min(1).max(24),
+  calls: z.array(z.object({ name: z.literal('eve__subscribe'), input: subscriptionRegistration })).min(1).max(24),
 })
 export type SubscriptionCommand = z.infer<typeof subscriptionCommandSchema>
 
 export function subscriptionCommand(auth: AuthResult | null | undefined) {
   if (auth?.authenticator !== 'mikka') return null
-  const parsed = subscriptionCommandSchema.safeParse(auth.attributes.subscriptionCommand)
-  return parsed.success ? parsed.data : null
+  const command = auth.attributes.subscriptionCommand
+  if (typeof command !== 'string') return null
+  try { return subscriptionCommandSchema.parse(JSON.parse(command)) }
+  catch { return null }
 }
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>

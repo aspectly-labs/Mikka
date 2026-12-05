@@ -48,7 +48,9 @@ export async function emitCloudGitHubEvent(event: string | null, rawBody: string
 }
 
 function subscriptionPayload(payload: unknown) {
-  const row = z.record(z.string(), z.unknown()).parse(payload)
-  return { action: row.action, installation: row.installation, repository: row.repository,
+  const row = z.object({ action: z.string(), installation: z.json().optional(), repository: z.json(),
+    pull_request: z.json().optional(), check_suite: z.json().optional() }).parse(payload)
+  return { action: row.action, repository: row.repository,
+    ...(row.installation ? { installation: row.installation } : {}),
     ...(row.pull_request ? { pull_request: row.pull_request } : {}), ...(row.check_suite ? { check_suite: row.check_suite } : {}) }
 }

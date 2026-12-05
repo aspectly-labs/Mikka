@@ -8,11 +8,7 @@ import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/ev
 
 export default defineHook({events:{
   async 'session.started'(_event,ctx) {
-    if (subscriptionCommand(ctx.session.auth.current)) {
-      const { bindSubscriptionSession } = await import('../../../../lib/eve/thread-pr-subscriptions')
-      await bindSubscriptionSession(ctx.session.auth.current, ctx.session.id)
-      return
-    }
+    if (subscriptionCommand(ctx.session.auth.current)) return
     if(evaluationBindingId(ctx.session.auth.current))return
     await registerSession(scopeFromAuth(ctx.session.auth.current),ctx.session.id)
   },
