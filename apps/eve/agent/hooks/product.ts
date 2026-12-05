@@ -1,7 +1,8 @@
 import {evaluationBindingId} from '../../../../lib/eve/evaluation-context'
 import { defineHook } from 'eve/hooks'
 import { sessions } from 'eve/server'
-import { scopeFromAuth, registerSession } from '../../../../lib/eve/scope'
+import { session } from 'eve/events'
+import { scopeFromAuth, registerSession, evePlanIssuer } from '../../../../lib/eve/scope'
 import { turnModel, turnPolicy, turnRequest, eveFactoryTurnStarted } from '../../../../lib/eve/runtime'
 import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/eve/factory/session'
 
@@ -22,9 +23,18 @@ export default defineHook({events:{
     const source = ctx.session.auth.current?.attributes.sourceEventId
     const originalSource = typeof source === 'string' ? source : ctx.session.parent
       ? (await pool.query<{source_event_id:string}>('SELECT source_event_id FROM eve_turn_sources WHERE session_id=$1 AND turn_id=$2',[ctx.session.parent.sessionId,ctx.session.parent.turn.id])).rows[0]?.source_event_id : undefined
-    if (originalSource) await pool.query(`INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) SELECT $1,$2,e.id FROM coordinator_events e WHERE e.id=$3 AND e."userId"=$4 AND e."botId"=$5 ON CONFLICT DO NOTHING`,[ctx.session.id,event.data.turnId,originalSource,scope.ownerId,scope.botId])
+    let planMode = false
+    if (originalSource) {
+      await pool.query(`INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) SELECT $1,$2,e.id FROM coordinator_events e WHERE e.id=$3 AND e."userId"=$4 AND e."botId"=$5 ON CONFLICT DO NOTHING`,[ctx.session.id,event.data.turnId,originalSource,scope.ownerId,scope.botId])
+      const { readEveTurnSource } = await import('../../../../lib/eve/turn-source')
+      const bound = await readEveTurnSource(scope, { sessionId: ctx.session.id, turnId: event.data.turnId })
+      if (bound.sourceEventId !== originalSource) throw new Error('notFound')
+      planMode = bound.planMode
+    }
+    const expectedIssuer = planMode && originalSource ? evePlanIssuer(originalSource) : undefined
+    if (ctx.session.auth.current?.issuer !== expectedIssuer) throw new Error('notFound')
     const scheduled = originalSource ? await (await import('../../../../lib/eve/scheduled-read')).loadScheduledRead(scope,originalSource) : null
-    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line }))
+    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode }))
     const { asProductPrincipal } = await import('../../../../lib/eve/product-principal')
     await asProductPrincipal(scope, async () => {
       const [{ botRuntime }, { agentKitEnabled, agentKitStore, agentKitDefaults }] = await Promise.all([
@@ -74,7 +84,12 @@ export default defineHook({events:{
     const [{ projectEveTurn, stoppedTurnDisplay }, { productRpc }] = await Promise.all([
       import('../../../../lib/eve/projection'), import('../../../../lib/eve/product-rpc'),
     ])
-    const stoppedText = !ctx.session.parent && scope.surface === 'web' && event.data.outcome === 'cancelled'
+    const webChat = !ctx.session.parent && scope.surface === 'web'
+    // A provider error can end the session and cancel its active turn in the
+    // same commit. Surface that as a failure the owner can retry.
+    const outcome = webChat && event.data.outcome === 'cancelled' && session(ctx.view).outcome === 'failed'
+      ? 'failed' : event.data.outcome
+    const stoppedText = webChat && outcome === 'cancelled'
       ? await stoppedTurnDisplay(sessions.attach(ctx.session.id),event.data.turnId,turnRequest.get().startIndex ?? 0)
       : undefined
     // Product retry timers and task workflows belong to the Mikka app host.
@@ -85,9 +100,9 @@ export default defineHook({events:{
     const factory = eveFactorySessionAuth(ctx.session.auth.current)
     const messages = ctx.session.parent ? undefined
       : factory ? eveFactoryProjectTurn(ctx.view, ctx.session.id, event.data.turnId)
-      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,event.data.outcome,stoppedText)
+      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,outcome,stoppedText)
     await productRpc(scope,{
-      operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome:event.data.outcome,
+      operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome,
       ...(messages ? {messages} : {}),
     })
   },

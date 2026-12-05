@@ -548,6 +548,25 @@
       "mobileThreadsHeading": "移动线程",
       "addRepositoryButton": "添加仓库",
       "repoKeyLabel": "仓库标识",
+      "localDaemonLabel": "本机后台服务",
+      "daemonCredentialLabel": "后台服务凭据",
+      "serverLinkLabel": "服务器连接",
+      "servingLabel": "服务对象",
+      "credentialPresent": "已持有",
+      "credentialMissing": "未持有",
+      "servingCurrent": "当前工作区",
+      "servingOther": "其他工作区",
+      "servingNone": "无",
+      "localDaemonStatus": {
+        "online": "在线",
+        "connecting": "连接中",
+        "offline": "离线"
+      },
+      "serverLinkStatus": {
+        "online": "在线",
+        "offline": "离线",
+        "unregistered": "未注册"
+      },
       "tokenLabel": "认证方式",
       "mobileThreadsDescription": "设置线程的工作目录如何在设备和云端之间移动。",
       "accessHeading": "访问",
@@ -2761,7 +2780,9 @@
       "actions": "{name} 的操作",
       "moveUp": "上移",
       "namePlaceholder": "例如：评审中",
-      "mergeLabel": "合并标签"
+      "mergeLabel": "合并标签",
+      "deleteDefaultBlocked": "先将同一类别的另一状态设为默认",
+      "mergeLabelBlocked": "再添加一个标签即可合并"
     },
     "subscriptions": {
       "enabled": "启用",
@@ -12380,6 +12401,7 @@
       "compact": "压缩上下文",
       "clear": "清空历史",
       "review": "审查代码改动",
+      "plan": "制定计划",
       "init": "更新 AGENTS.md",
       "schedules": "管理自动化",
       "memory": "查看或更新记忆",

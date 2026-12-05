@@ -1,14 +1,18 @@
 /** Operational acceptance reader for the documented eve v27 HTTP protocol.
  * Keeps the existing authenticated transport; this is not a runtime/UI codec. */
-export async function observeEveSession(client, botId, { timeoutMs = 120_000, startIndex = 0, previousSessionId, onEvent, fail = code => { throw new Error(code) } } = {}) {
-  const response = await client.request(`/api/agents/eve/v1/session?botId=${encodeURIComponent(botId)}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-  }, timeoutMs)
-  if (!response.ok) { await response.body?.cancel().catch(() => {}); fail('unavailable', response.status) }
-  let session
-  try { session = await response.json() } catch (error) { fail('invalid', undefined, error) }
-  if (session?.ok !== true || !/^wrun_[A-Za-z0-9_-]+$/.test(session.sessionId ?? '')) fail('identity')
-  if (previousSessionId && previousSessionId !== session.sessionId) startIndex = 0
+export async function observeEveSession(client, botId, { timeoutMs = 120_000, startIndex = 0, previousSessionId, sessionId, onEvent, fail = code => { throw new Error(code) } } = {}) {
+  if (!sessionId) {
+    const response = await client.request(`/api/agents/eve/v1/session?botId=${encodeURIComponent(botId)}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    }, timeoutMs)
+    if (!response.ok) { await response.body?.cancel().catch(() => {}); fail('unavailable', response.status) }
+    let session
+    try { session = await response.json() } catch (error) { fail('invalid', undefined, error) }
+    if (session?.ok !== true) fail('identity')
+    sessionId = session?.sessionId
+  }
+  if (!/^wrun_[A-Za-z0-9_-]+$/.test(sessionId ?? '')) fail('identity')
+  if (previousSessionId && previousSessionId !== sessionId) startIndex = 0
   // Like the official Eve client, a connection that closes without
   // stream.ended (a stream lease ending, an edge timeout) is resumed at the
   // next line until the caller's deadline; only stream.ended ends the session.
@@ -16,8 +20,8 @@ export async function observeEveSession(client, botId, { timeoutMs = 120_000, st
   let nextIndex = startIndex, stopped = false
   for (let attempt = 0; ; attempt++) {
     const remaining = deadline - Date.now()
-    if (attempt > 0 && remaining <= 0) return { sessionId: session.sessionId, nextIndex }
-    const stream = await client.request(`/api/agents/eve/v1/session/${session.sessionId}/stream?botId=${encodeURIComponent(botId)}&startIndex=${nextIndex}`, {}, attempt ? remaining : timeoutMs)
+    if (attempt > 0 && remaining <= 0) return { sessionId, nextIndex }
+    const stream = await client.request(`/api/agents/eve/v1/session/${sessionId}/stream?botId=${encodeURIComponent(botId)}&startIndex=${nextIndex}`, {}, attempt ? remaining : timeoutMs)
     if (!stream.ok) { await stream.body?.cancel().catch(() => {}); fail('unavailable', stream.status) }
     if (!stream.body || !stream.headers.get('content-type')?.includes('application/x-ndjson') || stream.headers.get('x-eve-stream-format') !== 'ndjson') { await stream.body?.cancel().catch(() => {}); fail('unavailable') }
     if (stream.headers.get('x-eve-stream-version') !== '27') { await stream.body.cancel().catch(() => {}); fail('version') }
@@ -38,7 +42,7 @@ export async function observeEveSession(client, botId, { timeoutMs = 120_000, st
         if (value.facts.length > 10_000) fail('invalid')
         for (const [index, fact] of value.facts.entries()) {
           if (!fact || typeof fact.type !== 'string' || !fact.data || typeof fact.data !== 'object') fail('invalid')
-          if (await onEvent?.({ ...fact, meta: { position: { line: nextIndex, index }, at: value.at, endOfLine: index === value.facts.length - 1 } }, session.sessionId)) stopped = true
+        if (await onEvent?.({ ...fact, meta: { position: { line: nextIndex, index }, at: value.at, endOfLine: index === value.facts.length - 1 } }, sessionId)) stopped = true
         }
         nextIndex++
       } else if (value?.progress) nextIndex++
@@ -56,7 +60,7 @@ export async function observeEveSession(client, botId, { timeoutMs = 120_000, st
         if (done || stopped || ended) break
       }
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
-    if (stopped || ended || !resumable) return { sessionId: session.sessionId, nextIndex }
+    if (stopped || ended || !resumable) return { sessionId, nextIndex }
   }
 }
 

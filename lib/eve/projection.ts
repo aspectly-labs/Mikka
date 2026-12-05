@@ -1,4 +1,4 @@
-import { parts, calls, turn, type SessionView, type TurnOutcome } from 'eve/events'
+import { parts, calls, turn, failure as eveFailure, type SessionView, type TurnOutcome } from 'eve/events'
 import type { sessions } from 'eve/server'
 import type { EveScope } from './scope'
 import { eveStreamId } from './stream-id'
@@ -10,7 +10,10 @@ const FAILURE_CODE = /^[a-zA-Z][a-zA-Z0-9_.:-]{0,127}(?: · ref [A-Za-z0-9_-]{1,
 
 /** Compatibility history is derived from the eve committed view, never used as eve model history. */
 export function projectEveTurn(view:SessionView,sessionId:string,turnId:string,outcome:TurnOutcome,stoppedText?:string) {
-  const error=turn(view,turnId)?.error
+  const nativeTurn = turn(view, turnId)
+  const error = outcome === 'failed' && nativeTurn?.outcome === 'cancelled'
+    ? eveFailure(view, turnId)
+    : nativeTurn?.error
   const code=typeof error?.code==='string' && error.code===error.code.trim() && /^[a-zA-Z][a-zA-Z0-9_.:-]{0,127}$/.test(error.code) ? error.code : 'turn_failed'
   const content = parts(view,{turnId}).flatMap(part => (part.kind === 'text' || part.kind === 'reasoning') && typeof part.value === 'string' ? [{type:part.kind,text:part.value}] : [])
   const tools = calls(view,{turnId,kind:'tool'})

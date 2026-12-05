@@ -35,6 +35,8 @@ it('keeps the no-daemon login persisted for a later normal start', async () => {
   const root = tempDir()
   expect(await runCli(['daemon', 'login', '--data-dir', root, '--token', credential], io)).toBe(0)
   expect(JSON.parse(readFileSync(daemonPaths(root).device, 'utf8')).credential).toBe(credential)
+  expect(JSON.parse(readFileSync(daemonPaths(root).deviceStatus, 'utf8'))).toEqual({ signedIn: true })
+  expect(readFileSync(daemonPaths(root).deviceStatus, 'utf8')).not.toContain(credential)
   const { process, register } = daemon(root)
   await process.start()
   await process.syncWithServer()

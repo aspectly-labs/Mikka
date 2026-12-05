@@ -395,6 +395,8 @@ export interface HostCommandOptions {
   threadSurface?: 'coding' | 'bot'
   /** Whether `/stop` is currently relevant. Emitted only when explicitly `true`. */
   canStop?: boolean
+  /** The Bot composer can submit a dedicated, queued Plan request. */
+  botPlan?: boolean
   /** @deprecated Retained for caller compatibility; `/task` is no longer advertised in the `/` menu. */
   hasTask?: boolean
   /**
@@ -435,6 +437,9 @@ export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCo
     description: 'Switch model',
     _meta: { source: 'mikka', aliases: ['models'] },
   })
+  if (surface === 'bot' && options.botPlan === true) {
+    base.push({ name: 'plan', description: 'Plan the work', input: { hint: '<task>' }, _meta: { source: 'mikka' } })
+  }
   if ((caps?.efforts?.length ?? 0) > 0) {
     base.push({
       name: 'reasoning',
