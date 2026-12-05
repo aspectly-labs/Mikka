@@ -59,8 +59,8 @@ export const eveGoalRoutes = [
             turnPolicy: 'queue',
           })
         } catch (cause) {
-          const { blockUnstartedEveGoal } = await import('./goal-store')
-          await blockUnstartedEveGoal(scope, session.id, command.resume)
+          // Eve may have accepted the delivery before the acknowledgment was lost.
+          // Its settlement hook handles definitive failures. Until then, replay the same operation.
           throw new Error('botGoalUnavailable', { cause })
         }
       }
