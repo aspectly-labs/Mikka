@@ -60,6 +60,7 @@ test('Restoring membership reopens the same task for the same signed-in browser 
   expect(created.ok).toBe(true)
   const { workspaceId } = created.data
   await assertWorkspace(owner.page, workspaceId, 'admin')
+  // semantic-lint-allow: no-direct-tenant-sql — authenticated RPC action key with server-enforced task workspace scope
   const task = await rpc<{ issue?: { id: string; workspaceId: string } }>(owner.page, 'issues.saveIssue', {
     title,
     content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: description }] }] },
