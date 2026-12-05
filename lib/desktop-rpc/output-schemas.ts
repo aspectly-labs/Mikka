@@ -7,7 +7,7 @@ const uuid = z.uuid()
 const desktopSession = object({
   user: object({
     id: z.string().min(1).max(200),
-    name: z.string().max(200),
+    name: z.string().max(320),
     email: z.string().max(320),
     image: z.string().max(2048).nullable(),
     emailVerified: z.boolean(),

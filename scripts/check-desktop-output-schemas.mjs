@@ -19,6 +19,8 @@ export function outputSchemaViolations(registrySource, outputSource, baseline) {
   const actionSet = new Set(actions), frozenSet = new Set(frozen), required = new Set(baseline.frozenActions ?? [])
   for (const name of frozen) if (!actionSet.has(name)) violations.push(`${name} has an output schema but no registered RPC action`)
   for (const name of required) if (!frozenSet.has(name)) violations.push(`${name} output schema regressed from the freeze ledger`)
+  const legacyUnfrozen = new Set(baseline.unfrozenActions ?? [])
+  for (const name of actions) if (!frozenSet.has(name) && !legacyUnfrozen.has(name)) violations.push(`${name} is a new desktop RPC action without a producer output schema`)
   const unfrozen = actions.filter(name => !frozenSet.has(name)).length
   if (unfrozen > baseline.unfrozenCount) violations.push(`unfrozen desktop RPC outputs grew from ${baseline.unfrozenCount} to ${unfrozen}`)
   return violations
