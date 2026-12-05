@@ -277,9 +277,9 @@ export async function recordEveGoalResult(scope: EveScope, input: {
 
 /** Call after the app has durably projected the native settlement. */
 export async function settleEveGoalTurn(scope: EveScope, input: {
-  sessionId: string; turnId: string; outcome: TurnOutcome; resultCallId?: string
+  sessionId: string; turnId: string; outcome: TurnOutcome; resultCallId?: string; allowContinuation?: boolean
 }): Promise<Extract<EveGoalAuthority, { kind: 'continue' }> | null> {
-  const { sessionId, turnId, outcome, resultCallId } = input
+  const { sessionId, turnId, outcome, resultCallId, allowContinuation } = input
   return withGoalLock(scope, async tx => {
     const goal = await readEveBotGoal(tx, scope, sessionId)
     if (!goal || !['active', 'pausing'].includes(goal.status)) return null
@@ -299,7 +299,8 @@ export async function settleEveGoalTurn(scope: EveScope, input: {
       UPDATE eve_bot_goal_turns SET outcome=${outcome} WHERE session_id=${sessionId} AND turn_id=${turnId}`)
     const status = goal.status === 'pausing' || outcome === 'cancelled' ? 'paused'
       : outcome === 'failed' ? 'blocked'
-      : turn.result && resultCallId === turn.result_call_id ? turn.result : 'active'
+      : turn.result && resultCallId === turn.result_call_id ? turn.result
+      : allowContinuation === false ? 'paused' : 'active'
     await tx.execute(sql`
       UPDATE eve_bot_goals SET status=${status},active_turn_id=NULL,last_settled_turn_id=${turnId},updated_at=now()
       WHERE session_id=${sessionId} AND id=${goal.id}::uuid AND generation=${goal.generation}`)

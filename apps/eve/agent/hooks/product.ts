@@ -120,7 +120,8 @@ export default defineHook({events:{
       import('../../../../lib/eve/projection'), import('../../../../lib/eve/product-rpc'),
     ])
     const webChat = !ctx.session.parent && scope.surface === 'web'
-    if (webChat && readEveGoalAuthority(ctx.session.auth.current) && !turnRequest.get().goal) return
+    const goalAuthority = webChat ? readEveGoalAuthority(ctx.session.auth.current) : null
+    if (goalAuthority && !turnRequest.get().goal) return
     // A provider error can end the session and cancel its active turn in the
     // same commit. Surface that as a failure the owner can retry.
     const outcome = webChat && event.data.outcome === 'cancelled' && session(ctx.view).outcome === 'failed'
@@ -143,8 +144,8 @@ export default defineHook({events:{
     })
     if (webChat && turnRequest.get().goal) {
       const { settleEveGoalTurn, pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
-      const result = calls(ctx.view, { turnId: event.data.turnId, name: 'report_goal_result' })
-        .find(call => call.state === 'completed' && call.output && typeof call.output === 'object' &&
+      const tools = calls(ctx.view, { turnId: event.data.turnId, kind: 'tool' })
+      const result = tools.find(call => call.name === 'report_goal_result' && call.state === 'completed' && call.output && typeof call.output === 'object' &&
           'recorded' in call.output && call.output.recorded === true)
       const output = result?.output
       const evidence = output && typeof output === 'object' && 'evidence' in output && typeof output.evidence === 'string' ? output.evidence : null
@@ -153,6 +154,7 @@ export default defineHook({events:{
       const authority = await settleEveGoalTurn(scope, {
         sessionId: ctx.session.id, turnId: event.data.turnId, outcome,
         resultCallId: evidence && reply.includes(evidence) ? result?.callId : undefined,
+        allowContinuation: goalAuthority?.kind !== 'continue' || tools.length > 0,
       })
       if (!authority) return
       const queued = ctx.continue('Continue working toward the active Goal.', { auth: eveGoalAuth(scope, authority) })

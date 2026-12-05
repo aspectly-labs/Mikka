@@ -111,6 +111,14 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       assert.equal(await readEveBotGoal(db, scope, sessionId), null)
       assert.equal(await admitEveGoalTurn(scope, bindings), null)
     })
+    await t.test('a tool-free automatic turn stops until the owner resumes', async () => {
+      const next = await settleEveGoalTurn(secondScope, { sessionId: secondSessionId, turnId: 'turn_0', outcome: 'completed' })
+      assert.ok(next)
+      const turn = { sessionId: secondSessionId, turnId: 'turn_1', deliveryId: 'delivery-1', authority: next }
+      await admitEveGoalTurn(secondScope, turn)
+      assert.equal(await settleEveGoalTurn(secondScope, { ...turn, outcome: 'completed', allowContinuation: false }), null)
+      assert.equal((await readEveBotGoal(db, secondScope, secondSessionId))?.status, 'paused')
+    })
   } finally {
     await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
   }
