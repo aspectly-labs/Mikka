@@ -385,7 +385,11 @@ export async function memoryForBotPrompt(reader: MemoryReader, botId: string, en
         WHERE s.session_id=${nativeTurn.sessionId} AND t.turn_id=${nativeTurn.turnId}
           AND s.owner_id=${userId} AND s.bot_id=${botId}::uuid AND s.workspace_id=${bot.workspaceId}::uuid
           AND s.surface='web' AND e."userId"=${userId} AND e."botId"=${botId}::uuid`)
-      if (!owned.rows.length) throw new WorkspaceError('workspaceAccessDenied')
+      if (!owned.rows.length) {
+        const { eveGoalTurnAuthority } = await import('../eve/goal-store')
+        const authority = await eveGoalTurnAuthority(db, { ownerId: userId, botId, workspaceId: bot.workspaceId, surface: 'web' }, nativeTurn)
+        if (authority !== 'active') throw new WorkspaceError('workspaceAccessDenied')
+      }
     }
     const { usedRepositoriesForBot } = await import('@/lib/coordinator/github-context')
     const [facts, repositories] = await Promise.all([

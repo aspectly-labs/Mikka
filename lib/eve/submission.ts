@@ -17,6 +17,7 @@ import { goalObjectiveSchema } from '@mikka/protocol/run'
 import { recordEveGoalStart, recoverEveGoalStart } from './goal-store'
 import { eveGoalAuth, type EveGoalAuthority } from './goal-auth'
 import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
+import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 
 import { parseLeadingSlashCommand, resolveSkillMentionsForHarness, structuredMentionsSchema } from '@mikka/protocol/slash-commands'
 
@@ -50,8 +51,9 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   if (planMode && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
   const objective = goal ? goalObjectiveSchema.safeParse(goal.args) : null
   if (goal && !goal.args) throw new ActionFailureError('messageRequired')
-  if (goal && (!objective?.success || !input.submissionId || !sessionId || !await isGoalSession?.() ||
-    turnPolicy === 'steer' || isTask || retry || /^(pause|resume|clear)$/i.test(goal.args))) {
+  if (goal && (!objective?.success || !input.submissionId || !sessionId || turnPolicy === 'steer' || isTask || retry ||
+    input.images?.length || product.quote || product.notes?.length || product.mentions?.length ||
+    splitChatFiles(goal.args).files.length || /^(pause|resume|clear)$/i.test(goal.args) || !await isGoalSession?.())) {
     throw new ActionFailureError('validationGeneric')
   }
   if (product.retryLatest && !retry) throw new ActionFailureError('submissionConflict')
