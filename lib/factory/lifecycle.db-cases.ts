@@ -193,6 +193,27 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal(typeof cont.c.followUp,'string');
     const stored=(await pool.query('SELECT status,"continuationRunId" FROM factory_questions WHERE id=$1',[q.id])).rows[0];
     assert.deepEqual(stored,{status:'resuming',continuationRunId});
+    const conflicting = await ask('be8-conflicting-answer-id');
+    const questionState = async () => (await pool.query(
+      'SELECT status,revision,"answerId","continuationRunId" FROM factory_questions WHERE id=$1', [conflicting.q.id],
+    )).rows[0];
+    const beforeConflict = await questionState();
+    const beforeTask = await store.read('owner', conflicting.r.task.id);
+    const submitConflict = (answerId: string) => questions.answer({ source: 'orchestrator', userId: 'owner' }, {
+      ...answer, answerId, reference: questionReference(conflicting.q),
+    });
+    await denies(() => submitConflict(answer.answerId), 'factoryQuestionIdentityConflict');
+    const ordinaryId = randomUUID();
+    await pool.query('INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())',
+      [ordinaryId, conflicting.d.runId, 'owner', 'Existing ordinary message']);
+    const existing = await messages(ordinaryId);
+    await denies(() => submitConflict(ordinaryId), 'factoryQuestionIdentityConflict');
+    assert.deepEqual(await messages(ordinaryId), existing);
+    assert.deepEqual(await messages(answer.answerId), delivered);
+    assert.deepEqual(await questionState(), beforeConflict);
+    assert.deepEqual(await store.read('owner', conflicting.r.task.id), beforeTask);
+    assert.equal(await runs(conflicting.r.task.issueId), 1, 'a colliding answer cannot create a continuation');
+    assert.deepEqual(await questions.answer({ source: 'orchestrator', userId: 'owner' }, answer), { ...results[0], replayed: true });
     // The claim hands the worker the original session to resume.
     const tx=await pool.connect();
     try {
