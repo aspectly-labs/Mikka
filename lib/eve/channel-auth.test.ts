@@ -3,6 +3,7 @@ import { beforeEach, mock, test } from 'node:test'
 import { eveChannel } from 'eve/channels/eve'
 import type { RouteHandlerArgs, HttpRouteDefinition } from 'eve/channels'
 import { evePlanIssuer, scopeFromAuth } from './scope'
+import { ActionFailureError } from '../action-error'
 
 const botId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
@@ -10,6 +11,7 @@ const sessionId = 'wrun_fixture'
 let sessionReads = 0
 let revoked = false
 let sendFails = false
+let refusal: 'messageRequired' | 'validationGeneric' | undefined
 let scopeReadFailure: Error | undefined
 let pauseAuthentication: Promise<void> | undefined
 let forwarded: Request
@@ -52,6 +54,7 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { p
 mock.module(new URL('./history.ts', import.meta.url).href, { namedExports: { priorHistory: async () => [] } })
 mock.module(new URL('./submission.ts', import.meta.url).href, { namedExports: {
   async acceptEveMessage(scope: { ownerId: string }, message: unknown, _context: unknown, request: Request) {
+    if (refusal) throw new ActionFailureError(refusal)
     forwarded = request
     admittedOwners.push(scope.ownerId)
     return { eventId: 'fixture-event', context: [], planMode: message === '/plan Compare options' }
@@ -89,6 +92,7 @@ beforeEach(() => {
   mock.property(process, 'env', { ...process.env, MIKKA_API_INGRESS: '', MIKKA_EVE_HOST: '', BETTER_AUTH_URL: 'https://app.test' })
   sessionReads = 0
   revoked = sendFails = false
+  refusal = undefined
   scopeReadFailure = undefined
   pauseAuthentication = undefined
   admittedOwners.length = 0
@@ -153,6 +157,16 @@ test('Plan and ordinary messages reach the same Bot session with distinct Eve de
   assert.equal(planning?.issuer, evePlanIssuer('fixture-event'))
   assert.equal(ordinary?.issuer, undefined)
   assert.deepEqual(scopeFromAuth(planning), scopeFromAuth(ordinary))
+})
+
+test('native admission exposes typed planning validation errors without sending a turn', async () => {
+  for (const code of ['messageRequired', 'validationGeneric'] as const) {
+    refusal = code
+    const response = await sendRoute.handler(request(sessionId, {}, '/plan'), args)
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { ok: false, code, error: code })
+  }
+  assert.deepEqual(sentAuth, [])
 })
 
 test('native stream rewrites authenticate once and keep session ownership checks', async () => {

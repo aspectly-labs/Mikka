@@ -124,11 +124,12 @@ function botPlan(c) {
   const start = c.prompt.findLastIndex(message => message.role === 'user' && /Bot plan acceptance [a-f0-9-]+:\w+/.test(textOf(message)))
   if (start < 0) return null
   const [, marker, scenario] = /Bot plan acceptance ([a-f0-9-]+):(\w+)/.exec(textOf(c.prompt[start]))
-  const planning = textOf(c.prompt[start]).startsWith('/plan ')
+  const planning = scenario !== 'ordinary' && scenario !== 'write'
   const result = scriptContext({ prompt: c.prompt.slice(start) })
   const fail = code => ({ status: 422, code })
   if (planning) {
-    if (!c.has('list_issues') || c.has('create_issue') || c.has('dispatch_run') || c.has('agent'))
+    const planInstructions = c.prompt.some(message => message.role === 'system' && textOf(message).includes('Plan Mode is active for this request.'))
+    if (!planInstructions || !c.has('list_issues') || c.has('create_issue') || c.has('dispatch_run') || c.has('agent'))
       return fail('fixture_plan_tool_boundary')
     if (scenario === 'failure' && !c.all.includes('The person explicitly retried this failed request.'))
       return fail('fixture_plan_model_failure')

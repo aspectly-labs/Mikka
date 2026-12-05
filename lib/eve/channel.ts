@@ -33,7 +33,7 @@ async function sessionFor(args: RouteHandlerArgs, scope: EveScope) {
   return result.session
 }
 
-const accessRefusals = new WeakSet<Request>()
+const ingressRefusals = new WeakMap<Request, { code: string; status: number }>()
 // The native channel consumes the request body before its onMessage hook.
 // Bind the selected admission policy to the forwarded, authenticated request.
 const steeringRequests = new WeakSet<Request>()
@@ -42,17 +42,22 @@ const steeringRequests = new WeakSet<Request>()
 export function mikkaEveChannel() {
   const verifiedRequests = new WeakMap<Request, EveAuthResult>()
   async function admit(request: Request, auth: EveAuthResult, deliver: () => Response | Promise<Response>) {
-    const refused = () => Response.json({ ok: false, code: 'accessChangeConfirmationRequired', error: 'accessChangeConfirmationRequired' }, { status: 409 })
+    function refusalResponse() {
+      const refusal = ingressRefusals.get(request)
+      if (refusal) return Response.json({ ok: false, code: refusal.code, error: refusal.code }, { status: refusal.status })
+    }
     // The native route receives the exact rewritten request verified by this wrapper.
     verifiedRequests.set(request, auth)
     try {
       const response = await deliver()
-      return accessRefusals.has(request) ? refused() : response
+      return refusalResponse() ?? response
     } catch (error) {
-      if (accessRefusals.has(request)) return refused()
+      const refusal = refusalResponse()
+      if (refusal) return refusal
       throw error
     } finally {
       verifiedRequests.delete(request)
+      ingressRefusals.delete(request)
     }
   }
   const base = eveChannel({ auth: request => verifiedRequests.get(request) ?? authenticateEveRequest(request), turnPolicy: 'queue', audience: 'private',
@@ -61,7 +66,13 @@ export function mikkaEveChannel() {
       const { acceptEveMessage } = await import('./submission')
       const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request,
         steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId).catch(error => {
-        if (error instanceof ActionFailureError && error.code === 'accessChangeConfirmationRequired' && error.confirmable) accessRefusals.add(ctx.eve.request)
+        if (error instanceof ActionFailureError) {
+          if (error.code === 'accessChangeConfirmationRequired' && error.confirmable) {
+            ingressRefusals.set(ctx.eve.request, { code: error.code, status: 409 })
+          } else if (error.code === 'messageRequired' || error.code === 'validationGeneric') {
+            ingressRefusals.set(ctx.eve.request, { code: error.code, status: 400 })
+          }
+        }
         throw error
       })
       // The first message after an Edit or Regenerate cleared the Bot's history brings the chat's remaining history back

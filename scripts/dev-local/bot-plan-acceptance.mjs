@@ -24,10 +24,10 @@ export async function verifyBotPlan({ account, json, query, until, signal, progr
   const postNative = (path, body, headers = {}) => account.request(path, {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal,
   })
-  async function send(bot, scenario, planning = true) {
+  async function send(bot, scenario, planning = true, context = {}) {
     const id = randomUUID()
     const receipt = await submitEveMessage(account, bot, `${planning ? '/plan ' : ''}Bot plan acceptance ${runId}:${scenario}`, id,
-      { expectedOwnerId: account.userId })
+      { ...context, expectedOwnerId: account.userId })
     return { ...receipt, submissionId: id, scenario }
   }
   const receipts = await Promise.all([send(null, 'default'), send(named.id, 'named')])
@@ -109,6 +109,7 @@ export async function verifyBotPlan({ account, json, query, until, signal, progr
   const write = await tool('create_issue', { title: issueTitle, body: 'Owned local acceptance fixture' })
   assert.equal(write.status, 404, 'The same Plan gateway must deny a write')
   assert.equal((await writes()).length, 0)
+  await progress(item, 'plan-tool-authorization', `${current.id}:${current.turn_id} read=${read.status} write=${write.status}`)
   const answerPlan = await postNative(endpoint(first, ordinaryBotId), {
     answers: [{ interactionId: asked.interactionId, text: `Structured answer ${runId}` }],
   })
@@ -120,28 +121,43 @@ export async function verifyBotPlan({ account, json, query, until, signal, progr
   ])
   assert.equal(after.turn_id, current.turn_id)
   assert.equal(new Set([before.turn_id, after.turn_id, queued.turn_id]).size, 3)
-  await progress(item, 'queued-and-question', `${first.sessionId}:${after.turn_id}`)
+  await progress(item, 'queued-and-question', `${first.sessionId}:${after.turn_id} interaction=${asked.interactionId} separate=${queued.turn_id}`)
 
-  for (const envelope of [
-    { message: '/plan' },
-    { message: '/plan Conflicting steering', turnPolicy: 'steer' },
-    { message: '/plan Conflicting task', clientContext: { taskTitle: 'Refused fixture task' } },
+  const chatCounts = async () => (await query(
+    `SELECT
+      (SELECT count(*) FROM coordinator_events WHERE "userId"=$1) AS events,
+      (SELECT count(*) FROM eve_turn_sources WHERE session_id=$2) AS turns,
+      (SELECT count(*) FROM issues WHERE "userId"=$1) AS issues`, [account.userId, ordinary.sessionId],
+  ))[0]
+  const beforeRefusals = await chatCounts()
+  for (const [envelope, code] of [
+    [{ message: '/plan' }, 'messageRequired'],
+    [{ message: '/plan Conflicting steering', turnPolicy: 'steer' }, 'validationGeneric'],
+    [{ message: '/plan Conflicting task', clientContext: { taskTitle: 'Refused fixture task' } }, 'validationGeneric'],
   ]) {
     const id = randomUUID()
     const refused = await postNative(endpoint(ordinary, ordinaryBotId), envelope, { 'x-mikka-submission-id': id })
-    assert.ok(!refused.ok, 'Invalid planning admission must fail')
+    assert.equal(refused.status, 400, 'Invalid planning admission must fail')
+    assert.equal((await refused.json()).code, code)
     assert.equal((await query(`SELECT 1 FROM coordinator_events WHERE "userId"=$1 AND payload->>'submissionId'=$2`,
       [account.userId, id])).length, 0, 'Refusal must not record a source')
+    await progress(item, 'refusal', code)
   }
+  assert.deepEqual(await chatCounts(), beforeRefusals)
+  await progress(item, 'refusal-readback', JSON.stringify(beforeRefusals))
   assert.equal((await writes()).length, 0)
 
-  const failure = await send(ordinaryBotId, 'failure')
+  const failure = await send(ordinaryBotId, 'failure', true, {
+    notes: [{ n: 1, kind: 'element', url: origin, label: 'Plan fixture', note: 'Retain this context when retrying' }],
+  })
   const original = await settled(failure, defaultBot, { outcome: 'failed' })
+  assert.match(original.payload.text, /^<browser-note /)
   assert.equal((await browserRpc('coordinator.retryCoordinatorTurn', ordinaryBotId)).queued, true)
   const retried = await until(async () => (await query(`SELECT payload->>'submissionId' AS submission_id
     FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2 AND payload->>'taskRequestSourceEventId'=$3
     AND payload ? 'retryOf'`, [account.userId, ordinaryBotId, original.id]))[0])
   const recovered = await settled({ ...failure, submissionId: retried.submission_id }, defaultBot, { expected: `Plan verified ${runId}:failure` })
+  assert.match(recovered.payload.text, /^<browser-note /)
   assert.notEqual(recovered.turn_id, original.turn_id)
   await progress(item, 'retry', `${failure.sessionId}:${original.turn_id}:${recovered.turn_id}`)
 
