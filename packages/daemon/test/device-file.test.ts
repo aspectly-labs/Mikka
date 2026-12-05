@@ -51,7 +51,7 @@ describe("writeDeviceStatusSnapshot", () => {
   it("reports failure instead of throwing", () => {
     const blocker = join(process.cwd(), `device-status-blocker-${process.pid}`)
     writeFileSync(blocker, "not a directory")
-    expect(writeDeviceStatusSnapshot(join(blocker, "device-status.json"), { credential: "secret" })).toBe(false)
+    expect(writeDeviceStatusSnapshot(join(blocker, "device-status.json"), { credential: "secret" })).toBeInstanceOf(Error)
     rmSync(blocker, { force: true })
   })
 })

@@ -331,7 +331,8 @@ export class Daemon {
     if (this.stopped) throw new Error("daemon stopped during startup")
     const secret = this.ensureSecret()
     this.device = loadDeviceFile(readJson(paths.device))
-    if (!writeDeviceStatusSnapshot(paths.deviceStatus, this.device)) this.log.warn("device status snapshot write failed")
+    const startupSnapshotError = writeDeviceStatusSnapshot(paths.deviceStatus, this.device)
+    if (startupSnapshotError) this.log.warn({ err: startupSnapshotError }, "device status snapshot write failed")
     if (this.options.credential)
       this.saveDevice({ credential: this.options.credential })
 
@@ -1470,7 +1471,8 @@ export class Daemon {
   private saveDevice(patch: Partial<DeviceFile>) {
     this.device = { ...this.device, ...patch }
     writeJsonAtomic(this.paths.device, this.device)
-    if (!writeDeviceStatusSnapshot(this.paths.deviceStatus, this.device)) this.log.warn("device status snapshot write failed")
+    const snapshotError = writeDeviceStatusSnapshot(this.paths.deviceStatus, this.device)
+    if (snapshotError) this.log.warn({ err: snapshotError }, "device status snapshot write failed")
   }
 
   private async register(credential: string) {

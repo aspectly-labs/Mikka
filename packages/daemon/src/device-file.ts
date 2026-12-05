@@ -64,11 +64,11 @@ export function loadDeviceStatusFile(raw: unknown): DeviceStatusFile {
 }
 
 /** Writes the derived non-secret snapshot without letting it break device state. */
-export function writeDeviceStatusSnapshot(file: string, device: DeviceFile): boolean {
+export function writeDeviceStatusSnapshot(file: string, device: DeviceFile): Error | undefined {
   try {
     writeJsonAtomic(file, deviceStatusFile(device))
-    return true
-  } catch {
-    return false
+    return undefined
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error))
   }
 }
