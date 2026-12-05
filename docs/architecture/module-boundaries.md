@@ -38,6 +38,7 @@ Ownership zones are intentionally coarse and map to real deploy/ownership units:
 
 - `pnpm build:app` / `pnpm build:server` are the pure application compilation entries.
 - `pnpm build` is the existing release-oriented orchestration entry: subscription-worker build, installation build, full typecheck, then the explicitly ordered database migration side effect. Migration remains a release side effect, never a cacheable pure-build output.
+- `pnpm check:build-boundaries` is the executable contract for that separation. It rejects migrations or database configuration hidden inside pure build entrypoints and includes deliberate violation fixtures; it runs as part of `pnpm check:architecture-boundaries`.
 - Nx (`nx.json`, `scripts/ci/graph.mjs`, `scripts/ci/select.mjs`) is the existing affected-task planner. It already derives reverse dependencies from real imports and marks `build`, `test`, `typecheck` and `check` uncached. Turborepo is therefore not introduced; adding a second task orchestrator would duplicate ownership without evidence of additional correctness.
 - Database migration, deployment, real E2E, security checks and fault/recovery drills must run as real side-effecting acceptance and must never be represented as cache hits.
 
