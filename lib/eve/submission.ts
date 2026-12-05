@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { sql } from 'drizzle-orm'
 import { ActionFailureError } from '../action-error'
 import type { MessageContent } from 'eve/channels'
 import type { Session } from 'eve/sessions'
-import { scopeAuth, assertEveScope, type EveScope } from './scope'
+import { eveEventAuth, assertEveScope, type EveScope } from './scope'
 import { withQuote, QUOTE_TEXT_MAX } from '../artifacts/quote'
 import { withBrowserNotes, NOTE_MAX, NOTES_MAX } from '../browser/note'
 import { isDeepStrictEqual } from 'node:util'
@@ -13,7 +14,7 @@ import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission,personalSubmissionEventId,SubmissionConflictError } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
 
-import { resolveSkillMentionsForHarness, structuredMentionsSchema } from '@mikka/protocol/slash-commands'
+import { parseLeadingSlashCommand, resolveSkillMentionsForHarness, structuredMentionsSchema } from '@mikka/protocol/slash-commands'
 
 const quote = z.object({ artifactId:z.uuid(),version:z.number().int().positive(),kind:z.enum(['text','element']),text:z.string().min(1).max(QUOTE_TEXT_MAX),label:z.string().max(200).optional(),selector:z.string().max(1000).optional() })
 const notes = z.array(z.object({n:z.number().int().positive(),kind:z.enum(['element','region']),url:z.url({protocol:/^https?$/}).max(2000),label:z.string().min(1).max(200),note:z.string().min(1).max(NOTE_MAX),selector:z.string().max(1000).optional(),rect:z.object({x:z.number(),y:z.number(),width:z.number().nonnegative(),height:z.number().nonnegative(),viewportWidth:z.number().nonnegative(),viewportHeight:z.number().nonnegative()}).optional()})).max(NOTES_MAX)
@@ -21,6 +22,7 @@ export const eveProductContext = z.object({
   taskCommand:dispatchTaskIntent.optional(),confirmTaskAccess:z.boolean().optional(),quote:quote.nullish(),notes:notes.nullish(),taskDestination:taskDestinationSchema.optional(),
   profileId:agentProfileReferenceSchema.optional(),taskTitle:taskTitleInputSchema.optional(),
   expectedOwnerId:z.string().min(1).max(256).optional(),expectedWorkspaceId:z.uuid().transform(value=>value.toLowerCase()).optional(),retryOf:z.number().int().positive().optional(),botId:z.uuid().nullish(),
+  retryLatest: z.literal(true).optional(),
   mentions:structuredMentionsSchema.optional(),
 }).strict()
 
@@ -32,6 +34,15 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   const rawText = typeof message === 'string' ? message : message.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
   const images = typeof message === 'string' ? [] : message.flatMap(part => part.type === 'file' && typeof part.data === 'string' && part.data.startsWith('data:image/') ? [{dataUrl:part.data}] : [])
   const input = personalSubmissionInput.parse({ text:rawText,images:images.length ? images : undefined,submissionId:request.headers.get('x-mikka-submission-id') ?? undefined })
+  const command = scope.surface === 'web' ? parseLeadingSlashCommand(input.text) : null
+  const plan = command?.name.toLowerCase() === 'plan' ? command : null
+  const planMode = plan !== null || retry?.payload.planMode === true
+  const isTask = Boolean(product.taskCommand || product.taskDestination || product.profileId || product.taskTitle)
+  // A plan requires a fresh, read-only turn. Steering could append it to a
+  // writable turn that is already executing.
+  if (plan && !plan.args) throw new ActionFailureError('messageRequired')
+  if (planMode && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
+  if (product.retryLatest && !retry) throw new ActionFailureError('submissionConflict')
   const withNotes = withBrowserNotes(input.text,product.notes)
   if (withNotes === null) throw new Error('messageTooLong')
   const text = withQuote(withNotes,product.quote)
@@ -44,7 +55,6 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   if (product.taskCommand && (!input.submissionId || !product.expectedWorkspaceId && !retry
     || !input.text.includes(product.taskCommand.description))) throw new Error('validationGeneric')
   if (product.taskCommand && retry && !isDeepStrictEqual(retry.payload.taskCommand, product.taskCommand)) throw new SubmissionConflictError()
-  const isTask = Boolean(product.taskCommand || product.taskDestination || product.profileId || product.taskTitle)
   if (isTask && !(await import('../coordinator/issue-tools-enabled')).issueMutationsEnabled()) throw new Error('issueToolsDisabled')
   if (product.taskDestination?.kind === 'device') {
     const {pool} = await import('../db')
@@ -65,11 +75,29 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     if (session?.user.id === scope.ownerId && !session.tokenWorkspaceId) humanSessionId = session.session.id
   }
   if ((product.taskCommand?.teamId || product.taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
-  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
+  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(planMode ? {planMode: true as const} : {}),...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
   const record = (executor: Parameters<typeof recordPersonalSubmission>[0]) => recordPersonalSubmission(executor, scope.ownerId, text,
     options, (_botId, ids) => validateEveChatAttachments(scope, sessionId, ids, request.signal))
   async function recordMessage() {
     if (!product.retryOf) return record(db)
+    if (product.retryLatest) {
+      // Accepted receipts may replay even after a later message arrives.
+      if (input.submissionId && await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) return record(db)
+      // Check admitted events under the same lock as a normal submission.
+      // The next message can be accepted before its transcript row exists.
+      const {rows:[latest]} = await db.execute(sql`SELECT latest.id
+        FROM (
+          SELECT id FROM coordinator_events WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND kind='user_message'
+          ORDER BY "createdAt" DESC,id DESC LIMIT 1
+        ) latest
+        WHERE EXISTS (
+          SELECT 1 FROM coordinator_messages m WHERE m."userId"=${scope.ownerId} AND m."botId"=${scope.botId}::uuid
+            AND m.position=${product.retryOf} AND m.message->>'role'='user'
+            AND m.message#>>'{mikkaUserEvent,id}'=latest.id::text AND m.message ? 'mikkaFailure'
+            AND NOT m.message ? 'mikkaSuperseded' AND NOT m.message ? 'mikkaRetried'
+        )`)
+      if (latest?.id !== retry?.id) throw new ActionFailureError('submissionConflict')
+    }
     const { sendRetryOf } = await import('../coordinator/store')
     const retried = await sendRetryOf(scope.ownerId, scope.botId, product.retryOf, record)
     if (retried) return retried
@@ -86,10 +114,10 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     })
     return { eventId, createdTaskId: created.issueId }
   }
-  // A rejected destination or audience must not leave a pending dispatch event.
-  const { eventId, createdTaskId } = product.taskCommand
-    ? await db.transaction(tx => withDatabaseTransaction(tx, accept))
-    : await accept()
+  const { eventId, createdTaskId } = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
+    return withDatabaseTransaction(tx, accept)
+  })
   ingress.set(request,{scope,eventId})
   const contextual = text === input.text ? [] : [withQuote(withBrowserNotes('',product.notes) ?? '',product.quote)]
   if (product.mentions?.length) {
@@ -117,7 +145,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   }
   if (createdTaskId) contextual.push(`The person selected Create and dispatch. The host has created Task ${createdTaskId} for this request. Dispatch that Task with the existing Machine, Profile, approval and resource checks. Reuse any execution receipt for this request.`)
   if(retry)contextual.push('The person explicitly retried this failed request. Continue from the conversation and its completed tool receipts. Do not repeat actions that already succeeded. Keep the original task identity and selected destination, profile and title.')
-  return {eventId,context:contextual}
+  return {eventId,context:contextual,planMode}
 }
 
 /**
@@ -202,7 +230,7 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
   const { eventPrompt } = await import('../coordinator/context')
   const context = scheduledTaskContext(event)
   const delivery = await session.send(eventPrompt(event),{
-    auth:{...scopeAuth(scope),attributes:{...scopeAuth(scope).attributes,sourceEventId:event.id}},
+    auth:eveEventAuth(scope, event.id, event.payload.planMode === true),
     ...(context.length ? { context } : {}),
     idempotencyKey:'mikka-event:'+event.id,turnPolicy:'queue',
   })

@@ -198,6 +198,27 @@ test('the versioned catalogue resolves turn source and fails if its scheduled au
   assert.equal(reservations.length, 0)
 })
 
+test('planning restricts both discovery and tool execution from the stored turn source', async () => {
+  const input = {
+    operation: 'catalogue' as const, version: 1 as const, sessionId: binding.sessionId, turnId: binding.turnId,
+    policy: { effectiveTools: policy.effectiveTools, mailboxTools: [] },
+    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
+  }
+  source = { source_event_id: 'fixture-source', id: 'fixture-source', payload: { planMode: true } }
+  const catalogue = await readProductCatalogue(scope, input)
+  assert.deepEqual(catalogue.entries.map(entry => entry.name), ['list_issues'])
+  const planning = await productContext(scope, binding)
+  assert.deepEqual(Object.keys(await productTools(scope, planning)), ['list_issues'])
+  for (const options of toolOptions as { readOnly: boolean; writeEnabled: boolean; mailboxEnabled: boolean }[]) {
+    assert.equal(options.readOnly, true)
+    assert.equal(options.writeEnabled, false)
+    assert.equal(options.mailboxEnabled, false)
+  }
+
+  source = { ...source, payload: { text: '/plan part of an older message' } }
+  assert.deepEqual(Object.keys(await productTools(scope, await productContext(scope, binding))), ['list_issues', 'inspect_computer'])
+})
+
 test('the first action allocates its existing business execution and binds the current running key', async () => {
   const action = { sessionId: binding.sessionId, turnId: binding.turnId }
   assert.equal(await beginProductAction(scope, action), binding.executionId)
@@ -222,17 +243,17 @@ test('a mid-turn model change leaves the Eve action allocation and metered Web S
   })
   const saved = { ...execution, snapshot: { ...execution.snapshot, runtime: latestRuntime } }
   const route = byokRuntime.modelSelection?.type === 'api_key' ? byokRuntime.modelSelection : undefined
-  const { entryOrigin } = await productContext(scope, binding)
-  await productTools(scope, saved as never, undefined, null, undefined, entryOrigin, route)
+  const current = await productContext(scope, binding)
+  await productTools(scope, { ...current, execution: saved as never }, route)
   assert.deepEqual((toolOptions.at(-1) as { webSearchRuntime: HostedRuntimeSnapshot }).webSearchRuntime, byokRuntime)
   const scheduled = { occurrenceId: 'scheduled', leaseToken: 'lease', allowedActions: ['web_search'], prompt: 'Read only' }
   const savedByok = { ...saved, snapshot: { runtime: byokRuntime } } as never
-  await productTools(scope, savedByok, undefined, null, undefined, entryOrigin, null)
+  await productTools(scope, { ...current, execution: savedByok }, null)
   assert.deepEqual((toolOptions.at(-1) as { webSearchRuntime: HostedRuntimeSnapshot }).webSearchRuntime, { harness: 'ai_sdk', model: null })
   for (const legacyExecution of [null, saved as never, savedByok]) {
-    await productTools(scope, legacyExecution, undefined, null, undefined, entryOrigin)
+    await productTools(scope, { ...current, execution: legacyExecution })
     assert.equal((toolOptions.at(-1) as { webSearchRuntime: null }).webSearchRuntime, null)
-    await productTools(scope, legacyExecution, undefined, scheduled, undefined, entryOrigin)
+    await productTools(scope, { ...current, execution: legacyExecution, scheduledRead: scheduled })
     assert.deepEqual((toolOptions.at(-1) as { webSearchRuntime: HostedRuntimeSnapshot }).webSearchRuntime, { harness: 'ai_sdk', model: null })
   }
 })
