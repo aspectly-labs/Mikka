@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -62,6 +63,8 @@ test('restores actual archive bytes and reports reused UI source separately from
     assert.equal(result.webSource, webSource, input)
     assert.equal(result.reused, true, input)
     assert.equal(result.overlay, overlay, input)
+    const html = await readFile(join(directory, 'index.html'), 'utf8')
+    assert.equal(result.indexDigest, 'sha256:' + createHash('sha256').update(html).digest('hex'), input)
     assert.match(await readFile(join(directory, 'index.html'), 'utf8'), /dpl=bbbbbbb-101-1/, input)
     assert.equal(JSON.parse(await readFile(join(directory, 'renderer-manifest.json'), 'utf8')).target, 'web', input)
   }
