@@ -41,6 +41,7 @@ export interface ThreadResumeParams extends Omit<ThreadStartParams, 'dynamicTool
 export interface ThreadResponse {
   thread: { id: string; path?: string | null }
   model?: string
+  collaborationMode?: { mode: 'plan' | 'default' }
 }
 
 export interface TurnStartParams {
@@ -48,6 +49,11 @@ export interface TurnStartParams {
   serviceTier?: 'fast' | 'ultrafast'
   threadId: string
   input: UserInput[]
+  sandboxPolicy?: { type: 'readOnly'; networkAccess: boolean }
+  collaborationMode?: {
+    mode: 'plan' | 'default'
+    settings: { model: string; reasoning_effort: TurnStartParams['effort'] | null; developer_instructions: string | null }
+  }
 }
 
 export interface TurnSteerParams {
@@ -112,6 +118,7 @@ export interface SkillsListResponse {
 
 export type ThreadItem =
   | { type: "agentMessage"; id: string; text: string }
+  | { type: "plan"; id: string; text: string }
   | { type: "reasoning"; id: string; summary: string[] }
   | { type: "contextCompaction"; id: string }
   | { type: "enteredReviewMode"; id: string; review?: string }

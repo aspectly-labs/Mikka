@@ -46,7 +46,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     catch (error) { if (error instanceof ChatFileError) throw new ActionFailureError('messageRequired', undefined, undefined, { cause: error }); throw error }
   }
   const active = UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.at(-1)?.status)
-  if (delivery === 'queue' && requestId && !parsed.data.modelChoice) {
+  if (delivery === 'queue' && requestId && !parsed.data.modelChoice && control?.kind !== 'plan') {
     const { queueThreadReply, readQueuedReplyReceipt } = await import('./thread-delivery-queue')
     const receipt = await readQueuedReplyReceipt(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
     if (receipt) return receipt
@@ -214,6 +214,7 @@ async function continueThread(userId: string, text: string, source: Source,
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
   if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
+    if (control?.kind === 'plan') throw new ActionFailureError('threadDeliveryUnavailable')
     const messageSource: Parameters<typeof addRunMessage>[2] = peerAdmission ? { source: 'peer', admission: peerAdmission } : source
     if (modelChoice) throw new ActionFailureError('threadCannotContinue')
     if (delivery === 'steer') {

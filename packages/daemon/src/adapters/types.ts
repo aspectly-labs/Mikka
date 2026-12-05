@@ -149,6 +149,8 @@ export interface SessionOptions {
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   /** Server-verified serving speed tier (fast / ultrafast) passed to the native CLI. */
   serviceTier?: 'fast' | 'ultrafast'
+  /** Native Codex Plan Mode for this run, including recovery of the same run. */
+  planTask?: string
 }
 
 export interface StartOptions extends SessionOptions {

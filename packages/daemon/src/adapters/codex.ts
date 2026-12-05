@@ -57,7 +57,7 @@ import { taskExecutionEnv } from '../task-env'
 import { mailboxToolResult } from '../run-mailbox'
 import { codexMailboxCatalogue, codexMailboxResumeVersion, recordCodexMailboxSession, verifyCodexMailboxResume } from './codex-mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
-import { normalizeCodexCommands, normalizeCommandName } from "@mikka/protocol/slash-commands"
+import { normalizeCodexCommands, normalizeCommandName, parseLeadingSlashCommand } from "@mikka/protocol/slash-commands"
 import type {
   DeltaNotification,
   ErrorNotification,
@@ -70,6 +70,7 @@ import type {
   TokenUsageNotification,
   TurnNotification,
   TurnPlanUpdatedNotification,
+  TurnStartParams,
   UserInput,
   ChatGPTAuthTokens
 } from "./codex-protocol"
@@ -246,8 +247,9 @@ export function codexItemChunks(
   worktree: string,
 ): RunChunk[] {
   switch (item.type) {
+    case "plan":
     case "agentMessage": {
-      const message = item as Extract<ThreadItem, { type: "agentMessage" }>
+      const message = item as Extract<ThreadItem, { type: "agentMessage" | "plan" }>
       if (phase === "started") return []
       if (streamed.has(item.id)) return [{ type: "text-end", id: item.id }]
       return message.text
@@ -453,6 +455,8 @@ export class CodexAdapter implements AgentAdapter {
     options: SessionOptions &
       Partial<Pick<StartOptions, "prompt" | "continueSession">>,
   ): Promise<AgentSession> {
+    const directive = options.continueSession?.followUpControl
+    const planTask = options.planTask ?? (directive?.kind === 'plan' ? directive.task : undefined)
     const approval = requireRunToolApproval(options.runId, options.toolApproval)
     if (!await approval.checkLive()) { approval.revoke(); throw new Error('Run tool approval unavailable') }
     const log = options.log.child({ harness: "codex" })
@@ -505,7 +509,7 @@ export class CodexAdapter implements AgentAdapter {
       mode === 'continue' ? options.continueSession!.runId : options.runId,
       codexHome.home, threadId, mailboxCatalogue,
     ) : null
-    const computerMcp = this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
+    const computerMcp = planTask ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
     const binary = this.options.binary ?? await this.options.ensureBinary?.() ?? "codex"
     // The official platform package includes code-mode helpers beside Codex.
     // Only an absolute host-selected CLI directory enters the filtered PATH.
@@ -561,23 +565,24 @@ export class CodexAdapter implements AgentAdapter {
       binary,
       "app-server",
       "-c", `features.shell_tool=${rawCliShellAvailable(runPolicy(options.policy))}`,
-      "-c",
-      `mcp_servers.${MCP_SERVER_NAME}.command=${toml(mcp.command)}`,
-      // Hand-in tools must be ready before the first turn, including native resume.
-      "-c", `mcp_servers.${MCP_SERVER_NAME}.required=true`,
-      "-c",
-      `mcp_servers.${MCP_SERVER_NAME}.args=${toml(mcp.args)}`,
-      ...(options.mcp ? ["-c", `mcp_servers.${MCP_SERVER_NAME}.env_vars=${toml(Object.keys(ctx.decisionMcpEnv()))}`] : []),
-      ...Object.entries(mcp.env).filter(([key]) => !key.startsWith("MIKKA_DECISION_MCP_")).flatMap(([key, value]) => [
+      ...(planTask ? [] : [
+        "-c", `mcp_servers.${MCP_SERVER_NAME}.command=${toml(mcp.command)}`,
+        // Hand-in tools must be ready before the first turn, including native resume.
+        "-c", `mcp_servers.${MCP_SERVER_NAME}.required=true`,
         "-c",
-        `mcp_servers.${MCP_SERVER_NAME}.env.${key}=${toml(value)}`,
+        `mcp_servers.${MCP_SERVER_NAME}.args=${toml(mcp.args)}`,
+        ...(options.mcp ? ["-c", `mcp_servers.${MCP_SERVER_NAME}.env_vars=${toml(Object.keys(ctx.decisionMcpEnv()))}`] : []),
+        ...Object.entries(mcp.env).filter(([key]) => !key.startsWith("MIKKA_DECISION_MCP_")).flatMap(([key, value]) => [
+          "-c",
+          `mcp_servers.${MCP_SERVER_NAME}.env.${key}=${toml(value)}`,
+        ]),
       ]),
       ...(computerMcp ? [
         "-c", `mcp_servers.${COMPUTER_MCP_SERVER_NAME}.command=${toml(computerMcp.command)}`,
         "-c", `mcp_servers.${COMPUTER_MCP_SERVER_NAME}.args=${toml(computerMcp.args)}`,
         ...Object.entries(computerMcp.env).flatMap(([key, value]) => ["-c", `mcp_servers.${COMPUTER_MCP_SERVER_NAME}.env.${key}=${toml(value)}`]),
       ] : []),
-      ...codexAppArgs(options.apps),
+      ...codexAppArgs(planTask ? undefined : options.apps),
       ...credential.args,
       // Custom API-key and hosted-broker providers own their retry settings.
       // The reserved built-in OpenAI provider rejects overrides and keeps its
@@ -606,7 +611,7 @@ export class CodexAdapter implements AgentAdapter {
       pidFile: paths.pidFile,
       marker: ctx.runDir,
     }
-    const adopted = mode === 'new' && externalAuth && options.machineEnvironment && !computerMcp && !hasRunAppServers(options.apps) &&
+    const adopted = mode === 'new' && !planTask && externalAuth && options.machineEnvironment && !computerMcp && !hasRunAppServers(options.apps) &&
       this.options.anonymousCodexFresh ? await this.options.anonymousCodexCandidate?.adopt({
         fresh: this.options.anonymousCodexFresh, cwd: ctx.worktree, env: spawnOptions.env, binary, mcp, traceContext,
         repositoryRoot: options.gitWritePaths?.length === 1 ? options.gitWritePaths[0] : undefined,
@@ -719,6 +724,7 @@ export class CodexAdapter implements AgentAdapter {
     // callbacks cannot widen the enclosing sandbox's capability ceiling.
     rpc.onRequest(async (method, params: unknown) => {
       if (method === 'mcpServer/elicitation/request') {
+        if (planTask) return { action: 'decline' }
         if (pendingTurnStart) await pendingTurnStart
         const call = params as {threadId?:unknown;turnId?:unknown;serverName?:unknown;mode?:unknown;_meta?:{codex_approval_kind?:unknown};requestedSchema?:{type?:unknown;properties?:unknown}} | null
         const schema = call?.requestedSchema, properties = schema?.properties
@@ -740,7 +746,7 @@ export class CodexAdapter implements AgentAdapter {
       if (method === 'item/tool/call') {
         if (pendingTurnStart) await pendingTurnStart
         const call = params as { threadId?: unknown; turnId?: unknown; namespace?: unknown; tool?: unknown; arguments?: unknown }
-        const valid = options.mailbox && !ending && call.threadId === sessionId && call.turnId === activeTurn && activeTurn !== null && call.namespace === null && typeof call.tool === 'string'
+        const valid = options.mailbox && !planTask && !ending && call.threadId === sessionId && call.turnId === activeTurn && activeTurn !== null && call.namespace === null && typeof call.tool === 'string'
         const result = valid ? mailboxToolResult(await options.mailbox!.request({ operation: 'call', name: call.tool, arguments: call.arguments })) : { isError: true, content: [{ type: 'text' as const, text: 'Run mailbox scope unavailable' }] }
         return { contentItems: result.content.map(part => ({ type: 'inputText', text: part.text })), success: !result.isError }
       }
@@ -775,12 +781,13 @@ export class CodexAdapter implements AgentAdapter {
         if (call.approvalId != null && (typeof call.approvalId !== 'string' || !call.approvalId)) return { decision: 'decline' }
         // Approvals are "never"; a request that still arrives goes ahead while the run is live.
         // Do not grant a session or policy amendment in place of one action.
-        return { decision: await options.toolApproval.checkLive() && !options.toolApproval.revoked && !ending && call.turnId === activeTurn ? 'accept' : 'decline' }
+        return { decision: !planTask && await options.toolApproval.checkLive() && !options.toolApproval.revoked && !ending && call.turnId === activeTurn ? 'accept' : 'decline' }
       }
       if (method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" }
       log.warn({ method }, "unhandled codex request; declining")
       return { decision: "decline" }
     })
+    let planReady = false
     rpc.onNotification((method: string, params: unknown) => {
       // A subagent/late foreign thread cannot rewrite the authority of this
       // host-bound run. Turn authority comes from our turn/start response.
@@ -815,6 +822,7 @@ export class CodexAdapter implements AgentAdapter {
         case "item/completed": {
           const phase = method === "item/started" ? "started" : "completed"
           const { item, threadId: itemThread, turnId: itemTurn } = params as ItemNotification
+          if (planTask && itemThread === sessionId && phase === 'completed' && item.type === 'plan' && 'text' in item && item.text.trim()) planReady = true
           if (item.type === 'mcpToolCall' && itemThread === sessionId && typeof itemTurn === 'string') {
             const mcpItem = item as Extract<ThreadItem,{type:'mcpToolCall'}>
             if (phase === 'completed') pendingMcp.delete(item.id)
@@ -943,12 +951,16 @@ export class CodexAdapter implements AgentAdapter {
               : lastError
         })
       }
+      if (planTask && planReady && turn.status === 'completed') return finish({ outcome: 'succeeded', stopReason: 'plan_ready' })
       return finish({ outcome: "succeeded" })
     }
 
     let sessionId = threadId ?? ""
     let runtimeModel: string | null = null
-    const startTurn = async (message: string) => {
+    let supportsPlan = false
+    let resumedInPlanMode = false
+    const startTurn = async (message: string, planning = false) => {
+      if (planning && (!supportsPlan || !runtimeModel)) throw new Error('Codex Plan Mode is unavailable')
       sensitiveText.push(message)
       failureDetails = undefined
       lastError = undefined
@@ -967,7 +979,18 @@ export class CodexAdapter implements AgentAdapter {
         input: text(message),
         ...(options.effort ? { effort: options.effort } : {}),
         ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
-      })
+        ...(planning ? { sandboxPolicy: { type: 'readOnly', networkAccess: false } } : {}),
+        ...(runtimeModel && (planning || resumedInPlanMode) ? {
+          collaborationMode: {
+            mode: planning ? 'plan' : 'default',
+            settings: {
+              model: runtimeModel,
+              reasoning_effort: options.effort ?? null,
+              developer_instructions: planning ? null : ctx.instructions(),
+            },
+          },
+        } : {}),
+      } satisfies TurnStartParams)
       const response = result.catch((error: unknown) => {
         failureDetails = capture(error)
         providerFailure = codexProviderFailure(error)
@@ -1077,7 +1100,7 @@ export class CodexAdapter implements AgentAdapter {
             title: "Mikka",
             version: DAEMON_VERSION,
           },
-          capabilities: managedAuth || options.mailbox ? { experimentalApi: true } : null
+          capabilities: { experimentalApi: true },
         }),
         "initialize",
       ))
@@ -1151,15 +1174,21 @@ export class CodexAdapter implements AgentAdapter {
         throw new Error("Codex resumed a different question thread")
       if (mailboxCatalogue && mailboxNativeVersion) recordCodexMailboxSession(this.options.stateDir, options.runId, codexHome.home, response.thread, mailboxCatalogue, mode !== 'new', mailboxNativeVersion)
       runtimeModel = typeof response.model === "string" && response.model ? response.model : null
+      resumedInPlanMode = response.collaborationMode?.mode === 'plan'
+      if (resumedInPlanMode && !runtimeModel) throw new Error('Codex could not restore the run model')
       if (runtimeModel) options.onRuntimeModel?.(sessionId, runtimeModel)
       if(managedAuth)await this.options.onHostedSession?.(sessionId)
+      if (runtimeModel && (planTask || mailboxNativeVersion)) {
+        const modes = await ready(rpc.sendRequest<{ data?: { mode?: string }[] }>('collaborationMode/list', {}), 'collaborationMode/list').catch(() => null)
+        supportsPlan = modes?.data?.some(mode => mode.mode === 'plan') === true
+      }
 
       // Emit curated Codex slash commands immediately, then enrich best-effort from `skills/list`
       // (preserving isolated CODEX_HOME for personal runs; non-blocking so fakes without skills/list stay fast).
       queue.chunk({
         type: "data-available-commands",
         id: "available-commands",
-        data: { harness: "codex", commands: normalizeCodexCommands() },
+        data: { harness: "codex", commands: normalizeCodexCommands(undefined, supportsPlan) },
       })
       skillsDiscovery = rpc
         .sendRequest<SkillsListResponse>("skills/list", { cwds: [ctx.worktree] })
@@ -1174,7 +1203,7 @@ export class CodexAdapter implements AgentAdapter {
             queue.chunk({
               type: "data-available-commands",
               id: "available-commands",
-              data: { harness: "codex", commands: normalizeCodexCommands(skills) },
+              data: { harness: "codex", commands: normalizeCodexCommands(skills, supportsPlan) },
             })
           }
         })
@@ -1183,7 +1212,11 @@ export class CodexAdapter implements AgentAdapter {
 
       startupPhase = 'turn_start'
       const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
-      if (followUpControl?.kind === "compact") {
+      if (planTask) {
+        const leading = parseLeadingSlashCommand(firstMessage)
+        const input = leading?.name.toLowerCase() === 'plan' ? leading.args : firstMessage
+        await ready(startTurn(input, true), 'turn/start')
+      } else if (followUpControl?.kind === "compact") {
         await ready(runCompact(), "thread/compact/start")
       } else if (followUpControl?.kind === "slash") {
         const cmd = normalizeCommandName(followUpControl.name).toLowerCase()

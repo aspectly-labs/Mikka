@@ -217,7 +217,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const cmdChunks = collected.filter(e => e.type === "chunk" && e.chunk.type === "data-available-commands")
     const latest = cmdChunks.at(-1)!
     if (latest.type === "chunk" && latest.chunk.type === "data-available-commands") {
-      expect(latest.chunk.data.commands.map(c => c.name)).toEqual(["review", "compact", "init", "deploy-check"])
+      expect(latest.chunk.data.commands.map(c => c.name)).toEqual(["review", "compact", "init", "plan", "deploy-check"])
     }
 
     // Real Codex /review -> review/start
@@ -380,6 +380,59 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
 
     expect(reviewEvents.some(e => e.type === "chunk" && e.chunk.type === "data-system-event" && e.chunk.data.kind === "local_command_output")).toBe(true)
     expect(reviewEvents.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
+  })
+
+  it('starts a read-only planning turn, surfaces the plan, then restores normal execution on continuation', async () => {
+    const binary = resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs')
+    chmodSync(binary, 0o755)
+    const stateDir = tempDir('mikka-plan-mode-')
+    const logFile = join(stateDir, 'codex-rpc.jsonl')
+    const cwd = await makeRepo()
+    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const options = {
+      cwd,
+      env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
+      log: createLogger({ level: 'silent' }),
+    }
+    const planning = await adapter.start({
+      ...options,
+      runId: 'planning',
+      prompt: '/plan Fix the workspace tests',
+      planTask: 'Fix the workspace tests',
+      toolApproval: new ToolApprovalGate('planning', { isLive: () => true }),
+    })
+    const events: AgentEvent[] = []
+    for await (const event of planning.events()) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_ready' })
+    expect(events).toContainEqual({ type: 'chunk', chunk: { type: 'text-delta', id: 'plan-1', delta: '1. Inspect the repository' } })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'chunk', chunk: expect.objectContaining({
+      type: 'data-available-commands', data: expect.objectContaining({ commands: expect.arrayContaining([
+        expect.objectContaining({ name: 'plan', input: { hint: '<task>' } }),
+      ]) }),
+    }) }))
+    const implementation = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_RESUME_PLAN: '1' },
+      runId: 'implementation',
+      prompt: 'Implement the plan',
+      continueSession: { sessionId: planning.sessionId!, runId: 'planning', message: 'Implement the plan' },
+      toolApproval: new ToolApprovalGate('implementation', { isLive: () => true }),
+    })
+    for await (const event of implementation.events()) expect(event.type).toBeTruthy()
+    const turns = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(call => call.method === 'turn/start').map(call => call.params)
+    expect(turns).toEqual([
+      expect.objectContaining({
+        input: [{ type: 'text', text: 'Fix the workspace tests', text_elements: [] }],
+        collaborationMode: { mode: 'plan', settings: { model: 'gpt-5.3-codex', reasoning_effort: null, developer_instructions: null } },
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      }),
+      expect.objectContaining({
+        input: [{ type: 'text', text: 'Implement the plan', text_elements: [] }],
+        collaborationMode: expect.objectContaining({ mode: 'default' }),
+      }),
+    ])
+    expect(turns[1]).not.toHaveProperty('sandboxPolicy')
   })
 
   it("CodexAdapter rewrites discovered skills/list /<skill> invocations to $<skill> on active send and resumed continuation (#3333)", async () => {

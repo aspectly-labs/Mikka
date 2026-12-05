@@ -13,6 +13,11 @@ import {
 import { pool as defaultPool } from '@/lib/db'
 import { readRunChain } from '@/lib/run-chain'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
+import { ActionFailureError } from '@/lib/action-error'
+
+function isCodexPlan(command: AvailableCommand): boolean {
+  return command._meta.source === 'codex' && command.name === 'plan'
+}
 
 export interface ThreadRuntimeCommands {
   harness: 'claude_code' | 'codex' | 'mock'
@@ -106,7 +111,7 @@ export async function readThreadAvailableCommands(
   })
   return {
     harness: runtime.harness,
-    commands: mergeAvailableCommands(host, runtime.commands),
+    commands: mergeAvailableCommands(host, runtime.commands.filter(command => !isCodexPlan(command) || runtime.hasTask && !runtime.active)),
     discovering: !runtime.discovered && runtime.active,
     terminalSlashCommands: runtime.terminalSlashCommands,
   }
@@ -354,7 +359,13 @@ export async function prepareThreadSlashMessage(
         }
       }
     }
-    if (cmdLower === 'compact') {
+    if (runtime.harness === 'codex' && cmdLower === 'plan') {
+      if (!leadingSlash.args) throw new ActionFailureError('planTaskRequired')
+      if (!runtime.commands.some(isCodexPlan) || !runtime.hasTask) {
+        throw new ActionFailureError('threadDeliveryUnavailable')
+      }
+      control = { kind: 'plan', task: leadingSlash.args }
+    } else if (cmdLower === 'compact') {
       const instructions = leadingSlash.args.trim().slice(0, 4_000)
       control = { kind: 'compact', ...(instructions ? { instructions } : {}) }
     } else {

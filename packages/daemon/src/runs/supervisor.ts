@@ -1195,6 +1195,8 @@ export class RunSupervisor {
     } })
     let entry = this.deps.journal.get(runId) as JournalEntry
     const { assignment } = entry
+    const planTask = assignment.followUpControl?.kind === 'plan' ? assignment.followUpControl.task : undefined
+    if (planTask && assignment.harness !== 'codex') throw new Error('Plan Mode requires Codex')
     if (this.deps.acquireWorkspaceControl) {
       const signal = AbortSignal.any([this.stopController.signal, run.abort.signal])
       run.workspaceControl = await this.deps.acquireWorkspaceControl(assignment, signal, () => {
@@ -1324,6 +1326,7 @@ export class RunSupervisor {
       runId,
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
+      planTask,
       factoryCheck: assignment.factoryCheck,
       verifyCommand: assignment.verifyCommand,
       env: taskExecutionEnv(buildChildEnv({
@@ -1829,7 +1832,7 @@ function abortPromise(signal: AbortSignal): Promise<typeof ABORTED> {
  * other ended run, except a verified hand-in, is cleaned up when it left no
  * commit and no change.
  */
-const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "asked_human", "quota_exhausted", "provider_failure"]
+const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "plan_ready", "asked_human", "quota_exhausted", "provider_failure"]
 
 /** Only an adapter's explicit wrapper is trusted, including hosted startup wrappers. */
 function startupProviderFailure(error: unknown): ProviderFailure | undefined {

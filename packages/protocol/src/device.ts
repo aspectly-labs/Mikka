@@ -660,6 +660,7 @@ export const runAssignmentSchema = z.object({
   /** Optional control directive for `followUp` (compact, allowed slash command, or literal client_composed). */
   followUpControl: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('compact'), instructions: z.string().max(10_000).optional() }).strict(),
+    z.object({ kind: z.literal('plan'), task: z.string().trim().min(1).max(10_000) }).strict(),
     z.object({ kind: z.literal('slash'), name: z.string().trim().min(1).max(160), args: z.string().max(10_000).optional() }).strict(),
     z.object({ kind: z.literal('client_composed') }).strict(),
   ]).optional(),

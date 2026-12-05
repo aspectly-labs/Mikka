@@ -191,6 +191,10 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
               return 'invalid' as const
             }
             const cmdLower = leadingSlash.name.toLowerCase()
+            if (runtime.harness === 'codex' && cmdLower === 'plan') {
+              await client.query('ROLLBACK')
+              return 'invalid' as const
+            }
             if (cmdLower === 'compact') {
               const instructions = leadingSlash.args.trim().slice(0, 4_000)
               nextControl = { kind: 'compact', ...(instructions ? { instructions } : {}) }

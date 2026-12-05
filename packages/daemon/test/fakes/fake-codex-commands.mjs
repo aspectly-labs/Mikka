@@ -25,6 +25,9 @@ lines.on("line", line => {
   if (method === "initialize") {
     return send({ id, result: { userAgent: "codex_cli_rs/0.163.0 fake-commands" } })
   }
+  if (method === 'collaborationMode/list') {
+    return send({ id, result: { data: [{ mode: 'default' }, { mode: 'plan' }] } })
+  }
   if (method === "thread/start" || method === "thread/resume") {
     const tid = params?.threadId ?? threadId
     let path
@@ -39,7 +42,8 @@ lines.on("line", line => {
         )
       }
     }
-    return send({ id, result: { thread: { id: tid, ...(path ? { path } : {}) }, model: "gpt-5.3-codex" } })
+    const collaborationMode = method === 'thread/resume' && process.env.FAKE_CODEX_RESUME_PLAN === '1' ? { mode: 'plan' } : { mode: 'default' }
+    return send({ id, result: { thread: { id: tid, ...(path ? { path } : {}) }, model: "gpt-5.3-codex", collaborationMode } })
   }
   if (method === "skills/list") {
     const reply = () => send({
@@ -91,10 +95,12 @@ lines.on("line", line => {
     send({ id, result: { turn: { id: turnId } } })
     send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", error: null } } })
     if (prompt === "KEEP_OPEN") return
+    const planning = params?.collaborationMode?.mode === 'plan'
     send({
       method: "item/completed",
       params: { threadId, turnId, item: { type: "agentMessage", id: `msg-${turn}`, text: `Codex received: ${prompt}` } },
     })
+    if (planning) send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'plan', id: `plan-${turn}`, text: '1. Inspect the repository' } } })
     send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } })
     return
   }

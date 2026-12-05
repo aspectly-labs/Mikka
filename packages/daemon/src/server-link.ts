@@ -333,6 +333,8 @@ export class MemoryServer {
           : { owner: "human", reason: "unverified" }
       case "turn_ended":
         return retry("continue", MAX_CONTINUES)
+      case "plan_ready":
+        return { owner: "human", reason: "plan_ready" }
       case "asked_human":
         return { owner: "human", reason: "answer_question" }
       case "blocked":

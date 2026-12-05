@@ -318,6 +318,14 @@ export function createFactoryReconciler(
           recoveredItem++;
           return;
         }
+        if (run.status === 'succeeded' && run.stopReason === 'plan_ready' && !run.stopRequestedAt) {
+          await store.apply(userId, binding(task), eventId, {
+            action: 'finish', status: 'waiting', reason: 'Plan ready', evidence: [], output: { runId: run.id },
+          }, tx);
+          await commitFactoryTransaction(tx);
+          recoveredItem++;
+          return;
+        }
         if (task.stage === "review" || task.stage === "verify" || task.stage === "monitor") {
           const consumer = consumers[task.stage];
           if (!consumer) throw new FactoryError("factoryDispatchAdapterRequired");

@@ -40,6 +40,7 @@ import { planHandoff } from "./plan"
 /** Why a run stopped. Must match `agent_run.stop_reason` in packages/db. */
 export const RUN_STOP_REASONS = [
   "submitted",
+  "plan_ready",
   "turn_ended",
   "asked_human",
   "blocked",

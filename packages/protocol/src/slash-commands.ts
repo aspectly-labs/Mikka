@@ -332,10 +332,19 @@ export const CODEX_CURATED_COMMANDS: readonly AvailableCommand[] = [
 
 export function normalizeCodexCommands(
   skills?: readonly { name: string; description?: string }[],
+  supportsPlan = false,
 ): AvailableCommand[] {
   const byKey = new Map<string, AvailableCommand>()
   for (const cmd of CODEX_CURATED_COMMANDS) {
     byKey.set(cmd.name.toLowerCase(), { ...cmd, _meta: { ...cmd._meta } })
+  }
+  if (supportsPlan) {
+    byKey.set('plan', {
+      name: 'plan',
+      description: 'Plan the work',
+      input: { hint: '<task>' },
+      _meta: { source: 'codex' },
+    })
   }
   for (const skill of skills ?? []) {
     const cleaned = normalizeCommandName(skill.name)
