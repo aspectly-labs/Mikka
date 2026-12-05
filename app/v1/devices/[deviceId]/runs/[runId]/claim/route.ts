@@ -747,6 +747,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       || currentGoal.objective !== goal.data.objective || currentGoal.tokenBudget !== goal.data.tokenBudget
       || current.agentDefinition?.harness !== 'codex' || current.agentDefinition.followUpControl || current.questionContinuation
       || current.retryOf || current.kind !== run.kind || current.continuesRunId !== run.continuesRunId
+      || current.sessionId && current.sessionId !== resumeSessionId
       : currentGoal !== undefined) return refuse('requeue')
     const currentEnvironment = current.agentDefinition?.projectExecution?.environment
     const workspaceId = current.workspaceId
@@ -769,19 +770,24 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         throw error
       }
     }
-    if (taskInjection.snapshot === undefined) return true
-    if (workspaceId && !current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
-    const [currentRepo] = await tx.select({ remoteUrl: deviceRepos.remoteUrl }).from(deviceRepos).where(eq(deviceRepos.id, repo.id)).limit(1)
-    if (!currentRepo || remoteRepositoryRef(currentRepo.remoteUrl) !== taskRepository) return refuse('requeue')
-    try {
-      const snapshot = currentEnvironment && workspaceId
-        ? await environmentSecretSnapshot(workspaceId, taskRepository, currentEnvironment, current.userId, tx, threadScopeRunId)
-        : await taskSecretSnapshot(workspaceId, taskRepository, current.userId, tx, undefined, undefined, threadScopeRunId)
-      return snapshot === taskInjection.snapshot || refuse('requeue')
-    } catch (error) {
-      if (error instanceof CodedError && error.code === 'task_secret_unavailable') return refuse('requeue')
-      throw error
+    if (taskInjection.snapshot !== undefined) {
+      if (workspaceId && !current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
+      const [currentRepo] = await tx.select({ remoteUrl: deviceRepos.remoteUrl }).from(deviceRepos).where(eq(deviceRepos.id, repo.id)).limit(1)
+      if (!currentRepo || remoteRepositoryRef(currentRepo.remoteUrl) !== taskRepository) return refuse('requeue')
+      try {
+        const snapshot = currentEnvironment && workspaceId
+          ? await environmentSecretSnapshot(workspaceId, taskRepository, currentEnvironment, current.userId, tx, threadScopeRunId)
+          : await taskSecretSnapshot(workspaceId, taskRepository, current.userId, tx, undefined, undefined, threadScopeRunId)
+        if (snapshot !== taskInjection.snapshot) return refuse('requeue')
+      } catch (error) {
+        if (error instanceof CodedError && error.code === 'task_secret_unavailable') return refuse('requeue')
+        throw error
+      }
     }
+    if (goal?.success && resumeSessionId && !current.sessionId) {
+      await tx.update(agentRuns).set({ sessionId: resumeSessionId }).where(eq(agentRuns.id, runId))
+    }
+    return true
   }, kind => { refusal = kind }).catch((error: unknown) => {
     if (error instanceof McpValidationError || error instanceof ExecutionMcpAuthorityError || error instanceof PluginError && error.code === 'mcpUnavailable') {
       const failure = new CodedError('mcpUnavailable', { cause: error })

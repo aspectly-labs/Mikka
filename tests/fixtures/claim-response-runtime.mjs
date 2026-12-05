@@ -229,7 +229,7 @@ function update(value){
   }}}}
 }
 let checkedOutClient
-export const db={session:{client:committedWriter},select:query,update,transaction:async fn=>{const p=globalThis.claimResponseProbe;assert.equal(p.appActive,1,'claim transaction uses the checked-out APP client');p.transactions++;const error=p.transactionErrors.shift();if(error)throw error;return fn({select:query,session:{client:checkedOutClient}})}}
+export const db={session:{client:committedWriter},select:query,update,transaction:async fn=>{const p=globalThis.claimResponseProbe;assert.equal(p.appActive,1,'claim transaction uses the checked-out APP client');p.transactions++;const error=p.transactionErrors.shift();if(error)throw error;return fn({select:query,update,session:{client:checkedOutClient}})}}
 export const pool={async query(sql,args){
   const p=globalThis.claimResponseProbe
   if (sql === 'SELECT 1 FROM thread_reply_versions WHERE "resultRunId"=$1 AND "userId"=$2 AND "workspaceId"=$3') {

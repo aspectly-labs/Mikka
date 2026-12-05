@@ -8,16 +8,17 @@ import { authenticateDevice, type DeviceCaller } from '@/lib/device-link'
 import { maskFor, maskForRun } from '@/lib/secrets/runtime'
 import { runChanged } from '@/lib/live/panels'
 import { runListChanged } from '@/lib/live/lists'
+import { liveGoalDeviceClaim } from '@/lib/thread-goal-completion'
 
 
 /** States the daemon may report mid-run; the end comes through `/complete`. */
 const LIVE_STATES = ['queued', 'preparing', 'running', 'waiting_input', 'finishing'] as const
 
-function goalSessionWriter(caller: DeviceCaller) {
+function goalSessionWriter(caller: DeviceCaller, sessionId?: string | null) {
+  const sameSession = sessionId === undefined ? undefined
+    : or(isNull(agentRuns.sessionId), sessionId === null ? undefined : eq(agentRuns.sessionId, sessionId))
   return or(sql`(${agentRuns.agentDefinition}->'codexGoal') IS NULL`,
-    and(eq(agentRuns.deviceTokenId, caller.tokenId),
-      ...(caller.scopeDeviceId ? [eq(agentRuns.deviceId, caller.scopeDeviceId)] : []),
-      ...(caller.scopeWorkspaceId ? [eq(agentRuns.workspaceId, caller.scopeWorkspaceId)] : [])))
+    and(liveGoalDeviceClaim(caller), isNull(agentRuns.stopRequestedAt), sameSession))
 }
 
 async function ownedRun(runId: string, caller: DeviceCaller): Promise<boolean> {
@@ -87,7 +88,7 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
       updatedAt: new Date(),
     })
     // A run paused on its quota has ended on the daemon; a late patch does not move it.
-    .where(and(eq(agentRuns.id, runId), goalSessionWriter(caller), inArray(agentRuns.status, [...LIVE_STATES, 'paused']), or(isNull(agentRuns.pauseReason), ne(agentRuns.pauseReason, 'quota_exhausted'))))
+    .where(and(eq(agentRuns.id, runId), goalSessionWriter(caller, patch.sessionId), inArray(agentRuns.status, [...LIVE_STATES, 'paused']), or(isNull(agentRuns.pauseReason), ne(agentRuns.pauseReason, 'quota_exhausted'))))
     .returning({ id: agentRuns.id })
   // Supervisor state transitions use this route. Its periodic device lease
   // heartbeat and streaming chunks have separate writers and send no list key.

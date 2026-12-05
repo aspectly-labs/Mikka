@@ -163,22 +163,37 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     const siblingToken = `fixture-${randomUUID()}`
     await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), admin, hashDeviceToken(siblingToken)])
     const { PATCH } = await import('../app/v1/runs/[runId]/route')
-    const siblingPatch = await PATCH(new Request(`http://localhost/v1/runs/${runId}`, {
-      method: 'PATCH', headers: { authorization: `Bearer ${siblingToken}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
-      body: JSON.stringify({ state: 'running', sessionId: 'different-native-session' }),
-    }), { params: Promise.resolve({ runId }) })
-    assert.equal(siblingPatch.status, 404)
+    const parameters = { params: Promise.resolve({ runId }) }
+    const bodyRequest = (method: string, path: string, body: unknown, auth = token) => new Request(`http://localhost/v1/runs/${runId}${path}`, {
+      method, headers: { authorization: `Bearer ${auth}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const patch = (nativeId: string | null, auth = token) => PATCH(bodyRequest('PATCH', '', { state: 'running', sessionId: nativeId }, auth), parameters)
+    assert.equal((await patch('different-native-session', siblingToken)).status, 404)
+    assert.equal((await patch('different-native-session')).status, 204)
+    assert.equal((await patch(null)).status, 204)
+    assert.equal((await patch(sessionId)).status, 204)
+    assert.equal((await pool.query('SELECT "sessionId" FROM agent_runs WHERE id=$1', [runId])).rows[0].sessionId, sessionId)
     const progress = { goalId, sessionId, status: 'complete', tokensUsed: 150, timeUsedSeconds: 10 }
-    const send = async (fromSeq: number, data = progress, auth = token) => POST(new Request(`http://localhost/v1/runs/${runId}/events`, {
-      method: 'POST', headers: { authorization: `Bearer ${auth}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
-      body: JSON.stringify({ fromSeq, chunks: [{ type: 'data-codex-goal', data }] }),
-    }), { params: Promise.resolve({ runId }) })
+    const send = (fromSeq: number, data = progress, auth = token) =>
+      POST(bodyRequest('POST', '/events', { fromSeq, chunks: [{ type: 'data-codex-goal', data }] }, auth), parameters)
     assert.equal((await send(1, progress, siblingToken)).status, 400)
     assert.equal((await send(1, { ...progress, goalId: randomUUID() })).status, 400)
     assert.equal((await send(1, { ...progress, sessionId: 'different-native-session' })).status, 400)
     assert.equal((await send(1)).status, 200)
     assert.equal((await send(1)).status, 200)
+    const captureId = randomUUID()
+    await pool.query(`INSERT INTO run_captures (id,"userId","runId",kind,"contentType",source,status,title)
+      VALUES ($1,$2,$3,'video','video/mp4','cloud_computer','recording','Goal fixture')`, [captureId, admin, runId])
+    const complete = await import('../app/v1/runs/[runId]/complete/route')
+    const completion = (auth: string) => complete.POST(bodyRequest('POST', '/complete', { stopReason: 'goal_finished' }, auth), parameters)
+    assert.equal((await completion(siblingToken)).status, 404)
+    assert.equal((await pool.query('SELECT status FROM run_captures WHERE id=$1', [captureId])).rows[0].status, 'recording')
     await pool.query('UPDATE agent_runs SET "leaseExpiresAt"=now() WHERE id=$1', [runId])
+    assert.equal((await patch(sessionId)).status, 404)
+    assert.equal((await completion(token)).status, 404)
+    assert.equal((await pool.query('SELECT status FROM run_captures WHERE id=$1', [captureId])).rows[0].status, 'recording')
+    await pool.query('DELETE FROM run_captures WHERE id=$1', [captureId])
     assert.equal((await send(2)).status, 400)
     const { rows } = await pool.query(`SELECT chunk->'data' AS data FROM run_chunks WHERE "runId"=$1 ORDER BY seq`, [runId])
     assert.deepEqual(rows, [{ data: progress }])

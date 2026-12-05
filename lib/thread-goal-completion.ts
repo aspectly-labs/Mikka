@@ -1,11 +1,20 @@
 import 'server-only'
-import { sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { codexGoalProgressSchema, type RunStopReason } from '@mikka/protocol/run'
 import type { db } from '@/lib/db'
-import type { agentRuns } from '@/lib/db/schema'
+import { agentRuns } from '@/lib/db/schema'
+import type { DeviceCaller } from '@/lib/device-link'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Run = Pick<typeof agentRuns.$inferSelect, 'id' | 'agentDefinition' | 'sessionId'>
+export type GoalDeviceClaim = Pick<DeviceCaller, 'tokenId' | 'scopeWorkspaceId' | 'scopeDeviceId'>
+
+export function liveGoalDeviceClaim(claim: GoalDeviceClaim) {
+  return and(eq(agentRuns.deviceTokenId, claim.tokenId), isNull(agentRuns.deletedAt),
+    sql`${agentRuns.leaseExpiresAt} > clock_timestamp()`,
+    ...(claim.scopeDeviceId ? [eq(agentRuns.deviceId, claim.scopeDeviceId)] : []),
+    ...(claim.scopeWorkspaceId ? [eq(agentRuns.workspaceId, claim.scopeWorkspaceId)] : []))
+}
 
 export async function hasGoalCompletionReceipt(tx: Pick<Transaction, 'execute'>, run: Run, stopReason: RunStopReason) {
   if (stopReason !== 'goal_finished' && stopReason !== 'goal_stopped') return true

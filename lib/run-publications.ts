@@ -4,7 +4,7 @@ import { lockFactoryPublicationEvidence, prepareFactoryPublicationEvidence } fro
 import { factoryPullRequestText } from './captures/publication-contract'
 import type { PoolClient } from 'pg'
 import { completionFailureDetails } from './run-failure-details'
-import { hasGoalCompletionReceipt } from './thread-goal-completion'
+import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
@@ -160,8 +160,8 @@ async function finishResult(tx: Transaction, run: Run, publication?: { pullReque
  * uses that frozen report even if a daemon sends different data afterward.
  */
 export async function persistRunCompletion(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
-  deviceGoalClaim?: Pick<import('./device-link').DeviceCaller, 'tokenId' | 'scopeWorkspaceId'>) {
-  await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, scopeDeviceId)
+  deviceGoalClaim?: GoalDeviceClaim) {
+  await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, scopeDeviceId, deviceGoalClaim)
   for (let attempt = 0; ; attempt++) {
     try {
       const result = await completionTransaction(userId, runId, completion, scopeDeviceId, deviceGoalClaim)
@@ -188,7 +188,7 @@ export async function persistRunCompletion(userId: string, runId: string, comple
 }
 
 async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
-  deviceGoalClaim?: Pick<import('./device-link').DeviceCaller, 'tokenId' | 'scopeWorkspaceId'>) {
+  deviceGoalClaim?: GoalDeviceClaim) {
   const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId)).where(owner).limit(1)
@@ -214,6 +214,9 @@ async function completionTransaction(userId: string, runId: string, completion: 
       deviceGoalClaim.scopeWorkspaceId && run.workspaceId !== deviceGoalClaim.scopeWorkspaceId)) return null
     // A run paused on its quota has completed already; a replay does not end it again.
     const firstCompletion = LIVE.includes(run.status) && !(run.status === 'paused' && run.pauseReason === 'quota_exhausted')
+    if (firstCompletion && run.agentDefinition?.codexGoal && deviceGoalClaim &&
+      (!run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now() ||
+        run.stopRequestedAt && completion.stopReason !== 'cancelled' && completion.stopReason !== 'device_lost')) return null
     if (run.issueId && (!issue || !await mayCompleteIssue(issue, run.userId, run.workspaceId))) {
       // Retirement already ended this run and revoked its credentials. Accept
       // the outbox replay without writing a result, event or publication.

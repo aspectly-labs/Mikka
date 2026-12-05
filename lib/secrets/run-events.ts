@@ -5,6 +5,7 @@ import 'server-only'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { codexGoalBindingSchema, codexGoalProgressSchema } from '@mikka/protocol/run'
 import type { DeviceCaller } from '@/lib/device-link'
+import { liveGoalDeviceClaim } from '@/lib/thread-goal-completion'
 import { db, pool } from '@/lib/db'
 import { agentRuns, runChunks } from '@/lib/db/schema'
 import { freshChunks, nextReply } from '@/lib/thread-groups'
@@ -87,11 +88,8 @@ export async function persistRunEventBatch(runId: string, fromSeq: number, input
     if (goalEvents.length) {
       if (!caller) return false
       const [run] = await tx.select({ definition: agentRuns.agentDefinition, sessionId: agentRuns.sessionId }).from(agentRuns)
-        .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, caller.userId), eq(agentRuns.deviceTokenId, caller.tokenId),
-          ...(caller.scopeDeviceId ? [eq(agentRuns.deviceId, caller.scopeDeviceId)] : []),
-          ...(caller.scopeWorkspaceId ? [eq(agentRuns.workspaceId, caller.scopeWorkspaceId)] : []),
-          isNull(agentRuns.deletedAt), isNull(agentRuns.stopRequestedAt),
-          inArray(agentRuns.status, ['running', 'waiting_input', 'finishing']), sql`${agentRuns.leaseExpiresAt} > clock_timestamp()`))
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, caller.userId), liveGoalDeviceClaim(caller), isNull(agentRuns.stopRequestedAt),
+          inArray(agentRuns.status, ['running', 'waiting_input', 'finishing'])))
         .for('update')
       const goal = codexGoalBindingSchema.safeParse(run?.definition?.codexGoal)
       if (!goal.success || goal.data.runId !== runId || run?.definition?.harness !== 'codex') return false

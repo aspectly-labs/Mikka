@@ -238,6 +238,7 @@ test('a Goal continuation requires its original native session across device and
     if (relocation === 'none') {
       assert.equal(response.status, 200)
       assert.equal((await response.json()).resumeSessionId, 'native-original')
+      assert.equal((probe.run as typeof probe.run & { sessionId?: string }).sessionId, 'native-original')
     } else {
       assert.equal(response.status, 409)
       assert.equal((await response.json()).code, 'runInvalid')
