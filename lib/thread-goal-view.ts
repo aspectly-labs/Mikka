@@ -15,15 +15,16 @@ export type ThreadGoalView = CodexGoal & {
 export async function readThreadGoal(database: Pool, ownerId: string, workspaceId: string, runIds: readonly string[]): Promise<ThreadGoalView | null> {
   if (!runIds.length) return null
   const { rows: [run] } = await drizzle(database).execute<{
-    id: string; binding: unknown; progress: unknown; status: string; stopReason: string | null; sessionId: string | null; pauseRequestedAt: Date | null
+    id: string; binding: unknown; progress: unknown; status: string; stopReason: string | null; sessionId: string | null; pauseRequestedAt: Date | null; clearedAt: string | null
   }>(sql`
-    SELECT r.id, r."agentDefinition"->'codexGoal' AS binding, r.status, r."stopReason", r."sessionId", p.data AS progress, p.pause_requested_at AS "pauseRequestedAt"
+    SELECT r.id, r."agentDefinition"->'codexGoal' AS binding, r."agentDefinition"->>'codexGoalClearedAt' AS "clearedAt",
+      r.status, r."stopReason", r."sessionId", p.data AS progress, p.pause_requested_at AS "pauseRequestedAt"
     FROM ${agentRuns} r LEFT JOIN ${runGoalProgress} p ON p.run_id=r.id
     WHERE r.id=ANY(${sql.param(runIds)}::uuid[]) AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId} AND r."deletedAt" IS NULL
       AND r."agentDefinition"->>'harness'='codex' AND r."agentDefinition"->'codexGoal' IS NOT NULL
     ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1
   `)
-  if (!run) return null
+  if (!run || run.clearedAt) return null
   const binding = codexGoalBindingSchema.safeParse(run.binding)
   if (!binding.success || binding.data.runId !== run.id) return null
   const goal = binding.data

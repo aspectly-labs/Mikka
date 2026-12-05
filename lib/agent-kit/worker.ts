@@ -82,6 +82,7 @@ export interface WorkerDefinitionSnapshot {
   followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']
   /** Host-admitted Goal generation for this exact run. */
   codexGoal?: import('@mikka/protocol/run').CodexGoalBinding
+  codexGoalClearedAt?: string
   /** Optional preferred cloud machine size chosen for this thread's next run via /machine (#3333). */
   preferredMachineSize?: import('../cloud-computer/machine-pricing').MachineSize
   /** Copied only from the host's authorized parent execution; legacy workers gain nothing. */

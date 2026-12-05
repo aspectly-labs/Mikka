@@ -86,7 +86,7 @@ async function readPausedGoalUsage(executor: NodePgDatabase, input: {
       eq(agentRuns.workspaceId, input.workspaceId), eq(agentRuns.issueId, input.issueId), eq(agentRuns.deviceId, input.deviceId),
       eq(agentRuns.status, 'stopped'), eq(agentRuns.stopReason, 'goal_stopped'), isNull(agentRuns.deletedAt))).for('update')
   const binding = codexGoalBindingSchema.safeParse(prior?.definition?.codexGoal)
-  if (!prior?.sessionId || prior.definition?.harness !== 'codex' || !binding.success || binding.data.runId !== input.previousRunId ||
+  if (!prior?.sessionId || prior.definition?.harness !== 'codex' || prior.definition.codexGoalClearedAt || !binding.success || binding.data.runId !== input.previousRunId ||
     binding.data.id !== input.goal.id || binding.data.objective !== input.goal.objective || binding.data.tokenBudget !== input.goal.tokenBudget) return
   const [receipt] = await executor.select({ data: runGoalProgress.data }).from(runGoalProgress).where(eq(runGoalProgress.runId, input.previousRunId))
   const progress = codexGoalProgressSchema.safeParse(receipt?.data)

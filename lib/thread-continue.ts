@@ -259,7 +259,7 @@ async function continueThread(userId: string, text: string, source: Source,
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
   if ((systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
-    (automatic && run.agentDefinition?.codexGoal))
+    (automatic && run.agentDefinition?.codexGoal && !run.agentDefinition.codexGoalClearedAt))
     throw new ActionFailureError('threadDeliveryUnavailable')
   // An ended run that asked a Factory question is answered there, as before.
   const { rows: [question] } = await pool.query('SELECT 1 FROM factory_questions WHERE "originRunId"=$1 AND "userId"=$2 LIMIT 1', [latest.runId, userId])
@@ -448,6 +448,7 @@ async function queueNextSideRun(
   ])
   const nextDef = structuredClone(run.agentDefinition ?? {}) as Record<string, unknown>
   delete nextDef.codexGoal
+  delete nextDef.codexGoalClearedAt
   nextDef.prompt = promptText
   nextDef.model = runModel.model
   if (runModel.modelDispatch) nextDef.modelDispatch = runModel.modelDispatch
@@ -594,8 +595,9 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     throw new ActionFailureError('executionAccountUnavailable')
   }
   if (codexGoal) {
+    const priorGoal = run.agentDefinition?.codexGoal && !run.agentDefinition.codexGoalClearedAt
     if (previous.cloud || previous.harness !== 'codex' || previous.readOnly || !run.deviceId || !run.sessionId ||
-      runModel.subscriptionBindingId || !request || Boolean(run.agentDefinition?.codexGoal) !== Boolean(codexGoal.resume))
+      runModel.subscriptionBindingId || !request || Boolean(priorGoal) !== Boolean(codexGoal.resume))
       throw new ActionFailureError('threadCannotContinue')
     const [device] = await db.select().from(devices).where(and(eq(devices.id, run.deviceId),
       eq(devices.ownerId, userId), eq(devices.kind, 'local'), eq(devices.enabled, true), isNull(devices.removedAt))).limit(1)

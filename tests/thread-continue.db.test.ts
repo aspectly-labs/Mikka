@@ -283,6 +283,26 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { rows: [messageCount] } = await pool.query('SELECT count(*)::int AS count FROM run_messages WHERE "runId"=$1 AND text=$2',
       [resumed.runId, goal.objective])
     assert.equal(messageCount.count, 0)
+
+    const { clearThreadGoal } = await import('../lib/thread-goal-clear')
+    const clear = (id = resumed.runId, workspaceId = owner.ws.id) => clearThreadGoal(owner.id, workspaceId, owner.issueId, id, goal.id)
+    await assert.rejects(clear(), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(clear(accepted.runId), { code: 'threadDeliveryUnavailable' })
+    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='goal_stopped',"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
+      [resumed.runId, nativeSessionId])
+    await pool.query('INSERT INTO run_goal_progress(run_id,seq,data) VALUES($1,1,$2)',
+      [resumed.runId, { goalId: goal.id, sessionId: nativeSessionId, status: 'paused', ...pausedUsage }])
+    await assert.rejects(clear(resumed.runId, a.ws.id), { code: 'threadDeliveryUnavailable' })
+    assert.deepEqual(await clear(), { cleared: true })
+    assert.deepEqual(await clear(), { cleared: true })
+    assert.equal(await readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId, resumed.runId]), null)
+    assert.equal((await pool.query('SELECT data FROM run_goal_progress WHERE run_id=$1', [resumed.runId])).rows[0].data.tokensUsed, pausedUsage.tokensUsed)
+    await assert.rejects(sendThreadMessage(owner.id, resumed.runId, goal.objective, human, randomUUID(), undefined, undefined, undefined, undefined,
+      { ...goal, resume: true }), { code: 'threadCannotContinue' })
+    const newGoal = { ...goal, id: randomUUID(), objective: 'Check the next fixture.' }
+    const next = await sendThreadMessage(owner.id, resumed.runId, newGoal.objective, human, newGoal.id, undefined, undefined, undefined, undefined, newGoal)
+    assert.deepEqual(await readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId, resumed.runId, next.runId]),
+      { ...newGoal, runId: next.runId, status: 'starting', usage: null })
   })
 
   await t.test('a lost reply and concurrent retries reuse one owner submission, epoch, run and message', async () => {

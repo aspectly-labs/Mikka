@@ -138,6 +138,7 @@ const functions = {
   'agents.sendIssueThreadReply': actions1.sendIssueThreadReply,
   'agents.pauseThreadGoal': actions1.pauseThreadGoal,
   'agents.resumeThreadGoal': actions1.resumeThreadGoal,
+  'agents.clearThreadGoal': actions1.clearThreadGoal,
   'agents.createThreadReplyVersion': actions1.createThreadReplyVersion,
   'agents.getThreadReplyVersions': actions1.getThreadReplyVersions,
   'agents.changeQueuedThreadReply': actions1.changeQueuedThreadReply,
