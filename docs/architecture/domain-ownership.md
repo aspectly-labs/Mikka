@@ -42,7 +42,6 @@ When this matrix and code disagree, treat the disagreement as an architecture fi
 The machine-readable graph (`pnpm architecture:graph`) confirms these first-order boundary problems at the 2026-12-05 baseline:
 
 - The first `cloudflare/device-gateway` reverse-dependency slice is remediated by moving closed live/ticket wire schemas and HMAC capability validation into `packages/protocol`; gateway application implementation no longer imports root `lib/device-gateway-ticket` or `lib/live/*` implementation.
-- `cloudflare/api/ingress` and `cloudflare/litellm` have cyclic implementation imports.
 - Root application/tests have a large amount of source-relative coupling to `packages/daemon` and Cloudflare deployment units.
 
 The desktop/frontend runtime cycle is remediated by moving the shared RPC transport, transport state and snapshot-read classification into `lib/client-runtime`; remaining unresolved items stay in the shrink-only ledger. Do not add new edges in these directions; remove entries only with behavior-preserving code movement or an explicitly owned shared contract.
