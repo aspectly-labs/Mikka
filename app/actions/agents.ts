@@ -792,8 +792,13 @@ async function readHumanControlTarget(runId: string, userId: string, issueId: st
   const { rows: [target] } = await pool.query<HumanControlTarget>(`SELECT EXISTS (
     SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
     ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent,
-    (r."deviceRepoId" IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness)='codex') AS "codexRepository",
+    (d.id IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness)='codex' AND
+      (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
+        SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
+        AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
+      ))) AS "codexRepository",
     r.kind FROM agent_runs r JOIN agents a ON a.id=r."agentId"
+    LEFT JOIN device_repos d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
     WHERE r.id=$1 AND r."userId"=$2 AND r."issueId" IS NOT DISTINCT FROM $3::uuid`, [runId, userId, issueId])
   return target ?? null
 }

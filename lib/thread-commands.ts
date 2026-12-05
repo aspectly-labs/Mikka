@@ -62,9 +62,14 @@ export async function readThreadRuntimeCommands(
   if (!chain) return null
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const latest = chain.attempts.at(-1)
-  const { rows: [meta] } = await database.query<{ harness: string | null; issueId: string | null; deviceRepoId: string | null; stopRequestedAt: Date | null }>(
-    `SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId", r."deviceRepoId", r."stopRequestedAt"
+  const { rows: [meta] } = await database.query<{ harness: string | null; issueId: string | null; repositoryAvailable: boolean; stopRequestedAt: Date | null }>(
+    `SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId", r."stopRequestedAt",
+       (d.id IS NOT NULL AND (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
+         SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
+         AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
+       ))) AS "repositoryAvailable"
      FROM agent_runs r JOIN agents a ON a.id=r."agentId"
+     LEFT JOIN device_repos d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
      WHERE r.id=$1 AND r."userId"=$2`,
     [chain.latestRunId, userId],
   )
@@ -72,7 +77,7 @@ export async function readThreadRuntimeCommands(
   const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
   const payload = await readLatestThreadCommandPayload(database, userId, runIds)
   const active = UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
-  const canPlan = harness === 'codex' && Boolean(meta.issueId && meta.deviceRepoId) && !active && !meta.stopRequestedAt
+  const canPlan = harness === 'codex' && Boolean(meta.issueId && meta.repositoryAvailable) && !active && !meta.stopRequestedAt
   if (payload?.harness === harness) {
     return {
       harness,

@@ -83,6 +83,8 @@ test('live plan read', { skip: !dbUrl }, async t => {
     await pool.query('INSERT INTO devices (id,"ownerId",name) VALUES ($1,$2,$3)', [device, owner, 'Plan test device'])
     await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,$4)', [repository, device, owner, '/tmp/plan-fixture'])
     await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [codingRun, repository])
+    assert.equal(await menuHasPlan(), false)
+    await pool.query('UPDATE device_repos SET "remoteUrl"=$2 WHERE id=$1', [repository, 'https://github.com/mikka-e2e/core-loop'])
     assert.equal(await menuHasPlan(), true)
     const prepared = await prepareThreadSlashMessage(pool, owner, codingRun, '/plan Verify the fixture')
     assert.deepEqual(prepared.kind === 'send' && prepared.control, { kind: 'plan', task: 'Verify the fixture' })
