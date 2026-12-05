@@ -96,9 +96,10 @@ export type LostRunOutcome =
   | { kind: 'failed'; error: string }
 
 /** What to do with a run whose lease ran out. */
-export function lostRunOutcome(run: { attempt: number; stopRequestedAt: Date | null; issueId: string | null; deviceRepoId: string | null; questionContinuation?: unknown; status?: string }): LostRunOutcome {
+export function lostRunOutcome(run: { attempt: number; stopRequestedAt: Date | null; issueId: string | null; deviceRepoId: string | null; questionContinuation?: unknown; status?: string; agentDefinition?: { codexGoal?: unknown } | null }): LostRunOutcome {
   // The person already asked it to stop; losing the machine finished the job.
   if (run.stopRequestedAt) return { kind: 'stopped' }
+  if (run.agentDefinition?.codexGoal) return { kind: 'failed', error: 'The Goal stopped when its device disconnected.' }
   if (run.status === 'paused') return { kind: 'failed', error: 'The device went offline while the run was paused for human control; explicit recovery is required.' }
   // An answer may already have reached its original session. Generic device
   // takeover cannot preserve that guarantee and must never replay the answer.

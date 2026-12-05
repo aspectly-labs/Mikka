@@ -16,6 +16,7 @@ import { runFinishedEvent } from '@/lib/coordinator-events'
 import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged, threadChanged } from './live/panels'
 import { issueRelationsChanged } from './live/issue-detail'
+import { hasGoalCompletionReceipt } from './thread-goal-completion'
 
 const LIVE_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
 type Issue = typeof issues.$inferSelect
@@ -72,6 +73,7 @@ async function completeRunTransaction(userId: string, hint: { id: string; issueI
       if (!run || run.run.workspaceId !== workspaceId || run.run.issueId !== hint.issueId || !(LIVE_STATUSES as readonly string[]).includes(run.run.status)) return null
       if (run.run.issueId && (!issue || !await mayCompleteIssue(issue, run.run.userId, workspaceId))) return null
       const { stopReason, report } = input
+      if (!await hasGoalCompletionReceipt(tx, run.run, stopReason)) return null
       let status: RunStatus = runStateForStop(stopReason)
       if (stopReason === 'submitted' && report?.verify.status !== 'passed' && run.run.kind !== 'plan') status = report?.verify.status === 'failed' ? 'failed' : 'stopped'
       const [ended] = await tx.update(agentRuns).set({ status, pauseReason: null, resumeStatus: null, stopReason, report: report ?? null,

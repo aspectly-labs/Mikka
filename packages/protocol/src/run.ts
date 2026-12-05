@@ -11,6 +11,33 @@ import { profileSkillRunReportSchema } from "./skill"
 import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
 
+export const codexGoalSchema = z.strictObject({
+  id: z.uuid(),
+  objective: z.string().trim().min(1).max(10_000),
+  tokenBudget: z.number().int().min(1).nullable(),
+})
+export type CodexGoal = z.infer<typeof codexGoalSchema>
+export const codexGoalRequestSchema = codexGoalSchema.pick({ tokenBudget: true })
+export const codexGoalIntentSchema = codexGoalSchema.extend({ resume: z.literal(true).optional() })
+export type CodexGoalIntent = z.infer<typeof codexGoalIntentSchema>
+
+const codexGoalUsage = z.strictObject({
+  tokensUsed: z.number().int().nonnegative(),
+  timeUsedSeconds: z.number().int().nonnegative(),
+})
+export const codexGoalExecutionSchema = codexGoalSchema.extend({ priorUsage: codexGoalUsage.optional() })
+export type CodexGoalExecution = z.infer<typeof codexGoalExecutionSchema>
+
+/** A retry cannot inherit the authority to activate a Goal from another run. */
+export const codexGoalBindingSchema = codexGoalExecutionSchema.extend({ runId: z.string().min(1).max(64) })
+export type CodexGoalBinding = z.infer<typeof codexGoalBindingSchema>
+export const codexGoalProgressSchema = codexGoalUsage.extend({
+  goalId: z.uuid(),
+  sessionId: z.string().min(1).max(500),
+  status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
+})
+export type CodexGoalProgress = z.infer<typeof codexGoalProgressSchema>
+
 /** What an agent's question is about. There is no `permission` kind: agents
  * never ask a human for permission (ADR 2026-11-27-1615). */
 export const RUN_QUESTION_KINDS = [
@@ -40,6 +67,8 @@ import { planHandoff } from "./plan"
 /** Why a run stopped. Must match `agent_run.stop_reason` in packages/db. */
 export const RUN_STOP_REASONS = [
   "submitted",
+  "goal_finished",
+  "goal_stopped",
   "plan_finished",
   "turn_ended",
   "asked_human",

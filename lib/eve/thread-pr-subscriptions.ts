@@ -143,6 +143,7 @@ export async function watchThreadPullRequest(run: WorkerRun, input: z.infer<type
     WHERE r.id=${run.id} AND r."userId"=${run.userId} AND r."workspaceId"=${run.workspaceId} AND r."botId"=${run.botId} AND r."issueId"=${run.issueId}
       AND p."remoteKey"=${remote} AND p.branch IS NOT NULL AND r.kind IN ('implement','fix') AND r."stopRequestedAt" IS NULL
       AND coalesce(r."agentDefinition"->>'harness',a.harness) IN ('claude_code','codex')
+      AND r."agentDefinition"->'codexGoal' IS NULL
       AND r."agentDefinition"->>'readOnly' IS DISTINCT FROM 'true'`)
   if (!assignment) throw new Error('eveThreadSubscriptionForbidden')
   const budget = { deadline: Date.now() + 20_000, signal }

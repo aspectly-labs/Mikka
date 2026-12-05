@@ -5,7 +5,7 @@ import { APP_BUILD } from '../lib/app-build'
 import { createSecretMasker } from '../lib/secrets/mask'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 
-let caller: { userId: string; scopeDeviceId?: string; scopeWorkspaceId?: string } | null = { userId: 'owner', scopeDeviceId: 'device' }
+let caller: { userId: string; tokenId?: string; scopeDeviceId?: string; scopeWorkspaceId?: string } | null = { userId: 'owner', scopeDeviceId: 'device' }
 let persisted: { userId: string; issueId: string | null; publicationPending: boolean; review: { id: string; scopeVersion: number } | null } | null = { userId: 'owner', issueId: 'issue', publicationPending: true, review: null }
 let enqueueFails = false
 let replayStatus: string | null = null
@@ -55,8 +55,10 @@ test('completion route authenticates and validates before persisting', async () 
 })
 
 test('completion acknowledges only after durable Workflow launch, forwarding the device scope', async () => {
+  const authenticated = { userId: 'owner', tokenId: 'token-id', scopeDeviceId: 'device', scopeWorkspaceId: 'workspace' }
+  caller = authenticated
   assert.equal((await post()).status, 204)
-  assert.deepEqual(persist.mock.calls[0]?.arguments, ['owner', runId, completion, 'device'])
+  assert.deepEqual(persist.mock.calls[0]?.arguments, ['owner', runId, completion, 'device', authenticated])
   assert.deepEqual(enqueue.mock.calls[0]?.arguments, [runId])
   assert.deepEqual(effects, ['captures', 'enqueued'])
 })

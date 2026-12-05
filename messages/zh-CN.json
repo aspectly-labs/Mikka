@@ -12333,6 +12333,24 @@
     "prWakeOnCiFailure": "这条 PR 的 CI 检查失败。",
     "prWakeOnConflict": "这条 PR 有合并冲突。"
   },
+  "ThreadGoal": {
+    "label": "目标",
+    "objective": "描述要达成的结果",
+    "textOnly": "移除附件和引用后再开始目标",
+    "pause": "暂停",
+    "resume": "继续",
+    "clear": "清除目标",
+    "confirmClear": "清除这个目标？",
+    "starting": "正在启动",
+    "active": "正在推进目标",
+    "pausing": "正在暂停",
+    "paused": "已暂停",
+    "blocked": "遇到阻碍",
+    "usageLimited": "已达用量上限",
+    "budgetLimited": "已达目标预算",
+    "complete": "已完成",
+    "stopped": "已停止"
+  },
   "ComposerCommands": {
     "githubEvent": {
       "ci_completed": "PR #{number} · CI 已完成",
