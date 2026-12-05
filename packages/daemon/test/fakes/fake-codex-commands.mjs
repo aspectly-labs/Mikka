@@ -29,6 +29,9 @@ lines.on("line", line => {
     return send({ id, result: { userAgent: "codex_cli_rs/0.163.0 fake-commands" } })
   }
   if (method === "thread/start" || method === "thread/resume") {
+    if (method === 'thread/resume' && process.env.FAKE_CODEX_REFUSE_THREAD_RESUME) {
+      return send({ id, error: { code: -32000, message: 'Fixture thread resume refused' } })
+    }
     const tid = params?.threadId ?? threadId
     let path
     if (process.env.CODEX_HOME) {

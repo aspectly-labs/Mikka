@@ -16,7 +16,7 @@ import { readRepositorySettings } from '@/lib/device-repositories'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { runTestFixture } from '@/lib/run-test-fixture'
-import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
 import { codexGoalBindingSchema } from '@mikka/protocol/run'
 import { SUBSCRIPTION_GATEWAY_HEADER, type NativeBrokerContext } from '@mikka/protocol/subscription'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
@@ -128,7 +128,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     || goal.data.priorUsage && (!run.continuesRunId || (goal.data.tokenBudget !== null && goal.data.priorUsage.tokensUsed >= goal.data.tokenBudget)))) {
     return RouteResponse.json({ error: 'Goal admission does not match this run.', code: 'runInvalid' }, { status: 409 })
   }
-  if (goal && request.headers.get(CODEX_GOAL_HEADER) !== '1') {
+  if (goal && (request.headers.get(CODEX_GOAL_HEADER) !== '1' ||
+    (goal.success && goal.data.priorUsage && request.headers.get(CODEX_GOAL_RESUME_HEADER) !== '1'))) {
     return RouteResponse.json({ error: 'Upgrade the Mikka daemon before running a Goal.', code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION, minVersion: MIN_DAEMON_VERSION, daemonVersions: await daemonVersions() }, { status: 409 })
   }
   const taskMcpVersion = request.headers.get(TASK_MCP_HEADER)

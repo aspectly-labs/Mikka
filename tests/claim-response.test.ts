@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { SKILL_ARTIFACT_HEADER } from '@mikka/protocol/skill'
@@ -56,6 +56,7 @@ function fixture() {
     credentialCapability: false,
     modelCredentialCapability: false,
     goalCapability: false,
+    goalResumeCapability: false,
     customBranchCapability: false,
     subscriptionGatewayCapability: true,
     withoutSubscriptionCredentialCapability: false,
@@ -115,6 +116,7 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = ['skill-pr
     [ENVIRONMENT_REPOSITORIES_HEADER]: '1',
     ...(probe.customBranchCapability && { [CUSTOM_TASK_BRANCH_HEADER]: '1' }),
     ...(probe.goalCapability && { [CODEX_GOAL_HEADER]: '1' }),
+    ...(probe.goalResumeCapability && { [CODEX_GOAL_RESUME_HEADER]: '1' }),
     ...(probe.strictRecovery && { [RECOVERY_WORKTREE_HEADER]: '1' }),
     ...(probe.policyCapability && { [POLICY_SNAPSHOT_HEADER]: probe.policyCapability }),
     ...((probe.credentialCapability || (subscription && !probe.withoutSubscriptionCredentialCapability)) && { [RUN_CREDENTIALS_HEADER]: '1' }),
@@ -245,6 +247,28 @@ test('a Goal continuation requires its original native session across device and
       assert.deepEqual(claimHistory(probe), before)
     }
   }
+})
+
+test('an earlier Goal-capable daemon cannot claim a Goal with prior usage', async () => {
+  const probe = fixture()
+  probe.goalCapability = true
+  const goal = { id: '53100000-0000-4000-8000-000000000008', runId: 'run', objective: 'Verify the fixture', tokenBudget: 1_000,
+    priorUsage: { tokensUsed: 400, timeUsedSeconds: 10 } }
+  Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { harness: 'codex', codexGoal: goal } })
+  probe.lost = { deviceId: 'device', sessionId: 'native-original', agentId: 'agent', baseBranch: probe.run.baseBranch,
+    agentDefinition: { harness: 'codex' } }
+  const before = claimHistory(probe)
+  const refused = await claim(probe, [], false)
+  assert.equal(refused.status, 409)
+  assert.equal((await refused.json()).code, 'daemonUpgradeRequired')
+  assert.deepEqual(claimHistory(probe), before)
+
+  probe.goalResumeCapability = true
+  const admitted = await claim(probe)
+  assert.equal(admitted.status, 200)
+  const assignment = runAssignmentSchema.parse(await admitted.json())
+  assert.equal(assignment.resumeSessionId, 'native-original')
+  assert.deepEqual(assignment.codexGoal, goal)
 })
 
 test('resource refusal leaves the queued run and history unchanged without reading secrets or claiming', async () => {

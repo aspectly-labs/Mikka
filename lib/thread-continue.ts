@@ -599,7 +599,8 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
       throw new ActionFailureError('threadCannotContinue')
     const [device] = await db.select().from(devices).where(and(eq(devices.id, run.deviceId),
       eq(devices.ownerId, userId), eq(devices.kind, 'local'), eq(devices.enabled, true), isNull(devices.removedAt))).limit(1)
-    if (!device || !isDeviceOnline(device) || !device.harnesses.some(harness => harness.harness === 'codex' && harness.installed && harness.codexGoal))
+    if (!device || !isDeviceOnline(device) || !device.harnesses.some(harness => harness.harness === 'codex' && harness.installed &&
+      harness.codexGoal && (!codexGoal.resume || harness.codexGoalResume)))
       throw new ActionFailureError('threadCannotContinue')
   }
   const readOnly = previous.readOnly ? { readOnly: true } : {}

@@ -262,6 +262,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const resume = (requestId: string, intent = goal, userId = owner.id) =>
       sendThreadMessage(userId, accepted.runId, intent.objective, human, requestId, undefined, undefined, undefined, undefined,
         { ...intent, resume: true })
+    await assert.rejects(resume(randomUUID()), { code: 'threadCannotContinue' })
+    await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1',
+      [owner.deviceId, JSON.stringify(mac.map(harness => ({ ...harness, codexGoal: true, codexGoalResume: true })))])
     await assert.rejects(resume(randomUUID()), { code: 'threadDeliveryUnavailable' })
     const pausedUsage = { tokensUsed: 400, timeUsedSeconds: 4 }
     await pool.query('UPDATE run_goal_progress SET seq=3,data=$2 WHERE run_id=$1',

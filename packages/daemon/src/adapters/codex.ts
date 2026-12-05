@@ -662,6 +662,7 @@ export class CodexAdapter implements AgentAdapter {
     let activeTurn: string | null = null
     let pendingTurnStart: Promise<void> | null = null
     let goalStarted = false
+    let goalRestoredPaused = false
     let goalProgress: CodexGoalProgress | null = null
     let pendingGoalInterrupt: { turnId: string; settle: () => void } | undefined
     let pendingControlTurn = false
@@ -1190,6 +1191,7 @@ export class CodexAdapter implements AgentAdapter {
             const progress = readCodexGoal(restored?.goal, threadId, goal.objective)
             if (!progress || progress.status !== 'paused' || progress.tokenBudget !== goalBudget || progress.tokensUsed !== 0 || progress.timeUsedSeconds !== 0)
               throw new Error('The restored Codex Goal did not preserve its remaining budget')
+            goalRestoredPaused = true
           }
         }
         try {
@@ -1287,19 +1289,25 @@ export class CodexAdapter implements AgentAdapter {
         await ready(startTurn(firstMessage), "turn/start")
       }
     } catch (error) {
-      if (managedAuth) {
-        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
-        try { log.warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
-          reason: typeof code === 'number' ? 'rpc_refused' : 'client_startup_failed',
-          ...(typeof code === 'number' && Number.isInteger(code) && code >= -32768 && code <= -32000 ? { rpcCode: code } : {}) }, 'Subscription startup failed') } catch { /* Keep the original refusal. */ }
+      if (goal && priorUsage && goalRestoredPaused && !goalStarted && !ending && sessionId === threadId && await approval.checkLive()) {
+        log.warn({ phase: startupPhase }, 'Codex Goal resume settled before activation')
+        queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, status: 'paused', ...priorUsage } })
+        await finish({ outcome: 'succeeded', stopReason: 'goal_stopped' })
+      } else {
+        if (managedAuth) {
+          const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+          try { log.warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
+            reason: typeof code === 'number' ? 'rpc_refused' : 'client_startup_failed',
+            ...(typeof code === 'number' && Number.isInteger(code) && code >= -32768 && code <= -32000 ? { rpcCode: code } : {}) }, 'Subscription startup failed') } catch { /* Keep the original refusal. */ }
+        }
+        await finish(null)
+        if (error instanceof ProviderFailureError) throw error
+        if (managedAuth) throw new Error(turnStartFailure ?? SUBSCRIPTION_AUTH_ERROR, { cause: error })
+        throw new Error(
+          `Could not start codex app-server: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
+          { cause: error },
+        )
       }
-      await finish(null)
-      if (error instanceof ProviderFailureError) throw error
-      if (managedAuth) throw new Error(turnStartFailure ?? SUBSCRIPTION_AUTH_ERROR, { cause: error })
-      throw new Error(
-        `Could not start codex app-server: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
-        { cause: error },
-      )
     }
     log.info({ session_id: sessionId, mode }, "codex session started")
 

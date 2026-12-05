@@ -590,9 +590,18 @@ it('restores the paused Goal with its remaining budget before opening the origin
       await paused.pauseGoal!(goal.id)
     if (event.type === 'exit') expect(event.stopReason).toBe('goal_stopped')
   }
-  const session = await adapter.start({ runId: 'resumed-goal', cwd, env: { ...env, FAKE_CODEX_LOG_FILE: logFile }, log,
-    prompt: goal.objective, codexGoal: { ...goal, priorUsage: { tokensUsed: 12, timeUsedSeconds: 1 } },
+  const priorUsage = { tokensUsed: 12, timeUsedSeconds: 1 }
+  const resumeOptions = { cwd, log, prompt: goal.objective, codexGoal: { ...goal, priorUsage } }
+  const refused = await adapter.start({ ...resumeOptions, runId: 'refused-resume', env: { ...env, FAKE_CODEX_REFUSE_THREAD_RESUME: '1' },
     continueSession: { sessionId: paused.sessionId, runId: 'goal-to-resume', message: goal.objective },
+    toolApproval: new ToolApprovalGate('refused-resume', { isLive: () => true }) })
+  const refusedEvents: AgentEvent[] = []
+  for await (const event of refused.events()) refusedEvents.push(event)
+  expect(refusedEvents.flatMap(event => event.type === 'chunk' && event.chunk.type === 'data-codex-goal' ? [event.chunk.data] : []))
+    .toEqual([{ goalId: goal.id, sessionId: paused.sessionId, status: 'paused', ...priorUsage }])
+  expect(refusedEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_stopped' })
+  const session = await adapter.start({ ...resumeOptions, runId: 'resumed-goal', env: { ...env, FAKE_CODEX_LOG_FILE: logFile },
+    continueSession: { sessionId: refused.sessionId, runId: 'refused-resume', message: goal.objective },
     toolApproval: new ToolApprovalGate('resumed-goal', { isLive: () => true }) })
   const events: AgentEvent[] = []
   for await (const event of session.events()) events.push(event)

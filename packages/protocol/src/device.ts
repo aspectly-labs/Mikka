@@ -380,6 +380,7 @@ export const portableTaskWorkspaceReceiptSchema = z.strictObject({
 export const ENVIRONMENT_REPOSITORIES_HEADER = 'x-mikka-environment-repositories'
 export const PROJECT_ENVIRONMENT_HEADER = "x-mikka-project-environment"
 export const CODEX_GOAL_HEADER = 'x-mikka-codex-goal'
+export const CODEX_GOAL_RESUME_HEADER = 'x-mikka-codex-goal-resume'
 
 /** Sent by a daemon that injects `modelCredential`; a run frozen on an API key is handed only to one. */
 export const MODEL_CREDENTIAL_HEADER = "x-mikka-model-credential"
