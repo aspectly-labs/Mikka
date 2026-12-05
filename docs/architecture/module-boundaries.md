@@ -27,6 +27,12 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 
 `node --test scripts/architecture-boundaries.test.mjs` contains positive examples and deliberate violations for each rule. `scripts/architecture-boundary-baseline.json` is a shrink-only ledger of debt present at the 2026-12-05 baseline. It exists to make new violations zero while historical violations are removed; it is not a permanent exemption. Do not add entries, increase counts, or use it to hide a new file/spec/importer/target pair. The gate also compares the ledger with the target branch ledger, so a change cannot pass by adding a violation and its baseline entry in the same PR. Remove stale entries in the same PR that removes the debt.
 
+## Machine-readable dependency graph
+
+`pnpm architecture:graph` serializes the same analyzer result as stable JSON. Use `pnpm architecture:graph --output <file>` for an audit artifact. The graph is generated, not a checked-in snapshot: it records the exact Git revision and dirty state, every package/deployment unit's ownership zone and dependency declarations, grouped importer→target edges, every source location that forms an edge, cyclic edges and current violation counts. Treat the JSON as evidence for analysis and remediation planning; the executable boundary gate remains the merge constraint.
+
+Ownership zones are intentionally coarse and map to real deploy/ownership units: application monolith, shared contract, runtime integration package, device runtime package, browser application, desktop shell, application runtime, Cloudflare deployment unit and independent service. They do not create new packages or deployment units.
+
 ## Build and side-effect ownership
 
 - `pnpm build:app` / `pnpm build:server` are the pure application compilation entries.
