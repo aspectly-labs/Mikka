@@ -210,6 +210,8 @@ export const runSafePoint = z.object({
 export const runVisualEvidence = z.array(z.object({ captureId: z.uuid(), publicSafe: z.literal(true) }).strict()).max(40)
 
 export const runReport = z.object({
+  /** Receipt of the live PR subscription for work handed in while awaiting CI. */
+  awaitingCi: z.uuid().optional(),
   repositorySelection: runRepositorySelection.optional(),
   /** Worktree base journaled before the adapter started; never agent-supplied. */
   sourceCommit: z.string().regex(/^[a-f0-9]{40}$/).optional(),

@@ -390,6 +390,7 @@ export const RUN_CREDENTIALS_HEADER = "x-mikka-run-credentials"
 /** Only the first cloud claim can replace that sync's repository discovery. */
 export const INITIAL_REPOSITORY_HEADER = "x-mikka-initial-repository"
 /** The daemon accepts a configured prefix in the task's GitHub delivery branch. */
+export const NATIVE_PR_SUBSCRIPTIONS_HEADER = "x-mikka-native-pr-subscriptions"
 export const CUSTOM_TASK_BRANCH_HEADER = "x-mikka-custom-task-branch"
 
 const credentialKey = z.string().min(1).max(4_096).refine(value => !/[\r\n\0]/.test(value))
@@ -618,6 +619,8 @@ export const runAssignmentSchema = z.object({
   github: z.object({
     endpoint: z.url(), repository: z.string().regex(/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/),
     branch: taskBranchSchema.optional(),
+    subscribePr: z.boolean().optional(),
+    draft: z.boolean().optional(),
     token: runGitHubCredentialSchema.shape.token.optional(),
     expiresAt: runGitHubCredentialSchema.shape.expiresAt.optional(),
   }).strict().refine(value => Boolean(value.token) === (value.expiresAt !== undefined), { message: 'A prepared GitHub token includes its natural expiry', path: ['expiresAt'] }).optional(),

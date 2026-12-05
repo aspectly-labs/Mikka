@@ -331,6 +331,24 @@ function createWorkerHandler(mailbox: readonly MailboxToolName[]) { return creat
     return json(await runPrStatus(worker.workerRun(ctx.http?.authInfo)))
   })
 
+  server.registerTool('watch_pr', {
+    description: 'Subscribe this thread to CI and review events for its own pull request. Call after opening the PR; keep working while CI runs.',
+    inputSchema: z.object({ url: z.string().url(), headSha: z.string().regex(/^[a-f0-9]{40}$/i) }).strict(),
+    annotations: { idempotentHint: true },
+  }, async (input, ctx) => {
+    const { watchPullRequestInput, watchThreadPullRequest } = await import('@/lib/eve/thread-pr-subscriptions')
+    return json(await watchThreadPullRequest(worker.workerRun(ctx.http?.authInfo), watchPullRequestInput.parse(input), ctx.mcpReq.signal))
+  })
+
+  server.registerTool('stop_pr_watch', {
+    description: 'Stop CI and review delivery to this thread.',
+    inputSchema: z.object({}).strict(),
+    annotations: { idempotentHint: true },
+  }, async (_input, ctx) => {
+    const { stopThreadPullRequest } = await import('@/lib/eve/thread-pr-subscriptions')
+    return json(await stopThreadPullRequest(worker.workerRun(ctx.http?.authInfo)))
+  })
+
   // A run delegates bounded work to a sub-agent (docs/factory/3089-run-delegation.md).
   // The authenticated run is the parent; scope, credentials and the one-live
   // child rule are enforced by the ordinary local admission, never by the call.

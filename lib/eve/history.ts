@@ -20,5 +20,5 @@ export async function priorHistory(scope: EveScope): Promise<SessionHistoryMessa
     WHERE "userId"=$1 AND "botId"=$2 AND message->>'role' IN ('user','assistant')
       AND NOT message ? 'mikkaSuperseded'
     ORDER BY position`, [scope.ownerId, scope.botId])
-  return rows.filter(row => row.text.trim())
+  return rows.filter(row => row.text?.trim())
 }

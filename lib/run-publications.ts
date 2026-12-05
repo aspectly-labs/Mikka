@@ -1,3 +1,4 @@
+import { eveEventSubscriptionsEnabled } from './eve/integration-events'
 import { runChanged } from './live/panels'
 import { resolveAppOrigin } from './auth-config'
 import { lockFactoryPublicationEvidence, prepareFactoryPublicationEvidence } from './captures/publication'
@@ -139,7 +140,7 @@ async function finishResult(tx: Transaction, run: Run, publication?: { pullReque
       }
       // 评审中 only as a step forward (never from 已完成, 已取消 or 重复), and never over a status the person set after
       // this run was asked for (lib/task-status-advance.ts).
-      const reaches = run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
+      const reaches = !report?.awaitingCi && run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
       const status = reaches && !(await tx.execute<{ changed: boolean }>(sql`SELECT ${personChangedStatusSince(task.id, run.createdAt)} AS changed`)).rows[0]?.changed ? 'review' : task.status
       if (status !== task.status || JSON.stringify(content) !== JSON.stringify(task.content)) {
         const [saved] = await tx.update(issues).set({ content, status, revision: task.revision + 1, updatedAt: new Date() }).where(eq(issues.id, task.id)).returning()
@@ -253,6 +254,18 @@ async function completionTransaction(userId: string, runId: string, completion: 
       // exclusively to the host, even if an internal caller bypassed parsing.
       const report = prepared ? { ...prepared } : undefined
       if (report) delete (report as Record<string, unknown>).modelFallback
+      if (report?.awaitingCi) {
+        const { rows: [watch] } = await client.query(`SELECT 1 FROM eve_thread_pr_bindings b
+          WHERE b.generation=$1 AND b.owner_id=$2 AND b.workspace_id=$3 AND b.issue_id=$4
+            AND b.bot_id=$5 AND b.remote_key=$6 AND b.branch=$7 AND b.head_sha=$8
+            AND b.subscriptions IS NOT NULL AND b.stopped_at IS NULL`,
+        [report.awaitingCi, userId, run.workspaceId, run.issueId, run.botId, publication?.remoteKey ?? null,
+          report.publish?.branch ?? null, report.publish?.commit ?? null])
+        if (!watch || completion.stopReason !== 'submitted' || report.verify.status === 'failed') {
+          delete report.awaitingCi
+          completion = { ...completion, stopReason: 'error' }
+        }
+      }
       const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure' && !run.agentDefinition?.codexGoal
         ? { ...report, modelFallback: pendingProviderFallback(run, report.providerFailure) } : report
       let status: RunStatus = paused ? 'paused' : runStateForStop(completion.stopReason)
@@ -297,7 +310,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
       return { userId, issueId: run.issueId, publicationPending: false, review, quotaCloud, providerRunId }
     }
     if (publication.status === 'assigned') {
-      const autoOpen = !run.workspaceId || (await readRuntimeSettings(tx, ['prAutoOpen'], { userId, workspaceId: run.workspaceId })).prAutoOpen.value
+      const autoOpen = eveEventSubscriptionsEnabled() || !run.workspaceId || (await readRuntimeSettings(tx, ['prAutoOpen'], { userId, workspaceId: run.workspaceId })).prAutoOpen.value
       const gate = publicationGate({ autoOpen, stopReason: run.stopReason, kind: run.kind, report: reportOf(run), assignment: publication })
       await tx.update(runPublications).set({ status: gate.state, errorCode: gate.state === 'blocked' ? gate.error : null, updatedAt: new Date() }).where(eq(runPublications.runId, runId))
       const review = gate.state !== 'pending' ? await finishResult(tx, run, { errorCode: gate.state === 'blocked' ? gate.error : null, branch: publication.branch }, true, publication.scopeVersion) : null
@@ -498,6 +511,7 @@ export async function publishRunResult(runId: string, openPullRequest: OwnerPull
       branch: publication.branch!, commit: report.publish!.commit!, baseBranch: publication.baseBranch,
       titlePrefix: publication.titlePrefix, draft: publicationDraft(publication.defaultDraft, report.verify.status, factoryBound),
       verificationStatus: report.verify.status, allowCreate,
+      existingOnly: eveEventSubscriptionsEnabled(),
       autoMerge: await automaticMergeReadiness(client, { userId: run.userId, workspaceId: run.workspaceId, issueId: publication.issueId, runId,
         commit: report.publish!.commit!, preferred: publication.autoMerge, draft: publicationDraft(publication.defaultDraft, report.verify.status, factoryBound), verification: report.verify.status }) === 'ready',
     }))

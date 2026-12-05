@@ -7,8 +7,6 @@ settings:
 overrides:
   workerd@1.20261019.1: 1.20261128.1
 
-packageExtensionsChecksum: sha256-r6IqVQU0k2SS1KXvxx7u9xI9WO2ggg2JhRivBE/sc1Q=
-
 patchedDependencies:
   '@better-auth/sso@1.7.12':
     hash: df295fc634aab5294da3c99dda5d8fe160e24af563a9f32d67240699cb1e36d2
@@ -22,9 +20,9 @@ patchedDependencies:
   '@workflow/world-postgres@5.4.1':
     hash: bb769f6de99c7a9bef428611c55f1cb7748d928b5680cd38770abc7283bd6d56
     path: patches/@workflow__world-postgres@5.4.1.patch
-  eve@1.3.0:
-    hash: 2fbfa52f3137aed3e816e8195586c93b4d2651d7ef3fafa84a07f633069a9b62
-    path: patches/eve@1.3.0.patch
+  eve@1.9.0:
+    hash: 9d996bf2e7a1f49f194ef1f2a95b4cec31871300991116a4045b25009499ef7b
+    path: patches/eve@1.9.0.patch
   ffmpeg-static@5.3.0:
     hash: 7c49ecd9c22f1a10a87314ce3d1ab332d9c099736c6b8bd5bb86d4d50238776b
     path: patches/ffmpeg-static@5.3.0.patch
@@ -289,8 +287,8 @@ importers:
         specifier: 8.5.1
         version: 8.5.1(react@19.3.1)
       eve:
-        specifier: 1.3.0
-        version: 1.3.0(patch_hash=2fbfa52f3137aed3e816e8195586c93b4d2651d7ef3fafa84a07f633069a9b62)(e8be5ef357352dc1433cb93bf866c46f)
+        specifier: 1.9.0
+        version: 1.9.0(patch_hash=9d996bf2e7a1f49f194ef1f2a95b4cec31871300991116a4045b25009499ef7b)(e8be5ef357352dc1433cb93bf866c46f)
       fflate:
         specifier: 0.8.3
         version: 0.8.3
@@ -545,8 +543,8 @@ importers:
         specifier: 5.4.1
         version: 5.4.1(patch_hash=bb769f6de99c7a9bef428611c55f1cb7748d928b5680cd38770abc7283bd6d56)(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.7)(sql.js@1.16.0)(typescript@6.0.3)
       eve:
-        specifier: 1.3.0
-        version: 1.3.0(patch_hash=2fbfa52f3137aed3e816e8195586c93b4d2651d7ef3fafa84a07f633069a9b62)(b99b53494634a2b2300a4f3b0e6df2e7)
+        specifier: 1.9.0
+        version: 1.9.0(patch_hash=9d996bf2e7a1f49f194ef1f2a95b4cec31871300991116a4045b25009499ef7b)(b99b53494634a2b2300a4f3b0e6df2e7)
 
   apps/frontend:
     devDependencies:
@@ -6201,9 +6199,6 @@ packages:
     resolution: {integrity: sha512-52r6fkXgxv4GLMjmFcMWRx7X9bw071xTTdrDcdyPGRqU2oE+9pCG0bAOMifSBdLw0JRBZKEF0q3B55qPlLuE8g==}
     engines: {node: '>=6.4.0'}
 
-  core-js-pure@3.51.0:
-    resolution: {integrity: sha512-NE4SFDJ+qzQeqHG2vVSNwopzS6zZNPYJ5kinIqs+OofTqGzOmICgT89E/yvS9XY7rwb3eU1utWXTJ9nVFqv74A==}
-
   core-js@3.51.0:
     resolution: {integrity: sha512-7bDKx/5jm5MxzsXxc93g6Z2+4ZsuT/MddrfRmTDJNAkWsYWHU8EVNEsBiIEWnMAMCHMmRfUEjkuo3jeNBOIHRw==}
 
@@ -6974,8 +6969,8 @@ packages:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
 
-  eve@1.3.0:
-    resolution: {integrity: sha512-cL1aaSwPLiUYPIp5ksivpd7GJpnl3H7xptT8/31utYC6HLWHJkf9gut++p46LaI2DhmVY1AdrrJ254BZGtlD6Q==}
+  eve@1.9.0:
+    resolution: {integrity: sha512-DVBM/eZt72P40RVLtzOYb3YptlZOpMT58UxF9vqqvWpC+RjclHu9P0wObpQ7ca56CFvI9OF+/h2F5QMAV7ixTQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -17765,8 +17760,6 @@ snapshots:
       browserslist: 4.29.4
     optional: true
 
-  core-js-pure@3.51.0: {}
-
   core-js@3.51.0: {}
 
   core-util-is@1.0.3: {}
@@ -18523,10 +18516,9 @@ snapshots:
 
   etag@1.8.1: {}
 
-  eve@1.3.0(patch_hash=2fbfa52f3137aed3e816e8195586c93b4d2651d7ef3fafa84a07f633069a9b62)(b99b53494634a2b2300a4f3b0e6df2e7):
+  eve@1.9.0(patch_hash=9d996bf2e7a1f49f194ef1f2a95b4cec31871300991116a4045b25009499ef7b)(b99b53494634a2b2300a4f3b0e6df2e7):
     dependencies:
       ai: 7.0.179(zod@4.6.7)
-      core-js-pure: 3.51.0
       nitro: 3.0.261103-rc
       rolldown: 1.3.2
       undici: 8.12.4
@@ -18540,10 +18532,9 @@ snapshots:
       solid-js: 2.0.0-rc.0
       vite: 8.3.6(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.0)
 
-  eve@1.3.0(patch_hash=2fbfa52f3137aed3e816e8195586c93b4d2651d7ef3fafa84a07f633069a9b62)(e8be5ef357352dc1433cb93bf866c46f):
+  eve@1.9.0(patch_hash=9d996bf2e7a1f49f194ef1f2a95b4cec31871300991116a4045b25009499ef7b)(e8be5ef357352dc1433cb93bf866c46f):
     dependencies:
       ai: 7.0.179(zod@4.6.7)
-      core-js-pure: 3.51.0
       nitro: 3.0.261103-rc
       rolldown: 1.3.2
       undici: 8.12.4
