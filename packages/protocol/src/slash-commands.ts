@@ -37,6 +37,10 @@ export function isThreadPlanCommand(command: AvailableCommand): boolean {
   return command.name === 'plan' && (command._meta.source === 'codex' || command._meta.source === 'mikka')
 }
 
+export function isNativeClaudeGoalCommand(command: AvailableCommand | undefined): boolean {
+  return command?._meta.source === 'claude-code' && command.name.toLowerCase() === 'goal'
+}
+
 export const availableCommandsChunkDataSchema = z.object({
   harness: z.enum(['claude_code', 'codex', 'eve', 'mock']),
   commands: z.array(availableCommandSchema).max(500),
