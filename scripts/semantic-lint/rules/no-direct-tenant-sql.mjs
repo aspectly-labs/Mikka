@@ -36,14 +36,13 @@ function fingerprint(value) {
 
 function looksLikeTenantSql(value) {
   const normalized = normalizeSqlish(value)
-  // Wire action names and schema keys may contain domain nouns such as
-  // `issues`/`artifacts`/`bots` without being SQL. The ratchet is about tenant SQL,
-  // so require an actual SQL verb or relational clause before fingerprinting.
-  const table = TENANT_TABLE_RE.exec(normalized)
-  if (!table) return false
-  // A bare table name is SQL-builder input even before it is embedded in a
-  // larger statement; dotted wire action names such as `issues.get...` are not.
-  return normalized === table[1].toLowerCase() || /\b(?:select|insert|update|delete|with|from|join)\b/i.test(normalized)
+  // Dotted RPC action names such as `issues.getDispatchedTaskReceipt` and
+  // `bots.pollBots` contain domain nouns but are wire identifiers, not SQL.
+  // Keep every other tenant-table spelling conservative: SQL fragments may be
+  // only a table plus alias (for example `issues i`) before a builder assembles
+  // the outer SELECT/FROM text.
+  if (/^[a-z][a-z0-9-]*\.[a-z][a-z0-9]*$/i.test(normalized)) return false
+  return TENANT_TABLE_RE.test(normalized)
 }
 
 function collectStaticBindings(sf, ts) {

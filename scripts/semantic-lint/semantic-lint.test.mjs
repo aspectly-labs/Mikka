@@ -415,6 +415,10 @@ test('no-direct-tenant-sql negative probes catch comment insertion, indirect nam
       const builderArgument = runSemanticLint({ root: path.join(dir, 'lib/builder-argument-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
       assert.ok(builderArgument.totalFindings >= 1, 'a bare tenant table passed to a SQL builder must fail closed')
 
+      fs.writeFileSync(path.join(dir, 'lib/aliased-table-probe.ts'), "export const spec = { select: 'i.id', from: 'issues i', where: 'true', order: ['i.id'] }\n")
+      const aliasedTable = runSemanticLint({ root: path.join(dir, 'lib/aliased-table-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
+      assert.ok(aliasedTable.totalFindings >= 1, 'an aliased tenant table fragment must remain fingerprinted')
+
       const spec = runSemanticLint({ root: path.join(dir, 'lib/spec-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
       assert.ok(spec.findings.some(f => f.message.includes('Dynamic select/from/where/order')))
 
