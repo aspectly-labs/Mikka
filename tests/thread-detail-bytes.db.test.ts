@@ -178,9 +178,10 @@ test('an open thread\'s later reads leave its prompt and report in the database 
           await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
             VALUES ($1,$2,'execute',1,1,'passed',$3,'Confirmed question fixture')`, [attemptId, taskId, input.origin])
           await tx.query(`INSERT INTO factory_questions (id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,
-             "sourceEventId","answerId","answerSource","answeredAt","continuationRunId")
-            VALUES ($1,$2,$3,$4,$5,'execute',$6,'fixture-session',1,'{}','decision',$7,'{}','resolved','Confirmed question fixture',$8,$9,'human',now(),$10)`,
-          [input.questionId, owner, input.issueId, taskId, attemptId, input.origin, input.question, input.sourceId, input.answerId, randomUUID()])
+             "sourceEventId","answerId","answerSource","answeredAt","continuationRunId",answer)
+            VALUES ($1,$2,$3,$4,$5,'execute',$6,'fixture-session',1,'{}','decision',$7,'{}','resolved','Confirmed question fixture',$8,$9,'human',now(),$10,$11)`,
+          [input.questionId, owner, input.issueId, taskId, attemptId, input.origin, input.question, input.sourceId, input.answerId, randomUUID(),
+            JSON.stringify({ source: 'human', userId: owner, input: { answerId: input.answerId, text: message } })])
           await tx.query(`INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())`, [input.answerId, input.origin, owner, message])
           await tx.query('COMMIT')
         } catch (error) {
@@ -193,9 +194,10 @@ test('an open thread\'s later reads leave its prompt and report in the database 
           VALUES ($1,$2,$3,'Other workspace task','{}','doing','normal','bound')`, [otherIssue, owner, otherWorkspace])
         await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","workspaceId",status,prompt)
           VALUES ($1,$2,$3,$4,$5,'succeeded','Other workspace thread')`, [otherRun, owner, agent, otherIssue, otherWorkspace])
+        await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt","deliveredAt")
+          VALUES ($1,$2,$3,$4,now()-interval '1 second',now()-interval '1 second')`, [ordinaryId, run, owner, message])
         await seedAnswer({ workspace: scope.workspaceId, issueId: issue, origin: run, answerId, questionId, sourceId, question })
         await seedAnswer({ workspace: otherWorkspace, issueId: otherIssue, origin: otherRun, answerId: foreignAnswerId, questionId: foreignQuestionId, sourceId: foreignSourceId, question: 'A separate question with the same answer.' })
-        await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())`, [ordinaryId, run, owner, message])
         const original = () => withActivitySession(owner, () => getIssueThread(issue, run, { kind: 'history' }), scope.workspaceId)
         const beforeRefresh = await original(), afterRefresh = await original()
         for (const { messages } of [beforeRefresh, afterRefresh]) {
@@ -209,6 +211,9 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         const foreign = await withActivitySession(owner, () => getIssueThread(otherIssue, otherRun, { kind: 'history' }), otherWorkspace)
         assert.deepEqual(foreign.messages.map(row => [row.id, row.answer?.id]), [[foreignAnswerId, foreignQuestionId]])
         await assert.rejects(withActivitySession(owner, () => getIssueThread(otherIssue, run), otherWorkspace), { code: 'runNotFound' })
+        // An older writer could retain a pre-existing message on an ID conflict.
+        await pool.query(`UPDATE factory_questions SET "answerId"=$1,answer=jsonb_set(answer,'{input,answerId}',to_jsonb($1::uuid)) WHERE id=$2`, [ordinaryId, questionId])
+        assert.ok((await original()).messages.every(row => !row.answer))
       } finally {
         await pool.query('DELETE FROM factory_questions WHERE id=ANY($1::uuid[])', [[questionId, foreignQuestionId]])
         await pool.query('DELETE FROM factory_tasks WHERE "sourceEventId"=ANY($1::uuid[])', [[sourceId, foreignSourceId]])

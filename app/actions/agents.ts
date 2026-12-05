@@ -551,8 +551,8 @@ async function readThreadComposerModel(runId: string) {
 async function readThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids?: string[]): Promise<IssueThreadDetail['messages']> {
   if (ids && !ids.length) return []
   const { systemEventDataSchema } = await import('@mikka/protocol/slash-commands')
-  // The accepted answer and the message with that ID commit together. Match
-  // the original run and owner before exposing any question text on reread.
+  // The answer and its history message are written at the same transaction
+  // time. An older message with a colliding ID did not record this answer.
   const answer = viewerId === ownerUserId ? sql<ThreadQuestionAnswer | null>`(
     SELECT json_build_object('id', q.id, 'question', q.question)
     FROM factory_questions q
@@ -561,7 +561,8 @@ async function readThreadMessages(runIds: string[], viewerId: string, ownerUserI
       AND task."userId"=q."userId" AND task."workspaceId"=origin."workspaceId"
     WHERE q."answerId"=${runMessages.id} AND q."originRunId"=${runMessages.runId}
       AND q."userId"=${runMessages.userId} AND q."userId"=${viewerId}
-      AND q."answeredAt" IS NOT NULL AND q."continuationRunId" IS NOT NULL
+      AND q."answeredAt"=${runMessages.createdAt} AND q."answeredAt"=${runMessages.deliveredAt}
+      AND q."continuationRunId" IS NOT NULL AND q.answer#>>'{input,text}'=${runMessages.text}
       AND q."answerSource" IN ('human','human_event')
   )` : sql<null>`NULL`
   const messages = await db.select({ id: runMessages.id, sourceRunId:runMessages.runId, editable:sql<boolean>`${runMessages.origin}='owner' AND ${runMessages.deliveredAt} IS NOT NULL AND failure IS NULL`,
