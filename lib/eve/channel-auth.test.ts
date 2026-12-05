@@ -8,6 +8,8 @@ import { ActionFailureError } from '../action-error'
 const botId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
 const sessionId = 'wrun_fixture'
+const goalId = '33333333-3333-4333-8333-333333333333'
+const operationId = '44444444-4444-4444-8444-444444444444'
 let sessionReads = 0
 let revoked = false
 let sendFails = false
@@ -63,6 +65,15 @@ mock.module(new URL('./submission.ts', import.meta.url).href, { namedExports: {
 } })
 mock.module(new URL('../credentials/chat-guard.ts', import.meta.url).href, { namedExports: { credentialChatFingerprints: async () => [] } })
 mock.module(new URL('./stream-mask.ts', import.meta.url).href, { namedExports: { maskEveStream: () => new TransformStream() } })
+let goalBlocked = false
+mock.module(new URL('./goal-store.ts', import.meta.url).href, { namedExports: {
+  recordEveGoalControl: async () => ({
+    goal: { id: goalId, objective: 'Finish the fixture', generation: 2, status: goalBlocked ? 'blocked' : 'starting' },
+    cancelTurnId: null,
+    resume: goalBlocked ? null : { kind: 'resume', goalId, generation: 2, operationId },
+  }),
+  blockUnstartedEveGoal: async () => { goalBlocked = true },
+} })
 
 const { mikkaEveChannel } = await import('./channel')
 const routes = mikkaEveChannel().routes
@@ -209,4 +220,25 @@ test('session lookup failures reach Eve error handling without admitting the mes
   scopeReadFailure = outage
   await assert.rejects(async () => sendRoute.handler(request(), args), error => error === outage)
   assert.deepEqual(admittedOwners, [])
+})
+
+test('Goal Resume reuses the exact Eve delivery when its initial acknowledgment is lost', async () => {
+  const resumeRoute = route('POST', '/eve/v1/mikka/goals/:sessionId')
+  const keys: Array<string | undefined> = []
+  const failure = new Error('native delivery acknowledgment lost')
+  const resumeArgs = { ...args, resolveSession: async () => ({
+    id: sessionId,
+    async send(_message: unknown, options: { idempotencyKey?: string }) {
+      keys.push(options.idempotencyKey)
+      if (keys.length === 1) throw failure
+      return { sessionId, deliveryId: 'fixture-delivery' }
+    },
+  }) } as unknown as RouteHandlerArgs
+  const resume = () => resumeRoute.handler(new Request('https://app.test/eve/v1/mikka/goals/' + sessionId, {
+    method: 'POST', headers: { origin: 'https://app.test', cookie: 'owner=alice', 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'resume', goalId, generation: 1, operationId }),
+  }), resumeArgs)
+  await assert.rejects(async () => resume(), error => error instanceof Error && error.cause === failure)
+  assert.equal((await resume()).status, 200)
+  assert.deepEqual(keys, [`mikka-goal-resume:${operationId}`, `mikka-goal-resume:${operationId}`])
 })

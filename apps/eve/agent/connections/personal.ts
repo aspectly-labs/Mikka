@@ -23,7 +23,14 @@ export default defineDynamic(async ctx => {
       url: connection.url, description: connection.name,
       tools: { block: connection.disabledTools ?? [] },
       instanceKey: JSON.stringify([server.id,server.revision,scope.workspaceId]),
-      headers: async () => (await personalPlugins.mcpConnection(scope.ownerId, server.id, server.revision, snapshot.mcpAuthority)).headers,
+      headers: async ({ session }) => {
+        const { headers } = await personalPlugins.mcpConnection(scope.ownerId, server.id, server.revision, snapshot.mcpAuthority)
+        if (turnRequest.get().goal) {
+          const { assertEveGoalCanExecute } = await import('../../../../lib/eve/goal-store')
+          await assertEveGoalCanExecute(scope, { sessionId: session.id, turnId: session.turn.id })
+        }
+        return headers
+      },
     })]
   })).then(entries => entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null)))
 })

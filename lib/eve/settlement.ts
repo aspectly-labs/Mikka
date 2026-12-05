@@ -57,8 +57,8 @@ export async function finishEveTurn(scope:EveScope,input:EveTurnSettlement) {
       if(source&&scope.surface==='web')await (await import('./submission')).markEventAccepted(scope,source.source_event_id)
       if (receipt.occurrence && source) await settleSchedule(scope,input,source.source_event_id,receipt.occurrence)
       else {
-        await projectTurnState(scope,input.sessionId,input.turnId,false,input.messages,{outcome:input.outcome,sourceEventId:source?.source_event_id})
-        await (await import('./outcome-delivery')).deliverEveOutcome(scope,input)
+        const published = await projectTurnState(scope,input.sessionId,input.turnId,false,input.messages,{outcome:input.outcome,sourceEventId:source?.source_event_id})
+        if (published) await (await import('./outcome-delivery')).deliverEveOutcome(scope,input)
       }
     }
     if (execution) await (await import('../../workflows/coordinator/agent-kit-steps')).finishAgentExecution(scope.ownerId,scope.botId,execution.id,input.outcome === 'failed' ? 'turn_failed' : undefined)

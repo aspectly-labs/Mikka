@@ -11,15 +11,35 @@ import { profileSkillRunReportSchema } from "./skill"
 import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
 
+export const goalObjectiveSchema = z.string().trim().min(1).max(10_000)
+
 export const codexGoalSchema = z.strictObject({
   id: z.uuid(),
-  objective: z.string().trim().min(1).max(10_000),
+  objective: goalObjectiveSchema,
   tokenBudget: z.number().int().min(1).nullable(),
 })
 export type CodexGoal = z.infer<typeof codexGoalSchema>
 export const codexGoalRequestSchema = codexGoalSchema.pick({ tokenBudget: true })
 export const codexGoalIntentSchema = codexGoalSchema.extend({ resume: z.literal(true).optional() })
 export type CodexGoalIntent = z.infer<typeof codexGoalIntentSchema>
+
+export const botGoalControlSchema = z.strictObject({
+  kind: z.enum(['pause', 'resume', 'clear']),
+  goalId: z.uuid(),
+  operationId: z.uuid(),
+  generation: z.number().int().positive(),
+})
+export const botGoalReadSchema = z.strictObject({
+  goal: z.strictObject({
+    id: z.uuid(),
+    objective: goalObjectiveSchema,
+    generation: z.number().int().positive(),
+    status: z.enum(['starting', 'active', 'pausing', 'paused', 'blocked', 'complete']),
+  }).nullable(),
+  sessionId: z.string().min(1).nullable(),
+  retryControl: botGoalControlSchema.extend({ kind: z.enum(['pause', 'resume']) }).optional(),
+})
+export type BotGoalRead = z.infer<typeof botGoalReadSchema>
 
 const codexGoalUsage = z.strictObject({
   tokensUsed: z.number().int().nonnegative(),

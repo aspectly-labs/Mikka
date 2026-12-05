@@ -2,16 +2,26 @@ import {evaluationBindingId} from '../../../../lib/eve/evaluation-context'
 import { subscriptionCommand } from '../../../../lib/eve/subscription-command'
 import { defineHook } from 'eve/hooks'
 import { sessions } from 'eve/server'
-import { session } from 'eve/events'
+import { calls, delivery, parts, session } from 'eve/events'
 import { scopeFromAuth, registerSession, evePlanIssuer } from '../../../../lib/eve/scope'
 import { turnModel, turnPolicy, turnRequest, eveFactoryTurnStarted } from '../../../../lib/eve/runtime'
 import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/eve/factory/session'
+import { eveGoalAuth, matchesEveGoalDelivery, readEveGoalAuthority, readEveGoalStartingIssuer } from '../../../../lib/eve/goal-auth'
 
 export default defineHook({events:{
   async 'session.started'(_event,ctx) {
     if (subscriptionCommand(ctx.session.auth.current)) return
     if(evaluationBindingId(ctx.session.auth.current))return
     await registerSession(scopeFromAuth(ctx.session.auth.current),ctx.session.id)
+  },
+  async 'delivery.settled'(event,ctx) {
+    if (ctx.session.parent || !['failed', 'ignored', 'refused'].includes(event.data.outcome)) return
+    const observed = delivery(ctx.view, event.data.deliveryId)
+    const binding = readEveGoalStartingIssuer(observed?.principal?.issuer)
+    const auth = ctx.session.auth.current
+    if (!binding || auth?.authenticator !== 'mikka' || auth.principalId !== observed?.principal?.id) return
+    const { blockUnstartedEveGoal } = await import('../../../../lib/eve/goal-store')
+    await blockUnstartedEveGoal(scopeFromAuth(auth), ctx.session.id, binding)
   },
   async 'turn.started'(event,ctx) {
     if (subscriptionCommand(ctx.session.auth.current)) return
@@ -22,6 +32,27 @@ export default defineHook({events:{
     // from the frozen Factory role plan carried on its session auth.
     const factory = eveFactorySessionAuth(ctx.session.auth.current)
     if (factory) { eveFactoryTurnStarted(factory, ctx.position?.line); return }
+    const goalAuthority = readEveGoalAuthority(ctx.session.auth.current)
+    const previousGoal = turnRequest.get().goal
+    let goal: { id: string; generation: number; objective: string } | undefined
+    if (goalAuthority) {
+      const nativeDelivery = 'deliveryId' in event.data.cause ? delivery(ctx.view, event.data.cause.deliveryId) : undefined
+      if (!ctx.session.parent && nativeDelivery && matchesEveGoalDelivery(scope, goalAuthority, nativeDelivery, event.data)) {
+        const { admitEveGoalTurn } = await import('../../../../lib/eve/goal-store')
+        const bound = await admitEveGoalTurn(scope, {
+          sessionId: ctx.session.id, turnId: event.data.turnId, deliveryId: nativeDelivery.deliveryId, authority: goalAuthority,
+        })
+        if (bound) goal = { id: bound.id, generation: bound.generation, objective: bound.objective }
+      }
+      if (!goal) {
+        turnRequest.update(() => ({ scheduledRead: null, startIndex: ctx.position?.line }))
+        ctx.cancel('Goal authority ended.')
+        return
+      }
+    } else if (!ctx.session.parent && previousGoal) {
+      const { pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
+      await pauseUnclaimedEveGoal(scope, ctx.session.id, previousGoal)
+    }
     const {pool} = await import('../../../../lib/db')
     const source = ctx.session.auth.current?.attributes.sourceEventId
     const originalSource = typeof source === 'string' ? source : ctx.session.parent
@@ -35,9 +66,9 @@ export default defineHook({events:{
       planMode = bound.planMode
     }
     const expectedIssuer = planMode && originalSource ? evePlanIssuer(originalSource) : undefined
-    if (ctx.session.auth.current?.issuer !== expectedIssuer) throw new Error('notFound')
+    if (goal ? planMode : ctx.session.auth.current?.issuer !== expectedIssuer) throw new Error('notFound')
     const scheduled = originalSource ? await (await import('../../../../lib/eve/scheduled-read')).loadScheduledRead(scope,originalSource) : null
-    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode }))
+    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode, goal }))
     const { asProductPrincipal } = await import('../../../../lib/eve/product-principal')
     await asProductPrincipal(scope, async () => {
       const [{ botRuntime }, { agentKitEnabled, agentKitStore, agentKitDefaults }] = await Promise.all([
@@ -89,6 +120,16 @@ export default defineHook({events:{
       import('../../../../lib/eve/projection'), import('../../../../lib/eve/product-rpc'),
     ])
     const webChat = !ctx.session.parent && scope.surface === 'web'
+    const goalAuthority = webChat ? readEveGoalAuthority(ctx.session.auth.current) : null
+    let goalTurn = false
+    if (webChat && (goalAuthority || turnRequest.get().goal)) {
+      // Native startup can fail after admission but before the hook saves turn state.
+      const [{ db }, { eveGoalTurnAuthority }] = await Promise.all([
+        import('../../../../lib/db'), import('../../../../lib/eve/goal-store'),
+      ])
+      goalTurn = await eveGoalTurnAuthority(db, scope, { sessionId: ctx.session.id, turnId: event.data.turnId }) !== 'ordinary'
+    }
+    if (goalAuthority && !goalTurn) return
     // A provider error can end the session and cancel its active turn in the
     // same commit. Surface that as a failure the owner can retry.
     const outcome = webChat && event.data.outcome === 'cancelled' && session(ctx.view).outcome === 'failed'
@@ -109,5 +150,25 @@ export default defineHook({events:{
       operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome,
       ...(messages ? {messages} : {}),
     })
+    if (goalTurn) {
+      const { settleEveGoalTurn, pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
+      const tools = calls(ctx.view, { turnId: event.data.turnId, kind: 'tool' })
+      const result = tools.find(call => call.name === 'report_goal_result' && call.state === 'completed' && call.output && typeof call.output === 'object' &&
+          'recorded' in call.output && call.output.recorded === true)
+      const output = result?.output
+      const evidence = output && typeof output === 'object' && 'evidence' in output && typeof output.evidence === 'string' ? output.evidence : null
+      const reply = parts(ctx.view, { turnId: event.data.turnId }).flatMap(part =>
+        part.phase === 'reply' && part.kind === 'text' && typeof part.value === 'string' ? [part.value] : []).join('\n')
+      const authority = await settleEveGoalTurn(scope, {
+        sessionId: ctx.session.id, turnId: event.data.turnId, outcome,
+        resultCallId: evidence && reply.includes(evidence) ? result?.callId : undefined,
+        allowContinuation: goalAuthority?.kind !== 'continue' || tools.length > 0,
+      })
+      if (!authority) return
+      const queued = ctx.continue('Continue working toward the active Goal.', { auth: eveGoalAuth(scope, authority) })
+      if (!queued.queued && queued.reason !== 'already-queued') {
+        await pauseUnclaimedEveGoal(scope, ctx.session.id, { id: authority.goalId, generation: authority.generation })
+      }
+    }
   },
 }})

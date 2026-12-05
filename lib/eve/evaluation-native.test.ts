@@ -39,6 +39,7 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  await writeFile(join(cwd,'tsconfig.json'),JSON.stringify({extends:'../../tsconfig.json'}))
  const sources=['apps/eve/agent/agent.ts','apps/eve/agent/instructions.ts','apps/eve/agent/channels/evaluation.ts','apps/eve/agent/tools/product.ts','apps/eve/agent/tools/agent.ts','apps/eve/agent/tools/no_reply.ts','apps/eve/agent/tools/ask_question.ts','apps/eve/agent/hooks/product.ts','apps/eve/agent/connections/personal.ts','apps/eve/agent/skills/assigned.ts','lib/public-env.mjs','lib/env/runtime.mjs','lib/env/hosts-constants.mjs','lib/env/hosts.ts','lib/env/public.ts','lib/env/server.ts','lib/env/index.ts','lib/eve/auth.ts','lib/action-error.ts','lib/workspace-error.ts','lib/eve/host-authorization.mjs','lib/eve/scope.ts','lib/eve/turn-source.ts','lib/eve/runtime.ts','lib/eve/subscription-command.ts','lib/eve/subscription-release.ts','lib/eve/scheduled-occurrence.ts','lib/eve/evaluation-channel.ts','lib/eve/evaluation-context.ts','lib/eve/evaluation-runtime.ts','lib/eve/streaming-model.ts','lib/model-catalog-metadata.ts','lib/model-effort.ts','lib/model-routing.ts','lib/agent-kit/eval-fixtures.ts','lib/eve/factory/session.ts','lib/eve/factory/contract.ts','lib/factory/contract.ts']
  for(const source of sources)await writeFile(join(fixture,source),await readFile(join(root,source)))
+ await writeFile(join(fixture,'lib/eve/goal-auth.ts'),await readFile(join(root,'lib/eve/goal-auth.ts')))
  // Only provider/account boundaries and storage are synthetic. Channel, auth,
  // dynamic capabilities, approvals, hooks and the native Client are unchanged.
  await writeFile(join(fixture,'lib/eve/evaluation-store.ts'),`import{appendFile,readFile,writeFile}from'node:fs/promises';import{join}from'node:path';
@@ -63,6 +64,7 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  await writeFile(join(fixture,'lib/factory/reconcile-pending.ts'),`export async function pendingFactoryReconciliation(){throw Error('Real Factory reconciliation forbidden')}`)
  await writeFile(join(fixture,'lib/eve/product-tool.ts'),`export function createProductTool(){throw Error('Real product tools forbidden')}`)
  await writeFile(join(fixture,'lib/eve/projection.ts'),`export function projectEveTurn(){throw Error('Chat projection forbidden')}export const projectTurnState=projectEveTurn, stoppedTurnDisplay=projectEveTurn`)
+ await writeFile(join(fixture,'lib/eve/goal-store.ts'),`function forbidden(){throw Error('Bot Goal storage forbidden')}export const assertEveGoalCanExecute=forbidden,admitEveGoalTurn=forbidden,blockUnstartedEveGoal=forbidden,eveGoalTurnAuthority=forbidden,pauseUnclaimedEveGoal=forbidden,settleEveGoalTurn=forbidden`)
  await writeFile(join(fixture,'lib/eve/scheduled-read.ts'),`export async function loadScheduledRead(){throw Error('Scheduled authority forbidden')}`)
  await mkdir(join(fixture,'lib/plugins'),{recursive:true})
  await writeFile(join(fixture,'lib/plugins/runtime.ts'),`export const personalPlugins={async snapshot(){throw Error('Personal MCP forbidden')}}`)
