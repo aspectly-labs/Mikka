@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { providerFailureSchema, type ProviderFailure } from '@mikka/protocol/provider-failure'
-import { emptyRunReport, runReport, type RunCompleteRequest } from '@mikka/protocol/run'
+import { hasNativeThreadGoal, emptyRunReport, runReport, type RunCompleteRequest } from '@mikka/protocol/run'
 import type { RunPolicy } from '@mikka/protocol/agent-policy'
 import type { agentRuns } from './db/schema'
 import { withDatabaseClient } from './db'
@@ -345,7 +345,7 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
  * constraints. Attempted entries cannot re-enter the same recovery chain. */
 export async function recoverProviderFailure(pool: Pool, userId: string, runId: string): Promise<Continuation | null> {
   const source = await readSource(pool, userId, runId)
-  if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed' || source.agentDefinition?.codexGoal) return null
+  if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed' || hasNativeThreadGoal(source.agentDefinition)) return null
   const initial = record(source)
   if (!initial) return null
   if (source.stopRequestedAt) return initial.state === 'pending' ? settle(pool, source, initial) : null

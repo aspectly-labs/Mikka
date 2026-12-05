@@ -61,7 +61,9 @@ export async function createReplyVersion(pool: Pool, userId: string, runId: stri
   const input = versionInput.parse(raw)
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
     const chain = await readRunChain(pool, userId, runId)
-    if (!chain?.attempts.some(attempt => attempt.runId === input.anchorRunId)) throw new ActionFailureError('runNotFound')
+    const attempt = chain?.attempts.find(attempt => attempt.runId === input.anchorRunId)
+    if (!chain || !attempt) throw new ActionFailureError('runNotFound')
+    if (attempt.nativeGoal) throw new ActionFailureError('threadCannotContinue')
     const { rows: [scope] } = await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2',[runId,userId])
     if (!scope) throw new ActionFailureError('runNotFound')
     const id = factoryEventId('thread-version', JSON.stringify([userId,input.requestId.toLowerCase()]))

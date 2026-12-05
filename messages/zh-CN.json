@@ -12336,6 +12336,7 @@
   "ThreadGoal": {
     "label": "目标",
     "objective": "描述要达成的结果",
+    "optionalObjective": "目标（选填）",
     "textOnly": "移除附件和引用后再开始目标",
     "pause": "暂停",
     "resume": "继续",

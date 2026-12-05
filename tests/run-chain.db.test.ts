@@ -279,7 +279,8 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
       await history.query(`CREATE TEMP TABLE agent_runs (
         id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"botId" uuid,status text,outcome text,"pauseReason" text,"failureDetails" jsonb,
         "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,
-        "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false) ON COMMIT DROP`)
+        "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false,
+        "agentDefinition" jsonb) ON COMMIT DROP`)
       await history.query(`INSERT INTO agent_runs (id,"userId","workspaceId",status,"retryOf","continuesRunId","questionContinuation","createdAt") VALUES
         ($1,$7,$8,'succeeded',NULL,NULL,NULL,now()-interval '10 seconds'),
         ($2,$7,$8,'running',$1,NULL,NULL,now()-interval '5 seconds'),

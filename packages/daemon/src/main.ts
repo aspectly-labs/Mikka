@@ -641,6 +641,7 @@ export class Daemon {
       ...this.modelReports.get(info.harness),
       // The run's live gate stops a revoked run; Codex also verifies its
       // pinned interface at initialize.
+      ...(info.harness === "claude_code" && info.installed ? { claudeGoal: true as const } : {}),
       ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const } : {}),
       toolApproval: this.supportsToolApproval(info),
       coordinator: false,

@@ -1,3 +1,4 @@
+import { hasNativeThreadGoal } from '@mikka/protocol/run'
 import { withRunWorkspace } from './run-completion'
 import { withProjectResourceLease } from './project-resources/store'
 import 'server-only'
@@ -58,7 +59,7 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
       }
       const { rows: [run] } = await tx.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [original.id, original.userId])
       if (!run || run.deletedAt || run.workspaceId !== stored?.workspaceId || run.stopRequestedAt || (queued ? run.status !== 'queued' : !LEASED_RUN_STATUSES.includes(run.status as typeof LEASED_RUN_STATUSES[number]) || !run.leaseExpiresAt || new Date(run.leaseExpiresAt) >= now)) return { retried: false }
-      if (run.agentDefinition?.codexGoal) return { retried: false, blocked: 'The Goal stopped when its device disconnected.' }
+      if (hasNativeThreadGoal(run.agentDefinition)) return { retried: false, blocked: 'The Goal stopped when its device disconnected.' }
       if (run.attempt >= MAX_RUN_ATTEMPTS) return { retried: false, blocked: 'No authorized recovery attempt remains. Choose an available device to retry this task.' }
       // Re-enter already-held policy locks after the Factory/run locks, so the
       // original frozen team/project hierarchy is checked without reversing

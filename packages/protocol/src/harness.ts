@@ -65,6 +65,7 @@ export const harnessInfoSchema = z.object({
   /** The daemon accepts the run-scoped native Codex Goal assignment. */
   codexGoal: z.literal(true).optional(),
   codexGoalResume: z.literal(true).optional(),
+  claudeGoal: z.literal(true).optional(),
   /**
    * The CLI exists but `installed` stays false because the daemon cannot run it
    * in a sandbox. `missing` names the absent packages; empty means the machine

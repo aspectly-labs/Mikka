@@ -12336,6 +12336,7 @@
   "ThreadGoal": {
     "label": "Goal",
     "objective": "Describe the outcome",
+    "optionalObjective": "Goal (optional)",
     "textOnly": "Remove attachments and references to start a goal",
     "pause": "Pause",
     "resume": "Resume",
