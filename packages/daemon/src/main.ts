@@ -100,6 +100,7 @@ import { RunSupervisor, type SupervisorDeps } from "./runs/supervisor"
 import { DEVICE_GATEWAY_UPDATE_REQUIRED_CODE, DeviceGatewayClosedError, DeviceSession, type DeviceSessionVerdict } from "./device-gateway"
 import { deviceRepoSchema } from "@mikka/protocol"
 import type { DeviceRepo, MemoryServer, ServerLink } from "./server-link"
+import { loadDeviceFile, writeDeviceStatusSnapshot, type DeviceFile } from "./device-file"
 import { SessionRejectedError } from "./server-link-http"
 import { WorktreeManager } from "./worktrees"
 import { readWorkspaceReceipt } from './coding-workspace/files'
@@ -187,41 +188,6 @@ export interface DaemonOptions {
    * dir lock; the process should exit (the CLI exits 1).
    */
   onLockLost?: (error: Error) => void
-}
-
-/** Persisted in `device.json` (mode 0600). */
-interface DeviceFile {
-  completedDeviceCommands?: string[]
-  failedDeviceCommands?: { id: string; error: string }[]
-  credential?: string
-  /**
-   * This machine's one device id, the same in every workspace it joins
-   * (ADR ORV-284). Kept across sign-outs and workspace switches.
-   */
-  deviceId?: string
-  /** Set by `mikka daemon login --workspace` for multi-workspace users. */
-  workspaceId?: string
-  /** Last repository settings from the server; paths are logical keys locally. */
-  repos?: DeviceRepo[]
-}
-
-/**
- * Reads `device.json`. Files from before ADR ORV-284 also hold `deviceIds`,
- * one id per workspace; the current id wins, else the first saved one, and
- * the map is dropped on the next save.
- */
-export function loadDeviceFile(raw: unknown): DeviceFile {
-  if (!raw || typeof raw !== "object") return {}
-  const { deviceIds, ...file } = raw as DeviceFile & {
-    deviceIds?: Record<string, unknown>
-  }
-  if (!file.deviceId && deviceIds && typeof deviceIds === "object") {
-    const first = Object.values(deviceIds).find(
-      (id): id is string => typeof id === "string"
-    )
-    if (first) file.deviceId = first
-  }
-  return file
 }
 
 const HARNESS_RESCAN_MS = 5 * 60_000
@@ -365,6 +331,8 @@ export class Daemon {
     if (this.stopped) throw new Error("daemon stopped during startup")
     const secret = this.ensureSecret()
     this.device = loadDeviceFile(readJson(paths.device))
+    const startupSnapshotError = writeDeviceStatusSnapshot(paths.deviceStatus, this.device)
+    if (startupSnapshotError) this.log.warn({ err: startupSnapshotError }, "device status snapshot write failed")
     if (this.options.credential)
       this.saveDevice({ credential: this.options.credential })
 
@@ -1503,6 +1471,8 @@ export class Daemon {
   private saveDevice(patch: Partial<DeviceFile>) {
     this.device = { ...this.device, ...patch }
     writeJsonAtomic(this.paths.device, this.device)
+    const snapshotError = writeDeviceStatusSnapshot(this.paths.deviceStatus, this.device)
+    if (snapshotError) this.log.warn({ err: snapshotError }, "device status snapshot write failed")
   }
 
   private async register(credential: string) {
