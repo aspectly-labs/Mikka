@@ -594,8 +594,8 @@ test(
         const goalStatus = result.state === 'succeeded' ? 'complete' : 'budgetLimited';
         const receiptDb = drizzle(db);
         assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), false);
-        await db.query(`INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1,$2,1,$3)`,
-          [randomUUID(), runId, { type: 'data-codex-goal', data: { goalId, sessionId, status: goalStatus, tokensUsed: 500, timeUsedSeconds: 17 } }]);
+        await db.query(`INSERT INTO run_goal_progress (run_id,seq,data) VALUES ($1,1,$2)`,
+          [runId, { goalId, sessionId, status: goalStatus, tokensUsed: 500, timeUsedSeconds: 17 }]);
         assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: def }, result.stopReason), false);
         assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { ...codexGoal, id: randomUUID() } } }, result.stopReason), false);
         assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { ...codexGoal, runId: randomUUID() } } }, result.stopReason), false);

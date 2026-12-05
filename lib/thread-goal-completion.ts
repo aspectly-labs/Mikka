@@ -2,7 +2,7 @@ import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { codexGoalProgressSchema, type RunStopReason } from '@mikka/protocol/run'
 import type { db } from '@/lib/db'
-import { agentRuns } from '@/lib/db/schema'
+import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import type { DeviceCaller } from '@/lib/device-link'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -21,9 +21,7 @@ export async function hasGoalCompletionReceipt(tx: Pick<Transaction, 'execute'>,
   const goal = run.agentDefinition?.codexGoal
   if (run.agentDefinition?.harness !== 'codex' || goal?.runId !== run.id) return false
   const { rows: [latest] } = await tx.execute<{ data: unknown }>(sql`
-    SELECT chunk->'data' AS data FROM run_chunks
-    WHERE "runId" = ${run.id} AND chunk->>'type' = 'data-codex-goal'
-    ORDER BY seq DESC LIMIT 1
+    SELECT data FROM ${runGoalProgress} WHERE ${runGoalProgress.runId} = ${run.id}
   `)
   const receipt = codexGoalProgressSchema.safeParse(latest?.data)
   if (!receipt.success || receipt.data.goalId !== goal.id || receipt.data.sessionId !== run.sessionId) return false

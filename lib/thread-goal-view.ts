@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { codexGoalBindingSchema, codexGoalProgressSchema, type CodexGoal } from '@mikka/protocol/run'
-import { agentRuns, runChunks } from '@/lib/db/schema'
+import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 
 export type ThreadGoalView = CodexGoal & {
@@ -17,11 +17,8 @@ export async function readThreadGoal(database: Pool, ownerId: string, workspaceI
   const { rows: [run] } = await drizzle(database).execute<{
     id: string; binding: unknown; progress: unknown; status: string; stopReason: string | null; sessionId: string | null
   }>(sql`
-    SELECT r.id, r."agentDefinition"->'codexGoal' AS binding, r.status, r."stopReason", r."sessionId",
-      (SELECT c.chunk->'data' FROM ${runChunks} c
-        WHERE c."runId"=r.id AND c.chunk->>'type'='data-codex-goal'
-        ORDER BY c.seq DESC LIMIT 1) AS progress
-    FROM ${agentRuns} r
+    SELECT r.id, r."agentDefinition"->'codexGoal' AS binding, r.status, r."stopReason", r."sessionId", p.data AS progress
+    FROM ${agentRuns} r LEFT JOIN ${runGoalProgress} p ON p.run_id=r.id
     WHERE r.id=ANY(${sql.param(runIds)}::uuid[]) AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId} AND r."deletedAt" IS NULL
       AND r."agentDefinition"->>'harness'='codex' AND r."agentDefinition"->'codexGoal' IS NOT NULL
     ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1

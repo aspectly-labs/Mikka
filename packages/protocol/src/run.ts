@@ -29,6 +29,7 @@ export const codexGoalProgressSchema = z.strictObject({
   tokensUsed: z.number().int().nonnegative(),
   timeUsedSeconds: z.number().int().nonnegative(),
 })
+export type CodexGoalProgress = z.infer<typeof codexGoalProgressSchema>
 
 /** What an agent's question is about. There is no `permission` kind: agents
  * never ask a human for permission (ADR 2026-11-27-1615). */

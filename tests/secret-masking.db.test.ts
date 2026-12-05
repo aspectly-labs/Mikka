@@ -182,6 +182,17 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     assert.equal((await send(1, { ...progress, sessionId: 'different-native-session' })).status, 400)
     assert.equal((await send(1)).status, 200)
     assert.equal((await send(1)).status, 200)
+    assert.equal((await send(3)).status, 200)
+    assert.equal((await send(2, { ...progress, status: 'active', tokensUsed: 100 })).status, 200)
+    const { readThreadChunks } = await import('../lib/thread-chunks')
+    const { readLatestThreadHistory } = await import('../lib/thread-history-read')
+    const full = await readThreadChunks([runId], null)
+    const history = await readLatestThreadHistory([runId], undefined)
+    assert.equal(full.chunks.length, 3)
+    assert.equal(history.chunks.length, 3)
+    for (const read of [full, history]) {
+      assert.doesNotMatch(JSON.stringify(read), /native-goal-session|tokensUsed|data-codex-goal/)
+    }
     const captureId = randomUUID()
     await pool.query(`INSERT INTO run_captures (id,"userId","runId",kind,"contentType",source,status,title)
       VALUES ($1,$2,$3,'video','video/mp4','cloud_computer','recording','Goal fixture')`, [captureId, admin, runId])
@@ -194,9 +205,9 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     assert.equal((await completion(token)).status, 404)
     assert.equal((await pool.query('SELECT status FROM run_captures WHERE id=$1', [captureId])).rows[0].status, 'recording')
     await pool.query('DELETE FROM run_captures WHERE id=$1', [captureId])
-    assert.equal((await send(2)).status, 400)
-    const { rows } = await pool.query(`SELECT chunk->'data' AS data FROM run_chunks WHERE "runId"=$1 ORDER BY seq`, [runId])
-    assert.deepEqual(rows, [{ data: progress }])
+    assert.equal((await send(4)).status, 400)
+    const { rows } = await pool.query('SELECT seq,data FROM run_goal_progress WHERE run_id=$1', [runId])
+    assert.deepEqual(rows, [{ seq: 3, data: progress }])
   })
 
   await t.test('mobile steps read masked tool output and source timing through a retried event batch', async () => {

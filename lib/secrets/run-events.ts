@@ -2,12 +2,12 @@ import 'server-only'
 // Stores one batch of a run's UI message chunks (POST /v1/runs/:runId/events). Split out of the
 // route so the DB tests drive the real write path. #438 A: streamed parts are masked across the
 // chunks of a batch (stream-mask.ts, hold-back in memory only); lastReply is masked again on its full text.
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
-import { codexGoalBindingSchema, codexGoalProgressSchema } from '@mikka/protocol/run'
+import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { codexGoalBindingSchema, codexGoalProgressSchema, type CodexGoalProgress } from '@mikka/protocol/run'
 import type { DeviceCaller } from '@/lib/device-link'
 import { liveGoalDeviceClaim } from '@/lib/thread-goal-completion'
 import { db, pool } from '@/lib/db'
-import { agentRuns, runChunks } from '@/lib/db/schema'
+import { agentRuns, runChunks, runGoalProgress } from '@/lib/db/schema'
 import { freshChunks, nextReply } from '@/lib/thread-groups'
 import { identityMasker, type Masker } from './mask'
 import { maskStreamedChunks } from './stream-mask'
@@ -83,8 +83,9 @@ function subscriptionUsage(chunk: Record<string, unknown>, route: string) {
 
 export async function persistRunEventBatch(runId: string, fromSeq: number, input: Record<string, unknown>[], mask: Masker, caller?: DeviceCaller) {
   const subscription = input.some(chunk => chunk.type === 'data-usage') ? await subscriptionRun(runId) : null
-  const goalEvents = input.filter(chunk => chunk.type === 'data-codex-goal')
+  const goalEvents = input.flatMap((chunk, index) => chunk.type === 'data-codex-goal' ? [{ seq: fromSeq + index, data: chunk.data }] : [])
   return db.transaction(async tx => {
+    const goalReceipts = new Map<number, CodexGoalProgress>()
     if (goalEvents.length) {
       if (!caller) return false
       const [run] = await tx.select({ definition: agentRuns.agentDefinition, sessionId: agentRuns.sessionId }).from(agentRuns)
@@ -96,6 +97,7 @@ export async function persistRunEventBatch(runId: string, fromSeq: number, input
       for (const event of goalEvents) {
         const progress = codexGoalProgressSchema.safeParse(event.data)
         if (!progress.success || progress.data.goalId !== goal.data.id || progress.data.sessionId !== run.sessionId) return false
+        goalReceipts.set(event.seq, progress.data)
       }
     }
     // A tool may read binary data (for example .git/index). JSON accepts NUL
@@ -105,6 +107,8 @@ export async function persistRunEventBatch(runId: string, fromSeq: number, input
     let chunks: Record<string, unknown>[] = JSON.parse(JSON.stringify(input, (_key, value) =>
       typeof value === 'string' ? value.replaceAll('\u0000', '\uFFFD').toWellFormed() : value))
     if (mask !== identityMasker) chunks = maskStreamedChunks(chunks, mask)
+    // A harmless chunk keeps the daemon sequence contiguous for all transcript readers.
+    for (const seq of goalReceipts.keys()) chunks[seq - fromSeq] = { type: 'data-run-receipt', data: null }
     const inserted = await tx.insert(runChunks)
       .values(chunks.map((chunk, index) => ({
         id: crypto.randomUUID(), runId, seq: fromSeq + index,
@@ -113,7 +117,16 @@ export async function persistRunEventBatch(runId: string, fromSeq: number, input
       .onConflictDoNothing()
       .returning({ seq: runChunks.seq })
     // Only chunks stored now count, so a re-sent batch never appends its text twice.
-    const fresh = freshChunks(chunks, fromSeq, inserted.map(row => row.seq))
+    const insertedSeqs = inserted.map(row => row.seq)
+    const fresh = freshChunks(chunks, fromSeq, insertedSeqs)
+    if (goalReceipts.size) {
+      const stored = new Set(insertedSeqs)
+      const latest = goalEvents.findLast(event => stored.has(event.seq))
+      const data = latest && goalReceipts.get(latest.seq)
+      if (latest && data) await tx.insert(runGoalProgress).values({ runId, seq: latest.seq, data })
+        .onConflictDoUpdate({ target: runGoalProgress.runId, set: { seq: latest.seq, data },
+          setWhere: lt(runGoalProgress.seq, latest.seq) })
+    }
     if (subscription) {
       for (const { seq } of inserted) {
         const receipt = subscriptionUsage(chunks[seq - fromSeq], subscription.route)

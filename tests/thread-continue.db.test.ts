@@ -244,8 +244,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const usage = { tokensUsed: 1_000, timeUsedSeconds: 4 }
     await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='goal_stopped',"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
       [accepted.runId, nativeSessionId])
-    const progress = (seq: number, nativeId: string) => pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,$3,$4)`,
-      [randomUUID(), accepted.runId, seq, { type: 'data-codex-goal', data: { goalId: goal.id, sessionId: nativeId, status: 'budgetLimited', ...usage } }])
+    const progress = (seq: number, nativeId: string) => pool.query(`INSERT INTO run_goal_progress(run_id,seq,data) VALUES($1,$2,$3)
+      ON CONFLICT (run_id) DO UPDATE SET seq=excluded.seq,data=excluded.data`,
+      [accepted.runId, seq, { goalId: goal.id, sessionId: nativeId, status: 'budgetLimited', ...usage }])
     await progress(1, 'unrelated-session')
     assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'stopped', usage: null })
     await progress(2, nativeSessionId)
