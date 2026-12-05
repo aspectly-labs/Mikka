@@ -591,6 +591,21 @@
         "not_a_repo": "此目录不是 Git 仓库。",
         "unavailable": "此电脑没有可用的应用。",
         "failed": "无法打开此仓库。"
+      },
+      "agentHistoryHeading": "智能体历史",
+      "agentHistoryDescription": "导入本机记录",
+      "agentHistoryRefresh": "刷新",
+      "agentHistoryEmpty": "没有本机历史",
+      "agentHistoryMessages": "{count} 条消息",
+      "agentHistoryImport": "导入",
+      "agentHistoryImported": "历史已导入",
+      "agentHistoryAlreadyImported": "历史已存在",
+      "agentHistoryScanError": "无法扫描历史",
+      "agentHistoryImportError": "无法导入历史",
+      "agentHistoryReadError": {
+        "invalid_input": "历史项目无效",
+        "not_found": "找不到历史",
+        "unreadable": "无法读取历史"
       }
     },
     "integrations": {
