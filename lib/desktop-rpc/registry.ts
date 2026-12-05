@@ -226,6 +226,7 @@ const functions = {
   'agents.getThreadCommands': actions1.getThreadCommands,
   'agents.getThreadMachineOptions': actions1.getThreadMachineOptions,
   'agents.setThreadMachineSize': actions1.setThreadMachineSize,
+  'agents.setThreadCodexPlan': actions1.setThreadCodexPlan,
   'agents.listThreadEnvVars': actions1.listThreadEnvVars,
   'agents.setThreadEnvVar': actions1.setThreadEnvVar,
   'agents.deleteThreadEnvVar': actions1.deleteThreadEnvVar,

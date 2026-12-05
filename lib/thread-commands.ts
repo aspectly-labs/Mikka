@@ -1,5 +1,7 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import {
   availableCommandsChunkDataSchema,
   mergeAvailableCommands,
@@ -8,11 +10,20 @@ import {
   normalizeCodexCommands,
   normalizeEveCommands,
   type AvailableCommand,
+  type AvailableCommandsChunkData,
   type SystemEventData,
 } from '@mikka/protocol/slash-commands'
 import { pool as defaultPool } from '@/lib/db'
+import { agentRuns, agents, deviceRepos, runChunks } from '@/lib/db/schema'
 import { readRunChain } from '@/lib/run-chain'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
+import { ActionFailureError } from '@/lib/action-error'
+
+type ThreadDatabase = Pool | PoolClient
+
+function isCodexPlan(command: AvailableCommand): boolean {
+  return command._meta.source === 'codex' && command.name === 'plan'
+}
 
 export interface ThreadRuntimeCommands {
   harness: 'claude_code' | 'codex' | 'mock'
@@ -21,8 +32,26 @@ export interface ThreadRuntimeCommands {
   discovered: boolean
   active: boolean
   hasTask: boolean
+  canPlan: boolean
   latestRunId: string
   rootRunId: string
+}
+
+/** The command catalogue belongs to the thread, outside its paged transcript. */
+export async function readLatestThreadCommandPayload(
+  database: ThreadDatabase,
+  ownerId: string,
+  runIds: string[],
+): Promise<AvailableCommandsChunkData | null> {
+  const ids = sql.param(runIds)
+  const { rows: [latest] } = await drizzle(database).execute<{ chunk: Record<string, unknown> }>(
+    sql`SELECT c.chunk FROM ${runChunks} c JOIN ${agentRuns} r ON r.id=c."runId"
+     WHERE c."runId" = ANY(${ids}::uuid[]) AND r."userId"=${ownerId} AND r."deletedAt" IS NULL
+       AND c.chunk->>'type' = 'data-available-commands'
+     ORDER BY array_position(${ids}::uuid[], c."runId") DESC, c.seq DESC LIMIT 1`,
+  )
+  const parsed = availableCommandsChunkDataSchema.safeParse(latest?.chunk?.data)
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -30,7 +59,7 @@ export interface ThreadRuntimeCommands {
  * across a thread's run chain.
  */
 export async function readThreadRuntimeCommands(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
 ): Promise<ThreadRuntimeCommands | null> {
@@ -38,30 +67,30 @@ export async function readThreadRuntimeCommands(
   if (!chain) return null
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const latest = chain.attempts.at(-1)
-  const { rows: [meta] } = await database.query<{ harness: string | null; issueId: string | null }>(
-    `SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId"
-     FROM agent_runs r JOIN agents a ON a.id=r."agentId"
-     WHERE r.id=$1 AND r."userId"=$2`,
-    [chain.latestRunId, userId],
+  const { rows: [meta] } = await drizzle(database).execute<{ harness: string | null; issueId: string | null; repositoryAvailable: boolean; stopRequestedAt: Date | null }>(
+    sql`SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId", r."stopRequestedAt",
+       (d.id IS NOT NULL AND (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
+         SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
+         AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
+       ))) AS "repositoryAvailable"
+     FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
+     LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
+     WHERE r.id=${chain.latestRunId} AND r."userId"=${userId}`,
   )
   if (!meta) return null
   const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
-  const { rows: [latestChunk] } = await database.query<{ chunk: Record<string, unknown> }>(
-    `SELECT chunk FROM run_chunks
-     WHERE "runId" = ANY($1::uuid[]) AND chunk->>'type' = 'data-available-commands'
-     ORDER BY "createdAt" DESC, seq DESC LIMIT 1`,
-    [runIds],
-  )
-  const parsed = latestChunk ? availableCommandsChunkDataSchema.safeParse(latestChunk.chunk?.data) : null
+  const payload = await readLatestThreadCommandPayload(database, userId, runIds)
   const active = UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
-  if (parsed?.success) {
+  const canPlan = harness === 'codex' && Boolean(meta.issueId && meta.repositoryAvailable) && !active && !meta.stopRequestedAt
+  if (payload?.harness === harness) {
     return {
       harness,
-      commands: parsed.data.commands,
-      terminalSlashCommands: parsed.data.terminalSlashCommands ?? [],
+      commands: payload.commands,
+      terminalSlashCommands: payload.terminalSlashCommands ?? [],
       discovered: true,
       active,
       hasTask: Boolean(meta.issueId),
+      canPlan,
       latestRunId: chain.latestRunId,
       rootRunId: chain.rootRunId,
     }
@@ -78,6 +107,7 @@ export async function readThreadRuntimeCommands(
     discovered: false,
     active,
     hasTask: Boolean(meta.issueId),
+    canPlan,
     latestRunId: chain.latestRunId,
     rootRunId: chain.rootRunId,
   }
@@ -88,7 +118,7 @@ export async function readThreadRuntimeCommands(
  * duplicates) + runtime-reported harness, skill, and MCP commands.
  */
 export async function readThreadAvailableCommands(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
 ): Promise<{
@@ -106,10 +136,48 @@ export async function readThreadAvailableCommands(
   })
   return {
     harness: runtime.harness,
-    commands: mergeAvailableCommands(host, runtime.commands),
+    commands: mergeAvailableCommands(host, runtime.commands.filter(command => !isCodexPlan(command) || runtime.canPlan)),
     discovering: !runtime.discovered && runtime.active,
     terminalSlashCommands: runtime.terminalSlashCommands,
   }
+}
+
+/** Save the choice on the owner's thread root, independent of any one turn. */
+export async function setThreadCodexPlanSelection(
+  database: ThreadDatabase,
+  userId: string,
+  runId: string,
+  enabled: boolean,
+) {
+  const runtime = await readThreadRuntimeCommands(database, userId, runId)
+  if (!runtime) throw new ActionFailureError('runNotFound')
+  if (enabled && (!runtime.canPlan || !runtime.commands.some(isCodexPlan))) {
+    throw new ActionFailureError('threadDeliveryUnavailable')
+  }
+  const { rowCount } = await drizzle(database).execute(
+    sql`UPDATE ${agentRuns} SET "codexPlanEnabled"=${enabled}
+        WHERE id=${runtime.rootRunId} AND "userId"=${userId} AND "deletedAt" IS NULL AND "threadReplacedBy" IS NULL`,
+  )
+  if (!rowCount) throw new ActionFailureError('runNotFound')
+  const { threadChanged } = await import('@/lib/live/panels')
+  await threadChanged(database, runtime.rootRunId)
+  if (runtime.latestRunId !== runtime.rootRunId) await threadChanged(database, runtime.latestRunId)
+  if (!enabled) (await import('@/lib/due-timer')).armDueTimerSoon('run-recovery')
+  return { enabled }
+}
+
+/** Revalidate capabilities independently of the selection saved on the root. */
+export async function prepareSelectedCodexPlan(
+  database: ThreadDatabase,
+  userId: string,
+  runId: string,
+  task: string,
+): Promise<import('@/lib/thread-continue').ThreadMessageControl> {
+  const runtime = await readThreadRuntimeCommands(database, userId, runId)
+  if (!runtime?.canPlan || runtime.latestRunId !== runId || !runtime.commands.some(isCodexPlan)) {
+    throw new ActionFailureError('threadDeliveryUnavailable')
+  }
+  return { kind: 'plan', task }
 }
 
 /**
@@ -308,7 +376,7 @@ export type PreparedThreadSlashMessage =
  * via typed `control`, and honors explicit `sendAsText` (`client_composed`).
  */
 export async function prepareThreadSlashMessage(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
   text: string,
@@ -354,7 +422,13 @@ export async function prepareThreadSlashMessage(
         }
       }
     }
-    if (cmdLower === 'compact') {
+    if (runtime.harness === 'codex' && cmdLower === 'plan') {
+      if (!leadingSlash.args) throw new ActionFailureError('planTaskRequired')
+      if (!runtime.commands.some(isCodexPlan) || !runtime.canPlan) {
+        throw new ActionFailureError('threadDeliveryUnavailable')
+      }
+      control = { kind: 'plan', task: leadingSlash.args }
+    } else if (cmdLower === 'compact') {
       const instructions = leadingSlash.args.trim().slice(0, 4_000)
       control = { kind: 'compact', ...(instructions ? { instructions } : {}) }
     } else {
