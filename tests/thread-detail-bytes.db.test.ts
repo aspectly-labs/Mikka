@@ -172,7 +172,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         try {
           await tx.query('BEGIN')
           await tx.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey","issueId","runId",payload)
-            VALUES ($1,$2,'run_question',$1::text,$3,$4,'{}')`, [input.sourceId, owner, input.issueId, input.origin])
+            VALUES ($1,$2,'run_question',$5,$3,$4,'{}')`, [input.sourceId, owner, input.issueId, input.origin, input.sourceId])
           await tx.query(`INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
             VALUES ($1,$2,$3,$4,$5,'{}','execute','passed',$6,'Confirmed question fixture')`, [taskId, owner, input.workspace, input.issueId, input.sourceId, attemptId])
           await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
