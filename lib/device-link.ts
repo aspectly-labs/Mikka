@@ -205,14 +205,16 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
     AND (r.status <> 'queued' OR r."deletedAt" IS NULL)
     AND (r."stopRequestedAt" IS NOT NULL OR ${takenBackSql('r')} OR ($4 AND r.status='queued' AND r."deletedAt" IS NULL)
       OR ($5 AND r.status IN ('preparing','running','waiting_input'))
-      OR (r."deviceTokenId"=$10 AND r.status='running' AND r."leaseExpiresAt">now() AND EXISTS (SELECT 1 FROM run_goal_progress p
-        WHERE p.run_id=r.id AND p.pause_requested_at IS NOT NULL AND p.data->>'status' IN ('active','paused') AND p.data->>'sessionId'=r."sessionId"))
+      ${options.goalTokenId ? `OR (r."deviceTokenId"=$10 AND r.status='running' AND r."leaseExpiresAt">now() AND EXISTS (SELECT 1 FROM run_goal_progress p
+        WHERE p.run_id=r.id AND p.pause_requested_at IS NOT NULL AND p.data->>'status' IN ('active','paused') AND p.data->>'sessionId'=r."sessionId"))` : ''}
       OR EXISTS (SELECT 1 FROM run_messages m WHERE m."runId"=r.id AND m."deliveredAt" IS NULL AND m.failure IS NULL
         AND ($8 OR NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer'))
         AND ($9 OR NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,control,kind}'='compact'))))),
     CASE WHEN $6 THEN (SELECT json_build_object('id', c.id, 'kind', c.kind) FROM device_management_commands c
       WHERE c."deviceId"=$1 AND c."completedAt" IS NULL AND NOT (c.id = ANY($7::uuid[])) ORDER BY c."createdAt" LIMIT 1) END)`,
-  [deviceId, [...LIVE_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands), (options.skipDeviceCommands ?? []).filter(uuid), Boolean(options.activeTurnSteer), Boolean(options.runControlCommands), options.goalTokenId ?? null])
+  [deviceId, [...LIVE_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands),
+    (options.skipDeviceCommands ?? []).filter(uuid), Boolean(options.activeTurnSteer), Boolean(options.runControlCommands),
+    ...(options.goalTokenId ? [options.goalTokenId] : [])])
   return { work, deviceCommand }
 }
 
