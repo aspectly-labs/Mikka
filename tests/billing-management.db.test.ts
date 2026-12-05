@@ -332,7 +332,7 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     const finance = await get(), text = await finance.text()
     assert.equal(finance.status, 200)
     assert.doesNotMatch(text, /Same thread title|Private Run prompt|Private Task fallback/)
-    const saved = (JSON.parse(text) as BillingManagementView).budgets.filter(row => [root, retry].includes(row.scopeId))
+    const saved = (JSON.parse(text) as BillingManagementView).budgets.filter(row => row.scope === 'run' && (row.scopeId === root || row.scopeId === retry))
     assert.deepEqual(new Map(saved.map(row => [row.scopeId, row.spentPoints])), new Map([[root, 25], [retry, 50]]))
 
     actor = member
