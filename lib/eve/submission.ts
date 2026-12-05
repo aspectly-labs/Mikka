@@ -14,7 +14,7 @@ import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission,personalSubmissionEventId,SubmissionConflictError } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
 import { goalObjectiveSchema } from '@mikka/protocol/run'
-import { recordEveGoalStart, recoverEveGoalStart } from './goal-store'
+import { readEveBotGoal, recordEveGoalStart, recoverEveGoalStart } from './goal-store'
 import { eveGoalAuth, type EveGoalAuthority } from './goal-auth'
 import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
@@ -119,6 +119,14 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     return record(db)
   }
   async function accept(tx: Parameters<typeof recordEveGoalStart>[0]) {
+    if (planMode && sessionId && scope.surface === 'web') {
+      const goal = await readEveBotGoal(tx, scope, sessionId)
+      if (goal?.status === 'starting' || goal?.status === 'active' || goal?.status === 'pausing') {
+        // Preserve an admitted request's receipt after the thread has moved to Goal.
+        const replay = input.submissionId && await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)
+        if (!replay) throw new ActionFailureError('threadDeliveryUnavailable')
+      }
+    }
     const { eventId } = await recordMessage()
     const goalStart = objective?.success && sessionId && input.submissionId ? await recordEveGoalStart(tx, scope, {
       sessionId, operationId: input.submissionId, sourceEventId: eventId, objective: objective.data,
