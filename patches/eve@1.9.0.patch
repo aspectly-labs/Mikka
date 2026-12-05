@@ -1,0 +1,110 @@
+diff --git a/dist/src/execution/web-fetch/execute.js b/dist/src/execution/web-fetch/execute.js
+index 8977d7f..a36a25e 100644
+--- a/dist/src/execution/web-fetch/execute.js
++++ b/dist/src/execution/web-fetch/execute.js
+@@ -1 +1 @@
+-import{EVE_PACKAGE_NAME}from"#internal/package-name.js";import{truncateHead}from"#execution/sandbox/truncate-output.js";import{extractTextFromHtml}from"#execution/web-fetch/html.js";import{convertHtmlToMarkdown}from"#shared/html-to-markdown.js";import{requestPublicUrl}from"#execution/web-fetch/request.js";const MAX_RESPONSE_SIZE=5242880;async function executeWebFetchTool(e,t){let{url:n,format:r=`markdown`,timeout:i}=e;let a=Math.min(i===void 0?3e4:i*1e3,12e4);let o=AbortSignal.timeout(a);let s=t?.abortSignal===void 0?o:AbortSignal.any([t.abortSignal,o]);let c=buildHeaders(r);let l=await requestPublicUrl(n,{headers:c,maxResponseSize:MAX_RESPONSE_SIZE,signal:s});let u=l.status===403&&l.headers.get(`cf-mitigated`)===`challenge`?await requestPublicUrl(n,{headers:{...c,"User-Agent":EVE_PACKAGE_NAME},maxResponseSize:MAX_RESPONSE_SIZE,signal:s}):l;let d=await u.arrayBuffer();let f=u.headers.get(`content-type`)??``;let p=new TextDecoder().decode(d);let m=f.includes(`text/html`)||f.trim()===``&&/^\s*<(?:!doctype\s+html|html)[\s>]/i.test(p);let h;if(h=r===`markdown`&&m?convertHtmlToMarkdown(p):r===`text`&&m?extractTextFromHtml(p):p,!u.ok){let e=`Request failed with status code: ${u.status}`;h=h.length===0?e:`${e}\n\n${h}`}let{output:g,truncated:_}=truncateHead(h);return{content:g,contentType:f,truncated:_,url:n}}function buildHeaders(e){let t;return t=e===`markdown`?`text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1`:e===`text`?`text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1`:`text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, text/markdown;q=0.7, */*;q=0.1`,{Accept:t,"Accept-Language":`en-US,en;q=0.9`,"User-Agent":`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36`}}export{executeWebFetchTool};
+\ No newline at end of file
++import{EVE_PACKAGE_NAME}from"#internal/package-name.js";import{truncateHead}from"#execution/sandbox/truncate-output.js";import{extractTextFromHtml}from"#execution/web-fetch/html.js";import{convertHtmlToMarkdown}from"#shared/html-to-markdown.js";import{requestPublicUrl}from"#execution/web-fetch/request.js";const MAX_RESPONSE_SIZE=5242880;async function executeWebFetchTool(e,t){let{url:n,format:r=`markdown`,timeout:i}=e;let a=Math.min(i===void 0?3e4:i*1e3,12e4);let o=AbortSignal.timeout(a);let s=t?.abortSignal===void 0?o:AbortSignal.any([t.abortSignal,o]);let c=buildHeaders(r);let l=await requestPublicUrl(n,{headers:c,maxResponseSize:MAX_RESPONSE_SIZE,signal:s,rejectRedirects:t?.rejectRedirects});let u=l.status===403&&l.headers.get(`cf-mitigated`)===`challenge`?await requestPublicUrl(n,{headers:{...c,"User-Agent":EVE_PACKAGE_NAME},maxResponseSize:MAX_RESPONSE_SIZE,signal:s,rejectRedirects:t?.rejectRedirects}):l;if(!u.ok&&t?.rejectHttpErrors)throw Object.assign(new Error(`Web fetch upstream HTTP error`),{status:u.status});let d=await u.arrayBuffer();let f=u.headers.get(`content-type`)??``;let p=new TextDecoder().decode(d);let m=f.includes(`text/html`)||f.trim()===``&&/^\s*<(?:!doctype\s+html|html)[\s>]/i.test(p);let h;if(h=r===`markdown`&&m?convertHtmlToMarkdown(p):r===`text`&&m?extractTextFromHtml(p):p,!u.ok){let e=`Request failed with status code: ${u.status}`;h=h.length===0?e:`${e}\n\n${h}`}let{output:g,truncated:_}=truncateHead(h);return{content:g,contentType:f,truncated:_,url:n}}function buildHeaders(e){let t;return t=e===`markdown`?`text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1`:e===`text`?`text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1`:`text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, text/markdown;q=0.7, */*;q=0.1`,{Accept:t,"Accept-Language":`en-US,en;q=0.9`,"User-Agent":`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36`}}export{executeWebFetchTool};
+\ No newline at end of file
+diff --git a/dist/src/execution/web-fetch/request.js b/dist/src/execution/web-fetch/request.js
+index 618d7c1..a94adb4 100644
+--- a/dist/src/execution/web-fetch/request.js
++++ b/dist/src/execution/web-fetch/request.js
+@@ -1 +1 @@
+-import{assertPublicHostname,cancelResponseBody,createPublicDispatcher,fetchWithDispatcher,readBoundedResponse}from"#execution/public-destination.js";const REDIRECT_STATUSES=new Set([301,302,303,307,308]);const WEB_FETCH_DESTINATION_POLICY={allowLoopback:!1};async function requestPublicUrl(e,t){let n=parseHttpsUrl(e);for(let e=0;;e++){let{dispatcher:r,response:i}=await requestOnce(n,t);try{let r=i.headers.get(`location`);if(r!==null&&REDIRECT_STATUSES.has(i.status)&&e<10){await cancelResponseBody(i),n=parseHttpsUrl(new URL(r,n).toString());continue}return await readBoundedResponse(i,t.maxResponseSize)}finally{await r.close()}}}function parseHttpsUrl(e){let t;try{t=new URL(e)}catch{throw Error(`URL must be a valid absolute https:// URL.`)}if(t.protocol!==`https:`)throw Error(`URL must start with https://`);return t}async function requestOnce(e,t){assertPublicHostname(e.hostname,WEB_FETCH_DESTINATION_POLICY);let n=await createPublicDispatcher(WEB_FETCH_DESTINATION_POLICY);try{return{dispatcher:n,response:await fetchWithDispatcher(e,{dispatcher:n,headers:t.headers,redirect:`manual`,signal:t.signal})}}catch(e){throw await n.close(),e}}export{requestPublicUrl};
+\ No newline at end of file
++import{assertPublicHostname,cancelResponseBody,createPublicDispatcher,fetchWithDispatcher,readBoundedResponse}from"#execution/public-destination.js";const REDIRECT_STATUSES=new Set([301,302,303,307,308]);const WEB_FETCH_DESTINATION_POLICY={allowLoopback:!1};async function requestPublicUrl(e,t){let n=parseHttpsUrl(e);for(let e=0;;e++){let{dispatcher:r,response:i}=await requestOnce(n,t);try{let r=i.headers.get(`location`);if(r!==null&&REDIRECT_STATUSES.has(i.status)&&t.rejectRedirects){await cancelResponseBody(i);throw Error(`Web fetch redirect refused`)}if(r!==null&&REDIRECT_STATUSES.has(i.status)&&e<10){await cancelResponseBody(i),n=parseHttpsUrl(new URL(r,n).toString());continue}return await readBoundedResponse(i,t.maxResponseSize)}finally{await r.close()}}}function parseHttpsUrl(e){let t;try{t=new URL(e)}catch{throw Error(`URL must be a valid absolute https:// URL.`)}if(t.protocol!==`https:`)throw Error(`URL must start with https://`);return t}async function requestOnce(e,t){assertPublicHostname(e.hostname,WEB_FETCH_DESTINATION_POLICY);let n=await createPublicDispatcher(WEB_FETCH_DESTINATION_POLICY);try{return{dispatcher:n,response:await fetchWithDispatcher(e,{dispatcher:n,headers:t.headers,redirect:`manual`,signal:t.signal})}}catch(e){throw await n.close(),e}}export{requestPublicUrl};
+\ No newline at end of file
+diff --git a/dist/src/harness/model-profile.d.ts b/dist/src/harness/model-profile.d.ts
+index 34da170..1b1aae2 100644
+--- a/dist/src/harness/model-profile.d.ts
++++ b/dist/src/harness/model-profile.d.ts
+@@ -17,6 +17,7 @@ export interface NativeCompactionProfile extends NativeCompaction {
+ export interface ModelProfile {
+     readonly gateway: boolean;
+     readonly provider: string;
++    readonly nativeWebSearchBackend?: "anthropic" | "google" | "openai";
+     readonly anthropicCache: {
+         readonly ttl: AnthropicPromptCacheTtl;
+     } | undefined;
+@@ -27,6 +28,7 @@ export interface ModelProfile {
+ }
+ export declare function modelIdentity(model: LanguageModel): {
+     readonly provider: string;
++    readonly nativeWebSearchBackend?: "anthropic" | "google" | "openai";
+     readonly modelId: string;
+ };
+ export declare function resolveModelProfile(model: LanguageModel, promptCache?: AgentPromptCacheDefinition): ModelProfile;
+@@ -39,10 +41,12 @@ export declare function prepareNativeCompactionRequest(profile: ModelProfile, re
+ };
+ export declare function unreadableCompactionWarning(profile: ModelProfile, messages: readonly ModelMessage[], model: {
+     readonly provider: string;
++    readonly nativeWebSearchBackend?: "anthropic" | "google" | "openai";
+     readonly modelId: string;
+ }): string | undefined;
+ export declare function nativeCompactionFor(model: {
+     readonly provider: string;
++    readonly nativeWebSearchBackend?: "anthropic" | "google" | "openai";
+     readonly modelId: string;
+ }): NativeCompactionProfile | undefined;
+ export {};
+diff --git a/dist/src/harness/model-profile.js b/dist/src/harness/model-profile.js
+index 2170822..d201252 100644
+--- a/dist/src/harness/model-profile.js
++++ b/dist/src/harness/model-profile.js
+@@ -1 +1 @@
+-import{openaiNativeCompaction,openaiUnreadableWarning,supportsOpenAICompaction,withoutOpenAICompaction}from"#harness/compaction/openai.js";function modelIdentity(e){return typeof e==`string`?{provider:`gateway`,modelId:e}:{provider:e.provider,modelId:e.modelId}}function resolveModelProfile(e,t){let n=typeof e==`string`?`gateway`:lowerCaseOrEmpty(e.provider);let r=typeof e==`string`?e:lowerCaseOrEmpty(e.modelId);let i=n.split(`.`)[0];if(i===`gateway`){let e=r.split(`/`)[0];return{anthropicCache:e===`anthropic`&&t?.anthropic?.ttl===`1h`?{ttl:`1h`}:void 0,filesOutsideToolResults:!1,gateway:!0,googleSearchDropsTools:PRE_GEMINI_3_MODEL.test(r),nativeCompaction:nativeCompactionFor({modelId:r,provider:n}),provider:e,rejectsAssistantFinalPrompt:e===`anthropic`}}let a=t?.anthropic!==void 0||n.includes(`anthropic`)||n.includes(`bedrock`)&&r.includes(`anthropic`);return{anthropicCache:a?{ttl:t?.anthropic?.ttl??`5m`}:void 0,filesOutsideToolResults:n.endsWith(`.chat`)||n.includes(`openai-compatible`),gateway:!1,googleSearchDropsTools:PRE_GEMINI_3_MODEL.test(r),nativeCompaction:nativeCompactionFor({modelId:r,provider:n}),provider:i,rejectsAssistantFinalPrompt:a}}function prepareNativeCompactionRequest(e,t){return e.nativeCompaction===void 0?{messages:withoutOpenAICompaction(t.messages),providerOptions:t.providerOptions}:e.nativeCompaction.prepare({...t,gateway:e.gateway})}function unreadableCompactionWarning(e,t,n){return e.nativeCompaction===void 0?openaiUnreadableWarning(t,n):void 0}function nativeCompactionFor(e){return supportsOpenAICompaction(e)?openaiNativeCompaction:void 0}const PRE_GEMINI_3_MODEL=/(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;function lowerCaseOrEmpty(e){return typeof e==`string`?e.toLowerCase():``}export{modelIdentity,nativeCompactionFor,prepareNativeCompactionRequest,resolveModelProfile,unreadableCompactionWarning};
+\ No newline at end of file
++import{openaiNativeCompaction,openaiUnreadableWarning,supportsOpenAICompaction,withoutOpenAICompaction}from"#harness/compaction/openai.js";function modelIdentity(e){return typeof e==`string`?{provider:`gateway`,modelId:e}:{provider:e.provider,modelId:e.modelId}}function resolveModelProfile(e,t){let n=typeof e==`string`?`gateway`:lowerCaseOrEmpty(e.provider);let r=typeof e==`string`?e:lowerCaseOrEmpty(e.modelId);let i=n.split(`.`)[0];let backend=typeof e===`object`&&e!==null?e.nativeWebSearchBackend:void 0;if(i===`gateway`){let e=r.split(`/`)[0];return{nativeWebSearchBackend:backend,anthropicCache:e===`anthropic`&&t?.anthropic?.ttl===`1h`?{ttl:`1h`}:void 0,filesOutsideToolResults:!1,gateway:!0,googleSearchDropsTools:PRE_GEMINI_3_MODEL.test(r),nativeCompaction:nativeCompactionFor({modelId:r,provider:n}),provider:e,rejectsAssistantFinalPrompt:e===`anthropic`}}let a=t?.anthropic!==void 0||n.includes(`anthropic`)||n.includes(`bedrock`)&&r.includes(`anthropic`);return{nativeWebSearchBackend:backend,anthropicCache:a?{ttl:t?.anthropic?.ttl??`5m`}:void 0,filesOutsideToolResults:n.endsWith(`.chat`)||n.includes(`openai-compatible`),gateway:!1,googleSearchDropsTools:PRE_GEMINI_3_MODEL.test(r),nativeCompaction:nativeCompactionFor({modelId:r,provider:n}),provider:i,rejectsAssistantFinalPrompt:a}}function prepareNativeCompactionRequest(e,t){return e.nativeCompaction===void 0?{messages:withoutOpenAICompaction(t.messages),providerOptions:t.providerOptions}:e.nativeCompaction.prepare({...t,gateway:e.gateway})}function unreadableCompactionWarning(e,t,n){return e.nativeCompaction===void 0?openaiUnreadableWarning(t,n):void 0}function nativeCompactionFor(e){return supportsOpenAICompaction(e)?openaiNativeCompaction:void 0}const PRE_GEMINI_3_MODEL=/(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;function lowerCaseOrEmpty(e){return typeof e==`string`?e.toLowerCase():``}export{modelIdentity,nativeCompactionFor,prepareNativeCompactionRequest,resolveModelProfile,unreadableCompactionWarning};
+\ No newline at end of file
+diff --git a/dist/src/harness/provider-tools.js b/dist/src/harness/provider-tools.js
+index 923e61f..99f50a6 100644
+--- a/dist/src/harness/provider-tools.js
++++ b/dist/src/harness/provider-tools.js
+@@ -1 +1 @@
+-import{jsonSchema}from"ai";import{WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,WEB_SEARCH_EXA_OUTPUT_SCHEMA,WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA,WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA,WEB_SEARCH_TOOL_NAME}from"#harness/provider-tool-schemas.js";const UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME={web_search_20250305:WEB_SEARCH_TOOL_NAME,web_search:WEB_SEARCH_TOOL_NAME,"web_search_call.action.sources":WEB_SEARCH_TOOL_NAME};function resolveFrameworkToolFromUpstreamType(e){return UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME[e]??null}function resolveWebSearchOutputSchema(e){switch(e){case`anthropic`:return WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA;case`exa`:return WEB_SEARCH_EXA_OUTPUT_SCHEMA;case`google`:return WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA;case`openai`:return WEB_SEARCH_OPENAI_OUTPUT_SCHEMA;case`parallel`:return WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA}}function resolveWebSearchBackend(e,t={provider:`parallel`}){return e.gateway?t.provider===`native`?resolveNativeWebSearchBackend(e)??t.fallback??null:t.provider:resolveNativeWebSearchBackend(e)}function resolveNativeWebSearchBackend(e){return!NATIVE_WEB_SEARCH_BACKENDS.has(e.provider)||e.provider===`google`&&e.googleSearchDropsTools?null:e.provider}const NATIVE_WEB_SEARCH_BACKENDS=new Set([`anthropic`,`google`,`openai`]);async function resolveWebSearchProviderTool(e){switch(e){case`browserbase`:{let{gateway:e}=await import(`ai`);return e.tools.browserbaseSearch()}case`tako`:{let{gateway:e}=await import(`ai`);return e.tools.takoSearch()}case`openai`:{let{openai:t}=await import(`#compiled/@ai-sdk/openai/index.js`);return attachWebSearchOutputSchema(t.tools.webSearch({}),e)}case`anthropic`:{let{anthropic:t}=await import(`#compiled/@ai-sdk/anthropic/index.js`);return attachWebSearchOutputSchema(t.tools.webSearch_20250305(),e)}case`google`:{let{google:t}=await import(`#compiled/@ai-sdk/google/index.js`);return attachWebSearchOutputSchema(t.tools.googleSearch({}),e)}case`exa`:{let{gateway:t}=await import(`ai`);return attachWebSearchOutputSchema(t.tools.exaSearch({contents:{highlights:{maxCharacters:1e3}},numResults:10}),e)}case`parallel`:{let{gateway:t}=await import(`ai`);return attachWebSearchOutputSchema(t.tools.parallelSearch(),e)}}}function attachWebSearchOutputSchema(e,t){return{...e,outputSchema:jsonSchema(resolveWebSearchOutputSchema(t))}}export{resolveFrameworkToolFromUpstreamType,resolveWebSearchBackend,resolveWebSearchOutputSchema,resolveWebSearchProviderTool};
+\ No newline at end of file
++import{jsonSchema}from"ai";import{WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,WEB_SEARCH_EXA_OUTPUT_SCHEMA,WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA,WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA,WEB_SEARCH_TOOL_NAME}from"#harness/provider-tool-schemas.js";const UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME={web_search_20250305:WEB_SEARCH_TOOL_NAME,web_search:WEB_SEARCH_TOOL_NAME,"web_search_call.action.sources":WEB_SEARCH_TOOL_NAME};function resolveFrameworkToolFromUpstreamType(e){return UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME[e]??null}function resolveWebSearchOutputSchema(e){switch(e){case`anthropic`:return WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA;case`exa`:return WEB_SEARCH_EXA_OUTPUT_SCHEMA;case`google`:return WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA;case`openai`:return WEB_SEARCH_OPENAI_OUTPUT_SCHEMA;case`parallel`:return WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA}}function resolveWebSearchBackend(e,t={provider:`parallel`}){return e.gateway?t.provider===`native`?resolveNativeWebSearchBackend(e)??t.fallback??null:t.provider:resolveNativeWebSearchBackend(e)}function resolveNativeWebSearchBackend(e){if(NATIVE_WEB_SEARCH_BACKENDS.has(e.nativeWebSearchBackend))return e.nativeWebSearchBackend;return!NATIVE_WEB_SEARCH_BACKENDS.has(e.provider)||e.provider===`google`&&e.googleSearchDropsTools?null:e.provider}const NATIVE_WEB_SEARCH_BACKENDS=new Set([`anthropic`,`google`,`openai`]);async function resolveWebSearchProviderTool(e){switch(e){case`browserbase`:{let{gateway:e}=await import(`ai`);return e.tools.browserbaseSearch()}case`tako`:{let{gateway:e}=await import(`ai`);return e.tools.takoSearch()}case`openai`:{let{openai:t}=await import(`#compiled/@ai-sdk/openai/index.js`);return attachWebSearchOutputSchema(t.tools.webSearch({}),e)}case`anthropic`:{let{anthropic:t}=await import(`#compiled/@ai-sdk/anthropic/index.js`);return attachWebSearchOutputSchema(t.tools.webSearch_20250305(),e)}case`google`:{let{google:t}=await import(`#compiled/@ai-sdk/google/index.js`);return attachWebSearchOutputSchema(t.tools.googleSearch({}),e)}case`exa`:{let{gateway:t}=await import(`ai`);return attachWebSearchOutputSchema(t.tools.exaSearch({contents:{highlights:{maxCharacters:1e3}},numResults:10}),e)}case`parallel`:{let{gateway:t}=await import(`ai`);return attachWebSearchOutputSchema(t.tools.parallelSearch(),e)}}}function attachWebSearchOutputSchema(e,t){return{...e,outputSchema:jsonSchema(resolveWebSearchOutputSchema(t))}}export{resolveFrameworkToolFromUpstreamType,resolveWebSearchBackend,resolveWebSearchOutputSchema,resolveWebSearchProviderTool};
+\ No newline at end of file
+diff --git a/dist/src/public/tools/web-fetch.d.ts b/dist/src/public/tools/web-fetch.d.ts
+index 915366e..a201c08 100644
+--- a/dist/src/public/tools/web-fetch.d.ts
++++ b/dist/src/public/tools/web-fetch.d.ts
+@@ -1,3 +1,8 @@
+ import webFetchDefinition from "#tools/provided/web-fetch.js";
+ export { type WebFetchToolInput, type WebFetchToolOutput, webFetch, } from "#tools/provided/web-fetch.js";
+ export default webFetchDefinition;
++/** Execute the framework fetch with tighter policies in an embedding host. */
++export declare function fetchPublicWebPage(
++    input: import("#tools/provided/web-fetch.js").WebFetchToolInput,
++    options?: { abortSignal?: AbortSignal; rejectRedirects?: boolean; rejectHttpErrors?: boolean },
++): Promise<import("#tools/provided/web-fetch.js").WebFetchToolOutput>;
+diff --git a/dist/src/public/tools/web-fetch.js b/dist/src/public/tools/web-fetch.js
+index 9c2898e..d8488f9 100644
+--- a/dist/src/public/tools/web-fetch.js
++++ b/dist/src/public/tools/web-fetch.js
+@@ -1 +1,2 @@
+-import webFetchDefinition,{webFetch}from"#tools/provided/web-fetch.js";var web_fetch_default=webFetchDefinition;export{web_fetch_default as default,webFetch};
+\ No newline at end of file
++import webFetchDefinition,{webFetch}from"#tools/provided/web-fetch.js";var web_fetch_default=webFetchDefinition;export{web_fetch_default as default,webFetch};
++export {executeWebFetchTool as fetchPublicWebPage} from "#execution/web-fetch/execute.js";
+diff --git a/dist/src/tools/dynamic.d.ts b/dist/src/tools/dynamic.d.ts
+index cb8d3b7..39eabca 100644
+--- a/dist/src/tools/dynamic.d.ts
++++ b/dist/src/tools/dynamic.d.ts
+@@ -1,12 +1,13 @@
+ import { type DefineDynamic } from "#dynamic/definition.js";
+ import type { ToolDefinition } from "#tools/definition.js";
++import type { WebSearchToolDefinition } from "#tools/provided/web-search.js";
+ /**
+  * One tool a dynamic resolver returns, created with `defineTool()`, or a `defineWorkflowTool()`
+  * that a top-level `const` holds. A single returned entry is named after the file; entries of a
+  * returned map are named by their keys, prefixed with the mount namespace for an extension's
+  * resolver.
+  */
+-export type DynamicToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
++export type DynamicToolEntry = Pick<ToolDefinition, "description" | "inputSchema"> | WebSearchToolDefinition;
+ /** A map of dynamic tools, named by key. */
+ export type DynamicToolSet = Readonly<Record<string, DynamicToolEntry>>;
+ /** What a dynamic tool resolver returns: one tool, a map of them, or `null`. */

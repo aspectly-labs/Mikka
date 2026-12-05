@@ -438,7 +438,7 @@ export function createFactoryMerges(
       return settle(actor, id, { merged: false, code: refusalFor(result.status, view.mergeableState) }, pull.url);
     },
 
-    /** A verified `pull_request` closed+merged webhook: completes every task waiting on that PR, including merges made on GitHub. */
+    /** Record a verified merge and reconcile any explicit accept-and-merge request. */
     async pullRequestMerged(input: { url: string; headSha: string | null; mergeCommitSha: string | null }) {
       if (!PULL.test(input.url)) return { completed: 0 };
       // One statement: marks the deliveries merged (only those not yet marked) and reads the tasks waiting on the PR.
@@ -483,9 +483,11 @@ export function createFactoryMerges(
               [mergeId, task.id, task.candidateId, task.userId, randomUUID(), pull.url, pull.sha, input.headSha, input.mergeCommitSha],
             );
           }
-          if (!active || active.status === 'merging') await factoryChanged(tx, task);
-          await finalize(tx, task, mergeId);
-          completed++;
+          if (!active || active.status === 'merging') {
+            await factoryChanged(tx, task);
+            completed++;
+          }
+          if (active?.status === 'merging') await finalize(tx, task, mergeId);
         });
       }
       return { completed };

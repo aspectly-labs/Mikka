@@ -1,6 +1,6 @@
 # Bot runtime deployment
 
-Mikka builds the pinned `eve@1.3.0` agent in `apps/eve` alongside the
+Mikka builds the pinned `eve@1.9.0` agent in `apps/eve` alongside the
 frontend and API. Run `pnpm build:app` to produce both services. The final
 packaging step rejects different application and agent revisions.
 
@@ -15,6 +15,20 @@ Only operators configure the upstream origin; a request cannot choose it.
 The existing `/mikka/api/webhooks/slack` endpoint forwards the exact signed
 body to eve's `/eve/v1/slack` channel. Slack signature and ownership checks
 remain channel responsibilities.
+
+## Webhook subscriptions in preview
+
+Set `MIKKA_EVE_EVENT_SUBSCRIPTIONS=1` on both the API and the Eve Node
+process of an isolated preview. Keep the flag unset on existing deployments
+until the destination thread can be verified for every execution surface.
+Use the same host authorization secret on the API and Eve processes.
+
+The existing GitHub App endpoint forwards the original signed body to Eve's
+GitHub channel. For an instance using Mikka Cloud, the existing authenticated
+relay feeds Eve's custom channel. Slack, Linear and automation webhooks use
+that same custom channel after provider verification. The automation rules
+still use Mikka's rule store and scheduler. The preview flag switches the
+legacy GitHub webhook wakes only for deliveries handled by Eve.
 
 ## Node and Docker
 

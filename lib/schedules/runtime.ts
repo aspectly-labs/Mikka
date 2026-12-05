@@ -203,8 +203,19 @@ export async function fireGitHubAutomations(deliveryKey:string,event:string,payl
  */
 export async function receiveAutomationWebhook(key:string,body:string,requestKey?:string){
   const {webhookKeyHash}=await import('./webhook')
-  const received=await schedules().receiveWebhook(webhookKeyHash(key),body,requestKey)
+  const keyHash=webhookKeyHash(key)
+  const received=await schedules().receiveWebhook(keyHash,body,requestKey)
   if(received.status==='queued')armDueTimerSoon('schedules')
+  const {emitIntegrationEvent,eveEventSubscriptionsEnabled}=await import('@/lib/eve/integration-events')
+  if(eveEventSubscriptionsEnabled()){
+    const {rows:[schedule]}=await pool.query<{id:string}>(
+      "SELECT id FROM user_schedules WHERE webhook_key_hash=$1 AND status='active' AND definition ? 'webhook'",[keyHash])
+    if(schedule){
+      const {randomUUID}=await import('node:crypto')
+      await emitIntegrationEvent({source:'webhook',name:'webhook.received',id:requestKey??randomUUID(),
+        input:{schedule:schedule.id},description:body})
+    }
+  }
   return received
 }
 /**
@@ -212,20 +223,26 @@ export async function receiveAutomationWebhook(key:string,body:string,requestKey
  * here makes the receiver answer 503 so Linear redelivers; the delivery ID makes the redelivery add nothing.
  */
 export async function fireLinearAutomations(deliveryId:string,payload:Record<string,unknown>){
-  const {linearAutomationEvents}=await import('./linear-events')
+  const {linearAutomationEvents,describeLinearEvent}=await import('./linear-events')
   const events=linearAutomationEvents(payload)
   if(!events.length)return 0
   const queued=await schedules().fireLinearEvents(`linear:${deliveryId}`,events)
   if(queued)armDueTimerSoon('schedules')
+  const {emitIntegrationEvent}=await import('@/lib/eve/integration-events')
+  for(const event of events)await emitIntegrationEvent({source:'linear',name:`linear.${event.event}`,id:deliveryId,
+    input:{organization:event.organizationId,team:event.teamId},description:describeLinearEvent(event).slice(0,16_000)})
   return queued
 }
 /** A signed Slack event (forwarded by Eve), before it is acknowledged; the Slack event ID makes a retry add nothing. */
 export async function fireSlackAutomations(payload:Record<string,unknown>){
-  const {slackAutomationEvents}=await import('./slack-events')
+  const {slackAutomationEvents,describeSlackEvent}=await import('./slack-events')
   const events=slackAutomationEvents(payload)
   if(!events.length||typeof payload.event_id!=='string')return 0
   const queued=await schedules().fireSlackEvents(`slack:${events[0]!.teamId}:${payload.event_id}`,events)
   if(queued)armDueTimerSoon('schedules')
+  const {emitIntegrationEvent}=await import('@/lib/eve/integration-events')
+  for(const event of events)await emitIntegrationEvent({source:'slack',name:`slack.${event.event}`,id:payload.event_id,
+    input:{app:event.appId,team:event.teamId,channel:event.channel},description:describeSlackEvent(event).slice(0,16_000)})
   return queued
 }
 export async function assertScheduledRead(owner:string,botId:string|null,scope:ScheduledRead){return schedules().assertRead(owner,botId,scope)}
