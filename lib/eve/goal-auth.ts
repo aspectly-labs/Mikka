@@ -15,6 +15,7 @@ const authority = z.discriminatedUnion('kind', [
 export type EveGoalAuthority = z.infer<typeof authority>
 
 const issuerPrefix = 'urn:mikka:bot:goal:'
+const startingIssuer = z.tuple([z.uuid(), z.coerce.number().int().positive(), z.enum(['start', 'resume']), z.uuid()])
 
 function goalIssuer(value: EveGoalAuthority) {
   const origin = value.kind === 'continue' ? value.afterTurnId : value.operationId
@@ -43,6 +44,14 @@ export function readEveGoalAuthority(auth: AuthResult | null | undefined): EveGo
   const expectedSource = result.data.kind === 'start' ? result.data.sourceEventId : undefined
   if (auth.attributes.sourceEventId !== expectedSource) throw new Error('notFound')
   return result.data
+}
+
+export function readEveGoalStartingIssuer(issuer: string | undefined) {
+  if (!issuer?.startsWith(issuerPrefix)) return null
+  const parsed = startingIssuer.safeParse(issuer.slice(issuerPrefix.length).split(':'))
+  if (!parsed.success) return null
+  const [goalId, generation, kind, operationId] = parsed.data
+  return { goalId, generation, kind, operationId }
 }
 
 export function matchesEveGoalDelivery(

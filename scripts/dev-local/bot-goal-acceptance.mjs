@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { observeEveSession, submitEveMessage } from '../acceptance/eve-session.mjs'
+
+export async function verifyBotGoal({ account, json, query, until, signal, progress, runId, assertModel }) {
+  const item = 'item13-bot-goal'
+  const named = await json('/api/mobile/bots', { name: `Goal Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' })
+  assert.ok((await fetch('http://127.0.0.1:3191/refresh', { method: 'POST', signal })).ok)
+  for (const bot of [null, named.id]) {
+    const menu = await json(`/api/mobile/model${bot ? '?bot=' + bot : ''}`)
+    assertModel(menu.current?.modelId)
+  }
+  const goalUrl = '/api/agents/eve/v1/mikka/goals'
+  const read = botId => json(goalUrl + (botId ? '?botId=' + botId : ''))
+  const control = (target, botId, kind, operationId = randomUUID()) => account.request(
+    goalUrl + '/' + target.sessionId + (botId ? '?botId=' + botId : ''), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+      body: JSON.stringify({ kind, goalId: target.goal.id, generation: target.goal.generation, operationId }),
+    },
+  )
+  const runGoal = (botId, variant) => submitEveMessage(account, botId, `/goal Bot Goal acceptance ${runId}:${variant}`, randomUUID(), {
+    expectedOwnerId: account.userId,
+  })
+  const current = (botId, status) => until(async () => {
+    const record = await read(botId)
+    return record.goal?.status === status ? record : null
+  })
+  const turns = sessionId => query(
+    'SELECT turn_id,generation,outcome,result FROM eve_bot_goal_turns WHERE session_id=$1 ORDER BY created_at,turn_id', [sessionId],
+  )
+  const [first, second] = await Promise.all([runGoal(null, 'default'), runGoal(named.id, 'named')])
+  assert.notEqual(first.sessionId, second.sessionId)
+  const [defaultGoal, namedGoal] = await Promise.all([current(null, 'complete'), current(named.id, 'active')])
+  assert.equal(defaultGoal.sessionId, first.sessionId)
+  assert.equal(namedGoal.sessionId, second.sessionId)
+  assert.notEqual(defaultGoal.goal.id, namedGoal.goal.id)
+  const completed = await turns(first.sessionId)
+  assert.deepEqual(completed.map(row => [row.outcome, row.result]), [['completed', null], ['completed', 'complete']])
+  assert.equal((await control(defaultGoal, named.id, 'clear')).status, 404)
+
+  const question = await observeEveSession(account, named.id, { sessionId: second.sessionId, timeoutMs: 100_000,
+    onEvent: event => event.type === 'interaction.opened' && event.data.request.prompt === `Goal question ${runId}`,
+  })
+  assert.equal(question.sessionId, second.sessionId)
+  const pauseId = randomUUID()
+  assert.equal((await control(namedGoal, named.id, 'pause', pauseId)).status, 200)
+  const paused = await current(named.id, 'paused')
+  assert.equal(paused.goal.generation, namedGoal.goal.generation)
+  assert.equal((await turns(second.sessionId))[0].outcome, 'cancelled')
+  assert.equal((await control(paused, named.id, 'resume')).status, 200)
+  const completedNamed = await current(named.id, 'complete')
+  assert.equal(completedNamed.sessionId, second.sessionId)
+  assert.equal(completedNamed.goal.generation, paused.goal.generation + 1)
+  assert.equal((await control(paused, named.id, 'clear')).status, 409)
+  assert.equal((await control(namedGoal, named.id, 'pause', pauseId)).status, 200)
+  assert.equal((await current(named.id, 'complete')).goal.generation, completedNamed.goal.generation)
+  assert.deepEqual((await turns(second.sessionId)).map(row => [row.generation, row.outcome]), [[1, 'cancelled'], [2, 'completed']])
+
+  for (const [botId, target, label] of [[null, defaultGoal, 'default'], [named.id, completedNamed, 'named']]) {
+    const [row] = await query(
+      `SELECT id FROM coordinator_messages WHERE "userId"=$1 AND message->>'role'='assistant'
+       AND message->>'mikkaStreamId' LIKE $2 AND message::text LIKE $3`,
+      [account.userId, `eve:${target.sessionId}:%`, `%Goal evidence ${runId}:${label}%`],
+    )
+    assert.ok(row, 'Completion evidence must be present in the durable reply')
+    assert.equal((await control(target, botId, 'clear')).status, 200)
+    assert.equal((await read(botId)).goal, null)
+  }
+  await progress(item, 'native-sessions', `default=${first.sessionId} named=${second.sessionId}`)
+}

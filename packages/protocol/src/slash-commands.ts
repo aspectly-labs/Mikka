@@ -418,6 +418,8 @@ export interface HostCommandOptions {
   canStop?: boolean
   /** The Bot composer can submit a dedicated, queued Plan request. */
   botPlan?: boolean
+  /** The installed Eve service can start a Goal in this Bot's chat. */
+  botGoal?: boolean
   /** @deprecated Retained for caller compatibility; `/task` is no longer advertised in the `/` menu. */
   hasTask?: boolean
   /**
@@ -460,6 +462,9 @@ export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCo
   })
   if (surface === 'bot' && options.botPlan === true) {
     base.push({ name: 'plan', description: 'Plan the work', input: { hint: '<task>' }, _meta: { source: 'mikka' } })
+  }
+  if (surface === 'bot' && options.botGoal === true) {
+    base.push({ name: 'goal', description: 'Goal', input: { hint: '<objective>' }, _meta: { source: 'mikka' } })
   }
   if ((caps?.efforts?.length ?? 0) > 0) {
     base.push({

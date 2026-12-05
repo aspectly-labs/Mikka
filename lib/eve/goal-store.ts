@@ -165,7 +165,7 @@ export async function recordEveGoalControl(scope: EveScope, input: {
 
 /** Shared with ordinary chat Stop and Eve's session controls. The caller holds the Bot lock. */
 export async function stopEveGoalsForBot(tx: Executor, scope: Pick<EveScope, 'ownerId' | 'botId'>, target?: {
-  sessionId: string; goal?: Pick<EveGoalAuthority, 'goalId' | 'generation'>
+  sessionId: string; goal?: Pick<EveGoalAuthority, 'goalId' | 'generation'>; turnId?: string
 }) {
   const { rows } = await tx.execute<{ active_turn_id: string | null }>(sql`
     UPDATE eve_bot_goals g SET status=CASE WHEN g.active_turn_id IS NULL THEN 'paused' ELSE 'pausing' END,updated_at=now()
@@ -173,13 +173,29 @@ export async function stopEveGoalsForBot(tx: Executor, scope: Pick<EveScope, 'ow
       AND s.surface='web' AND g.status IN ('starting','active','pausing')
       ${target ? sql`AND g.session_id=${target.sessionId}` : sql``}
       ${target?.goal ? sql`AND g.id=${target.goal.goalId}::uuid AND g.generation=${target.goal.generation}` : sql``}
+      ${target?.turnId ? sql`AND g.active_turn_id=${target.turnId}` : sql``}
     RETURNING g.active_turn_id`)
   if (rows.length) await botChatChanged(tx, scope.ownerId, scope.botId)
   return rows[0]?.active_turn_id ?? null
 }
 
-export function stopEveBotGoals(scope: EveScope, sessionId: string, goal?: Pick<EveGoalAuthority, 'goalId' | 'generation'>) {
-  return withGoalLock(scope, tx => stopEveGoalsForBot(tx, scope, { sessionId, goal }))
+export function stopEveBotGoals(scope: EveScope, sessionId: string, goal?: Pick<EveGoalAuthority, 'goalId' | 'generation'>, turnId?: string) {
+  return withGoalLock(scope, tx => stopEveGoalsForBot(tx, scope, { sessionId, goal, turnId }))
+}
+
+export async function blockUnstartedEveGoal(scope: EveScope, sessionId: string, binding: {
+  goalId: string; generation: number; kind: 'start' | 'resume'; operationId: string
+}) {
+  await withGoalLock(scope, async tx => {
+    const operation = await readOperation(tx, scope, sessionId, binding.operationId)
+    if (operation?.goal_id !== binding.goalId || operation.generation !== binding.generation ||
+      operation.kind !== binding.kind) return
+    const { rows: [blocked] } = await tx.execute(sql`
+      UPDATE eve_bot_goals SET status='blocked',updated_at=now()
+      WHERE session_id=${sessionId} AND id=${binding.goalId}::uuid AND generation=${binding.generation}
+        AND status='starting' RETURNING id`)
+    if (blocked) await botChatChanged(tx, scope.ownerId, scope.botId)
+  })
 }
 
 /** Only a consumed delivery may activate its exact Goal generation. */

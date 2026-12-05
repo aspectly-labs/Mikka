@@ -161,8 +161,13 @@ export function mikkaEveChannel() {
           }
         }
         if (request.method === 'POST' && /\/(cancel|clear|end|reset)$/.test(route.path)) {
+          const control = route.path.endsWith('/cancel') && request.body
+            ? await request.clone().json().catch(() => null) as { turnId?: unknown } | null : null
+          const turnId = typeof control?.turnId === 'string' ? control.turnId : undefined
           const { stopEveBotGoals } = await import('./goal-store')
-          await stopEveBotGoals(scope, sessionId)
+          if (!request.body || control !== null || !route.path.endsWith('/cancel')) {
+            await stopEveBotGoals(scope, sessionId, undefined, turnId)
+          }
         }
         const response = await admit(forwarded, auth, () => withSessionControlDelivery(route, sessionId, () => route.handler(forwarded,args)))
         if (response.ok) await (await import('./submission')).commitEveIngress(forwarded, sessionId)
@@ -190,8 +195,8 @@ export function mikkaEveChannel() {
       const goal = await recoverEveGoalStart(scope, input.eventId)
       const originalSession = goal ? await args.resolveSession(conversationAddress(scope)) : undefined
       if (goal && originalSession?.id !== goal.sessionId) {
-        const { stopEveBotGoals } = await import('./goal-store')
-        await stopEveBotGoals(scope, goal.sessionId, goal.authority)
+        const { blockUnstartedEveGoal } = await import('./goal-store')
+        await blockUnstartedEveGoal(scope, goal.sessionId, goal.authority)
         const { markEventAccepted } = await import('./submission')
         await markEventAccepted(scope, input.eventId)
         return Response.json({ ok:true,sessionId:goal.sessionId,deliveryId:'' })

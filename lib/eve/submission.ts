@@ -13,7 +13,7 @@ import { taskTitleInputSchema } from '../task-title-input'
 import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission,personalSubmissionEventId,SubmissionConflictError } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
-import { codexGoalSchema } from '@mikka/protocol/run'
+import { goalObjectiveSchema } from '@mikka/protocol/run'
 import { recordEveGoalStart, recoverEveGoalStart } from './goal-store'
 import { eveGoalAuth, type EveGoalAuthority } from './goal-auth'
 import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
@@ -48,7 +48,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   // writable turn that is already executing.
   if (plan && !plan.args) throw new ActionFailureError('messageRequired')
   if (planMode && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
-  const objective = goal ? codexGoalSchema.shape.objective.safeParse(goal.args) : null
+  const objective = goal ? goalObjectiveSchema.safeParse(goal.args) : null
   if (goal && !goal.args) throw new ActionFailureError('messageRequired')
   if (goal && (!objective?.success || !input.submissionId || !sessionId || !await isGoalSession?.() ||
     turnPolicy === 'steer' || isTask || retry || /^(pause|resume|clear)$/i.test(goal.args))) {

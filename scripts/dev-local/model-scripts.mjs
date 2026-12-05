@@ -156,9 +156,24 @@ function botPlan(c) {
     : c.call('create_issue', { title: `Plan acceptance write ${marker}`, body: 'Owned local acceptance fixture' })
 }
 
+function botGoal(c) {
+  const goal = c.prompt.filter(message => message.role === 'system').map(textOf).join('\n')
+  const marker = /Bot Goal acceptance ([a-f0-9-]+):(default|named)/.exec(goal)
+  if (!marker || !goal.includes('Goal mode is active.')) return null
+  const [, runId, name] = marker
+  const evidence = `Goal evidence ${runId}:${name}`
+  if (!c.has('report_goal_result')) return { status: 422, code: 'fixture_goal_tool_missing' }
+  if (c.results('report_goal_result').at(-1)?.recorded) return reply(evidence)
+  if (name === 'named' && !c.user.includes('Resume work on the active Goal.')) {
+    return c.call('ask_question', { question: `Goal question ${runId}` })
+  }
+  if (name === 'default' && !c.all.includes(`Goal progress ${runId}`)) return reply(`Goal progress ${runId}`)
+  return c.call('report_goal_result', { result: 'complete', evidence })
+}
+
 export function localLoopModelAnswer(request) {
   const c = scriptContext(request)
-  return botPlan(c) ?? structuredGroup(c) ?? coordinator(c) ?? mailbox(c)
+  return botGoal(c) ?? botPlan(c) ?? structuredGroup(c) ?? coordinator(c) ?? mailbox(c)
 }
 
 export function localGroupDecision(input) {

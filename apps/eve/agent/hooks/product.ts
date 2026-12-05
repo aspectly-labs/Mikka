@@ -6,13 +6,22 @@ import { calls, delivery, parts, session } from 'eve/events'
 import { scopeFromAuth, registerSession, evePlanIssuer } from '../../../../lib/eve/scope'
 import { turnModel, turnPolicy, turnRequest, eveFactoryTurnStarted } from '../../../../lib/eve/runtime'
 import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/eve/factory/session'
-import { eveGoalAuth, matchesEveGoalDelivery, readEveGoalAuthority } from '../../../../lib/eve/goal-auth'
+import { eveGoalAuth, matchesEveGoalDelivery, readEveGoalAuthority, readEveGoalStartingIssuer } from '../../../../lib/eve/goal-auth'
 
 export default defineHook({events:{
   async 'session.started'(_event,ctx) {
     if (subscriptionCommand(ctx.session.auth.current)) return
     if(evaluationBindingId(ctx.session.auth.current))return
     await registerSession(scopeFromAuth(ctx.session.auth.current),ctx.session.id)
+  },
+  async 'delivery.settled'(event,ctx) {
+    if (ctx.session.parent || !['failed', 'ignored', 'refused'].includes(event.data.outcome)) return
+    const observed = delivery(ctx.view, event.data.deliveryId)
+    const binding = readEveGoalStartingIssuer(observed?.principal?.issuer)
+    const auth = ctx.session.auth.current
+    if (!binding || auth?.authenticator !== 'mikka' || auth.principalId !== observed?.principal?.id) return
+    const { blockUnstartedEveGoal } = await import('../../../../lib/eve/goal-store')
+    await blockUnstartedEveGoal(scopeFromAuth(auth), ctx.session.id, binding)
   },
   async 'turn.started'(event,ctx) {
     if (subscriptionCommand(ctx.session.auth.current)) return

@@ -1,5 +1,5 @@
 import { GET, POST, type RouteHandlerArgs } from 'eve/channels'
-import { z } from 'zod'
+import { botGoalControlSchema, type BotGoalRead } from '@mikka/protocol/run'
 import { ActionFailureError } from '../action-error'
 import { authenticateEveRequest, internalEveRequestScope } from './auth'
 import { eveGoalAuth } from './goal-auth'
@@ -8,12 +8,6 @@ import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
 
 const path = '/eve/v1/mikka/goals'
 const controlPath = path + '/:sessionId'
-const goalControl = z.object({
-  kind: z.enum(['pause', 'resume', 'clear']),
-  goalId: z.uuid(),
-  generation: z.number().int().positive(),
-  operationId: z.uuid(),
-}).strict()
 
 async function goalSession(request: Request, args: RouteHandlerArgs) {
   if (internalEveRequestScope(request)) return null
@@ -26,8 +20,8 @@ async function goalSession(request: Request, args: RouteHandlerArgs) {
   return { scope, session }
 }
 
-function visibleGoal(goal: Awaited<ReturnType<typeof import('./goal-store').readEveBotGoal>>) {
-  return goal ? { id: goal.id, objective: goal.objective, status: goal.status, generation: goal.generation } : null
+function visibleGoal(goal: Awaited<ReturnType<typeof import('./goal-store').readEveBotGoal>>): BotGoalRead['goal'] {
+  return goal && goal.status !== 'cleared' ? { id: goal.id, objective: goal.objective, status: goal.status, generation: goal.generation } : null
 }
 
 export const eveGoalRoutes = [
@@ -45,7 +39,7 @@ export const eveGoalRoutes = [
     if (!target?.session || target.session.id !== args.params.sessionId) {
       return Response.json({ error: 'notFound' }, { status: 404 })
     }
-    const input = goalControl.safeParse(await request.json().catch(() => null))
+    const input = botGoalControlSchema.safeParse(await request.json().catch(() => null))
     if (!input.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
     const { scope, session } = target
     const { recordEveGoalControl } = await import('./goal-store')
@@ -56,13 +50,19 @@ export const eveGoalRoutes = [
         await deliverAuthorizedSessionControl(session.id, () => session.cancel({ turnId }))
       }
       if (command.resume) {
-        await session.send('Resume work on the active Goal.', {
-          auth: eveGoalAuth(scope, command.resume),
-          idempotencyKey: `mikka-goal-resume:${input.data.operationId}`,
-          turnPolicy: 'queue',
-        })
+        try {
+          await session.send('Resume work on the active Goal.', {
+            auth: eveGoalAuth(scope, command.resume),
+            idempotencyKey: `mikka-goal-resume:${input.data.operationId}`,
+            turnPolicy: 'queue',
+          })
+        } catch (cause) {
+          const { blockUnstartedEveGoal } = await import('./goal-store')
+          await blockUnstartedEveGoal(scope, session.id, command.resume)
+          throw new Error('botGoalUnavailable', { cause })
+        }
       }
-      return Response.json({ goal: visibleGoal(command.goal) })
+      return Response.json({ goal: visibleGoal(command.goal), sessionId: session.id })
     } catch (error) {
       if (error instanceof ActionFailureError && error.code === 'submissionConflict') {
         return Response.json({ error: error.code }, { status: 409 })

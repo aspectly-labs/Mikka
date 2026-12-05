@@ -2,11 +2,11 @@ import { defineDynamic, defineTool } from 'eve/tools'
 import { z } from 'zod'
 import { scopeFromAuth } from '../../../../lib/eve/scope'
 import { turnRequest } from '../../../../lib/eve/runtime'
-import { codexGoalSchema } from '@mikka/protocol/run'
+import { goalObjectiveSchema } from '@mikka/protocol/run'
 
 const reportGoalResult = defineTool({
   description: 'Record that the active Goal is verified complete or blocked. Give the evidence or blocker in your reply.',
-  inputSchema: z.object({ result: z.enum(['complete', 'blocked']), evidence: codexGoalSchema.shape.objective }).strict(),
+  inputSchema: z.object({ result: z.enum(['complete', 'blocked']), evidence: goalObjectiveSchema }).strict(),
   async execute({ result, evidence }, ctx) {
     const goal = turnRequest.get().goal
     if (!goal || ctx.session.parent) return { recorded: false }
