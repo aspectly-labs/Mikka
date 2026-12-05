@@ -29,7 +29,7 @@ test('Retired chat route exposes only the shared image GET, with no generation o
   assert.match(nav, /export function useChatNav/)
   assert.doesNotMatch(nav, /choose\(\{ kind: 'agent'/)
   assert.doesNotMatch(nav, /sessions.map|recent.map/)
-  const globalSearch = await readHosted(['features/nav/global-search.tsx', 'web/components/nav/global-search.tsx'])
+  const globalSearch = await readHosted(['shared/command-menu/global-search.tsx', 'features/nav/global-search.tsx', 'web/components/nav/global-search.tsx'])
   assert.match(globalSearch, /Nav\.openBotChat|tNav\('openBotChat'\)/)
   assert.match(globalSearch, /archivedConversation/)
 })
