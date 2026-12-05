@@ -635,7 +635,7 @@ export class RunSupervisor {
       if (entry.assignment.codexGoal) {
         // The native activation may have run before its session ID was
         // recorded. Only explicit Goal recovery can reconcile that window.
-        this.finish(entry.assignment.runId, 'blocked', 'The Goal stopped with the daemon. Its execution was not restarted.')
+        this.finish(entry.assignment.runId, 'blocked', 'The Goal stopped when the daemon restarted.')
         continue
       }
       let repo: DeviceRepo

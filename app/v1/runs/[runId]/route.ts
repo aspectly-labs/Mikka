@@ -4,7 +4,7 @@ import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { runPatchSchema } from '@mikka/protocol/device'
 import { db, pool } from '@/lib/db'
 import { agentRuns, devices } from '@/lib/db/schema'
-import { authenticateDevice } from '@/lib/device-link'
+import { authenticateDevice, type DeviceCaller } from '@/lib/device-link'
 import { maskFor, maskForRun } from '@/lib/secrets/runtime'
 import { runChanged } from '@/lib/live/panels'
 import { runListChanged } from '@/lib/live/lists'
@@ -13,12 +13,19 @@ import { runListChanged } from '@/lib/live/lists'
 /** States the daemon may report mid-run; the end comes through `/complete`. */
 const LIVE_STATES = ['queued', 'preparing', 'running', 'waiting_input', 'finishing'] as const
 
-async function ownedRun(runId: string, userId: string): Promise<boolean> {
+function goalSessionWriter(caller: DeviceCaller) {
+  return or(sql`(${agentRuns.agentDefinition}->'codexGoal') IS NULL`,
+    and(eq(agentRuns.deviceTokenId, caller.tokenId),
+      ...(caller.scopeDeviceId ? [eq(agentRuns.deviceId, caller.scopeDeviceId)] : []),
+      ...(caller.scopeWorkspaceId ? [eq(agentRuns.workspaceId, caller.scopeWorkspaceId)] : [])))
+}
+
+async function ownedRun(runId: string, caller: DeviceCaller): Promise<boolean> {
   const [row] = await db
     .select({ id: agentRuns.id })
     .from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId))
-    .where(and(eq(agentRuns.id, runId), eq(devices.ownerId, userId)))
+    .where(and(eq(agentRuns.id, runId), eq(devices.ownerId, caller.userId), goalSessionWriter(caller)))
     .limit(1)
   return Boolean(row)
 }
@@ -28,7 +35,7 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
   const caller = await authenticateDevice(request)
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { runId } = await params
-  if (!await ownedRun(runId, caller.userId)) return RouteResponse.json({ error: 'Unknown run.' }, { status: 404 })
+  if (!await ownedRun(runId, caller)) return RouteResponse.json({ error: 'Unknown run.' }, { status: 404 })
   const parsed = runPatchSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return RouteResponse.json({ error: 'Invalid patch.' }, { status: 400 })
   if (parsed.data.observedModel !== undefined && parsed.data.sessionId) {
@@ -55,7 +62,7 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
     if (patch.state === 'failed' && patch.error) {
       const changed = await db.update(agentRuns)
         .set({ error: patch.error, updatedAt: new Date() })
-        .where(and(eq(agentRuns.id, runId), isNull(agentRuns.error), inArray(agentRuns.status, [...LIVE_STATES, 'paused', 'failed'])))
+        .where(and(eq(agentRuns.id, runId), goalSessionWriter(caller), isNull(agentRuns.error), inArray(agentRuns.status, [...LIVE_STATES, 'paused', 'failed'])))
         .returning({ id: agentRuns.id })
       if (changed.length) {
         if (caller.scopeDeviceId && caller.scopeWorkspaceId) {
@@ -80,7 +87,7 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
       updatedAt: new Date(),
     })
     // A run paused on its quota has ended on the daemon; a late patch does not move it.
-    .where(and(eq(agentRuns.id, runId), inArray(agentRuns.status, [...LIVE_STATES, 'paused']), or(isNull(agentRuns.pauseReason), ne(agentRuns.pauseReason, 'quota_exhausted'))))
+    .where(and(eq(agentRuns.id, runId), goalSessionWriter(caller), inArray(agentRuns.status, [...LIVE_STATES, 'paused']), or(isNull(agentRuns.pauseReason), ne(agentRuns.pauseReason, 'quota_exhausted'))))
     .returning({ id: agentRuns.id })
   // Supervisor state transitions use this route. Its periodic device lease
   // heartbeat and streaming chunks have separate writers and send no list key.

@@ -527,12 +527,15 @@ it.each(['new', 'existing'] as const)("keeps an admitted Codex goal alive across
   const events: AgentEvent[] = []
   for await (const event of session.events()) events.push(event)
   const chunks = events.flatMap(event => event.type === "chunk" ? [event.chunk] : [])
-  expect(chunks.flatMap(chunk => chunk.type === "data-codex-goal" ? [chunk.data] : [])).toEqual([
+  const progress = [
     { goalId: goal.id, status: "active", tokensUsed: 0, timeUsedSeconds: 0 },
     { goalId: goal.id, status: "active", tokensUsed: 12, timeUsedSeconds: 1 },
     { goalId: goal.id, status: "complete", tokensUsed: 23, timeUsedSeconds: 2 },
     { goalId: goal.id, status: "complete", tokensUsed: 24, timeUsedSeconds: 2 },
-  ])
+  ]
+  expect(chunks.flatMap(chunk => chunk.type === "data-codex-goal" ? [chunk.data] : [])).toEqual(
+    progress.map(data => ({ ...data, sessionId: session.sessionId })),
+  )
   expect(chunks.filter(chunk => chunk.type === "data-usage")).toHaveLength(2)
   expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded", stopReason: "goal_finished" })
   expect(runStateForStop("goal_finished")).toBe("succeeded")

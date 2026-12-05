@@ -800,7 +800,7 @@ export class CodexAdapter implements AgentAdapter {
           progress.tokensUsed === goalProgress.tokensUsed && progress.timeUsedSeconds === goalProgress.timeUsedSeconds)
       )) return
       goalProgress = progress
-      queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, ...progress } })
+      queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, ...progress } })
     }
     const finishGoal = () => {
       if (!goalProgress || goalProgress.status === 'active') return

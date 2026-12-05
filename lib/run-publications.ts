@@ -159,11 +159,12 @@ async function finishResult(tx: Transaction, run: Run, publication?: { pullReque
  * Accept the first report and revoke worker credentials atomically. A replay
  * uses that frozen report even if a daemon sends different data afterward.
  */
-export async function persistRunCompletion(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null) {
+export async function persistRunCompletion(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
+  deviceGoalClaim?: Pick<import('./device-link').DeviceCaller, 'tokenId' | 'scopeWorkspaceId'>) {
   await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, scopeDeviceId)
   for (let attempt = 0; ; attempt++) {
     try {
-      const result = await completionTransaction(userId, runId, completion, scopeDeviceId)
+      const result = await completionTransaction(userId, runId, completion, scopeDeviceId, deviceGoalClaim)
       // After commit: a paused cloud run goes on with its key through the cloud queue.
       if (result?.quotaCloud) await (await import('./run-quota')).continueCloudQuotaRun(result.quotaCloud.run, result.quotaCloud.plan, result.quotaCloud.resetsAt)
       // A committed provider failure changes models before Factory evaluates
@@ -186,7 +187,8 @@ export async function persistRunCompletion(userId: string, runId: string, comple
   }
 }
 
-async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null) {
+async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
+  deviceGoalClaim?: Pick<import('./device-link').DeviceCaller, 'tokenId' | 'scopeWorkspaceId'>) {
   const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId)).where(owner).limit(1)
@@ -208,6 +210,8 @@ async function completionTransaction(userId: string, runId: string, completion: 
       .where(owner).for('update', { of: agentRuns })
     if (!owned || owned.run.workspaceId !== stored.workspaceId || owned.run.issueId !== hint.issueId || owned.run.deviceRepoId !== hint.deviceRepoId) return null
     let run = owned.run
+    if (run.agentDefinition?.codexGoal && deviceGoalClaim && (run.deviceTokenId !== deviceGoalClaim.tokenId ||
+      deviceGoalClaim.scopeWorkspaceId && run.workspaceId !== deviceGoalClaim.scopeWorkspaceId)) return null
     // A run paused on its quota has completed already; a replay does not end it again.
     const firstCompletion = LIVE.includes(run.status) && !(run.status === 'paused' && run.pauseReason === 'quota_exhausted')
     if (run.issueId && (!issue || !await mayCompleteIssue(issue, run.userId, run.workspaceId))) {

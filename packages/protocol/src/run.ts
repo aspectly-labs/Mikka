@@ -21,6 +21,13 @@ export type CodexGoal = z.infer<typeof codexGoalSchema>
 /** A retry cannot inherit the authority to activate a Goal from another run. */
 export const codexGoalBindingSchema = codexGoalSchema.extend({ runId: z.string().min(1).max(64) })
 export type CodexGoalBinding = z.infer<typeof codexGoalBindingSchema>
+export const codexGoalProgressSchema = z.strictObject({
+  goalId: z.uuid(),
+  sessionId: z.string().min(1).max(500),
+  status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
+  tokensUsed: z.number().int().nonnegative(),
+  timeUsedSeconds: z.number().int().nonnegative(),
+})
 
 /** What an agent's question is about. There is no `permission` kind: agents
  * never ask a human for permission (ADR 2026-11-27-1615). */

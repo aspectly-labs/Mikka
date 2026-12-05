@@ -153,6 +153,37 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     assert.equal(await status(), 'running', 'an explicit running state still establishes execution')
   })
 
+  await t.test('only a live claim can persist progress from its admitted Goal and native session', async () => {
+    const { POST } = await import('../app/v1/runs/[runId]/events/route')
+    const { MIN_DAEMON_VERSION } = await import('@mikka/protocol/device')
+    const runId = await newRun(), goalId = randomUUID(), sessionId = 'native-goal-session'
+    const goal = { id: goalId, runId, objective: 'Verify the fixture', tokenBudget: 1_000 }
+    await pool.query(`UPDATE agent_runs SET "sessionId"=$2,"agentDefinition"=$3 WHERE id=$1`,
+      [runId, sessionId, JSON.stringify({ harness: 'codex', codexGoal: goal })])
+    const siblingToken = `fixture-${randomUUID()}`
+    await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), admin, hashDeviceToken(siblingToken)])
+    const { PATCH } = await import('../app/v1/runs/[runId]/route')
+    const siblingPatch = await PATCH(new Request(`http://localhost/v1/runs/${runId}`, {
+      method: 'PATCH', headers: { authorization: `Bearer ${siblingToken}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify({ state: 'running', sessionId: 'different-native-session' }),
+    }), { params: Promise.resolve({ runId }) })
+    assert.equal(siblingPatch.status, 404)
+    const progress = { goalId, sessionId, status: 'complete', tokensUsed: 150, timeUsedSeconds: 10 }
+    const send = async (fromSeq: number, data = progress, auth = token) => POST(new Request(`http://localhost/v1/runs/${runId}/events`, {
+      method: 'POST', headers: { authorization: `Bearer ${auth}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify({ fromSeq, chunks: [{ type: 'data-codex-goal', data }] }),
+    }), { params: Promise.resolve({ runId }) })
+    assert.equal((await send(1, progress, siblingToken)).status, 400)
+    assert.equal((await send(1, { ...progress, goalId: randomUUID() })).status, 400)
+    assert.equal((await send(1, { ...progress, sessionId: 'different-native-session' })).status, 400)
+    assert.equal((await send(1)).status, 200)
+    assert.equal((await send(1)).status, 200)
+    await pool.query('UPDATE agent_runs SET "leaseExpiresAt"=now() WHERE id=$1', [runId])
+    assert.equal((await send(2)).status, 400)
+    const { rows } = await pool.query(`SELECT chunk->'data' AS data FROM run_chunks WHERE "runId"=$1 ORDER BY seq`, [runId])
+    assert.deepEqual(rows, [{ data: progress }])
+  })
+
   await t.test('mobile steps read masked tool output and source timing through a retried event batch', async () => {
     const events = await import('../app/v1/runs/[runId]/events/route')
     const { threadItems } = await import('../lib/issue-run-conversation')

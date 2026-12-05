@@ -219,6 +219,33 @@ test('a claim hands the Codex Goal only to a capable daemon and only on its admi
   assert.equal((await refusal.json()).code, 'runInvalid')
 })
 
+test('a Goal continuation requires its original native session across device and Environment changes', async () => {
+  for (const relocation of ['none', 'device', 'environment'] as const) {
+    const probe = fixture()
+    probe.goalCapability = true
+    const goal = { id: '53100000-0000-4000-8000-000000000008', runId: 'run', objective: 'Verify the fixture', tokenBudget: 1_000 }
+    const environment = relocation === 'environment' ? selectEnvironment(probe).snapshot : undefined
+    if (environment) {
+      probe.environmentCapability = '1'
+      environment.environment = { ...environment.environment!, harness: 'codex' }
+      probe.device.harnesses = [{ harness: 'codex', installed: true, toolApproval: true }]
+    }
+    Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { harness: 'codex', codexGoal: goal, projectExecution: environment } })
+    probe.lost = { deviceId: relocation === 'device' ? 'old-device' : 'device', sessionId: 'native-original',
+      agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: { harness: 'codex' } }
+    const before = claimHistory(probe)
+    const response = relocation === 'none' ? await claim(probe) : await claim(probe, [])
+    if (relocation === 'none') {
+      assert.equal(response.status, 200)
+      assert.equal((await response.json()).resumeSessionId, 'native-original')
+    } else {
+      assert.equal(response.status, 409)
+      assert.equal((await response.json()).code, 'runInvalid')
+      assert.deepEqual(claimHistory(probe), before)
+    }
+  }
+})
+
 test('resource refusal leaves the queued run and history unchanged without reading secrets or claiming', async () => {
   for (const denial of ['projectRepositoryDenied', 'projectEnvironmentUnavailable'] as const) {
     const probe = fixture()

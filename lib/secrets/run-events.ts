@@ -2,7 +2,9 @@ import 'server-only'
 // Stores one batch of a run's UI message chunks (POST /v1/runs/:runId/events). Split out of the
 // route so the DB tests drive the real write path. #438 A: streamed parts are masked across the
 // chunks of a batch (stream-mask.ts, hold-back in memory only); lastReply is masked again on its full text.
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { codexGoalBindingSchema, codexGoalProgressSchema } from '@mikka/protocol/run'
+import type { DeviceCaller } from '@/lib/device-link'
 import { db, pool } from '@/lib/db'
 import { agentRuns, runChunks } from '@/lib/db/schema'
 import { freshChunks, nextReply } from '@/lib/thread-groups'
@@ -78,9 +80,26 @@ function subscriptionUsage(chunk: Record<string, unknown>, route: string) {
   return { model, usage: { inputTokens, outputTokens: output, cacheReadTokens, cacheWriteTokens } }
 }
 
-export async function persistRunEventBatch(runId: string, fromSeq: number, input: Record<string, unknown>[], mask: Masker) {
+export async function persistRunEventBatch(runId: string, fromSeq: number, input: Record<string, unknown>[], mask: Masker, caller?: DeviceCaller) {
   const subscription = input.some(chunk => chunk.type === 'data-usage') ? await subscriptionRun(runId) : null
-  await db.transaction(async tx => {
+  const goalEvents = input.filter(chunk => chunk.type === 'data-codex-goal')
+  return db.transaction(async tx => {
+    if (goalEvents.length) {
+      if (!caller) return false
+      const [run] = await tx.select({ definition: agentRuns.agentDefinition, sessionId: agentRuns.sessionId }).from(agentRuns)
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, caller.userId), eq(agentRuns.deviceTokenId, caller.tokenId),
+          ...(caller.scopeDeviceId ? [eq(agentRuns.deviceId, caller.scopeDeviceId)] : []),
+          ...(caller.scopeWorkspaceId ? [eq(agentRuns.workspaceId, caller.scopeWorkspaceId)] : []),
+          isNull(agentRuns.deletedAt), isNull(agentRuns.stopRequestedAt),
+          inArray(agentRuns.status, ['running', 'waiting_input', 'finishing']), sql`${agentRuns.leaseExpiresAt} > clock_timestamp()`))
+        .for('update')
+      const goal = codexGoalBindingSchema.safeParse(run?.definition?.codexGoal)
+      if (!goal.success || goal.data.runId !== runId || run?.definition?.harness !== 'codex') return false
+      for (const event of goalEvents) {
+        const progress = codexGoalProgressSchema.safeParse(event.data)
+        if (!progress.success || progress.data.goalId !== goal.data.id || progress.data.sessionId !== run.sessionId) return false
+      }
+    }
     // A tool may read binary data (for example .git/index). JSON accepts NUL
     // and lone surrogates, but PostgreSQL JSONB rejects them, blocking the
     // daemon's ordered outbox including its completion. Keep the batch and its
@@ -124,5 +143,6 @@ export async function persistRunEventBatch(runId: string, fromSeq: number, input
     // The list displays completed reply previews. Individual text tokens stay
     // on the thread's stream and do not re-read every task on the board.
     if (fresh.some(chunk => chunk.type === 'text-end' || chunk.type === 'finish')) await runListChanged(tx, runId, true)
+    return true
   })
 }

@@ -155,6 +155,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   if (device.kind === 'local' && !repositoryBindingMatches(repo.repoPath, repo.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) })) return RouteResponse.json({ error: 'Repository identity must be confirmed before scheduling a new thread.' }, { status: 409 })
   if (repo.remoteUrl && request.headers.get(REPO_ORIGIN_HEADER) !== '1') return RouteResponse.json({ error: 'Device update required for repository verification.' }, { status: 409 })
   const issueId = run.issueId
+  const harness = run.agentDefinition?.harness ?? agent.harness
   const claimAuthorizedProject = async () => {
   const projectEnvironment = run.agentDefinition?.projectExecution?.environment
   if (projectEnvironment && request.headers.get(PROJECT_ENVIRONMENT_HEADER) !== '1') return RouteResponse.json({ error: 'Device update required for the selected environment.', code: 'projectEnvironmentUnavailable' }, { status: 409 })
@@ -170,6 +171,12 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   const freshEnvironmentCheckout = Boolean(source && (source.baseBranch !== run.baseBranch ||
     previousEnvironment?.id !== projectEnvironment?.id || previousEnvironment?.revision !== projectEnvironment?.revision))
   const earlier = freshEnvironmentCheckout ? undefined : source
+  const earlierHarness = earlier?.agentDefinition?.harness ?? (earlier?.agentDefinition == null && earlier?.agentId === run.agentId ? agent.harness : undefined)
+  const resumeSessionId = earlier?.sessionId && earlier.deviceId === deviceId && earlierHarness === harness &&
+    profileNativeSessionMatches(earlier.agentDefinition, run.agentDefinition) ? earlier.sessionId : undefined
+  if (goal && run.continuesRunId && !resumeSessionId) {
+    return RouteResponse.json({ error: 'The original Codex Goal session is unavailable.', code: 'runInvalid' }, { status: 409 })
+  }
   const startup = startupRepositories(projectEnvironment, repo.repoPath)
   if ((startup.length || freshEnvironmentCheckout) && request.headers.get(ENVIRONMENT_REPOSITORIES_HEADER) !== '1')
     return RouteResponse.json({ error: 'Device update required for environment repositories.', code: 'projectEnvironmentUnavailable' }, { status: 409 })
@@ -231,7 +238,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     if (!(error instanceof ImprovementError)) throw error
     return RouteResponse.json({ error: error.code }, { status: error.code === 'notFound' ? 404 : 409 })
   }
-  const harness = run.agentDefinition?.harness ?? agent.harness
   const pinned = run.agentDefinition?.subscription
   let subscription: Awaited<ReturnType<ReturnType<typeof subscriptionRuntime>['repository']['nativeBinding']>>
   try { subscription = deploymentSwitch('byos')
@@ -583,7 +589,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // A historical version keeps its conversation lineage but starts a fresh
   // native session and worktree. Resuming the latest session would leak later
   // turns back into the historical prefix or overwrite its working files.
-  const earlierHarness = earlier?.agentDefinition?.harness ?? (earlier?.agentDefinition == null && earlier?.agentId === run.agentId ? agent.harness : undefined)
   const followUp = earlier ? run.agentDefinition?.workspaceReview
     ? await (await import('@/lib/coding-workspace/diff/feedback-brief')).reviewBatchFollowUp(pool, run)
     : continuationFollowUp(run.prompt) : null
@@ -592,7 +597,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       continuesRunId: run.continuesRunId,
       ...(followUp ? { followUp } : {}),
       ...(run.agentDefinition?.followUpControl ? { followUpControl: run.agentDefinition.followUpControl } : {}),
-      ...(earlier.sessionId && earlier.deviceId === deviceId && earlierHarness === harness && profileNativeSessionMatches(earlier.agentDefinition, run.agentDefinition) ? { resumeSessionId: earlier.sessionId } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     }
     : {}
   const settings = repo.remoteUrl ? await readRepositorySettings(caller.userId, repo.remoteUrl) : null
@@ -741,7 +746,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     if (goal?.success ? !currentGoal || currentGoal.id !== goal.data.id || currentGoal.runId !== runId
       || currentGoal.objective !== goal.data.objective || currentGoal.tokenBudget !== goal.data.tokenBudget
       || current.agentDefinition?.harness !== 'codex' || current.agentDefinition.followUpControl || current.questionContinuation
-      || current.retryOf || current.kind !== run.kind
+      || current.retryOf || current.kind !== run.kind || current.continuesRunId !== run.continuesRunId
       : currentGoal !== undefined) return refuse('requeue')
     const currentEnvironment = current.agentDefinition?.projectExecution?.environment
     const workspaceId = current.workspaceId
