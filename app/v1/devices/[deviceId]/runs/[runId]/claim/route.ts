@@ -127,7 +127,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     return RouteResponse.json({ error: 'Goal admission does not match this run.', code: 'runInvalid' }, { status: 409 })
   }
   if (goal && request.headers.get(CODEX_GOAL_HEADER) !== '1') {
-    await failRunForDaemonUpgrade(runId, deviceId, caller.userId)
     return RouteResponse.json({ error: 'Upgrade the Mikka daemon before running a Goal.', code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION, minVersion: MIN_DAEMON_VERSION, daemonVersions: await daemonVersions() }, { status: 409 })
   }
   const taskMcpVersion = request.headers.get(TASK_MCP_HEADER)

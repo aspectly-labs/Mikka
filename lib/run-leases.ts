@@ -97,6 +97,11 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
       if (ended) await announceEnd({ ...run, status: 'stopped' })
       continue
     }
+    if (run.agentDefinition?.codexGoal) {
+      const ended = await endRun(run.id, ['queued'], { status: 'failed', error: DEVICE_STAYED_OFFLINE }, now)
+      if (ended) await announceEnd({ ...run, status: 'failed' })
+      continue
+    }
     try {
     await withRetryProjectResources(run, async () => {
     // Nothing waits on an offline device (设备离线时 is gone): another device takes it, else the person gets the card.

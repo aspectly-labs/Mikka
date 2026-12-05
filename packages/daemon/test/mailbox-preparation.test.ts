@@ -106,6 +106,39 @@ async function fixture(options: { cloneFailure?: boolean; pausedMethod?: string;
     repositoryEntered, repositoryRelease, repositoryDone, handshakeEntered, handshakeRelease, handshakeAborted, abortDrain, handoffEntered, handoffRelease }
 }
 
+it.each(['restart', 'missing worktree', 'managed credential', 'subscription'] as const)(
+  'does not start a new native Goal after losing its exact activation boundary: %s', async scenario => {
+    const f = await fixture()
+    const adapter = f.deps.adapters.get('mock')!
+    f.deps.adapters.set('codex', { ...adapter, harness: 'codex', capabilities: { ...adapter.capabilities, supportsResume: true } })
+    const assignment = { ...f.assignment, harness: 'codex' as const, mcp: undefined,
+      codexGoal: { id: randomUUID(), runId: f.assignment.runId, objective: 'Verify the fixture', tokenBudget: 1_000 } }
+    const managed = vi.fn<NonNullable<SupervisorDeps['startCredential']>>((_assignment, options) => adapter.start(options))
+    if (scenario === 'restart') {
+      f.deps.journal.put({ assignment, state: 'preparing', sessionId: null, worktree: null, lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+      await f.supervisor.resumeAll()
+      expect(f.deps.journal.get(assignment.runId)?.stopReason).toBe('blocked')
+    } else {
+      const continuation = { ...assignment, continuesRunId: randomUUID(), resumeSessionId: 'native-original' }
+      if (scenario !== 'missing worktree') {
+        continuation.modelCredential = { kind: 'provider', protocol: 'openai', key: 'mkg_' + 'a'.repeat(43), baseUrl: 'https://mikka.invalid/api/model-gateway/openai/v1' }
+        if (scenario === 'managed credential') f.deps.startCredential = managed
+        else {
+          continuation.subscriptionBinding = { bindingId: randomUUID(), ownerId: 'fixture-owner', workspaceId: randomUUID(), consumerId: randomUUID(), route: 'codex_cli' }
+          continuation.subscriptionContext = { accountId: 'fixture-account', revision: 1, route: 'codex_cli', modelId: 'fixture-model', expiresAt: new Date(Date.now() + 60_000).toISOString() }
+          f.deps.startSubscription = managed
+        }
+      }
+      f.repositoryRelease.resolve()
+      f.supervisor.start(continuation)
+      await f.supervisor.idle()
+      expect(f.deps.journal.get(assignment.runId)?.error).toContain('The original Codex Goal session is unavailable')
+    }
+    expect(f.start).not.toHaveBeenCalled()
+    expect(managed).not.toHaveBeenCalled()
+  },
+)
+
 it.each(['repository', 'mailbox'] as const)('overlaps the enabled mailbox with clone and joins both when %s finishes first', async first => {
   const f = await fixture()
   f.supervisor.start(f.assignment)

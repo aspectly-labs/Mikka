@@ -148,6 +148,22 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     }
   })
 
+  await t.test('an expired Goal lease preserves its last usage and never queues another device', async () => {
+    const run = await fixture()
+    const codexGoal = { id: randomUUID(), runId: run.id, objective: 'Verify the recovery fixture', tokenBudget: 1_000 }
+    const progress = { type: 'data-codex-goal', data: { goalId: codexGoal.id, status: 'active', tokensUsed: 150, timeUsedSeconds: 20 } }
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [run.id, JSON.stringify({ harness: 'codex', codexGoal })])
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [randomUUID(), run.id, JSON.stringify(progress)])
+    await Promise.all([reclaimLostRuns(run.userId, now), reclaimLostRuns(run.userId, now)])
+
+    const { rows: [settled] } = await pool.query('SELECT status,"stopReason","agentDefinition" FROM agent_runs WHERE id=$1', [run.id])
+    assert.equal(settled.status, 'failed')
+    assert.equal(settled.stopReason, 'device_lost')
+    assert.deepEqual(settled.agentDefinition.codexGoal, codexGoal)
+    assert.deepEqual((await pool.query('SELECT chunk FROM run_chunks WHERE "runId"=$1', [run.id])).rows, [{ chunk: progress }])
+    assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "retryOf"=$1', [run.id])).rowCount, 0)
+  })
+
   await t.test('ten independent cron scans create one retry and fence the old attempt', async () => {
     const run = await fixture()
     const { prompt, taskLength } = runPromptParts('Recovery 🧪', 'Keep the task body.', 'SYNTHETIC_INTERNAL_STANDING_INSTRUCTION')

@@ -418,6 +418,7 @@ async function queueNextSideRun(
     import('@/lib/live/lists'),
   ])
   const nextDef = structuredClone(run.agentDefinition ?? {}) as Record<string, unknown>
+  delete nextDef.codexGoal
   nextDef.prompt = promptText
   nextDef.model = runModel.model
   if (runModel.modelDispatch) nextDef.modelDispatch = runModel.modelDispatch

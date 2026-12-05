@@ -246,7 +246,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
       // exclusively to the host, even if an internal caller bypassed parsing.
       const report = prepared ? { ...prepared } : undefined
       if (report) delete (report as Record<string, unknown>).modelFallback
-      const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure'
+      const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure' && !run.agentDefinition?.codexGoal
         ? { ...report, modelFallback: pendingProviderFallback(run, report.providerFailure) } : report
       let status: RunStatus = paused ? 'paused' : runStateForStop(completion.stopReason)
       // A read-only run reports; it has nothing to publish, like a plan.

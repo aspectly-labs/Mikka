@@ -632,6 +632,12 @@ export class RunSupervisor {
       const outboxSeq = this.deps.outbox.lastChunkSeq(entry.assignment.runId)
       if (outboxSeq > entry.lastSeq)
         this.deps.journal.update(entry.assignment.runId, { lastSeq: outboxSeq })
+      if (entry.assignment.codexGoal) {
+        // The native activation may have run before its session ID was
+        // recorded. Only explicit Goal recovery can reconcile that window.
+        this.finish(entry.assignment.runId, 'blocked', 'The Goal stopped with the daemon. Its execution was not restarted.')
+        continue
+      }
       let repo: DeviceRepo
       try { repo = this.deps.repository(entry.assignment) } catch {
         this.finish(entry.assignment.runId, 'error', 'Repository unavailable; dispatch a new thread with a repository URL.')
@@ -1237,6 +1243,11 @@ export class RunSupervisor {
       this.leases.set(runId,Date.parse(verifySkillResume(assignment,current)))
     }
     const adapter = this.adapterFor(runId)
+    const goal = assignment.codexGoal
+    if (goal && (entry.sessionId || assignment.resumeSessionId && (!assignment.continuesRunId ||
+      assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential)))) {
+      throw new Error('The original Codex Goal session is unavailable')
+    }
     if (
       assignment.requireSessionResume &&
       entry.questionResumeState === "starting"
@@ -1312,7 +1323,6 @@ export class RunSupervisor {
       ? '.mikka-repositories-' + (assignment.projectEnvironment.fromSnapshot ? assignment.projectEnvironment.id : randomUUID())
       : null
     const taskEnv = startupDirectory ? { ...assignment.taskEnv, ENVIRONMENT_REPOSITORIES: startupDirectory } : assignment.taskEnv
-    const goal = assignment.codexGoal
     const baseOptions = {
       traceContext,
       // The owner's own GitHub credential reaches every run that was sent one (decision 2026-11-02-1600).
@@ -1570,6 +1580,9 @@ export class RunSupervisor {
           !adapter.capabilities.supportsResume || (!resuming && !continueSession) ||
           (resuming && entry.sessionId !== assignment.resumeSessionId)))
       throw new Error("factory_question_session_resume_required")
+    if (goal && assignment.resumeSessionId && !continueSession) {
+      throw new Error('The original Codex Goal session is unavailable')
+    }
     if (assignment.followUpControl?.kind === "compact" && !resuming &&
         (!continueSession || preparedSession || assignment.subscriptionBinding ||
           (assignment.modelCredential && this.deps.startCredential))) {

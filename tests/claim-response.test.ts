@@ -205,9 +205,11 @@ test('a claim hands the Codex Goal only to a capable daemon and only on its admi
 
   const older = fixture()
   Object.assign(older.run, { agentDefinition: { harness: 'codex', codexGoal: goal } })
-  const upgrade = await claim(older, ['daemon-upgrade'], false)
+  const before = claimHistory(older)
+  const upgrade = await claim(older, [], false)
   assert.equal(upgrade.status, 409)
   assert.equal((await upgrade.json()).code, 'daemonUpgradeRequired')
+  assert.deepEqual(claimHistory(older), before)
 
   const copied = fixture()
   copied.goalCapability = true
