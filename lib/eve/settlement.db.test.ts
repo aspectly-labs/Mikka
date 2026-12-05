@@ -359,7 +359,7 @@ test('host settlement receipts preserve product publication across native RPC re
         const conn = createRequestDatabaseScope(process.env.E2E_DATABASE_URL!)
         const tools = await conn.run(() => asProductPrincipal(scope, async () => {
           const current = await productContext(scope, { sessionId, turnId, executionId })
-          return productTools(scope, current.execution, current.sourceEventId, current.scheduledRead, current.taskEventId, current.entryOrigin)
+          return productTools(scope, current)
         })).finally(() => conn.close())
         const grants = queries.mock.calls.slice(before).filter(call => /select active_version,workspace_id from agent_kit_heads|select snapshot,status,version_id from agent_kit_executions|select definition,digest from agent_kit_versions/i.test(String(call.arguments[0])))
         return {mail:Object.keys(tools).some(name=>Object.hasOwn(mailboxInputs,name)),liveChecks:grants.length}

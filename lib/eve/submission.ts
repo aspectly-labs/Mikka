@@ -13,7 +13,7 @@ import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission,personalSubmissionEventId,SubmissionConflictError } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
 
-import { resolveSkillMentionsForHarness, structuredMentionsSchema } from '@mikka/protocol/slash-commands'
+import { parseLeadingSlashCommand, resolveSkillMentionsForHarness, structuredMentionsSchema } from '@mikka/protocol/slash-commands'
 
 const quote = z.object({ artifactId:z.uuid(),version:z.number().int().positive(),kind:z.enum(['text','element']),text:z.string().min(1).max(QUOTE_TEXT_MAX),label:z.string().max(200).optional(),selector:z.string().max(1000).optional() })
 const notes = z.array(z.object({n:z.number().int().positive(),kind:z.enum(['element','region']),url:z.url({protocol:/^https?$/}).max(2000),label:z.string().min(1).max(200),note:z.string().min(1).max(NOTE_MAX),selector:z.string().max(1000).optional(),rect:z.object({x:z.number(),y:z.number(),width:z.number().nonnegative(),height:z.number().nonnegative(),viewportWidth:z.number().nonnegative(),viewportHeight:z.number().nonnegative()}).optional()})).max(NOTES_MAX)
@@ -32,6 +32,8 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   const rawText = typeof message === 'string' ? message : message.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
   const images = typeof message === 'string' ? [] : message.flatMap(part => part.type === 'file' && typeof part.data === 'string' && part.data.startsWith('data:image/') ? [{dataUrl:part.data}] : [])
   const input = personalSubmissionInput.parse({ text:rawText,images:images.length ? images : undefined,submissionId:request.headers.get('x-mikka-submission-id') ?? undefined })
+  const command = scope.surface === 'web' ? parseLeadingSlashCommand(input.text) : null
+  const plan = command?.name.toLowerCase() === 'plan' ? command : null
   const withNotes = withBrowserNotes(input.text,product.notes)
   if (withNotes === null) throw new Error('messageTooLong')
   const text = withQuote(withNotes,product.quote)
@@ -45,6 +47,10 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     || !input.text.includes(product.taskCommand.description))) throw new Error('validationGeneric')
   if (product.taskCommand && retry && !isDeepStrictEqual(retry.payload.taskCommand, product.taskCommand)) throw new SubmissionConflictError()
   const isTask = Boolean(product.taskCommand || product.taskDestination || product.profileId || product.taskTitle)
+  // A plan requires a fresh, read-only turn. Steering could append it to a
+  // writable turn that is already executing.
+  if (plan && !plan.args) throw new ActionFailureError('messageRequired')
+  if ((plan || retry?.payload.planMode === true) && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
   if (isTask && !(await import('../coordinator/issue-tools-enabled')).issueMutationsEnabled()) throw new Error('issueToolsDisabled')
   if (product.taskDestination?.kind === 'device') {
     const {pool} = await import('../db')
@@ -65,7 +71,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     if (session?.user.id === scope.ownerId && !session.tokenWorkspaceId) humanSessionId = session.session.id
   }
   if ((product.taskCommand?.teamId || product.taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
-  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
+  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(plan || retry?.payload.planMode === true ? {planMode: true as const} : {}),...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
   const record = (executor: Parameters<typeof recordPersonalSubmission>[0]) => recordPersonalSubmission(executor, scope.ownerId, text,
     options, (_botId, ids) => validateEveChatAttachments(scope, sessionId, ids, request.signal))
   async function recordMessage() {

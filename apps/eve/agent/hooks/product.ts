@@ -22,9 +22,16 @@ export default defineHook({events:{
     const source = ctx.session.auth.current?.attributes.sourceEventId
     const originalSource = typeof source === 'string' ? source : ctx.session.parent
       ? (await pool.query<{source_event_id:string}>('SELECT source_event_id FROM eve_turn_sources WHERE session_id=$1 AND turn_id=$2',[ctx.session.parent.sessionId,ctx.session.parent.turn.id])).rows[0]?.source_event_id : undefined
-    if (originalSource) await pool.query(`INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) SELECT $1,$2,e.id FROM coordinator_events e WHERE e.id=$3 AND e."userId"=$4 AND e."botId"=$5 ON CONFLICT DO NOTHING`,[ctx.session.id,event.data.turnId,originalSource,scope.ownerId,scope.botId])
+    let planMode = false
+    if (originalSource) {
+      await pool.query(`INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) SELECT $1,$2,e.id FROM coordinator_events e WHERE e.id=$3 AND e."userId"=$4 AND e."botId"=$5 ON CONFLICT DO NOTHING`,[ctx.session.id,event.data.turnId,originalSource,scope.ownerId,scope.botId])
+      const { readEveTurnSource } = await import('../../../../lib/eve/turn-source')
+      const bound = await readEveTurnSource(scope, { sessionId: ctx.session.id, turnId: event.data.turnId })
+      if (bound.sourceEventId !== originalSource) throw new Error('notFound')
+      planMode = bound.planMode
+    }
     const scheduled = originalSource ? await (await import('../../../../lib/eve/scheduled-read')).loadScheduledRead(scope,originalSource) : null
-    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line }))
+    turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode }))
     const { asProductPrincipal } = await import('../../../../lib/eve/product-principal')
     await asProductPrincipal(scope, async () => {
       const [{ botRuntime }, { agentKitEnabled, agentKitStore, agentKitDefaults }] = await Promise.all([
