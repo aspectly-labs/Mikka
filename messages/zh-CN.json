@@ -548,6 +548,26 @@
       "mobileThreadsHeading": "移动线程",
       "addRepositoryButton": "添加仓库",
       "repoKeyLabel": "仓库标识",
+      "localDaemonLabel": "本机后台服务",
+      "daemonCredentialLabel": "后台服务凭据",
+      "serverLinkLabel": "服务器连接",
+      "servingLabel": "服务对象",
+      "credentialPresent": "已持有",
+      "credentialMissing": "未持有",
+      "serverUnregistered": "未注册",
+      "servingCurrent": "当前工作区",
+      "servingOther": "其他工作区",
+      "servingNone": "无",
+      "localDaemonStatus": {
+        "online": "在线",
+        "connecting": "连接中",
+        "offline": "离线"
+      },
+      "serverLinkStatus": {
+        "online": "在线",
+        "offline": "离线",
+        "unregistered": "未注册"
+      },
       "tokenLabel": "认证方式",
       "mobileThreadsDescription": "设置线程的工作目录如何在设备和云端之间移动。",
       "accessHeading": "访问",
