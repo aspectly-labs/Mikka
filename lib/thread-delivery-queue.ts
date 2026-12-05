@@ -281,7 +281,9 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
 export async function recoverGitHubThreadEvents(pool: Pool) {
   const { rows } = await drizzle(pool).execute<{ userId: string; rootRunId: string }>(sql`SELECT DISTINCT q."userId",q."rootRunId"
     FROM thread_queued_messages q JOIN ${agentRuns} r ON r.id=q."runId" AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId"
+    JOIN ${agentRuns} root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
     WHERE q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
+      AND (q.status='delivering' OR root."codexPlanEnabled" IS NOT TRUE)
       AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
       AND coalesce(q."nextSystemAttemptAt",'-infinity')<=now()
     ORDER BY q."rootRunId" LIMIT 40`)
@@ -326,8 +328,8 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
     let claimed: QueueRow | undefined
     try {
       await client.query('BEGIN')
-      const { rows: [root] } = await client.query<{ workspaceId: string; threadReplacedBy: string | null }>(
-        'SELECT "workspaceId","threadReplacedBy" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [chain.rootRunId, userId])
+      const { rows: [root] } = await client.query<{ workspaceId: string; threadReplacedBy: string | null; codexPlanEnabled: boolean }>(
+        'SELECT "workspaceId","threadReplacedBy","codexPlanEnabled" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [chain.rootRunId, userId])
       if (!root || root.threadReplacedBy) throw new ActionFailureError('threadReplaced')
       // A process may disappear after claiming or after the host admitted a
       // continuation. Reuse the claim's exact request, target and mode. The
@@ -344,8 +346,9 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
         }
         const { rows } = await client.query<QueueRow>(`UPDATE thread_queued_messages SET status='delivering',"claimRunId"=$5,"claimMode"=$6
           WHERE id=(SELECT id FROM thread_queued_messages q WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3
-            AND q.status='queued' AND ($4::uuid IS NULL OR (q.id=$4 AND q."systemEvent" IS NULL)) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
-          [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId, sendNowId ? 'steer' : 'afterRun'])
+            AND q.status='queued' AND ($4::uuid IS NULL OR (q.id=$4 AND q."systemEvent" IS NULL))
+            AND ($7::boolean IS NOT TRUE OR q."systemEvent" IS NULL) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
+          [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId, sendNowId ? 'steer' : 'afterRun', root.codexPlanEnabled])
         claimed = rows[0]
       }
       await client.query('COMMIT')
@@ -372,6 +375,11 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       // Preserve that in-flight claim until its host receipt can be recovered.
       if (error instanceof Error && error.message === 'threadSubmissionOutcomeUnconfirmed') return false
       if (claimed.systemEvent && !(error instanceof ActionFailureError)) throw error
+      if (claimed.systemEvent && error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
+        await pool.query(`UPDATE thread_queued_messages SET status='queued',"claimRunId"=NULL,"claimMode"=NULL,"nextSystemAttemptAt"=NULL
+          WHERE id=$1 AND status='delivering' AND "claimRunId"=$2`, [claimed.id, claimed.claimRunId])
+        return false
+      }
       if (claimed.systemEvent && error instanceof ActionFailureError && ['threadReplaced','threadCannotContinue'].includes(error.code)) {
         const head = await readRunChain(pool, userId, claimed.rootRunId)
         if (head?.rootRunId === claimed.rootRunId && head.latestRunId !== claimed.claimRunId) {

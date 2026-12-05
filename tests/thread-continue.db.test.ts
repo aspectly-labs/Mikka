@@ -116,13 +116,37 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(sendThreadMessage(owner.id, thread.runId, text, source, planIntent, undefined, undefined, undefined, false), { code: 'submissionConflict' })
     await assert.rejects(sendThreadMessage(owner.id, thread.runId, text, source, randomUUID(), undefined, undefined, undefined, false), { code: 'threadPlanChanged' })
     const automatic = { source: 'orchestrator' as const }
-    const event = { kind: 'github_event' as const, id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
-      headSha: 'a'.repeat(40), event: 'ci_failed' as const, occurredAt: new Date().toISOString() }
-    await assert.rejects(sendThreadMessage(owner.id, thread.runId, 'PR checks need attention.', automatic, randomUUID()), { code: 'threadDeliveryUnavailable' })
-    await assert.rejects(sendThreadMessage(owner.id, thread.runId, 'PR checks need attention.', automatic, randomUUID(), 'afterRun',
-      undefined, undefined, undefined, event), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(sendThreadMessage(owner.id, thread.runId, 'PR checks need attention.', automatic, randomUUID()), { code: 'threadPlanChanged' })
     assert.equal((await readRunChain(pool, owner.id, thread.runId))?.attempts.length, 1)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE "userId"=$1 AND text=$2', [owner.id, text])).rows[0].n, 0)
+  })
+
+  await t.test('Plan leaves new GitHub events queued and recovers an earlier admission', async () => {
+    const owner = await person()
+    const thread = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId,
+      repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
+    await end(thread.runId, 'succeeded')
+    const plan = (enabled: boolean) => pool.query('UPDATE agent_runs SET "codexPlanEnabled"=$2 WHERE id=$1', [thread.runId, enabled])
+    const event = { kind: 'github_event' as const, id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
+      headSha: 'a'.repeat(40), event: 'ci_failed' as const, occurredAt: new Date().toISOString() }
+    const requestId = randomUUID()
+    const send = () => sendThreadMessage(owner.id, thread.runId, 'PR checks need attention.', { source: 'orchestrator' },
+      requestId, 'afterRun', undefined, undefined, undefined, event)
+    await plan(true)
+    const { queueGitHubThreadEvent } = await import('../lib/thread-delivery-queue')
+    await queueGitHubThreadEvent(pool, owner.id, thread.runId, event)
+    assert.equal((await pool.query(`SELECT status FROM thread_queued_messages WHERE "rootRunId"=$1 AND "systemEvent"->>'id'=$2`,
+      [thread.runId, event.id])).rows[0].status, 'queued')
+    await assert.rejects(send(), { code: 'threadPlanChanged' })
+    assert.equal((await readRunChain(pool, owner.id, thread.runId))?.attempts.length, 1)
+    await plan(false)
+    const accepted = await send()
+    assert.equal(accepted.continued, true)
+    await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}'
+      WHERE "userId"=$1 AND payload#>>'{threadSubmission,requestId}'=$2`, [owner.id, requestId])
+    await plan(true)
+    assert.deepEqual(await send(), accepted)
+    assert.equal((await readRunChain(pool, owner.id, thread.runId))?.attempts.length, 2)
   })
 
   await t.test('explicit interrupt fences exactly the selected live attempt and survives a lost owner acknowledgement', async () => {

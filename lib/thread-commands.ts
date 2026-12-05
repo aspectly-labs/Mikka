@@ -158,6 +158,7 @@ export async function setThreadCodexPlanSelection(
   if (!rowCount) throw new ActionFailureError('runNotFound')
   await threadChanged(database, runtime.rootRunId)
   if (runtime.latestRunId !== runtime.rootRunId) await threadChanged(database, runtime.latestRunId)
+  if (!enabled) (await import('@/lib/due-timer')).armDueTimerSoon('run-recovery')
   return { enabled }
 }
 

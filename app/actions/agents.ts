@@ -1113,7 +1113,9 @@ export async function setThreadCodexPlan(input: { issueId: string | null; runId:
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   await assertHumanWritableThread(user.id, row)
   const { setThreadCodexPlanSelection } = await import('@/lib/thread-commands')
-  return setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled)
+  if (!row.issueId) return setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled)
+  const { withTaskDispatchLock } = await import('@/lib/task-dispatch-lock')
+  return withTaskDispatchLock(user.id, row.issueId, () => setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled))
 }
 
 /** #2941 item 5: thread-scoped env vars — names only, values never read back. */

@@ -60,7 +60,9 @@ export const RUN_RECOVERY_DUE_SQL = `
       WHERE outcome IS NULL AND status = ANY($2::text[]) AND coalesce("finishedAt", "updatedAt") > now() - make_interval(days => ${OUTCOME_WINDOW_DAYS})
     UNION ALL SELECT min(coalesce(q."nextSystemAttemptAt",greatest(q."createdAt",coalesce(r."finishedAt",q."createdAt")) + interval '60 seconds')), 'threadEvents'
       FROM thread_queued_messages q JOIN agent_runs r ON r.id=q."runId"
+      JOIN agent_runs root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
       WHERE $4::boolean AND q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
+        AND (q.status='delivering' OR root."codexPlanEnabled" IS NOT TRUE)
         AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
     -- Human review expiry and unacknowledged close retries share this timer.
     UNION ALL SELECT min(coalesce("retryAt","expiresAt")), 'reviewSessions' FROM coding_review_sessions

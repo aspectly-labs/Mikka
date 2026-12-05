@@ -165,7 +165,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     // committed. A host receipt can acknowledge it; a missing receipt cannot.
     const outcome = await readOutcome()
     if (outcome) return outcome
-    if (error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
+    if (!input.systemEvent && error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
       await pool.query(`UPDATE coordinator_events SET payload=jsonb_set(payload,'{threadSubmission,error}',to_jsonb($3::text))
         WHERE id=$1 AND "userId"=$2`, [id, input.userId, error.code])
     }

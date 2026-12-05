@@ -44,8 +44,6 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
   // The owner's chain only: a teammate who can see a shared thread cannot run it.
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
-  if (chain.codexPlanEnabled && typeof source === 'object' && source.source === 'orchestrator')
-    throw new ActionFailureError('threadDeliveryUnavailable')
   const planSelection = (typeof source === 'object' && source.source === 'human') || (source === 'user' && delivery === 'version')
     ? { enabled: chain.codexPlanEnabled === true, expected: expectedCodexPlan } : undefined
   if (splitChatFiles(parsed.data.text).files.length) {
@@ -227,6 +225,8 @@ async function continueThread(userId: string, text: string, source: Source,
   peerAdmission?: AccountPeerMessageAdmission, planSelection?: PlanSelection, systemEvent?: GitHubThreadEvent): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
   if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
+  const automatic = Boolean(systemEvent) || (typeof source === 'object' && source.source === 'orchestrator')
+  if (automatic && chain.codexPlanEnabled) throw new ActionFailureError('threadPlanChanged')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
     assertPlanSelection(planSelection)
     if (planSelection?.enabled || control?.kind === 'plan') throw new ActionFailureError('threadDeliveryUnavailable')
@@ -305,6 +305,8 @@ async function continueThread(userId: string, text: string, source: Source,
     ...(sourceEventId ? { expectedRunId: run.id } : {}),
     start: async (previous, note) => {
       if (previous?.id !== run.id) throw new ActionFailureError('threadReplaced')
+      if (automatic && (await readRunChain(pool, userId, chain.rootRunId))?.codexPlanEnabled)
+        throw new ActionFailureError('threadPlanChanged')
       const resolvedNote = await withReferenceNote(userId, run.workspaceId, text, version?.executionNote ?? note, source)
       if (isSideThread) {
         return queueNextSideRun(userId, run, previous, resolvedNote, sourceEventId, modelChoice, control, Boolean(version))
