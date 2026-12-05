@@ -1,3 +1,9 @@
+// Eve's Workflow World and in-process development host use different IDs.
+// Both travel as one path segment when the acceptance reader opens a stream.
+function isNativeSessionId(value) {
+  return typeof value === 'string' && /^(?:wrun|session)_[A-Za-z0-9_-]+$/.test(value)
+}
+
 /** Operational acceptance reader for the documented eve v27 HTTP protocol.
  * Keeps the existing authenticated transport; this is not a runtime/UI codec. */
 export async function observeEveSession(client, botId, { timeoutMs = 120_000, startIndex = 0, previousSessionId, sessionId, onEvent, fail = code => { throw new Error(code) } } = {}) {
@@ -11,7 +17,7 @@ export async function observeEveSession(client, botId, { timeoutMs = 120_000, st
     if (session?.ok !== true) fail('identity')
     sessionId = session?.sessionId
   }
-  if (!/^wrun_[A-Za-z0-9_-]+$/.test(sessionId ?? '')) fail('identity')
+  if (!isNativeSessionId(sessionId)) fail('identity')
   if (previousSessionId && previousSessionId !== sessionId) startIndex = 0
   // Like the official Eve client, a connection that closes without
   // stream.ended (a stream lease ending, an edge timeout) is resumed at the
@@ -71,7 +77,7 @@ export async function submitEveMessage(client, botId, message, submissionId, cli
     body: JSON.stringify({ message, clientContext }),
   })
   const value = await response.json()
-  if (response.status !== 202 || value?.ok !== true || !/^wrun_[A-Za-z0-9_-]+$/.test(value.sessionId ?? '') || typeof value.deliveryId !== 'string' || !value.deliveryId) {
+  if (response.status !== 202 || value?.ok !== true || !isNativeSessionId(value.sessionId) || typeof value.deliveryId !== 'string' || !value.deliveryId) {
     const error = new Error('eve_submission_refused'); error.httpStatus = response.status; error.serverCode = typeof value?.error === 'string' ? value.error : value?.error?.code; throw error
   }
   return value
