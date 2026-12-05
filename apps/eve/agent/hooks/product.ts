@@ -49,11 +49,8 @@ export default defineHook({events:{
         ctx.cancel('Goal authority ended.')
         return
       }
-    } else if (!ctx.session.parent && previousGoal) {
-      const { pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
-      await pauseUnclaimedEveGoal(scope, ctx.session.id, previousGoal)
     }
-    const {pool} = await import('../../../../lib/db')
+    const {db, pool} = await import('../../../../lib/db')
     const source = ctx.session.auth.current?.attributes.sourceEventId
     const originalSource = typeof source === 'string' ? source : ctx.session.parent
       ? (await pool.query<{source_event_id:string}>('SELECT source_event_id FROM eve_turn_sources WHERE session_id=$1 AND turn_id=$2',[ctx.session.parent.sessionId,ctx.session.parent.turn.id])).rows[0]?.source_event_id : undefined
@@ -67,6 +64,16 @@ export default defineHook({events:{
     }
     const expectedIssuer = planMode && originalSource ? evePlanIssuer(originalSource) : undefined
     if (goal ? planMode : ctx.session.auth.current?.issuer !== expectedIssuer) throw new Error('notFound')
+    if (!goal && !ctx.session.parent && (planMode || previousGoal)) {
+      const { eveGoalBlocksPlan, pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
+      if (planMode && await eveGoalBlocksPlan(db, scope, ctx.session.id)) {
+        if (previousGoal) await pauseUnclaimedEveGoal(scope, ctx.session.id, previousGoal)
+        turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: null, startIndex: ctx.position?.line, planMode }))
+        ctx.cancel('Plan is unavailable while Goal is running.')
+        return
+      }
+      if (!planMode && previousGoal) await pauseUnclaimedEveGoal(scope, ctx.session.id, previousGoal)
+    }
     const scheduled = originalSource ? await (await import('../../../../lib/eve/scheduled-read')).loadScheduledRead(scope,originalSource) : null
     turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode, goal }))
     const { asProductPrincipal } = await import('../../../../lib/eve/product-principal')

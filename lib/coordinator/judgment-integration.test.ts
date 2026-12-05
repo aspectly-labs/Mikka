@@ -34,6 +34,7 @@ stub('./store.ts',{
  recordTriageFailure:async(event:typeof events[number],scope:unknown,attemptedAt:Date,reason:string)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});assert.equal(event.lastTriageAttemptAt,attemptedAt);failures.push({id:event.id,reason})},
  setEventTier:async(id:string,tier:string,scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:null});events.find(e=>e.id===id)!.tier=tier;return true},
  wakingChats:async()=>[null],hasWakingEvents:async()=>events.some(e=>e.tier!==null&&e.tier!=='background'),
+ pendingEveDeliveryEvents:async(_userId:string,botId:string|null,eventId?:string)=>events.filter(e=>e.tier!==null&&e.tier!=='background'&&(e.botId??null)===botId&&(!eventId||e.id===eventId)).map(e=>({id:e.id,workspaceId:'fixture-workspace'})),
 })
 stub('../attention/store.ts',{releaseAttention:async()=>{}})
 // The model boundary is real; only product outbox persistence and Eve delivery
@@ -43,7 +44,6 @@ stub('./coordinator-bot.ts',{coordinatorBot:async()=>{backfill?.();return {botId
 stub('../db/index.ts',{pool:{query:async(sql:string,parameters?:unknown[])=>{
  if(sql.includes('SELECT DISTINCT "userId","botId" FROM coordinator_events'))return {rows:dueScopes}
  if(sql.includes('FROM coordinator_events WHERE id=$1'))return {rows:events.filter(e=>e.id===parameters?.[0]&&!sentEvents.includes(e.id)).map(e=>({userId:'synthetic',botId:e.botId??null}))}
- if(sql.includes('SELECT e.id, b."workspaceId" FROM coordinator_events e'))return {rows:events.filter(e=>e.tier!==null&&e.tier!=='background'&&(e.botId??null)===parameters?.[1]&&(!parameters?.[2]||e.id===parameters[2])).map(e=>({id:e.id,workspaceId:'fixture-workspace'}))}
  throw new Error('Unexpected SQL in decision boundary fixture')
 }}})
 stub('../eve/server-client.ts',{sendEveEvent:async(scope:unknown,id:string,budget?:{signal?:AbortSignal})=>{

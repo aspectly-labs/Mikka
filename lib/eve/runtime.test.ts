@@ -72,8 +72,20 @@ mock.module(new URL('../agent-kit/service.ts', import.meta.url).href, { namedExp
 let searchBackend: 'openai' | undefined
 let goalTurnPersisted = false
 let goalExecutionClosed = false
+let planBlockedByGoal = false
 const settledGoals: unknown[] = []
+const pausedGoals: unknown[] = []
 mock.module(new URL('./goal-store.ts', import.meta.url).href, { namedExports: {
+  async eveGoalBlocksPlan(_db: unknown, currentScope: EveScope, sessionId: string) {
+    assert.deepEqual(currentScope, scope)
+    assert.equal(sessionId, 'fixture-session')
+    return planBlockedByGoal
+  },
+  async pauseUnclaimedEveGoal(currentScope: EveScope, sessionId: string, goal: unknown) {
+    assert.deepEqual(currentScope, scope)
+    assert.equal(sessionId, 'fixture-session')
+    pausedGoals.push(goal)
+  },
   async assertEveGoalCanExecute(currentScope: EveScope, binding: { sessionId: string; turnId: string }) {
     assert.deepEqual(currentScope, scope)
     assert.deepEqual(binding, { sessionId: 'fixture-session', turnId: 'turn_1' })
@@ -191,7 +203,8 @@ beforeEach(() => {
   evaluation = null
   goalTurnPersisted = false
   goalExecutionClosed = false
-  settledGoals.length = 0
+  planBlockedByGoal = false
+  settledGoals.length = pausedGoals.length = 0
   runtime = { harness: 'ai_sdk', model: 'fixture-model' }
   definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', tools: ['web_search'] }
   instructionCalls.length = rpcCalls.length = modelCalls.length = 0
@@ -349,6 +362,21 @@ test('a planning delivery cannot run with a mismatched stored turn source', asyn
     assert.equal(modelReads, 0)
     assert.equal(pluginReads, 0)
   })
+})
+
+test('a queued Plan pauses only the displaced Goal generation and executes no model', async () => {
+  planSource = true
+  planBlockedByGoal = true
+  const goal = { id: serverId, generation: 3, objective: 'Verify the transport' }
+  const cancelled: string[] = []
+  const plan = { ...context({ turnId: 'plan-turn' }), cancel: (reason: string) => cancelled.push(reason) }
+  await contextStorage.run(new ContextContainer(), async () => {
+    turnRequest.update(request => ({ ...request, goal }))
+    await started({ data: { turnId: 'plan-turn' } }, plan)
+  })
+  assert.deepEqual(pausedGoals, [goal])
+  assert.equal(cancelled.length, 1)
+  assert.equal(modelReads + policyReads + pluginReads, 0)
 })
 
 test('delegated scheduled work keeps its original read-only occurrence without repeated schedule reads', async () => {

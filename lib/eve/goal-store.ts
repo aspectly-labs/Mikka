@@ -71,6 +71,11 @@ export async function readEveBotGoal(tx: Executor, scope: EveScope, sessionId: s
   return goal ?? null
 }
 
+export async function eveGoalBlocksPlan(tx: Executor, scope: EveScope, sessionId: string) {
+  const goal = await readEveBotGoal(tx, scope, sessionId)
+  return goal?.status === 'starting' || goal?.status === 'active' || goal?.status === 'pausing'
+}
+
 /** A reconnected client retries the recorded operation instead of opening a new generation. */
 export async function readEveGoalRetryControl(tx: Executor, scope: EveScope, sessionId: string, goal: GoalRow | null): Promise<BotGoalRead['retryControl']> {
   const kind = goal?.status === 'starting' ? 'resume' : goal?.status === 'pausing' ? 'pause' : null

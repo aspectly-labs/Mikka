@@ -13,7 +13,8 @@ const operationId = '44444444-4444-4444-8444-444444444444'
 let sessionReads = 0
 let revoked = false
 let sendFails = false
-let refusal: 'messageRequired' | 'validationGeneric' | undefined
+let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | undefined
+let savedPlanReceipt: { sessionId: string; deliveryId: string } | undefined
 let scopeReadFailure: Error | undefined
 let pauseAuthentication: Promise<void> | undefined
 let forwarded: Request
@@ -59,7 +60,7 @@ mock.module(new URL('./submission.ts', import.meta.url).href, { namedExports: {
     if (refusal) throw new ActionFailureError(refusal)
     forwarded = request
     admittedOwners.push(scope.ownerId)
-    return { eventId: 'fixture-event', context: [], planMode: message === '/plan Compare options' }
+    return { eventId: 'fixture-event', context: [], planMode: message === '/plan Compare options', planReceipt: savedPlanReceipt }
   },
   commitEveIngress: async () => {},
 } })
@@ -100,6 +101,7 @@ function request(path = sessionId, headers: Record<string, string> = {}, message
 }
 
 beforeEach(() => {
+  savedPlanReceipt = undefined
   mock.property(process, 'env', { ...process.env, MIKKA_API_INGRESS: '', MIKKA_EVE_HOST: '', BETTER_AUTH_URL: 'https://app.test' })
   sessionReads = 0
   revoked = sendFails = false
@@ -176,6 +178,24 @@ test('native admission exposes typed planning validation errors without sending 
     const response = await sendRoute.handler(request(sessionId, {}, '/plan'), args)
     assert.equal(response.status, 400)
     assert.deepEqual(await response.json(), { ok: false, code, error: code })
+  }
+  assert.deepEqual(sentAuth, [])
+})
+
+test('a recorded Plan receipt returns the original Eve delivery without redispatching it', async () => {
+  savedPlanReceipt = { sessionId, deliveryId: 'previous-delivery' }
+  const response = await sendRoute.handler(request(sessionId, {}, '/plan Compare options'), args)
+  assert.equal(response.status, 202)
+  assert.deepEqual(await response.json(), { ok: true, ...savedPlanReceipt })
+  assert.deepEqual(sentAuth, [])
+})
+
+test('a retired Plan repeatedly returns a conflict without dispatching a turn', async () => {
+  refusal = 'threadReplaced'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await sendRoute.handler(request(sessionId, { 'x-mikka-submission-id': operationId }, '/plan Compare options'), args)
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { ok: false, code: 'threadReplaced', error: 'threadReplaced' })
   }
   assert.deepEqual(sentAuth, [])
 })
