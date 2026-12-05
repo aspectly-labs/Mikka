@@ -1,6 +1,7 @@
 import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { alias } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { codexGoalBindingSchema, codexGoalProgressSchema, type CodexGoal } from '@mikka/protocol/run'
 import { agentRuns, runGoalProgress } from '@/lib/db/schema'
@@ -14,16 +15,23 @@ export type ThreadGoalView = CodexGoal & {
   usage: { tokensUsed: number; timeUsedSeconds: number } | null
 }
 
-export async function readThreadGoalActions(ownerId: string, workspaceId: string, issueId: string, latestRunId: string, goal: ThreadGoalView | null) {
+export async function readThreadGoalActions({ ownerId, workspaceId, issueId, rootRunId, latestRunId, goal }: {
+  ownerId: string; workspaceId: string; issueId: string; rootRunId: string; latestRunId: string; goal: ThreadGoalView | null
+}) {
   const resume = goal?.runId === latestRunId && goal.status === 'paused' && goal.usage !== null &&
     (goal.tokenBudget === null || goal.usage.tokensUsed < goal.tokenBudget)
   if (goal && !resume) return null
+  const root = alias(agentRuns, 'goal_thread_root')
   const [run] = await db.select({ deviceId: agentRuns.deviceId, repoId: agentRuns.deviceRepoId, sessionId: agentRuns.sessionId,
-    kind: agentRuns.kind, status: agentRuns.status, definition: agentRuns.agentDefinition, question: agentRuns.questionContinuation })
-    .from(agentRuns).where(and(eq(agentRuns.id, latestRunId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
+    kind: agentRuns.kind, status: agentRuns.status, relation: agentRuns.threadRelation,
+    definition: agentRuns.agentDefinition, question: agentRuns.questionContinuation })
+    .from(agentRuns).innerJoin(root, and(eq(root.id, rootRunId), eq(root.userId, ownerId), eq(root.workspaceId, workspaceId),
+      eq(root.issueId, issueId), isNull(root.deletedAt), isNull(root.threadReplacedBy), eq(root.codexPlanEnabled, false)))
+    .where(and(eq(agentRuns.id, latestRunId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
       eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt), isNull(agentRuns.threadReplacedBy))).limit(1)
   if (!run?.deviceId || !run.repoId || !run.sessionId || run.definition?.harness !== 'codex' || run.definition.readOnly ||
-    !run.definition.model || run.definition.subscription || run.question?.requireSessionResume || (run.kind !== 'implement' && run.kind !== 'fix') ||
+    !run.definition.model || run.definition.subscription || run.question?.requireSessionResume || run.relation === 'side' ||
+    (run.kind !== 'implement' && run.kind !== 'fix') ||
     UNFINISHED_RUN_STATUSES.some(status => status === run.status)) return null
   if (Boolean(run.definition.codexGoal && !run.definition.codexGoalClearedAt) !== resume) return null
   if (!acceptsCodexGoal(await readGoalDevice(ownerId, run.deviceId), resume)) return null

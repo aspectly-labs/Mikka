@@ -58,6 +58,7 @@ const bot = uuid.nullable()
 const version = z.string().regex(/^[0-9a-f]{32}$/)
 const tuple = (...items: z.ZodType[]): z.ZodType => items.length ? z.tuple(items as [z.ZodType, ...z.ZodType[]]) : z.tuple([])
 const object = z.strictObject
+const threadGoalActionTarget = object({ issueId: uuid.nullable(), runId: uuid, goalId: uuid, expectedOwnerId: text(256).min(1), expectedWorkspaceId: uuid })
 const oneId = tuple(uuid)
 const none = tuple()
 const inWorkspace = tuple(workspace)
@@ -232,9 +233,9 @@ export const desktopActionSchemas = {
   'agents.getThreadTurnChanges': tuple(uuid.nullable(), uuid, uuid),
   'agents.getThreadInstructions': tuple(uuid.nullable(), uuid),
   'agents.sendIssueThreadReply': tuple(object({ expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(), issueId: uuid.nullable(), runId: uuid, text: text(10_000).min(1), requestId: uuid.optional(), retryOriginalSession: z.literal(true).optional(), questionWakeGeneration: uuid.optional(), modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), references: z.array(object({ type: z.enum(['file','task','pr','thread','bot']), id: text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(), mentions: structuredMentionsSchema.optional(), sendAsText: bool.optional(), goal: codexGoalRequestSchema.optional() })),
-  'agents.pauseThreadGoal': tuple(object({ issueId: uuid.nullable(), runId: uuid, goalId: uuid })),
-  'agents.resumeThreadGoal': tuple(object({ issueId: uuid.nullable(), runId: uuid, goalId: uuid, requestId: uuid, expectedOwnerId: text(256).min(1), expectedWorkspaceId: uuid })),
-  'agents.clearThreadGoal': tuple(object({ issueId: uuid.nullable(), runId: uuid, goalId: uuid, expectedOwnerId: text(256).min(1), expectedWorkspaceId: uuid })),
+  'agents.pauseThreadGoal': tuple(threadGoalActionTarget),
+  'agents.resumeThreadGoal': tuple(threadGoalActionTarget.extend({ requestId: uuid })),
+  'agents.clearThreadGoal': tuple(threadGoalActionTarget),
   'agents.createThreadReplyVersion': tuple(object({issueId:uuid.nullable(),runId:uuid,change:z.discriminatedUnion('operation',[
     object({operation:z.literal('edit'),anchorRunId:uuid,anchorKey:uuid,requestId:uuid,text:text(10_000).min(1),expectedCodexPlan:z.boolean().optional()}),
     object({operation:z.literal('rerun'),anchorRunId:uuid,anchorKey:text(320).min(1),requestId:uuid,expectedCodexPlan:z.boolean().optional()})])})),

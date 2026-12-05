@@ -732,7 +732,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     goalWorkspaceId ? import('@/lib/thread-goal-view').then(async ({ readThreadGoal, readThreadGoalActions }) => {
       const goal = await readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)
       const goalActions = replyAvailable && row.issueId && !runIsActive(liveStatus) && !thread.question
-        ? await readThreadGoalActions(user.id, goalWorkspaceId, row.issueId, thread.latestRunId, goal) : null
+        ? await readThreadGoalActions({ ownerId: user.id, workspaceId: goalWorkspaceId, issueId: row.issueId,
+          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal }) : null
       return { goal, goalActions }
     }) : undefined,
     row.userId === user.id && history
@@ -1235,17 +1236,6 @@ async function refuseUnavailableReferences(userId: string, runId: string, text: 
   if ((await unavailableReferences({ userId, workspaceId: run.workspaceId }, text)).length) throw new ActionFailureError('referenceBroken')
 }
 
-export async function pauseThreadGoal(input: { issueId: string | null; runId: string; goalId: string }) {
-  return runAction(async () => {
-    const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-    if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
-    await assertHumanWritableThread(user.id, row)
-    const { requestThreadGoalPause } = await import('@/lib/thread-goal-pause')
-    await requestThreadGoalPause(user.id, row.workspaceId, row.id, input.goalId)
-    return { requested: true as const }
-  })
-}
-
 type GoalActionTarget = { issueId: string | null; runId: string; goalId: string; expectedOwnerId: string; expectedWorkspaceId: string }
 
 async function requireHumanGoalTarget(input: GoalActionTarget) {
@@ -1257,6 +1247,15 @@ async function requireHumanGoalTarget(input: GoalActionTarget) {
     throw new ActionFailureError('workspaceAccessDenied')
   await assertHumanWritableThread(user.id, row)
   return { runId: row.id, ownerId: user.id, workspaceId: row.workspaceId, issueId: row.issueId, sessionId: session.session.id, reader: session.user }
+}
+
+export async function pauseThreadGoal(input: GoalActionTarget) {
+  return runAction(async () => {
+    const target = await requireHumanGoalTarget(input)
+    const { requestThreadGoalPause } = await import('@/lib/thread-goal-pause')
+    await requestThreadGoalPause(target.reader, target.workspaceId, target.issueId, target.runId, input.goalId)
+    return { requested: true as const }
+  })
 }
 
 export async function resumeThreadGoal(input: GoalActionTarget & { requestId: string }) {

@@ -2,20 +2,23 @@ import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { codexGoalBindingSchema, codexGoalProgressSchema } from '@mikka/protocol/run'
 import { ActionFailureError } from '@/lib/action-error'
-import { db, pool } from '@/lib/db'
+import { pool } from '@/lib/db'
 import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { runChanged } from '@/lib/live/panels'
 import { readRunChain } from '@/lib/run-chain'
+import { withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import type { IssueReader } from '@/lib/issue-visibility'
 
-export async function requestThreadGoalPause(ownerId: string, workspaceId: string, runId: string, goalId: string) {
-  const chain = await readRunChain(pool, ownerId, runId)
-  if (!chain || chain.latestRunId !== runId) throw new ActionFailureError('runNotFound')
-  const deviceId = await db.transaction(async tx => {
+export async function requestThreadGoalPause(reader: IssueReader, workspaceId: string, issueId: string, runId: string, goalId: string) {
+  const ownerId = typeof reader === 'string' ? reader : reader.id
+  const deviceId = await withIssueWorkspace(reader, workspaceId, { issueId, action: 'canSteer' }, async (_workspace, tx) => {
+    const chain = await readRunChain(pool, ownerId, runId)
+    if (!chain || chain.latestRunId !== runId) throw new ActionFailureError('runNotFound')
     const [run] = await tx.select({ definition: agentRuns.agentDefinition, deviceId: agentRuns.deviceId, sessionId: agentRuns.sessionId,
       status: agentRuns.status, stopReason: agentRuns.stopReason, stopRequestedAt: agentRuns.stopRequestedAt,
       liveClaim: sql<boolean>`${agentRuns.leaseExpiresAt} > now()` })
-      .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
+      .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.issueId, issueId),
         isNull(agentRuns.deletedAt)))
       .limit(1).for('update')
     const goal = codexGoalBindingSchema.safeParse(run?.definition?.codexGoal)
