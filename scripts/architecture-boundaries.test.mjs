@@ -201,7 +201,7 @@ test('the CI command fails on a deliberate violation and passes after removal', 
 
 test('the same policy command is a local check and a required source CI step', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.scripts['check:architecture-boundaries'], 'node scripts/architecture-boundaries.mjs && node --test scripts/architecture-boundaries.test.mjs && node --test scripts/architecture-graph.test.mjs')
+  assert.equal(pkg.scripts['check:architecture-boundaries'], 'node scripts/architecture-boundaries.mjs && node --test scripts/architecture-boundaries.test.mjs && node --test scripts/architecture-graph.test.mjs && pnpm check:build-boundaries')
   assert.ok(pkg.scripts.check.split(' && ').includes('pnpm check:architecture-boundaries'))
   const workflow = readFileSync(new URL('../.github/workflows/ui-policy.yml', import.meta.url), 'utf8')
   const sourceChecks = workflow.slice(workflow.indexOf('\n  source-checks:'), workflow.indexOf('\n  daemon-checks:'))
