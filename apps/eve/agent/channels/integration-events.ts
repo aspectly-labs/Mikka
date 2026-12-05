@@ -8,6 +8,7 @@ async function canWatch(auth: AuthResult | null, sessionId: string, name: string
   const { assertSessionScope, scopeFromAuth } = await import('../../../../lib/eve/scope')
   try {
     const scope = scopeFromAuth(auth)
+    if (scope.surface === 'factory') return false
     await assertSessionScope(scope, sessionId)
     if (name.startsWith('github.')) {
       const { canSubscribeGitHub } = await import('../../../../lib/eve/github-subscription-access')
