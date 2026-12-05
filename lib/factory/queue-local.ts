@@ -1,5 +1,9 @@
 import 'server-only'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { codexGoalSchema, type CodexGoal } from '@mikka/protocol/run'
 import { pool } from '@/lib/db'
+import { agentRuns, coordinatorEvents } from '@/lib/db/schema'
 import { queueFactoryRun, type queueRun, type RunDispatchOrigin } from '@/lib/agent-runs'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { ActionFailureError } from '@/lib/action-error'
@@ -7,7 +11,7 @@ import { queueFactoryTask } from './task-dispatch'
 import { continuedRunPolicyCeiling } from '@/lib/computer/run-model'
 import { requestedRunSettings, withRequestedEffort } from '@/lib/task-run-settings'
 
-export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl'] }, botId: string | null = null,
+export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; codexGoal?: CodexGoal }, botId: string | null = null,
   execution?: Parameters<typeof queueRun>[3], sourceEventId?: string, dispatch: RunDispatchOrigin = {}) {
   // Entry provenance never enters the selection digest: a retry from another
   // entry is the same work, not a conflict. Production callers pass `origin`;
@@ -29,10 +33,35 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
     issueId: input.issueId, botId, agentId: input.agentId, deviceRepoId: repo.id, note: input.note,
     ownerRequested: Boolean(sourceEventId) && source !== 'mcp',
     key: input.requestKey, sourceEventId, previousRunId: input.threadRunId, needsSpec: input.needsSpec,
-    selection: [input.model, input.apiKeyId, input.subscriptionBindingId, input.pinnedDeviceId, Boolean(input.readOnly), execution?.id, source, ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])],
+    selection: [input.model, input.apiKeyId, input.subscriptionBindingId, input.pinnedDeviceId, Boolean(input.readOnly), execution?.id, source, ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : []), ...(input.codexGoal ? [{ codexGoal: input.codexGoal }] : [])],
     queue: async (tx, owner, request, scopeBot, context) => {
       const result = await queueFactoryRun(tx, owner, request, scopeBot, context, undefined, { threadRunId: input.threadRunId, model: input.model, apiKeyId: input.apiKeyId,
         subscriptionBindingId: input.subscriptionBindingId, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: input.pinnedDeviceId, readOnly: context.stage === 'spec' || input.readOnly, execution, origin, originRef: dispatch.originRef ?? null })
+      if (input.codexGoal) {
+        const goal = codexGoalSchema.parse(input.codexGoal)
+        if (context.stage !== 'execute' || !input.threadRunId || !input.pinnedDeviceId || !sourceEventId ||
+          sourceEventId !== context.sourceEventId || origin !== 'web' || source !== null || input.followUpControl)
+          throw new ActionFailureError('threadCannotContinue')
+        const executor = drizzle(tx)
+        const [event] = await executor.select({ payload: coordinatorEvents.payload }).from(coordinatorEvents)
+          .where(and(eq(coordinatorEvents.id, sourceEventId), eq(coordinatorEvents.userId, owner),
+            eq(coordinatorEvents.issueId, input.issueId), eq(coordinatorEvents.kind, 'user_message'))).limit(1)
+        const intent = event?.payload.threadSubmission
+        const receipt = intent && typeof intent === 'object' && 'codexGoal' in intent ? intent.codexGoal : null
+        const recorded = codexGoalSchema.safeParse(receipt && typeof receipt === 'object'
+          ? { ...receipt, objective: event?.payload.text } : receipt)
+        if (!recorded.success || recorded.data.id !== goal.id || recorded.data.objective !== goal.objective ||
+          recorded.data.tokenBudget !== goal.tokenBudget || event?.payload.previousRunId !== input.threadRunId)
+          throw new ActionFailureError('submissionConflict')
+        // queueFactoryTask links the predecessor after this callback, before its transaction commits.
+        const target = and(eq(agentRuns.id, result.runId), eq(agentRuns.userId, owner), eq(agentRuns.issueId, input.issueId),
+          eq(agentRuns.deviceId, input.pinnedDeviceId), eq(agentRuns.status, 'queued'))
+        const [run] = await executor.select().from(agentRuns).where(target).limit(1)
+        if (!run?.agentDefinition || run.agentDefinition.harness !== 'codex' || run.agentDefinition.readOnly ||
+          run.agentDefinition.subscription || (run.kind !== 'implement' && run.kind !== 'fix'))
+          throw new ActionFailureError('threadCannotContinue')
+        await executor.update(agentRuns).set({ agentDefinition: { ...run.agentDefinition, codexGoal: { ...goal, runId: run.id } } }).where(target)
+      }
       if (source) await tx.query('UPDATE agent_runs SET source=$2 WHERE id=$1', [result.runId, source])
       if (input.followUpControl) {
         await tx.query(

@@ -62,6 +62,8 @@ export const harnessInfoSchema = z.object({
   /** Run-scoped CLI approvals and policy-version checks are supported. */
   toolApproval: z.literal(true).optional(),
   activeTurnSteer: z.literal(true).optional(),
+  /** The daemon accepts the run-scoped native Codex Goal assignment. */
+  codexGoal: z.literal(true).optional(),
   /**
    * The CLI exists but `installed` stays false because the daemon cannot run it
    * in a sandbox. `missing` names the absent packages; empty means the machine

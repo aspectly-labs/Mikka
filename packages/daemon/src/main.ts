@@ -1247,7 +1247,7 @@ export class Daemon {
   /** Advertise only a checked local runner, replacing any old readiness or failure. */
   private async localHarnessReport(info: HarnessInfo): Promise<HarnessInfo> {
     const report: HarnessInfo = { ...info, ...this.modelReports.get(info.harness),
-      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const } : {}),
+      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const, codexGoal: true as const } : {}),
       toolApproval: this.supportsToolApproval(info), coordinator: false }
     delete report.subscriptionBroker
     delete report.subscriptionModelCatalogue

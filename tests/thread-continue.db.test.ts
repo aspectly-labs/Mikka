@@ -47,6 +47,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
+    await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
@@ -192,6 +193,46 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(next.continued, true)
     const [continued] = (await pool.query('SELECT origin,"originRef" FROM agent_runs WHERE id=$1', [next.runId])).rows
     assert.deepEqual(continued, { origin: 'web', originRef: null }, 'a person’s continuation is the app entry, not the old one')
+  })
+
+  await t.test('an explicit owner Goal is committed with the original device and does not replay as a plain reply', async goalTest => {
+    const owner = await person()
+    const keyId = randomUUID()
+    await pool.query(`INSERT INTO model_api_keys(id,"ownerId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi")
+      VALUES($1,$2,'openai','openai','fixture','fixture',1,'test','["gpt-5"]',true)`, [keyId, owner.id])
+    const { changeOrder } = await import('../lib/model-order')
+    await changeOrder(pool, { ownerId: owner.id, workspaceId: owner.ws.id },
+      { kind: 'add', at: 0, entries: [{ harness: 'codex', model: 'gpt-5', source: { kind: 'api_key', keyId } }] })
+    const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId,
+      repo: 'octo/repo', requestKey: `goal:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
+    assert.ok(initial.runId, JSON.stringify(initial))
+    await end(initial.runId, 'succeeded')
+    const sessionId = randomUUID()
+    await pool.query(`INSERT INTO "session" (id,"userId",token,"expiresAt","createdAt","updatedAt")
+      VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, owner.id, `goal-fixture-${randomUUID()}`])
+    goalTest.after(() => pool.query('DELETE FROM "session" WHERE id=$1 AND "userId"=$2', [sessionId, owner.id]))
+    await pool.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [initial.runId, 'native-fixture-goal-source'])
+    const goal = { id: randomUUID(), objective: 'Review the complete fixture and verify the result.', tokenBudget: 1_000 }
+    const human = { source: 'human' as const, sessionId }
+    const start = (intent = goal, userId = owner.id, source: typeof human | 'user' = human) =>
+      sendThreadMessage(userId, initial.runId, intent.objective, source, intent.id, undefined, undefined, undefined, undefined, intent)
+    await assert.rejects(start(goal, owner.id, 'user'), { code: 'validationGeneric' })
+    await assert.rejects(start(goal, a.id), { code: 'runNotFound' })
+    await assert.rejects(start({ ...goal, id: randomUUID() }), { code: 'threadCannotContinue' })
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.latestRunId, initial.runId)
+    await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [owner.deviceId, JSON.stringify(mac.map(harness => ({ ...harness, codexGoal: true })))])
+    const accepted = await start()
+    assert.notEqual(accepted.runId, initial.runId)
+    assert.equal(accepted.continued, true)
+    const bound = (await pool.query(`SELECT "deviceId","continuesRunId","agentDefinition"->'codexGoal' AS goal
+      FROM agent_runs WHERE id=$1 AND "userId"=$2`, [accepted.runId, owner.id])).rows[0]
+    assert.deepEqual(bound, { deviceId: owner.deviceId, continuesRunId: initial.runId, goal: { ...goal, runId: accepted.runId } })
+    await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}'
+        WHERE "userId"=$1 AND payload->'threadSubmission'->>'requestId'=$2`, [owner.id, goal.id])
+    assert.deepEqual(await start(), accepted)
+    await assert.rejects(start({ ...goal, tokenBudget: 2_000 }), { code: 'submissionConflict' })
+    await assert.rejects(sendThreadMessage(owner.id, initial.runId, goal.objective, human, goal.id), { code: 'submissionConflict' })
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 2)
   })
 
   await t.test('a lost reply and concurrent retries reuse one owner submission, epoch, run and message', async () => {
