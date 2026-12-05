@@ -20,6 +20,7 @@ import { assertHandoffConfiguration, verifyFactoryHandoff } from './factory-hand
 import { verifyFactoryWatchdog } from './factory-watchdog-acceptance.mjs'
 import { verifyWorkspaceGovernance } from './workspace-governance-acceptance.mjs'
 import { verifyBotPlan } from './bot-plan-acceptance.mjs'
+import { verifyBotGoal } from './bot-goal-acceptance.mjs'
 import { assertFlashTestModel, assertTestModelRequest } from '../test-model-policy.mjs'
 import { prepareCloudAcceptance } from '../e2b/cloud-acceptance-release.mjs'
 import { REPOSITORY_KEY } from '../../tests/mvp/isolated-env.mjs'
@@ -27,7 +28,7 @@ import { REPOSITORY_KEY } from '../../tests/mvp/isolated-env.mjs'
 const root = resolve(import.meta.dirname, '../..')
 const selectedItems = process.env.LOCAL_LOOP_ITEMS?.split(',') ?? ['1', '2', '3', '4', '5', '6', '7']
 assert.notEqual(process.env.MIKKA_LOCAL_LIVE_MODELS, '1', 'Local acceptance requires scripted LiteLLM; live models are forbidden')
-assert.ok(selectedItems.length && selectedItems.every(item => /^(?:[1-9]|1[0-2])$/.test(item)) && new Set(selectedItems).size === selectedItems.length, 'LOCAL_LOOP_ITEMS must be unique item numbers 1–12')
+assert.ok(selectedItems.length && selectedItems.every(item => /^(?:[1-9]|1[0-3])$/.test(item)) && new Set(selectedItems).size === selectedItems.length, 'LOCAL_LOOP_ITEMS must be unique item numbers 1–13')
 const needsDaemon = selectedItems.some(item => ['1', '2', '3', '7', '9', '10'].includes(item))
 const needsModels = selectedItems.some(item => item !== '11')
 // Keep the daemon Unix socket below Linux's 108-byte pathname limit even in
@@ -500,6 +501,10 @@ async function accept(device) {
     account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
     until: predicate => until(signal, predicate), signal, progress, runId,
     origin: new URL(runtime.server ?? runtime.appUrl).origin, assertModel: assertFlashTestModel,
+  }))
+  if (only.includes('13')) await check('item13-bot-goal', 480_000, signal => verifyBotGoal({
+    account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
+    until: predicate => until(signal, predicate), signal, progress, runId, assertModel: assertFlashTestModel,
   }))
   if (only.includes('8')) await check('item8-cloud-loop', 900_000, async signal => {
     const reviewed = process.env.LOCAL_LOOP_LOCAL_EVIDENCE_FILE
