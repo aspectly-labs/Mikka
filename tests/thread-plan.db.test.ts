@@ -3,13 +3,13 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('live plan read', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { readRunPlan } = await import('../lib/thread-plan-read')
-  const { readLatestThreadCommandPayload } = await import('../lib/thread-commands')
+  const { readLatestThreadCommandPayload, readThreadAvailableCommands, prepareThreadSlashMessage } = await import('../lib/thread-commands')
   const { readLatestThreadHistory } = await import('../lib/thread-history-read')
   const { THREAD_HISTORY_PAGE_SIZE } = await import('../lib/thread-history')
   t.after(() => pool.end())
@@ -67,6 +67,25 @@ test('live plan read', { skip: !dbUrl }, async t => {
     assert.equal(await readRunPlan(pool, { runId: teammateRun, ownerId: owner }), null, "a foreign run, even one the reader's workspace holds")
     assert.equal(await readRunPlan(pool, { runId: randomUUID(), ownerId: owner }), null, 'a run that does not exist')
     assert.deepEqual((await readRunPlan(pool, { runId: teammateRun, ownerId: teammate }))?.map(item => item.text), ['Teammate step'])
+  })
+
+  await t.test('a Codex task only advertises Plan when it has a repository for the next run', async () => {
+    const codex = await seedAgent(pool, owner)
+    const issue = await seedIssue(pool, owner, workspace.id)
+    const codingRun = await seedRun(pool, { userId: owner, agentId: codex, workspaceId: workspace.id, issueId: issue, status: 'succeeded' })
+    await insert(codingRun, { type: 'data-available-commands', data: { harness: 'codex', commands: [
+      { name: 'plan', description: 'Plan the work', _meta: { source: 'codex' } },
+    ] } })
+    const menuHasPlan = async () => (await readThreadAvailableCommands(pool, owner, codingRun))?.commands.some(command => command.name === 'plan')
+    assert.equal(await menuHasPlan(), false)
+    await assert.rejects(prepareThreadSlashMessage(pool, owner, codingRun, '/plan Verify the fixture'), { code: 'threadDeliveryUnavailable' })
+    const device = randomUUID(), repository = randomUUID()
+    await pool.query('INSERT INTO devices (id,"ownerId",name) VALUES ($1,$2,$3)', [device, owner, 'Plan test device'])
+    await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,$4)', [repository, device, owner, '/tmp/plan-fixture'])
+    await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [codingRun, repository])
+    assert.equal(await menuHasPlan(), true)
+    const prepared = await prepareThreadSlashMessage(pool, owner, codingRun, '/plan Verify the fixture')
+    assert.deepEqual(prepared.kind === 'send' && prepared.control, { kind: 'plan', task: 'Verify the fixture' })
   })
 
   await t.test('a run without plan calls has none', async () => {

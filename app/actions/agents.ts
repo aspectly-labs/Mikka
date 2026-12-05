@@ -417,6 +417,7 @@ export interface IssueThreadDetail {
   /** The owner's live run's plan over all of that run's chunks, whichever page is held (lib/thread-plan-read.ts); absent otherwise. */
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
   runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
+  planAvailable?: boolean
 }
 
 /**
@@ -671,6 +672,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   if (questionWake) error = questionWake.error
   const liveStatus = live?.status ?? row.status
   let replyAvailable = row.userId === user.id
+  let planAvailable = false
   let retryAvailable = row.userId === user.id && (!!questionWake || liveStatus === 'failed')
   let threadRelation = thread.threadRelation ?? null
   // Independent checks (review/verify/monitor) and subagents are strictly read-only for humans (Alex, 2026-11-24, superseding R-10):
@@ -680,6 +682,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     const inheritedSubagent = !threadRelation && chain && chain.rootRunId !== row.id ? await isSubagentRoot(chain.rootRunId, user.id) : false
     if (inheritedSubagent) threadRelation = 'subagent'
     const nonInteractive = inheritedSubagent || isReadOnlyForHuman(target, row)
+    planAvailable = Boolean(row.issueId && target?.codexRepository && !nonInteractive && !stopRequestedAt && !runIsActive(liveStatus))
     if (nonInteractive || (!runIsActive(liveStatus) && !target)) {
       replyAvailable = false
       retryAvailable = false
@@ -718,6 +721,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     ...(composerModel ? { composerModel } : {}),
     ...(plan !== undefined ? { plan } : {}),
     ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
+    planAvailable,
     ...(promptOmitted ? { promptOmitted: true as const } : {}),
   }
 }
@@ -781,13 +785,15 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   })
 }
 
-type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null }
+type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null; codexRepository: boolean }
 
 /** Host binding check for human composer/write actions: independent checks and subagents are strictly read-only for humans (Alex, 2026-11-24). */
 async function readHumanControlTarget(runId: string, userId: string, issueId: string | null): Promise<HumanControlTarget | null> {
   const { rows: [target] } = await pool.query<HumanControlTarget>(`SELECT EXISTS (
     SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
-    ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent, r.kind FROM agent_runs r
+    ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent,
+    (r."deviceRepoId" IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness)='codex') AS "codexRepository",
+    r.kind FROM agent_runs r JOIN agents a ON a.id=r."agentId"
     WHERE r.id=$1 AND r."userId"=$2 AND r."issueId" IS NOT DISTINCT FROM $3::uuid`, [runId, userId, issueId])
   return target ?? null
 }

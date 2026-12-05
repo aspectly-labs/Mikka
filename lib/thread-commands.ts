@@ -27,6 +27,7 @@ export interface ThreadRuntimeCommands {
   discovered: boolean
   active: boolean
   hasTask: boolean
+  canPlan: boolean
   latestRunId: string
   rootRunId: string
 }
@@ -61,8 +62,8 @@ export async function readThreadRuntimeCommands(
   if (!chain) return null
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const latest = chain.attempts.at(-1)
-  const { rows: [meta] } = await database.query<{ harness: string | null; issueId: string | null }>(
-    `SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId"
+  const { rows: [meta] } = await database.query<{ harness: string | null; issueId: string | null; deviceRepoId: string | null; stopRequestedAt: Date | null }>(
+    `SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId", r."deviceRepoId", r."stopRequestedAt"
      FROM agent_runs r JOIN agents a ON a.id=r."agentId"
      WHERE r.id=$1 AND r."userId"=$2`,
     [chain.latestRunId, userId],
@@ -71,6 +72,7 @@ export async function readThreadRuntimeCommands(
   const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
   const payload = await readLatestThreadCommandPayload(database, userId, runIds)
   const active = UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
+  const canPlan = harness === 'codex' && Boolean(meta.issueId && meta.deviceRepoId) && !active && !meta.stopRequestedAt
   if (payload?.harness === harness) {
     return {
       harness,
@@ -79,6 +81,7 @@ export async function readThreadRuntimeCommands(
       discovered: true,
       active,
       hasTask: Boolean(meta.issueId),
+      canPlan,
       latestRunId: chain.latestRunId,
       rootRunId: chain.rootRunId,
     }
@@ -95,6 +98,7 @@ export async function readThreadRuntimeCommands(
     discovered: false,
     active,
     hasTask: Boolean(meta.issueId),
+    canPlan,
     latestRunId: chain.latestRunId,
     rootRunId: chain.rootRunId,
   }
@@ -123,7 +127,7 @@ export async function readThreadAvailableCommands(
   })
   return {
     harness: runtime.harness,
-    commands: mergeAvailableCommands(host, runtime.commands.filter(command => !isCodexPlan(command) || runtime.hasTask && !runtime.active)),
+    commands: mergeAvailableCommands(host, runtime.commands.filter(command => !isCodexPlan(command) || runtime.canPlan)),
     discovering: !runtime.discovered && runtime.active,
     terminalSlashCommands: runtime.terminalSlashCommands,
   }
@@ -373,7 +377,7 @@ export async function prepareThreadSlashMessage(
     }
     if (runtime.harness === 'codex' && cmdLower === 'plan') {
       if (!leadingSlash.args) throw new ActionFailureError('planTaskRequired')
-      if (!runtime.commands.some(isCodexPlan) || !runtime.hasTask) {
+      if (!runtime.commands.some(isCodexPlan) || !runtime.canPlan) {
         throw new ActionFailureError('threadDeliveryUnavailable')
       }
       control = { kind: 'plan', task: leadingSlash.args }
