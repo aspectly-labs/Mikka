@@ -1238,7 +1238,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "3ad44e119739b95e55442a5234f604e6f2a93342a53e43957b5cb5ed0dba8394"
+      "sourceHash": "f068d267b0bf1e46a5f45c37ef60051a502d8cb756c92574e4ca58fecacd1ab9"
     },
     {
       "path": "/mikka/api/factory/questions/[questionId]",
