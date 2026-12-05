@@ -318,6 +318,18 @@ export function createFactoryReconciler(
           recoveredItem++;
           return;
         }
+        if (!run.stopRequestedAt && (run.stopReason === 'plan_finished' && run.status === 'succeeded' ||
+            run.agentDefinition?.followUpControl?.kind === 'plan' && (run.status === 'failed' || run.status === 'stopped'))) {
+          const finished = run.stopReason === 'plan_finished' && run.status === 'succeeded';
+          await store.apply(userId, binding(task), eventId, {
+            action: 'finish', status: finished ? 'waiting' : 'failed',
+            reason: finished ? 'Planning finished' : String(run.error ?? 'Planning failed').slice(0, 4000),
+            evidence: [], output: { runId: run.id },
+          }, tx);
+          await commitFactoryTransaction(tx);
+          recoveredItem++;
+          return;
+        }
         if (task.stage === 'execute' && run.status === 'succeeded' && run.report?.awaitingCi && !run.stopRequestedAt) {
           await commitFactoryTransaction(tx);
           return;

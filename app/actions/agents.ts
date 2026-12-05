@@ -417,6 +417,9 @@ export interface IssueThreadDetail {
   composerModel?: import('@/lib/context-usage').ContextUsage['composerModel']
   /** The owner's live run's plan over all of that run's chunks, whichever page is held (lib/thread-plan-read.ts); absent otherwise. */
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
+  runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
+  planAvailable?: boolean
+  codexPlanEnabled?: boolean
 }
 
 /**
@@ -687,7 +690,10 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const questionWake = thread.questionWake ?? null
   if (questionWake) error = questionWake.error
   const liveStatus = live?.status ?? row.status
+  const planWorking = Boolean(row.userId === user.id && chain?.codexPlanEnabled && runIsActive(liveStatus))
   let replyAvailable = row.userId === user.id
+  let planAvailable = false
+  let codexPlanSelectable = false
   let retryAvailable = row.userId === user.id && (!!questionWake || liveStatus === 'failed')
   let threadRelation = thread.threadRelation ?? null
   // Independent checks (review/verify/monitor) and subagents are strictly read-only for humans (Alex, 2026-11-24, superseding R-10):
@@ -697,6 +703,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     const inheritedSubagent = !threadRelation && chain && chain.rootRunId !== row.id ? await isSubagentRoot(chain.rootRunId, user.id) : false
     if (inheritedSubagent) threadRelation = 'subagent'
     const nonInteractive = inheritedSubagent || isReadOnlyForHuman(target, row)
+    codexPlanSelectable = Boolean(row.issueId && target?.codexRepository && !nonInteractive)
+    planAvailable = codexPlanSelectable && !stopRequestedAt && !runIsActive(liveStatus)
     if (nonInteractive || (!runIsActive(liveStatus) && !target)) {
       replyAvailable = false
       retryAvailable = false
@@ -705,7 +713,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const [{ threadLiveReferences, documentLiveWorkspace }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/workspace-db')])
   const chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
-  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan] = await Promise.all([
+  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, runtimeCommands] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
     // Over the whole chain and the whole brief, so a cursor read reports what a full one does.
@@ -717,12 +725,14 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     quotaView?.then(({ threadModelFallbackState }) => threadModelFallbackState(user.id, chainRunIds, thread.latestRunId)),
     row.userId === user.id && runIsActive(liveStatus) && runIds.includes(thread.latestRunId)
       ? import('@/lib/thread-plan-read').then(({ readRunPlan }) => readRunPlan(pool, { runId: thread.latestRunId, ownerId: user.id })) : undefined,
+    row.userId === user.id && history
+      ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
   ])
   return {
     readReceipts,
-    delivery,
+    delivery: planWorking && delivery ? { ...delivery, modes: [] } : delivery,
     live: { viewerId: user.id, runs, issueWorkspaceId, questionDeadline, ...(Object.keys(revisions).length ? { revisions } : {}) },
-    thread: { ...thread, threadRelation, failureDetails, questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt, replyAvailable, retryAvailable, quota: quota ?? null, modelFallback: modelFallback?.notices ?? null, modelFallbackPending: modelFallback?.pending ?? false, error, feedbackEligible: row.userId===user.id && ['succeeded','failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
+    thread: { ...thread, threadRelation, failureDetails, questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt, replyAvailable: replyAvailable && !planWorking, retryAvailable, quota: quota ?? null, modelFallback: modelFallback?.notices ?? null, modelFallbackPending: modelFallback?.pending ?? false, error, feedbackEligible: row.userId===user.id && ['succeeded','failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
     chunks,
     messages,
     chunkCursor: transcript.cursor,
@@ -732,6 +742,10 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     context,
     ...(composerModel ? { composerModel } : {}),
     ...(plan !== undefined ? { plan } : {}),
+    ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
+    planAvailable,
+    ...(row.userId === user.id && (codexPlanSelectable || chain?.codexPlanEnabled)
+      ? { codexPlanEnabled: Boolean(chain?.codexPlanEnabled) } : {}),
     ...(promptOmitted ? { promptOmitted: true as const } : {}),
   }
 }
@@ -795,14 +809,21 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   })
 }
 
-type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null }
+type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null; codexRepository: boolean }
 
 /** Host binding check for human composer/write actions: independent checks and subagents are strictly read-only for humans (Alex, 2026-11-24). */
 async function readHumanControlTarget(runId: string, userId: string, issueId: string | null): Promise<HumanControlTarget | null> {
-  const { rows: [target] } = await pool.query<HumanControlTarget>(`SELECT EXISTS (
+  const { rows: [target] } = await db.execute<HumanControlTarget>(sql`SELECT EXISTS (
     SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
-    ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent, r.kind FROM agent_runs r
-    WHERE r.id=$1 AND r."userId"=$2 AND r."issueId" IS NOT DISTINCT FROM $3::uuid`, [runId, userId, issueId])
+    ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent,
+    (d.id IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness)='codex' AND
+      (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
+        SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
+        AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
+      ))) AS "codexRepository",
+    r.kind FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
+    LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${userId} AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`)
   return target ?? null
 }
 
@@ -842,6 +863,7 @@ export async function sendIssueThreadMessage(input: {
   delivery?: import('@/lib/thread-delivery').ThreadDeliveryMode
   expectedOwnerId?: string
   expectedWorkspaceId?: string
+  expectedCodexPlan?: boolean
   retryOriginalSession?: true
   questionWakeGeneration?: string
   references?: import('@/lib/thread-references-server').ThreadReference[]
@@ -872,6 +894,7 @@ export async function sendIssueThreadMessage(input: {
   if(input.requestId!==undefined && !z.uuid().safeParse(input.requestId).success)throw new ActionFailureError('validationGeneric')
   if(input.modelChoice !== undefined && (input.retryOriginalSession || !input.requestId || !threadModelChoice.safeParse(input.modelChoice).success))throw new ActionFailureError('validationGeneric')
   if(input.requestId!==undefined && input.retryOriginalSession)throw new ActionFailureError('validationGeneric')
+  if (input.expectedCodexPlan !== undefined && (typeof input.expectedCodexPlan !== 'boolean' || input.retryOriginalSession)) throw new ActionFailureError('validationGeneric')
   if(input.questionWakeGeneration!==undefined && (!input.retryOriginalSession || !z.uuid().safeParse(input.questionWakeGeneration).success))throw new ActionFailureError('validationGeneric')
   await assertHumanWritableThread(user.id, row)
   if(input.questionWakeGeneration!==undefined) {
@@ -949,7 +972,7 @@ export async function sendIssueThreadMessage(input: {
   }
   await refuseUnavailableReferences(user.id,row.id,text.data)
   // A working thread gets it as a message; an ended one runs again in the same thread (R-81, lib/thread-continue.ts).
-  return sendThreadMessage(user.id,row.id,body,{source:'human',sessionId:session.session.id},input.requestId,input.delivery,input.modelChoice,control)
+  return sendThreadMessage(user.id,row.id,body,{source:'human',sessionId:session.session.id},input.requestId,input.delivery,input.modelChoice,control,input.expectedCodexPlan)
 }
 
 /** #2941 item 3: preview cards for the composer's typed references. Same
@@ -1098,6 +1121,17 @@ export async function setThreadMachineSize(input: { issueId: string | null; runI
   await runChanged(pool, rootId)
   if (latestId !== rootId) await runChanged(pool, latestId)
   return { machineSize: input.machineSize }
+}
+
+export async function setThreadCodexPlan(input: { issueId: string | null; runId: string; enabled: boolean }) {
+  if (typeof input.enabled !== 'boolean') throw new ActionFailureError('validationGeneric')
+  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
+  await assertHumanWritableThread(user.id, row)
+  const { setThreadCodexPlanSelection } = await import('@/lib/thread-commands')
+  if (!row.issueId) return setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled)
+  const { withTaskDispatchLock } = await import('@/lib/task-dispatch-lock')
+  return withTaskDispatchLock(user.id, row.issueId, () => setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled))
 }
 
 /** #2941 item 5: thread-scoped env vars — names only, values never read back. */

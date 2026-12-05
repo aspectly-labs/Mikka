@@ -58,9 +58,12 @@ export const RUN_RECOVERY_DUE_SQL = `
     -- judgePendingOutcomes: an ended run is judged at once, and again OUTCOME_RETRY_AT_SQL after an unanswered try.
     UNION ALL SELECT min(coalesce(${OUTCOME_RETRY_AT_SQL} + interval '1 millisecond', now())), 'outcomes' FROM agent_runs
       WHERE outcome IS NULL AND status = ANY($2::text[]) AND coalesce("finishedAt", "updatedAt") > now() - make_interval(days => ${OUTCOME_WINDOW_DAYS})
-    UNION ALL SELECT min(coalesce(q."nextSystemAttemptAt",greatest(q."createdAt",coalesce(r."finishedAt",q."createdAt")) + interval '60 seconds')), 'threadEvents'
+    UNION ALL SELECT min(CASE WHEN q."nextSystemAttemptAt"='infinity' THEN now()
+      ELSE coalesce(q."nextSystemAttemptAt",greatest(q."createdAt",coalesce(r."finishedAt",q."createdAt")) + interval '60 seconds') END), 'threadEvents'
       FROM thread_queued_messages q JOIN agent_runs r ON r.id=q."runId"
+      JOIN agent_runs root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
       WHERE $4::boolean AND q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
+        AND (root."codexPlanEnabled" IS NOT TRUE OR (q.status='delivering' AND q."nextSystemAttemptAt" IS DISTINCT FROM 'infinity'::timestamptz))
         AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
     -- Human review expiry and unacknowledged close retries share this timer.
     UNION ALL SELECT min(coalesce("retryAt","expiresAt")), 'reviewSessions' FROM coding_review_sessions

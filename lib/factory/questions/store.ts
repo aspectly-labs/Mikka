@@ -1020,11 +1020,13 @@ export function createFactoryQuestions(
           run?.stopRequestedAt ||
           run?.status === "cancelled" ||
           run?.stopReason === "cancelled";
+        const completedPlan = run?.status === 'succeeded' && run.stopReason === 'plan_finished' &&
+          run.agentDefinition?.harness === 'codex' && run.agentDefinition?.followUpControl?.kind === 'plan';
         const resumed =
           run?.sessionId === q.originSessionId &&
-          ["submitted", "asked_human", "blocked", "turn_ended"].includes(
+          (completedPlan || ["submitted", "asked_human", "blocked", "turn_ended"].includes(
             run.stopReason,
-          );
+          ));
         const status = cancelled
           ? "cancelled"
           : resumed

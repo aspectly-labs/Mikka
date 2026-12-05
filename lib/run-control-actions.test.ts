@@ -65,6 +65,18 @@ class Selection {
 const database = {
   insert(table:unknown) {assert.equal(table,runMessages);return {values:async(value:typeof current.messages[number])=>{current.messages.push(value)}}},
   select() { return new Selection() },
+  async execute(query: SQL) {
+    const { sql, params } = dialect.sqlToQuery(query)
+    const live = current.continuation ?? current.run
+    assert.deepEqual(params, [live.id, 'owner', issueId], 'controls must bind the current run, owner and issue')
+    assert.match(sql, /a\."runId"=r\.id AND a\.stage IN \('review','verify','monitor'\)/)
+    assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."issueId" IS NOT DISTINCT FROM \$3::uuid/)
+    current.controlReads.push(params)
+    return { rows: [{
+      independentCheck: ['review', 'verify', 'monitor'].includes(current.factoryStages.get(live.id) ?? ''),
+      subagent: live.threadRelation === 'subagent', kind: live.kind, codexRepository: false,
+    }] }
+  },
   async transaction(callback: (tx: unknown) => Promise<void>) {
     current.transactions++
     const scheduledBefore = scheduledAfter.length
@@ -164,15 +176,6 @@ before(async () => {
       assert.deepEqual(params,[current.continuation?.id ?? current.run.id,current.run.userId])
       current.epochReads.push(params)
       return {rows:[]}
-    }
-    if (sql.includes('AS "independentCheck"')) {
-      const live = current.continuation ?? current.run
-      const liveId = live.id
-      assert.deepEqual(params, [liveId, 'owner', issueId], 'controls must bind the current run, owner and issue')
-      assert.match(sql, /a\."runId"=r\.id AND a\.stage IN \('review','verify','monitor'\)/)
-      assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."issueId" IS NOT DISTINCT FROM \$3::uuid/)
-      current.controlReads.push(params)
-      return { rows: [{ independentCheck: ['review', 'verify', 'monitor'].includes(current.factoryStages.get(liveId) ?? ''), subagent: live.threadRelation === 'subagent', kind: live.kind }] }
     }
     // Run chains (BE-18) fold a resumed-question continuation into its thread; covered against real PG in
     // tests/run-chain.db.test.ts and lib/factory/questions/postgres.test.ts.
