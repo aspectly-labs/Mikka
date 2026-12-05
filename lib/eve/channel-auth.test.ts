@@ -13,7 +13,7 @@ const operationId = '44444444-4444-4444-8444-444444444444'
 let sessionReads = 0
 let revoked = false
 let sendFails = false
-let refusal: 'messageRequired' | 'validationGeneric' | undefined
+let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | undefined
 let savedPlanReceipt: { sessionId: string; deliveryId: string } | undefined
 let scopeReadFailure: Error | undefined
 let pauseAuthentication: Promise<void> | undefined
@@ -187,6 +187,16 @@ test('a recorded Plan receipt returns the original Eve delivery without redispat
   const response = await sendRoute.handler(request(sessionId, {}, '/plan Compare options'), args)
   assert.equal(response.status, 202)
   assert.deepEqual(await response.json(), { ok: true, ...savedPlanReceipt })
+  assert.deepEqual(sentAuth, [])
+})
+
+test('a retired Plan repeatedly returns a conflict without dispatching a turn', async () => {
+  refusal = 'threadReplaced'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await sendRoute.handler(request(sessionId, { 'x-mikka-submission-id': operationId }, '/plan Compare options'), args)
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { ok: false, code: 'threadReplaced', error: 'threadReplaced' })
+  }
   assert.deepEqual(sentAuth, [])
 })
 

@@ -70,7 +70,7 @@ export function mikkaEveChannel() {
         steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId, goalSessions.get(ctx.eve.request)).catch(error => {
         const code = error instanceof SubmissionConflictError ? 'submissionConflict' : error instanceof ActionFailureError ? error.code : undefined
         if (code === 'messageRequired' || code === 'validationGeneric') throw new HttpError(400, { code, message: code })
-        if (code === 'submissionConflict' || code === 'threadDeliveryUnavailable' ||
+        if (code === 'submissionConflict' || code === 'threadDeliveryUnavailable' || code === 'threadReplaced' ||
           (code === 'accessChangeConfirmationRequired' && error instanceof ActionFailureError && error.confirmable))
           throw new HttpError(409, { code, message: code })
         throw error
