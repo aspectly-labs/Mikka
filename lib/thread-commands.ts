@@ -18,7 +18,6 @@ import { agentRuns, agents, deviceRepos, runChunks } from '@/lib/db/schema'
 import { readRunChain } from '@/lib/run-chain'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
-import { threadChanged } from '@/lib/live/panels'
 
 type ThreadDatabase = Pool | PoolClient
 
@@ -160,6 +159,7 @@ export async function setThreadCodexPlanSelection(
         WHERE id=${runtime.rootRunId} AND "userId"=${userId} AND "deletedAt" IS NULL AND "threadReplacedBy" IS NULL`,
   )
   if (!rowCount) throw new ActionFailureError('runNotFound')
+  const { threadChanged } = await import('@/lib/live/panels')
   await threadChanged(database, runtime.rootRunId)
   if (runtime.latestRunId !== runtime.rootRunId) await threadChanged(database, runtime.latestRunId)
   if (!enabled) (await import('@/lib/due-timer')).armDueTimerSoon('run-recovery')
