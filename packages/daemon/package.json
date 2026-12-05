@@ -14,6 +14,7 @@
     "./client": "./src/rpc/client.ts",
     "./env": "./src/env.ts",
     "./paths": "./src/paths.ts",
+    "./device-status": "./src/device-status.ts",
     "./http-link": "./src/server-link-http.ts",
     "./login": "./src/login.ts",
     "./log": "./src/log.ts",
