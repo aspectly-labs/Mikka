@@ -611,3 +611,24 @@ cp -R "$SRC/Default/Local Storage" "$DST/Default/"
 
 - 纠正：我先查了已移除的 `docker sandbox` 和本机 `sbx ls`，没看到沙箱就转向 Oracle；用户指出「你用SBX看不到虚拟机吗」。
 - 规则：Mikka 工程沙箱先跑 `sbx --cloud ls`；本机 `sbx ls` 只列本地 sandboxd，不能代表云端。`docker sandbox` 已移除，不能作为无沙箱证据。新任务即使看到健康、停止的 Medium cloud sandbox 也默认新建；只有验证过所有权、干净状态和健康的同任务/同 lane 环境，或 Alex 明确授权的既有环境才可复用。
+
+## 2026-12-05 接手 umbrella issue 不能把单个 PR 的 watch 噪音当成停止点
+
+- 纠正：#3935 已合并后，我连续回应它的过期 Mergify/watch 更新并停下；用户指出「你不是应该处理到 issue945 完成为止吗」。
+- 根因：把托管工具围绕单个 PR 的唤醒当成了任务边界，而没有回到 umbrella issue 的未完成验收清单。对已合并 PR 的过期通知只需要一句话核验，不能中断主任务。
+- 规则：
+  1. 接手 umbrella / handoff issue 时，以 issue 的完成条件为唯一完成标准；每个 PR、watch、check 只是子步骤。
+  2. 已合并 PR 的重复或过期通知，核验一次、记录结论、立即回到主任务，不作为交付或停止理由。
+  3. 每次回复用户前对照 umbrella todo：如果还有 pending/in_progress，除非被权限、用户决策或外部资源硬阻塞，否则继续执行，不提前交还。
+- 2026-12-05: Cloudflare CI receipt debugging must first use the locally authenticated `cf` CLI when available; do not stop at unauthenticated HTTP 403 or jump to MCP before checking local tooling.
+- 2026-12-05: Before pushing PR checkpoints, verify `gh pr view <n> --json headRefName`; never infer the branch name from the issue or local worktree.
+- 2026-12-05: Before classifying a backend RPC as unwired/planned, inspect current hosted origin/main for the action; the feature may already have landed after the PR branch forked.
+
+## 2026-12-05 umbrella 治理里的关键 PR 不是全局 blocker
+
+- 纠正：我把 #1330 的未完成状态表述成整个前端综合治理的等待点；用户指出 #945 还有大量历史遗留，问为什么不能在 #1330 未合并时并行处理。
+- 根因：把当前正在修的中心 chat/thread/inbox PR 当成了整个 umbrella 的临界路径，没有按「文件/表面重叠」区分真正依赖与可并行工作。
+- 规则：
+  1. 对 umbrella issue 先画并行泳道：关键 PR、全域台账、存量分类、CI 治理、生产验收分别推进。
+  2. 只有与在途 PR 同文件/同表面、或明确依赖其新行为的整改才等待；非重叠表面（Settings、Automations、Devices、Artifacts、MCP、Billing 等）应立即并行审计和排期。
+  3. 汇报状态时明确说明「哪一小部分被 #1330 阻塞、哪大部分可并行」，不要把局部依赖说成全局阻塞。
