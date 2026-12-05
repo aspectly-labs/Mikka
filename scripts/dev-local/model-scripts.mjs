@@ -158,14 +158,25 @@ function botPlan(c) {
 
 function botGoal(c) {
   const goal = c.prompt.filter(message => message.role === 'system').map(textOf).join('\n')
-  const marker = /Bot Goal acceptance ([a-f0-9-]+):(default|named)/.exec(goal)
+  const marker = /Bot Goal acceptance ([a-f0-9-]+):(default|named|answer)/.exec(goal)
   if (!marker || !goal.includes('Goal mode is active.')) return null
   const [, runId, name] = marker
   const evidence = `Goal evidence ${runId}:${name}`
   if (!c.has('report_goal_result')) return { status: 422, code: 'fixture_goal_tool_missing' }
   if (c.results('report_goal_result').at(-1)?.recorded) return reply(evidence)
   if (name === 'named' && !c.user.includes('Resume work on the active Goal.')) {
-    return c.call('ask_question', { question: `Goal question ${runId}` })
+    return c.call('ask_question', { question: `Goal question ${runId}:named` })
+  }
+  if (name === 'answer') {
+    const answer = c.results('ask_question').at(-1)
+    if (!answer) return c.call('ask_question', {
+      question: `Goal question ${runId}:answer`,
+      options: [
+        { label: 'Use the original thread', description: 'Continue the active Goal' },
+        { label: 'Stop here', description: 'Leave the Goal unfinished' },
+      ],
+    })
+    if (answer.answer !== 'Use the original thread') return { status: 422, code: 'fixture_goal_question_answer' }
   }
   if (name === 'default' && !c.all.includes(`Goal progress ${runId}`)) return reply(`Goal progress ${runId}`)
   return c.call('report_goal_result', { result: 'complete', evidence })

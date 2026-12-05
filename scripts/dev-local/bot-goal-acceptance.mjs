@@ -25,37 +25,39 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
     const record = await read(botId)
     return record.goal?.status === status ? record : null
   })
-  const turns = sessionId => query(
-    'SELECT turn_id,generation,outcome,result FROM eve_bot_goal_turns WHERE session_id=$1 ORDER BY created_at,turn_id', [sessionId],
+  const turns = target => query(
+    'SELECT turn_id,generation,outcome,result FROM eve_bot_goal_turns WHERE session_id=$1 AND goal_id=$2 ORDER BY created_at,turn_id',
+    [target.sessionId, target.goal.id],
   )
+  // The test-account transport buffers the response body. Read finite native snapshots while the turn waits.
+  const observer = { request: (path, init, timeout) => account.request(path + '&follow=false', init, timeout) }
+  const question = (sessionId, variant) => until(async () => {
+    let asked
+    await observeEveSession(observer, named.id, { sessionId, timeoutMs: 30_000,
+      onEvent(event) {
+        if (event.type !== 'interaction.opened' || event.data.request.prompt !== `Goal question ${runId}:${variant}`) return false
+        asked = event.data
+        return true
+      },
+    })
+    return asked
+  })
   const [first, second] = await Promise.all([runGoal(null, 'default'), runGoal(named.id, 'named')])
   assert.notEqual(first.sessionId, second.sessionId)
   const [defaultGoal, namedGoal] = await Promise.all([current(null, 'complete'), current(named.id, 'active')])
   assert.equal(defaultGoal.sessionId, first.sessionId)
   assert.equal(namedGoal.sessionId, second.sessionId)
   assert.notEqual(defaultGoal.goal.id, namedGoal.goal.id)
-  const completed = await turns(first.sessionId)
+  const completed = await turns(defaultGoal)
   assert.deepEqual(completed.map(row => [row.outcome, row.result]), [['completed', null], ['completed', 'complete']])
   assert.equal((await control(defaultGoal, named.id, 'clear')).status, 404)
 
-  const question = await until(async () => {
-    let observed = false
-    // The test-account transport buffers the response body. Read finite native snapshots while the turn waits.
-    const observer = { request: (path, init, timeout) => account.request(path + '&follow=false', init, timeout) }
-    const result = await observeEveSession(observer, named.id, { sessionId: second.sessionId, timeoutMs: 30_000,
-      onEvent(event) {
-        observed ||= event.type === 'interaction.opened' && event.data.request.prompt === `Goal question ${runId}`
-        return observed
-      },
-    })
-    return observed ? result : null
-  })
-  assert.equal(question.sessionId, second.sessionId)
+  await question(second.sessionId, 'named')
   const pauseId = randomUUID()
   assert.equal((await control(namedGoal, named.id, 'pause', pauseId)).status, 200)
   const paused = await current(named.id, 'paused')
   assert.equal(paused.goal.generation, namedGoal.goal.generation)
-  assert.equal((await turns(second.sessionId))[0].outcome, 'cancelled')
+  assert.equal((await turns(paused))[0].outcome, 'cancelled')
   const resumeId = randomUUID()
   const firstResume = await control(paused, named.id, 'resume', resumeId)
   assert.equal(firstResume.status, 200)
@@ -67,7 +69,7 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
   assert.equal((await control(paused, named.id, 'clear')).status, 409)
   assert.equal((await control(namedGoal, named.id, 'pause', pauseId)).status, 200)
   assert.equal((await current(named.id, 'complete')).goal.generation, completedNamed.goal.generation)
-  assert.deepEqual((await turns(second.sessionId)).map(row => [row.generation, row.outcome]), [[1, 'cancelled'], [2, 'completed']])
+  assert.deepEqual((await turns(completedNamed)).map(row => [row.generation, row.outcome]), [[1, 'cancelled'], [2, 'completed']])
 
   for (const [botId, target, label] of [[null, defaultGoal, 'default'], [named.id, completedNamed, 'named']]) {
     const [row] = await query(
@@ -79,5 +81,28 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
     assert.equal((await control(target, botId, 'clear')).status, 200)
     assert.equal((await read(botId)).goal, null)
   }
+
+  const answering = await runGoal(named.id, 'answer')
+  assert.equal(answering.sessionId, second.sessionId)
+  const asked = await question(answering.sessionId, 'answer')
+  const waiting = await current(named.id, 'active')
+  const [unansweredTurn] = await turns(waiting)
+  const option = asked.request.options.find(entry => entry.label === 'Use the original thread')
+  assert.ok(option)
+  const answer = await account.request(`/api/agents/eve/v1/session/${answering.sessionId}?botId=${named.id}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+    body: JSON.stringify({ answers: [{ interactionId: asked.interactionId, optionId: option.id }] }),
+  })
+  assert.equal(answer.status, 202)
+  await answer.body?.cancel()
+  const answered = await current(named.id, 'complete')
+  assert.equal(answered.sessionId, waiting.sessionId)
+  assert.equal(answered.goal.id, waiting.goal.id)
+  assert.equal(answered.goal.generation, waiting.goal.generation)
+  assert.deepEqual(await turns(answered), [
+    { ...unansweredTurn, outcome: 'completed', result: 'complete' },
+  ])
+  assert.equal((await control(answered, named.id, 'clear')).status, 200)
+  await progress(item, 'answered-in-original-turn', `${answering.sessionId}:${unansweredTurn.turn_id}`)
   await progress(item, 'native-sessions', `default=${first.sessionId} named=${second.sessionId}`)
 }
