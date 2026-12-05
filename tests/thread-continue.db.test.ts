@@ -325,17 +325,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   await t.test('a stale legacy wake keeps its refusal after the thread moves again', async () => {
     const { submitThreadOnce } = await import('../lib/thread-submission')
     const { ActionFailureError } = await import('../lib/action-error')
-    const input = { userId: a.id, requestId: randomUUID(), rootRunId: first.runId, requestedRunId: first.runId,
-      previousRunId: first.runId, issueId: a.issueId, botId: a.botId, text: 'A delayed pull request wake.',
-      mode: 'continuation' as const, orchestrated: true }
-    await assert.rejects(submitThreadOnce(pool, input, async () => { throw new ActionFailureError('threadReplaced') }),
-      { code: 'threadReplaced' })
-    let deliveries = 0
-    await assert.rejects(submitThreadOnce(pool, { ...input, previousRunId: randomUUID() }, async () => {
-      deliveries++
-      return { runId: first.runId, continued: false }
-    }), { code: 'threadReplaced' })
-    assert.equal(deliveries, 0)
+    for (const code of ['threadReplaced', 'threadDeliveryUnavailable', 'runNotFound'] as const) {
+      const input = { userId: a.id, requestId: randomUUID(), rootRunId: first.runId, requestedRunId: first.runId,
+        previousRunId: first.runId, issueId: a.issueId, botId: a.botId, text: 'A delayed pull request wake.',
+        mode: 'continuation' as const, orchestrated: true }
+      await assert.rejects(submitThreadOnce(pool, input, async () => { throw new ActionFailureError(code) }), { code })
+      let deliveries = 0
+      await assert.rejects(submitThreadOnce(pool, { ...input, previousRunId: randomUUID() }, async () => {
+        deliveries++
+        return { runId: first.runId, continued: false }
+      }), { code })
+      assert.equal(deliveries, 0)
+    }
   })
 
 

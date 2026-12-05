@@ -22,7 +22,7 @@ type Input = {
   orchestrated?: boolean
 }
 const resultSchema = z.object({ runId: z.uuid(), continued: z.boolean() }).strict()
-const wakeRefusalSchema = z.enum(['threadReplaced', 'threadDeliveryUnavailable'])
+const wakeRefusalSchema = z.enum(['threadReplaced', 'threadDeliveryUnavailable', 'runNotFound'])
 
 /** This is the existing owner turn's receipt, not another inbox or dispatcher.
  * A client ID belongs to one owner and immutable thread/payload. An existing
