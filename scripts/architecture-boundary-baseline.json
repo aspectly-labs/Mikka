@@ -212,30 +212,6 @@
       "count": 1
     },
     {
-      "file": "apps/frontend/scripts/application-plugin.mjs",
-      "importer": "apps/frontend",
-      "target": "apps/desktop",
-      "spec": "../../desktop/scripts/renderer-transforms.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/frontend/src/web/auth-routing.ts",
-      "importer": "apps/frontend",
-      "target": "apps/desktop",
-      "spec": "../../../desktop/src/renderer/location",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/frontend/src/web/rpc.ts",
-      "importer": "apps/frontend",
-      "target": "apps/desktop",
-      "spec": "../../../desktop/src/renderer/rpc",
-      "access": "relative",
-      "count": 2
-    },
-    {
       "file": "cloudflare/api/ingress/internal-only.mjs",
       "importer": "cloudflare/api/ingress",
       "target": "cloudflare/litellm",
@@ -2150,78 +2126,5 @@
       "count": 1
     }
   ],
-  "cyclicPackageEdges": [
-    {
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "file": "apps/desktop/scripts/alias-exports.test.mjs",
-      "spec": "../../frontend/scripts/application-plugin.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "file": "apps/desktop/scripts/build-renderer.mjs",
-      "spec": "../../frontend/scripts/build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "file": "apps/desktop/scripts/installed-startup.test.mjs",
-      "spec": "../../frontend/scripts/frontend-runtime.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "file": "apps/desktop/scripts/read-batch.test.mjs",
-      "spec": "../../frontend/scripts/test-module.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "file": "apps/desktop/scripts/renderer.test.mjs",
-      "spec": "../../frontend/scripts/application-test-build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "file": "apps/desktop/scripts/ssh-install-runner.test.mjs",
-      "spec": "../../frontend/vite.config.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/frontend",
-      "target": "apps/desktop",
-      "file": "apps/frontend/scripts/application-plugin.mjs",
-      "spec": "../../desktop/scripts/renderer-transforms.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/frontend",
-      "target": "apps/desktop",
-      "file": "apps/frontend/src/web/auth-routing.ts",
-      "spec": "../../../desktop/src/renderer/location",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "apps/frontend",
-      "target": "apps/desktop",
-      "file": "apps/frontend/src/web/rpc.ts",
-      "spec": "../../../desktop/src/renderer/rpc",
-      "access": "relative",
-      "count": 2
-    }
-  ]
+  "cyclicPackageEdges": []
 }

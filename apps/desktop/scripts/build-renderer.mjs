@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-export { nativeOfflineView } from './renderer-transforms.mjs'
+export { nativeOfflineView } from '@mikka/renderer-build'
 
 /** The installed renderer and browser use the same Vite module graph. */
 export async function buildRenderer(options = {}) {

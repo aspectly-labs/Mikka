@@ -70,7 +70,7 @@
       "app/**",
       "apps/frontend/**",
       "apps/desktop/src/renderer/**",
-      "apps/desktop/scripts/renderer-transforms.mjs",
+      "packages/renderer-build/**",
       "apps/desktop/scripts/renderer-*.mjs",
       "public/**",
       "i18n/**",

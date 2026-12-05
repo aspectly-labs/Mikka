@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '../../../apps/desktop')
 
 /** Export names come from the same source the web compiles, never a manually
  * maintained second application. Type-only exports disappear in both builds. */
