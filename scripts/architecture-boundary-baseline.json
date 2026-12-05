@@ -324,14 +324,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/litellm/request.test.mjs",
-      "importer": "cloudflare/litellm",
-      "target": "cloudflare/api/ingress",
-      "spec": "../api/ingress/services.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/task-sandbox/workspace.mjs",
       "importer": "cloudflare/task-sandbox",
       "target": "packages/protocol",
@@ -2230,38 +2222,6 @@
       "spec": "../../../desktop/src/renderer/rpc",
       "access": "relative",
       "count": 2
-    },
-    {
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/litellm",
-      "file": "cloudflare/api/ingress/internal-only.mjs",
-      "spec": "../../litellm/subscription-chat.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/litellm",
-      "file": "cloudflare/api/ingress/request.mjs",
-      "spec": "../../litellm/subscription-chat.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/litellm",
-      "file": "cloudflare/api/ingress/services.mjs",
-      "spec": "../../litellm/request.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "importer": "cloudflare/litellm",
-      "target": "cloudflare/api/ingress",
-      "file": "cloudflare/litellm/request.test.mjs",
-      "spec": "../api/ingress/services.mjs",
-      "access": "relative",
-      "count": 1
     }
   ]
 }

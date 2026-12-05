@@ -43,7 +43,6 @@ The machine-readable graph (`pnpm architecture:graph`) confirms these first-orde
 
 - The first `cloudflare/device-gateway` reverse-dependency slice is remediated by moving closed live/ticket wire schemas and HMAC capability validation into `packages/protocol`; gateway application implementation no longer imports root `lib/device-gateway-ticket` or `lib/live/*` implementation.
 - `apps/desktop` and `apps/frontend` have cyclic implementation imports.
-- `cloudflare/api/ingress` and `cloudflare/litellm` have cyclic implementation imports.
 - Root application/tests have a large amount of source-relative coupling to `packages/daemon` and Cloudflare deployment units.
 
 Unresolved items remain in the shrink-only ledger. Do not add new edges in these directions; remove entries only with behavior-preserving code movement or an explicitly owned shared contract.
