@@ -2761,7 +2761,9 @@
       "actions": "Actions for {name}",
       "moveUp": "Move up",
       "namePlaceholder": "e.g. In review",
-      "mergeLabel": "Merge label"
+      "mergeLabel": "Merge label",
+      "deleteDefaultBlocked": "Set another state in this category as default",
+      "mergeLabelBlocked": "Add another label to merge"
     },
     "subscriptions": {
       "enabled": "On",
