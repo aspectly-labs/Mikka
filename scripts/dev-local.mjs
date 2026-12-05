@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { localModelEnvironment } from './dev-local/model-environment.mjs'
+import { stripInheritedObjectStorage } from './dev-local/object-storage-env.mjs'
 import { assertDevLocal } from './dev-local/guard.mjs'
 import { startLocalCron } from './dev-local/cron.mjs'
 import { localSecretsKey } from './dev-local/secrets-key.mjs'
@@ -35,7 +36,7 @@ const daemonUser = process.getuid?.() === 0 ? process.env.MIKKA_DEV_DAEMON_USER 
 const children = []
 const closers = []
 // Keep local API/fixture traffic on loopback, preserving inherited exclusions.
-const childEnv = { ...process.env, NODE_USE_ENV_PROXY: '1', NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(',') }
+const childEnv = { ...stripInheritedObjectStorage(process.env), NODE_USE_ENV_PROXY: '1', NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(',') }
 const log = message => console.log(`dev:local ${message}`)
 let stopping = false
 const stop = (exitCode = 0) => {
