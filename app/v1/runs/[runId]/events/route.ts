@@ -42,7 +42,8 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   // 4e2 ②: chunks from a cloud worker (workspace-scoped token) are masked before they are stored.
   // Identity when the deployment has no workspace encryption key or the workspace has no secret of 8+ characters.
   const mask = await secretMaskerFor({ workspaceId: caller.scopeWorkspaceId, ownerId: caller.userId })
-  await persistRunEventBatch(runId, parsed.data.fromSeq, parsed.data.chunks, mask)
+  if (!await persistRunEventBatch(runId, parsed.data.fromSeq, parsed.data.chunks, mask, caller))
+    return RouteResponse.json({ error: 'Invalid Goal event.' }, { status: 400 })
   const [tail] = await db
     .select({ seq: sql<number | null>`max(${runChunks.seq})` })
     .from(runChunks)

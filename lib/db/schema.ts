@@ -691,6 +691,14 @@ export const runChunks = pgTable('run_chunks', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex('run_chunks_run_seq_key').on(table.runId, table.seq)])
 
+/** Latest native Goal receipt, read only through an authorized run and session. */
+export const runGoalProgress = pgTable('run_goal_progress', {
+  runId: uuid('run_id').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
+  seq: integer('seq').notNull(),
+  data: jsonb('data').$type<import('@mikka/protocol/run').CodexGoalProgress>().notNull(),
+  pauseRequestedAt: timestamp('pause_requested_at', { withTimezone: true }),
+})
+
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' })
 
 /**

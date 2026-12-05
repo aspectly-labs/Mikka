@@ -5,7 +5,7 @@ import { and, asc, eq, notInArray, or, sql, getTableColumns, inArray, isNull } f
 import { db, pool } from '@/lib/db'
 import { cloudDeviceScopeAllows } from '@/lib/device-token-scope'
 import { z } from 'zod'
-import { agentRuns, deviceTokens, devices, runMessages } from '@/lib/db/schema'
+import { agentRuns, deviceTokens, devices, runGoalProgress, runMessages } from '@/lib/db/schema'
 import type { RunCommand } from '@mikka/protocol/device'
 import type { DeviceCommandKind } from '@/lib/device-management'
 import { deviceRequestCaller } from '@/lib/device-request-context'
@@ -197,7 +197,7 @@ export async function tokenActsAsDevice(caller: Pick<DeviceCaller, 'userId' | 't
  * statement also returns the oldest pending device command outside that list:
  * only its id and kind, which the report hands over too.
  */
-export async function deviceMayHaveWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; queued?: boolean; skipDeviceCommands?: readonly string[] } = {}): Promise<{ work: boolean; deviceCommand: { id: string; kind: DeviceCommandKind } | null }> {
+export async function deviceMayHaveWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; goalTokenId?: string; queued?: boolean; skipDeviceCommands?: readonly string[] } = {}): Promise<{ work: boolean; deviceCommand: { id: string; kind: DeviceCommandKind } | null }> {
   const uuid = (id: string) => z.uuid().safeParse(id).success
   const { readUnderDeviceAuthority } = await import('@/lib/db')
   const [work, deviceCommand] = await readUnderDeviceAuthority<[boolean, { id: string; kind: DeviceCommandKind } | null]>(`json_build_array(EXISTS (SELECT 1 FROM agent_runs r WHERE r."deviceId"=$1 AND NOT (r.id = ANY($3::uuid[]))
@@ -205,12 +205,16 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
     AND (r.status <> 'queued' OR r."deletedAt" IS NULL)
     AND (r."stopRequestedAt" IS NOT NULL OR ${takenBackSql('r')} OR ($4 AND r.status='queued' AND r."deletedAt" IS NULL)
       OR ($5 AND r.status IN ('preparing','running','waiting_input'))
+      ${options.goalTokenId ? `OR (r."deviceTokenId"=$10 AND r.status='running' AND r."leaseExpiresAt">now() AND EXISTS (SELECT 1 FROM run_goal_progress p
+        WHERE p.run_id=r.id AND p.pause_requested_at IS NOT NULL AND p.data->>'status' IN ('active','paused') AND p.data->>'sessionId'=r."sessionId"))` : ''}
       OR EXISTS (SELECT 1 FROM run_messages m WHERE m."runId"=r.id AND m."deliveredAt" IS NULL AND m.failure IS NULL
         AND ($8 OR NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer'))
         AND ($9 OR NOT EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id=m.id AND e."userId"=m."userId" AND e.payload#>>'{threadSubmission,control,kind}'='compact'))))),
     CASE WHEN $6 THEN (SELECT json_build_object('id', c.id, 'kind', c.kind) FROM device_management_commands c
       WHERE c."deviceId"=$1 AND c."completedAt" IS NULL AND NOT (c.id = ANY($7::uuid[])) ORDER BY c."createdAt" LIMIT 1) END)`,
-  [deviceId, [...LIVE_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands), (options.skipDeviceCommands ?? []).filter(uuid), Boolean(options.activeTurnSteer), Boolean(options.runControlCommands)])
+  [deviceId, [...LIVE_RUN_STATUSES], skip.filter(uuid), Boolean(options.queued), Boolean(options.mailboxNotices), Boolean(options.skipDeviceCommands),
+    (options.skipDeviceCommands ?? []).filter(uuid), Boolean(options.activeTurnSteer), Boolean(options.runControlCommands),
+    ...(options.goalTokenId ? [options.goalTokenId] : [])])
   return { work, deviceCommand }
 }
 
@@ -221,7 +225,7 @@ export async function deviceMayHaveWork(deviceId: string, skip: readonly string[
  * - `queuedRuns`: runs waiting for it to claim them (only with `queued`).
  * Runs in `skip` (already handed over) are left out.
  */
-export async function deviceWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; queued?: boolean } = {}): Promise<{ commands: RunCommand[]; queuedRuns: string[] }> {
+export async function deviceWork(deviceId: string, skip: readonly string[], options: { activeTurnSteer?: boolean; runControlCommands?: boolean; mailboxNotices?: boolean; goalTokenId?: string; queued?: boolean } = {}): Promise<{ commands: RunCommand[]; queuedRuns: string[] }> {
   const skipUuids = skip.filter(id => z.uuid().safeParse(id).success)
   const takenBackExpr = takenBackSql('"agent_runs"')
   const rows = await db
@@ -291,7 +295,12 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
   })
   const stops: RunCommand[] = live.filter(run => run.stopRequestedAt).map(run => ({ kind: 'stop', runId: run.id }))
   const notices = options.mailboxNotices ? await pendingMailboxNotices(deviceId, live.filter(run => !run.stopRequestedAt).map(run => run.id)) : []
-  return { commands: [...stops, ...takenBack, ...notices, ...inputs].slice(0, 500), queuedRuns }
+  const goalPauses = options.goalTokenId ? (await db.execute<{ runId: string; goalId: string }>(sql`SELECT r.id AS "runId",p.data->>'goalId' AS "goalId"
+    FROM ${runGoalProgress} p JOIN ${agentRuns} r ON r.id=p.run_id
+    WHERE r.id=ANY(${sql.param(live.map(run => run.id))}::uuid[]) AND r."deviceId"=${deviceId} AND r."deviceTokenId"=${options.goalTokenId}
+      AND r."deletedAt" IS NULL AND r."stopRequestedAt" IS NULL AND r.status='running' AND r."leaseExpiresAt">now()
+      AND p.pause_requested_at IS NOT NULL AND p.data->>'status' IN ('active','paused') AND p.data->>'sessionId'=r."sessionId"`)).rows : []
+  return { commands: [...stops, ...takenBack, ...goalPauses.map(pending => ({ kind: 'pause_goal' as const, ...pending })), ...notices, ...inputs].slice(0, 500), queuedRuns }
 }
 
 /**

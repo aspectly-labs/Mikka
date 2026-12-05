@@ -84,7 +84,7 @@ export type QuotaPlan = QuotaScope & { resourceRefusal?: ProjectExecutionRefusal
 async function quotaScope(query: Query, run: Run): Promise<QuotaScope | null> {
   // A run already on an API key is never switched; its rate limit is an error.
   // Unattributed historical rows cannot gain execution through a quota retry.
-  if (!run.agentDefinition || run.agentDefinition.apiKey || !run.workspaceId) return null
+  if (!run.agentDefinition || run.agentDefinition.apiKey || run.agentDefinition.codexGoal || !run.workspaceId) return null
   const harness = run.agentDefinition.harness
   if (harness !== 'claude_code' && harness !== 'codex') return null
   const frozen = run.agentDefinition.executionIdentity

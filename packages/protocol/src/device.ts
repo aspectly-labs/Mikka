@@ -24,7 +24,7 @@ import { modelNameSchema, runPolicySchema } from "./agent-policy"
 import { signedPolicySnapshotSchema } from "./policy-snapshot"
 import { harnessInfoSchema, harnessSchema } from "./harness"
 import { quotaSnapshotSchema } from "./quota"
-import { runStopReason, runBenchmarkContext } from "./run"
+import { codexGoalBindingSchema, runStopReason, runBenchmarkContext } from "./run"
 import { MAX_PROFILE_SKILLS_PER_RUN, MAX_SKILLS_PER_RUN, profileRunSkillSchema, runSkillSchema } from "./skill"
 import { skillAssignmentReceiptSchema } from './skill-artifact'
 import { sanitizeTraceContext } from './trace-context'
@@ -379,6 +379,8 @@ export const portableTaskWorkspaceReceiptSchema = z.strictObject({
 })
 export const ENVIRONMENT_REPOSITORIES_HEADER = 'x-mikka-environment-repositories'
 export const PROJECT_ENVIRONMENT_HEADER = "x-mikka-project-environment"
+export const CODEX_GOAL_HEADER = 'x-mikka-codex-goal'
+export const CODEX_GOAL_RESUME_HEADER = 'x-mikka-codex-goal-resume'
 
 /** Sent by a daemon that injects `modelCredential`; a run frozen on an API key is handed only to one. */
 export const MODEL_CREDENTIAL_HEADER = "x-mikka-model-credential"
@@ -667,6 +669,8 @@ export const runAssignmentSchema = z.object({
     z.object({ kind: z.literal('slash'), name: z.string().trim().min(1).max(160), args: z.string().max(10_000).optional() }).strict(),
     z.object({ kind: z.literal('client_composed') }).strict(),
   ]).optional(),
+  /** Goal authority belongs to this assignment, including across device handoffs. */
+  codexGoal: codexGoalBindingSchema.optional(),
   /**
    * The workspace's agent permissions and network allow-list (ADR 0028).
    * Absent from an older server: the daemon applies the ADR 0009 defaults.
@@ -710,6 +714,9 @@ export const runAssignmentSchema = z.object({
   .refine(value => !value.subscriptionLease || Boolean(value.subscriptionBinding && value.subscriptionBinding.route === value.subscriptionLease.route &&
     (value.harness === 'codex' ? value.subscriptionLease.route === 'codex_cli' : value.harness === 'claude_code' && value.subscriptionLease.route === 'claude_code_cli')),
   { message: 'A subscription lease belongs to the selected harness and binding', path: ['subscriptionLease'] })
+  .refine(value => !value.codexGoal || (value.codexGoal.runId === value.runId && value.harness === 'codex'
+    && !value.followUpControl && !value.requireSessionResume && !value.factoryCheck),
+  { message: 'A Codex Goal requires its own assignment', path: ['codexGoal'] })
 export type RunAssignment = z.infer<typeof runAssignmentSchema>
 
 /**
@@ -821,6 +828,7 @@ export const runCommandSchema = z.discriminatedUnion("kind", [
     instructions: z.string().max(10_000).optional(),
   }),
   z.object({ kind: z.literal("stop"), runId: id }),
+  z.object({ kind: z.literal('pause_goal'), runId: id, goalId: z.uuid() }),
   // A host notification carries addresses only; peer content remains behind
   // the authenticated mailbox read and retains its original provenance.
   z.object({ kind: z.literal('mailbox_notice'), runId: id, messageIds: z.array(z.uuid()).min(1).max(50) }),

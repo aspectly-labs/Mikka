@@ -16,7 +16,8 @@ import { readRepositorySettings } from '@/lib/device-repositories'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { runTestFixture } from '@/lib/run-test-fixture'
-import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { codexGoalBindingSchema } from '@mikka/protocol/run'
 import { SUBSCRIPTION_GATEWAY_HEADER, type NativeBrokerContext } from '@mikka/protocol/subscription'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import { issuePolicySnapshot, policyDistributionContext } from '@/lib/agent-tool-approval/policy-distribution'
@@ -120,6 +121,17 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
     .limit(1)
   if (!run) return RouteResponse.json({ error: 'Run is not queued for this device.' }, { status: 409 })
+  const definition = run.agentDefinition
+  const goal = definition?.codexGoal === undefined ? undefined : codexGoalBindingSchema.safeParse(definition.codexGoal)
+  if (goal && (!goal.success || goal.data.runId !== runId || run.retryOf || definition?.harness !== 'codex'
+    || definition.followUpControl || run.questionContinuation || (run.kind !== 'implement' && run.kind !== 'fix')
+    || goal.data.priorUsage && (!run.continuesRunId || (goal.data.tokenBudget !== null && goal.data.priorUsage.tokensUsed >= goal.data.tokenBudget)))) {
+    return RouteResponse.json({ error: 'Goal admission does not match this run.', code: 'runInvalid' }, { status: 409 })
+  }
+  if (goal && (request.headers.get(CODEX_GOAL_HEADER) !== '1' ||
+    (goal.success && goal.data.priorUsage && request.headers.get(CODEX_GOAL_RESUME_HEADER) !== '1'))) {
+    return RouteResponse.json({ error: 'Upgrade the Mikka daemon before running a Goal.', code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION, minVersion: MIN_DAEMON_VERSION, daemonVersions: await daemonVersions() }, { status: 409 })
+  }
   const taskMcpVersion = request.headers.get(TASK_MCP_HEADER)
   const previewToolFilters = taskMcpVersion === '2'
   const mcpToolFilters = previewToolFilters || request.headers.get(TASK_MCP_TOOL_FILTER_HEADER) === '1'
@@ -146,6 +158,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   if (device.kind === 'local' && !repositoryBindingMatches(repo.repoPath, repo.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) })) return RouteResponse.json({ error: 'Repository identity must be confirmed before scheduling a new thread.' }, { status: 409 })
   if (repo.remoteUrl && request.headers.get(REPO_ORIGIN_HEADER) !== '1') return RouteResponse.json({ error: 'Device update required for repository verification.' }, { status: 409 })
   const issueId = run.issueId
+  const harness = run.agentDefinition?.harness ?? agent.harness
   const claimAuthorizedProject = async () => {
   const projectEnvironment = run.agentDefinition?.projectExecution?.environment
   if (projectEnvironment && request.headers.get(PROJECT_ENVIRONMENT_HEADER) !== '1') return RouteResponse.json({ error: 'Device update required for the selected environment.', code: 'projectEnvironmentUnavailable' }, { status: 409 })
@@ -161,6 +174,12 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   const freshEnvironmentCheckout = Boolean(source && (source.baseBranch !== run.baseBranch ||
     previousEnvironment?.id !== projectEnvironment?.id || previousEnvironment?.revision !== projectEnvironment?.revision))
   const earlier = freshEnvironmentCheckout ? undefined : source
+  const earlierHarness = earlier?.agentDefinition?.harness ?? (earlier?.agentDefinition == null && earlier?.agentId === run.agentId ? agent.harness : undefined)
+  const resumeSessionId = earlier?.sessionId && earlier.deviceId === deviceId && earlierHarness === harness &&
+    profileNativeSessionMatches(earlier.agentDefinition, run.agentDefinition) ? earlier.sessionId : undefined
+  if (goal && run.continuesRunId && !resumeSessionId) {
+    return RouteResponse.json({ error: 'The original Codex Goal session is unavailable.', code: 'runInvalid' }, { status: 409 })
+  }
   const startup = startupRepositories(projectEnvironment, repo.repoPath)
   if ((startup.length || freshEnvironmentCheckout) && request.headers.get(ENVIRONMENT_REPOSITORIES_HEADER) !== '1')
     return RouteResponse.json({ error: 'Device update required for environment repositories.', code: 'projectEnvironmentUnavailable' }, { status: 409 })
@@ -222,7 +241,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     if (!(error instanceof ImprovementError)) throw error
     return RouteResponse.json({ error: error.code }, { status: error.code === 'notFound' ? 404 : 409 })
   }
-  const harness = run.agentDefinition?.harness ?? agent.harness
   const pinned = run.agentDefinition?.subscription
   let subscription: Awaited<ReturnType<ReturnType<typeof subscriptionRuntime>['repository']['nativeBinding']>>
   try { subscription = deploymentSwitch('byos')
@@ -577,7 +595,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // A historical version keeps its conversation lineage but starts a fresh
   // native session and worktree. Resuming the latest session would leak later
   // turns back into the historical prefix or overwrite its working files.
-  const earlierHarness = earlier?.agentDefinition?.harness ?? (earlier?.agentDefinition == null && earlier?.agentId === run.agentId ? agent.harness : undefined)
   const followUp = earlier ? run.agentDefinition?.workspaceReview
     ? await (await import('@/lib/coding-workspace/diff/feedback-brief')).reviewBatchFollowUp(pool, run)
     : continuationFollowUp(run.prompt) : null
@@ -586,7 +603,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       continuesRunId: run.continuesRunId,
       ...(followUp ? { followUp } : {}),
       ...(run.agentDefinition?.followUpControl ? { followUpControl: run.agentDefinition.followUpControl } : {}),
-      ...(earlier.sessionId && earlier.deviceId === deviceId && earlierHarness === harness && profileNativeSessionMatches(earlier.agentDefinition, run.agentDefinition) ? { resumeSessionId: earlier.sessionId } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     }
     : {}
   const settings = repo.remoteUrl ? await readRepositorySettings(caller.userId, repo.remoteUrl) : null
@@ -672,7 +689,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         name: repo.repoPath.split('/').filter(Boolean).pop() ?? repo.repoPath, remoteUrl: repo.remoteUrl,
         ...(settings?.setup ? { setup: runnableSetup(settings.setup) } : {}),
         ...(settings?.networkAllow ? { networkAllow: settings.networkAllow } : {}) }).data : undefined
-    const subscribesToPr = Boolean(mcp && current.botId && eveEventSubscriptionsEnabled() &&
+    const subscribesToPr = Boolean(!goal && mcp && current.botId && eveEventSubscriptionsEnabled() &&
       request.headers.get(NATIVE_PR_SUBSCRIPTIONS_HEADER) === '1' && ['claude_code', 'codex'].includes(harness))
     return RouteResponse.json({
     ...(publication?.pushBranch ? { pushBranch: publication.pushBranch } : {}),
@@ -719,6 +736,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ...(freshEnvironmentCheckout ? { freshEnvironmentCheckout: true as const } : {}),
     ...threadContinuation,
     ...retry,
+    ...(goal?.success ? { codexGoal: goal.data } : {}),
     ...(planControl ? { followUpControl: planControl } : {}),
     ...withFactoryQuestionDeliveryContext(factoryClaim, {
       issueId: run.issueId, kind: current.kind, readOnly: assignmentPolicy.readOnly,
@@ -733,6 +751,15 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     }, { headers: { 'cache-control': 'private, no-store' } })
   }, async (current, tx) => {
     refusal = undefined
+    const currentGoal = current.agentDefinition?.codexGoal
+    if (goal?.success ? !currentGoal || currentGoal.id !== goal.data.id || currentGoal.runId !== runId
+      || currentGoal.objective !== goal.data.objective || currentGoal.tokenBudget !== goal.data.tokenBudget
+      || currentGoal.priorUsage?.tokensUsed !== goal.data.priorUsage?.tokensUsed
+      || currentGoal.priorUsage?.timeUsedSeconds !== goal.data.priorUsage?.timeUsedSeconds
+      || current.agentDefinition?.harness !== 'codex' || current.agentDefinition.followUpControl || current.questionContinuation
+      || current.retryOf || current.kind !== run.kind || current.continuesRunId !== run.continuesRunId
+      || current.sessionId && current.sessionId !== resumeSessionId
+      : currentGoal !== undefined) return refuse('requeue')
     const currentEnvironment = current.agentDefinition?.projectExecution?.environment
     const workspaceId = current.workspaceId
     if (!workspaceId || workspaceId !== taskWorkspaceId || current.deviceTokenId !== caller.tokenId || current.attempt !== run.attempt
@@ -754,19 +781,24 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         throw error
       }
     }
-    if (taskInjection.snapshot === undefined) return true
-    if (workspaceId && !current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
-    const [currentRepo] = await tx.select({ remoteUrl: deviceRepos.remoteUrl }).from(deviceRepos).where(eq(deviceRepos.id, repo.id)).limit(1)
-    if (!currentRepo || remoteRepositoryRef(currentRepo.remoteUrl) !== taskRepository) return refuse('requeue')
-    try {
-      const snapshot = currentEnvironment && workspaceId
-        ? await environmentSecretSnapshot(workspaceId, taskRepository, currentEnvironment, current.userId, tx, threadScopeRunId)
-        : await taskSecretSnapshot(workspaceId, taskRepository, current.userId, tx, undefined, undefined, threadScopeRunId)
-      return snapshot === taskInjection.snapshot || refuse('requeue')
-    } catch (error) {
-      if (error instanceof CodedError && error.code === 'task_secret_unavailable') return refuse('requeue')
-      throw error
+    if (taskInjection.snapshot !== undefined) {
+      if (workspaceId && !current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
+      const [currentRepo] = await tx.select({ remoteUrl: deviceRepos.remoteUrl }).from(deviceRepos).where(eq(deviceRepos.id, repo.id)).limit(1)
+      if (!currentRepo || remoteRepositoryRef(currentRepo.remoteUrl) !== taskRepository) return refuse('requeue')
+      try {
+        const snapshot = currentEnvironment && workspaceId
+          ? await environmentSecretSnapshot(workspaceId, taskRepository, currentEnvironment, current.userId, tx, threadScopeRunId)
+          : await taskSecretSnapshot(workspaceId, taskRepository, current.userId, tx, undefined, undefined, threadScopeRunId)
+        if (snapshot !== taskInjection.snapshot) return refuse('requeue')
+      } catch (error) {
+        if (error instanceof CodedError && error.code === 'task_secret_unavailable') return refuse('requeue')
+        throw error
+      }
     }
+    if (goal?.success && resumeSessionId && !current.sessionId) {
+      await tx.update(agentRuns).set({ sessionId: resumeSessionId }).where(eq(agentRuns.id, runId))
+    }
+    return true
   }, kind => { refusal = kind }).catch((error: unknown) => {
     if (error instanceof McpValidationError || error instanceof ExecutionMcpAuthorityError || error instanceof PluginError && error.code === 'mcpUnavailable') {
       const failure = new CodedError('mcpUnavailable', { cause: error })
