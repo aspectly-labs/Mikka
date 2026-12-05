@@ -659,6 +659,7 @@ export class CodexAdapter implements AgentAdapter {
     let pendingTurnStart: Promise<void> | null = null
     let goalStarted = false
     let goalProgress: CodexGoalProgress | null = null
+    let pendingGoalInterrupt: { turnId: string; settle: () => void } | undefined
     let pendingControlTurn = false
     let ending = false
     let cancelling = false
@@ -938,6 +939,7 @@ export class CodexAdapter implements AgentAdapter {
     if (!adopted) rpc.listen()
 
     const turnCompleted = async (turn: TurnNotification["turn"]) => {
+      if (pendingGoalInterrupt?.turnId === turn.id) pendingGoalInterrupt.settle()
       generations.endTurn()
       for (const [id,item] of pendingMcp) if (item.turnId === turn.id) pendingMcp.delete(id)
       queue.chunk({
@@ -1342,16 +1344,39 @@ export class CodexAdapter implements AgentAdapter {
       ...(goal ? { async pauseGoal(goalId: string) {
         if (goalId !== goal.id || !goalStarted || ending || cancelling || !await approval.checkLive())
           throw new Error('Codex Goal is unavailable')
-        if (goalProgress?.status !== 'paused') {
-          const receipt = await ready(rpc.sendRequest<{ goal?: unknown }>('thread/goal/set', {
-            threadId: sessionId, origin: 'user', status: 'paused',
-          }), 'thread/goal/set')
-          const progress = readCodexGoal(receipt?.goal, sessionId, goal.objective)
-          if (progress?.status !== 'paused') throw new Error('Codex did not confirm the Goal pause')
-          observeGoal(receipt.goal)
+        // Retry this one owner request locally. There need not be another
+        // device wake while Codex is waiting for the model.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (ending || cancelling || !await approval.checkLive()) return
+          try {
+            if (goalProgress?.status !== 'paused') {
+              const receipt = await untilReady(child, rpc.sendRequest<{ goal?: unknown }>('thread/goal/set', {
+                threadId: sessionId, origin: 'user', status: 'paused',
+              }), 'codex Goal pause', 5_000)
+              const progress = readCodexGoal(receipt?.goal, sessionId, goal.objective)
+              if (progress?.status !== 'paused') throw new Error('Codex did not confirm the Goal pause')
+              observeGoal(receipt.goal)
+            }
+            if (!activeTurn) { await finishGoal(); return }
+            const turn = Promise.withResolvers<void>()
+            const interrupt = { turnId: activeTurn, settle: turn.resolve }
+            pendingGoalInterrupt = interrupt
+            try {
+              await untilReady(child, Promise.all([
+                rpc.sendRequest('turn/interrupt', { threadId: sessionId, turnId: interrupt.turnId }), turn.promise,
+              ]), 'codex Goal interrupt', 5_000)
+            } finally { if (pendingGoalInterrupt === interrupt) pendingGoalInterrupt = undefined }
+            return
+          } catch (error) {
+            if (ending || cancelling || !await approval.checkLive()) return
+            if (attempt === 2) {
+              if (goalProgress?.status === 'paused') await finishGoal()
+              else await finish({ outcome: 'failed', error: 'Codex did not confirm the Goal pause', failureDetails: capture(error) })
+              return
+            }
+            await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)))
+          }
         }
-        if (!activeTurn) { await finishGoal(); return }
-        await ready(rpc.sendRequest('turn/interrupt', { threadId: sessionId, turnId: activeTurn }), 'turn/interrupt')
       } } : {}),
       async cancel() {
         // Revoking the gate tears down the owned proxy/CLI immediately. Mark

@@ -12,9 +12,11 @@ export async function requestThreadGoalPause(ownerId: string, workspaceId: strin
   const chain = await readRunChain(pool, ownerId, runId)
   if (!chain || chain.latestRunId !== runId) throw new ActionFailureError('runNotFound')
   const deviceId = await db.transaction(async tx => {
-    const [run] = await tx.select({ definition: agentRuns.agentDefinition, deviceId: agentRuns.deviceId, sessionId: agentRuns.sessionId })
+    const [run] = await tx.select({ definition: agentRuns.agentDefinition, deviceId: agentRuns.deviceId, sessionId: agentRuns.sessionId,
+      status: agentRuns.status, stopReason: agentRuns.stopReason, stopRequestedAt: agentRuns.stopRequestedAt,
+      liveClaim: sql<boolean>`${agentRuns.leaseExpiresAt} > now()` })
       .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
-        eq(agentRuns.status, 'running'), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt), sql`${agentRuns.leaseExpiresAt} > now()`))
+        isNull(agentRuns.deletedAt)))
       .limit(1).for('update')
     const goal = codexGoalBindingSchema.safeParse(run?.definition?.codexGoal)
     if (!run?.deviceId || !run.sessionId || run.definition?.harness !== 'codex' || !goal.success || goal.data.runId !== runId || goal.data.id !== goalId)
@@ -22,13 +24,18 @@ export async function requestThreadGoalPause(ownerId: string, workspaceId: strin
     const [row] = await tx.select({ data: runGoalProgress.data, pauseRequestedAt: runGoalProgress.pauseRequestedAt })
       .from(runGoalProgress).where(eq(runGoalProgress.runId, runId)).limit(1)
     const progress = codexGoalProgressSchema.safeParse(row?.data)
-    if (!progress.success || progress.data.sessionId !== run.sessionId || progress.data.goalId !== goalId ||
-      (progress.data.status !== 'active' && !(progress.data.status === 'paused' && row?.pauseRequestedAt)))
+    if (!progress.success || progress.data.sessionId !== run.sessionId || progress.data.goalId !== goalId)
+      throw new ActionFailureError('threadDeliveryUnavailable')
+    const requestedPause = progress.data.status === 'paused' && Boolean(row?.pauseRequestedAt)
+    if (requestedPause && run.status === 'stopped' && run.stopReason === 'goal_stopped') return null
+    if (run.status !== 'running' || !run.liveClaim || run.stopRequestedAt || (progress.data.status !== 'active' && !requestedPause))
       throw new ActionFailureError('threadDeliveryUnavailable')
     await tx.update(runGoalProgress).set({ pauseRequestedAt: sql`coalesce(${runGoalProgress.pauseRequestedAt}, now())` })
       .where(eq(runGoalProgress.runId, runId))
     return run.deviceId
   })
-  notifyDeviceWork(deviceId)
-  await runChanged(pool, runId)
+  if (deviceId) {
+    notifyDeviceWork(deviceId)
+    await runChanged(pool, runId)
+  }
 }

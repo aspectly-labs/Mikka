@@ -14,6 +14,8 @@ const record = entry => {
 
 let turn = 0
 let heldGoal
+let pauseFailures = Number(process.env.FAKE_CODEX_GOAL_PAUSE_FAILURES ?? 0)
+let interruptFailures = Number(process.env.FAKE_CODEX_GOAL_INTERRUPT_FAILURES ?? 0)
 const threadId = "codex-cmd-thread-1"
 const lines = createInterface({ input: process.stdin })
 lines.on("line", line => {
@@ -73,6 +75,10 @@ lines.on("line", line => {
   }
   if (method === "thread/goal/set") {
     if (params.status === 'paused' && heldGoal) {
+      if (pauseFailures > 0) {
+        pauseFailures--
+        return send({ id, error: { code: -32000, message: 'Fixture Goal pause refused' } })
+      }
       heldGoal = { ...heldGoal, status: 'paused' }
       send({ id, result: { goal: heldGoal } })
       send({ method: 'thread/goal/updated', params: { threadId, goal: heldGoal } })
@@ -104,6 +110,10 @@ lines.on("line", line => {
     return
   }
   if (method === 'turn/interrupt' && heldGoal?.status === 'paused' && params.turnId === 'goal-turn-1') {
+    if (interruptFailures > 0) {
+      interruptFailures--
+      return send({ id, error: { code: -32000, message: 'Fixture interruption refused' } })
+    }
     send({ id, result: {} })
     send({ method: 'turn/completed', params: { threadId, turn: { id: params.turnId, status: 'interrupted', error: null } } })
     return

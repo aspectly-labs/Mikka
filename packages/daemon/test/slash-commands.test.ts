@@ -574,7 +574,11 @@ it.each(['new', 'existing'] as const)("keeps an admitted Codex goal alive across
   }
 })
 
-it('pauses the native Goal before interrupting its turn and retains usage', async () => {
+it.each([
+  { pauseFailures: 0, interruptFailures: 0, paused: true },
+  { pauseFailures: 1, interruptFailures: 1, paused: true },
+  { pauseFailures: 3, interruptFailures: 0, paused: false },
+] as const)('settles the native Goal pause with $pauseFailures pause and $interruptFailures interrupt refusals', async ({ pauseFailures, interruptFailures, paused }) => {
   const binary = resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs')
   const stateDir = tempDir('mikka-codex-goal-pause-')
   const logFile = join(stateDir, 'received.jsonl')
@@ -583,7 +587,8 @@ it('pauses the native Goal before interrupting its turn and retains usage', asyn
   const goal = { id: 'f1e7993a-41b9-4d0f-90db-8644272aefd9', objective: 'Verify the scripted fixture', tokenBudget: 500 }
   const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
   const session = await adapter.start({ runId: 'pause-native-goal', cwd, prompt: goal.objective, codexGoal: goal,
-    env: { ...env, FAKE_CODEX_HOLD_GOAL: '1', FAKE_CODEX_LOG_FILE: logFile }, log: createLogger({ level: 'silent' }),
+    env: { ...env, FAKE_CODEX_HOLD_GOAL: '1', FAKE_CODEX_LOG_FILE: logFile, FAKE_CODEX_GOAL_PAUSE_FAILURES: String(pauseFailures),
+      FAKE_CODEX_GOAL_INTERRUPT_FAILURES: String(interruptFailures) }, log: createLogger({ level: 'silent' }),
     toolApproval: new ToolApprovalGate('pause-native-goal', { isLive: () => true }) })
   const events: AgentEvent[] = []
   for await (const event of session.events()) {
@@ -594,13 +599,21 @@ it('pauses the native Goal before interrupting its turn and retains usage', asyn
       await session.pauseGoal!(goal.id)
     }
   }
-  expect(events).toContainEqual(expect.objectContaining({ type: 'chunk', chunk: expect.objectContaining({
+  const pauseReceipt = expect.objectContaining({ type: 'chunk', chunk: expect.objectContaining({
     type: 'data-codex-goal', data: { goalId: goal.id, sessionId: session.sessionId, status: 'paused', tokensUsed: 12, timeUsedSeconds: 1 },
-  }) }))
-  expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_stopped' })
+  }) })
+  if (paused) {
+    expect(events).toContainEqual(pauseReceipt)
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_stopped' })
+  } else {
+    expect(events).not.toContainEqual(pauseReceipt)
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'failed', error: 'Codex did not confirm the Goal pause' })
+  }
   const requests = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   const stop = requests.filter(request => ['thread/goal/set', 'turn/interrupt'].includes(request.method))
   expect(stop.map(request => [request.method, request.params.status ?? request.params.turnId])).toEqual([
-    ['thread/goal/set', 'active'], ['thread/goal/set', 'paused'], ['turn/interrupt', 'goal-turn-1'],
+    ['thread/goal/set', 'active'],
+    ...Array.from({ length: pauseFailures + Number(paused) }, () => ['thread/goal/set', 'paused']),
+    ...Array.from({ length: paused ? interruptFailures + 1 : 0 }, () => ['turn/interrupt', 'goal-turn-1']),
   ])
 })

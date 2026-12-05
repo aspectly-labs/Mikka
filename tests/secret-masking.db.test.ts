@@ -254,6 +254,7 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
     const stopped = await runRequestScope(createRequestScope(request), () => complete(request, { params: Promise.resolve({ runId }) }))
     assert.equal(stopped.status, 204)
+    await requestThreadGoalPause(admin, ws.id, runId, goalId)
     assert.deepEqual(await commands(true), [])
     assert.deepEqual(await readThreadGoal(pool, admin, ws.id, [runId]), { ...goal, status: 'paused', usage: { tokensUsed: 12, timeUsedSeconds: 1 } })
   })
