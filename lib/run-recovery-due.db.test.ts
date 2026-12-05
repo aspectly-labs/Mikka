@@ -58,6 +58,10 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
       assert.equal(await due(), null)
       await pool.query("UPDATE thread_queued_messages SET status='delivering' WHERE \"rootRunId\"=$1", [id])
       assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
+      await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"='infinity' WHERE "rootRunId"=$1`, [id])
+      assert.equal(await due(), null)
+      await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=false WHERE id=$1', [id])
+      assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
       process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = '0'
       assert.equal(await due(), null)
     } finally {

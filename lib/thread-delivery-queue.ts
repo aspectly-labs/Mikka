@@ -283,9 +283,9 @@ export async function recoverGitHubThreadEvents(pool: Pool) {
     FROM thread_queued_messages q JOIN ${agentRuns} r ON r.id=q."runId" AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId"
     JOIN ${agentRuns} root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
     WHERE q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
-      AND (q.status='delivering' OR root."codexPlanEnabled" IS NOT TRUE)
+      AND (root."codexPlanEnabled" IS NOT TRUE OR (q.status='delivering' AND q."nextSystemAttemptAt" IS DISTINCT FROM 'infinity'::timestamptz))
       AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
-      AND coalesce(q."nextSystemAttemptAt",'-infinity')<=now()
+      AND (q."nextSystemAttemptAt"='infinity' OR coalesce(q."nextSystemAttemptAt",'-infinity')<=now())
     ORDER BY q."rootRunId" LIMIT 40`)
   for (const row of rows) {
     const chain = await readRunChain(pool, row.userId, row.rootRunId)
@@ -376,7 +376,9 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       if (error instanceof Error && error.message === 'threadSubmissionOutcomeUnconfirmed') return false
       if (claimed.systemEvent && !(error instanceof ActionFailureError)) throw error
       if (claimed.systemEvent && error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
-        await pool.query(`UPDATE thread_queued_messages SET status='queued',"claimRunId"=NULL,"claimMode"=NULL,"nextSystemAttemptAt"=NULL
+        // Keep the claim and its admission key. Another worker can be about
+        // to confirm this same claim after the owner deselects Plan.
+        await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"='infinity'
           WHERE id=$1 AND status='delivering' AND "claimRunId"=$2`, [claimed.id, claimed.claimRunId])
         return false
       }
