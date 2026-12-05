@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import {
   availableCommandsChunkDataSchema,
+  isThreadPlanCommand,
   mergeAvailableCommands,
   mikkaHostCommands,
   normalizeClaudeCommands,
@@ -20,10 +21,6 @@ import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
 
 type ThreadDatabase = Pool | PoolClient
-
-function isCodexPlan(command: AvailableCommand): boolean {
-  return command._meta.source === 'codex' && command.name === 'plan'
-}
 
 export interface ThreadRuntimeCommands {
   harness: 'claude_code' | 'codex' | 'mock'
@@ -81,7 +78,9 @@ export async function readThreadRuntimeCommands(
   const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
   const payload = await readLatestThreadCommandPayload(database, userId, runIds)
   const active = UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
-  const canPlan = harness === 'codex' && Boolean(meta.issueId && meta.repositoryAvailable) && !active && !meta.stopRequestedAt
+  const nativePlan = harness === 'codex' || (harness === 'claude_code' && payload?.harness === harness &&
+    payload.commands.some(command => command._meta.source === 'mikka' && isThreadPlanCommand(command)))
+  const canPlan = nativePlan && Boolean(meta.issueId && meta.repositoryAvailable) && !active && !meta.stopRequestedAt
   if (payload?.harness === harness) {
     return {
       harness,
@@ -136,7 +135,7 @@ export async function readThreadAvailableCommands(
   })
   return {
     harness: runtime.harness,
-    commands: mergeAvailableCommands(host, runtime.commands.filter(command => !isCodexPlan(command) || runtime.canPlan)),
+    commands: mergeAvailableCommands(host, runtime.commands.filter(command => !isThreadPlanCommand(command) || runtime.canPlan)),
     discovering: !runtime.discovered && runtime.active,
     terminalSlashCommands: runtime.terminalSlashCommands,
   }
@@ -151,7 +150,7 @@ export async function setThreadCodexPlanSelection(
 ) {
   const runtime = await readThreadRuntimeCommands(database, userId, runId)
   if (!runtime) throw new ActionFailureError('runNotFound')
-  if (enabled && (!runtime.canPlan || !runtime.commands.some(isCodexPlan))) {
+  if (enabled && (!runtime.canPlan || !runtime.commands.some(isThreadPlanCommand))) {
     throw new ActionFailureError('threadDeliveryUnavailable')
   }
   const { rowCount } = await drizzle(database).execute(
@@ -174,7 +173,7 @@ export async function prepareSelectedCodexPlan(
   task: string,
 ): Promise<import('@/lib/thread-continue').ThreadMessageControl> {
   const runtime = await readThreadRuntimeCommands(database, userId, runId)
-  if (!runtime?.canPlan || runtime.latestRunId !== runId || !runtime.commands.some(isCodexPlan)) {
+  if (!runtime?.canPlan || runtime.latestRunId !== runId || !runtime.commands.some(isThreadPlanCommand)) {
     throw new ActionFailureError('threadDeliveryUnavailable')
   }
   return { kind: 'plan', task }
@@ -399,6 +398,13 @@ export async function prepareThreadSlashMessage(
   let control: import('@/lib/thread-continue').ThreadMessageControl | undefined
   if (leadingSlash && runtime) {
     const cmdLower = leadingSlash.name.toLowerCase()
+    if (cmdLower === 'plan' && (runtime.harness === 'codex' || runtime.harness === 'claude_code' && runtime.commands.some(isThreadPlanCommand))) {
+      if (!leadingSlash.args) throw new ActionFailureError('planTaskRequired')
+      if (!runtime.canPlan || !runtime.commands.some(isThreadPlanCommand)) {
+        throw new ActionFailureError('threadDeliveryUnavailable')
+      }
+      return { kind: 'send', control: { kind: 'plan', task: leadingSlash.args }, runtime }
+    }
     if (runtime.harness === 'claude_code') {
       const blockedCheck = slashProtocol.isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands)
       if (blockedCheck.blocked) {
@@ -422,13 +428,7 @@ export async function prepareThreadSlashMessage(
         }
       }
     }
-    if (runtime.harness === 'codex' && cmdLower === 'plan') {
-      if (!leadingSlash.args) throw new ActionFailureError('planTaskRequired')
-      if (!runtime.commands.some(isCodexPlan) || !runtime.canPlan) {
-        throw new ActionFailureError('threadDeliveryUnavailable')
-      }
-      control = { kind: 'plan', task: leadingSlash.args }
-    } else if (cmdLower === 'compact') {
+    if (cmdLower === 'compact') {
       const instructions = leadingSlash.args.trim().slice(0, 4_000)
       control = { kind: 'compact', ...(instructions ? { instructions } : {}) }
     } else {

@@ -1196,7 +1196,9 @@ export class RunSupervisor {
     let entry = this.deps.journal.get(runId) as JournalEntry
     const { assignment } = entry
     const planTask = assignment.followUpControl?.kind === 'plan' ? assignment.followUpControl.task : undefined
-    if (planTask && assignment.harness !== 'codex') throw new Error('Plan Mode requires Codex')
+    if (planTask && assignment.harness !== 'codex' && assignment.harness !== 'claude_code') {
+      throw new Error('This harness does not support Plan mode')
+    }
     const canAskPlanQuestion = Boolean(planTask && assignment.factoryExecuteKind && (
       this.deps.startCredential
         ? assignment.subscriptionBinding && assignment.subscriptionContext

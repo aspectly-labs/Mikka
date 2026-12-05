@@ -91,10 +91,10 @@ test('live plan read', { skip: !dbUrl }, async t => {
     assert.deepEqual(prepared.kind === 'send' && prepared.control, { kind: 'plan', task: 'Verify the fixture' })
   })
 
-  await t.test('a Codex Plan selection follows only the owner’s original chain', async () => {
-    const codex = await seedAgent(pool, owner)
+  for (const [harness, source] of [['codex', 'codex'], ['claude_code', 'mikka']] as const) await t.test(`a ${harness} Plan selection follows only the owner’s original chain`, async () => {
+    const agentId = await seedAgent(pool, owner, harness)
     const issue = await seedIssue(pool, owner, workspace.id)
-    const scope = { userId: owner, agentId: codex, workspaceId: workspace.id, issueId: issue }
+    const scope = { userId: owner, agentId, workspaceId: workspace.id, issueId: issue }
     const root = await seedRun(pool, scope)
     const otherThread = await seedRun(pool, scope)
     const device = randomUUID(), repository = randomUUID()
@@ -102,8 +102,14 @@ test('live plan read', { skip: !dbUrl }, async t => {
     await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)',
       [repository, device, owner, '/tmp/plan-selection-fixture', 'https://github.com/mikka-e2e/core-loop'])
     await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [root, repository])
-    await insert(root, { type: 'data-available-commands', data: { harness: 'codex', commands: [
-      { name: 'plan', description: 'Plan the work', _meta: { source: 'codex' } },
+    if (harness === 'claude_code') {
+      await insert(root, { type: 'data-available-commands', data: { harness, commands: [
+        { name: 'plan', description: 'An installed skill', _meta: { source: 'skill' } },
+      ] } })
+      await assert.rejects(setThreadCodexPlanSelection(pool, owner, root, true), { code: 'threadDeliveryUnavailable' })
+    }
+    await insert(root, { type: 'data-available-commands', data: { harness, commands: [
+      { name: 'plan', description: 'Plan the work', _meta: { source } },
     ] } })
     assert.equal((await readRunChain(pool, owner, root))?.codexPlanEnabled, undefined)
     await assert.rejects(setThreadCodexPlanSelection(pool, teammate, root, true), { code: 'runNotFound' })

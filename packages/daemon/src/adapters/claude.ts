@@ -1,4 +1,6 @@
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
+import { runQuestion } from '@mikka/protocol/run'
+import { z } from 'zod'
 import { prepareMikkaMcpBridge } from '../agents/mikka-mcp-bridge'
 import type { AnonymousClaudeCandidate, FreshCandidate } from '../anonymous-claude-spare'
 import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
@@ -84,6 +86,7 @@ import {
 } from "../permissions"
 import {
   isBlockedClaudeCommand,
+  mergeAvailableCommands,
   normalizeClaudeCommands,
   normalizeCommandName,
   parseLeadingSlashCommand,
@@ -563,6 +566,41 @@ function claudePrewarmOptionsKey(options: SessionOptions) {
     mailbox: options.mailbox?.tools })
 }
 
+const planQuestions = z.object({
+  questions: z.array(z.object({
+    question: z.string().trim().min(1).max(4_000),
+    multiSelect: z.boolean(),
+    options: z.array(z.object({
+      label: z.string().trim().min(1).max(4_000),
+      description: z.string().trim().max(4_000),
+    })).min(2).max(4),
+  })).min(1).max(4),
+})
+
+function claudePlanQuestion(input: unknown) {
+  const parsed = planQuestions.safeParse(input)
+  if (!parsed.success) return undefined
+  const [first, ...others] = parsed.data.questions
+  const choices = (question: typeof first) => question.options.map(option =>
+    option.description ? `${option.label} — ${option.description}` : option.label,
+  ).join('\n')
+  const single = !others.length && !first.multiSelect
+  const result = runQuestion.safeParse({
+    questionId: randomUUID(),
+    kind: 'decision',
+    question: single ? first.question : parsed.data.questions.map(question => `${question.question}\n${choices(question)}`).join('\n\n'),
+    ...(single ? { context: choices(first), options: [...new Set(first.options.map(option => option.label))] } : {}),
+  })
+  return result.success ? result.data : undefined
+}
+
+const planCommand: AvailableCommand = {
+  name: 'plan',
+  description: 'Plan the work',
+  input: { hint: '<task>' },
+  _meta: { source: 'mikka' },
+}
+
 export class ClaudeAdapter implements AgentAdapter {
   readonly harness = "claude_code" as const
   readonly capabilities = { supportsInterject: true, supportsResume: true }
@@ -586,7 +624,7 @@ export class ClaudeAdapter implements AgentAdapter {
   startPrepared(options: StartOptions, binding: ClaudePrewarmBinding, control: ClaudePreparation, stop: () => Promise<void>): Promise<AgentSession> {
     if (!options.machineEnvironment || !this.options.spawnHosted ||
       (!this.options.subscriptionAuth && !isSubscriptionGatewayCredential(options.credential, 'anthropic')) ||
-      options.continueSession || options.requireSessionResume) throw Error('Claude preparation requires a fresh hosted subscription')
+      options.continueSession || options.requireSessionResume || options.planTask) throw Error('Claude preparation requires a fresh hosted subscription')
     return this.open(binding.sessionId, 'new', options.prompt, options, { binding, control, stop })
   }
 
@@ -609,6 +647,7 @@ export class ClaudeAdapter implements AgentAdapter {
   ): Promise<AgentSession> {
     const approval = requireRunToolApproval(options.runId, options.toolApproval)
     if (!await approval.checkLive()) { approval.revoke(); throw new Error('Run tool approval unavailable') }
+    const plan = Boolean(options.planTask)
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
     const externalAuth = this.options.subscriptionAuth
@@ -659,7 +698,7 @@ export class ClaudeAdapter implements AgentAdapter {
     if (externalAuth && options.credential) throw new Error(SUBSCRIPTION_ERROR)
     const credentialEnv = claudeCredentialEnv(options.credential)
     const providerDomain = credentialDomain(options.credential)
-    const computerMcp = this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
+    const computerMcp = plan ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
     const binary = this.options.binary ?? (this.options.spawnHosted ? undefined : await this.options.ensureBinary?.())
     const contextOptions = (preparing = false): RunContextOptions => ({
       harnessDomains: providerDomain ? [providerDomain] : undefined,
@@ -718,13 +757,13 @@ export class ClaudeAdapter implements AgentAdapter {
     let initSkills: string[] = []
     let availableCommands: AvailableCommand[] = normalizeClaudeCommands({})
     const emitAvailableCommands = (commands: AvailableCommand[]) => {
-      availableCommands = commands
+      availableCommands = mergeAvailableCommands([planCommand], commands)
       queue.chunk({
         type: "data-available-commands",
         id: "available-commands",
         data: {
           harness: "claude_code",
-          commands,
+          commands: availableCommands,
           ...(terminalSlashCommands.length ? { terminalSlashCommands } : {}),
         },
       })
@@ -828,28 +867,49 @@ export class ClaudeAdapter implements AgentAdapter {
           ...credentialEnv,
           ...(!options.machineEnvironment ? { HOME: nativeHome, CLAUDE_CONFIG_DIR: configDir } : {}),
         },
-        settingSources: options.machineEnvironment ? ["user", "project", "local"] : [],
+        settingSources: !plan && options.machineEnvironment ? ["user", "project", "local"] : [],
         settings: {
           ...claudeSettings(options.policy),
           ...(externalAuth ? { forceLoginMethod: "claudeai" as const } : {}),
           ...(options.serviceTier === "fast" ? { fastMode: true } : {}),
         },
-        mcpServers: {
+        mcpServers: plan ? {} : {
           ...(options.mailbox ? { mikka_mailbox: claudeMailboxServer(options.mailbox) } : {}),
           [MCP_SERVER_NAME]: preparedMikka?.server ?? { type: "stdio", ...context.mcpServer() },
           ...(computerMcp ? { [COMPUTER_MCP_SERVER_NAME]: { type: "stdio" as const, ...computerMcp } } : {}),
           ...claudeAppServers(options.apps),
         },
-        strictMcpConfig: !options.machineEnvironment,
+        strictMcpConfig: plan || !options.machineEnvironment,
         disallowedTools: claudeAppDeniedTools(options.apps),
         systemPrompt: {
           type: "preset" as const,
           preset: "claude_code" as const,
-          append: append,
+          append: plan ? `${append}\nUse the read-only tools to inspect the work and return your plan in the reply. Ask about a missing product decision using AskUserQuestion. Do not implement the plan in this turn.` : append,
         },
-        // Nothing is asked per tool (decision 2026-11-01-2335).
-        permissionMode: "bypassPermissions" as const,
-        allowDangerouslySkipPermissions: true,
+        ...(plan ? {
+          permissionMode: "plan" as const,
+          tools: ["Read", "Glob", "Grep", "AskUserQuestion"],
+          canUseTool: async (name: string, input: Record<string, unknown>) => {
+            const question = name === "AskUserQuestion" && !ending ? claudePlanQuestion(input) : undefined
+            if (!question || !await approval.checkLive() || approval.revoked || ending) {
+              return { behavior: "deny" as const, message: "This tool is unavailable in Plan mode." }
+            }
+            if (options.canAskPlanQuestion) {
+              void end({ outcome: "succeeded", stopReason: "asked_human", report: { question, openQuestions: [question.question] } })
+            } else {
+              const id = question.questionId
+              queue.chunk({ type: "text-start", id })
+              queue.chunk({ type: "text-delta", id, delta: [question.question, question.context].filter(Boolean).join("\n\n") })
+              queue.chunk({ type: "text-end", id })
+              void end({ outcome: "succeeded", stopReason: "plan_finished" })
+            }
+            return { behavior: "deny" as const, message: "The planning turn is waiting for an answer.", interrupt: true }
+          },
+        } : {
+          // Nothing is asked per tool (decision 2026-11-01-2335).
+          permissionMode: "bypassPermissions" as const,
+          allowDangerouslySkipPermissions: true,
+        }),
         ...(mode === "new" ? { sessionId } : { resume: sessionId }),
         ...(options.model ? { model: options.model } : {}),
         ...(options.effort ? { effort: options.effort } : {}),
@@ -961,7 +1021,7 @@ export class ClaudeAdapter implements AgentAdapter {
       void end(
         lastError
           ? { outcome: "failed", error: lastError, ...(quota ? { quota } : {}), ...(providerFailure ? { providerFailure } : {}) }
-          : { outcome: "succeeded" },
+          : { outcome: "succeeded", ...(plan ? { stopReason: "plan_finished" as const } : {}) },
       )
     }
     // The native text can hold the lease: only redacted copies reach the log,

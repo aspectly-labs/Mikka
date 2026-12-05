@@ -693,7 +693,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const planWorking = Boolean(row.userId === user.id && chain?.codexPlanEnabled && runIsActive(liveStatus))
   let replyAvailable = row.userId === user.id
   let planAvailable = false
-  let codexPlanSelectable = false
+  let planSelectable = false
   let retryAvailable = row.userId === user.id && (!!questionWake || liveStatus === 'failed')
   let threadRelation = thread.threadRelation ?? null
   // Independent checks (review/verify/monitor) and subagents are strictly read-only for humans (Alex, 2026-11-24, superseding R-10):
@@ -703,8 +703,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     const inheritedSubagent = !threadRelation && chain && chain.rootRunId !== row.id ? await isSubagentRoot(chain.rootRunId, user.id) : false
     if (inheritedSubagent) threadRelation = 'subagent'
     const nonInteractive = inheritedSubagent || isReadOnlyForHuman(target, row)
-    codexPlanSelectable = Boolean(row.issueId && target?.codexRepository && !nonInteractive)
-    planAvailable = codexPlanSelectable && !stopRequestedAt && !runIsActive(liveStatus)
+    planSelectable = Boolean(row.issueId && target?.planRepository && !nonInteractive)
+    planAvailable = planSelectable && !stopRequestedAt && !runIsActive(liveStatus)
     if (nonInteractive || (!runIsActive(liveStatus) && !target)) {
       replyAvailable = false
       retryAvailable = false
@@ -744,7 +744,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     ...(plan !== undefined ? { plan } : {}),
     ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
     planAvailable,
-    ...(row.userId === user.id && (codexPlanSelectable || chain?.codexPlanEnabled)
+    ...(row.userId === user.id && (planSelectable || chain?.codexPlanEnabled)
       ? { codexPlanEnabled: Boolean(chain?.codexPlanEnabled) } : {}),
     ...(promptOmitted ? { promptOmitted: true as const } : {}),
   }
@@ -809,18 +809,18 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   })
 }
 
-type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null; codexRepository: boolean }
+type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null; planRepository: boolean }
 
 /** Host binding check for human composer/write actions: independent checks and subagents are strictly read-only for humans (Alex, 2026-11-24). */
 async function readHumanControlTarget(runId: string, userId: string, issueId: string | null): Promise<HumanControlTarget | null> {
   const { rows: [target] } = await db.execute<HumanControlTarget>(sql`SELECT EXISTS (
     SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
     ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent,
-    (d.id IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness)='codex' AND
+    (d.id IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness) IN ('codex', 'claude_code') AND
       (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
         SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
         AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
-      ))) AS "codexRepository",
+      ))) AS "planRepository",
     r.kind FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
     LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
     WHERE r.id=${runId} AND r."userId"=${userId} AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`)

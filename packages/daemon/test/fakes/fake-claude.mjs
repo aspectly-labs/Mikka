@@ -36,7 +36,7 @@ if (flag("--resume")?.startsWith("gone-")) {
   process.stderr.write(`No conversation found with session ID: ${sessionId}\n`)
   process.exit(1)
 }
-const mcpServers = JSON.parse(flag("--mcp-config")).mcpServers
+const mcpServers = JSON.parse(flag("--mcp-config") ?? '{"mcpServers":{}}').mcpServers
 const mcp = mcpServers.mikka
 const sdkReplies = new Map()
 let sdkId = 0
@@ -112,6 +112,13 @@ lines.on("line", async (line) => {
     out({ ...progress, session_id: 'foreign-session' })
     out(progress)
     result()
+    return
+  }
+  if (message === 'PLAN_QUESTION_TEST') {
+    out({ type: "control_request", request_id: "plan-question", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion",
+      tool_use_id: "plan-question-tool", input: { questions: [{ question: "Which target should the plan use?", multiSelect: false,
+        options: [{ label: "Existing target", description: "Keep the current target" }, { label: "New target", description: "Use the alternate target" }],
+      }] } } })
     return
   }
   const captureApprovals = {

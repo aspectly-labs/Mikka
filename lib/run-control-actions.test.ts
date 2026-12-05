@@ -74,7 +74,7 @@ const database = {
     current.controlReads.push(params)
     return { rows: [{
       independentCheck: ['review', 'verify', 'monitor'].includes(current.factoryStages.get(live.id) ?? ''),
-      subagent: live.threadRelation === 'subagent', kind: live.kind, codexRepository: false,
+      subagent: live.threadRelation === 'subagent', kind: live.kind, planRepository: false,
     }] }
   },
   async transaction(callback: (tx: unknown) => Promise<void>) {
