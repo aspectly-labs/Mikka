@@ -43,6 +43,11 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
   // The owner's chain only: a teammate who can see a shared thread cannot run it.
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
+  if (systemEvent || (typeof source === 'object' && source.source === 'orchestrator')) {
+    const [run] = await db.select({ definition: agentRuns.agentDefinition }).from(agentRuns)
+      .where(and(eq(agentRuns.id, chain.latestRunId), eq(agentRuns.userId, userId))).limit(1)
+    if (run?.definition?.codexGoal) throw new ActionFailureError('threadDeliveryUnavailable')
+  }
   if (splitChatFiles(parsed.data.text).files.length) {
     const { validateChatFiles } = await import('@/lib/chat-attachments/store')
     const { ChatFileError } = await import('@/lib/chat-attachments/extract')
@@ -222,6 +227,7 @@ async function continueThread(userId: string, text: string, source: Source,
   peerAdmission?: AccountPeerMessageAdmission, systemEvent?: GitHubThreadEvent, codexGoal?: CodexGoal): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
   if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
+  const automatic = Boolean(systemEvent) || (typeof source === 'object' && source.source === 'orchestrator')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
     const messageSource: Parameters<typeof addRunMessage>[2] = peerAdmission ? { source: 'peer', admission: peerAdmission } : source
     if (modelChoice) throw new ActionFailureError('threadCannotContinue')
@@ -265,7 +271,8 @@ async function continueThread(userId: string, text: string, source: Source,
   }
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
-  if (systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled' || run.agentDefinition?.codexGoal))
+  if ((systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
+    (automatic && run.agentDefinition?.codexGoal))
     throw new ActionFailureError('threadDeliveryUnavailable')
   // A failed required-SID continuation belongs to its original Factory task.
   // Ordinary text must not cancel that task and create a fresh request epoch;
