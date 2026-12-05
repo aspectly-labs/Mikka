@@ -63,8 +63,8 @@ test("Bot pending selection reaches SQL before the cap and requires an admitted 
   await actingContext.run({ userId: "owner", tokenWorkspaceId: workspaceId }, () => questions.pending("owner", undefined, "user", botId));
   assert.equal(calls.length, 1);
   const [{ sql, values }] = calls;
-  assert.match(sql, /t\."botId"=\$5::uuid[\s\S]*ORDER BY[\s\S]*LIMIT 50/);
-  assert.match(sql, /b\."ownerId"=\$1 AND b\."workspaceId"=t\."workspaceId"/);
+  assert.match(sql, /b\.id=\$5::uuid[\s\S]*ORDER BY[\s\S]*LIMIT 50/);
+  assert.match(sql, /b\."ownerId"=t\."userId" AND b\."workspaceId"=t\."workspaceId"/);
   assert.deepEqual(values, ["owner", null, workspaceId, ["open", "waiting_user", "resuming", "blocked"], botId]);
 });
 

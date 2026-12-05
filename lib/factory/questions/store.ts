@@ -45,6 +45,18 @@ import {
 const pendingQuestionFilter = `q.status = ANY($4::text[])
   AND NOT (q.status IN ('open','waiting_user') AND q."expiresAt" IS NOT NULL AND q."expiresAt"<=clock_timestamp())`;
 
+// The old null Bot namespace can appear in the owner's registered default chat.
+// An origin with another recorded Bot or a different workspace never joins it.
+const pendingQuestionBotScope = (botParameter: "$4" | "$5") => `EXISTS (
+  SELECT 1 FROM bots b WHERE b.id=${botParameter}::uuid AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId"
+    AND (t."botId"=b.id OR (t."botId" IS NULL
+      AND EXISTS (SELECT 1 FROM coordinator_bots c WHERE c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId")
+      AND EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=q."originRunId" AND r."userId"=t."userId"
+        AND r."issueId"=t."issueId" AND r."workspaceId"=t."workspaceId" AND r."botId" IS NULL AND r.kind IS DISTINCT FROM 'group_chat'
+        AND r."agentDefinition"#>>'{executionIdentity,botId}' IS NULL
+        AND NOT EXISTS (SELECT 1 FROM computer_run_bindings cb WHERE cb."runId"=r.id
+          AND (cb."botId" IS DISTINCT FROM b.id OR cb."ownerId" IS DISTINCT FROM b."ownerId" OR cb."workspaceId" IS DISTINCT FROM b."workspaceId"))))))`;
+
 export interface FactoryQuestion {
   id: string;
   userId: string;
@@ -192,13 +204,17 @@ export function createFactoryQuestions(
     return ownedForTask(tx, userId, questionId, identity.taskId, lock);
   }
 
-  async function ownedForTask(tx: PoolClient, userId: string, questionId: string, taskId: string, lock: boolean, readScope: "bot" | "user" = "bot") {
+  async function ownedForTask(tx: PoolClient, userId: string, questionId: string, taskId: string, lock: boolean, readScope: "bot" | "user" = "bot", botScope?: { botId: string; workspaceId: string }) {
     const task = await ownedTask(tx, userId, taskId, lock, readScope);
     const { rows: [q] } = await tx.query<FactoryQuestion>(
-      lock
-        ? 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2 FOR UPDATE'
-        : 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2',
-      [questionId, userId],
+      botScope
+        ? `SELECT q.* FROM factory_questions q JOIN factory_tasks t ON t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId"
+            WHERE q.id=$1 AND q."userId"=$2 AND t."workspaceId"=$3 AND t."botId" IS NOT DISTINCT FROM $5::uuid
+              AND ${pendingQuestionBotScope("$4")}`
+        : lock
+          ? 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2 FOR UPDATE'
+          : 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2',
+      botScope ? [questionId, userId, botScope.workspaceId, botScope.botId, task.botId] : [questionId, userId],
     );
     if (!q || q.taskId !== task.id || q.issueId !== task.issueId) fail("factoryNotFound");
     return { task, q };
@@ -297,8 +313,8 @@ export function createFactoryQuestions(
       const actor = actingContext.getStore();
       const workspaceId = actor?.userId === userId ? actor.tokenWorkspaceId : undefined;
       if (botId && !workspaceId) fail("factoryNotFound");
-      const botFilter = botId ? `AND t."botId"=$5::uuid
-            AND EXISTS (SELECT 1 FROM bots b WHERE b.id=t."botId" AND b."ownerId"=$1 AND b."workspaceId"=t."workspaceId")` : "";
+      const botScope = botId && workspaceId ? { botId, workspaceId } : undefined;
+      const botFilter = botScope ? `AND ${pendingQuestionBotScope("$5")}` : "";
       const { rows } = await pool.query<{ id: string; taskId: string }>(
         `SELECT q.id, q."taskId" FROM factory_questions q
           JOIN factory_tasks t ON t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId"
@@ -316,8 +332,7 @@ export function createFactoryQuestions(
         try {
           result.push(
             await transaction(async (tx) => {
-              const { task, q } = await ownedForTask(tx, userId, row.id, row.taskId, false, readScope);
-              if (botId && (task.botId !== botId || task.workspaceId !== workspaceId)) fail("factoryNotFound");
+              const { task, q } = await ownedForTask(tx, userId, row.id, row.taskId, false, readScope, botScope);
               return currentView(tx, task, q, false);
             }),
           );
