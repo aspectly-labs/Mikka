@@ -1,3 +1,4 @@
+import { eveEventSubscriptionsEnabled } from '@/lib/eve/subscription-release'
 import { TASK_MCP_HEADER, TASK_MCP_TOOL_FILTER_HEADER, TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from '@mikka/protocol'
 import { withFactoryQuestionDeliveryContext } from '@/lib/factory/questions/continuation-delivery-context'
 import { deploymentSwitch } from '@/lib/deployment-switches'
@@ -15,7 +16,7 @@ import { readRepositorySettings } from '@/lib/device-repositories'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { runTestFixture } from '@/lib/run-test-fixture'
-import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER, type NativeBrokerContext } from '@mikka/protocol/subscription'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import { issuePolicySnapshot, policyDistributionContext } from '@/lib/agent-tool-approval/policy-distribution'
@@ -671,6 +672,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         name: repo.repoPath.split('/').filter(Boolean).pop() ?? repo.repoPath, remoteUrl: repo.remoteUrl,
         ...(settings?.setup ? { setup: runnableSetup(settings.setup) } : {}),
         ...(settings?.networkAllow ? { networkAllow: settings.networkAllow } : {}) }).data : undefined
+    const subscribesToPr = Boolean(mcp && current.botId && eveEventSubscriptionsEnabled() &&
+      request.headers.get(NATIVE_PR_SUBSCRIPTIONS_HEADER) === '1' && ['claude_code', 'codex'].includes(harness))
     return RouteResponse.json({
     ...(publication?.pushBranch ? { pushBranch: publication.pushBranch } : {}),
     acceptsModelObservations: true,
@@ -696,9 +699,9 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         // Released daemons only accept mikka/* in this optional field. They
         // still push a configured branch through the unchanged pushBranch
         // assignment and native publishRun, followed by server PR publication.
-        ...(publication?.pushBranch && !publication.defaultDraft && ['implement', 'fix'].includes(current.kind) && !assignmentPolicy.readOnly &&
+        ...(publication?.pushBranch && (!publication.defaultDraft || subscribesToPr) && ['implement', 'fix'].includes(current.kind) && !assignmentPolicy.readOnly &&
           (request.headers.get(CUSTOM_TASK_BRANCH_HEADER) === '1' || /^mikka\/[a-z0-9-]+-[1-9][0-9]*$/.test(publication.pushBranch))
-          ? { branch: publication.pushBranch } : {}) } } : {}),
+          ? { branch: publication.pushBranch, ...(subscribesToPr ? { subscribePr: true, draft: publication.defaultDraft } : {}) } : {}) } } : {}),
     ...(run.agentDefinition?.model ? {model:run.agentDefinition.model} : {}),
     ...(!run.agentDefinition?.modelDispatch?.pro && (run.agentDefinition?.modelDispatch?.effort ?? run.agentDefinition?.agentProfile?.effort ?? run.agentDefinition?.modelDispatch?.routing?.effort)
       ? { effort: run.agentDefinition?.modelDispatch?.effort ?? run.agentDefinition?.agentProfile?.effort ?? run.agentDefinition?.modelDispatch?.routing?.effort } : {}),

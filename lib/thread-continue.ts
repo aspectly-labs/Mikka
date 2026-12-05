@@ -11,9 +11,11 @@ import { ActionFailureError } from '@/lib/action-error'
 import { ACTION_ERROR_CODES, type ActionErrorCode } from '@/lib/action-result'
 import { addRunMessage, type AccountPeerMessageAdmission } from '@/lib/agent-runs'
 import { readRunChain } from '@/lib/run-chain'
+import { linkReplyVersionResult } from '@/lib/thread-reply-versions'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { runChanged } from '@/lib/live/panels'
+import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 
 type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
@@ -36,12 +38,14 @@ function assertPlanSelection(selection: PlanSelection | undefined) {
   if (selection?.expected !== undefined && selection.expected !== selection.enabled) throw new ActionFailureError('threadPlanChanged')
 }
 
-export async function sendThreadMessage(userId: string, runId: string, text: string, source: Source = 'user', requestId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl, expectedCodexPlan?: boolean): Promise<{ runId: string; continued: boolean }> {
+export async function sendThreadMessage(userId: string, runId: string, text: string, source: Source = 'user', requestId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl, expectedCodexPlan?: boolean, systemEvent?: GitHubThreadEvent): Promise<{ runId: string; continued: boolean }> {
   const parsed = z.object({ runId: z.uuid(), text: z.string().trim().min(1).max(10_000), requestId: z.uuid().optional(), modelChoice: threadModelChoice.optional() }).safeParse({ runId, text, requestId, modelChoice })
   if (!parsed.success) throw new ActionFailureError('messageRequired')
   // The owner's chain only: a teammate who can see a shared thread cannot run it.
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
+  if (chain.codexPlanEnabled && typeof source === 'object' && source.source === 'orchestrator')
+    throw new ActionFailureError('threadDeliveryUnavailable')
   const planSelection = (typeof source === 'object' && source.source === 'human') || (source === 'user' && delivery === 'version')
     ? { enabled: chain.codexPlanEnabled === true, expected: expectedCodexPlan } : undefined
   if (splitChatFiles(parsed.data.text).files.length) {
@@ -53,6 +57,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     try { await validateChatFiles(userId, { kind: 'thread', id: parsed.data.runId }, parsed.data.text) }
     catch (error) { if (error instanceof ChatFileError) throw new ActionFailureError('messageRequired', undefined, undefined, { cause: error }); throw error }
   }
+  if (systemEvent && (delivery !== 'afterRun' || source === 'user' || !requestId)) throw new ActionFailureError('threadDeliveryUnavailable')
   const active = UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.at(-1)?.status)
   if (delivery === 'queue' && requestId && !parsed.data.modelChoice && control?.kind !== 'plan') {
     const { queueThreadReply, readQueuedReplyReceipt } = await import('./thread-delivery-queue')
@@ -72,8 +77,8 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     if (!scope) throw new ActionFailureError('runNotFound')
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
-      requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan,
-      mode: UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.find(attempt => attempt.runId === chain.latestRunId)?.status) ? 'message' : 'continuation' },
+      requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan, systemEvent,
+      mode: !systemEvent && active ? 'message' : 'continuation' },
     sourceEventId => {
       // Resolve an exact prior receipt first; only new work checks the current turn.
       if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
@@ -81,9 +86,9 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
       // A queue intent that arrived after completion may continue its own
       // successful anchor only. A stopped or replaced turn cannot restart it.
       if (delivery === 'queue' && (chain.latestRunId !== parsed.data.runId || chain.attempts.at(-1)?.status !== 'succeeded')) throw new ActionFailureError('threadDeliveryUnavailable')
-      if (delivery === 'afterRun' && chain.attempts.at(-1)?.status !== 'succeeded') throw new ActionFailureError('threadDeliveryUnavailable')
+      if (delivery === 'afterRun' && !systemEvent && chain.attempts.at(-1)?.status !== 'succeeded') throw new ActionFailureError('threadDeliveryUnavailable')
       if ((delivery === 'steer' || delivery === 'interrupt') && (!active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('runNotActive')
-      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, delivery, parsed.data.modelChoice, control, undefined, planSelection)
+      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, delivery, parsed.data.modelChoice, control, undefined, planSelection, systemEvent)
     },
     !parsed.data.modelChoice && (!control || control.kind === 'client_composed') && typeof source === 'object' && source.source === 'human'
       ? (sourceEventId, previousRunId, receiptOnly) => recoverThreadQuestionAnswer(userId, previousRunId, parsed.data.text, source.sessionId, sourceEventId, scope, receiptOnly)
@@ -219,7 +224,7 @@ async function attachMessageControl(userId: string, runId: string, eventId: stri
 
 async function continueThread(userId: string, text: string, source: Source,
   chain: NonNullable<Awaited<ReturnType<typeof readRunChain>>>, sourceEventId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl,
-  peerAdmission?: AccountPeerMessageAdmission, planSelection?: PlanSelection): Promise<{ runId: string; continued: boolean }> {
+  peerAdmission?: AccountPeerMessageAdmission, planSelection?: PlanSelection, systemEvent?: GitHubThreadEvent): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
   if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
@@ -267,6 +272,7 @@ async function continueThread(userId: string, text: string, source: Source,
   assertPlanSelection(planSelection)
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
+  if (systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) throw new ActionFailureError('threadDeliveryUnavailable')
   // A failed required-SID continuation belongs to its original Factory task.
   // Ordinary text must not cancel that task and create a fresh request epoch;
   // only the explicit owner recovery path can resume its retained session.
@@ -294,20 +300,26 @@ async function continueThread(userId: string, text: string, source: Source,
   }
   const result = await dispatchToTask(userId, issueId, {
     note: control?.kind === 'plan' ? control.task : text,
-    requireContinuation: Boolean(modelChoice || control?.kind === 'plan'),
+    requireContinuation: Boolean(modelChoice || control?.kind === 'plan' || systemEvent),
     ...(isSideThread ? { sideRunId: run.id } : {}),
     ...(sourceEventId ? { expectedRunId: run.id } : {}),
     start: async (previous, note) => {
       if (previous?.id !== run.id) throw new ActionFailureError('threadReplaced')
       const resolvedNote = await withReferenceNote(userId, run.workspaceId, text, version?.executionNote ?? note, source)
       if (isSideThread) {
-        return queueNextSideRun(userId, run, previous, resolvedNote, sourceEventId, modelChoice, control)
+        return queueNextSideRun(userId, run, previous, resolvedNote, sourceEventId, modelChoice, control, Boolean(version))
       }
       // This is provenance for this already authorized thread action, not a
       // second Bot inbox message. Preserve the raw turn before adding the
       // execution-only continuation summary to its note.
       let request: { sourceEventId: string; botId: string | null } | undefined
-      if (source === 'user' || (typeof source === 'object' && source.source === 'human')) {
+      if (systemEvent) {
+        const { rows: [factory] } = await pool.query<{ sourceEventId: string; botId: string | null }>(`SELECT t."sourceEventId",t."botId"
+          FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
+          WHERE a."runId"=$1 AND t."userId"=$2 AND t."issueId"=$3 ORDER BY a.position DESC LIMIT 1`, [run.id, userId, issueId])
+        if (!factory) throw new ActionFailureError('threadDeliveryUnavailable')
+        request = factory
+      } else if (source === 'user' || (typeof source === 'object' && source.source === 'human')) {
         const { rows: [factory] } = await pool.query(`SELECT t."botId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 AND t."issueId"=$3 ORDER BY a.position DESC LIMIT 1`, [run.id, userId, issueId])
         const botId = factory ? factory.botId : run.botId
         const eventId = sourceEventId ?? crypto.randomUUID()
@@ -315,7 +327,7 @@ async function continueThread(userId: string, text: string, source: Source,
           [eventId, userId, botId, issueId, `thread-continuation:${eventId}`, JSON.stringify({ text, source: 'thread_continuation', previousRunId: run.id, postedToChat: true })])
         request = { sourceEventId: eventId, botId }
       }
-      return queueNextRun(userId, run, previous, resolvedNote, request, modelChoice, undefined, control)
+      return queueNextRun(userId, run, previous, resolvedNote, request, modelChoice, undefined, control, systemEvent ? sourceEventId : undefined)
     },
   })
   // A dispatch the person can act on (no machine, say) queued nothing.
@@ -358,6 +370,7 @@ async function queueNextSideRun(
   sourceEventId?: string,
   modelChoice?: ThreadModelChoice,
   control?: ThreadMessageControl,
+  isReplyVersion = false,
 ): Promise<{ runId: string }> {
   const issueId = run.issueId!
   const { threadRunModel, latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
@@ -420,6 +433,9 @@ async function queueNextSideRun(
           `UPDATE agent_runs SET "continuesRunId"=$2,"threadRelation"='side',"updatedAt"=now() WHERE id=$1 AND "userId"=$3`,
           [out.runId, run.id, userId],
         )
+        if (isReplyVersion && sourceEventId) {
+          await linkReplyVersionResult(client, { sourceEventId, admissionRunId: run.id, userId, resultRunId: out.runId, issueId })
+        }
         await client.query('COMMIT')
         return out
       } catch (error) {
@@ -540,6 +556,9 @@ async function queueNextSideRun(
       if (!inserted) throw new ActionFailureError('runNotFound')
       createdRunId = inserted.id
     }
+    if (isReplyVersion && sourceEventId) {
+      await linkReplyVersionResult(client, { sourceEventId, admissionRunId: run.id, userId, resultRunId: createdRunId, issueId })
+    }
     await client.query('COMMIT')
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {})
@@ -557,7 +576,8 @@ async function queueNextSideRun(
 
 /** The thread's next run, queued the way its last one was: on the bot's cloud computer, else on the same device. */
 /** `fork`: queue a new thread instead (#2936), keeping the run's place and model; its value names the request. */
-async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, previous: TaskThreadRun, note: string | undefined, request?: { sourceEventId: string; botId: string | null }, modelChoice?: ThreadModelChoice, fork?: string, control?: ThreadMessageControl) {
+async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, previous: TaskThreadRun, note: string | undefined, request?: { sourceEventId: string; botId: string | null }, modelChoice?: ThreadModelChoice, fork?: string, control?: ThreadMessageControl, systemEventId?: string) {
+  const eventId = systemEventId ?? request?.sourceEventId
   const issueId = run.issueId!
   const { threadRunModel, latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
   const prior = threadRunModel(run.agentDefinition) ?? await latestThreadRunModel(pool, userId, issueId, run.agentId)
@@ -586,7 +606,7 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     throw new ActionFailureError('executionAccountUnavailable')
   }
   const readOnly = previous.readOnly ? { readOnly: true } : {}
-  const turnSettings = request && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
+  const turnSettings = request && !systemEventId && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
   if (previous.cloud) {
     if (previous.harness !== 'codex' && previous.harness !== 'claude_code') throw new ActionFailureError('threadCannotContinue')
     // The last run's repository belongs to its dedicated task machine. The
@@ -598,11 +618,11 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
       // A person's continuation in an open thread is an app entry.
       origin: 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
-      ...runModel, ...(fork ? {} : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${request?.sourceEventId ?? crypto.randomUUID()}`)
+      ...runModel, ...(fork ? {} : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
-  return queueTaskRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...(control ? { followUpControl: control } : {}), ...runModel, ...turnSettings, ...(fork ? { requestKey: `fork:${run.id}:${fork}` } : { threadRunId: run.id }), ...(request ? { requestKey: `thread:${run.id}:${request.sourceEventId}` } : {}), ...readOnly }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+  return queueTaskRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...(control ? { followUpControl: control } : {}), ...runModel, ...turnSettings, ...(fork ? { requestKey: `fork:${run.id}:${fork}` } : { threadRunId: run.id }), ...(eventId ? { requestKey: `thread:${run.id}:${eventId}` } : {}), ...readOnly }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
 }
 
 /**

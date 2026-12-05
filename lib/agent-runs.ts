@@ -1,4 +1,5 @@
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import type { SystemEventData } from '@mikka/protocol/slash-commands'
 import { readCompactRunFailure, runFailureBrief, type CompactRunFailure } from './run-failure-projection'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
@@ -81,7 +82,7 @@ export interface RunDetail {
   decisionWarnings?: ProjectDecisionWarning[]
   run: RunView
   chunks: Record<string, unknown>[]
-  messages: { id: string; text: string; createdAt: Date; sourceRunId?: string | null; editable?: boolean; submissionId?: string | null }[]
+  messages: { id: string; text: string; createdAt: Date; sourceRunId?: string | null; editable?: boolean; submissionId?: string | null; systemEvent?: SystemEventData }[]
 }
 
 export const runViewColumns = {
@@ -487,7 +488,7 @@ export async function readRunMessages(userId: string, runIds: string[], options?
     submissionId: sql<string | null>`${coordinatorEvents.payload}#>>'{threadSubmission,requestId}'`,
     systemEvent: sql<unknown>`${coordinatorEvents.payload}->'threadSystemEvent'` })
     .from(runMessages).leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id),
-      eq(coordinatorEvents.userId, runMessages.userId), eq(coordinatorEvents.kind, 'user_message')))
+      eq(coordinatorEvents.userId, runMessages.userId), inArray(coordinatorEvents.kind, ['user_message', 'thread_system_event'])))
     .where(inArray(runMessages.runId, runIds))
   const rawRows = options?.limit === null
     ? await base.orderBy(asc(runMessages.createdAt), asc(runMessages.id))
@@ -633,7 +634,7 @@ export async function addRunMessage(
 export async function requestRunStop(userId: string, runId: string): Promise<{ stoppedRunIds: string[] }> {
   const parsed = z.uuid().safeParse(runId)
   if (!parsed.success) throw new ActionFailureError('runNotFound')
-  const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
+  const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId, botId: agentRuns.botId, issueId: agentRuns.issueId }).from(agentRuns)
     .where(and(eq(agentRuns.id, parsed.data), eq(agentRuns.userId, userId))).limit(1)
   if (!authorized?.workspaceId) throw new ActionFailureError('runNotFound')
   await requireTaskWorkspace(userId, authorized.workspaceId)
@@ -663,5 +664,12 @@ export async function requestRunStop(userId: string, runId: string): Promise<{ s
     }
   }
   if (!stoppedRunIds.length) throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
+  if (authorized.botId && authorized.issueId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
+    try {
+      await (await import('./eve/thread-pr-subscriptions')).stopThreadPullRequest({
+        id: parsed.data, userId, workspaceId: authorized.workspaceId, botId: authorized.botId, issueId: authorized.issueId,
+      })
+    } catch (error) { console.warn('Eve PR subscription cleanup failed', { cause: error instanceof Error ? error.name : 'unknown' }) }
+  }
   return { stoppedRunIds }
 }

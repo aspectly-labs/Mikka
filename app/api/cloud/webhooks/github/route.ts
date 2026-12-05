@@ -38,7 +38,11 @@ export const POST = defineRoute(
       database: pool,
       registration: async () => webhook!.registration,
       readBody: async () => webhook!.body,
-      dispatch: dispatchVerifiedGitHubWebhook,
+      async dispatch(event, rawBody, options) {
+        const { emitCloudGitHubEvent } = await import('@/lib/github/eve-cloud-webhook')
+        const eveSubscribed = options?.deliveryId ? await emitCloudGitHubEvent(event, rawBody, options.deliveryId) : false
+        return dispatchVerifiedGitHubWebhook(event, rawBody, { ...options, eveSubscribed })
+      },
       now: () => webhook!.verifiedAt,
     })
     try { return await receive(request) }

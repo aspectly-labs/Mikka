@@ -49,7 +49,7 @@ export async function wakePullRequestThreads(event: PullWakeEvent, deliveryKey: 
         () => sendThreadMessage(row.userId, receipt?.anchor ?? row.runId,
           receipt?.text ?? `${messages[event.preference]} ${row.url}`, { source: 'orchestrator' }, requestId)))
     } catch (error) {
-      if (!(error instanceof ActionFailureError && ['threadReplaced', 'runNotFound', 'workspaceAccessDenied'].includes(error.code))) throw error
+      if (!(error instanceof ActionFailureError && ['threadReplaced', 'runNotFound', 'workspaceAccessDenied', 'threadDeliveryUnavailable'].includes(error.code))) throw error
     }
   }
   return pending

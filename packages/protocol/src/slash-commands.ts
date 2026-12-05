@@ -36,7 +36,19 @@ export const availableCommandsChunkDataSchema = z.object({
 })
 export type AvailableCommandsChunkData = z.infer<typeof availableCommandsChunkDataSchema>
 
+export const githubThreadEventSchema = z.object({
+  kind: z.literal('github_event'),
+  id: z.string().min(1).max(256),
+  pullNumber: z.number().int().positive(),
+  pullUrl: z.url(),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/),
+  event: z.enum(['ci_completed', 'ci_failed', 'review', 'conflict', 'merged', 'closed']),
+  occurredAt: z.iso.datetime(),
+})
+export type GitHubThreadEvent = z.infer<typeof githubThreadEventSchema>
+
 export const systemEventDataSchema = z.discriminatedUnion('kind', [
+  githubThreadEventSchema,
   z.object({
     kind: z.literal('local_command_output'),
     text: z.string().max(50_000),

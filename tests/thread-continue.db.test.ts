@@ -115,6 +115,12 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(sendAsPlan(), { code: 'threadPlanChanged' })
     await assert.rejects(sendThreadMessage(owner.id, thread.runId, text, source, planIntent, undefined, undefined, undefined, false), { code: 'submissionConflict' })
     await assert.rejects(sendThreadMessage(owner.id, thread.runId, text, source, randomUUID(), undefined, undefined, undefined, false), { code: 'threadPlanChanged' })
+    const automatic = { source: 'orchestrator' as const }
+    const event = { kind: 'github_event' as const, id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
+      headSha: 'a'.repeat(40), event: 'ci_failed' as const, occurredAt: new Date().toISOString() }
+    await assert.rejects(sendThreadMessage(owner.id, thread.runId, 'PR checks need attention.', automatic, randomUUID()), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(sendThreadMessage(owner.id, thread.runId, 'PR checks need attention.', automatic, randomUUID(), 'afterRun',
+      undefined, undefined, undefined, event), { code: 'threadDeliveryUnavailable' })
     assert.equal((await readRunChain(pool, owner.id, thread.runId))?.attempts.length, 1)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE "userId"=$1 AND text=$2', [owner.id, text])).rows[0].n, 0)
   })
