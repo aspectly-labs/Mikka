@@ -71,8 +71,14 @@ mock.module(new URL('../agent-kit/service.ts', import.meta.url).href, { namedExp
 } })
 let searchBackend: 'openai' | undefined
 let goalTurnPersisted = false
+let goalExecutionClosed = false
 const settledGoals: unknown[] = []
 mock.module(new URL('./goal-store.ts', import.meta.url).href, { namedExports: {
+  async assertEveGoalCanExecute(currentScope: EveScope, binding: { sessionId: string; turnId: string }) {
+    assert.deepEqual(currentScope, scope)
+    assert.deepEqual(binding, { sessionId: 'fixture-session', turnId: 'turn_1' })
+    if (goalExecutionClosed) throw new Error('agentExecutionClosed')
+  },
   async eveGoalTurnAuthority(_db: unknown, currentScope: EveScope, binding: { sessionId: string; turnId: string }) {
     assert.deepEqual(currentScope, scope)
     assert.deepEqual(binding, { sessionId: 'fixture-session', turnId: 'turn_1' })
@@ -184,6 +190,7 @@ beforeEach(() => {
   planSource = false
   evaluation = null
   goalTurnPersisted = false
+  goalExecutionClosed = false
   settledGoals.length = 0
   runtime = { harness: 'ai_sdk', model: 'fixture-model' }
   definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', tools: ['web_search'] }
@@ -239,6 +246,21 @@ test('Goal settlement uses its persisted turn after native initialization fails 
     assert.deepEqual(settledGoals, [{
       sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', resultCallId: undefined, allowContinuation: true,
     }])
+  })
+})
+
+test('personal MCP rechecks the active Goal before a transport request after Pause', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    const base = context()
+    const ctx = { ...base, session: { ...base.session, turn: { id: 'turn_1' } } } as DynamicModelContext
+    await started({ data: { turnId: 'turn_1' } }, ctx)
+    turnRequest.update(request => ({ ...request, goal: { id: serverId, generation: 1, objective: 'Verify the transport' } }))
+    const connection = (await readConnections(ctx) as Record<string, {
+      headers: (context: typeof ctx) => Promise<Record<string, string>>
+    }>)[`mcp-${serverId}`]
+    assert.deepEqual(await connection.headers(ctx), {})
+    goalExecutionClosed = true
+    await assert.rejects(() => connection.headers(ctx), /agentExecutionClosed/)
   })
 })
 
