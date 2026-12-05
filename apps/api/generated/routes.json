@@ -70,6 +70,15 @@
       "sourceHash": "325d796cb6d556075e2c71c2a23f90802e6d08df9fcf878974e6fd334d58be49"
     },
     {
+      "path": "/mikka/api/agent-history/import",
+      "template": "/api/agent-history/import",
+      "source": "app/api/agent-history/import/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "abb54b62e082ac67131ff03c76fc7905ceaa4bb9486267d349f75d05c66be3cf"
+    },
+    {
       "path": "/mikka/api/agent/images",
       "template": "/api/agent/images",
       "source": "app/api/agent/images/route.ts",

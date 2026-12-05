@@ -44,6 +44,7 @@ test('an electron bridge reports every subsystem it exposes', () => {
     'device.pickRepo': true,
     'device.repoTools': false,
     'device.agentLogins': false,
+    'device.agentHistory': false,
     'quota.snapshot': true,
     'preview.scheme': true,
     'settings.local': true,
