@@ -2,6 +2,7 @@
 // Uses an ephemeral local WORKSPACE_SECRETS_KEY and flips MIKKA_BYO_E2B_KEY on for this process only.
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
@@ -231,6 +232,30 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     assert.equal(desktopActionSchemas['agents.pauseThreadGoal'].safeParse([{ issueId, runId, goalId, expectedOwnerId: admin, expectedWorkspaceId: ws.id }]).success, true)
     await assert.rejects(requestThreadGoalPause(admin, randomUUID(), issueId, runId, goalId), { code: 'issueNotFound' })
     await assert.rejects(requestThreadGoalPause(admin, ws.id, issueId, runId, randomUUID()), { code: 'threadDeliveryUnavailable' })
+    await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=clock_timestamp()+interval '2 seconds' WHERE id=$1`, [runId])
+    const locker = await pool.connect()
+    let pauseResult: Promise<unknown> | undefined
+    try {
+      await locker.query('BEGIN')
+      await locker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE', [runId])
+      const { rows: [{ pid }] } = await locker.query('SELECT pg_backend_pid() AS pid')
+      pauseResult = requestThreadGoalPause(admin, ws.id, issueId, runId, goalId).then(() => null, error => error)
+      let blockedBeforeExpiry = false
+      for (let attempt = 0; attempt < 100 && !blockedBeforeExpiry; attempt++) {
+        const { rows: [{ blocked }] } = await pool.query(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a, agent_runs r
+          WHERE r.id=$1 AND a.xact_start < r."leaseExpiresAt" AND $2=ANY(pg_blocking_pids(a.pid))) AS blocked`, [runId, pid])
+        blockedBeforeExpiry = blocked
+        if (!blocked) await delay(10)
+      }
+      assert.ok(blockedBeforeExpiry, 'Pause must start with a live lease and wait for the run lock')
+      await pool.query(`SELECT pg_sleep(greatest(0, extract(epoch FROM "leaseExpiresAt" - clock_timestamp()))) FROM agent_runs WHERE id=$1`, [runId])
+    } finally {
+      await locker.query('ROLLBACK')
+      locker.release()
+    }
+    assert.equal((await pauseResult as { code?: string } | null)?.code, 'threadDeliveryUnavailable')
+    assert.equal((await readThreadGoal(pool, admin, ws.id, [runId]))?.status, 'active')
+    await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()+interval '10 minutes' WHERE id=$1`, [runId])
     await requestThreadGoalPause(admin, ws.id, issueId, runId, goalId)
     assert.equal((await readThreadGoal(pool, admin, ws.id, [runId]))?.status, 'pausing')
     const siblingToken = `fixture-${randomUUID()}`
