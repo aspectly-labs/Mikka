@@ -292,7 +292,22 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       [resumed.runId, nativeSessionId])
     await pool.query('INSERT INTO run_goal_progress(run_id,seq,data) VALUES($1,1,$2)',
       [resumed.runId, { goalId: goal.id, sessionId: nativeSessionId, status: 'paused', ...pausedUsage }])
-    await assert.rejects(clear(resumed.runId, a.ws.id), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(clear(resumed.runId, a.ws.id), { code: 'issueNotFound' })
+    const { withTaskDispatchLock } = await import('../lib/task-dispatch-lock')
+    const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    const holdingTaskLock = withTaskDispatchLock(owner.id, owner.issueId, () => { locked.resolve(); return release.promise })
+    await locked.promise
+    const staleClear = assert.rejects(clear(), { code: 'issueNotFound' })
+    try {
+      await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [owner.ws.id, owner.id])
+      release.resolve()
+      await Promise.all([holdingTaskLock, staleClear])
+    } finally {
+      release.resolve()
+      await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [owner.ws.id, owner.id])
+    }
+    assert.deepEqual(await readThreadGoal(pool, owner.id, owner.ws.id, [resumed.runId]),
+      { ...goal, runId: resumed.runId, status: 'paused', usage: pausedUsage })
     assert.deepEqual(await clear(), { cleared: true })
     assert.deepEqual(await clear(), { cleared: true })
     assert.equal(await readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId, resumed.runId]), null)

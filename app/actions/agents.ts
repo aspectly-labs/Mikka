@@ -1200,7 +1200,7 @@ async function requireHumanGoalTarget(input: GoalActionTarget) {
   if (row.workspaceId !== input.expectedWorkspaceId || (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId)
     throw new ActionFailureError('workspaceAccessDenied')
   await assertHumanWritableThread(user.id, row)
-  return { runId: row.id, ownerId: user.id, workspaceId: row.workspaceId, issueId: row.issueId, sessionId: session.session.id }
+  return { runId: row.id, ownerId: user.id, workspaceId: row.workspaceId, issueId: row.issueId, sessionId: session.session.id, reader: session.user }
 }
 
 export async function resumeThreadGoal(input: GoalActionTarget & { requestId: string }) {
@@ -1219,7 +1219,7 @@ export async function clearThreadGoal(input: GoalActionTarget) {
   return runAction(async () => {
     const target = await requireHumanGoalTarget(input)
     const { clearThreadGoal } = await import('@/lib/thread-goal-clear')
-    return clearThreadGoal(target.ownerId, target.workspaceId, target.issueId, target.runId, input.goalId)
+    return clearThreadGoal(target.reader, target.workspaceId, target.issueId, target.runId, input.goalId)
   })
 }
 
