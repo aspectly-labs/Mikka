@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Pool, type PoolClient } from 'pg'
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
-import * as schema from './schema'
 import { mikkaDatabaseURL } from './config'
 import { deviceScopedPool, readUnderAuthority } from './device-scope'
 import { sampleClient } from './egress-sample'
@@ -22,19 +21,17 @@ function createPool(connectionString = defaultConnectionString, scope: 'default'
   return pool
 }
 
-function createDatabase(client: Pool) {
-  return drizzle(client, { schema })
-}
-
 const globalDb = globalThis as unknown as { mikkaPool?: Pool }
 const defaultPool = readEnv('VERCEL_ENV') === 'preview' ? createPool() : globalDb.mikkaPool ?? createPool()
 observePoolCommits(defaultPool)
 if (!isProductionEnv() && readEnv('VERCEL_ENV') !== 'preview') globalDb.mikkaPool = defaultPool
-const defaultDatabase = createDatabase(defaultPool)
+// Queries supply their tables directly. Passing a schema would construct unused
+// relational query builders every time a request binds a client.
+const defaultDatabase = drizzle(defaultPool)
 const requestDatabase = new AsyncLocalStorage<{ pool: Pool; db: typeof defaultDatabase }>()
 type Transaction = Parameters<Parameters<typeof defaultDatabase.transaction>[0]>[0]
 const heldClient = new AsyncLocalStorage<PoolClient>()
-const transactionDatabase = new AsyncLocalStorage<Transaction | NodePgDatabase<typeof schema>>()
+const transactionDatabase = new AsyncLocalStorage<Transaction | NodePgDatabase>()
 
 /** The actual request-routed pool identity, before per-statement authority wrappers. */
 export function currentDatabasePool(): Pool {
@@ -61,7 +58,7 @@ export const db = new Proxy(defaultDatabase, {
     // Ambient transactions already use the checked-out guarded connection.
     if (!transactionDatabase.getStore() && guarded !== base) {
       let scoped = scopedDatabases.get(guarded)
-      if (!scoped) { scoped = createDatabase(guarded); scopedDatabases.set(guarded, scoped) }
+      if (!scoped) { scoped = drizzle(guarded); scopedDatabases.set(guarded, scoped) }
       current = scoped
     }
     const value = Reflect.get(current, property, current)
@@ -76,7 +73,7 @@ export function withDatabaseTransaction<T>(transaction: Transaction, callback: (
 
 /** Reuse an already-open SQL transaction without acquiring another pool connection. */
 export function withDatabaseClient<T>(client: PoolClient, callback: () => T): T {
-  return heldClient.run(client, () => transactionDatabase.run(drizzle(client, { schema }), callback))
+  return heldClient.run(client, () => transactionDatabase.run(drizzle(client), callback))
 }
 
 /** A held client or an ambient transaction: this read may see its own uncommitted writes. */
@@ -97,7 +94,7 @@ export function readUnderDeviceAuthority<T>(select: string, params: readonly unk
 
 export function createRequestDatabaseScope(connectionString: string) {
   const requestPool = createPool(connectionString, 'request')
-  const requestDb = createDatabase(requestPool)
+  const requestDb = drizzle(requestPool)
   let closePromise: Promise<void> | undefined
 
   return {
