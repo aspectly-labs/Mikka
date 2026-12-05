@@ -124,6 +124,35 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('delete from "user" where id=$1', [outsider])
       }
     })
+    await t.test('GitHub event receipts retain their system metadata on both thread reads', async () => {
+      const { submitThreadOnce } = await import('../lib/thread-submission')
+      const { readRunMessages } = await import('../lib/agent-runs')
+      const event = { kind: 'github_event', id: 'check_suite:42', pullNumber: 7,
+        pullUrl: 'https://github.com/example/repository/pull/7', headSha: 'a'.repeat(40),
+        event: 'ci_completed', occurredAt: '2026-11-20T12:01:00.000Z' } as const
+      let receiptId: string | undefined
+      try {
+        await submitThreadOnce(pool, { userId: owner, requestId: randomUUID(), rootRunId: run, requestedRunId: run,
+          previousRunId: run, issueId: issue, botId: null, text: 'GitHub system event', systemEvent: event,
+          delivery: 'afterRun', mode: 'continuation' }, async id => {
+          receiptId = id
+          await pool.query(`INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
+            VALUES ($1,$2,$3,'GitHub system event','peer',-1,now())`, [id, run, owner])
+          return { runId: run, continued: true }
+        })
+        const history = await as(() => getIssueThread(issue, run, { kind: 'history' }))
+        const message = history.messages.find(item => item.id === receiptId)
+        assert.deepEqual(message?.systemEvent, event)
+        assert.equal(message?.editable, false)
+        const runMessages = await readRunMessages(owner, [run])
+        assert.deepEqual(runMessages.find(item => item.id === receiptId)?.systemEvent, event)
+      } finally {
+        if (receiptId) {
+          await pool.query('DELETE FROM run_messages WHERE id=$1', [receiptId])
+          await pool.query('DELETE FROM coordinator_events WHERE id=$1', [receiptId])
+        }
+      }
+    })
     await t.test('only the claiming device and current native session can change a live Composer model', async () => {
       const { issueDeviceToken, hashDeviceToken } = await import('../lib/device-link')
       const { CLIENT_VERSION_HEADER } = await import('@mikka/protocol/version')

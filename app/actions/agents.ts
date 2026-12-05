@@ -2,6 +2,7 @@
 
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
+import type { SystemEventData } from '@mikka/protocol/slash-commands'
 
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { desktopHumanSessionId } from '@/lib/desktop-rpc/session'
@@ -399,7 +400,7 @@ export interface IssueThreadDetail {
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
   chunks: { chunk: Record<string, unknown>; at: Date }[]
-  messages: { id: string; sourceRunId?:string|null; editable?:boolean; submissionId?: string; text: string; at: Date; author: string; image: string | null; mine: boolean; answer?: ThreadQuestionAnswer }[]
+  messages: { id: string; sourceRunId?:string|null; editable?:boolean; submissionId?: string; systemEvent?: SystemEventData; text: string; at: Date; author: string; image: string | null; mine: boolean; answer?: ThreadQuestionAnswer }[]
   /** Where `chunks` ends; passed back, the next read returns only later chunks. */
   chunkCursor: ThreadChunkCursor | null
   /** `chunks` holds only the chunks after the cursor that was passed: append them to the ones held. */
@@ -570,7 +571,8 @@ async function readThreadMessages(runIds: string[], viewerId: string, ownerUserI
       systemEvent: sql<unknown>`${coordinatorEvents.payload}->'threadSystemEvent'`,
       answer, text: runMessages.text, at: runMessages.createdAt, userId: runMessages.userId, name: users.name, email: users.email, image: users.image })
       .from(runMessages).leftJoin(users, eq(users.id, runMessages.userId))
-      .leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id), eq(coordinatorEvents.userId, runMessages.userId), eq(coordinatorEvents.kind, 'user_message')))
+      .leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id), eq(coordinatorEvents.userId, runMessages.userId),
+        inArray(coordinatorEvents.kind, ['user_message', 'thread_system_event'])))
       .where(ids ? and(inArray(runMessages.runId, runIds), inArray(runMessages.id, ids)) : inArray(runMessages.runId, runIds))
       .orderBy(asc(runMessages.createdAt), asc(runMessages.id))
   const masker = messages.some(message => message.answer) ? (await import('@/lib/factory/note-mask')).maskFactoryNote : undefined

@@ -5294,7 +5294,7 @@
       "tasks": "任务",
       "actions": "操作",
       "bots": "Bot",
-      "conversations": "Bot 线程",
+      "conversations": "Bot 聊天",
       "projects": "项目",
       "recent": "最近线程",
       "goTo": "前往"
@@ -5830,7 +5830,7 @@
     "formContent": "表单内容：",
     "illustratedCard": "图文卡片",
     "close": "关闭",
-    "agentConversationWorkspace": "Bot 线程工作区",
+    "agentConversationWorkspace": "Bot 聊天工作区",
     "contentSectionsWithoutReturningThemReceivedContent": " 段内容，却没有返回这些段落，因此无法显示。已收到的内容会保留。",
     "workspaceMenu": "工作区菜单",
     "enterAMessage": "输入消息…",
@@ -7887,7 +7887,7 @@
     "restartToUpdate": "重启以更新到 v{version}",
     "conversations": "线程",
     "startConversation": "新建线程",
-    "openBotChat": "打开 Bot 线程",
+    "openBotChat": "打开 Bot 聊天",
     "workspace": "工作区",
     "recent": "最近更新",
     "sidebarDescription": "显示移动端侧栏。",
@@ -11830,7 +11830,7 @@
     "retry": "重试",
     "title": "历史线程",
     "incomplete": "此历史回复未完成。",
-    "readOnly": "此线程仅供查看。请在 Bot 线程中继续工作。",
+    "readOnly": "此线程仅供查看。请在 Bot 聊天中继续工作。",
     "empty": "这条线程没有消息记录。",
     "loadError": "无法加载已保存的历史线程。"
   },
@@ -12332,6 +12332,14 @@
     "prWakeOnConflict": "这条 PR 有合并冲突。"
   },
   "ComposerCommands": {
+    "githubEvent": {
+      "ci_completed": "PR #{number} · CI 已完成",
+      "ci_failed": "PR #{number} · CI 失败",
+      "review": "PR #{number} · 收到评审",
+      "conflict": "PR #{number} · 存在合并冲突",
+      "merged": "PR #{number} · 已合并",
+      "closed": "PR #{number} · 已关闭"
+    },
     "placeholderHint": "输入 / 查看命令",
     "discovering": "正在发现命令…",
     "sectionMikka": "Mikka",

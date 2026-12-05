@@ -5,8 +5,11 @@ import { after, before, beforeEach, mock, test } from 'node:test'
 
 const secret = 'source-only-github-webhook-secret'
 const originalSecret = process.env.GITHUB_WEBHOOK_SECRET
+const originalSubscriptions = process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS
 const originalEdition = process.env.MIKKA_EDITION, originalBackend = process.env.MIKKA_CLOUD_BACKEND_URL
 mock.module(new URL('../../../../lib/github/app-config.ts', import.meta.url).href, { namedExports: { readGitHubAppConfig: async () => ({ webhookSecret: process.env.GITHUB_WEBHOOK_SECRET ?? null }) } })
+const deliverToEve = mock.fn(async (_request: Request, _path?: string) => new Response(null, { status: 202 }))
+mock.module(new URL('../../../../lib/eve-service-proxy.ts', import.meta.url).href, { namedExports: { proxyEveRequest: deliverToEve } })
 const callbacks: Array<() => Promise<void>> = []
 const refresh = mock.fn(async (_event: string, _payload: unknown) => {})
 const wakeSuite = mock.fn(async (_suite: unknown) => 1)
@@ -36,8 +39,11 @@ let POST: typeof import('./route')['POST']
 before(async () => { ({ POST } = await import('./route')) })
 beforeEach(() => {
   process.env.GITHUB_WEBHOOK_SECRET = secret
+  delete process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS
   process.env.MIKKA_EDITION = 'community'
   delete process.env.MIKKA_CLOUD_BACKEND_URL
+  deliverToEve.mock.resetCalls()
+  deliverToEve.mock.mockImplementation(async () => new Response(null, { status: 202 }))
   callbacks.length = 0
   refresh.mock.resetCalls()
   refresh.mock.mockImplementation(async () => {})
@@ -52,6 +58,8 @@ beforeEach(() => {
 })
 after(() => {
   hooks.deregister()
+  if (originalSubscriptions === undefined) delete process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS
+  else process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = originalSubscriptions
   if (originalSecret === undefined) delete process.env.GITHUB_WEBHOOK_SECRET
   else process.env.GITHUB_WEBHOOK_SECRET = originalSecret
   if (originalEdition === undefined) delete process.env.MIKKA_EDITION
@@ -80,6 +88,30 @@ test('a delivery an automation can run on is queued before the ACK, keyed by its
   assert.equal((await POST(rawRequest('pull_request', body, undefined, 'abc-124'))).status, 503, 'GitHub retries the delivery')
   assert.equal((await POST(request('pull_request', { ...opened, sender: { login: 'bot', type: 'Bot' } }))).status !== 503, true, 'a bot’s delivery never reaches the store')
   assert.equal(fireAutomations.mock.callCount(), 2)
+})
+
+test('a signed check delivery is forwarded to Eve without the legacy Agent wakes', async () => {
+  process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = '1'
+  const body = JSON.stringify({
+    action: 'completed', installation: { id: 7 }, repository: { id: 8, full_name: 'o/r' },
+    check_suite: { id: 9, status: 'completed', conclusion: 'failure', head_sha: 'a'.repeat(40), pull_requests: [{ number: 42 }] },
+  })
+  const incoming = rawRequest('check_suite', body, undefined, 'eve-ci-delivery')
+  incoming.headers.set('cookie', 'private=example')
+  assert.ok((await POST(incoming)).ok)
+  assert.equal(deliverToEve.mock.callCount(), 1)
+  const [forwarded, path] = deliverToEve.mock.calls[0]!.arguments
+  assert.equal(path, '/eve/v1/github')
+  assert.equal(await forwarded.text(), body)
+  assert.equal(forwarded.headers.get('x-github-delivery'), 'eve-ci-delivery')
+  assert.equal(forwarded.headers.get('x-hub-signature-256'), incoming.headers.get('x-hub-signature-256'))
+  assert.equal(forwarded.headers.has('cookie'), false)
+  assert.equal(wakeSuite.mock.callCount(), 0)
+  assert.equal(wakePull.mock.callCount(), 0)
+  assert.equal(fireAutomations.mock.callCount(), 1, 'user-configured automation remains available')
+  deliverToEve.mock.mockImplementation(async () => new Response(null, { status: 503 }))
+  assert.equal((await POST(rawRequest('check_suite', body, undefined, 'eve-ci-retry'))).status, 503)
+  assert.equal(wakeSuite.mock.callCount(), 0, 'a delivery failure does not switch to a second wake path')
 })
 
 test('route import and signed no-op actions never load heavy modules or schedule background work', async () => {

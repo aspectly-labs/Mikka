@@ -140,7 +140,7 @@ export async function withRunGitCredentials<T>(
 
 /** Verify the exact already-pushed commit. Never create a commit or push after CI. */
 export async function agentPublishedReceipt(input: {
-  runId: string; repoPath: string; worktree: string; tree: string; github: RunGitHub; privateDir: string; hosted?: boolean; env?: NodeJS.ProcessEnv; githubEnvironment?: Record<string, string>; signal?: AbortSignal
+  runId: string; repoPath: string; worktree: string; tree: string; github: RunGitHub; privateDir: string; hosted?: boolean; env?: NodeJS.ProcessEnv; githubEnvironment?: Record<string, string>; signal?: AbortSignal; awaitingCi?: boolean
 }): Promise<RunPublish> {
   input.signal?.throwIfAborted()
   // The cloud CLI committed in this exact working directory. Local runs keep
@@ -176,15 +176,17 @@ export async function agentPublishedReceipt(input: {
       // removing its private credential helper, including when one fails.
       const [pr, checks] = await Promise.allSettled([
         gh(['pr', 'view', branch, '--repo', input.github.repository, '--json', 'headRefOid,body']).then(result => JSON.parse(result.stdout)),
-        gh(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `repository=${repository}`, '-f', `commit=${commit}`]).then(result => JSON.parse(result.stdout)),
+        input.awaitingCi ? Promise.resolve(null) : gh(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `repository=${repository}`, '-f', `commit=${commit}`]).then(result => JSON.parse(result.stdout)),
       ])
       if (pr.status === 'rejected' || checks.status === 'rejected') throw new Error('GitHub receipt lookup failed')
       if (pr.value.headRefOid !== commit || typeof pr.value.body !== 'string' || !pr.value.body.trimEnd().endsWith(`<!-- mikka-issue:${input.github.issueId} -->`)) throw new Error('Unbound pull request')
-      const checked = checks.value.data?.repository?.object
-      if (checked?.oid !== commit || checked.statusCheckRollup?.state !== 'SUCCESS') throw new Error('Incomplete CI')
+      if (!input.awaitingCi) {
+        const checked = checks.value.data?.repository?.object
+        if (checked?.oid !== commit || checked.statusCheckRollup?.state !== 'SUCCESS') throw new Error('Incomplete CI')
+      }
     } catch (error) {
       input.signal?.throwIfAborted()
-      throw Object.assign(new Error('The task pull request and successful CI must match the submitted commit'), { cause: error })
+      throw Object.assign(new Error(input.awaitingCi ? 'The task pull request must match the submitted commit' : 'The task pull request and successful CI must match the submitted commit'), { cause: error })
     }
     input.signal?.throwIfAborted()
     return { branch, commit, pushed: true, remote: 'origin' }

@@ -1,7 +1,7 @@
 # Parallel-first engineering with Medium Docker Cloud Sandboxes
 
 - Date: 2026-11-28
-- **Status:** Accepted
+- **Status:** Superseded in part by [fresh Medium sandbox for new tasks](2026-12-05-0346-fresh-medium-sandbox-for-new-tasks.md)
 - Source: Alex, 2026-11-28, request to update the engineering rules for multiple parallel Medium sandboxes during #3484.
 - Extends: [Medium-first engineering sandbox sizing](2026-11-28-2021-docker-engineering-medium-default.md); the starting tier and existing constraints remain in force.
 - Rule: [Engineering Handbook — Local-first development discipline](../../engineering/HANDBOOK.md#local-first-development-discipline), [Development workflow — Parallel work and stalls](../../dev-workflow.md#9-parallel-work-and-stalls).

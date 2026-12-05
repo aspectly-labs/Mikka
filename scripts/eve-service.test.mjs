@@ -15,7 +15,10 @@ const parentWatch = EVE_PARENT_WATCH_IMPORT
 
 /** Alive, not a zombie: `kill(pid, 0)` reports a reparented orphan as alive. */
 function isRunning(pid) {
-  try { process.kill(pid, 0); return true } catch { return false }
+  try { process.kill(pid, 0) } catch { return false }
+  // Containers may leave terminated orphans as zombies instead of reaping them.
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
+  return state.error ? true : state.status === 0 && !state.stdout.trimStart().startsWith('Z')
 }
 
 /** A process stops in milliseconds, but not synchronously with the signal that
@@ -41,7 +44,7 @@ for (const development of [false,true]) test(`self-hosted ${development?'develop
   const directory=join(root,development?'apps/eve':'eve')
   await mkdir(join(directory, 'server'), { recursive: true })
   await writeFile(join(directory, 'server/index.mjs'), 'export default {}')
-  await writeFile(join(directory, 'mikka-eve-build.json'), JSON.stringify({ version: 1, eve: '1.3.0', revision: 'a'.repeat(40), ...(!development ? { world: '@workflow/world-postgres' } : {}) }))
+  await writeFile(join(directory, 'mikka-eve-build.json'), JSON.stringify({ version: 1, eve: '1.9.0', revision: 'a'.repeat(40), ...(!development ? { world: '@workflow/world-postgres' } : {}) }))
   const data = join(root, 'data')
   const env = { MIKKA_DATA_DIR: data, WORKFLOW_TARGET_WORLD: 'local', WORKFLOW_LOCAL_DATA_DIR: '/data/workflow', WORKFLOW_LOCAL_BASE_URL: 'https://main.test',
     NITRO_SSL_CERT: 'installation-certificate', NITRO_SSL_KEY: 'installation-tls-key', NITRO_UNIX_SOCKET: '/run/mikka/frontend.sock' }
@@ -99,7 +102,7 @@ test('startup preserves an existing session directory instead of replacing its d
   await mkdir(join(root, 'eve/.eve/.workflow-data'), { recursive: true })
   await writeFile(join(root, 'eve/.eve/.workflow-data/history'), 'recorded-session')
   await writeFile(join(root, 'eve/server/index.mjs'), 'export default {}')
-  await writeFile(join(root, 'eve/mikka-eve-build.json'), JSON.stringify({ version: 1, eve: '1.3.0', revision: 'a'.repeat(40) }))
+  await writeFile(join(root, 'eve/mikka-eve-build.json'), JSON.stringify({ version: 1, eve: '1.9.0', revision: 'a'.repeat(40) }))
   await assert.rejects(startEveService({ root, env: {}, allocatePort: async () => 43127,
     spawnProcess: () => { throw new Error('MUST_NOT_SPAWN') } }), /EVE_SERVICE_STORAGE_MISMATCH/)
   assert.equal(await readFile(join(root, 'eve/.eve/.workflow-data/history'), 'utf8'), 'recorded-session')
