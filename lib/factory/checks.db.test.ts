@@ -588,14 +588,15 @@ test(
         const { runId } = await start(routed.task);
         const goalId = randomUUID();
         const def = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'Verify the fixture', parent: null, executionId: null });
-        const goalRun = { id: runId, agentDefinition: { ...def, codexGoalId: goalId } };
+        const goalRun = { id: runId, agentDefinition: { ...def, codexGoal: { id: goalId, runId } } };
         const goalStatus = result.state === 'succeeded' ? 'complete' : 'budgetLimited';
         const receiptDb = drizzle(db);
         assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), false);
         await db.query(`INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1,$2,1,$3)`,
           [randomUUID(), runId, { type: 'data-codex-goal', data: { goalId, status: goalStatus, tokensUsed: 500, timeUsedSeconds: 17 } }]);
         assert.equal(await hasGoalCompletionReceipt(receiptDb, { id: runId, agentDefinition: def }, result.stopReason), false);
-        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoalId: randomUUID() } }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { id: randomUUID(), runId } } }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { id: goalId, runId: randomUUID() } } }, result.stopReason), false);
         assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), true);
         await db.query(`UPDATE agent_runs SET status=$3,"stopReason"=$4,"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
           [runId, `goal-${runId}`, result.state, result.stopReason]);

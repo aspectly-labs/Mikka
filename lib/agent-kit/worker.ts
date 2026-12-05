@@ -81,7 +81,7 @@ export interface WorkerDefinitionSnapshot {
   /** Optional control directive for a continuation run's followUp (compact, allowed slash command, or literal client_composed, #3333). */
   followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']
   /** Host-admitted Goal generation for this exact run. */
-  codexGoalId?: string
+  codexGoal?: { id: string; runId: string }
   /** Optional preferred cloud machine size chosen for this thread's next run via /machine (#3333). */
   preferredMachineSize?: import('../cloud-computer/machine-pricing').MachineSize
   /** Copied only from the host's authorized parent execution; legacy workers gain nothing. */
