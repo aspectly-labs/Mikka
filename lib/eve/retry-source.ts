@@ -1,5 +1,6 @@
 import {z} from 'zod'
-import { and, desc, eq, exists, sql } from 'drizzle-orm'
+import { and, desc, eq, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { coordinatorEvents, coordinatorMessages } from '../db/schema'
 import type {EveScope} from './scope'
 
@@ -16,12 +17,7 @@ export async function latestEveRetryPosition(scope:EveScope) {
     .orderBy(desc(coordinatorMessages.position)).limit(1).as('latest_user_message')
   const sessionId = sql<string>`retry_turn.session_id`
   const turnId = sql<string>`retry_turn.turn_id`
-  const failedReply = db.select({ id: coordinatorMessages.id }).from(coordinatorMessages).where(and(
-    mine,
-    sql`${coordinatorMessages.message}->>'role' = 'assistant'`,
-    sql`${coordinatorMessages.message}->>'mikkaStreamId' = 'eve:' || ${sessionId} || ':' || ${turnId}`,
-    sql`${coordinatorMessages.message} ? 'mikkaFailure'`,
-  ))
+  const reply = alias(coordinatorMessages, 'failed_retry_reply')
   const [row] = await db.select({ position: latest.position, sessionId, turnId }).from(latest)
     .innerJoin(coordinatorEvents, and(
       eq(coordinatorEvents.userId, scope.ownerId), eq(coordinatorEvents.botId, scope.botId), eq(coordinatorEvents.kind, 'user_message'),
@@ -31,7 +27,14 @@ export async function latestEveRetryPosition(scope:EveScope) {
     .innerJoin(sql`eve_sessions AS retry_session`, sql`retry_session.session_id = ${sessionId}
       AND retry_session.owner_id = ${scope.ownerId} AND retry_session.bot_id = ${scope.botId}
       AND retry_session.workspace_id = ${scope.workspaceId} AND retry_session.surface = ${scope.surface}`)
-    .where(and(sql`${latest.message} ? 'mikkaFailure'`, sql`NOT ${latest.message} ? 'mikkaRetried'`, exists(failedReply)))
+    .innerJoin(reply, and(
+      eq(reply.userId, scope.ownerId), eq(reply.botId, scope.botId),
+      sql`${reply.message}->>'role' = 'assistant'`,
+      sql`${reply.message}->>'mikkaStreamId' = 'eve:' || ${sessionId} || ':' || ${turnId}`,
+      sql`${reply.message} ? 'mikkaFailure'`,
+    ))
+    .where(and(sql`${latest.message} ? 'mikkaFailure'`, sql`NOT ${latest.message} ? 'mikkaRetried'`))
+    .orderBy(desc(reply.position)).limit(1)
   return row
 }
 

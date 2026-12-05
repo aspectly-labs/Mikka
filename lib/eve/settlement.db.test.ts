@@ -484,7 +484,7 @@ test('host settlement receipts preserve product publication across native RPC re
       await finishEveTurn(scope,{sessionId,turnId:'turn_retry',outcome:'failed',messages:projectEveTurn(view,sessionId,'turn_retry','failed')})
       const position=Number((await pool.query('SELECT position FROM coordinator_messages WHERE "userId"=$1 AND message#>>\'{mikkaUserEvent,id}\'=$2',[ownerId,first.eventId])).rows[0].position)
       const source=await loadEveRetrySource(scope,position);assert.ok(source)
-      assert.deepEqual(await latestEveRetryPosition(scope),{position,session_id:sessionId,turn_id:'turn_retry'})
+      assert.deepEqual(await latestEveRetryPosition(scope),{position,sessionId,turnId:'turn_retry'})
       assert.equal(await latestEveRetryPosition({...scope,workspaceId:randomUUID()}),undefined)
       const sent:Array<ReturnType<typeof eveRetrySubmission>>=[]
       const services:import('./retry').EveRetryServices={async open(actual,headers){
