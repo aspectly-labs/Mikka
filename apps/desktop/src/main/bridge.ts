@@ -34,6 +34,7 @@ export interface BridgeOptions {
   agentLogins?(): Promise<import('@mikka/protocol/bridge').AgentLogins>
   agentHistory?(): Promise<import('@mikka/protocol/bridge').AgentHistoryEntry[]>
   importAgentHistory?(sourceId: unknown): Promise<import('@mikka/protocol/bridge').AgentHistoryImportResult>
+  previewHtml(html: unknown): string
   localAccount(): Promise<LocalDeviceAccount>
   localOwner(): Promise<Pick<LocalDeviceAccount, 'ownerId'>>
   quota(): Promise<QuotaSnapshotReport>
@@ -109,6 +110,7 @@ export function registerBridge(options: BridgeOptions, sshInstaller?: SshInstall
   handle(IPC.deviceAgentLogins, () => options.agentLogins?.() ?? { claudeCode: { login: 'unknown', plan: null }, codex: { login: 'unknown', plan: null } })
   handle(IPC.deviceAgentHistory, () => options.agentHistory?.() ?? [])
   handle(IPC.deviceImportAgentHistory, sourceId => options.importAgentHistory?.(sourceId) ?? { status: 'not_found' })
+  handle(IPC.previewHtml, html => options.previewHtml(html))
   handle(IPC.quotaGet, () => options.quota())
   handle(IPC.notificationsShow, notification => options.notifications.show(notification))
   handle(IPC.notificationsSetBadge, count => options.notifications.setBadge(count))

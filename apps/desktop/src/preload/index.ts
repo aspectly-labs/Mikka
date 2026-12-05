@@ -118,6 +118,9 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     quota: {
       get: () => ipcRenderer.invoke(IPC.quotaGet),
     },
+    preview: {
+      html: (html: unknown) => ipcRenderer.invoke(IPC.previewHtml, html),
+    },
     appSettings: {
       read: () => ipcRenderer.invoke(IPC.appSettingsRead),
       write: (patch: unknown) => ipcRenderer.invoke(IPC.appSettingsWrite, patch),
