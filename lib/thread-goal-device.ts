@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm'
 import { isDeviceOnline, type DeviceSessionState } from '@mikka/protocol/device'
 import type { HarnessInfo } from '@mikka/protocol/harness'
+import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import { db } from '@/lib/db'
 import { devices } from '@/lib/db/schema'
 
@@ -12,6 +13,14 @@ export function acceptsCodexGoal(device: (DeviceSessionState & { harnesses: Harn
 export function acceptsClaudeGoal(device: (DeviceSessionState & { harnesses: HarnessInfo[] }) | undefined) {
   return Boolean(device && isDeviceOnline(device) && device.harnesses.some(harness =>
     harness.harness === 'claude_code' && harness.installed && harness.claudeGoal))
+}
+
+type GoalModelIdentity = Pick<WorkerDefinitionSnapshot, 'model' | 'apiKey' | 'credits' | 'subscription'>
+
+export function matchesClaudeGoalModel(original: GoalModelIdentity | null | undefined, current: GoalModelIdentity | null | undefined) {
+  return Boolean(original && current && !original.subscription && !current.subscription && original.model === current.model &&
+    original.apiKey?.keyId === current.apiKey?.keyId && original.apiKey?.model === current.apiKey?.model &&
+    original.credits?.model === current.credits?.model)
 }
 
 export async function readGoalDevice(ownerId: string, deviceId: string) {

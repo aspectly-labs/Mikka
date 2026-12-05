@@ -45,7 +45,7 @@ function fixture() {
     publication: {pushBranch:'synthetic-claim-branch',policy:defaultRunPolicy()},
     checkpoint: null as RunCheckpoint | null,
     strictRecovery: false,
-    lost: undefined as {deviceId:string;sessionId:string;agentId:string;baseBranch?:string|null;agentDefinition?:{harness?:'codex'|'claude_code';followUpControl?:{kind:'slash';name:string;args?:string}}|null}|undefined,
+    lost: undefined as {deviceId:string;sessionId:string;agentId:string;baseBranch?:string|null;agentDefinition?:{harness?:'codex'|'claude_code';model?:string;apiKey?:{keyId:string;model:string};followUpControl?:{kind:'slash';name:string;args?:string}}|null}|undefined,
     historicalReplyVersion:false,
     preparation:[] as string[],
     modelAdmissionCalls:[] as {scope:{workspaceId:string;ownerId:string};model:string}[],
@@ -253,19 +253,22 @@ test('a Goal continuation requires its original native session across device and
 
 test('Claude Goal claims only against its original device and frozen session', async () => {
   const control = { kind: 'slash', name: 'goal', args: 'Verify the fixture' } as const
-  for (const scenario of ['continue', 'old-report', 'old-client', 'changed-base', 'moved', 'lost-control'] as const) {
+  for (const scenario of ['continue', 'old-report', 'old-client', 'changed-base', 'changed-key', 'changed-model', 'moved', 'lost-control'] as const) {
     const probe = fixture()
     probe.claudeGoalCapability = scenario !== 'old-client'
     probe.device.harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true,
       ...(scenario !== 'old-report' ? { claudeGoal: true } : {}) }]
     probe.agent.harness = 'claude_code'
     Object.assign(probe.run, { continuesRunId: 'parent',
-      agentDefinition: { harness: 'claude_code', pinnedDeviceId: 'device',
+      agentDefinition: { harness: 'claude_code', pinnedDeviceId: 'device', model: 'fixture-model',
+        ...(scenario === 'changed-key' ? { apiKey: { keyId: 'new-key', model: 'fixture-model' } } : {}),
         ...(scenario !== 'lost-control' ? { followUpControl: control } : {}) } })
     probe.lost = {
       deviceId: scenario === 'moved' ? 'old-device' : 'device', sessionId: 'claude-native-original',
       agentId: 'agent', baseBranch: scenario === 'changed-base' ? 'older-base' : probe.run.baseBranch,
-      agentDefinition: { harness: 'claude_code', ...(scenario === 'lost-control' ? { followUpControl: control } : {}) },
+      agentDefinition: { harness: 'claude_code', model: scenario === 'changed-model' ? 'old-model' : 'fixture-model',
+        ...(scenario === 'changed-key' ? { apiKey: { keyId: 'original-key', model: 'fixture-model' } } : {}),
+        ...(scenario === 'lost-control' ? { followUpControl: control } : {}) },
     }
     if (scenario === 'lost-control') probe.run.retryOf = 'parent'
     const upgrade = scenario === 'old-client' || scenario === 'old-report'

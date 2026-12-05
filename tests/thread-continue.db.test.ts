@@ -876,6 +876,14 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const stale = { ...edit, requestId: randomUUID(), expectedCodexPlan: true }
     await assert.rejects(createReplyVersion(appPool,owner.id,run,stale), { code: 'threadPlanChanged' })
     assert.deepEqual(await readReplyVersions(appPool,owner.id,run), [])
+    const { rows: [original] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [run])
+    const goal = { ...original.agentDefinition, harness: 'claude_code', followUpControl: { kind: 'slash', name: 'goal', args: 'clear' } }
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [run, JSON.stringify(goal)])
+    await assert.rejects(createReplyVersion(appPool, owner.id, run, edit), { code: 'threadCannotContinue' })
+    await assert.rejects(createReplyVersion(appPool, owner.id, run,
+      { operation: 'rerun', anchorRunId: run, anchorKey: 'answer1', requestId: randomUUID() }), { code: 'threadCannotContinue' })
+    assert.deepEqual(await readReplyVersions(appPool, owner.id, run), [])
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [run, JSON.stringify(original.agentDefinition)])
     const edited=await createReplyVersion(appPool,owner.id,run,edit)
     assert.notEqual(edited.runId,run)
     await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=true WHERE id=$1',[run])

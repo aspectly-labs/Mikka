@@ -479,7 +479,7 @@ export class RunSupervisor {
     const discardable = group.every((e) => {
       if (!isTerminalRunState(e.state)) return false
       if (e.assignment.runId === cancelledRunId) return true
-      if (e.waitingQuestionId) return false
+      if (e.waitingQuestionId || (e.sessionId && isClaudeGoalControl(e.assignment.harness, e.assignment.followUpControl))) return false
       // A verified hand-in is under review; its work is published.
       if (e.state === "succeeded") return false
       if (e.assignment.preserveQuestionWorktree && e.stopReason === "blocked") return false

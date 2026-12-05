@@ -168,6 +168,17 @@ it.each(['missing worktree', 'managed credential'] as const)(
   },
 )
 
+it('keeps a stopped Claude Goal worktree available for native status and resume', async () => {
+  const f = await fixture()
+  const assignment: RunAssignment = { ...f.assignment, harness: 'claude_code',
+    followUpControl: { kind: 'slash', name: 'goal', args: 'Verify the fixture' } }
+  f.deps.journal.put({ assignment, state: 'cancelled', stopReason: 'cancelled', sessionId: 'native-original',
+    worktree: f.deps.worktrees.pathFor(assignment.runId), lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+  const discard = vi.spyOn(f.deps.worktrees, 'discardIfEmpty').mockResolvedValue(true)
+  expect(await f.supervisor.discardIfEmpty(assignment.runId)).toBe(false)
+  expect(discard).not.toHaveBeenCalled()
+})
+
 it.each(['repository', 'mailbox'] as const)('overlaps the enabled mailbox with clone and joins both when %s finishes first', async first => {
   const f = await fixture()
   f.supervisor.start(f.assignment)

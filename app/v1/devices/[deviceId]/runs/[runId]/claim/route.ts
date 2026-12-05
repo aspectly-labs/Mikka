@@ -19,7 +19,7 @@ import { runTestFixture } from '@/lib/run-test-fixture'
 import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
 import { codexGoalBindingSchema } from '@mikka/protocol/run'
 import { isClaudeGoalControl } from '@mikka/protocol/slash-commands'
-import { acceptsClaudeGoal } from '@/lib/thread-goal-device'
+import { acceptsClaudeGoal, matchesClaudeGoalModel } from '@/lib/thread-goal-device'
 import { SUBSCRIPTION_GATEWAY_HEADER, type NativeBrokerContext } from '@mikka/protocol/subscription'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import { issuePolicySnapshot, policyDistributionContext } from '@/lib/agent-tool-approval/policy-distribution'
@@ -198,7 +198,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     if (failed.length) { await runListChanged(db, runId); await runChanged(db, runId); await afterRunEnded(caller.userId, runId) }
     return RouteResponse.json({ error, code: 'runInvalid' }, { status: 409 })
   }
-  if (claudeGoal && (!resumeSessionId || definition?.pinnedDeviceId !== deviceId || definition.subscription ||
+  if (claudeGoal && (!resumeSessionId || definition?.pinnedDeviceId !== deviceId || !matchesClaudeGoalModel(earlier?.agentDefinition, definition) ||
     run.questionContinuation || run.retryOf || definition.readOnly || (run.kind !== 'implement' && run.kind !== 'fix'))) return rejectClaudeGoal()
   const startup = startupRepositories(projectEnvironment, repo.repoPath)
   if ((startup.length || freshEnvironmentCheckout) && request.headers.get(ENVIRONMENT_REPOSITORIES_HEADER) !== '1')
@@ -784,7 +784,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     const currentClaudeGoal = isClaudeGoalControl(current.agentDefinition?.harness, currentControl)
     if (currentClaudeGoal !== claudeGoal || (claudeGoal && (!currentClaudeGoal || currentControl.name !== frozenControl.name ||
       currentControl.args !== frozenControl.args || current.continuesRunId !== run.continuesRunId ||
-      current.retryOf || current.questionContinuation || current.agentDefinition?.subscription ||
+      current.retryOf || current.questionContinuation || !matchesClaudeGoalModel(earlier?.agentDefinition, current.agentDefinition) ||
       current.agentDefinition?.pinnedDeviceId !== deviceId || current.agentDefinition?.readOnly || current.kind !== run.kind ||
       current.sessionId && current.sessionId !== resumeSessionId))) return refuse('requeue')
     const currentEnvironment = current.agentDefinition?.projectExecution?.environment
