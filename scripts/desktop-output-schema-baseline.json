@@ -1,11 +1,18 @@
 {
-  "unfrozenCount": 429,
+  "unfrozenCount": 422,
   "frozenActions": [
     "agents.stopRun",
+    "artifacts.getArtifact",
     "artifacts.getArtifactText",
+    "artifacts.listArtifacts",
+    "artifacts.listRunArtifacts",
+    "artifacts.listTaskArtifacts",
     "desktop.accounts",
+    "desktop.bootstrap",
     "desktop.session",
-    "issues.getDispatchedTaskReceipt"
+    "issues.getDispatchedTaskReceipt",
+    "projects.listWorkspaceProjects",
+    "workspace.switchWorkspace"
   ],
   "unfrozenActions": [
     "account.changePassword",
@@ -89,10 +96,6 @@
     "agents.syncThreadPullMerges",
     "app-policy.getAppPolicy",
     "app-policy.updateAppPolicy",
-    "artifacts.getArtifact",
-    "artifacts.listArtifacts",
-    "artifacts.listRunArtifacts",
-    "artifacts.listTaskArtifacts",
     "artifacts.saveArtifactVersion",
     "artifacts.shareArtifact",
     "artifacts.stopSharingArtifact",
@@ -180,7 +183,6 @@
     "coordinator.syncCoordinatorChat",
     "coordinator.welcomeCoordinator",
     "desktop-notifications.chooseDesktopNotifications",
-    "desktop.bootstrap",
     "desktop.readBatch",
     "desktop.workspaceLink",
     "devices.deleteRepository",
@@ -320,7 +322,6 @@
     "projects.getProjectLifecycleImpact",
     "projects.listProjectEvents",
     "projects.listProjects",
-    "projects.listWorkspaceProjects",
     "projects.moveIssueToProject",
     "projects.restoreProject",
     "projects.saveProject",
@@ -435,7 +436,6 @@
     "workspace.createWorkspace",
     "workspace.createWorkspaceInvitation",
     "workspace.revokeWorkspaceInvitation",
-    "workspace.switchWorkspace",
     "workspace.updateWorkspaceMember"
   ]
 }
