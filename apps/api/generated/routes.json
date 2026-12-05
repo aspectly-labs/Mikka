@@ -556,7 +556,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "30655d81334caae811100a410a1f48a2b8addedf3df3318e5831d46e7187df25"
+      "sourceHash": "3557344599d7b31f50cfebd1cc813bf89794b20ccd86ce2978df074c1e1cbd72"
     },
     {
       "path": "/mikka/api/connections/[id]/models",
@@ -1925,7 +1925,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "90473772d365ae703d4393fb9be1fc1da7b3aa1f65fbb6bd36c0d277afc7d697"
+      "sourceHash": "e2dd4314ed9bdf9063f778b1eac0a7d72b27fd289349e9d31c1d8240f7e6573b"
     },
     {
       "path": "/mikka/api/mcp",
@@ -4385,7 +4385,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "d8f6e2840e43a39717b5027fc2c6bc1c078255765966fe0add0584a486b0eb3a"
+      "sourceHash": "54018ba1f7d0047f26748d139d16b32730e1a02d67938bad74e4fd740548896b"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/github-token",
