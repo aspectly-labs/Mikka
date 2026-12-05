@@ -7,8 +7,8 @@ import { basename, dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { openDeviceGateway, runDeviceGateway, type DeviceGatewaySocket } from '../../packages/daemon/src/device-gateway.ts'
 import type { ServerLink } from '../../packages/daemon/src/server-link.ts'
-import { anonymousClaudeHintSchema } from '../../packages/protocol/src/claude-startup.ts'
-import { anonymousCodexHintSchema } from '../../packages/protocol/src/codex-startup.ts'
+import { anonymousClaudeHintSchema } from '@mikka/protocol/claude-startup'
+import { anonymousCodexHintSchema } from '@mikka/protocol/codex-startup'
 
 // Only the daemon workspace is installed in the exact template checkout.
 // Resolve its declared dependency instead of requiring root dev dependencies.

@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@mikka/eve-cloudflare-world": "workspace:*",
+    "@mikka/protocol": "workspace:*",
     "@workflow/world-postgres": "5.4.1",
     "eve": "1.9.0"
   }

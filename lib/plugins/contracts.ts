@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { webUrlSchema } from '@/lib/search/url-schema'
-import { mcpEnvironmentSchema, mcpHeadersSchema, taskMcpServerSchema } from '../../packages/protocol/src/task-mcp'
+import { mcpEnvironmentSchema, mcpHeadersSchema, taskMcpServerSchema } from '@mikka/protocol/task-mcp'
 
 export class PluginError extends Error {
   constructor(readonly code: string, readonly status = 503, options?: { cause?: unknown }) { super(code, options) }

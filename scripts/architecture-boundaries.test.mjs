@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { analyzeArchitectureBoundaries, auditArchitectureBoundaries, importSpecifiers, resolvePackageExport } from './architecture-boundaries.mjs'
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'mikka-architecture-boundaries-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  const write = (file, source) => {
+    mkdirSync(dirname(join(root, file)), { recursive: true })
+    writeFileSync(join(root, file), source)
+  }
+  write('package.json', JSON.stringify({ name: 'root-app', private: true, dependencies: { '@test/shared': 'workspace:*' } }))
+  write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    exports: { '.': './src/index.ts', './public': './src/public.ts' },
+  }))
+  write('packages/shared/src/index.ts', "export { sharedValue } from './public'\n")
+  write('packages/shared/src/public.ts', 'export const sharedValue = 1\n')
+  write('packages/consumer/package.json', JSON.stringify({
+    name: '@test/consumer', private: true,
+    dependencies: { '@test/shared': 'workspace:*' },
+  }))
+  write('packages/consumer/src/index.ts', "import { sharedValue } from '@test/shared/public'\nexport const consumerValue = sharedValue\n")
+  return { root, write }
+}
+
+test('the current repository architecture boundary ledger has zero new violations and zero stale entries', () => {
+  const result = auditArchitectureBoundaries()
+  assert.deepEqual(result.findings, [])
+  assert.deepEqual(result.stale, [])
+})
+
+test('static imports, re-exports, dynamic imports and require calls are all parsed', () => {
+  const found = importSpecifiers('x.ts', `
+import a from './a'
+export { b } from './b'
+const c = await import('./c')
+const d = require('./d')
+`)
+  assert.deepEqual(found.map(item => [item.spec, item.kind]), [
+    ['./a', 'import'], ['./b', 'export'], ['./c', 'dynamic-import'], ['./d', 'require'],
+  ])
+})
+
+test('a legal exported package import with a declared workspace dependency passes', t => {
+  const f = fixture(t)
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.deepEqual(result.findings, [])
+  assert.deepEqual(result.stale, [])
+})
+
+test('a package import must be declared by the importing package manifest', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/package.json', JSON.stringify({ name: '@test/consumer', private: true }))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/missing-workspace-dependency' && finding.package === '@test/shared'))
+})
+
+test('a package import cannot bypass or miss the owning package exports map', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/index.ts', "import { hidden } from '@test/shared/internal'\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/undeclared-package-export' && finding.spec === '@test/shared/internal'))
+})
+
+test('relative and alias imports cannot bypass package public interfaces, and the ratchet is shrink-only', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/index.ts', "import { sharedValue } from '../../shared/src/public'\nexport * from '@/packages/shared/src/public'\n")
+  const analysis = analyzeArchitectureBoundaries(f.root)
+  assert.equal(analysis.relative.length, 2)
+  const first = analysis.relative[0]
+  const baseline = {
+    relativePackageBoundary: [{ file: first.file, importer: first.importer, target: first.target, spec: first.spec, access: first.access, count: 1 }],
+    forbiddenDependencyDirection: [], cyclicPackageEdges: [],
+  }
+  const result = auditArchitectureBoundaries(f.root, baseline)
+  assert.equal(result.findings.filter(finding => finding.rule === 'architecture/relative-package-boundary').length, 1)
+  assert.equal(result.stale.length, 0)
+  f.write('packages/consumer/src/index.ts', 'export const clean = true\n')
+  const stale = auditArchitectureBoundaries(f.root, baseline)
+  assert.ok(stale.stale.some(line => line.includes('stale relative-package boundary baseline entry')))
+})
+
+test('shared packages cannot reverse-depend on root application implementation', t => {
+  const f = fixture(t)
+  f.write('lib/root-implementation.ts', 'export const rootValue = 1\n')
+  f.write('packages/shared/src/public.ts', "import { rootValue } from '../../../lib/root-implementation'\nexport const sharedValue = rootValue\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === '<root>'))
+})
+
+test('browser application source cannot import Node server builtins', t => {
+  const f = fixture(t)
+  f.write('apps/frontend/package.json', JSON.stringify({ name: '@test/web', private: true }))
+  f.write('apps/frontend/src/index.ts', "import { readFileSync } from 'node:fs'\nexport const read = readFileSync\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/server-code-in-browser-package'))
+})
+
+test('package dependency cycles are rejected even when each import uses package exports', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    dependencies: { '@test/consumer': 'workspace:*' },
+    exports: { '.': './src/index.ts', './public': './src/public.ts' },
+  }))
+  f.write('packages/consumer/package.json', JSON.stringify({
+    name: '@test/consumer', private: true,
+    dependencies: { '@test/shared': 'workspace:*' },
+    exports: { '.': './src/index.ts' },
+  }))
+  f.write('packages/shared/src/public.ts', "import { consumerValue } from '@test/consumer'\nexport const sharedValue = consumerValue\n")
+  const analysis = analyzeArchitectureBoundaries(f.root)
+  assert.ok(analysis.cyclicEdges.some(edge => edge.importer === 'packages/shared' && edge.target === 'packages/consumer'))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/package-cycle'))
+})
+
+test('wildcard and conditional package exports resolve to existing files', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    exports: { './features/*': { types: './src/features/*.ts', default: './src/features/*.js' } },
+  }))
+  f.write('packages/shared/src/features/one.ts', 'export const one = 1\n')
+  f.write('packages/shared/src/features/one.js', 'export const one = 1\n')
+  const pkg = analyzeArchitectureBoundaries(f.root).packages.find(candidate => candidate.name === '@test/shared')
+  assert.equal(resolvePackageExport(pkg, '@test/shared/features/one').targetPath, 'packages/shared/src/features/one.js')
+})
+
+
+test('a conditional export must have a runtime target for value imports even when types exist', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    exports: { './feature': { types: './src/feature.d.ts', import: './src/feature.js' } },
+  }))
+  f.write('packages/shared/src/feature.d.ts', 'export declare const feature: number\n')
+  f.write('packages/consumer/src/index.ts', "import { feature } from '@test/shared/feature'\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/undeclared-package-export' && finding.spec === '@test/shared/feature'))
+
+  f.write('packages/consumer/src/index.ts', "import type { feature } from '@test/shared/feature'\n")
+  const typeOnly = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.equal(typeOnly.findings.filter(finding => finding.rule === 'architecture/undeclared-package-export').length, 0)
+})
+
+test('manifestless Cloudflare worker deployment units have enforced boundaries', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/wrangler.jsonc', '{ "name": "worker", "main": "index.mjs" }\n')
+  f.write('cloudflare/worker/index.mjs', 'export default {}\n')
+  f.write('lib/use-worker.ts', "import worker from '../cloudflare/worker/index.mjs'\nexport const use = worker\n")
+  const analysis = analyzeArchitectureBoundaries(f.root)
+  assert.ok(analysis.relative.some(item => item.target === 'cloudflare/worker'))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.target === 'cloudflare/worker'))
+})
+
+
+test('unmanifested application implementation is still a reverse dependency for deployment units', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/wrangler.jsonc', '{ "name": "worker", "main": "index.mjs" }\n')
+  f.write('apps/api/runtime/http-policy.mjs', 'export const policy = true\n')
+  f.write('cloudflare/worker/index.mjs', "import { policy } from '../../apps/api/runtime/http-policy.mjs'\nexport default { policy }\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.spec.includes('apps/api/runtime/http-policy')))
+})
+
+test('the debt ledger cannot grow relative to the target branch, while first bootstrap is explicit', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/escape.ts', "import { sharedValue } from '../../shared/src/public'\n")
+  const analysis = analyzeArchitectureBoundaries(f.root)
+  const item = analysis.relative[0]
+  const baseline = {
+    relativePackageBoundary: [{ file: item.file, importer: item.importer, target: item.target, spec: item.spec, access: item.access, count: 1 }],
+    forbiddenDependencyDirection: [], cyclicPackageEdges: [],
+  }
+  const emptyTarget = { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }
+  const grown = auditArchitectureBoundaries(f.root, baseline, { targetBaseline: emptyTarget })
+  assert.ok(grown.findings.some(finding => finding.rule === 'architecture/baseline-growth'))
+  const bootstrap = auditArchitectureBoundaries(f.root, baseline, { targetBaseline: null })
+  assert.equal(bootstrap.findings.filter(finding => finding.rule === 'architecture/baseline-growth').length, 0)
+})
+
+test('the CI command fails on a deliberate violation and passes after removal', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/escape.ts', "import { sharedValue } from '../../shared/src/public'\n")
+  const policy = join(process.cwd(), 'scripts/architecture-boundaries.mjs')
+  const rejected = spawnSync(process.execPath, [policy], { cwd: f.root, encoding: 'utf8' })
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /architecture\/relative-package-boundary/)
+  rmSync(join(f.root, 'packages/consumer/src/escape.ts'))
+  const accepted = spawnSync(process.execPath, [policy], { cwd: f.root, encoding: 'utf8' })
+  assert.equal(accepted.status, 0, accepted.stderr)
+})
+
+test('the same policy command is a local check and a required source CI step', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.scripts['check:architecture-boundaries'], 'node scripts/architecture-boundaries.mjs && node --test scripts/architecture-boundaries.test.mjs')
+  assert.ok(pkg.scripts.check.split(' && ').includes('pnpm check:architecture-boundaries'))
+  const workflow = readFileSync(new URL('../.github/workflows/ui-policy.yml', import.meta.url), 'utf8')
+  const sourceChecks = workflow.slice(workflow.indexOf('\n  source-checks:'), workflow.indexOf('\n  daemon-checks:'))
+  assert.match(sourceChecks, /run: pnpm check:architecture-boundaries/)
+})

@@ -1,4 +1,4 @@
-import { localTestAccountsMode } from '../../packages/protocol/src/local-test-mode.ts'
+import { localTestAccountsMode } from '@mikka/protocol/local-test-mode'
 
 /**
  * These fixtures must never be pointed at a Preview, a shared DB or production.
