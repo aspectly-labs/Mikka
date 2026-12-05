@@ -184,6 +184,11 @@ export function parseLeadingSlashCommand(text: string): { name: string; args: st
   }
 }
 
+export function isClaudeGoalControl(harness: string | null | undefined, control: { kind: string; name?: string; args?: string } | undefined): control is { kind: 'slash'; name: string; args?: string } {
+  return harness === 'claude_code' && control?.kind === 'slash' &&
+    typeof control.name === 'string' && normalizeCommandName(control.name).toLowerCase() === 'goal'
+}
+
 export type BlockedCommandCheck =
   | { blocked: false }
   | { blocked: true; reason: 'dangerous_passthrough' | 'terminal_only' | 'host_owned'; canonical: string }

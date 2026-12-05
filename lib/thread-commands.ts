@@ -436,6 +436,8 @@ export async function prepareThreadSlashMessage(
       const matchedRuntime = runtime.commands.find(
         c => c.name.toLowerCase() === cmdLower || c._meta.aliases?.some(a => a.toLowerCase() === cmdLower),
       )
+      if (runtime.harness === 'claude_code' && cmdLower === 'goal' && matchedRuntime?._meta.source !== 'claude-code')
+        throw new ActionFailureError('threadDeliveryUnavailable')
       if (matchedRuntime) {
         control = {
           kind: 'slash',

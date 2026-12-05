@@ -10,6 +10,17 @@ import { z } from "zod"
 import { profileSkillRunReportSchema } from "./skill"
 import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
+import { isClaudeGoalControl } from "./slash-commands"
+
+export type ThreadGoalDefinition = {
+  harness?: string
+  followUpControl?: { kind: string; name?: string }
+  codexGoal?: unknown
+}
+
+export function hasNativeThreadGoal(definition: ThreadGoalDefinition | null | undefined) {
+  return Boolean(definition?.codexGoal || isClaudeGoalControl(definition?.harness, definition?.followUpControl))
+}
 
 export const goalObjectiveSchema = z.string().trim().min(1).max(10_000)
 

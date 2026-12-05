@@ -4,11 +4,10 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { codexGoalBindingSchema, codexGoalProgressSchema, type CodexGoal } from '@mikka/protocol/run'
-import { isDeviceOnline } from '@mikka/protocol/device'
 import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { db } from '@/lib/db'
-import { acceptsCodexGoal, readGoalDevice } from '@/lib/thread-goal-device'
+import { acceptsClaudeGoal, acceptsCodexGoal, readGoalDevice } from '@/lib/thread-goal-device'
 
 export type ThreadGoalView = CodexGoal & {
   runId: string
@@ -35,8 +34,7 @@ export async function readThreadGoalActions({ ownerId, workspaceId, issueId, roo
     (run.kind !== 'implement' && run.kind !== 'fix') ||
     UNFINISHED_RUN_STATUSES.some(status => status === run.status)) return null
   if (run.definition.harness === 'claude_code') {
-    const device = await readGoalDevice(ownerId, run.deviceId)
-    return device && isDeviceOnline(device) && device.harnesses.some(harness => harness.harness === 'claude_code' && harness.installed)
+    return acceptsClaudeGoal(await readGoalDevice(ownerId, run.deviceId))
       ? { start: false, resume: false, claude: true as const } : null
   }
   if (run.definition.harness !== 'codex') return null

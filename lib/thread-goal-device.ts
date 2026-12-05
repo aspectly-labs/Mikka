@@ -9,6 +9,11 @@ export function acceptsCodexGoal(device: (DeviceSessionState & { harnesses: Harn
     harness.codexGoal && (!resume || harness.codexGoalResume)))
 }
 
+export function acceptsClaudeGoal(device: (DeviceSessionState & { harnesses: HarnessInfo[] }) | undefined) {
+  return Boolean(device && isDeviceOnline(device) && device.harnesses.some(harness =>
+    harness.harness === 'claude_code' && harness.installed && harness.claudeGoal))
+}
+
 export async function readGoalDevice(ownerId: string, deviceId: string) {
   const [device] = await db.select({ harnesses: devices.harnesses, sessionOpenedAt: devices.sessionOpenedAt, sessionClosedAt: devices.sessionClosedAt })
     .from(devices).where(and(eq(devices.id, deviceId), eq(devices.ownerId, ownerId), eq(devices.kind, 'local'),

@@ -15,7 +15,7 @@ import { linkReplyVersionResult } from '@/lib/thread-reply-versions'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { runChanged } from '@/lib/live/panels'
-import { normalizeCommandName, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
+import { isClaudeGoalControl, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 
@@ -63,7 +63,8 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
   }
   if (systemEvent && (delivery !== 'afterRun' || source === 'user' || !requestId)) throw new ActionFailureError('threadDeliveryUnavailable')
   const active = UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.at(-1)?.status)
-  if (delivery === 'queue' && requestId && !parsed.data.modelChoice && control?.kind !== 'plan') {
+  const claudeGoal = isClaudeGoalControl('claude_code', control)
+  if (!claudeGoal && delivery === 'queue' && requestId && !parsed.data.modelChoice && control?.kind !== 'plan') {
     const { queueThreadReply, readQueuedReplyReceipt } = await import('./thread-delivery-queue')
     const receipt = await readQueuedReplyReceipt(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
     if (receipt) return receipt
@@ -86,7 +87,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     sourceEventId => {
       // Resolve an exact prior receipt first; only new work checks the current turn.
       if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
-      if (codexGoal && (active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('threadCannotContinue')
+      if ((codexGoal || claudeGoal) && (active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('threadCannotContinue')
       if ((delivery === 'afterRun' || delivery === 'version') && (active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('threadReplaced')
       // A queue intent that arrived after completion may continue its own
       // successful anchor only. A stopped or replaced turn cannot restart it.
@@ -236,7 +237,7 @@ async function continueThread(userId: string, text: string, source: Source,
   if (automatic && chain.codexPlanEnabled) throw new ActionFailureError('threadPlanChanged')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
     assertPlanSelection(planSelection)
-    if (planSelection?.enabled || control?.kind === 'plan') throw new ActionFailureError('threadDeliveryUnavailable')
+    if (planSelection?.enabled || control?.kind === 'plan' || isClaudeGoalControl('claude_code', control)) throw new ActionFailureError('threadDeliveryUnavailable')
     if (automatic) {
       const [run] = await db.select({ definition: agentRuns.agentDefinition }).from(agentRuns)
         .where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
@@ -313,8 +314,16 @@ async function continueThread(userId: string, text: string, source: Source,
     const { prepareSelectedCodexPlan } = await import('@/lib/thread-commands')
     control = await prepareSelectedCodexPlan(pool, userId, run.id, text)
   }
-  const claudeGoal = run.agentDefinition?.harness === 'claude_code' && control?.kind === 'slash' &&
-    normalizeCommandName(control.name).toLowerCase() === 'goal'
+  const claudeGoal = isClaudeGoalControl(run.agentDefinition?.harness, control)
+  if (claudeGoal) {
+    if (delivery || modelChoice || !run.workspaceId || !run.deviceId ||
+      (source !== 'user' && (typeof source !== 'object' || source.source !== 'human')))
+      throw new ActionFailureError('threadCannotContinue')
+    const { readThreadGoalActions } = await import('@/lib/thread-goal-view')
+    const actions = await readThreadGoalActions({ ownerId: userId, workspaceId: run.workspaceId, issueId,
+      rootRunId: chain.rootRunId, latestRunId: run.id, goal: null })
+    if (!actions || !('claude' in actions) || !actions.claude) throw new ActionFailureError('threadCannotContinue')
+  }
   const result = await dispatchToTask(userId, issueId, {
     note: control?.kind === 'plan' ? control.task : text,
     requireContinuation: Boolean(modelChoice || control?.kind === 'plan' || systemEvent || codexGoal || claudeGoal),
@@ -639,7 +648,10 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
       throw new ActionFailureError('threadCannotContinue')
   }
   const readOnly = previous.readOnly ? { readOnly: true } : {}
-  const turnSettings = request && !systemEventId && !codexGoal && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
+  const claudeGoal = isClaudeGoalControl(previous.harness, control)
+  if (claudeGoal && (previous.cloud || !run.deviceId || runModel.subscriptionBindingId))
+    throw new ActionFailureError('threadCannotContinue')
+  const turnSettings = request && !systemEventId && !codexGoal && !claudeGoal && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
   if (previous.cloud) {
     if (previous.harness !== 'codex' && previous.harness !== 'claude_code') throw new ActionFailureError('threadCannotContinue')
     // The last run's repository belongs to its dedicated task machine. The
@@ -656,7 +668,8 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
   return queueTaskRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...(control ? { followUpControl: control } : {}), ...runModel, ...turnSettings,
-    ...(codexGoal && run.deviceId ? { codexGoal, pinnedDeviceId: run.deviceId } : {}),
+    ...(codexGoal ? { codexGoal } : {}),
+    ...((codexGoal || claudeGoal) && run.deviceId ? { pinnedDeviceId: run.deviceId } : {}),
     ...(fork ? { requestKey: `fork:${run.id}:${fork}` } : { threadRunId: run.id }), ...(eventId ? { requestKey: `thread:${run.id}:${eventId}` } : {}), ...readOnly }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
 }
 
