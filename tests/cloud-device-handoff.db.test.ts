@@ -264,6 +264,29 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       assert.deepEqual(await queueFactoryCloudRun(pool, actor, input), { runId })
     })
 
+    await t.test('a Cloud side thread reads back the run for its edited version', async () => {
+      const f = await fixture()
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [f.runId])
+      const { spawnThread } = await import('../lib/thread-lifecycle')
+      const { tokenWorkspace } = await import('../lib/tokens/principal')
+      const side = await spawnThread({ id: f.userId, [tokenWorkspace]: f.workspaceId }, f.runId, { relation: 'side', question: 'Check this caller' })
+      assert.ok(side)
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [side.id])
+      const anchorKey = randomUUID()
+      await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,origin,"deliveredAt") VALUES ($1,$2,$3,'Check this caller','owner',now())`,
+        [anchorKey, side.id, f.userId])
+
+      const { createReplyVersion, readReplyVersions } = await import('../lib/thread-reply-versions')
+      const edit = { operation: 'edit' as const, anchorRunId: side.id, anchorKey, requestId: randomUUID(), text: 'Check the other caller' }
+      const version = await createReplyVersion(pool, f.userId, side.id, edit)
+      assert.equal((await readReplyVersions(pool, f.userId, side.id))[0]?.resultRunId, version.runId)
+      assert.deepEqual(await createReplyVersion(pool, f.userId, side.id, edit), version)
+      const { rows: [run] } = await pool.query(`SELECT "continuesRunId","threadRelation" FROM agent_runs WHERE id=$1`, [version.runId])
+      assert.deepEqual(run, { continuesRunId: side.id, threadRelation: 'side' })
+      const { rows: [task] } = await pool.query('SELECT "attemptId" FROM factory_tasks WHERE id=$1', [f.task.id])
+      assert.equal(task.attemptId, f.task.attemptId)
+    })
+
     for (const explicitCloud of [false, true]) await t.test(`a real owner continuation ${explicitCloud ? 'revokes' : 'preserves'} automatic recovery on its new request epoch`, async () => {
       const f = await fixture()
       await pool.query('UPDATE agent_runs SET status=\'succeeded\',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1', [f.runId])

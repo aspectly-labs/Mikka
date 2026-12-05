@@ -1,5 +1,5 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { ActionFailureError } from './action-error'
 import { readRunChain } from './run-chain'
@@ -16,6 +16,16 @@ export type ReplyVersionInput = z.infer<typeof versionInput>
 type Anchor = { originalText: string; ownerInput: string; time: Date }
 type Receipt = { id: string; userId: string; workspaceId: string; rootRunId: string; anchorRunId: string; anchorKey: string;
   operation: 'edit' | 'rerun'; originalText: string; admissionRunId: string; text: string; executionNote: string; resultRunId: string | null }
+
+/** Link the version before its queued run can be claimed by a worker. */
+export async function linkReplyVersionResult(tx: PoolClient, input: {
+  sourceEventId: string; admissionRunId: string; userId: string; resultRunId: string; issueId: string;
+}) {
+  await tx.query(`UPDATE thread_reply_versions v SET "resultRunId"=r.id FROM agent_runs r
+    WHERE v."sourceEventId"=$1 AND v."admissionRunId"=$2 AND v."userId"=$3 AND r.id=$4 AND r."userId"=v."userId"
+      AND r."workspaceId"=v."workspaceId" AND r."issueId"=$5 AND v."resultRunId" IS NULL`,
+  [input.sourceEventId, input.admissionRunId, input.userId, input.resultRunId, input.issueId])
+}
 
 async function versionAnchor(pool: Pool, userId: string, input: ReplyVersionInput): Promise<Anchor> {
   if (input.operation === 'edit') {
