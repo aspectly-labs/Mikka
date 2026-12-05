@@ -1,6 +1,9 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
+import { agentRuns } from '@/lib/db/schema'
 import { ActionFailureError } from './action-error'
 import { readRunChain } from './run-chain'
 import { factoryEventId } from './factory/event-id'
@@ -21,10 +24,17 @@ type Receipt = { id: string; userId: string; workspaceId: string; rootRunId: str
 export async function linkReplyVersionResult(tx: PoolClient, input: {
   sourceEventId: string; admissionRunId: string; userId: string; resultRunId: string; issueId: string;
 }) {
-  await tx.query(`UPDATE thread_reply_versions v SET "resultRunId"=r.id FROM agent_runs r
-    WHERE v."sourceEventId"=$1 AND v."admissionRunId"=$2 AND v."userId"=$3 AND r.id=$4 AND r."userId"=v."userId"
-      AND r."workspaceId"=v."workspaceId" AND r."issueId"=$5 AND v."resultRunId" IS NULL`,
-  [input.sourceEventId, input.admissionRunId, input.userId, input.resultRunId, input.issueId])
+  const values = [input.sourceEventId, input.admissionRunId, input.userId]
+  const { rowCount } = await tx.query(`SELECT 1 FROM thread_reply_versions
+    WHERE "sourceEventId"=$1 AND "admissionRunId"=$2 AND "userId"=$3 AND "resultRunId" IS NULL`, values)
+  if (!rowCount) return
+  const [result] = await drizzle(tx).select({ workspaceId: agentRuns.workspaceId }).from(agentRuns).where(and(
+    eq(agentRuns.id, input.resultRunId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, input.issueId),
+  )).for('share').limit(1)
+  if (!result?.workspaceId) return
+  await tx.query(`UPDATE thread_reply_versions SET "resultRunId"=$4
+    WHERE "sourceEventId"=$1 AND "admissionRunId"=$2 AND "userId"=$3 AND "workspaceId"=$5 AND "resultRunId" IS NULL`,
+  [...values, input.resultRunId, result.workspaceId])
 }
 
 async function versionAnchor(pool: Pool, userId: string, input: ReplyVersionInput): Promise<Anchor> {
