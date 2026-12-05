@@ -1435,12 +1435,13 @@ export class CodexAdapter implements AgentAdapter {
               observeGoal(receipt.goal)
             }
             if (!activeTurn) { await finishGoal(); return }
-            const turn = Promise.withResolvers<void>()
-            const interrupt = { turnId: activeTurn, settle: turn.resolve }
+            let settle!: () => void
+            const settled = new Promise<void>(resolve => { settle = resolve })
+            const interrupt = { turnId: activeTurn, settle }
             pendingGoalInterrupt = interrupt
             try {
               await untilReady(child, Promise.all([
-                rpc.sendRequest('turn/interrupt', { threadId: sessionId, turnId: interrupt.turnId }), turn.promise,
+                rpc.sendRequest('turn/interrupt', { threadId: sessionId, turnId: interrupt.turnId }), settled,
               ]), 'codex Goal interrupt', 5_000)
             } finally { if (pendingGoalInterrupt === interrupt) pendingGoalInterrupt = undefined }
             return

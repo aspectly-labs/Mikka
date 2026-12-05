@@ -110,7 +110,7 @@ it.each(['restart', 'missing worktree', 'managed credential', 'subscription'] as
   'does not start a new native Goal after losing its exact activation boundary: %s', async scenario => {
     const f = await fixture()
     const adapter = f.deps.adapters.get('mock')!
-    f.deps.adapters.set('codex', { ...adapter, harness: 'codex', capabilities: { ...adapter.capabilities, supportsResume: true } })
+    f.deps.adapters = new Map(f.deps.adapters).set('codex', { ...adapter, harness: 'codex', capabilities: { ...adapter.capabilities, supportsResume: true } })
     const assignment = { ...f.assignment, harness: 'codex' as const, mcp: undefined,
       codexGoal: { id: randomUUID(), runId: f.assignment.runId, objective: 'Verify the fixture', tokenBudget: 1_000 } }
     const managed = vi.fn<NonNullable<SupervisorDeps['startCredential']>>((_assignment, options) => adapter.start(options))

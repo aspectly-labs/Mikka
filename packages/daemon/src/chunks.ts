@@ -35,7 +35,7 @@ export type MikkaDataTypes = {
   computer: { botId: string; runId: string; task: string; state: 'working' }
   /** Runtime-reported slash commands for this thread (ACP AvailableCommand shape, #3333). */
   "available-commands": AvailableCommandsChunkData
-  "codex-goal": import("./adapters/codex-goal").CodexGoalProgress & { goalId: string }
+  "codex-goal": import("@mikka/protocol/run").CodexGoalProgress
   /** System event lines streamed from the harness (local command output, compact status/boundary, blocked command notice, #3333). */
   "system-event": SystemEventData
   /**
