@@ -487,7 +487,7 @@ export async function readRunMessages(userId: string, runIds: string[], options?
     submissionId: sql<string | null>`${coordinatorEvents.payload}#>>'{threadSubmission,requestId}'`,
     systemEvent: sql<unknown>`${coordinatorEvents.payload}->'threadSystemEvent'` })
     .from(runMessages).leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id),
-      eq(coordinatorEvents.userId, runMessages.userId), eq(coordinatorEvents.kind, 'user_message')))
+      eq(coordinatorEvents.userId, runMessages.userId), inArray(coordinatorEvents.kind, ['user_message', 'thread_system_event'])))
     .where(inArray(runMessages.runId, runIds))
   const rawRows = options?.limit === null
     ? await base.orderBy(asc(runMessages.createdAt), asc(runMessages.id))

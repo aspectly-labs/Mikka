@@ -4,6 +4,7 @@ import { ENDED_RUN_STATUSES } from './run-outcome'
 import { LEASED_RUN_STATUSES } from './run-retry'
 import { pendingTaskReportsSql } from './coordinator/group-factory'
 import { THREAD_MACHINE_DUE_AT_SQL } from './cloud-computer/thread-lifecycle-due'
+import { eveEventSubscriptionsEnabled } from './eve/subscription-release'
 
 /** Mirrors OUTCOME_WINDOW_DAYS in lib/run-outcome-judge.ts (kept import-free for this query). */
 const OUTCOME_WINDOW_DAYS = 7
@@ -26,7 +27,7 @@ export const OUTCOME_RETRY_AT_SQL = `("outcomeAt" + greatest(interval '1 hour', 
 export const RUN_RECOVERY_SWEEPS = ['leases', 'machines', 'outcomes', 'reviewSessions', 'taskMachines', 'sandboxKills', 'groupTurns', 'tasks', 'threadEvents'] as const
 export type RunRecoverySweep = typeof RUN_RECOVERY_SWEEPS[number]
 
-/** Each run-recovery due time, as rows of `at` and the `sweep` that does it; parameters $1-$3 come from runRecoveryDueParams. */
+/** Each run-recovery due time, as rows of `at` and the `sweep` that does it; parameters come from runRecoveryDueParams. */
 export const RUN_RECOVERY_DUE_SQL = `
     -- sweepExpiredRunLeases: a lease is lost once leaseExpiresAt < now (a closed device session ends it at once).
     -- Tombstones stay unrestored until the person restores them; recovery must not arm or retry them.
@@ -59,7 +60,7 @@ export const RUN_RECOVERY_DUE_SQL = `
       WHERE outcome IS NULL AND status = ANY($2::text[]) AND coalesce("finishedAt", "updatedAt") > now() - make_interval(days => ${OUTCOME_WINDOW_DAYS})
     UNION ALL SELECT min(coalesce(q."nextSystemAttemptAt",greatest(q."createdAt",coalesce(r."finishedAt",q."createdAt")) + interval '60 seconds')), 'threadEvents'
       FROM thread_queued_messages q JOIN agent_runs r ON r.id=q."runId"
-      WHERE q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
+      WHERE $4::boolean AND q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
         AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
     -- Human review expiry and unacknowledged close retries share this timer.
     UNION ALL SELECT min(coalesce("retryAt","expiresAt")), 'reviewSessions' FROM coding_review_sessions
@@ -85,7 +86,7 @@ export const RUN_RECOVERY_DUE_SQL = `
         AND live.report->>'awaitingCi' IS NULL
 `
 
-export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle]
+export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle, eveEventSubscriptionsEnabled()]
 
 /**
  * The earliest time any run-recovery work is due (epoch ms, rounded up from

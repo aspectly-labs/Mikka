@@ -556,7 +556,8 @@ async function readThreadMessages(runIds: string[], viewerId: string, ownerUserI
       systemEvent: sql<unknown>`${coordinatorEvents.payload}->'threadSystemEvent'`,
       text: runMessages.text, at: runMessages.createdAt, userId: runMessages.userId, name: users.name, email: users.email, image: users.image })
       .from(runMessages).leftJoin(users, eq(users.id, runMessages.userId))
-      .leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id), eq(coordinatorEvents.userId, runMessages.userId), eq(coordinatorEvents.kind, 'user_message')))
+      .leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id), eq(coordinatorEvents.userId, runMessages.userId),
+        inArray(coordinatorEvents.kind, ['user_message', 'thread_system_event'])))
       .where(ids ? and(inArray(runMessages.runId, runIds), inArray(runMessages.id, ids)) : inArray(runMessages.runId, runIds))
       .orderBy(asc(runMessages.createdAt), asc(runMessages.id))
   const mapped = messages.map(message => {

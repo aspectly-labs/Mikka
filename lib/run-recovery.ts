@@ -7,6 +7,7 @@ import { reconcileDueThreadMachines } from '@/lib/cloud-computer/thread-lifecycl
 import { retrySandboxKills } from '@/lib/cloud-computer/workspace-teardown'
 import { resumePendingGroupTurns } from '@/lib/group-conversations-route'
 import type { RunRecoverySweep } from '@/lib/run-recovery-due'
+import { eveEventSubscriptionsEnabled } from './eve/subscription-release'
 
 /**
  * A sweep that throws must not stop the others, but it must not vanish either:
@@ -71,7 +72,9 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
     const { reportOrphanSandboxes } = await import('@/lib/cloud-computer/orphan-sandboxes')
     await reportOrphanSandboxes(pool)
   })(), failures)
-  if (runs('threadEvents')) await swept('threadEvents', (await import('./thread-delivery-queue')).recoverGitHubThreadEvents(pool), failures)
+  if (runs('threadEvents') && eveEventSubscriptionsEnabled()) {
+    await swept('threadEvents', (await import('./thread-delivery-queue')).recoverGitHubThreadEvents(pool), failures)
+  }
   // Durable task progress, independent of a device session or an open client.
   const tasks = runs('tasks') ? await swept('tasks', (await import('@/lib/factory/watchdog')).sweepFactoryWatchdog(pool), failures) : null
   // Group turns left queued when their request ended: they no longer wait for someone to read the group.
