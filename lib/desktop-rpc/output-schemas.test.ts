@@ -17,6 +17,26 @@ function schema(name: keyof typeof desktopActionOutputSchemas) {
   return found
 }
 
+test('initial frozen output fixtures pass their producer schemas', () => {
+  const user = { id: 'user_1', name: 'User', email: 'user@example.com', image: null, emailVerified: true }
+  assert.equal(schema('desktop.session').safeParse({ user, session: { id: 'session_1' } }).success, true)
+  assert.equal(schema('desktop.session').safeParse(null).success, true)
+  assert.equal(schema('desktop.accounts').safeParse([{ id: 'account_1', providerId: 'github' }]).success, true)
+  assert.equal(schema('issues.getDispatchedTaskReceipt').safeParse({ version: 1, taskId: owner, identifier: 'MIK-1', dispatch: { sourceEventId: run, botId: bot } }).success, true)
+  assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: [run] }).success, true)
+  assert.equal(schema('artifacts.getArtifactText').safeParse('# Report').success, true)
+  assert.equal(schema('artifacts.getArtifactText').safeParse(null).success, true)
+})
+
+test('initial frozen output schemas reject additive and malformed fields before wire encoding', () => {
+  const user = { id: 'user_1', name: 'User', email: 'user@example.com', image: null, emailVerified: true }
+  assert.equal(schema('desktop.session').safeParse({ user, session: { id: 'session_1' }, extra: true }).success, false)
+  assert.equal(schema('desktop.accounts').safeParse([{ id: 'account_1', providerId: 'github', extra: true }]).success, false)
+  assert.equal(schema('issues.getDispatchedTaskReceipt').safeParse({ version: 1, taskId: owner, identifier: 'MIK-1', dispatch: { sourceEventId: run, botId: bot }, extra: true }).success, false)
+  assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: [run], extra: true }).success, false)
+  assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: ['not-a-uuid'] }).success, false)
+})
+
 test('vertical bootstrap, workspace, project and artifact output fixtures pass frozen schemas', () => {
   const user = { id: 'user_1', name: 'User', email: 'user@example.com', image: null, emailVerified: true }
   const bootstrap = {
