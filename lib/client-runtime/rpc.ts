@@ -1,7 +1,6 @@
-import { capturePendingReadDispatch, captureReadDispatch } from '@/lib/swr/read-observer'
+import { captureReadDispatch } from '@/lib/swr/read-observer'
 import { withBasePath } from '@/lib/base-path'
 import { decode, encodeArgs, DESKTOP_RPC_VERSION } from '@/lib/desktop-rpc/wire'
-import { isBatchReadAction } from '@/lib/desktop-rpc/read-batch-contract'
 import { DESKTOP_SESSION_ACTIVE_HEADER, hostedApiUpgrade } from '@mikka/protocol/version'
 import { localeOf, type Locale } from './location'
 import { DesktopTransportError } from './rpc-error'
