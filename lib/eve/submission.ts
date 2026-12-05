@@ -85,9 +85,17 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
       if (input.submissionId && await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) return record(db)
       // Check admitted events under the same lock as a normal submission.
       // The next message can be accepted before its transcript row exists.
-      const {rows:[latest]} = await db.execute(sql`SELECT id FROM coordinator_events
-        WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND kind='user_message'
-        ORDER BY "createdAt" DESC,id DESC LIMIT 1`)
+      const {rows:[latest]} = await db.execute(sql`SELECT latest.id
+        FROM (
+          SELECT id FROM coordinator_events WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND kind='user_message'
+          ORDER BY "createdAt" DESC,id DESC LIMIT 1
+        ) latest
+        WHERE EXISTS (
+          SELECT 1 FROM coordinator_messages m WHERE m."userId"=${scope.ownerId} AND m."botId"=${scope.botId}::uuid
+            AND m.position=${product.retryOf} AND m.message->>'role'='user'
+            AND m.message#>>'{mikkaUserEvent,id}'=latest.id::text AND m.message ? 'mikkaFailure'
+            AND NOT m.message ? 'mikkaSuperseded' AND NOT m.message ? 'mikkaRetried'
+        )`)
       if (latest?.id !== retry?.id) throw new ActionFailureError('submissionConflict')
     }
     const { sendRetryOf } = await import('../coordinator/store')

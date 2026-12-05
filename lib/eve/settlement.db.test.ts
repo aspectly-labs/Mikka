@@ -519,7 +519,7 @@ test('host settlement receipts preserve product publication across native RPC re
       await commitEveIngress(repeated)
       assert.equal((await pool.query('SELECT count(*)::int count FROM coordinator_events WHERE "userId"=$1 AND payload->>\'taskRequestSourceEventId\'=$2',[ownerId,first.eventId])).rows[0].count,1)
     })
-    await t.test('a newer unprojected submission invalidates an in-flight retry into a replacement session',async()=>{
+    for(const competingAction of ['unprojected submission','edit'] as const)await t.test(`a competing ${competingAction} invalidates an in-flight replacement retry`,async()=>{
       const {retryEveTurn}=await import('./retry')
       const {markEventAccepted,acceptEveMessage}=await import('./submission')
       const {projectTurnState}=await import('./projection')
@@ -544,8 +544,15 @@ test('host settlement receipts preserve product publication across native RPC re
       }),/submissionConflict/)
       await selected.promise
       try {
-        const newer=await acceptEveMessage(scope,'A newer request',{expectedOwnerId:ownerId},new Request(url,{method:'POST'}))
-        assert.notEqual(newer.eventId,source)
+        if(competingAction==='edit'){
+          // At this point an Edit has removed the transcript row and has not
+          // yet submitted its replacement. The old event is still latest.
+          await pool.query(`UPDATE coordinator_messages SET message=message||jsonb_build_object('mikkaSuperseded',$4::text)
+            WHERE "userId"=$1 AND "botId"=$2 AND message#>>'{mikkaUserEvent,id}'=$3`,[ownerId,botId,source,randomUUID()])
+        }else{
+          const newer=await acceptEveMessage(scope,'A newer request',{expectedOwnerId:ownerId},new Request(url,{method:'POST'}))
+          assert.notEqual(newer.eventId,source)
+        }
       } finally { later.resolve() }
       await rejected
       const previous=(await pool.query(`SELECT message ? 'mikkaRetried' AS retried FROM coordinator_messages
