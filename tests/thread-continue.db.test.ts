@@ -339,6 +339,25 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     }
   })
 
+  await t.test('a native GitHub admission remains receipted when the thread later has a Goal', async () => {
+    const owner = await person()
+    const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId,
+      repo: 'octo/repo', requestKey: `github-before-goal:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
+    await end(initial.runId, 'succeeded')
+    const event = { kind: 'github_event' as const, id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
+      headSha: 'a'.repeat(40), event: 'ci_completed' as const, occurredAt: new Date().toISOString() }
+    const requestId = randomUUID()
+    const send = () => sendThreadMessage(owner.id, initial.runId, 'The subscribed checks finished.', { source: 'orchestrator' },
+      requestId, 'afterRun', undefined, undefined, event)
+    const accepted = await send()
+    await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"||jsonb_build_object('codexGoal',$2::jsonb)
+      WHERE id=$1`, [accepted.runId, { id: randomUUID(), runId: accepted.runId, objective: 'Verify later changes.', tokenBudget: 1_000 }])
+    await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}'
+      WHERE "userId"=$1 AND payload#>>'{threadSubmission,requestId}'=$2`, [owner.id, requestId])
+    assert.deepEqual(await send(), accepted)
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 2)
+  })
+
 
   await t.test('an authenticated thread answer uses its Factory task Bot scope and resumes exactly once', async t => {
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
