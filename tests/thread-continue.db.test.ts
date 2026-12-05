@@ -639,11 +639,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await pool.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
       VALUES($1,$2,$3,'https://github.com/octo/repo','octo/repo','published',$4)
       ON CONFLICT("runId") DO UPDATE SET status='published',"pullRequest"=excluded."pullRequest"`,[run,owner.id,owner.issueId,JSON.stringify({url:pr})])
-    const edit={operation:'edit' as const,anchorRunId:run,anchorKey:anchor,text:'Revised instructions.',requestId:randomUUID()}
+    const edit={operation:'edit' as const,anchorRunId:run,anchorKey:anchor,text:'Revised instructions.',requestId:randomUUID(),expectedCodexPlan:false}
     await assert.rejects(createReplyVersion(appPool,a.id,run,edit))
+    const stale = { ...edit, requestId: randomUUID(), expectedCodexPlan: true }
+    await assert.rejects(createReplyVersion(appPool,owner.id,run,stale), { code: 'threadPlanChanged' })
+    assert.deepEqual(await readReplyVersions(appPool,owner.id,run), [])
     const edited=await createReplyVersion(appPool,owner.id,run,edit)
     assert.notEqual(edited.runId,run)
+    await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=true WHERE id=$1',[run])
     assert.deepEqual(await createReplyVersion(appPool,owner.id,run,edit),edited)
+    await assert.rejects(createReplyVersion(appPool,owner.id,run,{...edit,expectedCodexPlan:true}),{code:'submissionConflict'})
+    await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=false WHERE id=$1',[run])
     await assert.rejects(createReplyVersion(appPool,owner.id,run,{...edit,text:'A different request.'}),{code:'submissionConflict'})
     const [saved]=await readReplyVersions(appPool,owner.id,run)
     assert.equal(saved.resultRunId,edited.runId)
@@ -660,11 +666,16 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.ok(!fresh.executionNote.includes('LATER_MARKER'))
     assert.equal((await pool.query('SELECT text FROM run_messages WHERE id=$1',[anchor])).rows[0].text,'Original instructions.')
     await end(edited.runId,'succeeded')
-    const rerun=await createReplyVersion(appPool,owner.id,run,{operation:'rerun',anchorRunId:run,anchorKey:'answer1',requestId:randomUUID()})
+    await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{followUpControl}','{"kind":"plan","task":"Original instructions."}') WHERE id=$1`,[run])
+    const { normalizeCodexCommands } = await import('@mikka/protocol/slash-commands')
+    await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,1,$3)',[randomUUID(),edited.runId,
+      JSON.stringify({ type: 'data-available-commands', data: { harness: 'codex', commands: normalizeCodexCommands([], true) } })])
+    const rerun=await createReplyVersion(appPool,owner.id,run,{operation:'rerun',anchorRunId:run,anchorKey:'answer1',requestId:randomUUID(),expectedCodexPlan:false})
     assert.notEqual(rerun.runId,edited.runId)
     const { rows: [rerunRow] }=await pool.query('SELECT "continuesRunId","agentDefinition" FROM agent_runs WHERE id=$1',[rerun.runId])
     assert.equal(rerunRow.continuesRunId,edited.runId)
     assert.equal(rerunRow.agentDefinition.modelDispatch.entry.source.connectionId,owner.connection)
+    assert.equal(rerunRow.agentDefinition.followUpControl.kind,'plan')
     const counts=async ()=>(await pool.query('SELECT count(*) FROM agent_runs WHERE "userId"=$1',[owner.id])).rows[0].count
     const n=await counts()
     const versionList=await readReplyVersions(appPool,owner.id,run)

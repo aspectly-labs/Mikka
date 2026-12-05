@@ -42,7 +42,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
   // The owner's chain only: a teammate who can see a shared thread cannot run it.
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
-  const planSelection = typeof source === 'object' && source.source === 'human'
+  const planSelection = (typeof source === 'object' && source.source === 'human') || (source === 'user' && delivery === 'version')
     ? { enabled: chain.codexPlanEnabled === true, expected: expectedCodexPlan } : undefined
   if (splitChatFiles(parsed.data.text).files.length) {
     const { validateChatFiles } = await import('@/lib/chat-attachments/store')
@@ -287,7 +287,7 @@ async function continueThread(userId: string, text: string, source: Source,
   if (delivery === 'version' && !version) throw new ActionFailureError('submissionConflict')
   // A pending native question keeps its answer path above. Only a new owner
   // turn snapshots Plan into the existing provider continuation contract.
-  if ((planSelection?.enabled || version?.plan || (version && chain.codexPlanEnabled)) && control?.kind !== 'plan') {
+  if ((planSelection?.enabled || version?.plan) && control?.kind !== 'plan') {
     if ((!version && delivery) || (control && control.kind !== 'client_composed')) throw new ActionFailureError('threadDeliveryUnavailable')
     const { prepareSelectedCodexPlan } = await import('@/lib/thread-commands')
     control = await prepareSelectedCodexPlan(pool, userId, run.id, text)
