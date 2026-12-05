@@ -39,7 +39,11 @@ function looksLikeTenantSql(value) {
   // Wire action names and schema keys may contain domain nouns such as
   // `issues`/`artifacts` without being SQL. The ratchet is about tenant SQL,
   // so require an actual SQL verb or relational clause before fingerprinting.
-  return TENANT_TABLE_RE.test(normalized) && /\b(?:select|insert|update|delete|with|from|join)\b/i.test(normalized)
+  const table = TENANT_TABLE_RE.exec(normalized)
+  if (!table) return false
+  // A bare table name is SQL-builder input even before it is embedded in a
+  // larger statement; dotted wire action names such as `issues.get...` are not.
+  return normalized === table[1].toLowerCase() || /\b(?:select|insert|update|delete|with|from|join)\b/i.test(normalized)
 }
 
 function collectStaticBindings(sf, ts) {
