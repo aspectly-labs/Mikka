@@ -162,7 +162,7 @@ function botGoal(c) {
   if (!marker || !goal.includes('Goal mode is active.')) return null
   const [, runId, name] = marker
   const evidence = `Goal evidence ${runId}:${name}`
-  if (!c.has('report_goal_result')) return { status: 422, code: 'fixture_goal_tool_missing' }
+  if (!c.has('report_goal_result') || c.has('agent')) return { status: 422, code: 'fixture_goal_tool_boundary' }
   if (c.results('report_goal_result').at(-1)?.recorded) return reply(evidence)
   if (name === 'named' && !c.user.includes('Resume work on the active Goal.')) {
     return c.call('ask_question', { question: `Goal question ${runId}:named` })
