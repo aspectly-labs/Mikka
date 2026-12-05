@@ -64,6 +64,12 @@ lines.on("line", line => {
   if (method === "thread/inject_items") {
     return send({ id, result: {} })
   }
+  if (method === "thread/goal/get") {
+    const goal = process.env.FAKE_CODEX_EXISTING_GOAL
+      ? { threadId, objective: 'An earlier owner goal', status: 'paused', tokensUsed: 10, timeUsedSeconds: 1 }
+      : null
+    return send({ id, result: { goal } })
+  }
   if (method === "thread/goal/set") {
     const goal = { threadId, objective: params.objective, status: "active", tokensUsed: 0, timeUsedSeconds: 0 }
     const goalChanged = snapshot => send({ method: "thread/goal/updated", params: { threadId: snapshot.threadId, goal: snapshot } })

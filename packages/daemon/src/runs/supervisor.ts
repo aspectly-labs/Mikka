@@ -1312,6 +1312,7 @@ export class RunSupervisor {
       ? '.mikka-repositories-' + (assignment.projectEnvironment.fromSnapshot ? assignment.projectEnvironment.id : randomUUID())
       : null
     const taskEnv = startupDirectory ? { ...assignment.taskEnv, ENVIRONMENT_REPOSITORIES: startupDirectory } : assignment.taskEnv
+    const goal = assignment.codexGoal
     const baseOptions = {
       traceContext,
       // The owner's own GitHub credential reaches every run that was sent one (decision 2026-11-02-1600).
@@ -1322,6 +1323,7 @@ export class RunSupervisor {
       apps: runApps(assignment.mcp),
       mcp: runMcp(assignment.mcp, traceContext),
       runId,
+      ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget } } : {}),
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
       factoryCheck: assignment.factoryCheck,
@@ -1358,7 +1360,7 @@ export class RunSupervisor {
       // In memory only: the adapter hands it to the run's CLI environment.
       credential: assignment.modelCredential,
     }
-    const prewarm = !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
+    const prewarm = !goal && !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom

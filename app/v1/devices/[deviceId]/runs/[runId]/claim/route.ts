@@ -15,7 +15,8 @@ import { readRepositorySettings } from '@/lib/device-repositories'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { runTestFixture } from '@/lib/run-test-fixture'
-import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { codexGoalBindingSchema } from '@mikka/protocol/run'
 import { SUBSCRIPTION_GATEWAY_HEADER, type NativeBrokerContext } from '@mikka/protocol/subscription'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import { issuePolicySnapshot, policyDistributionContext } from '@/lib/agent-tool-approval/policy-distribution'
@@ -119,6 +120,16 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
     .limit(1)
   if (!run) return RouteResponse.json({ error: 'Run is not queued for this device.' }, { status: 409 })
+  const definition = run.agentDefinition
+  const goal = definition?.codexGoal === undefined ? undefined : codexGoalBindingSchema.safeParse(definition.codexGoal)
+  if (goal && (!goal.success || goal.data.runId !== runId || run.retryOf || definition?.harness !== 'codex'
+    || definition.followUpControl || run.questionContinuation || (run.kind !== 'implement' && run.kind !== 'fix'))) {
+    return RouteResponse.json({ error: 'Goal admission does not match this run.', code: 'runInvalid' }, { status: 409 })
+  }
+  if (goal && request.headers.get(CODEX_GOAL_HEADER) !== '1') {
+    await failRunForDaemonUpgrade(runId, deviceId, caller.userId)
+    return RouteResponse.json({ error: 'Upgrade the Mikka daemon before running a Goal.', code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION, minVersion: MIN_DAEMON_VERSION, daemonVersions: await daemonVersions() }, { status: 409 })
+  }
   const taskMcpVersion = request.headers.get(TASK_MCP_HEADER)
   const previewToolFilters = taskMcpVersion === '2'
   const mcpToolFilters = previewToolFilters || request.headers.get(TASK_MCP_TOOL_FILTER_HEADER) === '1'
@@ -713,6 +724,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ...(freshEnvironmentCheckout ? { freshEnvironmentCheckout: true as const } : {}),
     ...threadContinuation,
     ...retry,
+    ...(goal?.success ? { codexGoal: goal.data } : {}),
     ...withFactoryQuestionDeliveryContext(factoryClaim, {
       issueId: run.issueId, kind: current.kind, readOnly: assignmentPolicy.readOnly,
       gitPush: assignmentPolicy.permissions.git_push,
@@ -726,6 +738,12 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     }, { headers: { 'cache-control': 'private, no-store' } })
   }, async (current, tx) => {
     refusal = undefined
+    const currentGoal = current.agentDefinition?.codexGoal
+    if (goal?.success ? !currentGoal || currentGoal.id !== goal.data.id || currentGoal.runId !== runId
+      || currentGoal.objective !== goal.data.objective || currentGoal.tokenBudget !== goal.data.tokenBudget
+      || current.agentDefinition?.harness !== 'codex' || current.agentDefinition.followUpControl || current.questionContinuation
+      || current.retryOf || current.kind !== run.kind
+      : currentGoal !== undefined) return refuse('requeue')
     const currentEnvironment = current.agentDefinition?.projectExecution?.environment
     const workspaceId = current.workspaceId
     if (!workspaceId || workspaceId !== taskWorkspaceId || current.deviceTokenId !== caller.tokenId || current.attempt !== run.attempt

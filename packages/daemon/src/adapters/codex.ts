@@ -1,5 +1,6 @@
 import type { AnonymousCodexCandidate } from '../anonymous-codex-spare'
-import { codexGoalRun, readCodexGoal, type CodexGoalProgress } from './codex-goal'
+import { readCodexGoal, type CodexGoalProgress } from './codex-goal'
+import { codexGoalSchema } from '@mikka/protocol/run'
 import type { FreshCandidate } from '../anonymous-claude-spare'
 import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
 import { codexFailureInfo, codexFailureMessage, type CodexFailureInfo, type CodexFailurePhase } from "./codex-failure"
@@ -454,8 +455,8 @@ export class CodexAdapter implements AgentAdapter {
     options: SessionOptions &
       Partial<Pick<StartOptions, "prompt" | "continueSession">>,
   ): Promise<AgentSession> {
-    const goal = options.codexGoal ? codexGoalRun.parse(options.codexGoal) : undefined
-    if (goal && mode !== 'new') throw new Error('Codex goal recovery requires restored usage and authorization')
+    const goal = options.codexGoal ? codexGoalSchema.parse(options.codexGoal) : undefined
+    if (goal && mode === 'restart') throw new Error('Codex goal recovery requires restored usage and authorization')
     const approval = requireRunToolApproval(options.runId, options.toolApproval)
     if (!await approval.checkLive()) { approval.revoke(); throw new Error('Run tool approval unavailable') }
     const log = options.log.child({ harness: "codex" })
@@ -491,8 +492,8 @@ export class CodexAdapter implements AgentAdapter {
           CODEX_HISTORY,
         )
       } catch (error) {
-        if (options.requireSessionResume || options.mailbox)
-          throw new Error("Original Codex question history is unavailable", {
+        if (options.requireSessionResume || options.mailbox || goal)
+          throw new Error(goal ? 'Original Codex Goal thread history is unavailable' : "Original Codex question history is unavailable", {
             cause: error,
           })
         log.info({ err: error }, "could not copy the earlier codex threads")
@@ -1168,6 +1169,12 @@ export class CodexAdapter implements AgentAdapter {
       startupPhase = 'thread_start'
       if (!threadId) response = await newThread()
       else {
+        // Native resume can wake an existing active Goal. A new admission
+        // must verify an empty slot before opening the original session.
+        if (goal) {
+          const prior = await ready(rpc.sendRequest<{ goal: unknown }>('thread/goal/get', { threadId }), 'thread/goal/get')
+          if (prior?.goal !== null) throw new Error('The Codex thread already has a Goal')
+        }
         try {
           response = await ready(
             rpc.sendRequest<ThreadResponse>("thread/resume", {
@@ -1177,7 +1184,7 @@ export class CodexAdapter implements AgentAdapter {
             "thread/resume",
           )
         } catch (error) {
-          if (managedAuth || mode !== "continue" || ending || options.requireSessionResume || options.mailbox || options.continueSession?.followUpControl?.kind === "compact") throw error
+          if (managedAuth || mode !== "continue" || ending || options.requireSessionResume || options.mailbox || goal || options.continueSession?.followUpControl?.kind === "compact") throw error
           log.info(
             { err: error, thread_id: threadId },
             "could not continue the earlier codex thread; starting a new one",
@@ -1188,8 +1195,8 @@ export class CodexAdapter implements AgentAdapter {
         }
       }
       sessionId = response.thread.id
-      if ((options.requireSessionResume || (options.mailbox && threadId)) && sessionId !== threadId)
-        throw new Error("Codex resumed a different question thread")
+      if ((options.requireSessionResume || ((options.mailbox || goal) && threadId)) && sessionId !== threadId)
+        throw new Error(goal ? 'Codex resumed a different Goal thread' : "Codex resumed a different question thread")
       if (mailboxCatalogue && mailboxNativeVersion) recordCodexMailboxSession(this.options.stateDir, options.runId, codexHome.home, response.thread, mailboxCatalogue, mode !== 'new', mailboxNativeVersion)
       runtimeModel = typeof response.model === "string" && response.model ? response.model : null
       if (runtimeModel) options.onRuntimeModel?.(sessionId, runtimeModel)

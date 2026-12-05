@@ -11,6 +11,17 @@ import { profileSkillRunReportSchema } from "./skill"
 import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
 
+export const codexGoalSchema = z.strictObject({
+  id: z.uuid(),
+  objective: z.string().trim().min(1).max(10_000),
+  tokenBudget: z.number().int().min(1).nullable(),
+})
+export type CodexGoal = z.infer<typeof codexGoalSchema>
+
+/** A retry cannot inherit the authority to activate a Goal from another run. */
+export const codexGoalBindingSchema = codexGoalSchema.extend({ runId: z.string().min(1).max(64) })
+export type CodexGoalBinding = z.infer<typeof codexGoalBindingSchema>
+
 /** What an agent's question is about. There is no `permission` kind: agents
  * never ask a human for permission (ADR 2026-11-27-1615). */
 export const RUN_QUESTION_KINDS = [

@@ -497,20 +497,30 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
   })
 })
 
-it("keeps an admitted Codex goal alive across its native turns", async () => {
+it.each(['new', 'existing'] as const)("keeps an admitted Codex goal alive across its native turns on a %s thread", async kind => {
   const binary = resolve(import.meta.dirname, "fakes/fake-codex-commands.mjs")
   const stateDir = tempDir("mikka-codex-goal-")
   const logFile = join(stateDir, "received.jsonl")
   const cwd = await makeRepo()
   const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
   const goal = { id: "f1e7993a-41b9-4d0f-90db-8644272aefd9", objective: "Verify the scripted fixture", tokenBudget: 500 }
+  const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
+  const log = createLogger({ level: "silent" })
+  let continueSession: { sessionId: string; runId: string; message: string } | undefined
+  if (kind === 'existing') {
+    const seed = await adapter.start({ runId: 'earlier-goal-context', cwd, env, log, prompt: 'Earlier owner turn',
+      toolApproval: new ToolApprovalGate('earlier-goal-context', { isLive: () => true }) })
+    for await (const event of seed.events()) if (event.type === 'exit') expect(event.outcome).toBe('succeeded')
+    continueSession = { sessionId: seed.sessionId, runId: 'earlier-goal-context', message: 'Continue the same thread' }
+  }
   const session = await adapter.start({
     runId: "goal-1",
     cwd,
     prompt: "Ordinary brief",
     codexGoal: goal,
-    env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
-    log: createLogger({ level: "silent" }),
+    continueSession,
+    env: { ...env, FAKE_CODEX_LOG_FILE: logFile },
+    log,
     toolApproval: new ToolApprovalGate("goal-1", { isLive: () => true }),
   })
 
@@ -529,13 +539,34 @@ it("keeps an admitted Codex goal alive across its native turns", async () => {
   const calls = readFileSync(logFile, "utf8").trim().split("\n").map(line => JSON.parse(line))
   const context = calls.findIndex(call => call.method === "thread/inject_items")
   const activation = calls.findIndex(call => call.method === "thread/goal/set")
+  if (continueSession) {
+    expect(session.sessionId).toBe(continueSession.sessionId)
+    const existing = calls.findIndex(call => call.method === 'thread/goal/get')
+    const resume = calls.findIndex(call => call.method === 'thread/resume')
+    expect(existing).toBeGreaterThanOrEqual(0)
+    expect(resume).toBeGreaterThan(existing)
+    expect(context).toBeGreaterThan(resume)
+  }
   expect(context).toBeGreaterThanOrEqual(0)
   expect(activation).toBeGreaterThan(context)
   expect(calls[context].params).toEqual({
-    threadId: session.sessionId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Ordinary brief" }] }],
+    threadId: session.sessionId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: continueSession?.message ?? 'Ordinary brief' }] }],
   })
   expect(calls.filter(call => call.method === "thread/goal/set")).toMatchObject([
     { method: "thread/goal/set", params: { objective: goal.objective, tokenBudget: goal.tokenBudget, status: "active", origin: "user", threadId: session.sessionId } },
   ])
   expect(calls.some(call => call.method === "turn/start")).toBe(false)
+
+  if (continueSession) {
+    const refusedLog = join(stateDir, 'goal-refusal.jsonl')
+    await expect(adapter.start({ runId: 'goal-refused', cwd, prompt: 'Refused brief', codexGoal: goal, continueSession, log,
+      env: { ...env, FAKE_CODEX_LOG_FILE: refusedLog, FAKE_CODEX_EXISTING_GOAL: '1' },
+      toolApproval: new ToolApprovalGate('goal-refused', { isLive: () => true }),
+    })).rejects.toThrow('The Codex thread already has a Goal')
+    const refused = readFileSync(refusedLog, 'utf8').trim().split('\n').map(line => JSON.parse(line).method)
+    expect(refused).toContain('thread/goal/get')
+    expect(refused).not.toContain('thread/resume')
+    expect(refused).not.toContain('thread/goal/set')
+    expect(refused).not.toContain('turn/start')
+  }
 })

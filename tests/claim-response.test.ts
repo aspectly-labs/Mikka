@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, type RunCheckpoint } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { SKILL_ARTIFACT_HEADER } from '@mikka/protocol/skill'
@@ -55,6 +55,7 @@ function fixture() {
     issueAccessError: undefined as Error | undefined,
     credentialCapability: false,
     modelCredentialCapability: false,
+    goalCapability: false,
     customBranchCapability: false,
     subscriptionGatewayCapability: true,
     withoutSubscriptionCredentialCapability: false,
@@ -113,6 +114,7 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = ['skill-pr
     [SKILL_ARTIFACT_HEADER]: '1',
     [ENVIRONMENT_REPOSITORIES_HEADER]: '1',
     ...(probe.customBranchCapability && { [CUSTOM_TASK_BRANCH_HEADER]: '1' }),
+    ...(probe.goalCapability && { [CODEX_GOAL_HEADER]: '1' }),
     ...(probe.strictRecovery && { [RECOVERY_WORKTREE_HEADER]: '1' }),
     ...(probe.policyCapability && { [POLICY_SNAPSHOT_HEADER]: probe.policyCapability }),
     ...((probe.credentialCapability || (subscription && !probe.withoutSubscriptionCredentialCapability)) && { [RUN_CREDENTIALS_HEADER]: '1' }),
@@ -185,6 +187,34 @@ test('a claim leases the run for its device session, not for a heartbeat interva
   assert.equal(response.status, 200)
   const lease = new Date(probe.run.leaseExpiresAt as unknown as string).getTime()
   assert.ok(lease >= started + SESSION_LEASE_MS && lease <= Date.now() + SESSION_LEASE_MS, 'the lease is the session lease bound; a disconnect ends it')
+})
+
+test('a claim hands the Codex Goal only to a capable daemon and only on its admitted run', async () => {
+  const goal = {
+    id: '53100000-0000-4000-8000-000000000008', runId: 'run', objective: 'Verify the fixture', tokenBudget: 1_000,
+  }
+  const admitted = fixture()
+  admitted.goalCapability = true
+  Object.assign(admitted.run, { agentDefinition: { harness: 'codex', codexGoal: goal } })
+  const response = await claim(admitted)
+  assert.equal(response.status, 200)
+  const assignment = await response.json()
+  assert.deepEqual(runAssignmentSchema.parse(assignment).codexGoal, goal)
+  assert.equal(runAssignmentSchema.safeParse({ ...assignment, runId: 'different-run' }).success, false)
+  assert.equal(runAssignmentSchema.safeParse({ ...assignment, harness: 'claude_code' }).success, false)
+
+  const older = fixture()
+  Object.assign(older.run, { agentDefinition: { harness: 'codex', codexGoal: goal } })
+  const upgrade = await claim(older, ['daemon-upgrade'], false)
+  assert.equal(upgrade.status, 409)
+  assert.equal((await upgrade.json()).code, 'daemonUpgradeRequired')
+
+  const copied = fixture()
+  copied.goalCapability = true
+  Object.assign(copied.run, { agentDefinition: { harness: 'codex', codexGoal: { ...goal, runId: 'earlier-run' } } })
+  const refusal = await claim(copied, [], false)
+  assert.equal(refusal.status, 409)
+  assert.equal((await refusal.json()).code, 'runInvalid')
 })
 
 test('resource refusal leaves the queued run and history unchanged without reading secrets or claiming', async () => {

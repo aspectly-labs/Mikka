@@ -1,13 +1,5 @@
 import { z } from 'zod'
 
-export const codexGoalRun = z.object({
-  id: z.uuid(),
-  objective: z.string().trim().min(1).max(10_000),
-  tokenBudget: z.number().int().min(1).nullable(),
-})
-
-export type CodexGoalRun = z.infer<typeof codexGoalRun>
-
 const nativeGoal = z.object({
   threadId: z.string(),
   objective: z.string(),
