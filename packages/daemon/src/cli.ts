@@ -7,6 +7,7 @@ import { watch } from 'node:fs'
 
 import type { Flavor } from "@mikka/protocol"
 
+import { loadDeviceFile, writeDeviceStatusSnapshot } from "./device-file"
 import { readJson, writeJsonAtomic } from "./fs-util"
 import { DaemonAlreadyRunningError, daemonProcessAlive, LOCK_TAKEOVER_MS } from "./lock"
 import { createLogger } from "./log"
@@ -171,11 +172,14 @@ export async function runCli(
       const file = daemonPaths(dataDir).device
       const current =
         (readJson(file) as Record<string, unknown> | undefined) ?? {}
-      writeJsonAtomic(file, {
+      const next = {
         ...current,
         credential,
         ...(workspaceId ? { workspaceId } : {}),
-      })
+      }
+      writeJsonAtomic(file, next)
+      const snapshotError = writeDeviceStatusSnapshot(daemonPaths(dataDir).deviceStatus, loadDeviceFile(next))
+      if (snapshotError) io.err(`Offline device status snapshot was not updated: ${snapshotError.message}`)
       // Persist before checking the PID. If a process already read the old
       // file, its PID necessarily exists and it must receive the credential
       // over RPC. A process starting later reads the newly persisted file.
