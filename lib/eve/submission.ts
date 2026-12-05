@@ -13,6 +13,10 @@ import { taskTitleInputSchema } from '../task-title-input'
 import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission,personalSubmissionEventId,SubmissionConflictError } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
+import { codexGoalSchema } from '@mikka/protocol/run'
+import { recordEveGoalStart, recoverEveGoalStart } from './goal-store'
+import { eveGoalAuth, type EveGoalAuthority } from './goal-auth'
+import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
 
 import { parseLeadingSlashCommand, resolveSkillMentionsForHarness, structuredMentionsSchema } from '@mikka/protocol/slash-commands'
 
@@ -26,8 +30,9 @@ export const eveProductContext = z.object({
   mentions:structuredMentionsSchema.optional(),
 }).strict()
 
-const ingress = new WeakMap<Request, { scope:EveScope; eventId:string }>()
-export async function acceptEveMessage(scope:EveScope,message:MessageContent,context:unknown,request:Request,turnPolicy?: 'steer',sessionId?: string) {
+const ingress = new WeakMap<Request, { scope:EveScope; eventId:string; goalStart:EveGoalAuthority | null }>()
+export async function acceptEveMessage(scope:EveScope,message:MessageContent,context:unknown,request:Request,turnPolicy?: 'steer',
+  sessionId?: string, isGoalSession?: () => Promise<boolean>) {
   const product = eveProductContext.parse(context ?? {})
   const retry=product.retryOf?await (await import('./retry-source')).loadEveRetrySource(scope,product.retryOf):null
   if (product.expectedOwnerId && product.expectedOwnerId !== scope.ownerId || product.expectedWorkspaceId && product.expectedWorkspaceId !== scope.workspaceId || product.botId && product.botId !== scope.botId) throw new Error('workspaceAccessDenied')
@@ -36,12 +41,19 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   const input = personalSubmissionInput.parse({ text:rawText,images:images.length ? images : undefined,submissionId:request.headers.get('x-mikka-submission-id') ?? undefined })
   const command = scope.surface === 'web' ? parseLeadingSlashCommand(input.text) : null
   const plan = command?.name.toLowerCase() === 'plan' ? command : null
+  const goal = command?.name.toLowerCase() === 'goal' ? command : null
   const planMode = plan !== null || retry?.payload.planMode === true
   const isTask = Boolean(product.taskCommand || product.taskDestination || product.profileId || product.taskTitle)
   // A plan requires a fresh, read-only turn. Steering could append it to a
   // writable turn that is already executing.
   if (plan && !plan.args) throw new ActionFailureError('messageRequired')
   if (planMode && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
+  const objective = goal ? codexGoalSchema.shape.objective.safeParse(goal.args) : null
+  if (goal && !goal.args) throw new ActionFailureError('messageRequired')
+  if (goal && (!objective?.success || !input.submissionId || !sessionId || !await isGoalSession?.() ||
+    turnPolicy === 'steer' || isTask || retry || /^(pause|resume|clear)$/i.test(goal.args))) {
+    throw new ActionFailureError('validationGeneric')
+  }
   if (product.retryLatest && !retry) throw new ActionFailureError('submissionConflict')
   const withNotes = withBrowserNotes(input.text,product.notes)
   if (withNotes === null) throw new Error('messageTooLong')
@@ -104,21 +116,24 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     if (!input.submissionId || !await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) throw new SubmissionConflictError()
     return record(db)
   }
-  async function accept() {
+  async function accept(tx: Parameters<typeof recordEveGoalStart>[0]) {
     const { eventId } = await recordMessage()
-    if (!product.taskCommand) return { eventId, createdTaskId: undefined }
+    const goalStart = objective?.success && sessionId && input.submissionId ? await recordEveGoalStart(tx, scope, {
+      sessionId, operationId: input.submissionId, sourceEventId: eventId, objective: objective.data,
+    }) : null
+    if (!product.taskCommand) return { eventId, createdTaskId: undefined, goalStart }
     const { createIssueFromRequest } = await import('../coordinator/issue-create')
     const title = product.taskTitle ?? product.taskCommand.description.split(/\r?\n/, 1)[0]!.slice(0, 200)
     const created = await createIssueFromRequest(scope.ownerId, {
       sourceEventId: retry?.taskRequestSourceEventId ?? eventId, title, confirmAccess: product.confirmTaskAccess,
     })
-    return { eventId, createdTaskId: created.issueId }
+    return { eventId, createdTaskId: created.issueId, goalStart }
   }
-  const { eventId, createdTaskId } = await db.transaction(async tx => {
+  const { eventId, createdTaskId, goalStart } = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
-    return withDatabaseTransaction(tx, accept)
+    return withDatabaseTransaction(tx, () => accept(tx))
   })
-  ingress.set(request,{scope,eventId})
+  ingress.set(request,{scope,eventId,goalStart})
   const contextual = text === input.text ? [] : [withQuote(withBrowserNotes('',product.notes) ?? '',product.quote)]
   if (product.mentions?.length) {
     const { pool } = await import('../db')
@@ -145,7 +160,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   }
   if (createdTaskId) contextual.push(`The person selected Create and dispatch. The host has created Task ${createdTaskId} for this request. Dispatch that Task with the existing Machine, Profile, approval and resource checks. Reuse any execution receipt for this request.`)
   if(retry)contextual.push('The person explicitly retried this failed request. Continue from the conversation and its completed tool receipts. Do not repeat actions that already succeeded. Keep the original task identity and selected destination, profile and title.')
-  return {eventId,context:contextual,planMode}
+  return {eventId,context:contextual,planMode,...(goalStart ? { goalStart } : {})}
 }
 
 /**
@@ -206,14 +221,22 @@ export async function commitEveIngress(request:Request,sessionId?:string) {
   const accepted = ingress.get(request)
   if (!accepted || !await markEventAccepted(accepted.scope,accepted.eventId) || !sessionId) return
   const { eveClient } = await import('./server-client')
-  await eveClient(accepted.scope).sessions.attach(sessionId).cancel()
+  const session = eveClient(accepted.scope).sessions.attach(sessionId)
+  if (accepted.goalStart) {
+    const { stopEveBotGoals } = await import('./goal-store')
+    const turnId = await stopEveBotGoals(accepted.scope, sessionId, accepted.goalStart)
+    if (turnId) await session.cancel({ turnId })
+  } else await session.cancel()
 }
 
-export async function deliverEveEvent(scope:EveScope,session:Session,eventId:string) {
+export async function deliverEveEvent(scope:EveScope,session:Session,eventId:string,
+  savedGoal?: Awaited<ReturnType<typeof recoverEveGoalStart>>) {
   await assertEveScope(scope)
+  const goalStart = savedGoal === undefined ? await recoverEveGoalStart(scope, eventId) : savedGoal
   const { pool } = await import('../db')
   const event = (await pool.query('SELECT * FROM coordinator_events WHERE id=$1 AND "userId"=$2 AND "botId"=$3',[eventId,scope.ownerId,scope.botId])).rows[0]
   if (!event) throw new Error('notFound')
+  if (goalStart && goalStart.sessionId !== session.id) throw new Error('operationBindingConflict')
   // Claim it under the chat's lock: a stop that reached it first keeps it from ever starting a turn, and a stop that
   // comes while it is on its way finds it claimed and asks markEventAccepted to stop the turn (stop-before-turn.ts).
   const { db } = await import('../db')
@@ -230,10 +253,16 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
   const { eventPrompt } = await import('../coordinator/context')
   const context = scheduledTaskContext(event)
   const delivery = await session.send(eventPrompt(event),{
-    auth:eveEventAuth(scope, event.id, event.payload.planMode === true),
+    auth:goalStart ? eveGoalAuth(scope, goalStart.authority) : eveEventAuth(scope, event.id, event.payload.planMode === true),
     ...(context.length ? { context } : {}),
-    idempotencyKey:'mikka-event:'+event.id,turnPolicy:'queue',
+    idempotencyKey:goalStart?.authority.operationId ?? 'mikka-event:'+event.id,turnPolicy:'queue',
   })
-  if (await markEventAccepted(scope,eventId)) await session.cancel()
+  if (await markEventAccepted(scope,eventId)) {
+    if (goalStart) {
+      const { stopEveBotGoals } = await import('./goal-store')
+      const turnId = await stopEveBotGoals(scope, session.id, goalStart.authority)
+      if (turnId) await deliverAuthorizedSessionControl(session.id, () => session.cancel({ turnId }))
+    } else await session.cancel()
+  }
   return delivery
 }

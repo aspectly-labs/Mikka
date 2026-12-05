@@ -9,6 +9,8 @@ import { priorHistory } from './history'
 import { withSessionControlDelivery } from './session-control-delivery.mjs'
 import { forwardEveRequest } from './forward-request'
 import { eveFactoryAttemptsRoute } from './factory/channel'
+import { eveGoalAuth } from './goal-auth'
+import { eveGoalRoutes } from './goal-channel'
 
 const body = z.object({ message: z.unknown().optional(), operationId: z.string().optional(), clientContext: z.unknown().optional() }).passthrough()
 
@@ -37,6 +39,7 @@ const ingressRefusals = new WeakMap<Request, { code: string; status: number }>()
 // The native channel consumes the request body before its onMessage hook.
 // Bind the selected admission policy to the forwarded, authenticated request.
 const steeringRequests = new WeakSet<Request>()
+const goalSessions = new WeakMap<Request, () => Promise<boolean>>()
 
 /** Keep eve's protocol, changing only ownership, prior history and product ingress. */
 export function mikkaEveChannel() {
@@ -58,6 +61,7 @@ export function mikkaEveChannel() {
     } finally {
       verifiedRequests.delete(request)
       ingressRefusals.delete(request)
+      goalSessions.delete(request)
     }
   }
   const base = eveChannel({ auth: request => verifiedRequests.get(request) ?? authenticateEveRequest(request), turnPolicy: 'queue', audience: 'private',
@@ -65,7 +69,7 @@ export function mikkaEveChannel() {
       const scope = scopeFromAuth(ctx.eve.caller)
       const { acceptEveMessage } = await import('./submission')
       const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request,
-        steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId).catch(error => {
+        steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId, goalSessions.get(ctx.eve.request)).catch(error => {
         if (error instanceof ActionFailureError) {
           if (error.code === 'accessChangeConfirmationRequired' && error.confirmable) {
             ingressRefusals.set(ctx.eve.request, { code: error.code, status: 409 })
@@ -80,7 +84,8 @@ export function mikkaEveChannel() {
       // The first message after an Edit or Regenerate cleared the Bot's history brings the chat's remaining history back
       // (lib/eve/revise.ts): the Bot then knows what the chat shows, without the turn it replaced.
       const restored = scope.surface === 'web' && await (await import('../coordinator/turn-revisions')).claimRevisionImport((await import('../db')).pool, { userId: scope.ownerId, botId: scope.botId })
-      return { auth: eveEventAuth(scope, accepted.eventId, accepted.planMode), context: accepted.context, clientContext: [],
+      const auth = accepted.goalStart ? eveGoalAuth(scope, accepted.goalStart) : eveEventAuth(scope, accepted.eventId, accepted.planMode)
+      return { auth, context: accepted.context, clientContext: [],
         ...(restored ? { history: await priorHistory(scope) } : {}) }
     },
   })
@@ -119,6 +124,9 @@ export function mikkaEveChannel() {
           const url = new URL(request.url); url.pathname = `/eve/v1/session/${session.id}`
           const forwarded = forwardEveRequest(request,url,JSON.stringify(payload))
           if (payload.turnPolicy === 'steer') steeringRequests.add(forwarded)
+          if (!internalEveRequestScope(request)) {
+            goalSessions.set(forwarded, async () => (await args.resolveSession(conversationAddress(scope)))?.id === session.id)
+          }
           const response = await admit(forwarded, auth, () => follow.handler(forwarded, { ...args, params:{sessionId:session.id} }))
           if (response.ok) await (await import('./submission')).commitEveIngress(forwarded, session.id)
           return response
@@ -148,6 +156,13 @@ export function mikkaEveChannel() {
           if (submission) input.idempotencyKey = z.uuid().parse(submission)
           forwarded = forwardEveRequest(request, request.url, JSON.stringify(input))
           if (input.turnPolicy === 'steer') steeringRequests.add(forwarded)
+          if (!internalEveRequestScope(request)) {
+            goalSessions.set(forwarded, async () => (await args.resolveSession(conversationAddress(scope)))?.id === sessionId)
+          }
+        }
+        if (request.method === 'POST' && /\/(cancel|clear|end|reset)$/.test(route.path)) {
+          const { stopEveBotGoals } = await import('./goal-store')
+          await stopEveBotGoals(scope, sessionId)
         }
         const response = await admit(forwarded, auth, () => withSessionControlDelivery(route, sessionId, () => route.handler(forwarded,args)))
         if (response.ok) await (await import('./submission')).commitEveIngress(forwarded, sessionId)
@@ -159,6 +174,7 @@ export function mikkaEveChannel() {
         return response
       },
     }),
+    ...eveGoalRoutes,
     POST('/eve/v1/mikka/events', async (request,args) => {
       const scope = internalEveRequestScope(request)
       if (!scope) return Response.json({ok:false,error:'authRequired'},{status:401})
@@ -170,11 +186,21 @@ export function mikkaEveChannel() {
         [input.eventId, scope.ownerId, scope.botId],
       )).rows[0]
       if (!event) return Response.json({ok:false,error:'notFound'},{status:404})
-      const session = event.scheduled
+      const { recoverEveGoalStart } = await import('./goal-store')
+      const goal = await recoverEveGoalStart(scope, input.eventId)
+      const originalSession = goal ? await args.resolveSession(conversationAddress(scope)) : undefined
+      if (goal && originalSession?.id !== goal.sessionId) {
+        const { stopEveBotGoals } = await import('./goal-store')
+        await stopEveBotGoals(scope, goal.sessionId, goal.authority)
+        const { markEventAccepted } = await import('./submission')
+        await markEventAccepted(scope, input.eventId)
+        return Response.json({ ok:true,sessionId:goal.sessionId,deliveryId:'' })
+      }
+      const session = originalSession ?? (event.scheduled
         ? (await args.from(conversationAddress(scope)+':schedule:'+input.eventId).create({auth:scopeAuth(scope)})).session
-        : await sessionFor(args,scope)
+        : await sessionFor(args,scope))
       await registerSession(scope,session.id)
-      const delivery = await deliverEveEvent(scope,session,input.eventId)
+      const delivery = await deliverEveEvent(scope,session,input.eventId,goal)
       return Response.json({ok:true,sessionId:delivery.sessionId,deliveryId:delivery.deliveryId})
     }),
     // #3082: the Eve Software Factory role-session entry. The app host drives
