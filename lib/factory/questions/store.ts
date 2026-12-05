@@ -789,11 +789,13 @@ export function createFactoryQuestions(
             continuationRunId: run.runId, task: run.task }),
         ]);
         await skills?.continueQuestion(actor.userId, run.runId, tx);
-        // A task-thread answer is retained in the addressed run, not stranded in its old inbox.
-        await tx.query(
+        // Exact replays returned above. A new answer must also commit its
+        // history row; an ID collision rolls back through the existing identity fence.
+        const history = await tx.query(
           `INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now()) ON CONFLICT (id) DO NOTHING`,
           [input.answerId, q.originRunId, actor.userId, attributedAnswer],
         );
+        if (history.rowCount !== 1) fail("factoryQuestionIdentityConflict");
         return result;
       });
       // The answer and its exact continuation are durable before waking a
