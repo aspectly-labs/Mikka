@@ -53,6 +53,7 @@ import { runSkillMount, runExecution, runRuntime } from "@mikka/protocol/run"
 import { ProviderFailureError, providerFailureSchema, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { CodedError } from "@mikka/protocol/coded-error"
 import { runPolicyDigestInput } from "@mikka/protocol/agent-policy"
+import { normalizeCommandName } from "@mikka/protocol/slash-commands"
 import { createHash, randomUUID } from "node:crypto"
 import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
@@ -1259,6 +1260,13 @@ export class RunSupervisor {
     }
     const adapter = this.adapterFor(runId)
     const goal = assignment.codexGoal
+    const control = assignment.followUpControl
+    const claudeGoal = adapter.harness === 'claude_code' && control?.kind === 'slash' &&
+      normalizeCommandName(control.name).toLowerCase() === 'goal'
+    if (claudeGoal && (!assignment.resumeSessionId || !assignment.continuesRunId || !adapter.capabilities.supportsResume ||
+      entry.sessionId || assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential))) {
+      throw new Error('Original Claude session is unavailable for Goal')
+    }
     if (goal && (entry.sessionId || goal.priorUsage && !assignment.resumeSessionId || assignment.resumeSessionId && (!assignment.continuesRunId ||
       assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential)))) {
       throw new Error('The original Codex Goal session is unavailable')
@@ -1448,6 +1456,8 @@ export class RunSupervisor {
       throw new Error(
         "Original question worktree is unavailable; a fresh task cannot replace it",
       )
+    if (claudeGoal && !entry.worktree && !continued)
+      throw new Error('Original Claude session is unavailable for Goal')
     if (assignment.requireWorktreeContinuation && !entry.worktree && !continued)
       throw new CheckpointRecoveryError('Original worktree is unavailable and there is no usable recovery snapshot.')
     let usedEnvironmentSnapshot = false
@@ -1601,6 +1611,8 @@ export class RunSupervisor {
     if (goal && assignment.resumeSessionId && !continueSession) {
       throw new Error('The original Codex Goal session is unavailable')
     }
+    if (claudeGoal && !continueSession)
+      throw new Error('Original Claude session is unavailable for Goal')
     if (assignment.followUpControl?.kind === "compact" && !resuming &&
         (!continueSession || preparedSession || assignment.subscriptionBinding ||
           (assignment.modelCredential && this.deps.startCredential))) {

@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { codexGoalBindingSchema, codexGoalProgressSchema, type CodexGoal } from '@mikka/protocol/run'
+import { isDeviceOnline } from '@mikka/protocol/device'
 import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { db } from '@/lib/db'
@@ -29,10 +30,16 @@ export async function readThreadGoalActions({ ownerId, workspaceId, issueId, roo
       eq(root.issueId, issueId), isNull(root.deletedAt), isNull(root.threadReplacedBy), eq(root.codexPlanEnabled, false)))
     .where(and(eq(agentRuns.id, latestRunId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
       eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt), isNull(agentRuns.threadReplacedBy))).limit(1)
-  if (!run?.deviceId || !run.repoId || !run.sessionId || run.definition?.harness !== 'codex' || run.definition.readOnly ||
+  if (!run?.deviceId || !run.repoId || !run.sessionId || !run.definition || run.definition.readOnly ||
     !run.definition.model || run.definition.subscription || run.question?.requireSessionResume || run.relation === 'side' ||
     (run.kind !== 'implement' && run.kind !== 'fix') ||
     UNFINISHED_RUN_STATUSES.some(status => status === run.status)) return null
+  if (run.definition.harness === 'claude_code') {
+    const device = await readGoalDevice(ownerId, run.deviceId)
+    return device && isDeviceOnline(device) && device.harnesses.some(harness => harness.harness === 'claude_code' && harness.installed)
+      ? { start: false, resume: false, claude: true as const } : null
+  }
+  if (run.definition.harness !== 'codex') return null
   if (Boolean(run.definition.codexGoal && !run.definition.codexGoalClearedAt) !== resume) return null
   if (!acceptsCodexGoal(await readGoalDevice(ownerId, run.deviceId), resume)) return null
   return { start: !resume, resume }

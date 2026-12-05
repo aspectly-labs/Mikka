@@ -419,7 +419,7 @@ export interface IssueThreadDetail {
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
   /** The owner's latest admitted Goal and its lease-bound native progress. */
   goal?: import('@/lib/thread-goal-view').ThreadGoalView
-  goalActions?: { start: boolean; resume: boolean }
+  goalActions?: { start: boolean; resume: boolean; claude?: true }
   runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
   planAvailable?: boolean
   codexPlanEnabled?: boolean

@@ -15,7 +15,7 @@ import { linkReplyVersionResult } from '@/lib/thread-reply-versions'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { runChanged } from '@/lib/live/panels'
-import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
+import { normalizeCommandName, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 
@@ -313,9 +313,11 @@ async function continueThread(userId: string, text: string, source: Source,
     const { prepareSelectedCodexPlan } = await import('@/lib/thread-commands')
     control = await prepareSelectedCodexPlan(pool, userId, run.id, text)
   }
+  const claudeGoal = run.agentDefinition?.harness === 'claude_code' && control?.kind === 'slash' &&
+    normalizeCommandName(control.name).toLowerCase() === 'goal'
   const result = await dispatchToTask(userId, issueId, {
     note: control?.kind === 'plan' ? control.task : text,
-    requireContinuation: Boolean(modelChoice || control?.kind === 'plan' || systemEvent || codexGoal),
+    requireContinuation: Boolean(modelChoice || control?.kind === 'plan' || systemEvent || codexGoal || claudeGoal),
     ...(isSideThread ? { sideRunId: run.id } : {}),
     ...(sourceEventId ? { expectedRunId: run.id } : {}),
     start: async (previous, note) => {
