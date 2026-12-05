@@ -53,6 +53,12 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
   assert.equal((await control(defaultGoal, named.id, 'clear')).status, 404)
 
   await question(second.sessionId, 'named')
+  await assert.rejects(
+    submitEveMessage(account, named.id, '/plan Inspect the active Goal fixture', randomUUID(), {
+      expectedOwnerId: account.userId,
+    }),
+    { httpStatus: 409, serverCode: 'threadDeliveryUnavailable' },
+  )
   const pauseId = randomUUID()
   assert.equal((await control(namedGoal, named.id, 'pause', pauseId)).status, 200)
   const paused = await current(named.id, 'paused')
