@@ -554,7 +554,6 @@
       "servingLabel": "服务对象",
       "credentialPresent": "已持有",
       "credentialMissing": "未持有",
-      "serverUnregistered": "未注册",
       "servingCurrent": "当前工作区",
       "servingOther": "其他工作区",
       "servingNone": "无",
