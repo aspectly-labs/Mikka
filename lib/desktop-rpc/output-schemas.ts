@@ -73,7 +73,7 @@ const artifactMedia = object({ captureId: uuid, kind: z.enum(['image', 'video'])
 const artifactDetail = artifactSummary.extend({
   runId: uuid.nullable(),
   issueId: uuid.nullable(),
-  versions: z.array(artifactVersion).max(1000),
+  versions: z.array(artifactVersion),
   botId: uuid.nullable(),
   shared: z.boolean(),
   media: z.array(artifactMedia).max(40),
@@ -130,7 +130,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'desktop.accounts': z.array(object({ id: z.string().min(1).max(200), providerId: z.string().min(1).max(200) })).max(100),
   'desktop.bootstrap': desktopBootstrap,
   'workspace.switchWorkspace': workspaceSwitchResult,
-  'projects.listWorkspaceProjects': z.array(workspaceProject).max(500),
+  'projects.listWorkspaceProjects': z.array(workspaceProject),
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
