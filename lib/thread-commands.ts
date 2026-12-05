@@ -190,7 +190,7 @@ export async function readBotAvailableCommands(
   const skills = rows
     .filter(r => r.slug?.trim())
     .map(r => ({ name: r.slug.trim(), description: r.name?.trim() || '' }))
-  const host = mikkaHostCommands({ threadSurface: 'bot', canStop: true, hasTask: false })
+  const host = mikkaHostCommands({ threadSurface: 'bot', canStop: true, hasTask: false, botPlan: true })
   return {
     harness: 'eve',
     commands: mergeAvailableCommands(host, normalizeEveCommands(skills)),

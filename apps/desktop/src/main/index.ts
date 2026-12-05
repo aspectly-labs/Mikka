@@ -27,6 +27,7 @@ import { agentHistoryImportResult, desktopTrayState } from '@mikka/protocol/brid
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
+import { PREVIEW_SCHEME } from '@mikka/protocol/preview'
 import { bundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
 import { notifyBundledSessionChange } from './bundled-session-change'
@@ -41,6 +42,7 @@ import { pickRepo } from './repo-picker'
 import { openRepoEditor, openRepoTerminal, repoEditors, revealRepo } from './repo-tools'
 import { agentLogins } from './agent-logins'
 import { agentHistory, readAgentHistory } from './agent-history'
+import { previewProtocol, PreviewStore } from './preview'
 import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
 import type { DesktopMenuCommand, DesktopNotificationAccess, DesktopTrayState } from '@mikka/protocol/bridge'
@@ -61,7 +63,10 @@ const PAGE_ORIGIN = BUNDLED ? RENDERER_ORIGIN : APP_ORIGIN
 
 // Custom schemes need this explicit opt-in to retain V8's normal compiled-code
 // cache across launches, as the hosted http(s) renderer already does.
-protocol.registerSchemesAsPrivileged([{ scheme: 'mikka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } }])
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'mikka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } },
+  { scheme: 'mikka-preview', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: false, codeCache: false } },
+])
 
 
 /** Reads and uploads a chosen local transcript in main. The renderer receives only the import result. */
@@ -113,6 +118,7 @@ let bundledAuth: BundledAuth | null = null
 let telemetry: DesktopTelemetry | null = null
 let bundledLive: BundledLive | null = null
 let bundledViewer: BundledViewer | null = null
+const previewStore = new PreviewStore()
 /** The server the open page was loaded for; its preload reads `app.serverUrl` once. */
 let shownServer: string | null = null
 let gateWindow: BrowserWindow | null = null
@@ -766,6 +772,7 @@ async function start(): Promise<void> {
     }), telemetry)
     session.fromPartition(PARTITION).protocol.handle('mikka', bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
   }
+  session.fromPartition(PARTITION).protocol.handle(PREVIEW_SCHEME, previewProtocol(previewStore))
   appSettings = new AppSettings(join(app.getPath('userData'), 'app-settings.json'), {
     loginSupported: process.platform === 'darwin' || process.platform === 'win32',
     getLogin: () => app.getLoginItemSettings().openAtLogin,
@@ -810,6 +817,7 @@ async function start(): Promise<void> {
     agentLogins,
     agentHistory,
     importAgentHistory,
+    previewHtml: html => previewStore.add(html),
     localAccount: () => readLocalDeviceAccount((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
     localOwner: () => readLocalDeviceOwner((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment?view=owner', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
     quota: localQuota,

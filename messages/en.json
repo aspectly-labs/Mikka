@@ -548,6 +548,25 @@
       "mobileThreadsHeading": "Thread mobility",
       "addRepositoryButton": "Add repository",
       "repoKeyLabel": "Repository",
+      "localDaemonLabel": "This computer",
+      "daemonCredentialLabel": "Daemon credential",
+      "serverLinkLabel": "Server link",
+      "servingLabel": "Serving",
+      "credentialPresent": "Present",
+      "credentialMissing": "Missing",
+      "servingCurrent": "This workspace",
+      "servingOther": "Another workspace",
+      "servingNone": "None",
+      "localDaemonStatus": {
+        "online": "Online",
+        "connecting": "Connecting",
+        "offline": "Offline"
+      },
+      "serverLinkStatus": {
+        "online": "Online",
+        "offline": "Offline",
+        "unregistered": "Not registered"
+      },
       "tokenLabel": "Credential",
       "mobileThreadsDescription": "Control how a thread's working directory moves between devices and the cloud.",
       "accessHeading": "Access",
@@ -2761,7 +2780,9 @@
       "actions": "Actions for {name}",
       "moveUp": "Move up",
       "namePlaceholder": "e.g. In review",
-      "mergeLabel": "Merge label"
+      "mergeLabel": "Merge label",
+      "deleteDefaultBlocked": "Set another state in this category as default",
+      "mergeLabelBlocked": "Add another label to merge"
     },
     "subscriptions": {
       "enabled": "On",

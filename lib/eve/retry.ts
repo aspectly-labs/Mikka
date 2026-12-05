@@ -1,11 +1,11 @@
 import 'server-only'
 import {createHash} from 'node:crypto'
-import {Client,type ClientSession} from 'eve/client'
-import {emptySessionView,foldEvents,idle,turns} from 'eve/events'
+import {Client,ClientError,type ClientSession} from 'eve/client'
+import {emptySessionView,foldEvents,idle,session as eveSession,turns} from 'eve/events'
 import type {MessageContent} from 'eve/channels'
 import {assertEveScope,type EveScope} from './scope'
 import {eveInternalOrigin} from './server-client'
-import {loadEveRetrySource,type EveRetrySource} from './retry-source'
+import {latestEveRetryPosition,loadEveRetrySource,type EveRetrySource} from './retry-source'
 import {eveProductContext} from './submission'
 import { DEFAULT_LOCAL_APP_ORIGIN } from '../env/hosts'
 import { readEnv } from '../env/server'
@@ -37,7 +37,7 @@ export function eveRetrySubmission(sessionId:string,turnId:string,source:EveRetr
   const text=typeof source.payload.text==='string'?source.payload.text:''
   const files=Array.isArray(source.payload.images)?source.payload.images.flatMap(value=>value&&typeof value==='object'&&'dataUrl' in value&&typeof value.dataUrl==='string'&&'mediaType' in value&&typeof value.mediaType==='string'?[{type:'file' as const,data:value.dataUrl,mediaType:value.mediaType}]:[]):[]
   const message:MessageContent=files.length?[...(text?[{type:'text' as const,text}]:[]),...files]:text
-  const clientContext=eveProductContext.parse({retryOf:source.position,...(source.payload.taskCommand ? {taskCommand:source.payload.taskCommand} : {}),taskDestination:source.payload.taskDestination,profileId:source.payload.profileId,taskTitle:source.payload.taskTitle,...(Array.isArray(source.payload.mentions) && source.payload.mentions.length ? {mentions:source.payload.mentions} : {})})
+  const clientContext=eveProductContext.parse({retryOf:source.position,retryLatest:true,...(source.payload.taskCommand ? {taskCommand:source.payload.taskCommand} : {}),taskDestination:source.payload.taskDestination,profileId:source.payload.profileId,taskTitle:source.payload.taskTitle,...(Array.isArray(source.payload.mentions) && source.payload.mentions.length ? {mentions:source.payload.mentions} : {})})
   return {message,options:{clientContext,headers:{'x-mikka-submission-id':submissionId}}}
 }
 
@@ -64,15 +64,25 @@ export async function retryEveTurn(ownerId:string,botId:string,requestHeaders:He
   const view=foldEvents(emptySessionView(),(await session.snapshot()).events)
   if(!idle(view))return {queued:false as const,reason:'working' as const}
   const failed=turns(view).at(-1)
-  if(failed?.outcome!=='failed')return {queued:false as const,reason:'nothingToRetry' as const}
-  const row=(await pool.query<{position:number}>(`SELECT m.position FROM eve_turn_sources t
+  let row: { position: number; sessionId: string; turnId: string } | undefined
+  if (failed?.outcome === 'failed') {
+    const result = (await pool.query<{position:number}>(`SELECT m.position FROM eve_turn_sources t
     JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=$3 AND e."botId"=$4 AND e.kind='user_message'
     JOIN coordinator_messages m ON m."userId"=e."userId" AND m."botId"=e."botId" AND m.message#>>'{mikkaUserEvent,id}'=e.id::text
     WHERE t.session_id=$1 AND t.turn_id=$2 ORDER BY m.position DESC LIMIT 1`,[session.id,failed.turnId,ownerId,botId])).rows[0]
+    if (result) row = { position: result.position, sessionId: session.id, turnId: failed.turnId }
+  } else if (!failed && eveSession(view).status !== 'ended') {
+    row = await latestEveRetryPosition(scope)
+  }
   if(!row)return {queued:false as const,reason:'nothingToRetry' as const}
   const source=await loadEveRetrySource(scope,row.position)
   if(!source)return {queued:false as const,reason:'nothingToRetry' as const}
-  const retry=eveRetrySubmission(session.id,failed.turnId,source)
-  await session.send(retry.message,retry.options)
+  const retry=eveRetrySubmission(row.sessionId,row.turnId,source)
+  try {
+    await session.send(retry.message,retry.options)
+  } catch (error) {
+    if (ClientError.is(error) && error.code === 'submissionConflict') return {queued:false as const,reason:'nothingToRetry' as const}
+    throw error
+  }
   return {queued:true as const}
 }

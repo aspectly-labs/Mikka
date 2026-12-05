@@ -26,6 +26,14 @@ test('operational reader consumes native facts, preserves full receipts and canc
   assert.equal(cancelled, true)
 })
 
+test('an explicit historical Eve session is observed without creating its replacement', async () => {
+  const paths = []
+  const client = { request: async path => { paths.push(path); return eveResponse(facts) } }
+  const received = await observeEveSession(client, botId, { sessionId: 'wrun_old', onEvent: event => event.type === 'call.settled' })
+  assert.equal(received.sessionId, 'wrun_old')
+  assert.deepEqual(paths, [`/api/agents/eve/v1/session/wrun_old/stream?botId=${botId}&startIndex=0`])
+})
+
 test('fixtures are accepted by the pinned public Eve Client and preserve native positions', async t => {
   const native = eveResponse(facts)
   const payload = await native.text()

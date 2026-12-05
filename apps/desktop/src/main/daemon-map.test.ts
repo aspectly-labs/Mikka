@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 import type { DaemonStatus } from '@mikka/protocol/daemon'
 
-import { OFFLINE_DEVICE, toLocalDevice } from './daemon-map'
+import { OFFLINE_DEVICE, offlineLocalDevice, toLocalDevice } from './daemon-map'
 import { localSetupController, readLocalDeviceAccount, readLocalDeviceOwner } from './local-setup'
 import { SshInstaller, type SshInstallState } from './ssh-install'
 import { localSetupAction } from '../../../../lib/local-device-setup'
@@ -54,6 +54,22 @@ test('the offline device carries no identity at all', () => {
     signedIn: false,
     server: null,
   })
+})
+
+test('an offline device keeps its persisted identity without exposing the credential', () => {
+  const local = offlineLocalDevice({ deviceId: 'device-1', workspaceId: 'workspace-1', signedIn: true, credential: 'secret' })
+  assert.deepEqual(local, {
+    status: 'offline',
+    deviceId: 'device-1',
+    workspaceId: 'workspace-1',
+    signedIn: true,
+    server: null,
+  })
+  assert.equal('credential' in local, false)
+})
+
+test('an offline device drops malformed status fields', () => {
+  assert.deepEqual(offlineLocalDevice({ deviceId: 42, workspaceId: null, signedIn: 'yes' }), OFFLINE_DEVICE)
 })
 
 test('main reads the current authenticated device account without caching or following a redirect', async () => {
