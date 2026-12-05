@@ -59,6 +59,7 @@ export type PersonalSubmissionOptions = {
   filesValidated?: true
   turnPolicy?: 'queue' | 'steer'
   planMode?: true
+  planSessionId?: string
   retryOf?: number
   taskRequestSourceEventId?: string
   schedule?: {
@@ -98,7 +99,8 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
   const dedupeKey = submissionId
     ? submissionKey(userId, botId, submissionId)
     : `user_message:${randomUUID()}`
-  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
+  const planSessionId = options.planMode ? options.planSessionId : undefined
+  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
   const [inserted] = await executor.insert(coordinatorEvents).values({ id: randomUUID(), ...event })
     .onConflictDoNothing({ target: coordinatorEvents.dedupeKey }).returning({ id: coordinatorEvents.id })
   if (inserted) return { duplicate: false, eventId: inserted.id }
@@ -108,6 +110,7 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
     .from(coordinatorEvents).where(eq(coordinatorEvents.dedupeKey, dedupeKey)).limit(1)
   if (!prior) throw new Error('personalSubmissionUnavailable')
   if (!submissionId || prior.userId !== userId || prior.botId !== botId || prior.kind !== event.kind || (prior.issueId !== null && !taskDestination && !taskCommand) || prior.runId !== null || !isDeepStrictEqual(withoutHostSession(prior.payload, submissionId), withoutHostSession(event.payload, submissionId))) throw new SubmissionConflictError()
+  if (prior.payload.planSessionId && prior.payload.planSessionId !== planSessionId) throw new SubmissionConflictError()
   return { duplicate: true, eventId: prior.id }
 }
 
@@ -122,7 +125,7 @@ export async function personalSubmissionEventId(executor:Pick<typeof db,'select'
 // a prior API message to browser authorization or rewrite its original receipt.
 // A host-only audience label added after that receipt is not part of its body.
 function withoutHostSession(payload: Record<string, unknown>, requestId?: string) {
-  const { humanSessionId: _hostSession, source, submissionId, ...content } = payload
+  const { humanSessionId: _hostSession, planSessionId: _planSession, planDeliveryId: _planDelivery, source, submissionId, ...content } = payload
   // Older rows omit the echoed operation key. A different one remains a conflict.
   if (submissionId !== undefined && submissionId !== requestId) content.submissionId = submissionId
   if(source!==undefined && source!=='person')return {...content,source}

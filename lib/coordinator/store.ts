@@ -11,7 +11,7 @@ import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
 import 'server-only'
 import { taskReviewSummaries } from '../coding-workspace/task-review/summaries'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
 import type { ModelMessage } from 'ai'
 import { db, pool } from '@/lib/db'
 import { botReadState } from '@/lib/conversation-reads-store'
@@ -36,6 +36,7 @@ import { TRIAGE_RETRY_COOLDOWN_MS, triageDecisionReceipt } from './triage-batch'
 import { decisionTimeoutMs } from './decision-timeout'
 import type { TriageCompletion } from './triage-batch'
 import type { DecisionFailureReason } from './decision-failure'
+import { jsonbFlagIsNotTrue } from '../primitives/jsonb-predicates'
 import { scheduleChatResultSchema } from '@/lib/schedules/chat-result'
 import { botChatChanged } from '../live/chats'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -70,6 +71,16 @@ async function chatReader(userId: string, botId: string): Promise<Exclude<IssueR
 export async function wakingChats(userId: string): Promise<string[]> {
   const rows = await db.selectDistinct({ botId: coordinatorEvents.botId }).from(coordinatorEvents).where(and(eq(coordinatorEvents.userId, userId), isNotNull(coordinatorEvents.botId), isNull(coordinatorEvents.deliveredAt), or(isNull(coordinatorEvents.tier), ne(coordinatorEvents.tier, 'background'))))
   return rows.flatMap(row => row.botId ? [row.botId] : [])
+}
+
+export async function pendingEveDeliveryEvents(userId: string, botId: string, eventId?: string) {
+  return db.select({ id: coordinatorEvents.id, workspaceId: bots.workspaceId }).from(coordinatorEvents)
+    .innerJoin(bots, and(eq(bots.id, coordinatorEvents.botId), eq(bots.ownerId, coordinatorEvents.userId)))
+    .where(and(eventsOf(userId, botId), isNull(coordinatorEvents.deliveredAt),
+      or(eq(coordinatorEvents.kind, 'user_message'), ne(coordinatorEvents.tier, 'background')),
+      or(jsonbFlagIsNotTrue(coordinatorEvents.payload, 'planMode'), lte(coordinatorEvents.nextWakeAt, sql`now()`)),
+      eventId ? eq(coordinatorEvents.id, eventId) : undefined))
+    .orderBy(asc(coordinatorEvents.createdAt), asc(coordinatorEvents.id)).limit(INBOX_BATCH)
 }
 
 /** Direct user delivery first. Runtime ordering uses the last attempt, falling
