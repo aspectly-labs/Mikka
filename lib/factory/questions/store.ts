@@ -292,10 +292,13 @@ export function createFactoryQuestions(
         : null };
   }
   return {
-    /** The tenant and optional run are filtered in SQL before the newest-50 cap. */
-    async pending(userId: string, runId?: string, readScope: "bot" | "user" = "bot") {
+    /** The tenant and optional run or Bot are filtered in SQL before the newest-50 cap. */
+    async pending(userId: string, runId?: string, readScope: "bot" | "user" = "bot", botId?: string) {
       const actor = actingContext.getStore();
       const workspaceId = actor?.userId === userId ? actor.tokenWorkspaceId : undefined;
+      if (botId && !workspaceId) fail("factoryNotFound");
+      const botFilter = botId ? `AND t."botId"=$5::uuid
+            AND EXISTS (SELECT 1 FROM bots b WHERE b.id=t."botId" AND b."ownerId"=$1 AND b."workspaceId"=t."workspaceId")` : "";
       const { rows } = await pool.query<{ id: string; taskId: string }>(
         `SELECT q.id, q."taskId" FROM factory_questions q
           JOIN factory_tasks t ON t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId"
@@ -304,8 +307,9 @@ export function createFactoryQuestions(
             AND t.status NOT IN ('cancelled','revoked') AND q."candidateId" IS NOT DISTINCT FROM t."candidateId"
             AND ($2::uuid IS NULL OR q."originRunId"=$2::uuid OR q."continuationRunId"=$2::uuid)
             AND ($3::uuid IS NULL OR t."workspaceId"=$3::uuid)
+            ${botFilter}
           ORDER BY q."createdAt" DESC, q.id DESC LIMIT 50`,
-        [userId, runId ?? null, workspaceId ?? null, PENDING_QUESTION_STATUSES],
+        [userId, runId ?? null, workspaceId ?? null, PENDING_QUESTION_STATUSES, ...(botId ? [botId] : [])],
       );
       const result = [];
       for (const row of rows) {
@@ -313,6 +317,7 @@ export function createFactoryQuestions(
           result.push(
             await transaction(async (tx) => {
               const { task, q } = await ownedForTask(tx, userId, row.id, row.taskId, false, readScope);
+              if (botId && (task.botId !== botId || task.workspaceId !== workspaceId)) fail("factoryNotFound");
               return currentView(tx, task, q, false);
             }),
           );

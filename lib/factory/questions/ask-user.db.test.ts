@@ -1,6 +1,7 @@
 // BE-12: pending questions per task / run in AskUserQuestion shape, over a
 // disposable *_e2e PG with real migrations and the real question store.
 import { seedFixtureWorkspace } from '../../../tests/helpers/task-workspace';
+import { actingContext } from '../../activity-actor';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -425,6 +426,47 @@ test("pending Factory questions list by task and by run in AskUserQuestion shape
       assert.equal((await get("owner", `?taskId=${first.taskId}`)).status, 404, "the task Bot must still belong to the requester");
       await pool.query('UPDATE bots SET "ownerId"=$2 WHERE id=$1', [firstBot, "owner"]);
       assert.equal((await get("owner", `?taskId=${first.taskId}`)).status, 200, "restored authorized source reads normally");
+    });
+    await t.test("Bot questions are selected before the cap from the actor's workspace", async (st) => {
+      const personal = await seedFixtureWorkspace(pool, "owner");
+      const team = await seedFixtureWorkspace(pool, "owner", "team");
+      const otherWorkspace = await seedFixtureWorkspace(pool, "intruder");
+      const botFor = async (workspaceId: string) => {
+        const id = randomUUID();
+        await pool.query('INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,$4)', [id, workspaceId, "owner", `Question fixture ${id}`]);
+        return id;
+      };
+      const { rows: [registered] } = await pool.query<{ botId: string }>('SELECT "botId" FROM coordinator_bots WHERE "ownerId"=$1 AND "workspaceId"=$2', ["owner", personal]);
+      const defaultBot = registered?.botId ?? await botFor(personal);
+      if (!registered) await pool.query('INSERT INTO coordinator_bots ("ownerId","workspaceId","botId") VALUES ($1,$2,$3)', ["owner", personal, defaultBot]);
+      const ordinaryBot = await botFor(personal), teamBot = await botFor(team);
+      const mine = await asked("decision", "Default Bot question", ["A"], "owner", defaultBot);
+      const ordinary = await asked("decision", "Ordinary Bot question", ["B"], "owner", ordinaryBot);
+      const elsewhere = await asked("context", "Team Bot question", [], "owner", teamBot);
+      await pool.query(`UPDATE factory_questions SET "createdAt"='2000-01-01T00:00:00Z' WHERE id=$1`, [mine.questionId]);
+      const getIn = (userId: string, workspaceId: string, query = "") => actingContext.run({ userId, tokenWorkspaceId: workspaceId }, () => get(userId, query));
+      const ids = (res: Awaited<ReturnType<typeof get>>) => (res.body as { questions: { questionId: string }[] }).questions.map(q => q.questionId);
+      const all = ids(await getIn("owner", personal));
+      assert.equal(all.length, 50);
+      assert.ok(!all.includes(mine.questionId), "the older Bot question falls outside the workspace-wide cap");
+      const scoped = await getIn("owner", personal, `?botId=${defaultBot}`);
+      assert.equal(scoped.status, 200);
+      assert.equal((scoped.body as { botId?: string }).botId, defaultBot);
+      assert.deepEqual(ids(scoped), [mine.questionId]);
+      assert.deepEqual(ids(await getIn("owner", personal, `?botId=${ordinaryBot}`)), [ordinary.questionId]);
+      assert.deepEqual(ids(await getIn("owner", personal, `?botId=${teamBot}`)), []);
+      assert.deepEqual(ids(await getIn("owner", team, `?botId=${teamBot}`)), [elsewhere.questionId]);
+      assert.deepEqual(ids(await getIn("intruder", otherWorkspace, `?botId=${defaultBot}`)), []);
+      assert.equal((await get("owner", `?botId=${defaultBot}`)).status, 404);
+      assert.deepEqual(ids(await getIn("owner", personal, `?taskId=${mine.taskId}`)), [mine.questionId]);
+      assert.deepEqual(ids(await getIn("owner", personal, `?runId=${mine.runId}`)), [mine.questionId]);
+
+      const readTask = store.readTaskForUser.bind(store);
+      st.mock.method(store, "readTaskForUser", async (tx: PoolClient, userId: string, taskId: string) => {
+        const task = await readTask(tx, userId, taskId);
+        return taskId === mine.taskId ? { ...task, botId: ordinaryBot } : task;
+      });
+      assert.deepEqual(ids(await getIn("owner", personal, `?botId=${defaultBot}`)), [], "the authorized reread must still belong to the selected Bot");
     });
   } finally {
     await builtinGateway()?.stop();
