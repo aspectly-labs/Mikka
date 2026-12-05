@@ -12380,6 +12380,7 @@
       "compact": "Compact context",
       "clear": "Clear history",
       "review": "Review code changes",
+      "plan": "Plan the work",
       "init": "Update AGENTS.md",
       "schedules": "Manage automations",
       "memory": "Inspect or update memory",

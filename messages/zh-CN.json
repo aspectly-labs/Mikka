@@ -12380,6 +12380,7 @@
       "compact": "压缩上下文",
       "clear": "清空历史",
       "review": "审查代码改动",
+      "plan": "制定计划",
       "init": "更新 AGENTS.md",
       "schedules": "管理自动化",
       "memory": "查看或更新记忆",
