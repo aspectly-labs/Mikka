@@ -23,7 +23,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
   const deviceId=randomUUID(),agentId=randomUUID(),repoId=randomUUID();
   await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Disposable lifecycle',now(),'[{"harness":"codex","installed":true}]',now())`,[deviceId]);
   await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Fixture','codex',$2)`,[agentId,deviceId]);
-  await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,'owner','/fixture/repo')`,[repoId,deviceId]);
+  await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','/fixture/repo','https://example.invalid/owner/fixture.git')`,[repoId,deviceId]);
   const store=createFactoryStore(pool,authorize,null,{});
   let rejectConfiguration=false;
   const queue:FactoryQueue=async(tx,userId,input,botId)=>{
