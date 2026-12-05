@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { liveChannelId, type LiveScope } from './live/scope'
-import { presenceGrantPayload, PRESENCE_GRANT_MS, PRESENCE_MAX_TOKEN_BYTES, type PresenceDevice, type PresenceProof } from './live/presence'
+import { liveChannelId, type LiveScope } from './live-channel'
+import { presenceGrantPayload, PRESENCE_GRANT_MS, PRESENCE_MAX_TOKEN_BYTES, type PresenceDevice, type PresenceProof } from './live-presence'
 
 const signature = (payload: string, secret: string) => createHmac('sha256', secret).update(`mikka-presence-v1.${payload}`).digest('hex')
 

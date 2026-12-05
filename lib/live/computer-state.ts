@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterCommit, hasCommitEffect } from '../db/commit-effects'
 import { liveGatewayConfig, type LiveScope } from './scope'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 
 type Database = Pick<Pool, 'query'>
 type Target = { botId?: string; ownerId?: string; workspaceId?: string }

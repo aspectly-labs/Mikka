@@ -18,7 +18,7 @@ import { appendFile, mkdir, open, rename, unlink, writeFile } from 'node:fs/prom
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { decode, encode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
-import { liveInvalidation, liveReadiness } from '../../lib/live/events.ts'
+import { liveInvalidation, liveReadiness } from '@mikka/protocol/live'
 import en from '../../messages/en.json' with { type: 'json' }
 import zh from '../../messages/zh-CN.json' with { type: 'json' }
 import { responseCookieJar } from './response-cookie-jar.mjs'

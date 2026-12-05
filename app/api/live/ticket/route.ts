@@ -1,7 +1,7 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { auth } from '@/lib/api-auth'
 import { activeTaskWorkspaces } from '@/lib/task-workspace'
-import { LIVE_ID } from '@/lib/live/events'
+import { LIVE_ID } from '@mikka/protocol/live'
 import { liveGatewayConfig } from '@/lib/live/scope'
 import { workspaceLiveTicket } from '@/lib/enterprise/live-authority'
 import { desktopBearerHeaders } from '@/lib/desktop-rpc/handler'

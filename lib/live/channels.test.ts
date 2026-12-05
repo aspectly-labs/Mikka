@@ -3,7 +3,7 @@ import test from 'node:test'
 import { LiveChannel, type LiveRuntime, type LiveSocket, type LiveTicket } from './channel'
 import { LiveChannels } from './channels'
 import { LiveChannelOwner, PreparedLiveChannels } from './preparation'
-import { LIVE_KINDS } from './events'
+import { LIVE_KINDS } from '@mikka/protocol/live'
 import { acceptSWRRead, observeSWRRead, readFresh } from '../swr/read-observer'
 
 const selected = '8d992f67-2388-4372-92eb-410170899f61'

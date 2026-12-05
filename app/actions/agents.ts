@@ -30,7 +30,7 @@ import {
 import { issueDeviceToken } from '@/lib/device-link'
 import { deviceOnlineStates } from '@/lib/device-presence'
 import { withDevicePresence } from '@/lib/live/presence-read'
-import type { PresenceDevice } from '@/lib/live/presence'
+import type { PresenceDevice } from '@mikka/protocol/live-presence'
 import { devicePresenceView, type PresenceReason } from '@/lib/device-scheduling'
 import { removeOwnedDevice, renameOwnedDevice, setOwnedDeviceDescription, setOwnedDeviceEnabled } from '@/lib/device-removal'
 import { enqueueDeviceCommand, type DeviceCommandKind } from '@/lib/device-management'

@@ -10,7 +10,7 @@ import { credentialFailure } from '../credentials/http'
 import { sealSession, type Kms } from '../credentials/kms'
 import type { Cdp, BrowserGuard } from '../credentials/browser'
 import type { LiveScope } from '../live/scope'
-import type { LiveInvalidation } from '../live/events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 
 const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')

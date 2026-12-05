@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deviceGatewayTicket } from '../../../lib/device-gateway-ticket'
+import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'
 import { handleRequest, type DeviceSessionStub, type GatewayEnv } from './route'
 
 const secret = 'gateway-test-secret'

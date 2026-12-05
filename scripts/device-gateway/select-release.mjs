@@ -4,11 +4,14 @@ import { pathToFileURL } from 'node:url'
 import { actionsMikkaRepository } from '../cloudflare-source.mjs'
 import { readWebAuthority } from '../release/cloudflare-promoted-web.mjs'
 
-const gatewayInputs = new Set([
-  'lib/device-gateway-ticket.ts', 'lib/device-gateway-client.ts', 'lib/device-gateway-notify.ts',
-  'lib/device-presence.ts', 'lib/device-presence-grant.ts', 'lib/builtin-gateway/config.ts', 'lib/edition.ts',
-  'lib/live/events.ts', 'lib/live/presence.ts', 'lib/live/revocation.ts', 'lib/live/scope.ts',
-  'lib/live/session-ticket.ts', 'packages/protocol/src/coded-error.ts',
+export const gatewayInputs = new Set([
+  'lib/device-gateway-client.ts', 'lib/device-gateway-notify.ts',
+  'lib/device-presence.ts', 'lib/builtin-gateway/config.ts', 'lib/edition.ts',
+  'lib/live/scope.ts', 'lib/live/session-ticket.ts',
+  'packages/protocol/package.json', 'packages/protocol/src/coded-error.ts',
+  'packages/protocol/src/device-gateway.ts', 'packages/protocol/src/device-presence.ts',
+  'packages/protocol/src/live.ts', 'packages/protocol/src/live-channel.ts',
+  'packages/protocol/src/live-presence.ts', 'packages/protocol/src/live-revocation.ts',
 ])
 
 export function affectsWorker(workload, path) {

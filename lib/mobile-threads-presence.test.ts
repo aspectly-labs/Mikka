@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test, { after, before, beforeEach, mock } from 'node:test'
 import { drizzle } from 'drizzle-orm/pg-proxy'
 import { homeScopeProof } from './live/home-scope-proof'
-import { readDevicePresenceGrant } from './device-presence-grant'
+import { readDevicePresenceGrant } from '@mikka/protocol/device-presence'
 import { liveChannelId } from './live/scope'
 
 const start = 1_800_000_000_000, secret = 'local-mobile-presence-test'

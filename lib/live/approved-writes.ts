@@ -3,7 +3,7 @@ import { runtimeEnv } from '@/lib/env/server'
 import { afterCommit } from '../db/commit-effects'
 import { WRITE_ACTIONS } from '../operations/write-schema'
 import { liveGatewayConfig, type LiveScope } from './scope'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 
 type Database = Pick<PoolClient, 'query'>
 
