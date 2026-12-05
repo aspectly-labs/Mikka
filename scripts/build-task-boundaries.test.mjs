@@ -30,6 +30,23 @@ test('an intentionally database-dependent build script is rejected', () => {
   assert.ok(violations.some(v => v.includes('apps/api/scripts/build.mjs')))
 })
 
+test('static, re-exported, dynamic and required build closure imports are scanned', () => {
+  const cases = [
+    ['static', 'import "./database-side-effect.mjs"'],
+    ['re-export', 'export { x } from "./database-side-effect.mjs"'],
+    ['dynamic', 'await import("./database-side-effect.mjs")'],
+    ['require', 'require("./database-side-effect.mjs")'],
+  ]
+  for (const [kind, statement] of cases) {
+    const violations = buildBoundaryViolations(cleanPackage, {
+      ...cleanSources,
+      'scripts/build-application.mjs': statement,
+      'scripts/database-side-effect.mjs': 'const url = process.env.MIKKA_DATABASE_URL',
+    })
+    assert.ok(violations.some(v => v.includes('scripts/database-side-effect.mjs')), kind)
+  }
+})
+
 test('a build command that loses its explicit migration composition is rejected', () => {
   const pkg = structuredClone(cleanPackage)
   pkg.scripts.build = 'pnpm build:installation && pnpm typecheck'
