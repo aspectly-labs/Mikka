@@ -45,6 +45,8 @@ export function architectureDependencyGraph(root = process.cwd()) {
     fileCount: analysis.files.filter(file => file === pkg.root || file.startsWith(`${pkg.root}/`)).length,
     declaredDependencies: Object.keys(pkg.manifest.dependencies ?? {}).sort(),
     declaredDevDependencies: Object.keys(pkg.manifest.devDependencies ?? {}).sort(),
+    declaredPeerDependencies: Object.keys(pkg.manifest.peerDependencies ?? {}).sort(),
+    declaredOptionalDependencies: Object.keys(pkg.manifest.optionalDependencies ?? {}).sort(),
   })).sort((a, b) => a.root.localeCompare(b.root))
 
   const grouped = new Map()

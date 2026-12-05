@@ -23,6 +23,8 @@ function fixture(t) {
   write('packages/consumer/package.json', JSON.stringify({
     name: '@test/consumer', private: true,
     dependencies: { '@test/shared': 'workspace:*' },
+    peerDependencies: { typescript: '*' },
+    optionalDependencies: { fsevents: '*' },
   }))
   write('packages/consumer/src/index.ts', "import { sharedValue } from '@test/shared/public'\nexport const consumerValue = sharedValue\n")
   return { root, write }
@@ -50,7 +52,23 @@ test('the dependency graph is parseable and preserves complete import evidence',
   assert.equal(edge.locations[0].file, 'packages/consumer/src/index.ts')
   assert.equal(edge.locations[0].spec, '@test/shared/public')
   assert.equal(typeof edge.locations[0].line, 'number')
+  const consumer = graph.packages.find(pkg => pkg.root === 'packages/consumer')
+  assert.deepEqual(consumer.declaredPeerDependencies, ['typescript'])
+  assert.deepEqual(consumer.declaredOptionalDependencies, ['fsevents'])
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(graph)))
+})
+
+test('reverse deployment-unit imports into the application monolith remain visible as graph edges', t => {
+  const f = fixture(t)
+  f.write('lib/root-implementation.ts', 'export const rootValue = 1\n')
+  f.write('packages/consumer/src/index.ts', "import { sharedValue } from '@test/shared/public'\nimport { rootValue } from '../../../lib/root-implementation'\nexport const consumerValue = sharedValue + rootValue\n")
+  const graph = architectureDependencyGraph(f.root)
+  const reverse = graph.edges.find(edge => edge.importer === 'packages/consumer' && edge.target === '<root>')
+  assert.ok(reverse)
+  assert.equal(reverse.targetZone, 'application-monolith')
+  assert.equal(reverse.importCount, 1)
+  assert.equal(reverse.locations[0].spec, '../../../lib/root-implementation')
+  assert.equal(graph.summary.forbiddenDependencyDirectionCount, 1)
 })
 
 test('the checked-in repository graph exposes backend deployment zones and current violation counts', () => {
