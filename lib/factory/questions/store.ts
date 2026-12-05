@@ -771,10 +771,11 @@ export function createFactoryQuestions(
         await skills?.continueQuestion(actor.userId, run.runId, tx);
         // Exact replays returned above. A new answer must also commit its
         // history row; an ID collision rolls back through the existing identity fence.
-        await tx.query(
-          `INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())`,
+        const history = await tx.query(
+          `INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now()) ON CONFLICT (id) DO NOTHING`,
           [input.answerId, q.originRunId, actor.userId, attributedAnswer],
         );
+        if (history.rowCount !== 1) fail("factoryQuestionIdentityConflict");
         return result;
       });
       // The answer and its exact continuation are durable before waking a

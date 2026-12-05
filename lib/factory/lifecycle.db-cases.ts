@@ -1,4 +1,6 @@
 import { personalRunMessageText } from '../personal-run-message';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { sendOwnedRunMessage } from '../run-control';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { handleFactoryQuestion } from './questions/http';
@@ -151,9 +153,10 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     }finally{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
   });
   await t.test('BE-8(C) answer delivery: run_messages lands in the origin run once, continuation carries the resume contract, failure leaves nothing',async()=>{
-    const ask=async(sessionId:string)=>{
+    const ask=async(sessionId:string,beforeStop?:(runId:string)=>Promise<void>)=>{
       const r=await store.route('owner',await fixture());
       const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
+      if (beforeStop) await beforeStop(d.runId);
       await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$3,report=$2 WHERE id=$1`,[d.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'context',question:'Which branch?',options:[]}}),sessionId]);
       return {r,d,q:await questions.record('owner',d.runId)};
     };
@@ -193,7 +196,9 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal(typeof cont.c.followUp,'string');
     const stored=(await pool.query('SELECT status,"continuationRunId" FROM factory_questions WHERE id=$1',[q.id])).rows[0];
     assert.deepEqual(stored,{status:'resuming',continuationRunId});
-    const conflicting = await ask('be8-conflicting-answer-id');
+    const ordinaryId = randomUUID();
+    const conflicting = await ask('be8-conflicting-answer-id', runId =>
+      sendOwnedRunMessage(drizzle(pool), 'owner', { runId, messageId: ordinaryId, text: 'Existing ordinary message' }));
     const questionState = async () => (await pool.query(
       'SELECT status,revision,"answerId","continuationRunId" FROM factory_questions WHERE id=$1', [conflicting.q.id],
     )).rows[0];
@@ -203,9 +208,6 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
       ...answer, answerId, reference: questionReference(conflicting.q),
     });
     await denies(() => submitConflict(answer.answerId), 'factoryQuestionIdentityConflict');
-    const ordinaryId = randomUUID();
-    await pool.query('INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())',
-      [ordinaryId, conflicting.d.runId, 'owner', 'Existing ordinary message']);
     const existing = await messages(ordinaryId);
     await denies(() => submitConflict(ordinaryId), 'factoryQuestionIdentityConflict');
     assert.deepEqual(await messages(ordinaryId), existing);
