@@ -60,28 +60,3 @@ export function personChangedStatusSince(issueId: string, since: Date): SQL<bool
 
 /** 进行中 when the task's Agent starts: $1 run id. The run's creation is when the work was asked for. */
 export const ADVANCE_ON_RUN_START = `SELECT r."issueId", r."createdAt" FROM agent_runs r WHERE r.id=$1 AND r."issueId" IS NOT NULL AND r."startedAt" IS NOT NULL`
-
-/**
- * 已完成 when the last open PR Mikka delivered on a task is merged, in one statement: $1 the merged PR's URL, $2 the
- * source recorded on the version. A task with another delivery, or another PR listed on it, still open or in draft
- * is left alone; so is one the person moved since its work began. Returns the tasks that moved.
- */
-export const ADVANCE_MERGED_TASKS = `WITH due AS (
-  SELECT p."issueId", min(r."createdAt") AS since FROM run_publications p JOIN agent_runs r ON r.id=p."runId"
-  WHERE lower(rtrim(p."pullRequest"->>'url','/'))=$1 AND p."pullRequest"->>'state'='merged' AND p."issueId" IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM run_publications o WHERE o."issueId"=p."issueId" AND lower(rtrim(o."pullRequest"->>'url','/'))<>$1 AND o."pullRequest"->>'state' IN ('open','draft'))
-  GROUP BY p."issueId"
-), target AS (
-  SELECT i.id FROM issues i JOIN due d ON d."issueId"=i.id
-  WHERE array_position(ARRAY['backlog','todo','doing','review','done'], i.status) < array_position(ARRAY['backlog','todo','doing','review','done'], 'done')
-    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(i.content #> '{attrs,mikka,pullRequests}','[]'::jsonb)) e WHERE lower(rtrim(e->>'url','/'))<>$1 AND e->>'state' IN ('open','draft'))
-    AND NOT ${PERSON_CHANGED('i.id', 'd.since')}
-  ORDER BY i.id FOR UPDATE OF i
-), saved AS (
-  UPDATE issues i SET status='done', revision=i.revision+1, "updatedAt"=now() FROM target WHERE i.id=target.id
-  RETURNING i.id, i."userId", i.revision, i.title, i.content, i.status, i.priority
-), versioned AS (
-  INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
-  SELECT gen_random_uuid(), id, "userId", revision, title, content, status, priority, 'system', $2::text FROM saved
-)
-SELECT id FROM saved`

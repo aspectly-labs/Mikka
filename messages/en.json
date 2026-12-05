@@ -12332,6 +12332,14 @@
     "prWakeOnConflict": "This pull request has a merge conflict."
   },
   "ComposerCommands": {
+    "githubEvent": {
+      "ci_completed": "PR #{number} · CI finished",
+      "ci_failed": "PR #{number} · CI failed",
+      "review": "PR #{number} · Review received",
+      "conflict": "PR #{number} · Merge conflict",
+      "merged": "PR #{number} · Merged",
+      "closed": "PR #{number} · Closed"
+    },
     "placeholderHint": "/ for commands",
     "discovering": "Discovering commands…",
     "sectionMikka": "Mikka",

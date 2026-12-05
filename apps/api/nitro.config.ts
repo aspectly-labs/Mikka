@@ -33,7 +33,8 @@ export default defineConfig({
   manifest: { deploymentId: configuredDeploymentId() },
   alias: apiAliases,
   rolldownConfig: { external: nodeRuntimePackages },
-  traceDeps: nodeRuntimePackages.map(name => `${name}*`),
+  // Node's external AI SDK imports Zod's exported mini entry point at startup.
+  traceDeps: [...nodeRuntimePackages.map(name => `${name}*`), 'zod*'],
   // Discover only product sources. Eve compiles its independent World under
   // apps/eve/.eve and .output before this build; those are never product inputs.
   workflow: { dirs: productWorkflowDirectories, runtime: 'nodejs24.x', sourcemap: false, dashboard: false } satisfies WorkflowOptions,
