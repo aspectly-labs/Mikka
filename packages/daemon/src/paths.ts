@@ -53,6 +53,7 @@ export function daemonPaths(dataDir: string) {
     lock: join(dataDir, "daemon.lock"),
     secret: join(dataDir, "daemon.secret"),
     device: join(dataDir, "device.json"),
+    deviceStatus: join(dataDir, "device-status.json"),
     journal: join(dataDir, "runs.json"),
     outbox: join(dataDir, "outbox"),
     worktrees: join(dataDir, "worktrees"),
