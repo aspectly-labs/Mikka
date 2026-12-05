@@ -57,8 +57,11 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
   rule-as-code primitives to their owning modules and CI gates.
 - [Backend module and package boundaries](architecture/module-boundaries.md)
   defines ownership zones, export-only package access, reverse-dependency rules,
-  package-cycle prevention, shrink-only debt accounting, and pure-build versus
-  migration side-effect ownership.
+  package-cycle prevention, shrink-only debt accounting, machine-readable dependency
+  graph generation, and pure-build versus migration side-effect ownership.
+- [Backend domain ownership matrix](architecture/domain-ownership.md) records
+  canonical business owners, state/data owners, public consumer contracts and
+  current evidence-backed architecture-remediation priorities.
 - [Five-Tier Truth Model & anti-hardcoding gates](architecture/five-tier-truth.md)
   separates structural code invariants (T1), validated env boundaries (T2),
   authoritative domain/billing catalogs (T3), mutable runtime configuration (T4),
