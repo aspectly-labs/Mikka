@@ -291,7 +291,7 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.108",
-    "@ai-sdk/gateway": "4.0.121",
+    "@ai-sdk/gateway": "4.0.152",
     "@ai-sdk/mcp": "2.0.81",
     "@ai-sdk/openai": "^4.0.99",
     "@ai-sdk/openai-compatible": "^3.0.75",
