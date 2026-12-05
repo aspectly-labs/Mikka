@@ -231,7 +231,7 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
     assert.deepEqual((await response.json()).result, { sent: true, runId: CHILD, continued: false })
   }
   assert.deepEqual(ordinary, Array(2).fill([OWNER, CHILD, objective, { source: 'human', sessionId: 'fixture-human-session' },
-    GENERATION, undefined, undefined, undefined, undefined, { id: GENERATION, objective, ...goal }]))
+    GENERATION, undefined, undefined, undefined, undefined, undefined, { id: GENERATION, objective, ...goal }]))
 })
 
 test('a wake generation cannot grant an ordinary Send or carry an unvalidated identifier', async () => {
