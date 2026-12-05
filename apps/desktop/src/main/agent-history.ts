@@ -101,7 +101,7 @@ function parseClaude(lines: string[], fallbackProject: string | null) {
     const item = record(row)
     if (!item) continue
     sessionId ||= text(item.sessionId) ?? text(item.session_id)
-    projectPath ||= text(item.cwd)
+    projectPath = text(item.cwd) ?? projectPath
     const at = time(item.timestamp)
     if (at) {
       createdAt ||= at
