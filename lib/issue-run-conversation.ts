@@ -251,6 +251,8 @@ export function mergeThreadChunks<T extends { chunks: unknown[]; chunksAppend: b
   return merged as T
 }
 
+export type ThreadQuestionAnswer = { id: string; question: string }
+
 export type ThreadItem =
   | { kind: 'agent'; id: string; text: string; at: number }
   | { kind: 'steps'; id: string; count: number; steps: ThreadStep[]; at: number }
@@ -258,7 +260,7 @@ export type ThreadItem =
   | { kind: 'stages'; id: string; stages: ThreadStage[]; at: number }
   | { kind: 'computer'; id: string; botId: string; runId: string; task: string; at: number }
   | { kind: 'system_event'; id: string; event: import('@mikka/protocol/slash-commands').SystemEventData; at: number }
-  | { kind: 'person'; id: string; text: string; author: string; image?: string | null; mine: boolean; at: number }
+  | { kind: 'person'; id: string; text: string; author: string; image?: string | null; mine: boolean; at: number; answer?: ThreadQuestionAnswer }
 
 /** Extract the newest `data-available-commands` payload from a thread's streamed chunks (#3333). */
 export function latestAvailableCommandsFromChunks(
@@ -274,7 +276,7 @@ export function latestAvailableCommandsFromChunks(
 }
 
 /** A person's message in a thread (`run_messages`): keyed by the id the client minted when it sent it, else its own. */
-export type ThreadPersonMessage = { id: string; submissionId?: string | null; text: string; author: string; image?: string | null; mine: boolean; at: Date | string; systemEvent?: import('@mikka/protocol/slash-commands').SystemEventData }
+export type ThreadPersonMessage = { id: string; submissionId?: string | null; text: string; author: string; image?: string | null; mine: boolean; at: Date | string; answer?: ThreadQuestionAnswer; systemEvent?: import('@mikka/protocol/slash-commands').SystemEventData }
 
 /** The people's messages as the conversation layer orders them: the id their unsent bubble had, so nothing remounts. */
 export function threadPeople(messages: readonly ThreadPersonMessage[]): PersonMessage[] {
@@ -346,7 +348,8 @@ export function conversationItems(conversation: readonly ConversationMessage[], 
       }
       const author = message.metadata?.author
       const text = message.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('')
-      items.push({ kind: 'person', id: message.id, text, author: author?.name ?? '', image: author?.image, mine: author?.mine ?? true, at: message.metadata?.at ?? 0 })
+      items.push({ kind: 'person', id: message.id, text, author: author?.name ?? '', image: author?.image, mine: author?.mine ?? true, at: message.metadata?.at ?? 0,
+        ...(src?.answer ? { answer: src.answer } : {}) })
       continue
     }
     let steps: Extract<ThreadItem, { kind: 'steps' }> | null = null
