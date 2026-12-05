@@ -179,7 +179,7 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
         forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: '<root>', spec: item.spec, access, reason: 'shared packages and independent deployment units must not reverse-depend on application, script or test implementation outside their package boundary' })
       }
       if (!targetPackage || targetPackage === importerPackage) continue
-      const edge = { importer, target: targetPackage.root, file, spec: item.spec, access }
+      const edge = { importer, target: targetPackage.root, file, line: item.line, column: item.column, spec: item.spec, access, kind: item.kind, typeOnly: item.typeOnly }
       edges.push(edge)
       if (access !== 'package') {
         relative.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access })
