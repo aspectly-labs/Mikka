@@ -610,4 +610,4 @@ cp -R "$SRC/Default/Local Storage" "$DST/Default/"
 ## 2026-12-05 查 Docker Cloud Sandbox 必须用 `sbx --cloud`
 
 - 纠正：我先查了已移除的 `docker sandbox` 和本机 `sbx ls`，没看到沙箱就转向 Oracle；用户指出「你用SBX看不到虚拟机吗」。
-- 规则：Mikka 工程沙箱先跑 `sbx --cloud ls`；本机 `sbx ls` 只列本地 sandboxd，不能代表云端。`docker sandbox` 已移除，不能作为无沙箱证据。优先复用健康、干净、已释放的 Medium cloud sandbox；确实没有或不符合要求时再按授权创建 Medium。
+- 规则：Mikka 工程沙箱先跑 `sbx --cloud ls`；本机 `sbx ls` 只列本地 sandboxd，不能代表云端。`docker sandbox` 已移除，不能作为无沙箱证据。新任务即使看到健康、停止的 Medium cloud sandbox 也默认新建；只有验证过所有权、干净状态和健康的同任务/同 lane 环境，或 Alex 明确授权的既有环境才可复用。

@@ -10,9 +10,8 @@
 
 For engineering across Mikka, mikka-cloud and mikka-hosted-ui, when Docker Cloud Sandbox is used, a new task starts on a fresh **Medium** sandbox by default. Do not reuse a prior task's machine merely because it is stopped, healthy-looking or already provisioned. Reuse is limited to:
 
-1. the same task or a dependent lane after confirming exclusive ownership, clean checkout/state, guest health and current authorization;
-2. a separately authorized non-Docker cloud Linux environment that is clean and assigned to the task; or
-3. an existing environment Alex explicitly authorizes for that task.
+1. the same task or one of its lanes after confirming exclusive ownership, clean checkout/state, guest health and current authorization; or
+2. an existing Docker or non-Docker cloud Linux environment only when Alex explicitly authorizes that environment for the task.
 
 A fresh Medium remains the minimum Docker sandbox shape: do not start on Small or require a Small failure first. Use Large only when measured Medium resource or capability limits prevent the required work. Fresh instances must pass a real guest command plus basic toolchain, disk/inode and network readiness checks before engineering work. Set a finite task-appropriate TTL/on-timeout stop, keep lane checkouts and databases isolated, and stop the sandbox when work finishes while verifying provider stop state.
 
