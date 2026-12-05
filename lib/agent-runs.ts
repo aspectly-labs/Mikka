@@ -633,7 +633,7 @@ export async function addRunMessage(
 export async function requestRunStop(userId: string, runId: string): Promise<{ stoppedRunIds: string[] }> {
   const parsed = z.uuid().safeParse(runId)
   if (!parsed.success) throw new ActionFailureError('runNotFound')
-  const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
+  const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId, botId: agentRuns.botId, issueId: agentRuns.issueId }).from(agentRuns)
     .where(and(eq(agentRuns.id, parsed.data), eq(agentRuns.userId, userId))).limit(1)
   if (!authorized?.workspaceId) throw new ActionFailureError('runNotFound')
   await requireTaskWorkspace(userId, authorized.workspaceId)
@@ -663,12 +663,10 @@ export async function requestRunStop(userId: string, runId: string): Promise<{ s
     }
   }
   if (!stoppedRunIds.length) throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
-  if (authorized.workspaceId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
+  if (authorized.botId && authorized.issueId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
     try {
-      const { rows: [run] } = await pool.query<{ botId: string | null; issueId: string | null }>(
-        'SELECT "botId","issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [parsed.data, userId])
-      if (run?.botId && run.issueId) await (await import('./eve/thread-pr-subscriptions')).stopThreadPullRequest({
-        id: parsed.data, userId, workspaceId: authorized.workspaceId, ...run,
+      await (await import('./eve/thread-pr-subscriptions')).stopThreadPullRequest({
+        id: parsed.data, userId, workspaceId: authorized.workspaceId, botId: authorized.botId, issueId: authorized.issueId,
       })
     } catch (error) { console.warn('Eve PR subscription cleanup failed', { cause: error instanceof Error ? error.name : 'unknown' }) }
   }

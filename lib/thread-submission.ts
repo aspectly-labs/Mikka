@@ -1,11 +1,14 @@
 import 'server-only'
 import { threadModelKey, type ThreadModelChoice } from './thread-model-choice'
 import type { Pool } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
 import { ActionFailureError } from './action-error'
 import { factoryEventId } from './factory/event-id'
 import { runChanged } from './live/panels'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
+import { agentRuns, runMessages } from './db/schema'
 
 export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
@@ -67,10 +70,10 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   const showOnce = async (result: ThreadSubmissionResult) => {
     // A recovered Factory acceptance can precede the original response's
     // display row. This is history only: the target already reached its epoch.
-    const shown = await pool.query(`INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-      SELECT $1,id,$2,$3,$6,-1,now() FROM agent_runs
-      WHERE id=$4 AND "userId"=$2 AND "issueId" IS NOT DISTINCT FROM $5::uuid
-      ON CONFLICT DO NOTHING RETURNING id`, [id, input.userId, input.text, result.runId, input.issueId, input.systemEvent ? 'peer' : 'owner'])
+    const shown = await drizzle(pool).execute(sql`INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
+      SELECT ${id},id,${input.userId},${input.text},${input.systemEvent ? 'peer' : 'owner'},-1,now() FROM ${agentRuns}
+      WHERE id=${result.runId} AND "userId"=${input.userId} AND "issueId" IS NOT DISTINCT FROM ${input.issueId}::uuid
+      ON CONFLICT DO NOTHING RETURNING id`)
     if (shown.rowCount) await runChanged(pool, result.runId)
   }
   const saveResult = async (result: ThreadSubmissionResult) => {
@@ -87,12 +90,13 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     if (saved.success) return saved.data
     if (input.systemEvent) {
       const key = `thread:${previousRunId}:${id}`
-      const { rows: [admitted] } = await pool.query<{ id: string }>(`SELECT r.id FROM factory_events e
-        JOIN factory_tasks t ON t.id=e."taskId" JOIN agent_runs r ON r.id::text=e.result->>'runId'
-        WHERE r."userId"=$1 AND r."issueId"=$2 AND r."continuesRunId"=$3
-          AND t."userId"=$1 AND t."issueId"=$2 AND t."botId" IS NOT DISTINCT FROM $4::uuid
-          AND e."eventId"=ANY($5::uuid[]) LIMIT 1`, [input.userId, input.issueId, previousRunId, input.botId,
-        [factoryEventId('host-dispatch', `${input.userId}:${key}`), factoryEventId('host-dispatch', `${input.userId}:coordinator:${key}`)]])
+      const localReceipt = factoryEventId('host-dispatch', `${input.userId}:${key}`)
+      const cloudReceipt = factoryEventId('host-dispatch', `${input.userId}:coordinator:${key}`)
+      const { rows: [admitted] } = await drizzle(pool).execute<{ id: string }>(sql`SELECT r.id FROM factory_events e
+        JOIN factory_tasks t ON t.id=e."taskId" JOIN ${agentRuns} r ON r.id::text=e.result->>'runId'
+        WHERE r."userId"=${input.userId} AND r."issueId"=${input.issueId} AND r."continuesRunId"=${previousRunId}
+          AND t."userId"=r."userId" AND t."issueId"=r."issueId" AND t."botId" IS NOT DISTINCT FROM ${input.botId}::uuid
+          AND e."eventId" IN (${localReceipt},${cloudReceipt}) LIMIT 1`)
       if (!admitted) return null
       const result = { runId: admitted.id, continued: true }
       await showOnce(result)

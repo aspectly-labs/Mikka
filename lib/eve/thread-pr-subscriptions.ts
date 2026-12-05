@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { sql } from 'drizzle-orm'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import type { AuthResult } from 'eve/channels/auth'
-import { pool } from '../db'
+import { db, pool } from '../db'
+import { agentRuns, agents, issues, runPublications } from '../db/schema'
 import { eveEventSubscriptionsEnabled } from './integration-events'
 import { assertEveScope, scopeAuth, scopeFromAuth, type EveScope } from './scope'
 import { subscriptionCommand, subscriptionCommandSchema, type SubscriptionCommand } from './subscription-command'
@@ -55,12 +57,12 @@ type BindingKey = Pick<SubscriptionCommand, 'rootRunId' | 'generation'>
 
 async function healthyBinding(scope: EveScope, command: BindingKey) {
   await assertEveScope(scope)
-  const { rows: [row] } = await pool.query<Binding>(`SELECT b.* FROM eve_thread_pr_bindings b
-    JOIN agent_runs r ON r.id=b.root_run_id AND r."userId"=b.owner_id AND r."workspaceId"=b.workspace_id
-    JOIN issues i ON i.id=b.issue_id AND i."workspaceId"=b.workspace_id AND i."ownershipState"='bound'
-    WHERE b.root_run_id=$1 AND b.generation=$2 AND b.owner_id=$3 AND b.bot_id=$4 AND b.workspace_id=$5
-      AND b.stopped_at IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND r."stopRequestedAt" IS NULL`,
-  [command.rootRunId, command.generation, scope.ownerId, scope.botId, scope.workspaceId])
+  const { rows: [row] } = await db.execute<Binding>(sql`SELECT b.* FROM eve_thread_pr_bindings b
+    JOIN ${agentRuns} r ON r.id=b.root_run_id AND r."userId"=b.owner_id AND r."workspaceId"=b.workspace_id
+    JOIN ${issues} i ON i.id=b.issue_id AND i."workspaceId"=b.workspace_id AND i."ownershipState"='bound'
+    WHERE b.root_run_id=${command.rootRunId} AND b.generation=${command.generation}
+      AND b.owner_id=${scope.ownerId} AND b.bot_id=${scope.botId} AND b.workspace_id=${scope.workspaceId}
+      AND b.stopped_at IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND r."stopRequestedAt" IS NULL`)
   return row ?? null
 }
 
@@ -135,14 +137,13 @@ export async function watchThreadPullRequest(run: WorkerRun, input: z.infer<type
   const remote = `v2/github.com/${owner.toLowerCase()}/${repo.toLowerCase()}`
   const chain = await readRunChain(pool, run.userId, run.id)
   if (!chain || chain.latestRunId !== run.id) throw new Error('eveThreadSubscriptionForbidden')
-  const { rows: [assignment] } = await pool.query<{ branch: string }>(`SELECT p.branch FROM run_publications p
-    JOIN agent_runs r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
-    JOIN agents a ON a.id=r."agentId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND r."botId"=$4 AND r."issueId"=$5
-      AND p."remoteKey"=$6 AND p.branch IS NOT NULL AND r.kind IN ('implement','fix') AND r."stopRequestedAt" IS NULL
+  const { rows: [assignment] } = await db.execute<{ branch: string }>(sql`SELECT p.branch FROM ${runPublications} p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
+    JOIN ${agents} a ON a.id=r."agentId"
+    WHERE r.id=${run.id} AND r."userId"=${run.userId} AND r."workspaceId"=${run.workspaceId} AND r."botId"=${run.botId} AND r."issueId"=${run.issueId}
+      AND p."remoteKey"=${remote} AND p.branch IS NOT NULL AND r.kind IN ('implement','fix') AND r."stopRequestedAt" IS NULL
       AND coalesce(r."agentDefinition"->>'harness',a.harness) IN ('claude_code','codex')
-      AND r."agentDefinition"->>'readOnly' IS DISTINCT FROM 'true'`,
-  [run.id, run.userId, run.workspaceId, run.botId, run.issueId, remote])
+      AND r."agentDefinition"->>'readOnly' IS DISTINCT FROM 'true'`)
   if (!assignment) throw new Error('eveThreadSubscriptionForbidden')
   const budget = { deadline: Date.now() + 20_000, signal }
   const credential = await githubRepositoryReadCredential(run.userId, remote, budget)

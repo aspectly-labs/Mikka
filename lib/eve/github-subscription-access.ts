@@ -10,7 +10,10 @@ export async function canSubscribeGitHub(auth: AuthResult | null | undefined, se
   const parsed = subscriptionInput.safeParse(input)
   if (!eveEventSubscriptionsEnabled() || !parsed.success || evaluationBindingId(auth)) return false
   const [{ assertSessionScope, scopeFromAuth }, { repositoryAvailable }, { githubRepositoryReadCredential, GitHubAccessError }] = await Promise.all([
-    import('./scope'), import('../workspace-admin/bots'), import('../github/user-access'),
+    import('./scope'),
+    // semantic-lint-allow: no-direct-tenant-sql — This import reuses the workspace repository authorization check and contains no SQL.
+    import('../workspace-admin/bots'),
+    import('../github/user-access'),
   ])
   try {
     const scope = scopeFromAuth(auth)

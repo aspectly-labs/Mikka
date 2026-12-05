@@ -1,5 +1,8 @@
 import { withFactoryBackgroundWorkspace, type FactoryWorkspaceBoundary } from './background-workspace'
 import { randomUUID } from 'node:crypto'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns } from '../db/schema'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
@@ -61,7 +64,10 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
   }
   const host = dependencies
   const counts = { scanned: 0, recovered: 0, blocked: 0, deferred: 0, failed: 0 }
-  const { rows: candidates } = await pool.query(`SELECT t.id,t."userId",t."botId",a."runId",
+  const { rows: candidates } = await drizzle(pool).execute<{
+    id: string; userId: string; botId: string | null; runId: string
+    questionPending: boolean; providerPending: boolean; providerRunId: string
+  }>(sql`SELECT t.id,t."userId",t."botId",a."runId",
     (t.status='running' AND t.stage='execute' AND live.status='queued' AND live."stopRequestedAt" IS NULL
       AND live."questionContinuation"->>'requireSessionResume'='true'
       AND EXISTS(SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."continuationRunId"=live.id
@@ -73,21 +79,21 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         AND previous.report->'modelFallback'->>'nextDefinitionDigest'=live."agentDefinition"->>'definitionDigest'))) AS "providerPending",
     CASE WHEN live.status='queued' THEN previous.id ELSE live.id END AS "providerRunId"
     FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
-    LEFT JOIN agent_runs live ON live.id=a."runId"
-    LEFT JOIN LATERAL (SELECT source.id FROM factory_events e JOIN agent_runs source ON source.id::text=e.request->>'priorRunId'
+    LEFT JOIN ${agentRuns} live ON live.id=a."runId"
+    LEFT JOIN LATERAL (SELECT source.id FROM factory_events e JOIN ${agentRuns} source ON source.id::text=e.request->>'priorRunId'
       WHERE e."taskId"=t.id AND e.result->>'runId'=live.id::text AND t.stage IN ('review','verify','monitor')
         AND source.report->'modelFallback'->>'retryRunId'=live.id::text LIMIT 1) provider_check ON live."retryOf" IS NULL
-    LEFT JOIN agent_runs previous ON previous.id=COALESCE(live."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
+    LEFT JOIN ${agentRuns} previous ON previous.id=COALESCE(live."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
     WHERE (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
       AND t.stage IN ('spec','execute','review','verify','monitor')
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
       AND live.report->>'awaitingCi' IS NULL
-      AND (($2::text IS NULL AND t."updatedAt" < $1::timestamptz - interval '1 minute'
+      AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'
         AND NOT EXISTS(SELECT 1 FROM factory_events w WHERE w."taskId"=t.id AND w.request->>'kind'='task_watchdog'
-          AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>$1))
-        OR (t."userId"=$2 AND a."runId"=$3::uuid))
-      ORDER BY t."updatedAt",t.id LIMIT 40`, [now, completed?.userId ?? null, completed?.runId ?? null])
+          AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>${now}::timestamptz))
+        OR (t."userId"=${completed?.userId ?? null} AND a."runId"=${completed?.runId ?? null}::uuid))
+      ORDER BY t."updatedAt",t.id LIMIT 40`)
   for (const candidate of candidates) {
     if (Date.now() >= deadline) { counts.deferred++; continue }
     counts.scanned++
