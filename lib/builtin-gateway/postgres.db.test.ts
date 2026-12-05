@@ -5,7 +5,7 @@ import { Client, type ClientConfig, type QueryResult } from 'pg'
 import { PostgresGatewayBus } from './postgres'
 import { GatewayHub, type GatewayPeer } from './hub'
 import { liveChannelId } from '../live/scope'
-import { devicePresenceGrant } from '../device-presence-grant'
+import { devicePresenceGrant } from '@mikka/protocol/device-presence'
 
 const url = process.env.E2E_DATABASE_URL
 const disposable = !!url && ['127.0.0.1', 'localhost'].includes(new URL(url).hostname) && new URL(url).pathname.endsWith('_e2e')

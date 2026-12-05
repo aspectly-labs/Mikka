@@ -5,9 +5,9 @@ import { GatewayHub, type GatewayBus, type GatewayMessage, type GatewayPeer } fr
 import { builtinGatewayConfig, gatewayConfig } from './config'
 import { gatewayUpgrade, gatewayRequest } from './request'
 import { gatewayMessage } from './postgres'
-import { deviceGatewayTicket } from '../device-gateway-ticket'
+import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'
 import { liveChannelId, liveTicket } from '../live/scope'
-import { liveReady } from '../live/events'
+import { liveReady } from '@mikka/protocol/live'
 
 const device = 'c1663280-005f-4715-b8da-c82dba74c31d'
 const scope = { ownerId: 'local-owner', workspaceId: '3dd8b1a7-8c0d-49f4-b78d-989d651e1fa4' }

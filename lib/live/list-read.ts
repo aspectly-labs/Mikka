@@ -1,7 +1,7 @@
 import { carryReadDispatch } from '@/lib/swr/read-observer'
-import { LIVE_ID } from './events'
+import { LIVE_ID } from '@mikka/protocol/live'
 import { botKeys, issueKeys } from '@/lib/swr/keys'
-import type { PresenceProof } from './presence'
+import type { PresenceProof } from '@mikka/protocol/live-presence'
 
 export type ListLiveRead = {
   ownerId: string

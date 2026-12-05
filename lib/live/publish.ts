@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { bumpLiveRevisions, withLiveRevisions, type LiveRevisions } from './revisions'
 import { liveGatewayConfig, type LiveScope } from './scope'
 

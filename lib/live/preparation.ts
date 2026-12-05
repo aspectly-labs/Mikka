@@ -1,4 +1,4 @@
-import { LIVE_ID, type LiveKind } from './events'
+import { LIVE_ID, type LiveKind } from '@mikka/protocol/live'
 import type { LiveRefresh, LiveRuntime, LiveSubscription, LiveSubscriptionOptions } from './channel'
 import { LiveChannels, type LiveChannelRegistry } from './channels'
 

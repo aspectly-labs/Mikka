@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { encode, decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 import { liveChannelId } from '../../lib/live/scope.ts'
 import { liveSessionIdValid } from '../../lib/live/session-ticket.ts'
-import { presenceReply, PRESENCE_MAX_TOKEN_BYTES } from '../../lib/live/presence.ts'
+import { presenceReply, PRESENCE_MAX_TOKEN_BYTES } from '@mikka/protocol/live-presence'
 
 const ORIGIN = 'http://localhost:3000'
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i

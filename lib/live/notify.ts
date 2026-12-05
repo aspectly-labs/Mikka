@@ -1,9 +1,9 @@
 import { afterJob } from '@/lib/background'
 import { runtimeEnv } from '@/lib/env/server'
-import { liveInvalidations, withoutRevisions, type LiveInvalidation } from './events'
+import { liveInvalidations, withoutRevisions, type LiveInvalidation } from '@mikka/protocol/live'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { gatewayConfig, gatewayURL } from '../builtin-gateway/config'
-import { LIVE_REVOKE } from './revocation'
+import { LIVE_REVOKE } from '@mikka/protocol/live-revocation'
 
 /** The Worker deploys after the app (.github/workflows/device-gateway.yml). An
  * older Worker refuses a revision field, so this instance sends plain keys for a while. */

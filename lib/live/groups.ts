@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit } from '../db/commit-effects'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveGatewayConfig, type LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
