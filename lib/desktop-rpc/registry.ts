@@ -7,6 +7,7 @@ import * as environmentActions from '@/app/actions/environments'
 import * as enabledModels from '@/app/actions/enabled-models'
 import 'server-only'
 import { desktopActionSchemas, type DesktopActionName } from './schemas'
+import { desktopActionOutputSchemas } from './output-schemas'
 import { desktopBootstrap, desktopSession, desktopAccounts, desktopWorkspaceLink } from './bootstrap'
 import type { DesktopActions } from './handler'
 import { createReadBatch } from './read-batch'
@@ -498,6 +499,7 @@ const functions = {
 export const desktopActions: DesktopActions = Object.fromEntries(
   (Object.keys(functions) as DesktopActionName[]).map(name => [name, {
     args: desktopActionSchemas[name],
+    result: desktopActionOutputSchemas[name],
     invoke: (args: never[]) => (functions[name] as (...input: never[]) => Promise<unknown>)(...args),
   }]),
 )
