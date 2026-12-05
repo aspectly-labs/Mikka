@@ -34,6 +34,25 @@ test('an explicit historical Eve session is observed without creating its replac
   assert.deepEqual(paths, [`/api/agents/eve/v1/session/wrun_old/stream?botId=${botId}&startIndex=0`])
 })
 
+test('the in-process Eve session returned by submission is used for stream readback', async () => {
+  const sessionId = 'session_local-native', paths = []
+  const client = { request: async (path, init) => {
+    paths.push(path)
+    return init?.method === 'POST'
+      ? Response.json({ ok: true, sessionId, deliveryId: 'delivery_local' }, { status: 202 })
+      : eveResponse(facts)
+  } }
+  const submitted = await submitEveMessage(client, botId, 'plan a change', '11111111-1111-4111-8111-111111111111')
+  const observed = await observeEveSession(client, botId, { sessionId: submitted.sessionId })
+  assert.equal(observed.sessionId, sessionId)
+  assert.deepEqual(paths, [`/api/agents/eve/v1/session?botId=${botId}`, `/api/agents/eve/v1/session/${sessionId}/stream?botId=${botId}&startIndex=0`])
+})
+
+test('native session identifiers cannot inject a route segment', async () => {
+  const client = { request: async () => assert.fail('invalid session must never reach the transport') }
+  await assert.rejects(observeEveSession(client, botId, { sessionId: 'session_local%2fend' }), /identity/)
+})
+
 test('fixtures are accepted by the pinned public Eve Client and preserve native positions', async t => {
   const native = eveResponse(facts)
   const payload = await native.text()
