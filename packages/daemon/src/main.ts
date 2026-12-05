@@ -100,7 +100,7 @@ import { RunSupervisor, type SupervisorDeps } from "./runs/supervisor"
 import { DEVICE_GATEWAY_UPDATE_REQUIRED_CODE, DeviceGatewayClosedError, DeviceSession, type DeviceSessionVerdict } from "./device-gateway"
 import { deviceRepoSchema } from "@mikka/protocol"
 import type { DeviceRepo, MemoryServer, ServerLink } from "./server-link"
-import { deviceStatusFile, loadDeviceFile, type DeviceFile } from "./device-file"
+import { loadDeviceFile, writeDeviceStatusSnapshot, type DeviceFile } from "./device-file"
 import { SessionRejectedError } from "./server-link-http"
 import { WorktreeManager } from "./worktrees"
 import { readWorkspaceReceipt } from './coding-workspace/files'
@@ -331,7 +331,7 @@ export class Daemon {
     if (this.stopped) throw new Error("daemon stopped during startup")
     const secret = this.ensureSecret()
     this.device = loadDeviceFile(readJson(paths.device))
-    writeJsonAtomic(paths.deviceStatus, deviceStatusFile(this.device))
+    if (!writeDeviceStatusSnapshot(paths.deviceStatus, this.device)) this.log.warn("device status snapshot write failed")
     if (this.options.credential)
       this.saveDevice({ credential: this.options.credential })
 
@@ -1470,7 +1470,7 @@ export class Daemon {
   private saveDevice(patch: Partial<DeviceFile>) {
     this.device = { ...this.device, ...patch }
     writeJsonAtomic(this.paths.device, this.device)
-    writeJsonAtomic(this.paths.deviceStatus, deviceStatusFile(this.device))
+    if (!writeDeviceStatusSnapshot(this.paths.deviceStatus, this.device)) this.log.warn("device status snapshot write failed")
   }
 
   private async register(credential: string) {

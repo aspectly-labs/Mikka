@@ -1,7 +1,9 @@
 // device.json keeps one device id for the machine (ADR ORV-284).
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
-import { deviceStatusFile, loadDeviceFile, loadDeviceStatusFile } from "../src/device-file"
+import { deviceStatusFile, loadDeviceFile, loadDeviceStatusFile, writeDeviceStatusSnapshot } from "../src/device-file"
 
 describe("loadDeviceFile", () => {
   it("drops the per-workspace ids of older files and keeps the current id", () => {
@@ -41,5 +43,14 @@ describe("device status projection", () => {
       workspaceId: "w-1",
       signedIn: false,
     })
+  })
+})
+
+
+describe("writeDeviceStatusSnapshot", () => {
+  it("reports failure instead of throwing", () => {
+    const blocker = join(process.cwd(), `device-status-blocker-${process.pid}`)
+    writeFileSync(blocker, "not a directory")
+    expect(writeDeviceStatusSnapshot(join(blocker, "device-status.json"), { credential: "secret" })).toBe(false)
   })
 })
