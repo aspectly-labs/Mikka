@@ -3,7 +3,7 @@ import { oauthAccountNotLinkedProvider, ssoRefusalHasOwnNotice } from '@/lib/aut
 import { withBasePath } from '@/lib/base-path'
 import { desktopAuthState, desktopLoopbackCallback } from '@/lib/desktop-auth'
 import { webAuthFlow } from '@/lib/web-connection/auth'
-import { localeHref, localeOf, withoutLocale } from '../../../desktop/src/renderer/location'
+import { localeHref, localeOf, withoutLocale } from '@/lib/client-runtime/location'
 
 /** Preserve the original sign-in/up page's validated handoff and OAuth query
  * contract. Duplicate values remain arrays rather than becoming a first value. */

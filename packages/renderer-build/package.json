@@ -1,0 +1,13 @@
+{
+  "name": "@mikka/renderer-build",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "dependencies": {
+    "postcss": "^8",
+    "typescript": "^5.9.3"
+  }
+}

@@ -10,6 +10,7 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 | `packages/protocol` | Versioned wire contracts, shared schemas, IDs and platform-independent protocol primitives | Depends only on external libraries; must not reverse-depend on application, daemon, script or test implementation |
 | `packages/daemon` | Device daemon runtime and public daemon client contracts | May consume `packages/protocol`; internals are owned by the daemon package and are not a public API for the monolith |
 | `packages/eve-cloudflare-world` | Eve World adapter and queue transport implementation | Must not reverse-depend on the application core; shared runtime contracts move downward into this package or protocol |
+| `packages/renderer-build` | Browser/desktop renderer build transforms shared by web and installed application builds | Build-time contracts only; must not reverse-depend on `apps/desktop` or `apps/frontend` implementation |
 | `apps/desktop`, `apps/frontend`, `apps/eve` | Application/deployment units | May consume shared packages through declared dependencies and exports; application-to-application implementation imports require explicit architecture review |
 | `cloudflare/*` | Independently deployed Workers/services, including manifestless Worker directories discovered from `wrangler.jsonc` and the Web release unit | May share contracts through a package only when that package is part of the service's actual install/build closure; otherwise existing source coupling is recorded as shrink-only debt |
 | `services/*` | Independently built services | Same package/export rule as Cloudflare services |
@@ -31,7 +32,7 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 
 `pnpm architecture:graph` serializes the same analyzer result as stable JSON. Use `pnpm architecture:graph --output <file>` for an audit artifact. The graph is generated, not a checked-in snapshot: it records the exact Git revision and dirty state, every package/deployment unit's ownership zone and dependency declarations, grouped importer→target edges, every source location that forms an edge, cyclic edges and current violation counts. Treat the JSON as evidence for analysis and remediation planning; the executable boundary gate remains the merge constraint.
 
-Ownership zones are intentionally coarse and map to real deploy/ownership units: application monolith, shared contract, runtime integration package, device runtime package, browser application, desktop shell, application runtime, Cloudflare deployment unit and independent service. They do not create new packages or deployment units.
+Ownership zones are intentionally coarse and map to real deploy/ownership units: application monolith, shared contract, runtime integration package, device runtime package, browser application, desktop shell, application runtime, Cloudflare deployment unit, independent service and shared build-time renderer transforms. They do not create new packages or deployment units.
 
 ## Build and side-effect ownership
 
