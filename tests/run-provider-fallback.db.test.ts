@@ -473,6 +473,24 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(assignment.requireWorktreeContinuation, true)
   })
 
+  await t.test('a Goal retains its original budget when an available model cannot replace its native state', async () => {
+    const p = await person('provider-goal')
+    const key = await addKey(p.id, 'openai', ['fixture-codex-a', 'fixture-codex-b'])
+    await preferences(p, [entry('codex', 'fixture-codex-a', key.id), entry('codex', 'fixture-codex-b', key.id)])
+    const runId = await running(p, 'codex')
+    const goal = { id: randomUUID(), runId, objective: 'Verify the fixture', tokenBudget: 1_000 }
+    await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{codexGoal}',$2::jsonb) WHERE id=$1`, [runId, JSON.stringify(goal)])
+
+    await end(p, runId, balance)
+    assert.equal(await recoverProviderFailure(pool, p.id, runId), null)
+    const stopped = await row(runId)
+    assert.equal(stopped.stopReason, 'provider_failure')
+    assert.deepEqual(stopped.agentDefinition.codexGoal, goal)
+    assert.deepEqual(stopped.report.providerFailure, balance)
+    assert.equal(stopped.report.modelFallback, undefined)
+    assert.deepEqual(await children(runId), [])
+  })
+
   await t.test('an explicit model pick never switches automatically', async () => {
     const { p, first } = await twoModels('provider-picked')
     const runId = await running(p, 'claude_code', { asked: 'fixture-claude-a' })

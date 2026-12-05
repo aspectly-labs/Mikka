@@ -10,6 +10,7 @@ import * as deviceProtocol from '@mikka/protocol/device'
 import * as harnessProtocol from '@mikka/protocol/harness'
 import * as policySnapshotProtocol from '@mikka/protocol/policy-snapshot'
 import * as repositoryProtocol from '@mikka/protocol/repository'
+import * as runProtocol from '@mikka/protocol/run'
 import * as subscriptionProtocol from '@mikka/protocol/subscription'
 import * as taskSecretsProtocol from '@mikka/protocol/task-secrets'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
@@ -89,6 +90,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@mikka/protocol/harness':harnessProtocol,
     '@mikka/protocol/daemon':daemonProtocol,
     '@mikka/protocol/repository':repositoryProtocol,
+    '@mikka/protocol/run':runProtocol,
     '@mikka/protocol/subscription':subscriptionProtocol,
     '@mikka/protocol/task-secrets':taskSecretsProtocol,
     '@mikka/protocol/policy-snapshot':policySnapshotProtocol,

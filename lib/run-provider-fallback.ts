@@ -345,7 +345,7 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
  * constraints. Attempted entries cannot re-enter the same recovery chain. */
 export async function recoverProviderFailure(pool: Pool, userId: string, runId: string): Promise<Continuation | null> {
   const source = await readSource(pool, userId, runId)
-  if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed') return null
+  if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed' || source.agentDefinition?.codexGoal) return null
   const initial = record(source)
   if (!initial) return null
   if (source.stopRequestedAt) return initial.state === 'pending' ? settle(pool, source, initial) : null

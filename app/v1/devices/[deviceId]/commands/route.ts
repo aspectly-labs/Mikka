@@ -1,6 +1,6 @@
 import { withDeviceRoute } from '@/lib/device-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
-import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER } from '@mikka/protocol/device'
+import { COMMANDS_DAEMON_LATEST_PARAM, COMMANDS_MAX_SKIP, COMMANDS_MAX_SKIP_DEVICE_COMMANDS, COMMANDS_SKIP_DEVICE_COMMANDS_PARAM, COMMANDS_SKIP_PARAM, ACTIVE_TURN_STEER_HEADER, CODEX_GOAL_HEADER, MAILBOX_NOTICE_HEADER, RUN_CONTROL_COMMANDS_HEADER } from '@mikka/protocol/device'
 import { daemonVersions } from '@/lib/daemon-release'
 import { authenticateDevice, deviceMayHaveWork, deviceWork, ownsDevice, tokenActsAsDevice } from '@/lib/device-link'
 import { noteLogOutcome, withRequestLog } from '@/lib/request-log'
@@ -36,6 +36,7 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
   const options = {
     ...(request.headers.get(ACTIVE_TURN_STEER_HEADER) === '1' ? { activeTurnSteer: true } : {}),
     ...(request.headers.get(RUN_CONTROL_COMMANDS_HEADER) === '1' ? { runControlCommands: true } : {}),
+    ...(request.headers.get(CODEX_GOAL_HEADER) === '1' ? { goalTokenId: caller.tokenId } : {}),
     mailboxNotices: request.headers.get(MAILBOX_NOTICE_HEADER) === '1',
     queued: device.enabled,
   }

@@ -16,6 +16,7 @@ import { MAX_TURN_REFS } from '@/lib/turn-usage-limits'
 import { MAX_TURN_REF_LENGTH } from '@/lib/usage-turn-ref'
 import { z } from 'zod'
 import { structuredMentionsSchema } from '@mikka/protocol/slash-commands'
+import { codexGoalRequestSchema } from '@mikka/protocol/run'
 import { threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
 import { projectInput, projectPatch } from '@/lib/project-input'
 import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullRequestSchema } from '@/lib/issue-metadata'
@@ -57,6 +58,7 @@ const bot = uuid.nullable()
 const version = z.string().regex(/^[0-9a-f]{32}$/)
 const tuple = (...items: z.ZodType[]): z.ZodType => items.length ? z.tuple(items as [z.ZodType, ...z.ZodType[]]) : z.tuple([])
 const object = z.strictObject
+const threadGoalActionTarget = object({ issueId: uuid.nullable(), runId: uuid, goalId: uuid, expectedOwnerId: text(256).min(1), expectedWorkspaceId: uuid })
 const oneId = tuple(uuid)
 const none = tuple()
 const inWorkspace = tuple(workspace)
@@ -230,7 +232,10 @@ export const desktopActionSchemas = {
   'agents.getThreadGitTurnDiff': tuple(uuid.nullable(), uuid, object({ turnRunId: uuid.optional(), live: bool.optional(), cursor: text(256).optional(), limit: z.number().int().min(1).max(50).optional() })),
   'agents.getThreadTurnChanges': tuple(uuid.nullable(), uuid, uuid),
   'agents.getThreadInstructions': tuple(uuid.nullable(), uuid),
-  'agents.sendIssueThreadReply': tuple(object({ expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(), issueId: uuid.nullable(), runId: uuid, text: text(10_000).min(1), requestId: uuid.optional(), retryOriginalSession: z.literal(true).optional(), questionWakeGeneration: uuid.optional(), modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), references: z.array(object({ type: z.enum(['file','task','pr','thread','bot']), id: text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(), mentions: structuredMentionsSchema.optional(), sendAsText: bool.optional() })),
+  'agents.sendIssueThreadReply': tuple(object({ expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(), issueId: uuid.nullable(), runId: uuid, text: text(10_000).min(1), requestId: uuid.optional(), retryOriginalSession: z.literal(true).optional(), questionWakeGeneration: uuid.optional(), modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), references: z.array(object({ type: z.enum(['file','task','pr','thread','bot']), id: text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(), mentions: structuredMentionsSchema.optional(), sendAsText: bool.optional(), goal: codexGoalRequestSchema.optional() })),
+  'agents.pauseThreadGoal': tuple(threadGoalActionTarget),
+  'agents.resumeThreadGoal': tuple(threadGoalActionTarget.extend({ requestId: uuid })),
+  'agents.clearThreadGoal': tuple(threadGoalActionTarget),
   'agents.createThreadReplyVersion': tuple(object({issueId:uuid.nullable(),runId:uuid,change:z.discriminatedUnion('operation',[
     object({operation:z.literal('edit'),anchorRunId:uuid,anchorKey:uuid,requestId:uuid,text:text(10_000).min(1),expectedCodexPlan:z.boolean().optional()}),
     object({operation:z.literal('rerun'),anchorRunId:uuid,anchorKey:text(320).min(1),requestId:uuid,expectedCodexPlan:z.boolean().optional()})])})),

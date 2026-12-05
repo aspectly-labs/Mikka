@@ -417,6 +417,9 @@ export interface IssueThreadDetail {
   composerModel?: import('@/lib/context-usage').ContextUsage['composerModel']
   /** The owner's live run's plan over all of that run's chunks, whichever page is held (lib/thread-plan-read.ts); absent otherwise. */
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
+  /** The owner's latest admitted Goal and its lease-bound native progress. */
+  goal?: import('@/lib/thread-goal-view').ThreadGoalView
+  goalActions?: { start: boolean; resume: boolean }
   runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
   planAvailable?: boolean
   codexPlanEnabled?: boolean
@@ -713,7 +716,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const [{ threadLiveReferences, documentLiveWorkspace }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/workspace-db')])
   const chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
-  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, runtimeCommands] = await Promise.all([
+  const goalWorkspaceId = row.userId === user.id ? row.workspaceId : null
+  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
     // Over the whole chain and the whole brief, so a cursor read reports what a full one does.
@@ -725,6 +729,13 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     quotaView?.then(({ threadModelFallbackState }) => threadModelFallbackState(user.id, chainRunIds, thread.latestRunId)),
     row.userId === user.id && runIsActive(liveStatus) && runIds.includes(thread.latestRunId)
       ? import('@/lib/thread-plan-read').then(({ readRunPlan }) => readRunPlan(pool, { runId: thread.latestRunId, ownerId: user.id })) : undefined,
+    goalWorkspaceId ? import('@/lib/thread-goal-view').then(async ({ readThreadGoal, readThreadGoalActions }) => {
+      const goal = await readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)
+      const goalActions = replyAvailable && row.issueId && !runIsActive(liveStatus) && !thread.question
+        ? await readThreadGoalActions({ ownerId: user.id, workspaceId: goalWorkspaceId, issueId: row.issueId,
+          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal }) : null
+      return { goal, goalActions }
+    }) : undefined,
     row.userId === user.id && history
       ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
   ])
@@ -742,6 +753,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     context,
     ...(composerModel ? { composerModel } : {}),
     ...(plan !== undefined ? { plan } : {}),
+    ...(goalDetails?.goal ? { goal: goalDetails.goal } : {}),
+    ...(goalDetails?.goalActions ? { goalActions: goalDetails.goalActions } : {}),
     ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
     planAvailable,
     ...(row.userId === user.id && (planSelectable || chain?.codexPlanEnabled)
@@ -854,6 +867,15 @@ function safeHttpUrl(value: string) {
 }
 
 /** Something a person says in a running thread; the daemon delivers it to the agent. */
+async function requireThreadHumanSession(userId: string) {
+  const requestHeaders = await headers()
+  if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
+    throw new ActionFailureError('authRequired')
+  const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
+  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError('authRequired')
+  return session
+}
+
 export async function sendIssueThreadMessage(input: {
   issueId: string | null
   runId: string
@@ -869,6 +891,7 @@ export async function sendIssueThreadMessage(input: {
   references?: import('@/lib/thread-references-server').ThreadReference[]
   mentions?: import('@mikka/protocol/slash-commands').StructuredMention[]
   sendAsText?: boolean
+  goal?: { tokenBudget: number | null }
 }): Promise<{
   runId: string
   continued: boolean
@@ -882,10 +905,7 @@ export async function sendIssueThreadMessage(input: {
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text)
   if (!text.success) throw new ActionFailureError('messageRequired')
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  const requestHeaders=await headers()
-  if(!desktopHumanSessionId()&&(requestHeaders.has('authorization')||!requestHeaders.get('cookie')))throw new ActionFailureError('authRequired')
-  const session=await auth.api.getSession({headers:requestHeaders,query:{disableCookieCache:true}})
-  if(!session?.user||!session.session?.id||session.user.id!==user.id)throw new ActionFailureError('authRequired')
+  const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId && session.user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
   if (input.expectedWorkspaceId && (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
   if(row.userId!==user.id)throw new ActionFailureError('runNotFound')
@@ -897,6 +917,18 @@ export async function sendIssueThreadMessage(input: {
   if (input.expectedCodexPlan !== undefined && (typeof input.expectedCodexPlan !== 'boolean' || input.retryOriginalSession)) throw new ActionFailureError('validationGeneric')
   if(input.questionWakeGeneration!==undefined && (!input.retryOriginalSession || !z.uuid().safeParse(input.questionWakeGeneration).success))throw new ActionFailureError('validationGeneric')
   await assertHumanWritableThread(user.id, row)
+  if (input.goal !== undefined) {
+    const { codexGoalRequestSchema } = await import('@mikka/protocol/run')
+    if (!input.requestId || !input.expectedOwnerId || !input.expectedWorkspaceId || input.retryOriginalSession ||
+      input.delivery || input.modelChoice || input.expectedCodexPlan !== undefined || input.sendAsText || input.references?.length || input.mentions?.length)
+      throw new ActionFailureError('validationGeneric')
+    if (row.workspaceId !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
+    const goal = codexGoalRequestSchema.safeParse(input.goal)
+    if (!goal.success) throw new ActionFailureError('validationGeneric')
+    return sendThreadMessage(user.id, row.id, text.data, { source: 'human', sessionId: session.session.id },
+      input.requestId, undefined, undefined, undefined, undefined, undefined,
+      { id: input.requestId.toLowerCase(), objective: text.data, tokenBudget: goal.data.tokenBudget })
+  }
   if(input.questionWakeGeneration!==undefined) {
     if(!row.issueId)throw new ActionFailureError('threadCannotContinue')
     try {
@@ -1202,6 +1234,48 @@ async function refuseUnavailableReferences(userId: string, runId: string, text: 
   if (!run?.workspaceId) throw new ActionFailureError('runNotFound')
   const { unavailableReferences } = await import('@/lib/message-references')
   if ((await unavailableReferences({ userId, workspaceId: run.workspaceId }, text)).length) throw new ActionFailureError('referenceBroken')
+}
+
+type GoalActionTarget = { issueId: string | null; runId: string; goalId: string; expectedOwnerId: string; expectedWorkspaceId: string }
+
+async function requireHumanGoalTarget(input: GoalActionTarget) {
+  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  const session = await requireThreadHumanSession(user.id)
+  if (input.expectedOwnerId !== session.user.id) throw new ActionFailureError('authRequired')
+  if (row.userId !== user.id || !row.workspaceId || !row.issueId) throw new ActionFailureError('runNotFound')
+  if (row.workspaceId !== input.expectedWorkspaceId || (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId)
+    throw new ActionFailureError('workspaceAccessDenied')
+  await assertHumanWritableThread(user.id, row)
+  return { runId: row.id, ownerId: user.id, workspaceId: row.workspaceId, issueId: row.issueId, sessionId: session.session.id, reader: session.user }
+}
+
+export async function pauseThreadGoal(input: GoalActionTarget) {
+  return runAction(async () => {
+    const target = await requireHumanGoalTarget(input)
+    const { requestThreadGoalPause } = await import('@/lib/thread-goal-pause')
+    await requestThreadGoalPause(target.reader, target.workspaceId, target.issueId, target.runId, input.goalId)
+    return { requested: true as const }
+  })
+}
+
+export async function resumeThreadGoal(input: GoalActionTarget & { requestId: string }) {
+  return runAction(async () => {
+    const target = await requireHumanGoalTarget(input)
+    const { readThreadGoal } = await import('@/lib/thread-goal-view')
+    const goal = await readThreadGoal(pool, target.ownerId, target.workspaceId, [target.runId])
+    if (!goal || goal.id !== input.goalId || goal.status !== 'paused') throw new ActionFailureError('threadDeliveryUnavailable')
+    return sendThreadMessage(target.ownerId, target.runId, goal.objective, { source: 'human', sessionId: target.sessionId },
+      input.requestId, undefined, undefined, undefined, undefined, undefined,
+      { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, resume: true })
+  })
+}
+
+export async function clearThreadGoal(input: GoalActionTarget) {
+  return runAction(async () => {
+    const target = await requireHumanGoalTarget(input)
+    const { clearThreadGoal } = await import('@/lib/thread-goal-clear')
+    return clearThreadGoal(target.reader, target.workspaceId, target.issueId, target.runId, input.goalId)
+  })
 }
 
 /**

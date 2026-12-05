@@ -25,6 +25,8 @@ import {
   type RunPolicy,
 } from "@mikka/protocol/agent-policy";
 import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { hasGoalCompletionReceipt } from "../thread-goal-completion";
 import { assertE2eTarget } from "../../tests/helpers/e2e-target.mjs";
 import { createRequestDatabaseScope } from "../db";
 import { observePoolCommits } from "../db/commit-effects";
@@ -569,6 +571,45 @@ test(
           );
       }
       const state = (id: string) => store.read("owner", id);
+      for (const result of [
+        { state: 'succeeded', stopReason: 'goal_finished' },
+        { state: 'stopped', stopReason: 'goal_stopped' },
+      ] as const) await t.test(`native Goal ${result.state} waits for the owner without creating a delivery candidate`, async () => {
+        const issueId = randomUUID();
+        const sourceEventId = randomUUID();
+        await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope)
+          VALUES ($1,'owner','Goal fixture','{}','todo','normal',$2,'bound','workspace')`, [issueId, billingWorkspaceId]);
+        await db.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+          VALUES ($1,'owner',$2,'user_message',$1::uuid::text,'{"text":"Verify the fixture"}')`, [sourceEventId, coordinatorBot]);
+        const routed = await store.route('owner', {
+          issueId, sourceEventId, eventId: randomUUID(), rationale: 'Goal requested',
+          missingInformation: [], missingPermissions: [], needsSpec: false,
+        });
+        const { runId } = await start(routed.task);
+        const goalId = randomUUID();
+        const def = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'Verify the fixture', parent: null, executionId: null });
+        const codexGoal = { id: goalId, runId, objective: 'Verify the fixture', tokenBudget: 1_000 };
+        const sessionId = `goal-${runId}`;
+        const goalRun = { id: runId, sessionId, agentDefinition: { ...def, codexGoal } };
+        const goalStatus = result.state === 'succeeded' ? 'complete' : 'budgetLimited';
+        const receiptDb = drizzle(db);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), false);
+        await db.query(`INSERT INTO run_goal_progress (run_id,seq,data) VALUES ($1,1,$2)`,
+          [runId, { goalId, sessionId, status: goalStatus, tokensUsed: 500, timeUsedSeconds: 17 }]);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: def }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { ...codexGoal, id: randomUUID() } } }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { ...codexGoal, runId: randomUUID() } } }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, sessionId: 'old-native-session' }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), true);
+        await db.query(`UPDATE agent_runs SET status=$3,"stopReason"=$4,"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
+          [runId, sessionId, result.state, result.stopReason]);
+        await reconcile.run('owner', runId);
+        const finished = await state(routed.task.id);
+        assert.equal(finished.task.status, 'waiting');
+        assert.equal(finished.task.stage, 'execute');
+        assert.equal(finished.task.candidateId, null);
+        assert.deepEqual(finished.candidates, []);
+      });
       for (const result of [
         { state: 'succeeded', stopReason: 'plan_finished', taskState: 'waiting' },
         { state: 'failed', stopReason: 'error', taskState: 'failed' },

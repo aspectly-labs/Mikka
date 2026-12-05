@@ -331,6 +331,9 @@ export class MemoryServer {
         return report.verify.status === "failed"
           ? retry("fix_verify", MAX_FIX_ROUNDS)
           : { owner: "human", reason: "unverified" }
+      case "goal_finished":
+      case "goal_stopped":
+        return { owner: "human", reason: stopReason }
       case "turn_ended":
         return retry("continue", MAX_CONTINUES)
       case "plan_finished":

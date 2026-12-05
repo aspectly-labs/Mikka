@@ -147,7 +147,16 @@ before(async () => {
     return viewer ? { user: { id: sessionUser ?? viewer }, session: { id: 'synthetic-session' } } : null
   } } } } })
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => requestHeaders } })
-  mock.module('@/lib/db', { namedExports: { db: database, withDatabaseClient: () => { throw Error('Factory dispatch is outside thread-control fixture') }, pool: { async query(sql: string, params: unknown[]) {
+  mock.module('@/lib/db', { namedExports: { db: database, withDatabaseClient: () => { throw Error('Factory dispatch is outside thread-control fixture') }, pool: { async query(query: string | { text: string }, params: unknown[]) {
+    const sql = typeof query === 'string' ? query : query.text
+    if (sql.includes('LEFT JOIN "run_goal_progress" p')) {
+      assert.match(sql, /r\.id=ANY\(\$1::uuid\[\]\) AND r\."userId"=\$2 AND r\."workspaceId"=\$3/)
+      const [ids, owner, workspace] = params
+      assert.equal(owner, 'owner')
+      assert.equal(workspace, workspaceId)
+      assert.ok(Array.isArray(ids) && ids.length > 0 && ids.every(id => [current.run.id, current.continuation?.id].includes(id)))
+      return { rows: [] }
+    }
     if (sql.includes('AS "canSteer"')) {
       const live = current.continuation ?? current.run
       assert.equal(viewer, current.run.userId)
