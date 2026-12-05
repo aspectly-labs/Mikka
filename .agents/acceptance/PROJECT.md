@@ -30,6 +30,10 @@ The scripted default does not need a model key. It replaces inherited model
 credentials and LiteLLM origin with loopback fixture values. Acceptance never
 enables live-model mode. Native subscription or provider account availability
 does not substitute for scripted evidence and is not a reason to call a model.
+Inherited S3/R2 object-storage configuration is stripped before product children
+start, so captures and artifacts remain in the disposable database. Dedicated
+object-storage tests must use their own explicit loopback fixture; a real bucket
+is never part of `dev:local` acceptance.
 
 For automatic API/CLI acceptance, the existing runner starts and stops its own
 environment, leases accounts, and runs the selected items:
