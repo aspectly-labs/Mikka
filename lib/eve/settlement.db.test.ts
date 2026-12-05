@@ -513,10 +513,46 @@ test('host settlement receipts preserve product publication across native RPC re
       assert.equal(payload.humanSessionId,undefined,'original human session is never impersonated by the adapter')
       assert.equal(await eveTaskRequestSource(scope,accepted.eventId,payload),first.eventId)
       assert.notEqual(accepted.eventId,first.eventId,'a resend has fresh immutable user provenance and retains its original task intent')
+      await acceptEveMessage(scope,'A later ordinary request',{},new Request(request.url,{method:'POST'}))
       const repeated=new Request(request.url,{method:'POST',headers:sent[0].options.headers})
       assert.equal((await acceptEveMessage(scope,sent[0].message,sent[0].options.clientContext,repeated)).eventId,accepted.eventId)
       await commitEveIngress(repeated)
       assert.equal((await pool.query('SELECT count(*)::int count FROM coordinator_events WHERE "userId"=$1 AND payload->>\'taskRequestSourceEventId\'=$2',[ownerId,first.eventId])).rows[0].count,1)
+    })
+    await t.test('a newer unprojected submission invalidates an in-flight retry into a replacement session',async()=>{
+      const {retryEveTurn}=await import('./retry')
+      const {markEventAccepted,acceptEveMessage}=await import('./submission')
+      const {projectTurnState}=await import('./projection')
+      const ended=await nativeSession(),replacement=await nativeSession(),source=randomUUID()
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+        VALUES($1,$2,$3,'user_message',($1::uuid)::text,$4)`,[source,ownerId,botId,{text:'An older failed request',source:'person'}])
+      await markEventAccepted(scope,source)
+      await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) VALUES($1,$2,$3)',[ended,'turn_0',source])
+      await projectTurnState(scope,ended,'turn_0',true)
+      await finishEveTurn(scope,{sessionId:ended,turnId:'turn_0',outcome:'failed',
+        messages:[{role:'assistant',content:[],mikkaStreamId:`eve:${ended}:turn_0`,mikkaFailure:'turn_failed'}]})
+      const selected=Promise.withResolvers<void>(),later=Promise.withResolvers<void>()
+      const url='https://app.test/eve/v1/session/'+replacement
+      const rejected=assert.rejects(retryEveTurn(ownerId,botId,new Headers({cookie:'current-fixture=session',origin:'https://app.test'}),{
+        async open(){return {id:replacement,snapshot:async()=>({events:[],session:{sessionId:replacement,streamIndex:0}}),
+          async send(message,options){
+            selected.resolve()
+            await later.promise
+            await acceptEveMessage(scope,message!,options?.clientContext,new Request(url,{method:'POST',headers:options?.headers}))
+            throw new Error('The stale retry should not reach Eve')
+          }}},
+      }),/submissionConflict/)
+      await selected.promise
+      try {
+        const newer=await acceptEveMessage(scope,'A newer request',{expectedOwnerId:ownerId},new Request(url,{method:'POST'}))
+        assert.notEqual(newer.eventId,source)
+      } finally { later.resolve() }
+      await rejected
+      const previous=(await pool.query(`SELECT message ? 'mikkaRetried' AS retried FROM coordinator_messages
+        WHERE "userId"=$1 AND "botId"=$2 AND message#>>'{mikkaUserEvent,id}'=$3`,[ownerId,botId,source])).rows[0]
+      assert.equal(previous.retried,false)
+      assert.equal((await pool.query(`SELECT 1 FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2
+        AND payload->>'taskRequestSourceEventId'=$3`,[ownerId,botId,source])).rowCount,0)
     })
     await t.test('user retry on a borrowed subscription refuses before a turn queues',async()=>{
       const {retryEveTurn}=await import('./retry')

@@ -1,6 +1,6 @@
 import 'server-only'
 import {createHash} from 'node:crypto'
-import {Client,type ClientSession} from 'eve/client'
+import {Client,ClientError,type ClientSession} from 'eve/client'
 import {emptySessionView,foldEvents,idle,session as eveSession,turns} from 'eve/events'
 import type {MessageContent} from 'eve/channels'
 import {assertEveScope,type EveScope} from './scope'
@@ -37,7 +37,7 @@ export function eveRetrySubmission(sessionId:string,turnId:string,source:EveRetr
   const text=typeof source.payload.text==='string'?source.payload.text:''
   const files=Array.isArray(source.payload.images)?source.payload.images.flatMap(value=>value&&typeof value==='object'&&'dataUrl' in value&&typeof value.dataUrl==='string'&&'mediaType' in value&&typeof value.mediaType==='string'?[{type:'file' as const,data:value.dataUrl,mediaType:value.mediaType}]:[]):[]
   const message:MessageContent=files.length?[...(text?[{type:'text' as const,text}]:[]),...files]:text
-  const clientContext=eveProductContext.parse({retryOf:source.position,...(source.payload.taskCommand ? {taskCommand:source.payload.taskCommand} : {}),taskDestination:source.payload.taskDestination,profileId:source.payload.profileId,taskTitle:source.payload.taskTitle,...(Array.isArray(source.payload.mentions) && source.payload.mentions.length ? {mentions:source.payload.mentions} : {})})
+  const clientContext=eveProductContext.parse({retryOf:source.position,retryLatest:true,...(source.payload.taskCommand ? {taskCommand:source.payload.taskCommand} : {}),taskDestination:source.payload.taskDestination,profileId:source.payload.profileId,taskTitle:source.payload.taskTitle,...(Array.isArray(source.payload.mentions) && source.payload.mentions.length ? {mentions:source.payload.mentions} : {})})
   return {message,options:{clientContext,headers:{'x-mikka-submission-id':submissionId}}}
 }
 
@@ -73,6 +73,11 @@ export async function retryEveTurn(ownerId:string,botId:string,requestHeaders:He
   const source=await loadEveRetrySource(scope,row.position)
   if(!source)return {queued:false as const,reason:'nothingToRetry' as const}
   const retry=eveRetrySubmission(row.session_id,row.turn_id,source)
-  await session.send(retry.message,retry.options)
+  try {
+    await session.send(retry.message,retry.options)
+  } catch (error) {
+    if (ClientError.is(error) && error.code === 'submissionConflict') return {queued:false as const,reason:'nothingToRetry' as const}
+    throw error
+  }
   return {queued:true as const}
 }

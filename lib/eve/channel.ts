@@ -71,6 +71,8 @@ export function mikkaEveChannel() {
             ingressRefusals.set(ctx.eve.request, { code: error.code, status: 409 })
           } else if (error.code === 'messageRequired' || error.code === 'validationGeneric') {
             ingressRefusals.set(ctx.eve.request, { code: error.code, status: 400 })
+          } else if (error.code === 'submissionConflict') {
+            ingressRefusals.set(ctx.eve.request, { code: error.code, status: 409 })
           }
         }
         throw error
