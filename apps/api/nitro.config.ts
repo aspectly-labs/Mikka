@@ -33,7 +33,7 @@ export default defineConfig({
   manifest: { deploymentId: configuredDeploymentId() },
   alias: apiAliases,
   rolldownConfig: { external: nodeRuntimePackages },
-  // Node's external AI SDK imports Zod's exported mini entry point at startup.
+  // Keep the full AI SDK and Gateway in node_modules, including their Zod mini imports.
   traceDeps: [...nodeRuntimePackages.map(name => `${name}*`), 'zod*'],
   // Discover only product sources. Eve compiles its independent World under
   // apps/eve/.eve and .output before this build; those are never product inputs.
