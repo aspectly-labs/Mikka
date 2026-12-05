@@ -4,6 +4,45 @@
 // when bumping the CLI. Transport: newline-delimited JSON-RPC 2.0 on stdio
 // (no Content-Length headers).
 
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { runQuestion } from '@mikka/protocol/run'
+
+const planQuestionRequest = z.object({
+  threadId: z.string(),
+  turnId: z.string(),
+  questions: z.array(z.object({
+    question: z.string().trim().min(1).max(4_000),
+    isSecret: z.literal(false).optional(),
+    options: z.array(z.object({
+      label: z.string().trim().min(1).max(4_000),
+      description: z.string().trim().max(4_000),
+    })).max(20).nullish(),
+  })).min(1).max(3),
+})
+
+export function codexPlanQuestion(params: unknown, threadId: string, turnId: string) {
+  const parsed = planQuestionRequest.safeParse(params)
+  if (!parsed.success || parsed.data.threadId !== threadId || parsed.data.turnId !== turnId) return null
+
+  const questions = parsed.data.questions
+  const [first] = questions
+  const single = questions.length === 1
+  const choices = (question: typeof first) => question.options?.map(option =>
+    option.description ? `${option.label} — ${option.description}` : option.label,
+  ).join('\n') ?? ''
+  const prompt = single ? first.question : questions.map(question =>
+    [question.question, choices(question)].filter(Boolean).join('\n'),
+  ).join('\n\n')
+  const result = runQuestion.safeParse({
+    questionId: randomUUID(),
+    kind: 'decision',
+    question: prompt,
+    ...(single ? { context: choices(first), options: [...new Set(first.options?.map(option => option.label))] } : {}),
+  })
+  return result.success ? result.data : null
+}
+
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access"
 export type AskForApproval = "untrusted" | "on-request" | "never"
 

@@ -74,6 +74,7 @@ import type {
   UserInput,
   ChatGPTAuthTokens
 } from "./codex-protocol"
+import { codexPlanQuestion } from './codex-protocol'
 import {
   normalizeSendOptions,
   type AgentAdapter,
@@ -723,6 +724,15 @@ export class CodexAdapter implements AgentAdapter {
     // Native requests retain their active turn identity and live run gate;
     // callbacks cannot widen the enclosing sandbox's capability ceiling.
     rpc.onRequest(async (method, params: unknown) => {
+      if (method === 'item/tool/requestUserInput' && planTask) {
+        if (pendingTurnStart) await pendingTurnStart
+        const turnId = activeTurn
+        const question = !ending && turnId ? codexPlanQuestion(params, sessionId, turnId) : null
+        if (question && await approval.checkLive() && !ending && !approval.revoked && activeTurn === turnId) {
+          void finish({ outcome: 'succeeded', stopReason: 'asked_human', report: { question, openQuestions: [question.question] } })
+        }
+        return { answers: {} }
+      }
       if (method === 'mcpServer/elicitation/request') {
         if (planTask) return { action: 'decline' }
         if (pendingTurnStart) await pendingTurnStart
@@ -843,6 +853,7 @@ export class CodexAdapter implements AgentAdapter {
           return
         }
         case "turn/started": {
+          if (planTask && (params as TurnNotification).threadId !== sessionId) return
           const startedId = (params as TurnNotification).turn.id
           if (!options.mailbox) activeTurn = startedId
           else if (pendingControlTurn && !activeTurn) {

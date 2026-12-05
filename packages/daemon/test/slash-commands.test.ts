@@ -446,6 +446,20 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     for await (const event of clarification.events()) clarificationEvents.push(event)
     expect(clarificationEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
     expect(clarificationEvents).toContainEqual({ type: 'chunk', chunk: { type: 'text-delta', id: 'msg-1', delta: 'Codex received: Check which workflow to plan' } })
+
+    const pending = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: 'native' },
+      runId: 'native-question',
+      prompt: 'Check which workflow to plan',
+      planTask: 'Check which workflow to plan',
+      toolApproval: new ToolApprovalGate('native-question', { isLive: () => true }),
+    })
+    const questionEvents: AgentEvent[] = []
+    for await (const event of pending.events()) questionEvents.push(event)
+    expect(questionEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human', report: {
+      question: { kind: 'decision', question: 'Which workflow should the plan cover?', options: ['Build', 'Release'] },
+    } })
   })
 
   it("CodexAdapter rewrites discovered skills/list /<skill> invocations to $<skill> on active send and resumed continuation (#3333)", async () => {

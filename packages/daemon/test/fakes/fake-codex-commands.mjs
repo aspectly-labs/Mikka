@@ -18,6 +18,11 @@ const lines = createInterface({ input: process.stdin })
 lines.on("line", line => {
   if (!line.trim()) return
   const { id, method, params } = JSON.parse(line)
+  if (id === 'native-question' && !method) {
+    const turnId = `turn-${turn}`
+    send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', error: null } } })
+    return
+  }
   if (!method) return
   record({ method, params, codexHome: process.env.CODEX_HOME })
   if (id === undefined) return
@@ -96,6 +101,14 @@ lines.on("line", line => {
     send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", error: null } } })
     if (prompt === "KEEP_OPEN") return
     const planning = params?.collaborationMode?.mode === 'plan'
+    if (planning && process.env.FAKE_CODEX_PLAN_CLARIFICATION === 'native') {
+      send({ id: 'native-question', method: 'item/tool/requestUserInput', params: {
+        threadId, turnId, itemId: 'fixture-question', isBlocking: true,
+        questions: [{ id: 'scope', header: 'Scope', question: 'Which workflow should the plan cover?',
+          isSecret: false, isOther: false, options: [{ label: 'Build', description: 'Compile the project' }, { label: 'Release', description: 'Publish the build' }] }],
+      } })
+      return
+    }
     send({
       method: "item/completed",
       params: { threadId, turnId, item: { type: "agentMessage", id: `msg-${turn}`, text: `Codex received: ${prompt}` } },
