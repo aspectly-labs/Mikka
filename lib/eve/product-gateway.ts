@@ -125,6 +125,8 @@ const defaultServices: EveProductGatewayServices = {
       signal.throwIfAborted()
       const { withEveProductAuthority } = await import('../enterprise/execution-authority')
       const output = await withEveProductAuthority(request, { ...input, executionId: execution?.id }, async () => {
+        const { assertEveGoalCanExecute } = await import('./goal-store')
+        await assertEveGoalCanExecute(scope, input)
         const call = { ...scope, sessionId: input.sessionId, turnId: input.turnId, executionId: execution?.id, sourceEventId, name: input.name, input: checked.value, callId: input.callId }
         const { reviewEveProductApproval, executeEveApprovedWrite } = await import('./product-approval')
         if (input.operation === 'approval') return reviewEveProductApproval(call, signal)
