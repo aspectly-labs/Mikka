@@ -33,8 +33,8 @@ export default defineConfig({
   manifest: { deploymentId: configuredDeploymentId() },
   alias: apiAliases,
   rolldownConfig: { external: nodeRuntimePackages },
-  // Keep the full AI SDK and Gateway in node_modules, including their Zod mini imports.
-  traceDeps: [...nodeRuntimePackages.map(name => `${name}*`), 'zod*'],
+  // The external AI SDK imports these at startup. Workflow still compiles Gateway's serializers.
+  traceDeps: [...nodeRuntimePackages.map(name => `${name}*`), '@ai-sdk/gateway*', '@vercel/oidc', 'zod*'],
   // Discover only product sources. Eve compiles its independent World under
   // apps/eve/.eve and .output before this build; those are never product inputs.
   workflow: { dirs: productWorkflowDirectories, runtime: 'nodejs24.x', sourcemap: false, dashboard: false } satisfies WorkflowOptions,

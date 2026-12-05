@@ -27,7 +27,7 @@ export const productWorkflowDirectories = ['workflows', 'lib']
 /** pg and every tracing package must remain one real Node module instance so
  * the early bootstrap instruments both API and Workflow step queries. */
 export const nodeRuntimePackages = [
-  'pg', 'ai', '@ai-sdk/gateway', 'drizzle-orm', 'officeparser', '@e965/xlsx', 'music-metadata', 'sharp',
+  'pg', 'ai', 'drizzle-orm', 'officeparser', '@e965/xlsx', 'music-metadata', 'sharp',
   // Local World reads its adjacent package.json during real startup. Bundling
   // it loses that metadata and makes initDataDir reject the fallback 'bundled'.
   '@workflow/world-local',
