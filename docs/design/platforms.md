@@ -28,7 +28,7 @@ platform from the user agent or from a query parameter.
 | Dock/taskbar badge (`notifications.badge`) | no | yes |
 | Native folder picker (`device.pickRepo`) | no | yes, native dialog and Git repository validation |
 | Quota snapshot from the local daemon (`quota.snapshot`) | no | yes |
-| Stable preview scheme (`preview.scheme`) | no | planned |
+| Stable preview scheme (`preview.scheme`) | no | yes, bounded in-memory opaque previews |
 | Local settings storage (`settings.local`) | no | no; application settings remain shared server data |
 
 A capability is on only when the bridge method behind it exists, so a shell can
