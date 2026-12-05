@@ -208,7 +208,7 @@ export function mikkaEveChannel() {
         : await sessionFor(args,scope))
       await registerSession(scope,session.id)
       const delivery = await deliverEveEvent(scope,session,input.eventId,goal)
-      return Response.json({ok:true,sessionId:delivery.sessionId,deliveryId:delivery.deliveryId})
+      return Response.json({ok:true,...delivery})
     }),
     // #3082: the Eve Software Factory role-session entry. The app host drives
     // it after a `cloud.eve_factory` run is frozen and bound; the route

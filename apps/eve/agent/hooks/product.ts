@@ -67,6 +67,7 @@ export default defineHook({events:{
     if (!goal && !ctx.session.parent && (planMode || previousGoal)) {
       const { eveGoalBlocksPlan, pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
       if (planMode && await eveGoalBlocksPlan(db, scope, ctx.session.id)) {
+        if (previousGoal) await pauseUnclaimedEveGoal(scope, ctx.session.id, previousGoal)
         turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: null, startIndex: ctx.position?.line, planMode }))
         ctx.cancel('Plan is unavailable while Goal is running.')
         return

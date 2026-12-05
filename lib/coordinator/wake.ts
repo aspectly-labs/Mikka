@@ -92,14 +92,17 @@ async function wakeChat(scope: { userId: string; botId: string }, signal?: Abort
     JOIN bots b ON b.id = e."botId" AND b."ownerId" = e."userId"
     WHERE e."userId" = $1 AND e."botId" = $2 AND e."deliveredAt" IS NULL
       AND (e.kind = 'user_message' OR (e.tier IS NOT NULL AND e.tier <> 'background'))
+      AND (e.payload->>'planMode' IS DISTINCT FROM 'true' OR e."nextWakeAt" <= now())
       AND ($3::uuid IS NULL OR e.id = $3::uuid)
     ORDER BY e."createdAt", e.id LIMIT 50`, [scope.userId, scope.botId, eventId ?? null])
   if (!events.length) return 'deferred' as const
   const { sendEveEvent } = await import('../eve/server-client')
+  let started = false
   for (const event of events) {
     if (signal?.aborted) return 'deferred' as const
     try {
-      await sendEveEvent({ ownerId: scope.userId, botId: scope.botId, workspaceId: event.workspaceId, surface: 'web' }, event.id, { signal, deadline })
+      const delivery = await sendEveEvent({ ownerId: scope.userId, botId: scope.botId, workspaceId: event.workspaceId, surface: 'web' }, event.id, { signal, deadline })
+      if (!delivery?.deferred) started = true
     } catch (error) {
       // A cancelled/expired transport is not a delivery failure of the event:
       // its durable outbox row is still undelivered and the same eventId is
@@ -109,7 +112,7 @@ async function wakeChat(scope: { userId: string; botId: string }, signal?: Abort
       throw error
     }
   }
-  return 'started' as const
+  return started ? 'started' as const : 'deferred' as const
 }
 
 /** Compatibility entry for previously queued wake deadlines; no turn lease survives. */

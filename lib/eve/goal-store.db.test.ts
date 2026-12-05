@@ -12,7 +12,7 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
   const { admitEveGoalTurn, pauseUnclaimedEveGoal, readEveBotGoal, readEveGoalRetryControl, recordEveGoalControl, recordEveGoalResult,
     settleEveGoalTurn } = await import('./goal-store')
   const { registerSession } = await import('./scope')
-  const { acceptEveMessage, commitEveIngress, deliverEveEvent } = await import('./submission')
+  const { acceptEveMessage, commitEveIngress, deliverEveEvent, markEventAccepted } = await import('./submission')
   const ownerId = 'eve-goal-' + randomUUID()
   const workspaceId = randomUUID()
   const scope = { ownerId, workspaceId, botId: randomUUID(), surface: 'web' as const }
@@ -53,9 +53,12 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     const acceptedPlan = await acceptEveMessage(scope, '/plan Inspect the fixtures', {}, acceptedPlanRequest,
       undefined, sessionId)
     const acceptedDeliveryId = randomUUID()
+    await markEventAccepted(scope, acceptedPlan.eventId)
     await commitEveIngress(acceptedPlanRequest, sessionId, Response.json({
       ok: true, sessionId, deliveryId: acceptedDeliveryId,
     }, { status: 202 }))
+    await markEventAccepted(scope, acceptedPlan.eventId, { sessionId, deliveryId: randomUUID() })
+    const stalePlan = await plan(randomUUID())
     const initial = await first()
     await t.test('only a native Plan receipt can be replayed while this Bot is starting a Goal', async () => {
       await assert.rejects(plan(randomUUID()), /threadDeliveryUnavailable/)
@@ -64,7 +67,9 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       const native = {
         id: sessionId, send() { assert.fail('Plan recovery must not send during an active Goal') },
       } as unknown as Parameters<typeof deliverEveEvent>[1]
-      await assert.rejects(deliverEveEvent(scope, native, priorPlan.eventId), /threadDeliveryUnavailable/)
+      assert.equal((await deliverEveEvent(scope, native, priorPlan.eventId)).deferred, true)
+      const pending = (await pool.query('SELECT "deliveredAt","nextWakeAt" > now() AS deferred FROM coordinator_events WHERE id=$1', [priorPlan.eventId])).rows[0]
+      assert.deepEqual(pending, { deliveredAt: null, deferred: true })
       assert.equal((await deliverEveEvent(scope, native, acceptedPlan.eventId)).deliveryId, acceptedDeliveryId)
       assert.equal((await plan(randomUUID(), secondScope, secondSessionId)).planMode, true)
     })
@@ -78,7 +83,13 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       const replacement = {
         id: replacementSessionId, send() { assert.fail('the operation is bound to its original session') },
       } as unknown as Parameters<typeof deliverEveEvent>[1]
-      await assert.rejects(deliverEveEvent(scope, replacement, priorPlan.eventId), /operationBindingConflict/)
+      assert.equal((await deliverEveEvent(scope, replacement, stalePlan.eventId)).deliveryId, '')
+      await markEventAccepted(scope, stalePlan.eventId, { sessionId, deliveryId: randomUUID() })
+      const failed = (await pool.query(`SELECT message FROM coordinator_messages
+        WHERE "userId"=$1 AND "botId"=$2 AND message#>>'{mikkaUserEvent,id}'=$3`, [scope.ownerId, scope.botId, stalePlan.eventId])).rows
+      assert.equal(failed.length, 1)
+      assert.equal(failed[0].message.mikkaFailure, 'threadReplaced')
+      assert.equal(failed[0].message.mikkaEveAccepted, undefined)
     })
     const authority = initial.goalStart
     const secondAuthority = second.goalStart
