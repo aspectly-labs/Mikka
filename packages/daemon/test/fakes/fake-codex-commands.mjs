@@ -61,6 +61,25 @@ lines.on("line", line => {
     else reply()
     return
   }
+  if (method === "thread/goal/set") {
+    const goal = { threadId, objective: params.objective, status: "active", tokensUsed: 0, timeUsedSeconds: 0 }
+    const goalChanged = snapshot => send({ method: "thread/goal/updated", params: { threadId: snapshot.threadId, goal: snapshot } })
+    const goalTurn = (event, turnId, status) =>
+      send({ method: `turn/${event}`, params: { threadId, turn: { id: turnId, status, error: null } } })
+    send({ id, result: { goal } })
+    goalChanged(goal)
+    goalTurn("started", "goal-turn-1", "inProgress")
+    goalChanged({ ...goal, threadId: "foreign-thread", status: "complete" })
+    goalChanged({ ...goal, status: "complete", objective: "Another goal" })
+    goalTurn("completed", "foreign-turn", "completed")
+    goalChanged({ ...goal, tokensUsed: 12, timeUsedSeconds: 1 })
+    goalTurn("completed", "goal-turn-1", "completed")
+    goalTurn("started", "goal-turn-2", "inProgress")
+    goalChanged({ ...goal, tokensUsed: 8, timeUsedSeconds: 0 })
+    goalChanged({ ...goal, status: "complete", tokensUsed: 23, timeUsedSeconds: 2 })
+    goalTurn("completed", "goal-turn-2", "completed")
+    return
+  }
   if (method === "thread/compact/start") {
     const turnId = `compact-turn-${++turn}`
     send({ id, result: {} })

@@ -495,3 +495,37 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
   })
 })
+
+it("keeps an admitted Codex goal alive across its native turns", async () => {
+  const binary = resolve(import.meta.dirname, "fakes/fake-codex-commands.mjs")
+  const stateDir = tempDir("mikka-codex-goal-")
+  const logFile = join(stateDir, "received.jsonl")
+  const cwd = await makeRepo()
+  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const goal = { objective: "Verify the scripted fixture", tokenBudget: 500 }
+  const session = await adapter.start({
+    runId: "goal-1",
+    cwd,
+    prompt: "Ordinary brief",
+    codexGoal: goal,
+    env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
+    log: createLogger({ level: "silent" }),
+    toolApproval: new ToolApprovalGate("goal-1", { isLive: () => true }),
+  })
+
+  const events: AgentEvent[] = []
+  for await (const event of session.events()) events.push(event)
+  const chunks = events.flatMap(event => event.type === "chunk" ? [event.chunk] : [])
+  expect(chunks.flatMap(chunk => chunk.type === "data-codex-goal" ? [chunk.data] : [])).toEqual([
+    { status: "active", tokensUsed: 0, timeUsedSeconds: 0 },
+    { status: "active", tokensUsed: 12, timeUsedSeconds: 1 },
+    { status: "complete", tokensUsed: 23, timeUsedSeconds: 2 },
+  ])
+  expect(chunks.filter(chunk => chunk.type === "data-usage")).toHaveLength(2)
+  expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
+  const calls = readFileSync(logFile, "utf8").trim().split("\n").map(line => JSON.parse(line))
+  expect(calls.filter(call => call.method === "thread/goal/set")).toMatchObject([
+    { method: "thread/goal/set", params: { ...goal, status: "active", origin: "user", threadId: session.sessionId } },
+  ])
+  expect(calls.some(call => call.method === "turn/start")).toBe(false)
+})
