@@ -9,7 +9,8 @@ test('live plan read', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { readRunPlan } = await import('../lib/thread-plan-read')
-  const { readLatestThreadCommandPayload, readThreadAvailableCommands, prepareThreadSlashMessage } = await import('../lib/thread-commands')
+  const { readLatestThreadCommandPayload, readThreadAvailableCommands, prepareThreadSlashMessage, prepareSelectedCodexPlan, setThreadCodexPlanSelection } = await import('../lib/thread-commands')
+  const { readRunChain } = await import('../lib/run-chain')
   const { readLatestThreadHistory } = await import('../lib/thread-history-read')
   const { THREAD_HISTORY_PAGE_SIZE } = await import('../lib/thread-history')
   t.after(() => pool.end())
@@ -88,6 +89,39 @@ test('live plan read', { skip: !dbUrl }, async t => {
     assert.equal(await menuHasPlan(), true)
     const prepared = await prepareThreadSlashMessage(pool, owner, codingRun, '/plan Verify the fixture')
     assert.deepEqual(prepared.kind === 'send' && prepared.control, { kind: 'plan', task: 'Verify the fixture' })
+  })
+
+  await t.test('a Codex Plan selection follows only the owner’s original chain', async () => {
+    const codex = await seedAgent(pool, owner)
+    const issue = await seedIssue(pool, owner, workspace.id)
+    const scope = { userId: owner, agentId: codex, workspaceId: workspace.id, issueId: issue }
+    const root = await seedRun(pool, scope)
+    const otherThread = await seedRun(pool, scope)
+    const device = randomUUID(), repository = randomUUID()
+    await pool.query('INSERT INTO devices (id,"ownerId",name) VALUES ($1,$2,$3)', [device, owner, 'Plan selection fixture'])
+    await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)',
+      [repository, device, owner, '/tmp/plan-selection-fixture', 'https://github.com/mikka-e2e/core-loop'])
+    await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [root, repository])
+    await insert(root, { type: 'data-available-commands', data: { harness: 'codex', commands: [
+      { name: 'plan', description: 'Plan the work', _meta: { source: 'codex' } },
+    ] } })
+    assert.equal((await readRunChain(pool, owner, root))?.codexPlanEnabled, undefined)
+    await assert.rejects(setThreadCodexPlanSelection(pool, teammate, root, true), { code: 'runNotFound' })
+    assert.deepEqual(await setThreadCodexPlanSelection(pool, owner, root, true), { enabled: true })
+    assert.equal((await readRunChain(pool, owner, root))?.codexPlanEnabled, true)
+    assert.equal((await readRunChain(pool, owner, otherThread))?.codexPlanEnabled, undefined)
+
+    const child = await seedRun(pool, scope)
+    await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2,"continuesRunId"=$3 WHERE id=$1', [child, repository, root])
+    assert.equal((await readRunChain(pool, owner, child))?.codexPlanEnabled, true)
+    const task = 'Check the earlier plan against this repository'
+    assert.deepEqual(await prepareSelectedCodexPlan(pool, owner, child, task), { kind: 'plan', task })
+    await assert.rejects(prepareSelectedCodexPlan(pool, owner, root, task), { code: 'threadDeliveryUnavailable' })
+    await pool.query('UPDATE agent_runs SET status=$2 WHERE id=$1', [child, 'running'])
+    await assert.rejects(prepareSelectedCodexPlan(pool, owner, child, task), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(setThreadCodexPlanSelection(pool, owner, child, true), { code: 'threadDeliveryUnavailable' })
+    assert.deepEqual(await setThreadCodexPlanSelection(pool, owner, child, false), { enabled: false })
+    assert.equal((await readRunChain(pool, owner, root))?.codexPlanEnabled, undefined)
   })
 
   await t.test('a run without plan calls has none', async () => {

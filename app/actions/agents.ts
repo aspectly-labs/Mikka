@@ -418,6 +418,7 @@ export interface IssueThreadDetail {
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
   runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
   planAvailable?: boolean
+  codexPlanEnabled?: boolean
 }
 
 /**
@@ -673,6 +674,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const liveStatus = live?.status ?? row.status
   let replyAvailable = row.userId === user.id
   let planAvailable = false
+  let codexPlanSelectable = false
   let retryAvailable = row.userId === user.id && (!!questionWake || liveStatus === 'failed')
   let threadRelation = thread.threadRelation ?? null
   // Independent checks (review/verify/monitor) and subagents are strictly read-only for humans (Alex, 2026-11-24, superseding R-10):
@@ -682,7 +684,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     const inheritedSubagent = !threadRelation && chain && chain.rootRunId !== row.id ? await isSubagentRoot(chain.rootRunId, user.id) : false
     if (inheritedSubagent) threadRelation = 'subagent'
     const nonInteractive = inheritedSubagent || isReadOnlyForHuman(target, row)
-    planAvailable = Boolean(row.issueId && target?.codexRepository && !nonInteractive && !stopRequestedAt && !runIsActive(liveStatus))
+    codexPlanSelectable = Boolean(row.issueId && target?.codexRepository && !nonInteractive)
+    planAvailable = codexPlanSelectable && !stopRequestedAt && !runIsActive(liveStatus)
     if (nonInteractive || (!runIsActive(liveStatus) && !target)) {
       replyAvailable = false
       retryAvailable = false
@@ -722,6 +725,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     ...(plan !== undefined ? { plan } : {}),
     ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
     planAvailable,
+    ...(row.userId === user.id && (codexPlanSelectable || chain?.codexPlanEnabled)
+      ? { codexPlanEnabled: Boolean(chain?.codexPlanEnabled) } : {}),
     ...(promptOmitted ? { promptOmitted: true as const } : {}),
   }
 }
@@ -1095,6 +1100,15 @@ export async function setThreadMachineSize(input: { issueId: string | null; runI
   await runChanged(pool, rootId)
   if (latestId !== rootId) await runChanged(pool, latestId)
   return { machineSize: input.machineSize }
+}
+
+export async function setThreadCodexPlan(input: { issueId: string | null; runId: string; enabled: boolean }) {
+  if (typeof input.enabled !== 'boolean') throw new ActionFailureError('validationGeneric')
+  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
+  await assertHumanWritableThread(user.id, row)
+  const { setThreadCodexPlanSelection } = await import('@/lib/thread-commands')
+  return setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled)
 }
 
 /** #2941 item 5: thread-scoped env vars — names only, values never read back. */

@@ -397,7 +397,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const planning = await adapter.start({
       ...options,
       runId: 'planning',
-      prompt: '/plan Fix the workspace tests',
+      prompt: 'Fix the workspace tests',
       planTask: 'Fix the workspace tests',
       toolApproval: new ToolApprovalGate('planning', { isLive: () => true }),
     })
@@ -410,12 +410,26 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
         expect.objectContaining({ name: 'plan', input: { hint: '<task>' } }),
       ]) }),
     }) }))
+    const revisedPrompt = 'Revise the plan to cover deployment too'
+    const revision = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_RESUME_PLAN: '1' },
+      runId: 'plan-revision',
+      prompt: revisedPrompt,
+      continueSession: { sessionId: planning.sessionId!, runId: 'planning', message: revisedPrompt,
+        followUpControl: { kind: 'plan', task: revisedPrompt } },
+      toolApproval: new ToolApprovalGate('plan-revision', { isLive: () => true }),
+    })
+    const revisedEvents: AgentEvent[] = []
+    for await (const event of revision.events()) revisedEvents.push(event)
+    expect(revisedEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+
     const implementation = await adapter.start({
       ...options,
       env: { ...options.env, FAKE_CODEX_RESUME_PLAN: '1' },
       runId: 'implementation',
       prompt: 'Implement the plan',
-      continueSession: { sessionId: planning.sessionId!, runId: 'planning', message: 'Implement the plan' },
+      continueSession: { sessionId: revision.sessionId!, runId: 'plan-revision', message: 'Implement the plan' },
       toolApproval: new ToolApprovalGate('implementation', { isLive: () => true }),
     })
     for await (const event of implementation.events()) expect(event.type).toBeTruthy()
@@ -428,11 +442,16 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
         sandboxPolicy: { type: 'readOnly', networkAccess: false },
       }),
       expect.objectContaining({
+        input: [{ type: 'text', text: revisedPrompt, text_elements: [] }],
+        collaborationMode: expect.objectContaining({ mode: 'plan' }),
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      }),
+      expect.objectContaining({
         input: [{ type: 'text', text: 'Implement the plan', text_elements: [] }],
         collaborationMode: expect.objectContaining({ mode: 'default' }),
       }),
     ])
-    expect(turns[1]).not.toHaveProperty('sandboxPolicy')
+    expect(turns[2]).not.toHaveProperty('sandboxPolicy')
 
     const clarification = await adapter.start({
       ...options,

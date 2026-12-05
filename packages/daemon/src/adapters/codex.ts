@@ -57,7 +57,7 @@ import { taskExecutionEnv } from '../task-env'
 import { mailboxToolResult } from '../run-mailbox'
 import { codexMailboxCatalogue, codexMailboxResumeVersion, recordCodexMailboxSession, verifyCodexMailboxResume } from './codex-mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
-import { normalizeCodexCommands, normalizeCommandName, parseLeadingSlashCommand } from "@mikka/protocol/slash-commands"
+import { normalizeCodexCommands, normalizeCommandName } from "@mikka/protocol/slash-commands"
 import type {
   DeltaNotification,
   ErrorNotification,
@@ -1234,9 +1234,7 @@ export class CodexAdapter implements AgentAdapter {
       startupPhase = 'turn_start'
       const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
       if (planTask) {
-        const leading = parseLeadingSlashCommand(firstMessage)
-        const input = leading?.name.toLowerCase() === 'plan' ? leading.args : firstMessage
-        await ready(startTurn(input, true), 'turn/start')
+        await ready(startTurn(firstMessage, true), 'turn/start')
       } else if (followUpControl?.kind === "compact") {
         await ready(runCompact(), "thread/compact/start")
       } else if (followUpControl?.kind === "slash") {

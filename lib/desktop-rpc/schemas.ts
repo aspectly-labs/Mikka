@@ -580,6 +580,7 @@ export const desktopActionSchemas = {
   'agents.getThreadCommands': tuple(object({ issueId: uuid.nullable(), runId: uuid })),
   'agents.getThreadMachineOptions': tuple(object({ issueId: uuid.nullable(), runId: uuid })),
   'agents.setThreadMachineSize': tuple(object({ issueId: uuid.nullable(), runId: uuid, machineSize: text(32).min(1) })),
+  'agents.setThreadCodexPlan': tuple(object({ issueId: uuid.nullable(), runId: uuid, enabled: z.boolean() })),
   'agents.listThreadEnvVars': tuple(object({ issueId: uuid.nullable(), runId: uuid })),
   'agents.setThreadEnvVar': tuple(object({ issueId: uuid.nullable(), runId: uuid, name: text(256).min(1), value: text(8192).min(1) })),
   'agents.deleteThreadEnvVar': tuple(object({ issueId: uuid.nullable(), runId: uuid, name: text(256).min(1) })),

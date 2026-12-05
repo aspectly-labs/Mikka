@@ -15,6 +15,7 @@ import { pool as defaultPool } from '@/lib/db'
 import { readRunChain } from '@/lib/run-chain'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
+import { threadChanged } from '@/lib/live/panels'
 
 function isCodexPlan(command: AvailableCommand): boolean {
   return command._meta.source === 'codex' && command.name === 'plan'
@@ -136,6 +137,42 @@ export async function readThreadAvailableCommands(
     discovering: !runtime.discovered && runtime.active,
     terminalSlashCommands: runtime.terminalSlashCommands,
   }
+}
+
+/** Save the choice on the owner's thread root, independent of any one turn. */
+export async function setThreadCodexPlanSelection(
+  database: Pick<Pool, 'query'>,
+  userId: string,
+  runId: string,
+  enabled: boolean,
+) {
+  const runtime = await readThreadRuntimeCommands(database, userId, runId)
+  if (!runtime) throw new ActionFailureError('runNotFound')
+  if (enabled && (!runtime.canPlan || !runtime.commands.some(isCodexPlan))) {
+    throw new ActionFailureError('threadDeliveryUnavailable')
+  }
+  const { rowCount } = await database.query(
+    `UPDATE agent_runs SET "codexPlanEnabled"=$3 WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL AND "threadReplacedBy" IS NULL`,
+    [runtime.rootRunId, userId, enabled],
+  )
+  if (!rowCount) throw new ActionFailureError('runNotFound')
+  await threadChanged(database, runtime.rootRunId)
+  if (runtime.latestRunId !== runtime.rootRunId) await threadChanged(database, runtime.latestRunId)
+  return { enabled }
+}
+
+/** Revalidate capabilities independently of the selection saved on the root. */
+export async function prepareSelectedCodexPlan(
+  database: Pick<Pool, 'query'>,
+  userId: string,
+  runId: string,
+  task: string,
+): Promise<import('@/lib/thread-continue').ThreadMessageControl> {
+  const runtime = await readThreadRuntimeCommands(database, userId, runId)
+  if (!runtime?.canPlan || runtime.latestRunId !== runId || !runtime.commands.some(isCodexPlan)) {
+    throw new ActionFailureError('threadDeliveryUnavailable')
+  }
+  return { kind: 'plan', task }
 }
 
 /**

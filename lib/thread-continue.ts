@@ -36,6 +36,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
   // The owner's chain only: a teammate who can see a shared thread cannot run it.
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
+  const selectedPlan = Boolean(chain.codexPlanEnabled && typeof source === 'object' && source.source === 'human')
   if (splitChatFiles(parsed.data.text).files.length) {
     const { validateChatFiles } = await import('@/lib/chat-attachments/store')
     const { ChatFileError } = await import('@/lib/chat-attachments/extract')
@@ -50,7 +51,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     const { queueThreadReply, readQueuedReplyReceipt } = await import('./thread-delivery-queue')
     const receipt = await readQueuedReplyReceipt(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
     if (receipt) return receipt
-    if (active) return queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
+    if (active && !selectedPlan) return queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
   }
   if (delivery && !requestId) throw new ActionFailureError('validationGeneric')
   if (parsed.data.requestId) {
@@ -74,14 +75,14 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
       if (delivery === 'queue' && (chain.latestRunId !== parsed.data.runId || chain.attempts.at(-1)?.status !== 'succeeded')) throw new ActionFailureError('threadDeliveryUnavailable')
       if (delivery === 'afterRun' && chain.attempts.at(-1)?.status !== 'succeeded') throw new ActionFailureError('threadDeliveryUnavailable')
       if ((delivery === 'steer' || delivery === 'interrupt') && (!active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('runNotActive')
-      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, delivery, parsed.data.modelChoice, control)
+      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, delivery, parsed.data.modelChoice, control, undefined, selectedPlan)
     },
     !parsed.data.modelChoice && (!control || control.kind === 'client_composed') && typeof source === 'object' && source.source === 'human'
       ? (sourceEventId, previousRunId, receiptOnly) => recoverThreadQuestionAnswer(userId, previousRunId, parsed.data.text, source.sessionId, sourceEventId, scope, receiptOnly)
       : undefined)
   }
   if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
-  return continueThread(userId, parsed.data.text, source, chain, undefined, delivery, parsed.data.modelChoice, control)
+  return continueThread(userId, parsed.data.text, source, chain, undefined, delivery, parsed.data.modelChoice, control, undefined, selectedPlan)
 }
 
 /**
@@ -210,11 +211,11 @@ async function attachMessageControl(userId: string, runId: string, eventId: stri
 
 async function continueThread(userId: string, text: string, source: Source,
   chain: NonNullable<Awaited<ReturnType<typeof readRunChain>>>, sourceEventId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl,
-  peerAdmission?: AccountPeerMessageAdmission): Promise<{ runId: string; continued: boolean }> {
+  peerAdmission?: AccountPeerMessageAdmission, selectedPlan = false): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
   if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
-    if (control?.kind === 'plan') throw new ActionFailureError('threadDeliveryUnavailable')
+    if (selectedPlan || control?.kind === 'plan') throw new ActionFailureError('threadDeliveryUnavailable')
     const messageSource: Parameters<typeof addRunMessage>[2] = peerAdmission ? { source: 'peer', admission: peerAdmission } : source
     if (modelChoice) throw new ActionFailureError('threadCannotContinue')
     if (delivery === 'steer') {
@@ -271,6 +272,13 @@ async function continueThread(userId: string, text: string, source: Source,
     'SELECT "executionNote" FROM thread_reply_versions WHERE "sourceEventId"=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "admissionRunId"=$4 AND text=$5',
     [sourceEventId,userId,run.workspaceId,run.id,text])).rows[0] : undefined
   if (delivery === 'version' && !version) throw new ActionFailureError('submissionConflict')
+  // A pending native question keeps its answer path above. Only a new owner
+  // turn snapshots Plan into the existing provider continuation contract.
+  if (selectedPlan && control?.kind !== 'plan') {
+    if (delivery || (control && control.kind !== 'client_composed')) throw new ActionFailureError('threadDeliveryUnavailable')
+    const { prepareSelectedCodexPlan } = await import('@/lib/thread-commands')
+    control = await prepareSelectedCodexPlan(pool, userId, run.id, text)
+  }
   const result = await dispatchToTask(userId, issueId, {
     note: control?.kind === 'plan' ? control.task : text,
     requireContinuation: Boolean(modelChoice || control?.kind === 'plan'),
