@@ -6,6 +6,15 @@ import { emptySessionView, foldEvents } from 'eve/events'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
 import type { EveScope } from './scope'
+import { eveEventSubscriptionsEnabled } from './subscription-release'
+
+test('only preview enables Eve subscriptions by default and an explicit setting takes precedence', () => {
+  assert.equal(eveEventSubscriptionsEnabled({ MIKKA_DEPLOYMENT_STAGE: 'preview' }), true)
+  assert.equal(eveEventSubscriptionsEnabled({ MIKKA_DEPLOYMENT_STAGE: 'preview', MIKKA_EVE_EVENT_SUBSCRIPTIONS: '0' }), false)
+  assert.equal(eveEventSubscriptionsEnabled({ MIKKA_DEPLOYMENT_STAGE: 'production' }), false)
+  assert.equal(eveEventSubscriptionsEnabled({ MIKKA_DEPLOYMENT_STAGE: 'production', MIKKA_EVE_EVENT_SUBSCRIPTIONS: '1' }), true)
+  assert.equal(eveEventSubscriptionsEnabled({}), false)
+})
 
 const scope: EveScope = {
   ownerId: 'fixture-owner', botId: '00000000-0000-4000-8000-000000000001',

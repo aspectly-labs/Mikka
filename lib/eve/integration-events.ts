@@ -2,10 +2,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { readEnv } from '../env/server'
 import { INTERNAL_PRODUCT_ORIGIN } from '../env/hosts'
+import { eveEventSubscriptionsEnabled } from './subscription-release'
 
-export function eveEventSubscriptionsEnabled() {
-  return readEnv('MIKKA_EVE_EVENT_SUBSCRIPTIONS') === '1'
-}
+export { eveEventSubscriptionsEnabled } from './subscription-release'
 
 export const sourceEvents = {
   linear: ['linear.issue_created', 'linear.issue_status_changed', 'linear.issue_label_added', 'linear.issue_assigned', 'linear.comment_created'],

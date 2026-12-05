@@ -18,17 +18,17 @@ remain channel responsibilities.
 
 ## Webhook subscriptions in preview
 
-Set `MIKKA_EVE_EVENT_SUBSCRIPTIONS=1` on both the API and the Eve Node
-process of an isolated preview. Keep the flag unset on existing deployments
-until the destination thread can be verified for every execution surface.
-Use the same host authorization secret on the API and Eve processes.
+Preview releases enable official subscriptions on the API and Eve processes.
+In a local rehearsal, set `MIKKA_EVE_EVENT_SUBSCRIPTIONS=1` on both processes.
+An explicit `0` disables the feature. Use the same host authorization secret
+on both processes.
 
 The GitHub App endpoint forwards the original signed body to Eve's GitHub
 channel. An instance using Mikka Cloud receives the event through the existing
 authenticated relay and emits it to Eve's custom channel. A hosted preview
-using the separate GitHub webhook Worker also needs the flag on that Worker so
-it forwards signed check suites to the paired application. Keep the setting
-limited to the isolated preview.
+uses the staged GitHub webhook Worker to forward signed check suites to its
+paired application. Enable the production setting after the staging checks
+below pass.
 
 Codex and Claude Code open the PR with GitHub credentials and register it with
 `watch_pr`. The private Eve session owns the official subscriptions for that
