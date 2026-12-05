@@ -291,6 +291,7 @@ export class Daemon {
   private refusedSteers = new Set<string>()
   /** Runs this daemon already started cancelling for a stop request. */
   private stopping = new Set<string>()
+  private pausingGoals = new Set<string>()
   /** Runs this daemon has ended, whose end the server may not have yet. */
   private ended = new Set<string>()
   /** The server work in flight (a pass, a registration, a report); the next one starts after it. */
@@ -1169,6 +1170,15 @@ export class Daemon {
           .finally(() => this.stopping.delete(command.runId))
         continue
       }
+      if (command.kind === 'pause_goal') {
+        if (this.stopping.has(command.runId) || this.pausingGoals.has(command.runId)) continue
+        this.pausingGoals.add(command.runId)
+        acted = true
+        void this.supervisor.pauseGoal(command.runId, command.goalId)
+          .catch((error: unknown) => this.log.warn({ run_id: command.runId, error: error instanceof Error ? error.name : 'unknown' }, 'Could not pause the Goal'))
+          .finally(() => this.pausingGoals.delete(command.runId))
+        continue
+      }
       if (command.kind === 'mailbox_notice') {
         if (this.stopping.has(command.runId)) continue
         const ids = command.messageIds.filter(id => !this.unacked.has(id))
@@ -1247,7 +1257,7 @@ export class Daemon {
   /** Advertise only a checked local runner, replacing any old readiness or failure. */
   private async localHarnessReport(info: HarnessInfo): Promise<HarnessInfo> {
     const report: HarnessInfo = { ...info, ...this.modelReports.get(info.harness),
-      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const } : {}),
+      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const, codexGoal: true as const, codexGoalResume: true as const } : {}),
       toolApproval: this.supportsToolApproval(info), coordinator: false }
     delete report.subscriptionBroker
     delete report.subscriptionModelCatalogue

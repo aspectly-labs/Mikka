@@ -62,10 +62,11 @@ export type StopReason = RunStopReason
 
 /** Daemon-local terminal run state for a stop reason. */
 export function runStateForStop(reason: StopReason): RunState {
-  if (reason === "submitted" || reason === "plan_finished") return "succeeded"
+  if (reason === "submitted" || reason === "goal_finished" || reason === "plan_finished") return "succeeded"
   if (reason === "cancelled") return "cancelled"
   if (
     reason === "turn_ended" ||
+    reason === "goal_stopped" ||
     reason === "asked_human" ||
     reason === "blocked"
   )

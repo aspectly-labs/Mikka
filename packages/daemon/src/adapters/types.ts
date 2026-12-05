@@ -98,6 +98,8 @@ export interface SessionOptions {
   runId: string
   /** Question answers must not fall back to a fresh conversation. */
   requireSessionResume?: boolean
+  /** The host-admitted objective for this Codex execution lease. */
+  codexGoal?: import('@mikka/protocol/run').CodexGoalExecution
   /**
    * What the orchestrator dispatched this run for (ADR 0023). A `plan` run
    * is told to write a spec instead of code (ADR ORV-205).
@@ -200,6 +202,8 @@ export interface AgentSession {
   send(text: string, modeOrOptions?: "steer" | SendOptions): Promise<void>
   /** Trigger real harness context compaction when supported (#3333). */
   compact?(instructions?: string): Promise<void>
+  /** Persist a native Goal pause and interrupt its current turn. */
+  pauseGoal?(goalId: string): Promise<void>
   cancel(): Promise<void>
   /**
    * Optional: the daemon stops consuming this session without ending it

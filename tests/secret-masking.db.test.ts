@@ -2,9 +2,10 @@
 // Uses an ephemeral local WORKSPACE_SECRETS_KEY and flips MIKKA_BYO_E2B_KEY on for this process only.
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import test from 'node:test'
-import { dbUrl, seedBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 
 test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
@@ -151,6 +152,139 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     assert.equal(await status(), 'preparing', 'a previously stored batch must not reapply its transition')
     await persistRunEventBatch(runId, 5, [{ type: 'data-run-state', transient: true, data: { state: 'running' } }], identityMasker)
     assert.equal(await status(), 'running', 'an explicit running state still establishes execution')
+  })
+
+  await t.test('only a live claim can persist progress from its admitted Goal and native session', async () => {
+    const { POST } = await import('../app/v1/runs/[runId]/events/route')
+    const { MIN_DAEMON_VERSION } = await import('@mikka/protocol/device')
+    const runId = await newRun(), goalId = randomUUID(), sessionId = 'native-goal-session'
+    const goal = { id: goalId, runId, objective: 'Verify the fixture', tokenBudget: 1_000 }
+    await pool.query(`UPDATE agent_runs SET "sessionId"=$2,"agentDefinition"=$3 WHERE id=$1`,
+      [runId, sessionId, JSON.stringify({ harness: 'codex', codexGoal: goal })])
+    const siblingToken = `fixture-${randomUUID()}`
+    await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), admin, hashDeviceToken(siblingToken)])
+    const { PATCH } = await import('../app/v1/runs/[runId]/route')
+    const parameters = { params: Promise.resolve({ runId }) }
+    const bodyRequest = (method: string, path: string, body: unknown, auth = token) => new Request(`http://localhost/v1/runs/${runId}${path}`, {
+      method, headers: { authorization: `Bearer ${auth}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const patch = (nativeId: string | null, auth = token) => PATCH(bodyRequest('PATCH', '', { state: 'running', sessionId: nativeId }, auth), parameters)
+    assert.equal((await patch('different-native-session', siblingToken)).status, 404)
+    assert.equal((await patch('different-native-session')).status, 204)
+    assert.equal((await patch(null)).status, 204)
+    assert.equal((await patch(sessionId)).status, 204)
+    assert.equal((await pool.query('SELECT "sessionId" FROM agent_runs WHERE id=$1', [runId])).rows[0].sessionId, sessionId)
+    const progress = { goalId, sessionId, status: 'complete', tokensUsed: 150, timeUsedSeconds: 10 }
+    const send = (fromSeq: number, data = progress, auth = token) =>
+      POST(bodyRequest('POST', '/events', { fromSeq, chunks: [{ type: 'data-codex-goal', data }] }, auth), parameters)
+    assert.equal((await send(1, progress, siblingToken)).status, 400)
+    assert.equal((await send(1, { ...progress, goalId: randomUUID() })).status, 400)
+    assert.equal((await send(1, { ...progress, sessionId: 'different-native-session' })).status, 400)
+    assert.equal((await send(1)).status, 200)
+    assert.equal((await send(1)).status, 200)
+    assert.equal((await send(3)).status, 200)
+    assert.equal((await send(2, { ...progress, status: 'active', tokensUsed: 100 })).status, 200)
+    const { readThreadChunks } = await import('../lib/thread-chunks')
+    const { readLatestThreadHistory } = await import('../lib/thread-history-read')
+    const full = await readThreadChunks([runId], null)
+    const history = await readLatestThreadHistory([runId], undefined)
+    assert.equal(full.chunks.length, 3)
+    assert.equal(history.chunks.length, 3)
+    for (const read of [full, history]) {
+      assert.doesNotMatch(JSON.stringify(read), /native-goal-session|tokensUsed|data-codex-goal/)
+    }
+    const captureId = randomUUID()
+    await pool.query(`INSERT INTO run_captures (id,"userId","runId",kind,"contentType",source,status,title)
+      VALUES ($1,$2,$3,'video','video/mp4','cloud_computer','recording','Goal fixture')`, [captureId, admin, runId])
+    const complete = await import('../app/v1/runs/[runId]/complete/route')
+    const completion = (auth: string) => complete.POST(bodyRequest('POST', '/complete', { stopReason: 'goal_finished' }, auth), parameters)
+    assert.equal((await completion(siblingToken)).status, 404)
+    assert.equal((await pool.query('SELECT status FROM run_captures WHERE id=$1', [captureId])).rows[0].status, 'recording')
+    await pool.query('UPDATE agent_runs SET "leaseExpiresAt"=now() WHERE id=$1', [runId])
+    assert.equal((await patch(sessionId)).status, 404)
+    assert.equal((await completion(token)).status, 404)
+    assert.equal((await pool.query('SELECT status FROM run_captures WHERE id=$1', [captureId])).rows[0].status, 'recording')
+    await pool.query('DELETE FROM run_captures WHERE id=$1', [captureId])
+    assert.equal((await send(4)).status, 400)
+    const { rows } = await pool.query('SELECT seq,data FROM run_goal_progress WHERE run_id=$1', [runId])
+    assert.deepEqual(rows, [{ seq: 3, data: progress }])
+  })
+
+  await t.test('an owner Goal pause reaches only the admitted device lease until it settles', async () => {
+    const runId = await newRun(), goalId = randomUUID(), sessionId = 'native-pause-fixture'
+    const issueId = await seedIssue(pool, admin, ws.id, { registered: true })
+    const goal = { id: goalId, runId, objective: 'Verify and pause the fixture.', tokenBudget: 1_000 }
+    await pool.query(`UPDATE agent_runs SET "sessionId"=$2,"agentDefinition"=$3,"issueId"=$4 WHERE id=$1`,
+      [runId, sessionId, { harness: 'codex', codexGoal: goal }, issueId])
+    const { MIN_DAEMON_VERSION, CODEX_GOAL_HEADER } = await import('@mikka/protocol/device')
+    const { POST } = await import('../app/v1/runs/[runId]/events/route')
+    const { GET } = await import('../app/v1/devices/[deviceId]/commands/route')
+    const { POST: complete } = await import('../app/v1/runs/[runId]/complete/route')
+    const { requestThreadGoalPause } = await import('../lib/thread-goal-pause')
+    const { desktopActionSchemas } = await import('../lib/desktop-rpc/schemas')
+    const { readThreadGoal } = await import('../lib/thread-goal-view')
+    const progress = async (fromSeq: number, status: 'active' | 'paused') => POST(new Request(`http://localhost/v1/runs/${runId}/events`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify({ fromSeq, chunks: [{ type: 'data-codex-goal', data: { goalId, sessionId, status, tokensUsed: 12, timeUsedSeconds: 1 } }] }),
+    }), { params: Promise.resolve({ runId }) })
+    assert.equal((await progress(1, 'active')).status, 200)
+    assert.equal(desktopActionSchemas['agents.pauseThreadGoal'].safeParse([{ issueId, runId, goalId, expectedOwnerId: admin, expectedWorkspaceId: ws.id }]).success, true)
+    await assert.rejects(requestThreadGoalPause(admin, randomUUID(), issueId, runId, goalId), { code: 'issueNotFound' })
+    await assert.rejects(requestThreadGoalPause(admin, ws.id, issueId, runId, randomUUID()), { code: 'threadDeliveryUnavailable' })
+    await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=clock_timestamp()+interval '2 seconds' WHERE id=$1`, [runId])
+    const locker = await pool.connect()
+    let pauseResult: Promise<unknown> | undefined
+    try {
+      await locker.query('BEGIN')
+      await locker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE', [runId])
+      const { rows: [{ pid }] } = await locker.query('SELECT pg_backend_pid() AS pid')
+      pauseResult = requestThreadGoalPause(admin, ws.id, issueId, runId, goalId).then(() => null, error => error)
+      let blockedBeforeExpiry = false
+      for (let attempt = 0; attempt < 100 && !blockedBeforeExpiry; attempt++) {
+        const { rows: [{ blocked }] } = await pool.query(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a, agent_runs r
+          WHERE r.id=$1 AND a.xact_start < r."leaseExpiresAt" AND $2=ANY(pg_blocking_pids(a.pid))) AS blocked`, [runId, pid])
+        blockedBeforeExpiry = blocked
+        if (!blocked) await delay(10)
+      }
+      assert.ok(blockedBeforeExpiry, 'Pause must start with a live lease and wait for the run lock')
+      await pool.query(`SELECT pg_sleep(greatest(0, extract(epoch FROM "leaseExpiresAt" - clock_timestamp()))) FROM agent_runs WHERE id=$1`, [runId])
+    } finally {
+      await locker.query('ROLLBACK')
+      locker.release()
+    }
+    assert.equal((await pauseResult as { code?: string } | null)?.code, 'threadDeliveryUnavailable')
+    assert.equal((await readThreadGoal(pool, admin, ws.id, [runId]))?.status, 'active')
+    await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()+interval '10 minutes' WHERE id=$1`, [runId])
+    await requestThreadGoalPause(admin, ws.id, issueId, runId, goalId)
+    assert.equal((await readThreadGoal(pool, admin, ws.id, [runId]))?.status, 'pausing')
+    const siblingToken = `fixture-${randomUUID()}`
+    await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), admin, hashDeviceToken(siblingToken)])
+    const commands = async (capable: boolean, auth = token) => {
+      const request = new Request(`http://localhost/v1/devices/${device}/commands`, { headers: {
+        authorization: `Bearer ${auth}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION,
+        ...(capable ? { [CODEX_GOAL_HEADER]: '1' } : {}),
+      } })
+      const response = await GET(request, { params: Promise.resolve({ deviceId: device }) })
+      assert.equal(response.status, 200)
+      const payload = await response.json()
+      return payload.commands.filter((command: { runId: string; kind: string }) => command.runId === runId && command.kind === 'pause_goal')
+    }
+    assert.deepEqual(await commands(false), [])
+    assert.deepEqual(await commands(true, siblingToken), [])
+    assert.deepEqual(await commands(true), [{ kind: 'pause_goal', runId, goalId }])
+    assert.equal((await progress(2, 'paused')).status, 200)
+    assert.equal((await readThreadGoal(pool, admin, ws.id, [runId]))?.status, 'pausing')
+    const request = new Request(`http://localhost/v1/runs/${runId}/complete`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify({ stopReason: 'goal_stopped' }),
+    })
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const stopped = await runRequestScope(createRequestScope(request), () => complete(request, { params: Promise.resolve({ runId }) }))
+    assert.equal(stopped.status, 204)
+    await requestThreadGoalPause(admin, ws.id, issueId, runId, goalId)
+    assert.deepEqual(await commands(true), [])
+    assert.deepEqual(await readThreadGoal(pool, admin, ws.id, [runId]), { ...goal, status: 'paused', usage: { tokensUsed: 12, timeUsedSeconds: 1 } })
   })
 
   await t.test('mobile steps read masked tool output and source timing through a retried event batch', async () => {

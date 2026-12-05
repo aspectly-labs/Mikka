@@ -5,6 +5,7 @@ import { lockFactoryPublicationEvidence, prepareFactoryPublicationEvidence } fro
 import { factoryPullRequestText } from './captures/publication-contract'
 import type { PoolClient } from 'pg'
 import { completionFailureDetails } from './run-failure-details'
+import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
@@ -159,11 +160,12 @@ async function finishResult(tx: Transaction, run: Run, publication?: { pullReque
  * Accept the first report and revoke worker credentials atomically. A replay
  * uses that frozen report even if a daemon sends different data afterward.
  */
-export async function persistRunCompletion(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null) {
-  await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, scopeDeviceId)
+export async function persistRunCompletion(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
+  deviceGoalClaim?: GoalDeviceClaim) {
+  await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, scopeDeviceId, deviceGoalClaim)
   for (let attempt = 0; ; attempt++) {
     try {
-      const result = await completionTransaction(userId, runId, completion, scopeDeviceId)
+      const result = await completionTransaction(userId, runId, completion, scopeDeviceId, deviceGoalClaim)
       // After commit: a paused cloud run goes on with its key through the cloud queue.
       if (result?.quotaCloud) await (await import('./run-quota')).continueCloudQuotaRun(result.quotaCloud.run, result.quotaCloud.plan, result.quotaCloud.resetsAt)
       // A committed provider failure changes models before Factory evaluates
@@ -186,7 +188,8 @@ export async function persistRunCompletion(userId: string, runId: string, comple
   }
 }
 
-async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null) {
+async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
+  deviceGoalClaim?: GoalDeviceClaim) {
   const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId)).where(owner).limit(1)
@@ -208,8 +211,13 @@ async function completionTransaction(userId: string, runId: string, completion: 
       .where(owner).for('update', { of: agentRuns })
     if (!owned || owned.run.workspaceId !== stored.workspaceId || owned.run.issueId !== hint.issueId || owned.run.deviceRepoId !== hint.deviceRepoId) return null
     let run = owned.run
+    if (run.agentDefinition?.codexGoal && deviceGoalClaim && (run.deviceTokenId !== deviceGoalClaim.tokenId ||
+      deviceGoalClaim.scopeWorkspaceId && run.workspaceId !== deviceGoalClaim.scopeWorkspaceId)) return null
     // A run paused on its quota has completed already; a replay does not end it again.
     const firstCompletion = LIVE.includes(run.status) && !(run.status === 'paused' && run.pauseReason === 'quota_exhausted')
+    if (firstCompletion && run.agentDefinition?.codexGoal && deviceGoalClaim &&
+      (!run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now() ||
+        run.stopRequestedAt && completion.stopReason !== 'cancelled' && completion.stopReason !== 'device_lost')) return null
     if (run.issueId && (!issue || !await mayCompleteIssue(issue, run.userId, run.workspaceId))) {
       // Retirement already ended this run and revoked its credentials. Accept
       // the outbox replay without writing a result, event or publication.
@@ -234,6 +242,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
         if (superseded.rowCount) completion = { ...completion, stopReason: 'cancelled' }
       }
       completion = providerCompletion(run, completion)
+      if (!await hasGoalCompletionReceipt(tx, run, completion.stopReason)) return null
       // A used-up subscription quota goes on with the person's key or pauses (lib/run-quota.ts);
       // a run that was not on a subscription has no quota to switch from, so it is an error.
       const quota = completion.stopReason === 'quota_exhausted' ? await (await import('./run-quota')).planQuotaExhausted(client, run) : undefined
@@ -257,7 +266,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
           completion = { ...completion, stopReason: 'error' }
         }
       }
-      const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure'
+      const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure' && !run.agentDefinition?.codexGoal
         ? { ...report, modelFallback: pendingProviderFallback(run, report.providerFailure) } : report
       let status: RunStatus = paused ? 'paused' : runStateForStop(completion.stopReason)
       // A read-only run reports; it has nothing to publish, like a plan.

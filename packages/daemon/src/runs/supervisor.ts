@@ -632,6 +632,12 @@ export class RunSupervisor {
       const outboxSeq = this.deps.outbox.lastChunkSeq(entry.assignment.runId)
       if (outboxSeq > entry.lastSeq)
         this.deps.journal.update(entry.assignment.runId, { lastSeq: outboxSeq })
+      if (entry.assignment.codexGoal) {
+        // The native activation may have run before its session ID was
+        // recorded. Only explicit Goal recovery can reconcile that window.
+        this.finish(entry.assignment.runId, 'blocked', 'The Goal stopped when the daemon restarted.')
+        continue
+      }
       let repo: DeviceRepo
       try { repo = this.deps.repository(entry.assignment) } catch {
         this.finish(entry.assignment.runId, 'error', 'Repository unavailable; dispatch a new thread with a repository URL.')
@@ -736,6 +742,12 @@ export class RunSupervisor {
     }
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
     await run.session.compact(instructions)
+  }
+
+  async pauseGoal(runId: string, goalId: string) {
+    const run = this.active.get(runId)
+    if (!run?.session?.pauseGoal || run.cancelRequested) throw new RunNotFoundError(runId)
+    await run.session.pauseGoal(goalId)
   }
 
   async cancel(runId: string): Promise<RunSummary> {
@@ -1244,6 +1256,11 @@ export class RunSupervisor {
       this.leases.set(runId,Date.parse(verifySkillResume(assignment,current)))
     }
     const adapter = this.adapterFor(runId)
+    const goal = assignment.codexGoal
+    if (goal && (entry.sessionId || goal.priorUsage && !assignment.resumeSessionId || assignment.resumeSessionId && (!assignment.continuesRunId ||
+      assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential)))) {
+      throw new Error('The original Codex Goal session is unavailable')
+    }
     if (
       assignment.requireSessionResume &&
       entry.questionResumeState === "starting"
@@ -1329,6 +1346,7 @@ export class RunSupervisor {
       apps: runApps(assignment.mcp),
       mcp: runMcp(assignment.mcp, traceContext),
       runId,
+      ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
       planTask,
@@ -1367,7 +1385,7 @@ export class RunSupervisor {
       // In memory only: the adapter hands it to the run's CLI environment.
       credential: assignment.modelCredential,
     }
-    const prewarm = !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
+    const prewarm = !goal && !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom
@@ -1577,6 +1595,9 @@ export class RunSupervisor {
           !adapter.capabilities.supportsResume || (!resuming && !continueSession) ||
           (resuming && entry.sessionId !== assignment.resumeSessionId)))
       throw new Error("factory_question_session_resume_required")
+    if (goal && assignment.resumeSessionId && !continueSession) {
+      throw new Error('The original Codex Goal session is unavailable')
+    }
     if (assignment.followUpControl?.kind === "compact" && !resuming &&
         (!continueSession || preparedSession || assignment.subscriptionBinding ||
           (assignment.modelCredential && this.deps.startCredential))) {
@@ -1838,7 +1859,7 @@ function abortPromise(signal: AbortSignal): Promise<typeof ABORTED> {
  * other ended run, except a verified hand-in, is cleaned up when it left no
  * commit and no change.
  */
-const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "plan_finished", "asked_human", "quota_exhausted", "provider_failure"]
+const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "plan_finished", "goal_finished", "goal_stopped", "asked_human", "quota_exhausted", "provider_failure"]
 
 /** Only an adapter's explicit wrapper is trusted, including hosted startup wrappers. */
 function startupProviderFailure(error: unknown): ProviderFailure | undefined {

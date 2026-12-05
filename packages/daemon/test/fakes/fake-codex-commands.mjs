@@ -13,6 +13,9 @@ const record = entry => {
 }
 
 let turn = 0
+let heldGoal
+let pauseFailures = Number(process.env.FAKE_CODEX_GOAL_PAUSE_FAILURES ?? 0)
+let interruptFailures = Number(process.env.FAKE_CODEX_GOAL_INTERRUPT_FAILURES ?? 0)
 const threadId = "codex-cmd-thread-1"
 const lines = createInterface({ input: process.stdin })
 lines.on("line", line => {
@@ -34,6 +37,9 @@ lines.on("line", line => {
     return send({ id, result: { data: [{ mode: 'default' }, { mode: 'plan' }] } })
   }
   if (method === "thread/start" || method === "thread/resume") {
+    if (method === 'thread/resume' && process.env.FAKE_CODEX_REFUSE_THREAD_RESUME) {
+      return send({ id, error: { code: -32000, message: 'Fixture thread resume refused' } })
+    }
     const tid = params?.threadId ?? threadId
     let path
     if (process.env.CODEX_HOME) {
@@ -68,6 +74,68 @@ lines.on("line", line => {
     const delayMs = Number(process.env.FAKE_CODEX_SKILLS_DELAY_MS ?? "0")
     if (delayMs > 0) setTimeout(reply, delayMs)
     else reply()
+    return
+  }
+  if (method === "thread/inject_items") {
+    return send({ id, result: {} })
+  }
+  if (method === "thread/goal/get") {
+    const goal = process.env.FAKE_CODEX_EXISTING_GOAL
+      ? { threadId, objective: 'An earlier owner goal', status: 'paused', tokensUsed: 10, timeUsedSeconds: 1 }
+      : null
+    return send({ id, result: { goal } })
+  }
+  if (method === "thread/goal/set") {
+    if (params.status === 'paused' && !heldGoal && params.objective) {
+      heldGoal = { threadId, objective: params.objective, tokenBudget: params.tokenBudget,
+        status: 'paused', tokensUsed: 0, timeUsedSeconds: 0 }
+      send({ id, result: { goal: heldGoal } })
+      send({ method: 'thread/goal/updated', params: { threadId, goal: heldGoal } })
+      return
+    }
+    if (params.status === 'paused' && heldGoal) {
+      if (pauseFailures > 0) {
+        pauseFailures--
+        return send({ id, error: { code: -32000, message: 'Fixture Goal pause refused' } })
+      }
+      heldGoal = { ...heldGoal, status: 'paused' }
+      send({ id, result: { goal: heldGoal } })
+      send({ method: 'thread/goal/updated', params: { threadId, goal: heldGoal } })
+      return
+    }
+    const goal = { threadId, objective: params.objective ?? heldGoal?.objective,
+      tokenBudget: params.tokenBudget ?? heldGoal?.tokenBudget, status: "active", tokensUsed: 0, timeUsedSeconds: 0 }
+    const goalChanged = snapshot => send({ method: "thread/goal/updated", params: { threadId: snapshot.threadId, goal: snapshot } })
+    const goalTurn = (event, turnId, status) =>
+      send({ method: `turn/${event}`, params: { threadId, turn: { id: turnId, status, error: null } } })
+    send({ id, result: { goal } })
+    goalChanged(goal)
+    goalTurn("started", "goal-turn-1", "inProgress")
+    if (process.env.FAKE_CODEX_HOLD_GOAL) {
+      heldGoal = { ...goal, tokensUsed: 12, timeUsedSeconds: 1 }
+      goalChanged(heldGoal)
+      return
+    }
+    writeFileSync(join(process.env.CODEX_HOME, "..", "handoff.json"), JSON.stringify({ kind: "submit", summary: "Early handoff" }))
+    goalChanged({ ...goal, threadId: "foreign-thread", status: "complete" })
+    goalChanged({ ...goal, status: "complete", objective: "Another goal" })
+    goalTurn("completed", "foreign-turn", "completed")
+    goalChanged({ ...goal, tokensUsed: 12, timeUsedSeconds: 1 })
+    goalTurn("completed", "goal-turn-1", "completed")
+    goalTurn("started", "goal-turn-2", "inProgress")
+    goalChanged({ ...goal, tokensUsed: 8, timeUsedSeconds: 0 })
+    goalChanged({ ...goal, status: "complete", tokensUsed: 23, timeUsedSeconds: 2 })
+    goalChanged({ ...goal, status: "complete", tokensUsed: 24, timeUsedSeconds: 2 })
+    goalTurn("completed", "goal-turn-2", "completed")
+    return
+  }
+  if (method === 'turn/interrupt' && heldGoal?.status === 'paused' && params.turnId === 'goal-turn-1') {
+    if (interruptFailures > 0) {
+      interruptFailures--
+      return send({ id, error: { code: -32000, message: 'Fixture interruption refused' } })
+    }
+    send({ id, result: {} })
+    send({ method: 'turn/completed', params: { threadId, turn: { id: params.turnId, status: 'interrupted', error: null } } })
     return
   }
   if (method === "thread/compact/start") {
