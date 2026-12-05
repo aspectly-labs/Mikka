@@ -49,10 +49,17 @@ test('native Eve creates and replays one scoped session without granting another
     expect(replay.events.slice(0, initial.events.length)).toEqual(initial.events)
     expect(replay.events.some(event => event.type === 'turn.started' || event.type === 'model.requested')).toBe(false)
     const forbidden = async (target: Client, sessionId: string) => {
-      let status = 0
-      try { await target.sessions.attach(sessionId).snapshot({ signal: AbortSignal.timeout(15_000) }) }
-      catch (error) { status = ClientError.is(error) ? error.status : 0 }
-      expect(status).toBe(404)
+      // Snapshot reads retry 404 while a session may still be starting. This check needs the first response from the same stream route.
+      const events = target.sessions.attach(sessionId).stream({
+        follow: false, reconnect: false, signal: AbortSignal.timeout(15_000),
+      })[Symbol.asyncIterator]()
+      try {
+        const result = await events.next().then(
+          () => ({ kind: 'opened' }),
+          (error: unknown) => ClientError.is(error) ? { kind: 'http', status: error.status } : { kind: 'transport' },
+        )
+        expect(result).toEqual({ kind: 'http', status: 404 })
+      } finally { await events.return?.() }
     }
     await forbidden(await client(accounts.owner, otherBot), first.id)
     await forbidden(await client(accounts.peer, peerBot), first.id)
