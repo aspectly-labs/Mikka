@@ -121,7 +121,15 @@ export default defineHook({events:{
     ])
     const webChat = !ctx.session.parent && scope.surface === 'web'
     const goalAuthority = webChat ? readEveGoalAuthority(ctx.session.auth.current) : null
-    if (goalAuthority && !turnRequest.get().goal) return
+    let goalTurn = false
+    if (webChat && (goalAuthority || turnRequest.get().goal)) {
+      // Native startup can fail after admission but before the hook saves turn state.
+      const [{ db }, { eveGoalTurnAuthority }] = await Promise.all([
+        import('../../../../lib/db'), import('../../../../lib/eve/goal-store'),
+      ])
+      goalTurn = await eveGoalTurnAuthority(db, scope, { sessionId: ctx.session.id, turnId: event.data.turnId }) !== 'ordinary'
+    }
+    if (goalAuthority && !goalTurn) return
     // A provider error can end the session and cancel its active turn in the
     // same commit. Surface that as a failure the owner can retry.
     const outcome = webChat && event.data.outcome === 'cancelled' && session(ctx.view).outcome === 'failed'
@@ -142,7 +150,7 @@ export default defineHook({events:{
       operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome,
       ...(messages ? {messages} : {}),
     })
-    if (webChat && turnRequest.get().goal) {
+    if (goalTurn) {
       const { settleEveGoalTurn, pauseUnclaimedEveGoal } = await import('../../../../lib/eve/goal-store')
       const tools = calls(ctx.view, { turnId: event.data.turnId, kind: 'tool' })
       const result = tools.find(call => call.name === 'report_goal_result' && call.state === 'completed' && call.output && typeof call.output === 'object' &&

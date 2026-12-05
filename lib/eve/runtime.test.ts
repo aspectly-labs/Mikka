@@ -34,6 +34,7 @@ const plugins = () => ({ servers: [{ id: serverId, name: 'Fixture MCP', revision
 
 mock.module(new URL('./scope.ts', import.meta.url).href, { namedExports: {
   evePlanIssuer: () => planIssuer,
+  scopeAuth: (value: EveScope) => ({ authenticator: 'mikka', principalType: 'user', principalId: value.ownerId, attributes: value }),
   scopeFromAuth: (auth: { attributes: { surface: EveScope['surface'] } }) => ({ ...scope, surface: auth.attributes.surface }),
   async registerSession() {},
 } })
@@ -69,6 +70,20 @@ mock.module(new URL('../agent-kit/service.ts', import.meta.url).href, { namedExp
   } },
 } })
 let searchBackend: 'openai' | undefined
+let goalTurnPersisted = false
+const settledGoals: unknown[] = []
+mock.module(new URL('./goal-store.ts', import.meta.url).href, { namedExports: {
+  async eveGoalTurnAuthority(_db: unknown, currentScope: EveScope, binding: { sessionId: string; turnId: string }) {
+    assert.deepEqual(currentScope, scope)
+    assert.deepEqual(binding, { sessionId: 'fixture-session', turnId: 'turn_1' })
+    return goalTurnPersisted ? 'active' : 'ordinary'
+  },
+  async settleEveGoalTurn(currentScope: EveScope, input: unknown) {
+    assert.deepEqual(currentScope, scope)
+    settledGoals.push(input)
+    return null
+  },
+} })
 mock.module(new URL('../model-api-key-chat.ts', import.meta.url).href, { namedExports: {
   apiKeyNativeSearchBackend: async () => searchBackend,
 } })
@@ -97,7 +112,7 @@ mock.module(new URL('../coordinator/workspace-instructions.ts', import.meta.url)
     return 'Use the workspace handoff format.'
   },
 } })
-mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: {
+mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { db: {}, pool: {
   async query(sql: string, values: unknown[]) {
     sourceReads++
     if (sql.startsWith('SELECT source_event_id')) return { rows: [{ source_event_id: 'fixture-parent-source' }] }
@@ -142,6 +157,7 @@ mock.module(new URL('../subscription-workflow-model.ts', import.meta.url).href, 
 
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
 const { modelForSession, instructionsForSession, turnModel, turnPolicy, turnRequest } = await import('./runtime')
+const { eveGoalAuth } = await import('./goal-auth')
 const eveRequire = createRequire(new URL('../../apps/eve/package.json', import.meta.url))
 mock.module(eveRequire.resolve('eve/hooks'), { namedExports: { defineHook: (value: unknown) => value } })
 mock.module(eveRequire.resolve('eve/connections'), { namedExports: { defineDynamic: (value: unknown) => value, defineMcpClientConnection: (value: unknown) => value } })
@@ -167,6 +183,8 @@ beforeEach(() => {
   scheduled = false
   planSource = false
   evaluation = null
+  goalTurnPersisted = false
+  settledGoals.length = 0
   runtime = { harness: 'ai_sdk', model: 'fixture-model' }
   definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', tools: ['web_search'] }
   instructionCalls.length = rpcCalls.length = modelCalls.length = 0
@@ -201,6 +219,26 @@ test('a session-ending provider error is projected as a failed turn instead of a
     assert.deepEqual(rpcCalls, [{ scope, operation: {
       operation: 'finish', sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', messages: [],
     } }])
+  })
+})
+
+test('Goal settlement uses its persisted turn after native initialization fails before setting turn state', async () => {
+  const settled = productHook.events['turn.settled']!
+  const base = context()
+  const current = eveGoalAuth(scope, { kind: 'resume', goalId: serverId, generation: 2, operationId: scope.botId })
+  const ctx = { ...base, session: { ...base.session, auth: { ...base.session.auth, current } } }
+  const event = { data: { turnId: 'turn_1', outcome: 'failed' } }
+  await contextStorage.run(new ContextContainer(), async () => {
+    await settled(event as never, ctx as never)
+    assert.deepEqual(rpcCalls, [], 'an unadmitted turn cannot publish a Goal failure')
+    goalTurnPersisted = true
+    await settled(event as never, ctx as never)
+    assert.deepEqual(rpcCalls, [{ scope, operation: {
+      operation: 'finish', sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', messages: [],
+    } }])
+    assert.deepEqual(settledGoals, [{
+      sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', resultCallId: undefined, allowContinuation: true,
+    }])
   })
 })
 
