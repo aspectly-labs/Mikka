@@ -64,31 +64,6 @@ test('native fixture fails closed when the capture tool or capture id is absent'
   assert.deepEqual(nativeLocalModelAnswer(badCapture), { status: 422, code: 'fixture_capture_id_missing' })
 })
 
-test('read-only fixture renders inspection evidence and declares the capture publicly safe', () => {
-  const readOnlyMarker = '123e4567-e89b-42d3-a456-426614174010-item2'
-  const readOnlyPrompt = `创建新任务，仅以 readOnly:true 派发。验收标记：${readOnlyMarker}`
-  const readOnlyTools = ['submit', 'submit_capture', 'Bash', 'inspect_artifact'].map(name => ({ name }))
-  const readOnlyRequest = parts => ({ tools: readOnlyTools, prompt: [{ role: 'user', content: readOnlyPrompt }, { role: 'tool', content: parts }] })
-  const inspectResult = { type: 'tool-result', toolName: 'inspect_artifact', output: { path: 'README.md', contentUtf8: 'fixture', sha256: 'a'.repeat(64) } }
-
-  const render = toolCall(nativeLocalModelAnswer(readOnlyRequest([inspectResult])))
-  assert.equal(render.toolName, 'Bash')
-  assert.match(render.input.command, /npm test 2>&1/)
-  assert.match(render.input.command, /mikka-read-only-evidence\.png/)
-
-  const capture = toolCall(nativeLocalModelAnswer(readOnlyRequest([inspectResult, shellResult('rendered\nFIXTURE_CAPTURE_PATH=/tmp/read-only.png\nFIXTURE_CAPTURE_READY')])))
-  assert.equal(capture.toolName, 'submit_capture')
-  assert.deepEqual(capture.input, { path: '/tmp/read-only.png', title: 'Read-only acceptance verification output' })
-
-  const submit = toolCall(nativeLocalModelAnswer(readOnlyRequest([
-    inspectResult,
-    shellResult('rendered\nFIXTURE_CAPTURE_PATH=/tmp/read-only.png\nFIXTURE_CAPTURE_READY'),
-    captureResult({ captureId, status: 'queued' }),
-  ])))
-  assert.equal(submit.toolName, 'submit')
-  assert.deepEqual(submit.input.visualEvidence, [{ captureId, publicSafe: true }])
-})
-
 test('worker fixture uses one finite shell wait before requiring the mailbox notification', () => {
   const workerMarker = 'worker-mailbox-123e4567-e89b-42d3-a456-426614174011'
   const workerPrompt = `Personal mailbox notification acceptance ${workerMarker}. Read README.md. Then perform one short sleep 20 as a finite test workload if your existing policy permits it.`

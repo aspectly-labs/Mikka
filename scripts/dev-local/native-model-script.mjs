@@ -19,7 +19,7 @@ export function nativeLocalModelAnswer(request) {
     if (c.has('Bash') && !shell.some(value => value.includes('FIXTURE_WORKER_WAITED'))) {
       return c.call('Bash', { command: `sleep 20\nprintf '\\nFIXTURE_WORKER_WAITED\\n'`, description: 'Wait at a finite safe point for the runtime mailbox notification' })
     }
-    if (!shell.some(value => value.includes('FIXTURE_WORKER_WAITED')) && inspect.length < 8) return c.call('inspect_artifact', { path: 'README.md' })
+    if (!shell.some(value => value.includes('FIXTURE_WORKER_WAITED')) && inspect.length < 64) return c.call('inspect_artifact', { path: 'README.md' })
     // The notification handler in model-scripts.mjs consumes actual inbox,
     // sender and ACK receipts. A finished finite workload alone is not a pass.
     if (!c.results('mailbox_ack', true).length) return { status: 422, code: 'fixture_worker_notification_not_observed' }
@@ -38,42 +38,10 @@ export function nativeLocalModelAnswer(request) {
       const observed = c.results('verify_command', true).at(-1)
       if (observed?.exitCode !== 0) return { status: 422, code: 'fixture_verification_failed' }
     }
-    let visualEvidence
-    if (readOnly && !factory) {
-      if (!c.has('submit_capture') || !c.has('Bash')) return { status: 422, code: 'fixture_capture_tool_missing' }
-      const receipt = shell.find(value => value.includes('FIXTURE_CAPTURE_READY'))
-      if (!receipt) {
-        const evidenceMarker = /验收标记：([a-f0-9-]{36}-item[23])/.exec(c.all)?.[1] ?? 'read-only-inspection'
-        return c.call('Bash', {
-          command: `set -e
-check_output="$(npm test 2>&1)"
-receipt="$TMPDIR/mikka-read-only-evidence.txt"
-png="$TMPDIR/mikka-read-only-evidence.png"
-{
-  printf 'Mikka read-only acceptance evidence\\n'
-  printf 'marker: ${evidenceMarker}\\n'
-  printf 'readme sha256: ${inspect[0]?.sha256 ?? 'unknown'}\\n'
-  printf '\\nnpm test output (exit 0):\\n%s\\n' "$check_output"
-} > "$receipt"
-ffmpeg -hide_banner -loglevel error -y -f lavfi -i color=0x111827:s=1200x675 -vf "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:textfile=\${receipt}:expansion=none:fontcolor=white:fontsize=28:x=48:y=48:line_spacing=10" -frames:v 1 "$png"
-test -s "$png"
-printf '\\nFIXTURE_CAPTURE_PATH=%s\\nFIXTURE_CAPTURE_READY\\n' "$png"`,
-          description: 'Render the read-only verification output as inspectable visual evidence',
-        })
-      }
-      const path = /FIXTURE_CAPTURE_PATH=(\/[^\s]+)/.exec(receipt)?.[1]
-      if (!path) return { status: 422, code: 'fixture_capture_receipt_missing' }
-      const capture = c.results('submit_capture', true).at(-1)
-      if (!capture) return c.call('submit_capture', { path, title: 'Read-only acceptance verification output' })
-      const captureId = typeof capture === 'object' && capture !== null ? capture.captureId : undefined
-      if (typeof captureId !== 'string' || !/^[a-f0-9-]{36}$/i.test(captureId)) return { status: 422, code: 'fixture_capture_id_missing' }
-      visualEvidence = [{ captureId, publicSafe: true }]
-    }
     return c.call('submit', {
       summary: `Inspected actual README.md bytes${factory ? ` during independent ${factory}` : ''}.`,
       ...(factory === 'review' ? { reviewVerdict: 'passed' } : {}),
       ...(factory === 'verify' && c.has('verify_command') ? { verificationCommand: { command: 'npm test', basis: 'package.json scripts.test' } } : {}),
-      ...(visualEvidence ? { visualEvidence } : {}),
       criteria: [{ text: marker ? `README.md contains local acceptance ${marker}` : 'Read README.md without changing the repository', passed: true, evidence: JSON.stringify({ artifact: inspect[0], command: c.results('verify_command', true).at(-1) }) }],
     })
   }
