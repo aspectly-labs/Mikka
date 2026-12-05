@@ -120,9 +120,44 @@ function mailbox(c) {
   return c.has('submit') ? null : reply('Mailbox handling completed from actual inbox and ACK receipts.')
 }
 
+function botPlan(c) {
+  const start = c.prompt.findLastIndex(message => message.role === 'user' && /Bot plan acceptance [a-f0-9-]+:\w+/.test(textOf(message)))
+  if (start < 0) return null
+  const [, marker, scenario] = /Bot plan acceptance ([a-f0-9-]+):(\w+)/.exec(textOf(c.prompt[start]))
+  const planning = textOf(c.prompt[start]).startsWith('/plan ')
+  const result = scriptContext({ prompt: c.prompt.slice(start) })
+  const fail = code => ({ status: 422, code })
+  if (planning) {
+    if (!c.has('list_issues') || c.has('create_issue') || c.has('dispatch_run') || c.has('agent'))
+      return fail('fixture_plan_tool_boundary')
+    if (scenario === 'failure' && !c.all.includes('The person explicitly retried this failed request.'))
+      return fail('fixture_plan_model_failure')
+    const issues = result.results('list_issues', true).at(-1)
+    if (issues === undefined) return c.call('list_issues', {})
+    if (!Array.isArray(issues)) return fail('fixture_plan_read_failed')
+    if (scenario === 'question' || scenario === 'stop') {
+      const answer = result.results('ask_question', true).at(-1)
+      if (!answer) return c.call('ask_question', { question: `Plan question ${marker}:${scenario}` })
+      if (answer.answer !== `Structured answer ${marker}`) return fail('fixture_plan_question_answer')
+    }
+    return reply(`Plan verified ${marker}:${scenario}`)
+  }
+  if (!c.has('create_issue')) return fail('fixture_ordinary_write_missing')
+  if (scenario === 'ordinary') {
+    const answer = result.results('ask_question', true).at(-1)
+    if (!answer) return c.call('ask_question', { question: `Ordinary question ${marker}` })
+    if (answer.answer !== `Ordinary answer ${marker}`) return fail('fixture_ordinary_question_answer')
+    return reply(`Ordinary answer verified ${marker}`)
+  }
+  const created = result.results('create_issue', true).at(-1)
+  return created
+    ? (created.id ? reply(`Ordinary write verified ${marker}`) : fail('fixture_ordinary_write_missing'))
+    : c.call('create_issue', { title: `Plan acceptance write ${marker}`, body: 'Owned local acceptance fixture' })
+}
+
 export function localLoopModelAnswer(request) {
   const c = scriptContext(request)
-  return structuredGroup(c) ?? coordinator(c) ?? mailbox(c)
+  return botPlan(c) ?? structuredGroup(c) ?? coordinator(c) ?? mailbox(c)
 }
 
 export function localGroupDecision(input) {
