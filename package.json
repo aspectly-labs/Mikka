@@ -289,7 +289,8 @@
     "docs:check": "node scripts/docs-check.mjs",
     "check:waiting-issues": "node scripts/check-waiting-issues.mjs",
     "check:architecture-boundaries": "node scripts/architecture-boundaries.mjs && node --test scripts/architecture-boundaries.test.mjs && node --test scripts/architecture-graph.test.mjs && node scripts/check-desktop-output-schemas.mjs && node --test scripts/check-desktop-output-schemas.test.mjs",
-    "architecture:graph": "node scripts/architecture-graph.mjs"
+    "architecture:graph": "node scripts/architecture-graph.mjs",
+    "test:desktop-rpc": "node --experimental-test-module-mocks --import ./scripts/server-test.mjs --import tsx --test lib/desktop-rpc/handler.test.ts lib/desktop-rpc/read-batch.test.ts lib/desktop-rpc/wire.test.ts && node scripts/check-desktop-output-schemas.mjs && node --test scripts/check-desktop-output-schemas.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.108",
