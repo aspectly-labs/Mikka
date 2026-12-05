@@ -455,6 +455,7 @@ export class CodexAdapter implements AgentAdapter {
       Partial<Pick<StartOptions, "prompt" | "continueSession">>,
   ): Promise<AgentSession> {
     const goal = options.codexGoal ? codexGoalRun.parse(options.codexGoal) : undefined
+    if (goal && mode !== 'new') throw new Error('Codex goal recovery requires restored usage and authorization')
     const approval = requireRunToolApproval(options.runId, options.toolApproval)
     if (!await approval.checkLive()) { approval.revoke(); throw new Error('Run tool approval unavailable') }
     const log = options.log.child({ harness: "codex" })
@@ -791,19 +792,19 @@ export class CodexAdapter implements AgentAdapter {
       const progress = readCodexGoal(value, sessionId, goal.objective)
       if (!progress) return
       if (goalProgress && (
-        goalProgress.status !== 'active' ||
+        (goalProgress.status !== 'active' && progress.status !== goalProgress.status) ||
         progress.tokensUsed < goalProgress.tokensUsed ||
         progress.timeUsedSeconds < goalProgress.timeUsedSeconds ||
         (progress.status === goalProgress.status &&
           progress.tokensUsed === goalProgress.tokensUsed && progress.timeUsedSeconds === goalProgress.timeUsedSeconds)
       )) return
       goalProgress = progress
-      queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: progress })
+      queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, ...progress } })
     }
     const finishGoal = () => {
       if (!goalProgress || goalProgress.status === 'active') return
-      if (goalProgress.status === 'complete') return finish({ outcome: 'succeeded' })
-      return finish({ outcome: 'failed', error: 'Codex goal stopped (' + goalProgress.status + ')' })
+      if (goalProgress.status === 'complete') return finish({ outcome: 'succeeded', stopReason: 'goal_finished' })
+      return finish({ outcome: 'succeeded', stopReason: 'goal_stopped' })
     }
     rpc.onNotification((method: string, params: unknown) => {
       // A subagent/late foreign thread cannot rewrite the authority of this
@@ -953,7 +954,7 @@ export class CodexAdapter implements AgentAdapter {
       if (ending) return
       if (cancelling) return finish({ outcome: "cancelled" })
       const handoff = ctx.readHandoff(log)
-      if (handoff) return finish(handoff)
+      if (handoff && (!goal || handoff.stopReason !== 'submitted')) return finish(handoff)
       if (turn.status === "failed" || lastError) {
         if (turn.error) failureDetails = capture(turn.error)
         providerFailure = codexProviderFailure(turn.error) ?? providerFailure
@@ -982,7 +983,7 @@ export class CodexAdapter implements AgentAdapter {
         })
       }
       if (goal && turn.status === 'completed') return finishGoal()
-      if (goal) return finish({ outcome: 'failed', error: 'Codex goal turn was interrupted' })
+      if (goal) return finishGoal() ?? finish({ outcome: 'failed', error: 'Codex goal turn was interrupted' })
       return finish({ outcome: "succeeded" })
     }
 
@@ -1083,7 +1084,7 @@ export class CodexAdapter implements AgentAdapter {
       rpc.dispose()
       if (cancelling) return queue.exit({ outcome: "cancelled" })
       const handoff = ctx.readHandoff(log)
-      if (handoff) return queue.exit(handoff)
+      if (handoff && (!goal || handoff.stopReason !== 'submitted')) return queue.exit(handoff)
       queue.exit({
         outcome: "failed",
         failureDetails: failureDetails ?? capture(new Error("codex_cli_exited_early")),
@@ -1154,7 +1155,7 @@ export class CodexAdapter implements AgentAdapter {
         // `--dangerously-bypass-approvals-and-sandbox` (decision 2026-11-01-2335).
         approvalPolicy: "never",
         sandbox: "danger-full-access",
-        developerInstructions: ctx.instructions(),
+        developerInstructions: ctx.instructions(goal ? 'goal' : undefined),
         ...(options.model ? { model: options.model } : {}),
         ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
       }
@@ -1176,7 +1177,7 @@ export class CodexAdapter implements AgentAdapter {
             "thread/resume",
           )
         } catch (error) {
-          if (goal || managedAuth || mode !== "continue" || ending || options.requireSessionResume || options.mailbox || options.continueSession?.followUpControl?.kind === "compact") throw error
+          if (managedAuth || mode !== "continue" || ending || options.requireSessionResume || options.mailbox || options.continueSession?.followUpControl?.kind === "compact") throw error
           log.info(
             { err: error, thread_id: threadId },
             "could not continue the earlier codex thread; starting a new one",
@@ -1187,7 +1188,7 @@ export class CodexAdapter implements AgentAdapter {
         }
       }
       sessionId = response.thread.id
-      if ((options.requireSessionResume || ((options.mailbox || goal) && threadId)) && sessionId !== threadId)
+      if ((options.requireSessionResume || (options.mailbox && threadId)) && sessionId !== threadId)
         throw new Error("Codex resumed a different question thread")
       if (mailboxCatalogue && mailboxNativeVersion) recordCodexMailboxSession(this.options.stateDir, options.runId, codexHome.home, response.thread, mailboxCatalogue, mode !== 'new', mailboxNativeVersion)
       runtimeModel = typeof response.model === "string" && response.model ? response.model : null
@@ -1227,7 +1228,15 @@ export class CodexAdapter implements AgentAdapter {
         if (!await approval.checkLive()) throw new Error('Codex goal lease ended before execution')
         const verify = externalAuth?.verify ?? brokerAuth?.verify
         await verify?.()
+        sensitiveText.push(firstMessage)
         sensitiveText.push(goal.objective)
+        if (firstMessage.trim()) {
+          await ready(rpc.sendRequest('thread/inject_items', {
+            threadId: sessionId,
+            items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: firstMessage }] }],
+          }), 'thread/inject_items')
+        }
+        if (!await approval.checkLive()) throw new Error('Codex goal lease ended before execution')
         goalStarted = true
         // Goal activation itself starts a native turn and schedules subsequent turns.
         const receipt = await ready(rpc.sendRequest<{ goal?: unknown }>('thread/goal/set', {

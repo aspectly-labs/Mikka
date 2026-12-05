@@ -61,6 +61,9 @@ lines.on("line", line => {
     else reply()
     return
   }
+  if (method === "thread/inject_items") {
+    return send({ id, result: {} })
+  }
   if (method === "thread/goal/set") {
     const goal = { threadId, objective: params.objective, status: "active", tokensUsed: 0, timeUsedSeconds: 0 }
     const goalChanged = snapshot => send({ method: "thread/goal/updated", params: { threadId: snapshot.threadId, goal: snapshot } })
@@ -69,6 +72,7 @@ lines.on("line", line => {
     send({ id, result: { goal } })
     goalChanged(goal)
     goalTurn("started", "goal-turn-1", "inProgress")
+    writeFileSync(join(process.env.CODEX_HOME, "..", "handoff.json"), JSON.stringify({ kind: "submit", summary: "Early handoff" }))
     goalChanged({ ...goal, threadId: "foreign-thread", status: "complete" })
     goalChanged({ ...goal, status: "complete", objective: "Another goal" })
     goalTurn("completed", "foreign-turn", "completed")
@@ -77,6 +81,7 @@ lines.on("line", line => {
     goalTurn("started", "goal-turn-2", "inProgress")
     goalChanged({ ...goal, tokensUsed: 8, timeUsedSeconds: 0 })
     goalChanged({ ...goal, status: "complete", tokensUsed: 23, timeUsedSeconds: 2 })
+    goalChanged({ ...goal, status: "complete", tokensUsed: 24, timeUsedSeconds: 2 })
     goalTurn("completed", "goal-turn-2", "completed")
     return
   }

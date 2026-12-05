@@ -4,6 +4,7 @@ import { lockFactoryPublicationEvidence, prepareFactoryPublicationEvidence } fro
 import { factoryPullRequestText } from './captures/publication-contract'
 import type { PoolClient } from 'pg'
 import { completionFailureDetails } from './run-failure-details'
+import { hasGoalCompletionReceipt } from './thread-goal-completion'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
@@ -233,6 +234,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
         if (superseded.rowCount) completion = { ...completion, stopReason: 'cancelled' }
       }
       completion = providerCompletion(run, completion)
+      if (!await hasGoalCompletionReceipt(tx, run, completion.stopReason)) return null
       // A used-up subscription quota goes on with the person's key or pauses (lib/run-quota.ts);
       // a run that was not on a subscription has no quota to switch from, so it is an error.
       const quota = completion.stopReason === 'quota_exhausted' ? await (await import('./run-quota')).planQuotaExhausted(client, run) : undefined

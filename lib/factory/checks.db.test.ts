@@ -25,6 +25,8 @@ import {
   type RunPolicy,
 } from "@mikka/protocol/agent-policy";
 import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { hasGoalCompletionReceipt } from "../thread-goal-completion";
 import { assertE2eTarget } from "../../tests/helpers/e2e-target.mjs";
 import { createRequestDatabaseScope } from "../db";
 import { observePoolCommits } from "../db/commit-effects";
@@ -569,6 +571,41 @@ test(
           );
       }
       const state = (id: string) => store.read("owner", id);
+      for (const result of [
+        { state: 'succeeded', stopReason: 'goal_finished' },
+        { state: 'stopped', stopReason: 'goal_stopped' },
+      ] as const) await t.test(`native Goal ${result.state} waits for the owner without creating a delivery candidate`, async () => {
+        const issueId = randomUUID();
+        const sourceEventId = randomUUID();
+        await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope)
+          VALUES ($1,'owner','Goal fixture','{}','todo','normal',$2,'bound','workspace')`, [issueId, billingWorkspaceId]);
+        await db.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+          VALUES ($1,'owner',$2,'user_message',$1::uuid::text,'{"text":"Verify the fixture"}')`, [sourceEventId, coordinatorBot]);
+        const routed = await store.route('owner', {
+          issueId, sourceEventId, eventId: randomUUID(), rationale: 'Goal requested',
+          missingInformation: [], missingPermissions: [], needsSpec: false,
+        });
+        const { runId } = await start(routed.task);
+        const goalId = randomUUID();
+        const def = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'Verify the fixture', parent: null, executionId: null });
+        const goalRun = { id: runId, agentDefinition: { ...def, codexGoalId: goalId } };
+        const goalStatus = result.state === 'succeeded' ? 'complete' : 'budgetLimited';
+        const receiptDb = drizzle(db);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), false);
+        await db.query(`INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1,$2,1,$3)`,
+          [randomUUID(), runId, { type: 'data-codex-goal', data: { goalId, status: goalStatus, tokensUsed: 500, timeUsedSeconds: 17 } }]);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { id: runId, agentDefinition: def }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoalId: randomUUID() } }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), true);
+        await db.query(`UPDATE agent_runs SET status=$3,"stopReason"=$4,"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
+          [runId, `goal-${runId}`, result.state, result.stopReason]);
+        await reconcile.run('owner', runId);
+        const finished = await state(routed.task.id);
+        assert.equal(finished.task.status, 'waiting');
+        assert.equal(finished.task.stage, 'execute');
+        assert.equal(finished.task.candidateId, null);
+        assert.deepEqual(finished.candidates, []);
+      });
       // Native events are synthetic fixtures in the already migrated isolated PG.
       // The production dispatch, assignment and observation readers remain real.
       const handoffText = 'mikka-group-policy-v3\npath=claude-code\nstatus=ready\n';

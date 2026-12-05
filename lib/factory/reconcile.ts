@@ -270,6 +270,20 @@ export function createFactoryReconciler(
         task = await store.lockTask(tx, userId, task.id);
         if (task.status !== "running") { await commitFactoryTransaction(tx); return; }
         const eventId = factoryEventId("run-completion", run.id);
+        const goalFinished = run.status === "succeeded" && run.stopReason === "goal_finished";
+        const goalStopped = run.status === "stopped" && run.stopReason === "goal_stopped";
+        if (!run.stopRequestedAt && (goalFinished || goalStopped)) {
+          await store.apply(userId, binding(task), eventId, {
+            action: "finish",
+            status: "waiting",
+            reason: goalFinished ? "Goal completed" : "Goal stopped",
+            output: { runId: run.id, reasonCode: run.stopReason },
+            evidence: [],
+          }, tx);
+          await commitFactoryTransaction(tx);
+          recoveredItem++;
+          return;
+        }
         if (
           run.status === 'stopped' && !run.stopRequestedAt &&
           ["asked_human", "blocked"].includes(run.stopReason)

@@ -1,6 +1,7 @@
 import { chmodSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { runStateForStop } from "@mikka/protocol/daemon"
 
 import { ClaudeAdapter, claudeChunks } from "../src/adapters/claude"
 import { CodexAdapter, codexItemChunks, rewriteCodexSkillSlash } from "../src/adapters/codex"
@@ -502,7 +503,7 @@ it("keeps an admitted Codex goal alive across its native turns", async () => {
   const logFile = join(stateDir, "received.jsonl")
   const cwd = await makeRepo()
   const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
-  const goal = { objective: "Verify the scripted fixture", tokenBudget: 500 }
+  const goal = { id: "f1e7993a-41b9-4d0f-90db-8644272aefd9", objective: "Verify the scripted fixture", tokenBudget: 500 }
   const session = await adapter.start({
     runId: "goal-1",
     cwd,
@@ -517,15 +518,24 @@ it("keeps an admitted Codex goal alive across its native turns", async () => {
   for await (const event of session.events()) events.push(event)
   const chunks = events.flatMap(event => event.type === "chunk" ? [event.chunk] : [])
   expect(chunks.flatMap(chunk => chunk.type === "data-codex-goal" ? [chunk.data] : [])).toEqual([
-    { status: "active", tokensUsed: 0, timeUsedSeconds: 0 },
-    { status: "active", tokensUsed: 12, timeUsedSeconds: 1 },
-    { status: "complete", tokensUsed: 23, timeUsedSeconds: 2 },
+    { goalId: goal.id, status: "active", tokensUsed: 0, timeUsedSeconds: 0 },
+    { goalId: goal.id, status: "active", tokensUsed: 12, timeUsedSeconds: 1 },
+    { goalId: goal.id, status: "complete", tokensUsed: 23, timeUsedSeconds: 2 },
+    { goalId: goal.id, status: "complete", tokensUsed: 24, timeUsedSeconds: 2 },
   ])
   expect(chunks.filter(chunk => chunk.type === "data-usage")).toHaveLength(2)
-  expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
+  expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded", stopReason: "goal_finished" })
+  expect(runStateForStop("goal_finished")).toBe("succeeded")
   const calls = readFileSync(logFile, "utf8").trim().split("\n").map(line => JSON.parse(line))
+  const context = calls.findIndex(call => call.method === "thread/inject_items")
+  const activation = calls.findIndex(call => call.method === "thread/goal/set")
+  expect(context).toBeGreaterThanOrEqual(0)
+  expect(activation).toBeGreaterThan(context)
+  expect(calls[context].params).toEqual({
+    threadId: session.sessionId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Ordinary brief" }] }],
+  })
   expect(calls.filter(call => call.method === "thread/goal/set")).toMatchObject([
-    { method: "thread/goal/set", params: { ...goal, status: "active", origin: "user", threadId: session.sessionId } },
+    { method: "thread/goal/set", params: { objective: goal.objective, tokenBudget: goal.tokenBudget, status: "active", origin: "user", threadId: session.sessionId } },
   ])
   expect(calls.some(call => call.method === "turn/start")).toBe(false)
 })

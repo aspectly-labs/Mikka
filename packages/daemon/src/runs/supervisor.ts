@@ -1829,7 +1829,7 @@ function abortPromise(signal: AbortSignal): Promise<typeof ABORTED> {
  * other ended run, except a verified hand-in, is cleaned up when it left no
  * commit and no change.
  */
-const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "asked_human", "quota_exhausted", "provider_failure"]
+const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "goal_finished", "goal_stopped", "asked_human", "quota_exhausted", "provider_failure"]
 
 /** Only an adapter's explicit wrapper is trusted, including hosted startup wrappers. */
 function startupProviderFailure(error: unknown): ProviderFailure | undefined {
