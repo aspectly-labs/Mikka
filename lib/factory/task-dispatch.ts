@@ -137,7 +137,8 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
     const dispatch = createFactoryDispatch(pool, runtime.store, input.queue)
     const result = await dispatch(userId, { binding: factoryBinding(task), agentId: input.agentId, deviceRepoId: input.deviceRepoId, ...(input.note ? { note: input.note } : {}) }, tx)
     if (initializeDelegate) await initializeDelegate(result.runId)
-    if (input.previousRunId && sourceEventId && input.key === `thread:${input.previousRunId}:${sourceEventId}`)
+    const threadRequestKey = `thread:${input.previousRunId}:${sourceEventId}`
+    if (input.previousRunId && (input.key === threadRequestKey || input.key === `coordinator:${threadRequestKey}`))
       await tx.query(`UPDATE thread_reply_versions v SET "resultRunId"=r.id FROM agent_runs r
         WHERE v."sourceEventId"=$1 AND v."admissionRunId"=$2 AND v."userId"=$3 AND r.id=$4 AND r."userId"=v."userId"
           AND r."workspaceId"=v."workspaceId" AND r."issueId"=$5 AND v."resultRunId" IS NULL`,
