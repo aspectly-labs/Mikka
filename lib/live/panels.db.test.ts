@@ -10,7 +10,7 @@ import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits, databaseCommitScope, captureDatabaseQuery } from '../db/commit-effects'
 import { documentLiveTargets, runLiveTargets, runChanged, threadLiveReferences } from './panels'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 

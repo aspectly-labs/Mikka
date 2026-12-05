@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { afterCommit, hasCommitEffect } from '../db/commit-effects'
 import { liveGatewayConfig, type LiveScope } from './scope'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { runtimeEnv } from '@/lib/env/server'
 

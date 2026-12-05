@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { liveInvalidations, type LiveInvalidation } from './events'
+import { liveInvalidations, type LiveInvalidation } from '@mikka/protocol/live'
 
 /** Test support: every pushed key is a kind and an id, plus at most a positive
  * revision on a revision kind (never content). Returns the keys without revisions,

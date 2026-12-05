@@ -1,6 +1,6 @@
 import { unstable_serialize } from 'swr'
 import { unstable_serialize as infiniteKey } from 'swr/infinite'
-import { LIVE_ID } from './events'
+import { LIVE_ID } from '@mikka/protocol/live'
 
 /** Only used with a null transport scope until the authenticated switcher has
  * resolved the personal workspace. It never mints a guessed channel ticket. */

@@ -1,5 +1,5 @@
-import { readDevicePresenceGrant } from '../device-presence-grant'
-import { PRESENCE_MAX_CHANNEL_WATCHES, PRESENCE_MAX_DEVICE_WATCHES, PRESENCE_MAX_WATCHES_PER_SOCKET, type PresenceCommand, type PresenceReply } from '../live/presence'
+import { readDevicePresenceGrant } from '@mikka/protocol/device-presence'
+import { PRESENCE_MAX_CHANNEL_WATCHES, PRESENCE_MAX_DEVICE_WATCHES, PRESENCE_MAX_WATCHES_PER_SOCKET, type PresenceCommand, type PresenceReply } from '@mikka/protocol/live-presence'
 import type { GatewayBus, GatewayPeer, GatewaySocket } from './hub'
 
 export type DeviceSnapshot = { key: string; connection: string; source: string; seen: number; online: boolean }

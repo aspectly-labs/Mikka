@@ -1,5 +1,5 @@
 import { LiveChannel, type LiveRefresh, type LiveRuntime, type LiveSubscriptionOptions } from './channel'
-import { LIVE_ID, type LiveKind } from './events'
+import { LIVE_ID, type LiveKind } from '@mikka/protocol/live'
 
 type Entry = { channel: LiveChannel; subscribers: number; retainers: number }
 export type LiveChannelRegistry = Pick<LiveChannels, 'keyConnected' | 'subscribe'>

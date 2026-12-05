@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { LiveChannel, LIVE_FALLBACK_MS, type LiveObservation, type LiveRuntime, type LiveSocket, type LiveTicket } from './channel'
-import { DEVICE_GATEWAY_TICKET_SECONDS } from '../device-gateway-ticket'
+import { DEVICE_GATEWAY_TICKET_SECONDS } from '@mikka/protocol/device-gateway'
 import { acceptSWRRead, observeSWRRead, readBoundary, readFresh } from '../swr/read-observer'
 
-import { LIVE_KINDS, type LiveKind } from './events'
-import type { PresenceProof } from './presence'
+import { LIVE_KINDS, type LiveKind } from '@mikka/protocol/live'
+import type { PresenceProof } from '@mikka/protocol/live-presence'
 
 const task = '19df8afd-0f8c-4c6b-bc9c-20df0b046a72'
 const other = 'e4ec7f73-0a59-4ad4-8b3c-41f8cd510c6d'

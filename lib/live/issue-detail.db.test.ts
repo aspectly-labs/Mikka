@@ -10,7 +10,7 @@ import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits } from '../db/commit-effects'
 import { issueMemberTargets, issueRelationTargets } from './issue-detail'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 import { tokenWorkspace } from '../tokens/principal'
 

@@ -5,7 +5,7 @@ import test from 'node:test'
 import pg from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
-import type { LiveInvalidation } from '../lib/live/events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 
 // Only a disposable loopback *_e2e database is admissible; required in CI.
 const required = process.env.REQUIRE_DB === '1'
@@ -32,7 +32,7 @@ async function client(ownerId: string, workspaceId: string, version: 1 | 2) {
   const { pollIssues } = await import('../app/actions/issues')
   const { actAs } = await import('../lib/acting-user')
   const { heldRevision } = await import('../lib/live/revisions')
-  const { LIVE_KINDS, LIVE_REVISION_KINDS } = await import('../lib/live/events')
+  const { LIVE_KINDS, LIVE_REVISION_KINDS } = await import('@mikka/protocol/live')
   let now = 0, socket: Fake | null = null
   const timers = new Map<number, { at: number; callback: () => void }>()
   let next = 0, reads = 0, known: string | undefined
