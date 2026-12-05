@@ -178,7 +178,7 @@ export function createFactoryReconciler(
         // Consuming it must not exhaust the unrelated device retry budget.
         const seen = new Set<string>();
         let transportRetries = 1;
-        while (["spec", "execute", "review", "verify", "monitor"].includes(task.stage) && run && !run.stopRequestedAt && !seen.has(run.id)) {
+        while (["spec", "execute", "review", "verify", "monitor"].includes(task.stage) && run && !run.agentDefinition?.codexGoal && !run.stopRequestedAt && !seen.has(run.id)) {
           const provider = run.stopReason === "provider_failure";
           if (task.stage === "monitor" && !provider) break;
           const fallback = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
@@ -217,6 +217,16 @@ export function createFactoryReconciler(
           !["succeeded", "failed", "stopped", "cancelled"].includes(run.status)
         ) {
           await commitFactoryTransaction(tx);
+          return;
+        }
+        if (run.agentDefinition?.codexGoal && !run.stopRequestedAt &&
+          !['goal_finished', 'goal_stopped', 'asked_human'].includes(run.stopReason ?? '')) {
+          await store.apply(userId, binding(task), factoryEventId('run-completion', run.id), {
+            action: 'finish', status: 'blocked', reason: 'Goal execution was interrupted',
+            output: { runId: run.id, reasonCode: run.stopReason }, evidence: [],
+          }, tx);
+          await commitFactoryTransaction(tx);
+          recoveredItem++;
           return;
         }
         if (run.status === "failed" && run.stopReason === "provider_failure") {
@@ -270,6 +280,20 @@ export function createFactoryReconciler(
         task = await store.lockTask(tx, userId, task.id);
         if (task.status !== "running") { await commitFactoryTransaction(tx); return; }
         const eventId = factoryEventId("run-completion", run.id);
+        const goalFinished = run.status === "succeeded" && run.stopReason === "goal_finished";
+        const goalStopped = run.status === "stopped" && run.stopReason === "goal_stopped";
+        if (!run.stopRequestedAt && (goalFinished || goalStopped)) {
+          await store.apply(userId, binding(task), eventId, {
+            action: "finish",
+            status: "waiting",
+            reason: goalFinished ? "Goal completed" : "Goal stopped",
+            output: { runId: run.id, reasonCode: run.stopReason },
+            evidence: [],
+          }, tx);
+          await commitFactoryTransaction(tx);
+          recoveredItem++;
+          return;
+        }
         if (
           run.status === 'stopped' && !run.stopRequestedAt &&
           ["asked_human", "blocked"].includes(run.stopReason)

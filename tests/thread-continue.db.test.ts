@@ -47,6 +47,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
+    await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
@@ -264,6 +265,148 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(continued, { origin: 'web', originRef: null }, 'a person’s continuation is the app entry, not the old one')
   })
 
+  await t.test('an explicit owner Goal is committed with the original device and does not replay as a plain reply', async goalTest => {
+    const owner = await person()
+    const keyId = randomUUID()
+    await pool.query(`INSERT INTO model_api_keys(id,"ownerId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi")
+      VALUES($1,$2,'openai','openai','fixture','fixture',1,'test','["gpt-5"]',true)`, [keyId, owner.id])
+    const { changeOrder } = await import('../lib/model-order')
+    await changeOrder(pool, { ownerId: owner.id, workspaceId: owner.ws.id },
+      { kind: 'add', at: 0, entries: [{ harness: 'codex', model: 'gpt-5', source: { kind: 'api_key', keyId } }] })
+    const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId,
+      repo: 'octo/repo', requestKey: `goal:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
+    assert.ok(initial.runId, JSON.stringify(initial))
+    await end(initial.runId, 'succeeded')
+    const sessionId = randomUUID()
+    await pool.query(`INSERT INTO "session" (id,"userId",token,"expiresAt","createdAt","updatedAt")
+      VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, owner.id, `goal-fixture-${randomUUID()}`])
+    goalTest.after(() => pool.query('DELETE FROM "session" WHERE id=$1 AND "userId"=$2', [sessionId, owner.id]))
+    await pool.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [initial.runId, 'native-fixture-goal-source'])
+    const goal = { id: randomUUID(), objective: 'Review the complete fixture and verify the result.', tokenBudget: 1_000 }
+    const human = { source: 'human' as const, sessionId }
+    const start = (intent = goal, userId = owner.id, source: typeof human | 'user' = human) =>
+      sendThreadMessage(userId, initial.runId, intent.objective, source, intent.id, undefined, undefined, undefined, undefined, undefined, intent)
+    await assert.rejects(start(goal, owner.id, 'user'), { code: 'validationGeneric' })
+    await assert.rejects(start(goal, a.id), { code: 'runNotFound' })
+    await assert.rejects(start({ ...goal, id: randomUUID() }), { code: 'threadCannotContinue' })
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.latestRunId, initial.runId)
+    await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [owner.deviceId, JSON.stringify(mac.map(harness => ({ ...harness, codexGoal: true })))])
+    const { readThreadGoal, readThreadGoalActions } = await import('../lib/thread-goal-view')
+    const actions = (runId: string, goal: Awaited<ReturnType<typeof readThreadGoal>>) =>
+      readThreadGoalActions({ ownerId: owner.id, workspaceId: owner.ws.id, issueId: owner.issueId,
+        rootRunId: initial.runId, latestRunId: runId, goal })
+    await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=true WHERE id=$1', [initial.runId])
+    assert.equal(await actions(initial.runId, null), null)
+    await assert.rejects(start({ ...goal, id: randomUUID() }), { code: 'threadPlanChanged' })
+    await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=false WHERE id=$1', [initial.runId])
+    const accepted = await start()
+    assert.notEqual(accepted.runId, initial.runId)
+    assert.equal(accepted.continued, true)
+    const bound = (await pool.query(`SELECT "deviceId","continuesRunId","agentDefinition"->'codexGoal' AS goal
+      FROM agent_runs WHERE id=$1 AND "userId"=$2`, [accepted.runId, owner.id])).rows[0]
+    assert.deepEqual(bound, { deviceId: owner.deviceId, continuesRunId: initial.runId, goal: { ...goal, runId: accepted.runId } })
+    const readGoal = () => readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId])
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'starting', usage: null })
+    assert.equal(await actions(accepted.runId, await readGoal()), null)
+    assert.equal(await readThreadGoal(pool, a.id, owner.ws.id, [accepted.runId]), null)
+    assert.equal(await readThreadGoal(pool, owner.id, a.ws.id, [accepted.runId]), null)
+    await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}'
+        WHERE "userId"=$1 AND payload->'threadSubmission'->>'requestId'=$2`, [owner.id, goal.id])
+    assert.deepEqual(await start(), accepted)
+    await assert.rejects(start({ ...goal, tokenBudget: 2_000 }), { code: 'submissionConflict' })
+    await assert.rejects(sendThreadMessage(owner.id, initial.runId, goal.objective, human, goal.id), { code: 'submissionConflict' })
+    const automatic = { source: 'orchestrator' as const }
+    await assert.rejects(sendThreadMessage(owner.id, initial.runId, 'Earlier PR checks need attention.', automatic, randomUUID()),
+      { code: 'threadDeliveryUnavailable' })
+    const nativeSessionId = 'native-fixture-goal-source'
+    const usage = { tokensUsed: 1_000, timeUsedSeconds: 4 }
+    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='goal_stopped',"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
+      [accepted.runId, nativeSessionId])
+    const progress = (seq: number, nativeId: string) => pool.query(`INSERT INTO run_goal_progress(run_id,seq,data) VALUES($1,$2,$3)
+      ON CONFLICT (run_id) DO UPDATE SET seq=excluded.seq,data=excluded.data`,
+      [accepted.runId, seq, { goalId: goal.id, sessionId: nativeId, status: 'budgetLimited', ...usage }])
+    await progress(1, 'unrelated-session')
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'stopped', usage: null })
+    await progress(2, nativeSessionId)
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'budgetLimited', usage })
+    assert.equal(await actions(accepted.runId, await readGoal()), null)
+    const refusedWakeId = randomUUID()
+    const wake = () => sendThreadMessage(owner.id, initial.runId, 'Earlier PR checks still need attention.', automatic, refusedWakeId)
+    await assert.rejects(wake(), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(wake(), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(sendThreadMessage(owner.id, accepted.runId, 'Previously subscribed PR checks finished.', automatic,
+      randomUUID(), 'afterRun', undefined, undefined, undefined, { kind: 'github_event', id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
+        headSha: 'a'.repeat(40), event: 'ci_completed', occurredAt: new Date().toISOString() }), { code: 'threadDeliveryUnavailable' })
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 2)
+    const resume = (requestId: string, intent = goal, userId = owner.id) =>
+      sendThreadMessage(userId, accepted.runId, intent.objective, human, requestId, undefined, undefined, undefined, undefined, undefined,
+        { ...intent, resume: true })
+    await assert.rejects(resume(randomUUID()), { code: 'threadCannotContinue' })
+    await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1',
+      [owner.deviceId, JSON.stringify(mac.map(harness => ({ ...harness, codexGoal: true, codexGoalResume: true })))])
+    await assert.rejects(resume(randomUUID()), { code: 'threadDeliveryUnavailable' })
+    const pausedUsage = { tokensUsed: 400, timeUsedSeconds: 4 }
+    await pool.query('UPDATE run_goal_progress SET seq=3,data=$2 WHERE run_id=$1',
+      [accepted.runId, { goalId: goal.id, sessionId: nativeSessionId, status: 'paused', ...pausedUsage }])
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'paused', usage: pausedUsage })
+    assert.deepEqual(await actions(accepted.runId, await readGoal()), { start: false, resume: true })
+    await assert.rejects(resume(randomUUID(), goal, a.id), { code: 'runNotFound' })
+    await assert.rejects(resume(randomUUID(), { ...goal, tokenBudget: 2_000 }), { code: 'threadDeliveryUnavailable' })
+    const resumeId = randomUUID()
+    const resumed = await resume(resumeId)
+    assert.deepEqual(await resume(resumeId), resumed)
+    assert.equal(resumed.continued, true)
+    const { rows: [run] } = await pool.query('SELECT "deviceId","agentDefinition" FROM agent_runs WHERE id=$1', [resumed.runId])
+    assert.equal(run.deviceId, owner.deviceId)
+    assert.deepEqual(run.agentDefinition.codexGoal, { ...goal, runId: resumed.runId, priorUsage: pausedUsage })
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 3)
+    const { rows: [messageCount] } = await pool.query('SELECT count(*)::int AS count FROM run_messages WHERE "runId"=$1 AND text=$2',
+      [resumed.runId, goal.objective])
+    assert.equal(messageCount.count, 0)
+
+    const { clearThreadGoal } = await import('../lib/thread-goal-clear')
+    const clear = (id = resumed.runId, workspaceId = owner.ws.id) => clearThreadGoal(owner.id, workspaceId, owner.issueId, id, goal.id)
+    await assert.rejects(clear(), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(clear(accepted.runId), { code: 'threadDeliveryUnavailable' })
+    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='goal_stopped',"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
+      [resumed.runId, nativeSessionId])
+    await pool.query('INSERT INTO run_goal_progress(run_id,seq,data) VALUES($1,1,$2)',
+      [resumed.runId, { goalId: goal.id, sessionId: nativeSessionId, status: 'paused', ...pausedUsage }])
+    await assert.rejects(clear(resumed.runId, a.ws.id), { code: 'issueNotFound' })
+    const { withTaskDispatchLock } = await import('../lib/task-dispatch-lock')
+    const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    const holdingTaskLock = withTaskDispatchLock(owner.id, owner.issueId, () => { locked.resolve(); return release.promise })
+    await locked.promise
+    const staleClear = assert.rejects(clear(), { code: 'issueNotFound' })
+    try {
+      await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [owner.ws.id, owner.id])
+      release.resolve()
+      await Promise.all([holdingTaskLock, staleClear])
+    } finally {
+      release.resolve()
+      await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [owner.ws.id, owner.id])
+    }
+    assert.deepEqual(await readThreadGoal(pool, owner.id, owner.ws.id, [resumed.runId]),
+      { ...goal, runId: resumed.runId, status: 'paused', usage: pausedUsage })
+    assert.deepEqual(await clear(), { cleared: true })
+    assert.deepEqual(await clear(), { cleared: true })
+    assert.equal(await readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId, resumed.runId]), null)
+    assert.deepEqual(await actions(resumed.runId, null), { start: true, resume: false })
+    await pool.query('UPDATE agent_runs SET "threadRelation"=\'side\' WHERE id=$1', [resumed.runId])
+    assert.equal(await actions(resumed.runId, null), null)
+    await pool.query('UPDATE agent_runs SET "threadRelation"=null WHERE id=$1', [resumed.runId])
+    await pool.query('UPDATE agent_runs SET "threadReplacedBy"=$2 WHERE id=$1', [initial.runId, resumed.runId])
+    assert.equal(await actions(resumed.runId, null), null)
+    await pool.query('UPDATE agent_runs SET "threadReplacedBy"=null WHERE id=$1', [initial.runId])
+    assert.equal((await pool.query('SELECT data FROM run_goal_progress WHERE run_id=$1', [resumed.runId])).rows[0].data.tokensUsed, pausedUsage.tokensUsed)
+    await assert.rejects(sendThreadMessage(owner.id, resumed.runId, goal.objective, human, randomUUID(), undefined, undefined, undefined, undefined, undefined,
+      { ...goal, resume: true }), { code: 'threadCannotContinue' })
+    const newGoal = { ...goal, id: randomUUID(), objective: 'Check the next fixture.' }
+    const next = await sendThreadMessage(owner.id, resumed.runId, newGoal.objective, human, newGoal.id, undefined, undefined, undefined, undefined, undefined, newGoal)
+    assert.deepEqual(await readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId, resumed.runId, next.runId]),
+      { ...newGoal, runId: next.runId, status: 'starting', usage: null })
+  })
+
   await t.test('a lost reply and concurrent retries reuse one owner submission, epoch, run and message', async () => {
     const b = await person()
     const initial = await steps.dispatchRun(b.id, { model: { harness: 'codex' as const }, issueId: b.issueId, repo: 'octo/repo', requestKey: `submission:${randomUUID()}` }, undefined, b.botId) as unknown as { runId: string }
@@ -323,6 +466,42 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     }))
     assert.equal(retry.error, 'threadSubmissionOutcomeUnconfirmed', 'the user-facing action can explain the pending receipt')
     assert.equal(deliveries, 1)
+  })
+
+  await t.test('a stale legacy wake keeps its refusal after the thread moves again', async () => {
+    const { submitThreadOnce } = await import('../lib/thread-submission')
+    const { ActionFailureError } = await import('../lib/action-error')
+    for (const code of ['threadReplaced', 'threadDeliveryUnavailable', 'runNotFound'] as const) {
+      const input = { userId: a.id, requestId: randomUUID(), rootRunId: first.runId, requestedRunId: first.runId,
+        previousRunId: first.runId, issueId: a.issueId, botId: a.botId, text: 'A delayed pull request wake.',
+        mode: 'continuation' as const, orchestrated: true }
+      await assert.rejects(submitThreadOnce(pool, input, async () => { throw new ActionFailureError(code) }), { code })
+      let deliveries = 0
+      await assert.rejects(submitThreadOnce(pool, { ...input, previousRunId: randomUUID() }, async () => {
+        deliveries++
+        return { runId: first.runId, continued: false }
+      }), { code })
+      assert.equal(deliveries, 0)
+    }
+  })
+
+  await t.test('a native GitHub admission remains receipted when the thread later has a Goal', async () => {
+    const owner = await person()
+    const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId,
+      repo: 'octo/repo', requestKey: `github-before-goal:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
+    await end(initial.runId, 'succeeded')
+    const event = { kind: 'github_event' as const, id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
+      headSha: 'a'.repeat(40), event: 'ci_completed' as const, occurredAt: new Date().toISOString() }
+    const requestId = randomUUID()
+    const send = () => sendThreadMessage(owner.id, initial.runId, 'The subscribed checks finished.', { source: 'orchestrator' },
+      requestId, 'afterRun', undefined, undefined, undefined, event)
+    const accepted = await send()
+    await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"||jsonb_build_object('codexGoal',$2::jsonb)
+      WHERE id=$1`, [accepted.runId, { id: randomUUID(), runId: accepted.runId, objective: 'Verify later changes.', tokenBudget: 1_000 }])
+    await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}'
+      WHERE "userId"=$1 AND payload#>>'{threadSubmission,requestId}'=$2`, [owner.id, requestId])
+    assert.deepEqual(await send(), accepted)
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 2)
   })
 
 

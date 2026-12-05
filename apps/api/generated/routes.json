@@ -4340,7 +4340,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "5244c5c15bd94b0e4cfbdd3c39f8405a0bb104855ff7a5f07d66e5e6a0256651"
+      "sourceHash": "2e2f8f2c631f2f6b32a2b714bf1a8d88d1b1c694e0d3d27907a444386d6f70c2"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/commands/ack",
@@ -4439,7 +4439,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "59adb3269ef6fcc9e2d82ada719ab762013ddee918aa136e00aa88cb0c87fb4d"
+      "sourceHash": "47ab5b2cef613a77d5faa0352d3bb491e8b9896c7320ebbad9e493c4c5793247"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",
@@ -4513,7 +4513,7 @@
       "methods": [
         "PATCH"
       ],
-      "sourceHash": "173deaa3f4d418ee63c76e5489973ae6619936c2bf6a2f9647025ef144040284"
+      "sourceHash": "f08064636cebfac43537e29adf68f57d0744084b89e3b00be3be6939a5b9df2e"
     },
     {
       "path": "/mikka/v1/runs/[runId]/captures",
@@ -4561,7 +4561,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "c2ead6cc7713f4edfa3ed253794eead9a1d0082f7cd334c2f821393b298179a8"
+      "sourceHash": "5869bc887d6bdf1bb145f331a69f0d8b42afc4621a6fba6823e0ef0a4431bf4d"
     },
     {
       "path": "/mikka/v1/runs/[runId]/events",
@@ -4570,7 +4570,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "8a30ae4a83b15c14384fe1e42da3f1d78e9ce44a11bcf7344a3086bc56407ae6"
+      "sourceHash": "ddf9b479b14b1e40dd305f08c9672523df699c8fb56ee1daabff5fdddfa4abb9"
     },
     {
       "path": "/mikka/v1/runs/[runId]/policy-snapshot",
