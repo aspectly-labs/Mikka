@@ -419,7 +419,7 @@ export interface IssueThreadDetail {
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
   /** The owner's latest admitted Goal and its lease-bound native progress. */
   goal?: import('@/lib/thread-goal-view').ThreadGoalView
-  goalActions?: { start: boolean; resume: boolean }
+  goalActions?: { start: boolean; resume: boolean; claude?: true }
   runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
   planAvailable?: boolean
   codexPlanEnabled?: boolean
@@ -555,7 +555,11 @@ async function readThreadComposerModel(runId: string) {
   return model?.selectedModel || model?.servedModel ? { selected: model.selectedModel, served: model.servedModel } : undefined
 }
 
-async function readThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids?: string[]): Promise<IssueThreadDetail['messages']> {
+function goalRunIds(chain: Awaited<ReturnType<typeof readRunChain>>) {
+  return new Set(chain?.attempts.filter(attempt => attempt.nativeGoal).map(attempt => attempt.runId))
+}
+
+async function readThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids?: string[], goalRunIds?: ReadonlySet<string>): Promise<IssueThreadDetail['messages']> {
   if (ids && !ids.length) return []
   const { systemEventDataSchema } = await import('@mikka/protocol/slash-commands')
   // The answer and its history message are written at the same transaction
@@ -585,7 +589,7 @@ async function readThreadMessages(runIds: string[], viewerId: string, ownerUserI
   const mapped = messages.map(message => {
     const parsedEvent = message.systemEvent ? systemEventDataSchema.safeParse(message.systemEvent) : null
     return {
-      id: message.id, sourceRunId: message.sourceRunId, editable: !message.answer && message.editable && message.userId === viewerId,
+      id: message.id, sourceRunId: message.sourceRunId, editable: !message.answer && message.editable && message.userId === viewerId && !(message.sourceRunId && goalRunIds?.has(message.sourceRunId)),
       ...(message.submissionId && message.userId === viewerId ? { submissionId: message.submissionId } : {}),
       ...(parsedEvent?.success ? { systemEvent: parsedEvent.data } : {}),
       ...(message.answer && masker ? { answer: { id: message.answer.id, question: masker(message.answer.question) } } : {}),
@@ -597,12 +601,12 @@ async function readThreadMessages(runIds: string[], viewerId: string, ownerUserI
   return enrichSideNoteEvents(pool, ownerUserId, mapped)
 }
 
-async function readPagedThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids: string[], append: boolean) {
-  if (!append) return { messages: await readThreadMessages(runIds, viewerId, ownerUserId, ids), messageUpdates: undefined }
+async function readPagedThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids: string[], append: boolean, goalRunIds?: ReadonlySet<string>) {
+  if (!append) return { messages: await readThreadMessages(runIds, viewerId, ownerUserId, ids, goalRunIds), messageUpdates: undefined }
   // Delivery can turn a rendered message into an editable one without creating an event.
   const newest = await db.select({ id: runMessages.id }).from(runMessages).where(inArray(runMessages.runId, runIds))
     .orderBy(desc(runMessages.createdAt), desc(runMessages.id)).limit(32)
-  const all = await readThreadMessages(runIds, viewerId, ownerUserId, [...new Set([...ids, ...newest.map(row => row.id)])])
+  const all = await readThreadMessages(runIds, viewerId, ownerUserId, [...new Set([...ids, ...newest.map(row => row.id)])], goalRunIds)
   const added = new Set(ids)
   return { messages: all.filter(row => added.has(row.id)), messageUpdates: all.filter(row => !added.has(row.id)) }
 }
@@ -618,7 +622,7 @@ export async function getOlderIssueThread(issueId: string | null, runId: string,
     if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
     const page = await readThreadHistory(runIds, 'before', position)
     return { chain: runIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
-      messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds) }
+      messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
   })
 }
 
@@ -661,8 +665,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const [transcript, { threads: [thread], deadline: questionDeadline }] = await Promise.all([
     history ? readLatestThreadHistory(runIds, history.after).then(async page => ({
       chunks: page.chunks, cursor: null, append: false, historyPage: page.historyPage,
-      ...await readPagedThreadMessages(runIds, user.id, row.userId, page.messageIds, page.historyPage.append),
-    })) : Promise.all([readThreadChunks(runIds, cursor), readThreadMessages(runIds, user.id, row.userId)])
+      ...await readPagedThreadMessages(runIds, user.id, row.userId, page.messageIds, page.historyPage.append, goalRunIds(chain)),
+    })) : Promise.all([readThreadChunks(runIds, cursor), readThreadMessages(runIds, user.id, row.userId, undefined, goalRunIds(chain))])
       .then(([read, messages]) => ({ ...read, messages, messageUpdates: undefined, historyPage: undefined })),
     projected ? threadQuestions([withRunChain(projected, chain)], user.id) : { threads: [], deadline: null },
   ])
@@ -708,6 +712,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     const nonInteractive = inheritedSubagent || isReadOnlyForHuman(target, row)
     planSelectable = Boolean(row.issueId && target?.planRepository && !nonInteractive)
     planAvailable = planSelectable && !stopRequestedAt && !runIsActive(liveStatus)
+    if (!questionWake && live?.nativeGoal) retryAvailable = false
     if (nonInteractive || (!runIsActive(liveStatus) && !target)) {
       replyAvailable = false
       retryAvailable = false
@@ -733,7 +738,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
       const goal = await readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)
       const goalActions = replyAvailable && row.issueId && !runIsActive(liveStatus) && !thread.question
         ? await readThreadGoalActions({ ownerId: user.id, workspaceId: goalWorkspaceId, issueId: row.issueId,
-          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal }) : null
+          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal, allowPlanSwitch: true }) : null
       return { goal, goalActions }
     }) : undefined,
     row.userId === user.id && history
@@ -860,6 +865,7 @@ async function assertHumanWritableThread(userId: string, row: { id: string; issu
   const targetRunId = chain?.latestRunId ?? row.id
   const target = await readHumanControlTarget(targetRunId, userId, row.issueId)
   if (isReadOnlyForHuman(target, row)) throw new ActionFailureError('threadCannotContinue')
+  return chain?.attempts.find(attempt => attempt.runId === targetRunId)
 }
 
 function safeHttpUrl(value: string) {
@@ -916,7 +922,7 @@ export async function sendIssueThreadMessage(input: {
   if(input.requestId!==undefined && input.retryOriginalSession)throw new ActionFailureError('validationGeneric')
   if (input.expectedCodexPlan !== undefined && (typeof input.expectedCodexPlan !== 'boolean' || input.retryOriginalSession)) throw new ActionFailureError('validationGeneric')
   if(input.questionWakeGeneration!==undefined && (!input.retryOriginalSession || !z.uuid().safeParse(input.questionWakeGeneration).success))throw new ActionFailureError('validationGeneric')
-  await assertHumanWritableThread(user.id, row)
+  const controlTarget = await assertHumanWritableThread(user.id, row)
   if (input.goal !== undefined) {
     const { codexGoalRequestSchema } = await import('@mikka/protocol/run')
     if (!input.requestId || !input.expectedOwnerId || !input.expectedWorkspaceId || input.retryOriginalSession ||
@@ -959,6 +965,8 @@ export async function sendIssueThreadMessage(input: {
     }
   }
 
+  if (input.retryOriginalSession && controlTarget?.nativeGoal)
+    throw new ActionFailureError('threadCannotContinue')
   const slashProtocol = await import('@mikka/protocol/slash-commands')
   const { prepareThreadSlashMessage } = await import('@/lib/thread-commands')
   const prepared = await prepareThreadSlashMessage(pool, user.id, row.id, text.data, {

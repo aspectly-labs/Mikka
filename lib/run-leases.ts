@@ -1,3 +1,4 @@
+import { hasNativeThreadGoal } from '@mikka/protocol/run'
 import { runChanged, threadChanged } from './live/panels'
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
@@ -97,7 +98,7 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
       if (ended) await announceEnd({ ...run, status: 'stopped' })
       continue
     }
-    if (run.agentDefinition?.codexGoal) {
+    if (hasNativeThreadGoal(run.agentDefinition)) {
       const ended = await endRun(run.id, ['queued'], { status: 'failed', error: DEVICE_STAYED_OFFLINE }, now)
       if (ended) await announceEnd({ ...run, status: 'failed' })
       continue

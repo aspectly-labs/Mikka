@@ -7,7 +7,7 @@ import { codexGoalBindingSchema, codexGoalProgressSchema, type CodexGoal } from 
 import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { db } from '@/lib/db'
-import { acceptsCodexGoal, readGoalDevice } from '@/lib/thread-goal-device'
+import { acceptsClaudeGoal, acceptsCodexGoal, readGoalDevice } from '@/lib/thread-goal-device'
 
 export type ThreadGoalView = CodexGoal & {
   runId: string
@@ -15,8 +15,8 @@ export type ThreadGoalView = CodexGoal & {
   usage: { tokensUsed: number; timeUsedSeconds: number } | null
 }
 
-export async function readThreadGoalActions({ ownerId, workspaceId, issueId, rootRunId, latestRunId, goal }: {
-  ownerId: string; workspaceId: string; issueId: string; rootRunId: string; latestRunId: string; goal: ThreadGoalView | null
+export async function readThreadGoalActions({ ownerId, workspaceId, issueId, rootRunId, latestRunId, goal, allowPlanSwitch }: {
+  ownerId: string; workspaceId: string; issueId: string; rootRunId: string; latestRunId: string; goal: ThreadGoalView | null; allowPlanSwitch?: true
 }) {
   const resume = goal?.runId === latestRunId && goal.status === 'paused' && goal.usage !== null &&
     (goal.tokenBudget === null || goal.usage.tokensUsed < goal.tokenBudget)
@@ -26,13 +26,18 @@ export async function readThreadGoalActions({ ownerId, workspaceId, issueId, roo
     kind: agentRuns.kind, status: agentRuns.status, relation: agentRuns.threadRelation,
     definition: agentRuns.agentDefinition, question: agentRuns.questionContinuation })
     .from(agentRuns).innerJoin(root, and(eq(root.id, rootRunId), eq(root.userId, ownerId), eq(root.workspaceId, workspaceId),
-      eq(root.issueId, issueId), isNull(root.deletedAt), isNull(root.threadReplacedBy), eq(root.codexPlanEnabled, false)))
+      eq(root.issueId, issueId), isNull(root.deletedAt), isNull(root.threadReplacedBy), allowPlanSwitch ? undefined : eq(root.codexPlanEnabled, false)))
     .where(and(eq(agentRuns.id, latestRunId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
       eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt), isNull(agentRuns.threadReplacedBy))).limit(1)
-  if (!run?.deviceId || !run.repoId || !run.sessionId || run.definition?.harness !== 'codex' || run.definition.readOnly ||
+  if (!run?.deviceId || !run.repoId || !run.sessionId || !run.definition || run.definition.readOnly ||
     !run.definition.model || run.definition.subscription || run.question?.requireSessionResume || run.relation === 'side' ||
     (run.kind !== 'implement' && run.kind !== 'fix') ||
     UNFINISHED_RUN_STATUSES.some(status => status === run.status)) return null
+  if (run.definition.harness === 'claude_code') {
+    return acceptsClaudeGoal(await readGoalDevice(ownerId, run.deviceId))
+      ? { start: false, resume: false, claude: true as const } : null
+  }
+  if (run.definition.harness !== 'codex') return null
   if (Boolean(run.definition.codexGoal && !run.definition.codexGoalClearedAt) !== resume) return null
   if (!acceptsCodexGoal(await readGoalDevice(ownerId, run.deviceId), resume)) return null
   return { start: !resume, resume }
