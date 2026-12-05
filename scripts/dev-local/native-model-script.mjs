@@ -15,11 +15,7 @@ export function nativeLocalModelAnswer(request) {
   const factory = /Factory stage: (review|verify)\./.exec(c.all)?.[1]
   if (worker && !factory) {
     if (!c.results('mailbox_recipients', true).length) return c.call('mailbox_recipients', {})
-    if (!inspect.length) return c.call('inspect_artifact', { path: 'README.md' })
-    if (c.has('Bash') && !shell.some(value => value.includes('FIXTURE_WORKER_WAITED'))) {
-      return c.call('Bash', { command: `sleep 20\nprintf '\\nFIXTURE_WORKER_WAITED\\n'`, description: 'Wait at a finite safe point for the runtime mailbox notification' })
-    }
-    if (!shell.some(value => value.includes('FIXTURE_WORKER_WAITED')) && inspect.length < 64) return c.call('inspect_artifact', { path: 'README.md' })
+    if (c.has('inspect_artifact') && inspect.length < 8) return c.call('inspect_artifact', { path: 'README.md' })
     // The notification handler in model-scripts.mjs consumes actual inbox,
     // sender and ACK receipts. A finished finite workload alone is not a pass.
     if (!c.results('mailbox_ack', true).length) return { status: 422, code: 'fixture_worker_notification_not_observed' }

@@ -63,17 +63,3 @@ test('native fixture fails closed when the capture tool or capture id is absent'
   ])
   assert.deepEqual(nativeLocalModelAnswer(badCapture), { status: 422, code: 'fixture_capture_id_missing' })
 })
-
-test('worker fixture uses one finite shell wait before requiring the mailbox notification', () => {
-  const workerMarker = 'worker-mailbox-123e4567-e89b-42d3-a456-426614174011'
-  const workerPrompt = `Personal mailbox notification acceptance ${workerMarker}. Read README.md. Then perform one short sleep 20 as a finite test workload if your existing policy permits it.`
-  const workerTools = ['submit', 'Bash', 'inspect_artifact', 'mailbox_recipients'].map(name => ({ name }))
-  const parts = [
-    { type: 'tool-result', toolName: 'mailbox_recipients', output: { self: '123e4567-e89b-42d3-a456-426614174012' } },
-    { type: 'tool-result', toolName: 'inspect_artifact', output: { path: 'README.md', contentUtf8: 'fixture' } },
-  ]
-  const answer = toolCall(nativeLocalModelAnswer({ tools: workerTools, prompt: [{ role: 'user', content: workerPrompt }, { role: 'tool', content: parts }] }))
-  assert.equal(answer.toolName, 'Bash')
-  assert.match(answer.input.command, /^sleep 20/)
-  assert.match(answer.input.command, /FIXTURE_WORKER_WAITED/)
-})
