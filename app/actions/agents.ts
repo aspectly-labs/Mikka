@@ -672,6 +672,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const questionWake = thread.questionWake ?? null
   if (questionWake) error = questionWake.error
   const liveStatus = live?.status ?? row.status
+  const planWorking = Boolean(row.userId === user.id && chain?.codexPlanEnabled && runIsActive(liveStatus))
   let replyAvailable = row.userId === user.id
   let planAvailable = false
   let codexPlanSelectable = false
@@ -711,9 +712,9 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   ])
   return {
     readReceipts,
-    delivery,
+    delivery: planWorking && delivery ? { ...delivery, modes: [] } : delivery,
     live: { viewerId: user.id, runs, issueWorkspaceId, questionDeadline, ...(Object.keys(revisions).length ? { revisions } : {}) },
-    thread: { ...thread, threadRelation, failureDetails, questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt, replyAvailable, retryAvailable, quota: quota ?? null, modelFallback: modelFallback?.notices ?? null, modelFallbackPending: modelFallback?.pending ?? false, error, feedbackEligible: row.userId===user.id && ['succeeded','failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
+    thread: { ...thread, threadRelation, failureDetails, questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt, replyAvailable: replyAvailable && !planWorking, retryAvailable, quota: quota ?? null, modelFallback: modelFallback?.notices ?? null, modelFallbackPending: modelFallback?.pending ?? false, error, feedbackEligible: row.userId===user.id && ['succeeded','failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
     chunks,
     messages,
     chunkCursor: transcript.cursor,
@@ -844,6 +845,7 @@ export async function sendIssueThreadMessage(input: {
   delivery?: import('@/lib/thread-delivery').ThreadDeliveryMode
   expectedOwnerId?: string
   expectedWorkspaceId?: string
+  expectedCodexPlan?: boolean
   retryOriginalSession?: true
   questionWakeGeneration?: string
   references?: import('@/lib/thread-references-server').ThreadReference[]
@@ -874,6 +876,7 @@ export async function sendIssueThreadMessage(input: {
   if(input.requestId!==undefined && !z.uuid().safeParse(input.requestId).success)throw new ActionFailureError('validationGeneric')
   if(input.modelChoice !== undefined && (input.retryOriginalSession || !input.requestId || !threadModelChoice.safeParse(input.modelChoice).success))throw new ActionFailureError('validationGeneric')
   if(input.requestId!==undefined && input.retryOriginalSession)throw new ActionFailureError('validationGeneric')
+  if (input.expectedCodexPlan !== undefined && (typeof input.expectedCodexPlan !== 'boolean' || input.retryOriginalSession)) throw new ActionFailureError('validationGeneric')
   if(input.questionWakeGeneration!==undefined && (!input.retryOriginalSession || !z.uuid().safeParse(input.questionWakeGeneration).success))throw new ActionFailureError('validationGeneric')
   await assertHumanWritableThread(user.id, row)
   if(input.questionWakeGeneration!==undefined) {
@@ -951,7 +954,7 @@ export async function sendIssueThreadMessage(input: {
   }
   await refuseUnavailableReferences(user.id,row.id,text.data)
   // A working thread gets it as a message; an ended one runs again in the same thread (R-81, lib/thread-continue.ts).
-  return sendThreadMessage(user.id,row.id,body,{source:'human',sessionId:session.session.id},input.requestId,input.delivery,input.modelChoice,control)
+  return sendThreadMessage(user.id,row.id,body,{source:'human',sessionId:session.session.id},input.requestId,input.delivery,input.modelChoice,control,input.expectedCodexPlan)
 }
 
 /** #2941 item 3: preview cards for the composer's typed references. Same

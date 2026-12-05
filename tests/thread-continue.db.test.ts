@@ -102,6 +102,23 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   const first = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId: a.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, a.botId) as unknown as { runId: string; thread: string }
   assert.equal(first.thread, 'new', JSON.stringify(first))
 
+  await t.test('a stale composer cannot change the execution mode of its submitted message', async () => {
+    const owner = await person()
+    const thread = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
+    await end(thread.runId, 'succeeded')
+    const source = { source: 'human' as const, sessionId: randomUUID() }
+    const text = 'Inspect this without making changes.'
+    const planIntent = randomUUID()
+    const sendAsPlan = () => sendThreadMessage(owner.id, thread.runId, text, source, planIntent, undefined, undefined, undefined, true)
+    await assert.rejects(sendAsPlan(), { code: 'threadPlanChanged' })
+    await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=true WHERE id=$1', [thread.runId])
+    await assert.rejects(sendAsPlan(), { code: 'threadPlanChanged' })
+    await assert.rejects(sendThreadMessage(owner.id, thread.runId, text, source, planIntent, undefined, undefined, undefined, false), { code: 'submissionConflict' })
+    await assert.rejects(sendThreadMessage(owner.id, thread.runId, text, source, randomUUID(), undefined, undefined, undefined, false), { code: 'threadPlanChanged' })
+    assert.equal((await readRunChain(pool, owner.id, thread.runId))?.attempts.length, 1)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM run_messages WHERE "userId"=$1 AND text=$2', [owner.id, text])).rows[0].n, 0)
+  })
+
   await t.test('explicit interrupt fences exactly the selected live attempt and survives a lost owner acknowledgement', async () => {
     const owner = await person()
     const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }

@@ -107,6 +107,7 @@ export const ACTION_ERROR_CODES = [
   'chatRevisionUnavailable',
   'chatRevisionBusy',
   'threadDeliveryUnavailable',
+  'threadPlanChanged',
   'planTaskRequired',
   'apiKeyNotFound',
   'factoryQuestionNeedsAnswerTool',

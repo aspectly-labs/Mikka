@@ -10,6 +10,7 @@ export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
   userId: string; requestId: string; rootRunId: string; requestedRunId: string
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
+  expectedCodexPlan?: boolean
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
   mode: 'message' | 'continuation'
 }
@@ -25,7 +26,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
 ): Promise<ThreadSubmissionResult> {
   const requestId = z.uuid().parse(input.requestId).toLowerCase()
   const id = factoryEventId('thread-submission', JSON.stringify([input.userId, requestId]))
-  const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}) }
+  const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}) }
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
   const client = await pool.connect()
@@ -55,6 +56,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || event.payload?.text !== input.text || recorded?.requestId !== binding.requestId
     || recorded?.delivery !== binding.delivery
     || recorded?.modelKey !== binding.modelKey
+    || recorded?.expectedCodexPlan !== binding.expectedCodexPlan
     || recorded?.rootRunId !== binding.rootRunId || recorded?.requestedRunId !== binding.requestedRunId
     || !['message','continuation'].includes(recorded?.mode)
     || !z.uuid().safeParse(event.payload?.previousRunId).success) throw new ActionFailureError('submissionConflict')
@@ -127,6 +129,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
         await recoverQuestion?.(id, previousRunId, true)
       return outcome
     }
+    if (recorded.error === 'threadPlanChanged') throw new ActionFailureError('threadPlanChanged')
     const answer = recorded.mode === 'continuation' ? await recoverQuestion?.(id, previousRunId, false) : null
     if (answer) return saveResult(answer)
     throw new ActionFailureError('threadSubmissionOutcomeUnconfirmed')
@@ -137,6 +140,10 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     // committed. A host receipt can acknowledge it; a missing receipt cannot.
     const outcome = await readOutcome()
     if (outcome) return outcome
+    if (error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
+      await pool.query(`UPDATE coordinator_events SET payload=jsonb_set(payload,'{threadSubmission,error}',to_jsonb($3::text))
+        WHERE id=$1 AND "userId"=$2`, [id, input.userId, error.code])
+    }
     throw error
   }
 }

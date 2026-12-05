@@ -259,6 +259,7 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
     const chain = await readRunChain(pool, userId, runId)
     if (!chain) return false
+    if (sendNowId && chain.codexPlanEnabled) return false
     const recoverOnly = !sendNowId && (chain.latestRunId !== runId || isActive(chain.attempts.at(-1)?.status))
     if (recoverOnly && !possible.rows[0]?.hasClaim) return false
     if (!sendNowId && !recoverOnly && chain.attempts.at(-1)?.status !== 'succeeded') {
