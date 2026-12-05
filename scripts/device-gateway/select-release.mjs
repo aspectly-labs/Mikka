@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { actionsMikkaRepository } from '../cloudflare-source.mjs'
 import { readWebAuthority } from '../release/cloudflare-promoted-web.mjs'
 
-const gatewayInputs = new Set([
+export const gatewayInputs = new Set([
   'lib/device-gateway-client.ts', 'lib/device-gateway-notify.ts',
   'lib/device-presence.ts', 'lib/builtin-gateway/config.ts', 'lib/edition.ts',
   'lib/live/scope.ts', 'lib/live/session-ticket.ts',
