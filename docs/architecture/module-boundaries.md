@@ -11,7 +11,7 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 | `packages/daemon` | Device daemon runtime and public daemon client contracts | May consume `packages/protocol`; internals are owned by the daemon package and are not a public API for the monolith |
 | `packages/eve-cloudflare-world` | Eve World adapter and queue transport implementation | Must not reverse-depend on the application core; shared runtime contracts move downward into this package or protocol |
 | `apps/desktop`, `apps/frontend`, `apps/eve` | Application/deployment units | May consume shared packages through declared dependencies and exports; application-to-application implementation imports require explicit architecture review |
-| `cloudflare/*` | Independently deployed Workers/services | May share contracts through a package only when that package is part of the service's actual install/build closure; otherwise existing source coupling is recorded as shrink-only debt |
+| `cloudflare/*` | Independently deployed Workers/services, including manifestless Worker directories discovered from `wrangler.jsonc` and the Web release unit | May share contracts through a package only when that package is part of the service's actual install/build closure; otherwise existing source coupling is recorded as shrink-only debt |
 | `services/*` | Independently built services | Same package/export rule as Cloudflare services |
 
 ## Executable rules
@@ -25,7 +25,7 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 5. Node server builtins in browser application source;
 6. a new package dependency cycle.
 
-`node --test scripts/architecture-boundaries.test.mjs` contains positive examples and deliberate violations for each rule. `scripts/architecture-boundary-baseline.json` is a shrink-only ledger of debt present at the 2026-12-05 baseline. It exists to make new violations zero while historical violations are removed; it is not a permanent exemption. Do not add entries, increase counts, or use it to hide a new file/spec/importer/target pair. Remove stale entries in the same PR that removes the debt.
+`node --test scripts/architecture-boundaries.test.mjs` contains positive examples and deliberate violations for each rule. `scripts/architecture-boundary-baseline.json` is a shrink-only ledger of debt present at the 2026-12-05 baseline. It exists to make new violations zero while historical violations are removed; it is not a permanent exemption. Do not add entries, increase counts, or use it to hide a new file/spec/importer/target pair. The gate also compares the ledger with the target branch ledger, so a change cannot pass by adding a violation and its baseline entry in the same PR. Remove stale entries in the same PR that removes the debt.
 
 ## Build and side-effect ownership
 

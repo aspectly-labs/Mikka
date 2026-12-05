@@ -13,6 +13,7 @@ export const architectureBoundaryMessage = 'Cross-package source must flow throu
 const CODE = /\.(?:[cm]?[jt]sx?)$/
 const GENERATED_OR_FIXTURE = /(?:^|\/)(?:node_modules|\.next|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
+const ROOT_IMPLEMENTATION = /^(?:app|lib|scripts|tests)\//
 
 const scriptKind = file => file.endsWith('.tsx') ? ts.ScriptKind.TSX : file.endsWith('.jsx') ? ts.ScriptKind.JSX : file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS
 
@@ -23,14 +24,25 @@ export function gitFiles(root = process.cwd(), patterns = []) {
 }
 
 export function discoverPackages(root = process.cwd()) {
-  return gitFiles(root, ['**/package.json'])
+  const manifested = gitFiles(root, ['**/package.json'])
     .filter(file => file !== 'package.json' && !GENERATED_OR_FIXTURE.test(file))
     .map(file => {
       const manifest = JSON.parse(readFileSync(resolve(root, file), 'utf8'))
       return { name: manifest.name ?? posix.dirname(file), manifest, manifestPath: file, root: posix.dirname(file) }
     })
     .filter(pkg => pkg.name)
-    .sort((a, b) => b.root.length - a.root.length)
+  const workerFiles = gitFiles(root, ['cloudflare/*/wrangler.jsonc', 'cloudflare/web/*.mjs'])
+  const syntheticRoots = [...new Set(workerFiles.map(file => posix.dirname(file)))]
+  for (const workerRoot of syntheticRoots) {
+    if (ownerFor(workerRoot, manifested) || manifested.some(pkg => pkg.root === workerRoot)) continue
+    manifested.push({
+      name: workerRoot,
+      manifest: { name: workerRoot, private: true },
+      manifestPath: null,
+      root: workerRoot,
+    })
+  }
+  return manifested.sort((a, b) => b.root.length - a.root.length)
 }
 
 export function sourceFiles(root = process.cwd()) {
@@ -44,18 +56,18 @@ export function ownerFor(file, packages) {
 export function importSpecifiers(file, source) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind(file))
   const found = []
-  const add = (node, spec, kind) => found.push({
-    spec, kind,
+  const add = (node, spec, kind, typeOnly = false) => found.push({
+    spec, kind, typeOnly,
     line: source.slice(0, node.getStart(tree)).split('\n').length,
     column: node.getStart(tree) - source.lastIndexOf('\n', node.getStart(tree)),
   })
   function visit(node) {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-      add(node.moduleSpecifier, node.moduleSpecifier.text, ts.isImportDeclaration(node) ? 'import' : 'export')
+      add(node.moduleSpecifier, node.moduleSpecifier.text, ts.isImportDeclaration(node) ? 'import' : 'export', ts.isImportDeclaration(node) ? !!node.importClause?.isTypeOnly : !!node.isTypeOnly)
     }
     if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], node.arguments[0].text, 'dynamic-import')
-      if (node.expression.getText(tree) === 'require') add(node.arguments[0], node.arguments[0].text, 'require')
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], node.arguments[0].text, 'dynamic-import', false)
+      if (node.expression.getText(tree) === 'require') add(node.arguments[0], node.arguments[0].text, 'require', false)
     }
     ts.forEachChild(node, visit)
   }
@@ -63,12 +75,13 @@ export function importSpecifiers(file, source) {
   return found
 }
 
-function exportTarget(value) {
+function exportTarget(value, typeOnly = false) {
   if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.map(exportTarget).find(Boolean) ?? null
+  if (Array.isArray(value)) return value.map(item => exportTarget(item, typeOnly)).find(Boolean) ?? null
   if (value && typeof value === 'object') {
-    for (const key of ['types', 'import', 'require', 'default']) {
-      const resolved = exportTarget(value[key])
+    const keys = typeOnly ? ['types', 'import', 'require', 'default'] : ['import', 'require', 'default']
+    for (const key of keys) {
+      const resolved = exportTarget(value[key], typeOnly)
       if (resolved) return resolved
     }
   }
@@ -87,7 +100,7 @@ function resolveWildcardTarget(target, pattern, subpath) {
   return target.replaceAll('*', subpath.slice(prefix.length, subpath.length - suffix.length))
 }
 
-export function resolvePackageExport(pkg, spec) {
+export function resolvePackageExport(pkg, spec, { typeOnly = false } = {}) {
   const subpath = spec === pkg.name ? '.' : `./${spec.slice(pkg.name.length + 1)}`
   if (!pkg.manifest.exports) {
     if (subpath === '.' && typeof pkg.manifest.main === 'string') {
@@ -97,7 +110,7 @@ export function resolvePackageExport(pkg, spec) {
   }
   for (const [key, value] of Object.entries(pkg.manifest.exports)) {
     if (!wildcardMatch(key, subpath)) continue
-    const raw = exportTarget(value)
+    const raw = exportTarget(value, typeOnly)
     if (!raw) return { subpath, error: `export ${key} has no string target` }
     const target = resolveWildcardTarget(raw, key, subpath)
     return { subpath, target, targetPath: posix.normalize(posix.join(pkg.root, target)) }
@@ -157,13 +170,13 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
         if (targetPackage !== importerPackage && !declaredDependency(importerManifestOwner, name)) {
           missingDependency.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, package: name, spec: item.spec })
         }
-        const exported = resolvePackageExport(targetPackage, item.spec)
+        const exported = resolvePackageExport(targetPackage, item.spec, { typeOnly: item.typeOnly })
         if (exported.error || !existsSync(resolve(root, exported.targetPath ?? ''))) {
           invalidExport.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, package: name, spec: item.spec, reason: exported.error ?? `export target missing: ${exported.target}` })
         }
       }
-      if (access !== 'package' && importerPackage?.root.startsWith('packages/') && resolvedPath && !targetPackage && !resolvedPath.startsWith(`${importerPackage.root}/`)) {
-        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: '<root>', spec: item.spec, access, reason: 'shared packages must not reverse-depend on application, script or test implementation outside their package boundary' })
+      if (access !== 'package' && /^(?:packages|cloudflare|services)\//.test(importerPackage?.root ?? '') && resolvedPath && !targetPackage && ROOT_IMPLEMENTATION.test(resolvedPath) && !resolvedPath.startsWith(`${importerPackage.root}/`)) {
+        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: '<root>', spec: item.spec, access, reason: 'shared packages and independent deployment units must not reverse-depend on application, script or test implementation outside their package boundary' })
       }
       if (!targetPackage || targetPackage === importerPackage) continue
       const edge = { importer, target: targetPackage.root, file, spec: item.spec, access }
@@ -221,18 +234,66 @@ export function loadArchitectureBaseline(root = process.cwd()) {
   return { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [], ...parsed }
 }
 
-function baselineMap(entries) {
+function gitOk(root, args) {
+  try {
+    execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    return true
+  } catch { return false }
+}
+
+export function loadTargetArchitectureBaseline(root = process.cwd(), refs = targetBaselineRefs()) {
+  for (const ref of refs) {
+    if (!gitOk(root, ['rev-parse', '--verify', '--quiet', ref])) continue
+    try {
+      const text = execFileSync('git', ['show', `${ref}:${ARCHITECTURE_BASELINE_PATH}`], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+      const parsed = JSON.parse(text)
+      return { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [], ...parsed }
+    } catch {
+      return null
+    }
+  }
+  return undefined
+}
+
+function targetBaselineRefs(env = process.env) {
+  const refs = []
+  if (env.ARCHITECTURE_BASELINE_REF) refs.push(env.ARCHITECTURE_BASELINE_REF)
+  if (env.GITHUB_BASE_REF) refs.push(`origin/${env.GITHUB_BASE_REF}`)
+  refs.push('origin/main')
+  return [...new Set(refs)]
+}
+
+function baselineGrowth(baseline, targetBaseline) {
+  if (targetBaseline === null || targetBaseline === undefined) return []
+  const growth = []
+  const sections = [
+    ['relativePackageBoundary', entryKey, 'relative package boundary'],
+    ['forbiddenDependencyDirection', entryKey, 'forbidden dependency direction'],
+    ['cyclicPackageEdges', edgeKey, 'package cycle'],
+  ]
+  for (const [section, keyOf, label] of sections) {
+    const allowed = baselineMap(targetBaseline[section], keyOf)
+    const actual = baselineMap(baseline[section], keyOf)
+    for (const [key, count] of actual) {
+      if (count > (allowed.get(key) ?? 0)) growth.push(`${label} ledger entries may only shrink relative to the target branch; remove the added or expanded entry instead of baselining new debt`)
+    }
+  }
+  return growth
+}
+
+function baselineMap(entries, keyOf = entryKey) {
   const map = new Map()
   for (const entry of entries ?? []) {
-    const key = entryKey(entry)
+    const key = keyOf(entry)
     map.set(key, (map.get(key) ?? 0) + (entry.count ?? 1))
   }
   return map
 }
 
-export function auditArchitectureBoundaries(root = process.cwd(), baseline = loadArchitectureBaseline(root)) {
+export function auditArchitectureBoundaries(root = process.cwd(), baseline = loadArchitectureBaseline(root), { targetBaseline = loadTargetArchitectureBaseline(root) } = {}) {
   const analysis = analyzeArchitectureBoundaries(root)
   const findings = []
+  for (const message of baselineGrowth(baseline, targetBaseline)) findings.push({ file: ARCHITECTURE_BASELINE_PATH, line: 1, column: 1, rule: 'architecture/baseline-growth', message })
   for (const item of analysis.missingDependency) findings.push({ ...item, rule: 'architecture/missing-workspace-dependency', message: `${item.importer} imports ${item.package} without declaring it in ${item.importer === '<root>' ? 'package.json' : `${item.importer}/package.json`}.` })
   for (const item of analysis.invalidExport) findings.push({ ...item, rule: 'architecture/undeclared-package-export', message: `${item.spec} does not resolve through the owning package exports (${item.reason}).` })
   for (const item of analysis.serverBoundary) findings.push({ ...item, rule: 'architecture/server-code-in-browser-package', message: item.reason })

@@ -88,8 +88,8 @@ test('relative and alias imports cannot bypass package public interfaces, and th
 
 test('shared packages cannot reverse-depend on root application implementation', t => {
   const f = fixture(t)
-  f.write('root-implementation.ts', 'export const rootValue = 1\n')
-  f.write('packages/shared/src/public.ts', "import { rootValue } from '../../root-implementation'\nexport const sharedValue = rootValue\n")
+  f.write('lib/root-implementation.ts', 'export const rootValue = 1\n')
+  f.write('packages/shared/src/public.ts', "import { rootValue } from '../../../lib/root-implementation'\nexport const sharedValue = rootValue\n")
   const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === '<root>'))
 })
@@ -128,8 +128,53 @@ test('wildcard and conditional package exports resolve to existing files', t => 
     exports: { './features/*': { types: './src/features/*.ts', default: './src/features/*.js' } },
   }))
   f.write('packages/shared/src/features/one.ts', 'export const one = 1\n')
+  f.write('packages/shared/src/features/one.js', 'export const one = 1\n')
   const pkg = analyzeArchitectureBoundaries(f.root).packages.find(candidate => candidate.name === '@test/shared')
-  assert.equal(resolvePackageExport(pkg, '@test/shared/features/one').targetPath, 'packages/shared/src/features/one.ts')
+  assert.equal(resolvePackageExport(pkg, '@test/shared/features/one').targetPath, 'packages/shared/src/features/one.js')
+})
+
+
+test('a conditional export must have a runtime target for value imports even when types exist', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    exports: { './feature': { types: './src/feature.d.ts', import: './src/feature.js' } },
+  }))
+  f.write('packages/shared/src/feature.d.ts', 'export declare const feature: number\n')
+  f.write('packages/consumer/src/index.ts', "import { feature } from '@test/shared/feature'\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/undeclared-package-export' && finding.spec === '@test/shared/feature'))
+
+  f.write('packages/consumer/src/index.ts', "import type { feature } from '@test/shared/feature'\n")
+  const typeOnly = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.equal(typeOnly.findings.filter(finding => finding.rule === 'architecture/undeclared-package-export').length, 0)
+})
+
+test('manifestless Cloudflare worker deployment units have enforced boundaries', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/wrangler.jsonc', '{ "name": "worker", "main": "index.mjs" }\n')
+  f.write('cloudflare/worker/index.mjs', 'export default {}\n')
+  f.write('lib/use-worker.ts', "import worker from '../cloudflare/worker/index.mjs'\nexport const use = worker\n")
+  const analysis = analyzeArchitectureBoundaries(f.root)
+  assert.ok(analysis.relative.some(item => item.target === 'cloudflare/worker'))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.target === 'cloudflare/worker'))
+})
+
+test('the debt ledger cannot grow relative to the target branch, while first bootstrap is explicit', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/escape.ts', "import { sharedValue } from '../../shared/src/public'\n")
+  const analysis = analyzeArchitectureBoundaries(f.root)
+  const item = analysis.relative[0]
+  const baseline = {
+    relativePackageBoundary: [{ file: item.file, importer: item.importer, target: item.target, spec: item.spec, access: item.access, count: 1 }],
+    forbiddenDependencyDirection: [], cyclicPackageEdges: [],
+  }
+  const emptyTarget = { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }
+  const grown = auditArchitectureBoundaries(f.root, baseline, { targetBaseline: emptyTarget })
+  assert.ok(grown.findings.some(finding => finding.rule === 'architecture/baseline-growth'))
+  const bootstrap = auditArchitectureBoundaries(f.root, baseline, { targetBaseline: null })
+  assert.equal(bootstrap.findings.filter(finding => finding.rule === 'architecture/baseline-growth').length, 0)
 })
 
 test('the CI command fails on a deliberate violation and passes after removal', t => {
