@@ -6,7 +6,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { uiOverlay, resolveOverlaySpecifier } from '../../../lib/ui-overlay.mjs'
-import { actionReferences, actionSignatures, nativeOfflineView, bundledIconCatalogue, bundledSyntaxCatalogue } from '../../desktop/scripts/renderer-transforms.mjs'
+import { actionReferences, actionSignatures, nativeOfflineView, bundledIconCatalogue, bundledSyntaxCatalogue } from '@mikka/renderer-build'
 
 export const frontend = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const repository = resolve(frontend, '../..')
