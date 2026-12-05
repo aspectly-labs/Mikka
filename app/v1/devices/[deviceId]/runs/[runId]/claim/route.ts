@@ -1,4 +1,4 @@
-import { eveEventSubscriptionsEnabled } from '@/lib/eve/integration-events'
+import { eveEventSubscriptionsEnabled } from '@/lib/eve/subscription-release'
 import { TASK_MCP_HEADER, TASK_MCP_TOOL_FILTER_HEADER, TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from '@mikka/protocol'
 import { withFactoryQuestionDeliveryContext } from '@/lib/factory/questions/continuation-delivery-context'
 import { deploymentSwitch } from '@/lib/deployment-switches'
