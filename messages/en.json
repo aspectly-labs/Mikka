@@ -12338,6 +12338,7 @@
     "pause": "Pause",
     "resume": "Resume",
     "clear": "Clear goal",
+    "confirmClear": "Clear this goal?",
     "starting": "Starting",
     "active": "Working on goal",
     "pausing": "Pausing",

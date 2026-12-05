@@ -12338,6 +12338,7 @@
     "pause": "暂停",
     "resume": "继续",
     "clear": "清除目标",
+    "confirmClear": "清除这个目标？",
     "starting": "正在启动",
     "active": "正在推进目标",
     "pausing": "正在暂停",
