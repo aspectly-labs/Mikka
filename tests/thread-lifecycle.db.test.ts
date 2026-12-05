@@ -367,6 +367,26 @@ test('continuing a completed side thread preserves its side chain and leaves the
   assert.equal(continuedRun.threadRelation, 'side')
   assert.equal(continuedRun.status, 'queued')
 
+  // The side branch owns the edit result and can read it immediately after queuing.
+  await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [followUp.runId])
+  const { rows: [anchor] } = await pool.query<{ id: string }>(
+    `SELECT id FROM run_messages WHERE "runId"=$1 AND "userId"=$2 AND origin='owner' AND "deliveredAt" IS NOT NULL`,
+    [followUp.runId, owner.id],
+  )
+  assert.ok(anchor)
+  const { createReplyVersion, readReplyVersions } = await import('../lib/thread-reply-versions.js')
+  const edit = {
+    operation: 'edit' as const, anchorRunId: followUp.runId, anchorKey: anchor.id, requestId: randomUUID(),
+    text: 'Check caller Z instead',
+  }
+  const edited = await createReplyVersion(pool, owner.id, side.id, edit)
+  kept.push(edited.runId)
+  const [version] = await readReplyVersions(pool, owner.id, side.id)
+  assert.equal(version.id, edited.versionId)
+  assert.equal(version.resultRunId, edited.runId)
+  assert.deepEqual(await createReplyVersion(pool, owner.id, side.id, edit), edited)
+  assert.deepEqual(await readReplyVersions(pool, owner.id, rootId), [])
+
   // Primary Factory task's sourceEventId, attemptId, and status must stay completely untouched.
   const { rows: [factoryAfter] } = await pool.query<{ sourceEventId: string; attemptId: string; status: string }>(
     `SELECT "sourceEventId","attemptId",status FROM factory_tasks WHERE id=$1`,
