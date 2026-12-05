@@ -12,6 +12,7 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
   const { admitEveGoalTurn, pauseUnclaimedEveGoal, readEveBotGoal, readEveGoalRetryControl, recordEveGoalControl, recordEveGoalResult,
     settleEveGoalTurn } = await import('./goal-store')
   const { registerSession } = await import('./scope')
+  const { pendingEveDeliveryEvents } = await import('../coordinator/store')
   const { acceptEveMessage, commitEveIngress, deliverEveEvent, markEventAccepted } = await import('./submission')
   const ownerId = 'eve-goal-' + randomUUID()
   const workspaceId = randomUUID()
@@ -70,6 +71,10 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       assert.equal((await deliverEveEvent(scope, native, priorPlan.eventId)).deferred, true)
       const pending = (await pool.query('SELECT "deliveredAt","nextWakeAt" > now() AS deferred FROM coordinator_events WHERE id=$1', [priorPlan.eventId])).rows[0]
       assert.deepEqual(pending, { deliveredAt: null, deferred: true })
+      const ordinary = await acceptEveMessage(scope, 'Send the progress update', {}, submission(randomUUID()), undefined, sessionId)
+      const outbox = await pendingEveDeliveryEvents(scope.ownerId, scope.botId)
+      assert.ok(outbox.some(event => event.id === ordinary.eventId))
+      assert.ok(outbox.every(event => event.id !== priorPlan.eventId))
       assert.equal((await deliverEveEvent(scope, native, acceptedPlan.eventId)).deliveryId, acceptedDeliveryId)
       assert.equal((await plan(randomUUID(), secondScope, secondSessionId)).planMode, true)
     })

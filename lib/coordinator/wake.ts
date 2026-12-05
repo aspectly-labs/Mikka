@@ -1,7 +1,7 @@
 import { defaultModelAvailable } from '@/lib/default-model'
 import 'server-only'
 import { releaseAttention } from '@/lib/attention/store'
-import { claimTriageAttempt, completeTriageAttempt, recordTriageFailure, setEventTier, untriagedEvents, wakingChats } from '@/lib/coordinator/store'
+import { claimTriageAttempt, completeTriageAttempt, pendingEveDeliveryEvents, recordTriageFailure, setEventTier, untriagedEvents, wakingChats } from '@/lib/coordinator/store'
 import { invokeDecision } from '@/lib/coordinator/decide'
 import { decisionTimeoutMs } from './decision-timeout'
 import { tierFromDecision, triageQuestions, triageInput } from '@/lib/coordinator/triage'
@@ -87,14 +87,7 @@ export async function wakeCoordinator(userId: string, signal?: AbortSignal): Pro
 async function wakeChat(scope: { userId: string; botId: string }, signal?: AbortSignal, deadline = Infinity, eventId?: string) {
   await triageInbox(scope.userId,scope.botId,signal,deadline,eventId)
   if (signal?.aborted) return 'deferred' as const
-  const { rows: events } = await pool.query<{ id: string; workspaceId: string }>(`
-    SELECT e.id, b."workspaceId" FROM coordinator_events e
-    JOIN bots b ON b.id = e."botId" AND b."ownerId" = e."userId"
-    WHERE e."userId" = $1 AND e."botId" = $2 AND e."deliveredAt" IS NULL
-      AND (e.kind = 'user_message' OR (e.tier IS NOT NULL AND e.tier <> 'background'))
-      AND (e.payload->>'planMode' IS DISTINCT FROM 'true' OR e."nextWakeAt" <= now())
-      AND ($3::uuid IS NULL OR e.id = $3::uuid)
-    ORDER BY e."createdAt", e.id LIMIT 50`, [scope.userId, scope.botId, eventId ?? null])
+  const events = await pendingEveDeliveryEvents(scope.userId, scope.botId, eventId)
   if (!events.length) return 'deferred' as const
   const { sendEveEvent } = await import('../eve/server-client')
   let started = false

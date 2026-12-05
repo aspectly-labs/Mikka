@@ -154,7 +154,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
     return withDatabaseTransaction(tx, () => accept(tx))
   })
-  if (planReceipt) return { eventId, context: [], planMode, planReceipt }
+  if (planReceipt) return { eventId, context: [], planMode, planReceipt, goalStart: undefined }
   ingress.set(request,{scope,eventId,goalStart,planMode})
   const contextual = text === input.text ? [] : [withQuote(withBrowserNotes('',product.notes) ?? '',product.quote)]
   if (product.mentions?.length) {
