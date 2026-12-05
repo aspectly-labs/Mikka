@@ -13,6 +13,8 @@ export const BUILD_ENTRYPOINTS = [
   'scripts/build-eve.mjs',
   'apps/frontend/scripts/build.mjs',
   'apps/api/scripts/build.mjs',
+  'apps/api/scripts/generate-routes.mjs',
+  'apps/api/nitro.config.ts',
   'scripts/package-eve.mjs',
 ]
 
@@ -39,7 +41,7 @@ function importSpecifiers(file, source) {
 function resolveLocalImport(file, spec, sources) {
   if (!spec.startsWith('.')) return null
   const base = normalize(posix.join(posix.dirname(file), spec))
-  for (const candidate of [base, `${base}.mjs`, `${base}.js`, `${base}/index.mjs`, `${base}/index.js`]) {
+  for (const candidate of [base, `${base}.mjs`, `${base}.js`, `${base}.ts`, `${base}.tsx`, `${base}/index.mjs`, `${base}/index.js`, `${base}/index.ts`]) {
     if (Object.hasOwn(sources, candidate)) return candidate
   }
   return normalize(base)
@@ -72,7 +74,9 @@ export function buildBoundaryViolations(packageJson, buildSources) {
   for (const key of PURE_BUILD_SCRIPTS) {
     const command = scripts[key] ?? ''
     if (!command) violations.push(`${key} is missing`)
-    for (const token of SIDE_EFFECT_TOKENS) if (command.includes(token)) violations.push(`${key} must not invoke ${token}`)
+    const migrationAliases = Object.entries(scripts).filter(([, value]) => typeof value === 'string' && value.includes('scripts/migrate.mjs')).map(([name]) => name)
+    const forbidden = [...SIDE_EFFECT_TOKENS, ...migrationAliases.flatMap(name => [`pnpm ${name}`, `pnpm run ${name}`])]
+    for (const token of forbidden) if (command.includes(token)) violations.push(`${key} must not invoke ${token}`)
   }
   if ((scripts['build:app'] ?? '') !== 'node scripts/build-application.mjs') violations.push('build:app must be the direct pure application build entrypoint')
   if ((scripts['build:server'] ?? '') !== 'node scripts/build-application.mjs') violations.push('build:server must share the pure application build entrypoint')
@@ -80,7 +84,7 @@ export function buildBoundaryViolations(packageJson, buildSources) {
   for (const file of unresolved) violations.push(`${file} is an unresolved relative import in the pure build closure`)
   for (const [path, source] of closure) {
     for (const token of SOURCE_SIDE_EFFECT_TOKENS) if (source.includes(token)) violations.push(`${path} must not invoke ${token}`)
-    if (/process\.env\.[A-Z0-9_]*DATABASE_URL|DATABASE_URL\s*=\s*process\.env/.test(source)) violations.push(`${path} must not require a database connection`)
+    if (/process\.env\.[A-Z0-9_]*DATABASE_URL|DATABASE_URL\s*=\s*process\.env|(?:envValue|envTrimmed|readEnv)\(\s*['"][A-Z0-9_]*DATABASE_URL['"]/.test(source)) violations.push(`${path} must not require a database connection`)
   }
   return violations
 }
@@ -99,7 +103,7 @@ export function readBuildSources() {
     for (const spec of importSpecifiers(file, sources[file]).specifiers) {
       const base = spec.startsWith('.') ? normalize(posix.join(posix.dirname(file), spec)) : null
       if (!base) continue
-      for (const candidate of [base, `${base}.mjs`, `${base}.js`, `${base}/index.mjs`, `${base}/index.js`]) {
+      for (const candidate of [base, `${base}.mjs`, `${base}.js`, `${base}.ts`, `${base}.tsx`, `${base}/index.mjs`, `${base}/index.js`, `${base}/index.ts`]) {
         if (existsSync(repoFile(candidate))) { read(candidate); break }
       }
     }

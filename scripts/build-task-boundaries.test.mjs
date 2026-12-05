@@ -47,6 +47,18 @@ test('static, re-exported, dynamic and required build closure imports are scanne
   }
 })
 
+test('migration package aliases cannot be hidden in pure build commands', () => {
+  const pkg = structuredClone(cleanPackage)
+  pkg.scripts.migrate = 'node scripts/migrate.mjs'
+  pkg.scripts['build:app'] = 'node scripts/build-application.mjs && pnpm migrate'
+  assert.ok(buildBoundaryViolations(pkg, cleanSources).some(v => v.includes('build:app') && v.includes('pnpm migrate')))
+})
+
+test('database access through the shared environment reader is rejected', () => {
+  const violations = buildBoundaryViolations(cleanPackage, { ...cleanSources, 'apps/api/nitro.config.ts': 'const url = envValue(\'MIKKA_DATABASE_URL\')' })
+  assert.ok(violations.some(v => v.includes('apps/api/nitro.config.ts')))
+})
+
 test('a build command that loses its explicit migration composition is rejected', () => {
   const pkg = structuredClone(cleanPackage)
   pkg.scripts.build = 'pnpm build:installation && pnpm typecheck'
