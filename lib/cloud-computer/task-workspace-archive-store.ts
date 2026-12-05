@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
-import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '../../packages/protocol/src/task-workspace-storage.mjs'
+import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '@mikka/protocol/task-workspace-storage'
 
 const contentType = 'application/zstd'
 const uuid = z.uuid().refine(value => value === value.toLowerCase())

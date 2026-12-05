@@ -55,6 +55,10 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 - [7-layer primitive architecture](architecture/primitives.md) maps Mikka's
   executable UI, error, route-guard, conversation-protocol, SQL-safety, ops and
   rule-as-code primitives to their owning modules and CI gates.
+- [Backend module and package boundaries](architecture/module-boundaries.md)
+  defines ownership zones, export-only package access, reverse-dependency rules,
+  package-cycle prevention, shrink-only debt accounting, and pure-build versus
+  migration side-effect ownership.
 - [Five-Tier Truth Model & anti-hardcoding gates](architecture/five-tier-truth.md)
   separates structural code invariants (T1), validated env boundaries (T2),
   authoritative domain/billing catalogs (T3), mutable runtime configuration (T4),

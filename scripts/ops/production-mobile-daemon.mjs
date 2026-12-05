@@ -112,7 +112,7 @@ export function newEnrollmentCredential(before, after) {
 async function repositoryClient() {
   const [{ HttpServerLink, SessionRejectedError }, { DAEMON_VERSION }, { DAEMON_PROTOCOL_VERSION }] =
     await Promise.all([import('../../packages/daemon/src/server-link-http.ts'),
-      import('../../packages/daemon/src/paths.ts'), import('../../packages/protocol/src/daemon.ts')])
+      import('../../packages/daemon/src/paths.ts'), import('@mikka/protocol/daemon')])
   check(/^\d+\.\d+\.\d+$/.test(DAEMON_VERSION) && Number.isSafeInteger(DAEMON_PROTOCOL_VERSION),
     'client_contract_unavailable')
   return { version: DAEMON_VERSION, protocolVersion: DAEMON_PROTOCOL_VERSION,

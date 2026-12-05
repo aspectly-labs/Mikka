@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { localTestDatabaseUrl, localTestAccountsMode } from '../../packages/protocol/src/local-test-mode.ts'
+import { localTestDatabaseUrl, localTestAccountsMode } from '@mikka/protocol/local-test-mode'
 
 // The one rule for local test mode; the call sites (auth origins, signup limits,
 // MVP fixture, daemon test mode, bootstrap) each test only that they use it.

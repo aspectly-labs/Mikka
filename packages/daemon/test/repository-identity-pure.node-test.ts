@@ -2,7 +2,7 @@
 // Kept separate from the paused integration suites for independent review.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { daemonTestMode, normalizeRepository, remoteKey, repositoryBindingMatches } from '../../protocol/src/repository.ts'
+import { daemonTestMode, normalizeRepository, remoteKey, repositoryBindingMatches } from '@mikka/protocol/repository'
 
 test('GitHub aliases share a v2 identity and legacy bindings are refused', () => {
   const url = 'https://github.com/Owner/Repo.git'
