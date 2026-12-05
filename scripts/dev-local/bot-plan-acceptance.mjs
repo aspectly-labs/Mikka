@@ -53,7 +53,7 @@ export async function verifyBotPlan({ account, json, query, until, signal, progr
   }
   async function observe(bot, sessionId, predicate) {
     let found
-    const observed = await observeEveSession(observerFor(bot), bot.bot_id, { timeoutMs: 100_000, onEvent(event) {
+    const observed = await observeEveSession(observerFor(bot), bot.bot_id, { sessionId, timeoutMs: 100_000, onEvent(event) {
       if (!predicate(event)) return false
       found = event.data
       return true
@@ -150,16 +150,25 @@ export async function verifyBotPlan({ account, json, query, until, signal, progr
   const failure = await send(ordinaryBotId, 'failure', true, {
     notes: [{ n: 1, kind: 'element', url: origin, label: 'Plan fixture', note: 'Retain this context when retrying' }],
   })
-  const original = await settled(failure, defaultBot, { outcome: 'failed' })
+  const original = await settled(failure, defaultBot, { outcome: 'cancelled' })
+  const ended = await observe(defaultBot, failure.sessionId, item => item.type === 'session.ended')
+  assert.equal(ended.outcome, 'failed')
+  assert.equal((await query(
+    `SELECT message ? 'mikkaFailure' AS failed FROM coordinator_messages
+     WHERE "userId"=$1 AND "botId"=$2 AND message->>'role'='user' AND message#>>'{mikkaUserEvent,id}'=$3`,
+    [account.userId, ordinaryBotId, original.id],
+  ))[0]?.failed, true, 'A provider failure is projected as retryable')
   assert.match(original.payload.text, /^<browser-note /)
   assert.equal((await browserRpc('coordinator.retryCoordinatorTurn', ordinaryBotId)).queued, true)
   const retried = await until(async () => (await query(`SELECT payload->>'submissionId' AS submission_id
     FROM coordinator_events WHERE "userId"=$1 AND "botId"=$2 AND payload->>'taskRequestSourceEventId'=$3
     AND payload ? 'retryOf'`, [account.userId, ordinaryBotId, original.id]))[0])
-  const recovered = await settled({ ...failure, submissionId: retried.submission_id }, defaultBot, { expected: `Plan verified ${runId}:failure` })
+  const recoveredSource = await sourceEvent(retried.submission_id)
+  const recovered = await settled({ ...failure, sessionId: recoveredSource.session_id, submissionId: retried.submission_id },
+    defaultBot, { expected: `Plan verified ${runId}:failure` })
   assert.match(recovered.payload.text, /^<browser-note /)
-  assert.notEqual(recovered.turn_id, original.turn_id)
-  await progress(item, 'retry', `${failure.sessionId}:${original.turn_id}:${recovered.turn_id}`)
+  assert.notEqual(recovered.session_id, original.session_id)
+  await progress(item, 'retry', `${original.session_id}:${original.turn_id} -> ${recovered.session_id}:${recovered.turn_id}`)
 
   const stopped = await send(ordinaryBotId, 'stop')
   await question(stopped, `Plan question ${runId}:stop`)

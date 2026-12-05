@@ -394,6 +394,7 @@ test('host settlement receipts preserve product publication across native RPC re
       const items=chatItems(rows)
       assert.equal(items.find(item=>item.text==='Failed request')?.failure?.raw,'rate_limit_exceeded')
       assert.equal(items.find(item=>item.text==='Newer queued request')?.failure,undefined)
+      assert.equal(await (await import('./retry-source')).latestEveRetryPosition(scope),undefined,'a newer user message prevents retrying an older failure')
       assert.equal((await pool.query('SELECT "lastError" FROM coordinator_sessions WHERE "userId"=$1 AND "botId"=$2',[ownerId,botId])).rows[0].lastError,'rate_limit_exceeded')
       const fresh=await nativeSession()
       await projectTurnState(scope,fresh,'turn_0',true)
@@ -463,7 +464,7 @@ test('host settlement receipts preserve product publication across native RPC re
     })
     await t.test('user retry forwards current credentials, full original task payload and canonical request identity',async()=>{
       const {retryEveTurn,eveRetrySubmission}=await import('./retry')
-      const {loadEveRetrySource,eveTaskRequestSource}=await import('./retry-source')
+      const {loadEveRetrySource,eveTaskRequestSource,latestEveRetryPosition}=await import('./retry-source')
       const {projectTurnState,projectEveTurn}=await import('./projection')
       const {markEventAccepted,acceptEveMessage,commitEveIngress}=await import('./submission')
       const {recordPersonalSubmission}=await import('../coordinator-submission')
@@ -483,6 +484,8 @@ test('host settlement receipts preserve product publication across native RPC re
       await finishEveTurn(scope,{sessionId,turnId:'turn_retry',outcome:'failed',messages:projectEveTurn(view,sessionId,'turn_retry','failed')})
       const position=Number((await pool.query('SELECT position FROM coordinator_messages WHERE "userId"=$1 AND message#>>\'{mikkaUserEvent,id}\'=$2',[ownerId,first.eventId])).rows[0].position)
       const source=await loadEveRetrySource(scope,position);assert.ok(source)
+      assert.deepEqual(await latestEveRetryPosition(scope),{position,session_id:sessionId,turn_id:'turn_retry'})
+      assert.equal(await latestEveRetryPosition({...scope,workspaceId:randomUUID()}),undefined)
       const sent:Array<ReturnType<typeof eveRetrySubmission>>=[]
       const services:import('./retry').EveRetryServices={async open(actual,headers){
         assert.deepEqual(actual,scope)
@@ -494,6 +497,12 @@ test('host settlement receipts preserve product publication across native RPC re
       assert.deepEqual(await retryEveTurn(ownerId,botId,credentials,services),{queued:true})
       assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1])
       assert.deepEqual(sent[0],eveRetrySubmission(sessionId,'turn_retry',source))
+      const replacement=await nativeSession()
+      assert.deepEqual(await retryEveTurn(ownerId,botId,credentials,{async open(){
+        return {id:replacement,snapshot:async()=>({events:[],session:{sessionId:replacement,streamIndex:0}}),
+          send:async(message,options)=>{sent.push({message,options} as ReturnType<typeof eveRetrySubmission>);return {} as never}}
+      }}),{queued:true})
+      assert.deepEqual(sent[2],sent[0],'a replaced native session reuses the original identity')
       const request=new Request('https://app.test/eve/v1/session/'+sessionId,{method:'POST',headers:sent[0].options.headers})
       const accepted=await acceptEveMessage(scope,sent[0].message,sent[0].options.clientContext,request)
       await commitEveIngress(request)

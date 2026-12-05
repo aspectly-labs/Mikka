@@ -2,6 +2,28 @@ import {z} from 'zod'
 import type {EveScope} from './scope'
 
 export interface EveRetrySource {position:number;id:string;payload:Record<string,unknown>;taskRequestSourceEventId:string}
+
+/** A failed native session can be replaced before the owner retries. Only the
+ * latest user message in this Bot may supply that previous turn. */
+export async function latestEveRetryPosition(scope:EveScope) {
+  const {pool}=await import('../db')
+  const {rows:[row]} = await pool.query<{position:number; session_id:string; turn_id:string}>(`
+    SELECT m.position,t.session_id,t.turn_id
+    FROM (
+      SELECT position,message FROM coordinator_messages
+      WHERE "userId"=$1 AND "botId"=$2 AND message->>'role'='user' AND NOT message ? 'mikkaSuperseded'
+      ORDER BY position DESC LIMIT 1
+    ) m
+    JOIN coordinator_events e ON e.id::text=m.message#>>'{mikkaUserEvent,id}' AND e."userId"=$1 AND e."botId"=$2 AND e.kind='user_message'
+    JOIN eve_turn_sources t ON t.source_event_id=e.id
+    JOIN eve_sessions s ON s.session_id=t.session_id AND s.owner_id=$1 AND s.bot_id=$2 AND s.workspace_id=$3 AND s.surface=$4
+    JOIN coordinator_messages a ON a."userId"=$1 AND a."botId"=$2 AND a.message->>'role'='assistant'
+      AND a.message->>'mikkaStreamId'='eve:'||t.session_id||':'||t.turn_id AND a.message ? 'mikkaFailure'
+    WHERE m.message ? 'mikkaFailure' AND NOT m.message ? 'mikkaRetried'
+    ORDER BY a.position DESC LIMIT 1`, [scope.ownerId,scope.botId,scope.workspaceId,scope.surface])
+  return row
+}
+
 export async function eveOriginalRequestSource(scope:EveScope,id:string,payload:Record<string,unknown>) {
   if(payload.taskRequestSourceEventId===undefined)return {id,payload}
   const parsed=z.uuid().safeParse(payload.taskRequestSourceEventId)

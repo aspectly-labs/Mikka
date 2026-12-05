@@ -1,11 +1,11 @@
 import 'server-only'
 import {createHash} from 'node:crypto'
 import {Client,type ClientSession} from 'eve/client'
-import {emptySessionView,foldEvents,idle,turns} from 'eve/events'
+import {emptySessionView,foldEvents,idle,session as eveSession,turns} from 'eve/events'
 import type {MessageContent} from 'eve/channels'
 import {assertEveScope,type EveScope} from './scope'
 import {eveInternalOrigin} from './server-client'
-import {loadEveRetrySource,type EveRetrySource} from './retry-source'
+import {latestEveRetryPosition,loadEveRetrySource,type EveRetrySource} from './retry-source'
 import {eveProductContext} from './submission'
 import { DEFAULT_LOCAL_APP_ORIGIN } from '../env/hosts'
 import { readEnv } from '../env/server'
@@ -64,15 +64,15 @@ export async function retryEveTurn(ownerId:string,botId:string,requestHeaders:He
   const view=foldEvents(emptySessionView(),(await session.snapshot()).events)
   if(!idle(view))return {queued:false as const,reason:'working' as const}
   const failed=turns(view).at(-1)
-  if(failed?.outcome!=='failed')return {queued:false as const,reason:'nothingToRetry' as const}
-  const row=(await pool.query<{position:number}>(`SELECT m.position FROM eve_turn_sources t
+  const row=failed?.outcome==='failed' ? (await pool.query<{position:number;session_id:string;turn_id:string}>(`SELECT m.position,t.session_id,t.turn_id FROM eve_turn_sources t
     JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=$3 AND e."botId"=$4 AND e.kind='user_message'
     JOIN coordinator_messages m ON m."userId"=e."userId" AND m."botId"=e."botId" AND m.message#>>'{mikkaUserEvent,id}'=e.id::text
     WHERE t.session_id=$1 AND t.turn_id=$2 ORDER BY m.position DESC LIMIT 1`,[session.id,failed.turnId,ownerId,botId])).rows[0]
+    : !failed && eveSession(view).status !== 'ended' ? await latestEveRetryPosition(scope) : undefined
   if(!row)return {queued:false as const,reason:'nothingToRetry' as const}
   const source=await loadEveRetrySource(scope,row.position)
   if(!source)return {queued:false as const,reason:'nothingToRetry' as const}
-  const retry=eveRetrySubmission(session.id,failed.turnId,source)
+  const retry=eveRetrySubmission(row.session_id,row.turn_id,source)
   await session.send(retry.message,retry.options)
   return {queued:true as const}
 }

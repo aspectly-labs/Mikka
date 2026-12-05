@@ -1,6 +1,7 @@
 import {evaluationBindingId} from '../../../../lib/eve/evaluation-context'
 import { defineHook } from 'eve/hooks'
 import { sessions } from 'eve/server'
+import { session } from 'eve/events'
 import { scopeFromAuth, registerSession, evePlanIssuer } from '../../../../lib/eve/scope'
 import { turnModel, turnPolicy, turnRequest, eveFactoryTurnStarted } from '../../../../lib/eve/runtime'
 import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/eve/factory/session'
@@ -83,7 +84,12 @@ export default defineHook({events:{
     const [{ projectEveTurn, stoppedTurnDisplay }, { productRpc }] = await Promise.all([
       import('../../../../lib/eve/projection'), import('../../../../lib/eve/product-rpc'),
     ])
-    const stoppedText = !ctx.session.parent && scope.surface === 'web' && event.data.outcome === 'cancelled'
+    const webChat = !ctx.session.parent && scope.surface === 'web'
+    // A provider error can end the session and cancel its active turn in the
+    // same commit. Surface that as a failure the owner can retry.
+    const outcome = webChat && event.data.outcome === 'cancelled' && session(ctx.view).outcome === 'failed'
+      ? 'failed' : event.data.outcome
+    const stoppedText = webChat && outcome === 'cancelled'
       ? await stoppedTurnDisplay(sessions.attach(ctx.session.id),event.data.turnId,turnRequest.get().startIndex ?? 0)
       : undefined
     // Product retry timers and task workflows belong to the Mikka app host.
@@ -94,9 +100,9 @@ export default defineHook({events:{
     const factory = eveFactorySessionAuth(ctx.session.auth.current)
     const messages = ctx.session.parent ? undefined
       : factory ? eveFactoryProjectTurn(ctx.view, ctx.session.id, event.data.turnId)
-      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,event.data.outcome,stoppedText)
+      : projectEveTurn(ctx.view,ctx.session.id,event.data.turnId,outcome,stoppedText)
     await productRpc(scope,{
-      operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome:event.data.outcome,
+      operation:'finish',sessionId:ctx.session.id,turnId:event.data.turnId,outcome,
       ...(messages ? {messages} : {}),
     })
   },

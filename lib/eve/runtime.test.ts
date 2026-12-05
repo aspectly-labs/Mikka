@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, mock, test } from 'node:test'
 import { createRequire } from 'node:module'
 import type { DynamicModelContext } from 'eve'
+import { emptySessionView, foldEvents } from 'eve/events'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
 import type { EveScope } from './scope'
@@ -148,7 +149,7 @@ function context({ turnId = 'turn_1', parent = false, evaluated = false, surface
     session: { id: parent ? 'fixture-child' : 'fixture-session', auth: { current: {
       authenticator: 'mikka', ...(turnId === 'plan-turn' ? { issuer: planIssuer } : {}), attributes: { ...scope, surface, ...parent ? {} : { sourceEventId: 'fixture-source' }, ...evaluated ? { evaluationBindingId: 'fixture-evaluation' } : {} },
     } }, ...parent ? { parent: { sessionId: 'fixture-parent', turn: { id: 'parent-turn' } } } : {} },
-    turn: { id: turnId }, position: { line: 7, index: 0 },
+    turn: { id: turnId }, position: { line: 7, index: 0 }, view: emptySessionView(),
   } as unknown as DynamicModelContext
 }
 
@@ -174,6 +175,23 @@ test('the native settlement hook reads interrupted display text only for a cance
     assert.deepEqual(rpcCalls, ['completed','cancelled'].map(outcome=>({
       scope, operation:{operation:'finish', sessionId:'fixture-session', turnId:'turn_1', outcome, messages:outcome==='cancelled'?['Interrupted words.']:[]},
     })))
+  })
+})
+
+test('a session-ending provider error is projected as a failed turn instead of an owner stop', async () => {
+  const stopped = productHook.events['turn.settled']!
+  const view = foldEvents(emptySessionView(), [{
+    type: 'session.ended',
+    data: { outcome: 'failed', cause: { turnId: 'turn_1' }, error: { code: 'MODEL_CALL_FAILED', message: 'Fixture provider failed' } },
+    meta: { position: { line: 0, index: 0 }, at: '2026-11-11T00:00:01Z', endOfLine: true },
+  }])
+  await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = { ...context(), view }
+    await started({ data: { turnId: 'turn_1' } }, ctx)
+    await stopped({ data: { turnId: 'turn_1', outcome: 'cancelled' } } as never, ctx as never)
+    assert.deepEqual(rpcCalls, [{ scope, operation: {
+      operation: 'finish', sessionId: 'fixture-session', turnId: 'turn_1', outcome: 'failed', messages: [],
+    } }])
   })
 })
 
