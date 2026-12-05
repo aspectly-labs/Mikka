@@ -860,12 +860,12 @@ export async function sendIssueThreadMessage(input: {
   if(input.questionWakeGeneration!==undefined && (!input.retryOriginalSession || !z.uuid().safeParse(input.questionWakeGeneration).success))throw new ActionFailureError('validationGeneric')
   await assertHumanWritableThread(user.id, row)
   if (input.goal !== undefined) {
-    const { codexGoalSchema } = await import('@mikka/protocol/run')
+    const { codexGoalRequestSchema } = await import('@mikka/protocol/run')
     if (!input.requestId || !input.expectedOwnerId || !input.expectedWorkspaceId || input.retryOriginalSession ||
       input.delivery || input.modelChoice || input.sendAsText || input.references?.length || input.mentions?.length)
       throw new ActionFailureError('validationGeneric')
     if (row.workspaceId !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
-    const goal = z.strictObject({ tokenBudget: codexGoalSchema.shape.tokenBudget }).safeParse(input.goal)
+    const goal = codexGoalRequestSchema.safeParse(input.goal)
     if (!goal.success) throw new ActionFailureError('validationGeneric')
     return sendThreadMessage(user.id, row.id, text.data, { source: 'human', sessionId: session.session.id },
       input.requestId, undefined, undefined, undefined, undefined,

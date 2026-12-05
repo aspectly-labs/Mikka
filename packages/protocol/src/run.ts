@@ -17,6 +17,7 @@ export const codexGoalSchema = z.strictObject({
   tokenBudget: z.number().int().min(1).nullable(),
 })
 export type CodexGoal = z.infer<typeof codexGoalSchema>
+export const codexGoalRequestSchema = codexGoalSchema.pick({ tokenBudget: true })
 
 /** A retry cannot inherit the authority to activate a Goal from another run. */
 export const codexGoalBindingSchema = codexGoalSchema.extend({ runId: z.string().min(1).max(64) })

@@ -684,7 +684,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         name: repo.repoPath.split('/').filter(Boolean).pop() ?? repo.repoPath, remoteUrl: repo.remoteUrl,
         ...(settings?.setup ? { setup: runnableSetup(settings.setup) } : {}),
         ...(settings?.networkAllow ? { networkAllow: settings.networkAllow } : {}) }).data : undefined
-    const subscribesToPr = Boolean(mcp && current.botId && eveEventSubscriptionsEnabled() &&
+    const subscribesToPr = Boolean(!goal && mcp && current.botId && eveEventSubscriptionsEnabled() &&
       request.headers.get(NATIVE_PR_SUBSCRIPTIONS_HEADER) === '1' && ['claude_code', 'codex'].includes(harness))
     return RouteResponse.json({
     ...(publication?.pushBranch ? { pushBranch: publication.pushBranch } : {}),

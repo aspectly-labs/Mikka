@@ -232,6 +232,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await start(), accepted)
     await assert.rejects(start({ ...goal, tokenBudget: 2_000 }), { code: 'submissionConflict' })
     await assert.rejects(sendThreadMessage(owner.id, initial.runId, goal.objective, human, goal.id), { code: 'submissionConflict' })
+    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='goal_stopped',"finishedAt"=now() WHERE id=$1`, [accepted.runId])
+    await assert.rejects(sendThreadMessage(owner.id, accepted.runId, 'Previously subscribed PR checks finished.', { source: 'orchestrator' },
+      randomUUID(), 'afterRun', undefined, undefined, { kind: 'github_event', id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
+        headSha: 'a'.repeat(40), event: 'ci_completed', occurredAt: new Date().toISOString() }), { code: 'threadDeliveryUnavailable' })
     assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 2)
   })
 

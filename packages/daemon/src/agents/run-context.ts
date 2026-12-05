@@ -754,8 +754,9 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
       ] : [
         '- Run gh pr checks <PR URL> --watch. Read failing CI logs, fix the code, test, commit and push again, and repeat until every check has finished successfully. A queued, pending, missing or failed check is not a successful delivery.',
       ]),
-      goal ? '- Finish the goal after CI passes for the final pushed commit and the worktree is clean.'
-        : '- Only submit after CI passes for the final pushed commit and the worktree is clean. Do not change files after the final successful CI run.',
+      ...(goal ? ['- Finish the goal after CI passes for the final pushed commit and the worktree is clean.']
+        : github.subscribePr ? []
+          : ['- Only submit after CI passes for the final pushed commit and the worktree is clean. Do not change files after the final successful CI run.']),
     ] : github ? [] : [goal ? "- Keep work in the current worktree. Leave commits, pushes and branch changes to the thread owner."
       : "- Do not commit, push or switch branches. Mikka verifies, commits and pushes your work after you hand it in."]),
     ...(goal ? [

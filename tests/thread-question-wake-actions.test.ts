@@ -9,6 +9,7 @@ import { ActionFailureError } from '../lib/action-error'
 import { RpcConflictError } from '../lib/desktop-rpc/conflict'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
 import { desktopActionSchemas } from '../lib/desktop-rpc/schemas'
+import { withDesktopSession } from '../lib/desktop-rpc/session'
 import { createBrowserRpc } from '../lib/browser-rpc/handler'
 import { FactoryError } from '../lib/factory/contract'
 import { threadQuestionView } from '../lib/issue-threads'
@@ -27,6 +28,7 @@ let currentStatus = 'queued', selectedRun = CHILD, hostError: Error | null = nul
 let memberIds: string[] = [], factoryEnabled = true
 let questionState: 'resuming' | 'waiting' | null = 'resuming', wakeFailure: typeof failure | null = failure
 let gitHistoryFailure: Error | null = null
+let selectedWorkspace: string | null = null
 const wakes: unknown[][] = [], reads: unknown[][] = [], ordinary: unknown[][] = []
 const revisionFailures: unknown[] = []
 afterEach(() => assert.deepEqual(revisionFailures.splice(0), [], 'Live revision SQL cannot fail silently in the wake fixture'))
@@ -84,8 +86,8 @@ before(async () => {
     } }
   } }) }, workspacePool: pool })
   stub('../lib/workspace-access.ts', { loadWorkspaceContext: () => {
-    assert.ok(gitHistoryFailure, 'workspace selection outside the Git history fixture')
-    return { workspace: { id: WORKSPACE } }
+    assert.ok(gitHistoryFailure || selectedWorkspace, 'workspace selection outside a scoped thread fixture')
+    return { workspace: { id: selectedWorkspace ?? WORKSPACE } }
   } })
   stub('../lib/api-auth.ts', {
     getApiSession: () => {
@@ -133,7 +135,7 @@ before(async () => {
 beforeEach(() => {
   viewer = OWNER; requestHeaders = new Headers({ cookie: 'fixture-session' }); currentStatus = 'queued'; selectedRun = CHILD; hostError = null
   memberIds = []; factoryEnabled = true; questionState = 'resuming'; wakeFailure = failure
-  gitHistoryFailure = null
+  gitHistoryFailure = null; selectedWorkspace = null
   wakes.length = reads.length = ordinary.length = 0
 })
 const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadMessage({ issueId: ISSUE, runId: CHILD,
@@ -183,6 +185,45 @@ test('Owner Retry sends the observed generation to the same-child wake service w
   assert.deepEqual(await retry(), { runId: CHILD, continued: false })
   assert.deepEqual(wakes, [[pool, { userId: OWNER, sessionId: 'fixture-human-session' }, CHILD, GENERATION]])
   assert.deepEqual(ordinary, [])
+})
+
+test('the shared RPC admits an explicit Goal only for the authenticated thread owner', async () => {
+  const action = 'agents.sendIssueThreadReply'
+  const registry = { [action]: {
+    args: desktopActionSchemas[action],
+    invoke: ([input]: never[]) => actions.sendIssueThreadReply(input),
+  } }
+  const origin = 'https://app.example'
+  const bearer = 'A'.repeat(32)
+  const browser = createBrowserRpc({ actions: registry, trustedBaseURL: origin,
+    scope: async (_owner: string, work) => work(), authenticate: async headers => headers.has('cookie') ? OWNER : null })
+  const desktop = createDesktopRpc({ actions: registry, authenticate: async headers => headers.get('authorization') === `Bearer ${bearer}` ? OWNER : null,
+    scope: async (owner, work) => withDesktopSession({ session: { id: 'fixture-human-session' }, user: { id: owner } }, work) })
+  const objective = 'Verify the complete goal.'
+  const goal = { tokenBudget: 1_000 }
+  selectedWorkspace = WORKSPACE
+  const request = (path: string, headers: Record<string, string>, input: Record<string, unknown> = {}) => new Request(`${origin}/mikka/api/${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ version: 1, action, args: [{
+      issueId: ISSUE, runId: CHILD, expectedOwnerId: OWNER, expectedWorkspaceId: WORKSPACE,
+      text: objective, requestId: GENERATION, goal, ...input,
+    }] }),
+  })
+  const browserHeaders = { origin, 'x-mikka-rpc': '1', cookie: 'session=fixture' }
+  const desktopHeaders = { authorization: `Bearer ${bearer}` }
+  const denied = await browser(request('rpc', browserHeaders, { expectedOwnerId: 'another-owner' }))
+  assert.equal((await denied.json()).result.error, 'authRequired')
+  assert.equal((await browser(request('rpc', browserHeaders, { goal: { tokenBudget: 0 } }))).status, 400)
+  assert.deepEqual(ordinary, [])
+  const first = await browser(request('rpc', browserHeaders))
+  requestHeaders = new Headers(desktopHeaders)
+  const second = await desktop(request('desktop/rpc', desktopHeaders))
+  for (const response of [first, second]) {
+    assert.equal(response.status, 200)
+    assert.deepEqual((await response.json()).result, { sent: true, runId: CHILD, continued: false })
+  }
+  assert.deepEqual(ordinary, Array(2).fill([OWNER, CHILD, objective, { source: 'human', sessionId: 'fixture-human-session' },
+    GENERATION, undefined, undefined, undefined, undefined, { id: GENERATION, objective, ...goal }]))
 })
 
 test('a wake generation cannot grant an ordinary Send or carry an unvalidated identifier', async () => {
