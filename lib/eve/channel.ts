@@ -1,8 +1,10 @@
 import { eveChannel, type EveAuthResult } from 'eve/channels/eve'
+import { HttpError } from 'eve/channels/auth'
 import { POST, type RouteHandlerArgs, type HttpRouteDefinition } from 'eve/channels'
 import { z } from 'zod'
 import { ActionFailureError } from '../action-error'
 import { PersonalSubmissionBodyError, readPersonalSubmissionBody } from '../coordinator/submission-body'
+import { SubmissionConflictError } from '../coordinator/record-submission'
 import { authenticateEveRequest, internalEveRequestScope } from './auth'
 import { assertSessionScope, conversationAddress, eveEventAuth, registerSession, scopeFromAuth, scopeAuth, type EveScope } from './scope'
 import { priorHistory } from './history'
@@ -35,7 +37,7 @@ async function sessionFor(args: RouteHandlerArgs, scope: EveScope) {
   return result.session
 }
 
-const ingressRefusals = new WeakMap<Request, { code: string; status: number }>()
+const ingressReplies = new WeakMap<Request, Response>()
 // The native channel consumes the request body before its onMessage hook.
 // Bind the selected admission policy to the forwarded, authenticated request.
 const steeringRequests = new WeakSet<Request>()
@@ -45,22 +47,18 @@ const goalSessions = new WeakMap<Request, () => Promise<boolean>>()
 export function mikkaEveChannel() {
   const verifiedRequests = new WeakMap<Request, EveAuthResult>()
   async function admit(request: Request, auth: EveAuthResult, deliver: () => Response | Promise<Response>) {
-    function refusalResponse() {
-      const refusal = ingressRefusals.get(request)
-      if (refusal) return Response.json({ ok: false, code: refusal.code, error: refusal.code }, { status: refusal.status })
-    }
     // The native route receives the exact rewritten request verified by this wrapper.
     verifiedRequests.set(request, auth)
     try {
       const response = await deliver()
-      return refusalResponse() ?? response
+      return ingressReplies.get(request) ?? response
     } catch (error) {
-      const refusal = refusalResponse()
-      if (refusal) return refusal
+      const reply = ingressReplies.get(request)
+      if (reply) return reply
       throw error
     } finally {
       verifiedRequests.delete(request)
-      ingressRefusals.delete(request)
+      ingressReplies.delete(request)
       goalSessions.delete(request)
     }
   }
@@ -70,17 +68,21 @@ export function mikkaEveChannel() {
       const { acceptEveMessage } = await import('./submission')
       const accepted = await acceptEveMessage(scope, message, ctx.eve.clientContext, ctx.eve.request,
         steeringRequests.has(ctx.eve.request) ? 'steer' : undefined, ctx.eve.sessionId, goalSessions.get(ctx.eve.request)).catch(error => {
-        if (error instanceof ActionFailureError) {
-          if (error.code === 'accessChangeConfirmationRequired' && error.confirmable) {
-            ingressRefusals.set(ctx.eve.request, { code: error.code, status: 409 })
-          } else if (error.code === 'messageRequired' || error.code === 'validationGeneric') {
-            ingressRefusals.set(ctx.eve.request, { code: error.code, status: 400 })
-          } else if (error.code === 'submissionConflict' || error.code === 'threadDeliveryUnavailable') {
-            ingressRefusals.set(ctx.eve.request, { code: error.code, status: 409 })
-          }
-        }
+        const code = error instanceof SubmissionConflictError ? 'submissionConflict' : error instanceof ActionFailureError ? error.code : undefined
+        if (code === 'messageRequired' || code === 'validationGeneric') throw new HttpError(400, { code, message: code })
+        if (code === 'submissionConflict' || code === 'threadDeliveryUnavailable' ||
+          (code === 'accessChangeConfirmationRequired' && error instanceof ActionFailureError && error.confirmable))
+          throw new HttpError(409, { code, message: code })
         throw error
       })
+      if (accepted.planReceipt) {
+        const { sessionId, deliveryId } = accepted.planReceipt
+        ingressReplies.set(ctx.eve.request, Response.json({ ok: true, sessionId, deliveryId }, {
+          status: 202, headers: { 'cache-control': 'no-store', 'x-eve-session-id': sessionId },
+        }))
+        // Stop native dispatch. The wrapper returns the original successful receipt.
+        throw new HttpError(409)
+      }
       // The first message after an Edit or Regenerate cleared the Bot's history brings the chat's remaining history back
       // (lib/eve/revise.ts): the Bot then knows what the chat shows, without the turn it replaced.
       const restored = scope.surface === 'web' && await (await import('../coordinator/turn-revisions')).claimRevisionImport((await import('../db')).pool, { userId: scope.ownerId, botId: scope.botId })
@@ -120,7 +122,7 @@ export function mikkaEveChannel() {
           if (input.message === undefined) return Response.json({ ok:true, sessionId:session.id })
           const { operationId: _operation, ...payload } = input
           const submission = request.headers.get('x-mikka-submission-id')
-          if (submission) payload.idempotencyKey = z.uuid().parse(submission)
+          if (submission) payload.idempotencyKey = z.uuid().parse(submission).toLowerCase()
           const url = new URL(request.url); url.pathname = `/eve/v1/session/${session.id}`
           const forwarded = forwardEveRequest(request,url,JSON.stringify(payload))
           if (payload.turnPolicy === 'steer') steeringRequests.add(forwarded)
@@ -128,7 +130,7 @@ export function mikkaEveChannel() {
             goalSessions.set(forwarded, async () => (await args.resolveSession(conversationAddress(scope)))?.id === session.id)
           }
           const response = await admit(forwarded, auth, () => follow.handler(forwarded, { ...args, params:{sessionId:session.id} }))
-          if (response.ok) await (await import('./submission')).commitEveIngress(forwarded, session.id)
+          if (response.ok) await (await import('./submission')).commitEveIngress(forwarded, session.id, response)
           return response
         }
         const sessionId = args.params.sessionId ?? args.params.parentSessionId
@@ -153,7 +155,7 @@ export function mikkaEveChannel() {
         }
         if (request.method === 'POST' && route.path === '/eve/v1/session/:sessionId') {
           const submission = request.headers.get('x-mikka-submission-id')
-          if (submission) input.idempotencyKey = z.uuid().parse(submission)
+          if (submission) input.idempotencyKey = z.uuid().parse(submission).toLowerCase()
           forwarded = forwardEveRequest(request, request.url, JSON.stringify(input))
           if (input.turnPolicy === 'steer') steeringRequests.add(forwarded)
           if (!internalEveRequestScope(request)) {
@@ -170,7 +172,7 @@ export function mikkaEveChannel() {
           }
         }
         const response = await admit(forwarded, auth, () => withSessionControlDelivery(route, sessionId, () => route.handler(forwarded,args)))
-        if (response.ok) await (await import('./submission')).commitEveIngress(forwarded, sessionId)
+        if (response.ok) await (await import('./submission')).commitEveIngress(forwarded, sessionId, response)
         if (response.ok && response.body && request.method === 'GET' && route.path.endsWith('/stream')) {
           const [{credentialChatFingerprints},{maskEveStream}] = await Promise.all([import('../credentials/chat-guard'),import('./stream-mask')])
           const projection=maskEveStream(scope.ownerId,await credentialChatFingerprints(scope.ownerId),streamAfter)

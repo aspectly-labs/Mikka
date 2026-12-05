@@ -42,8 +42,25 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
     })
     return asked
   })
+  const planOperation = randomUUID()
+  const planText = `/plan Bot plan acceptance ${runId}:receipt`
+  const sendPlan = () => submitEveMessage(account, named.id, planText, planOperation, { expectedOwnerId: account.userId })
+  const originalPlan = await sendPlan()
+  const planOutcome = await until(async () => {
+    let outcome
+    await observeEveSession(observer, named.id, { sessionId: originalPlan.sessionId, timeoutMs: 30_000,
+      onEvent(event) {
+        if (event.type !== 'delivery.settled' || event.data.deliveryId !== originalPlan.deliveryId) return false
+        outcome = event.data.outcome
+        return true
+      },
+    })
+    return outcome
+  })
+  assert.equal(planOutcome, 'completed')
   const [first, second] = await Promise.all([runGoal(null, 'default'), runGoal(named.id, 'named')])
   assert.notEqual(first.sessionId, second.sessionId)
+  assert.equal(second.sessionId, originalPlan.sessionId)
   const [defaultGoal, namedGoal] = await Promise.all([current(null, 'complete'), current(named.id, 'active')])
   assert.equal(defaultGoal.sessionId, first.sessionId)
   assert.equal(namedGoal.sessionId, second.sessionId)
@@ -53,6 +70,9 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
   assert.equal((await control(defaultGoal, named.id, 'clear')).status, 404)
 
   await question(second.sessionId, 'named')
+  const replayedPlan = await sendPlan()
+  assert.equal(replayedPlan.sessionId, originalPlan.sessionId)
+  assert.equal(replayedPlan.deliveryId, originalPlan.deliveryId)
   await assert.rejects(
     submitEveMessage(account, named.id, '/plan Inspect the active Goal fixture', randomUUID(), {
       expectedOwnerId: account.userId,

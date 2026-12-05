@@ -14,7 +14,7 @@ import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission,personalSubmissionEventId,SubmissionConflictError } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
 import { goalObjectiveSchema } from '@mikka/protocol/run'
-import { readEveBotGoal, recordEveGoalStart, recoverEveGoalStart } from './goal-store'
+import { eveGoalBlocksPlan, recordEveGoalStart, recoverEveGoalStart } from './goal-store'
 import { eveGoalAuth, type EveGoalAuthority } from './goal-auth'
 import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
@@ -31,7 +31,17 @@ export const eveProductContext = z.object({
   mentions:structuredMentionsSchema.optional(),
 }).strict()
 
-const ingress = new WeakMap<Request, { scope:EveScope; eventId:string; goalStart:EveGoalAuthority | null }>()
+const planDeliveryReceipt = z.object({ sessionId: z.string().min(1), deliveryId: z.string().min(1) })
+type PlanDeliveryReceipt = z.infer<typeof planDeliveryReceipt>
+const ingress = new WeakMap<Request, { scope:EveScope; eventId:string; goalStart:EveGoalAuthority | null; planMode:boolean }>()
+
+async function readPlanReceipt(tx: Parameters<typeof eveGoalBlocksPlan>[0], scope: EveScope, eventId: string, sessionId: string) {
+  const { rows: [row] } = await tx.execute<{ delivery_id: string | null }>(sql`
+    SELECT payload->>'planDeliveryId' AS delivery_id FROM coordinator_events
+    WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid
+      AND "deliveredAt" IS NOT NULL AND payload->>'planSessionId'=${sessionId}`)
+  return row?.delivery_id ? { sessionId, deliveryId: row.delivery_id } : null
+}
 export async function acceptEveMessage(scope:EveScope,message:MessageContent,context:unknown,request:Request,turnPolicy?: 'steer',
   sessionId?: string, isGoalSession?: () => Promise<boolean>) {
   const product = eveProductContext.parse(context ?? {})
@@ -89,7 +99,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     if (session?.user.id === scope.ownerId && !session.tokenWorkspaceId) humanSessionId = session.session.id
   }
   if ((product.taskCommand?.teamId || product.taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
-  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(planMode ? {planMode: true as const} : {}),...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
+  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(planMode ? {planMode: true as const, planSessionId: sessionId} : {}),...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
   const record = (executor: Parameters<typeof recordPersonalSubmission>[0]) => recordPersonalSubmission(executor, scope.ownerId, text,
     options, (_botId, ids) => validateEveChatAttachments(scope, sessionId, ids, request.signal))
   async function recordMessage() {
@@ -119,15 +129,12 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     return record(db)
   }
   async function accept(tx: Parameters<typeof recordEveGoalStart>[0]) {
+    const { eventId, duplicate } = await recordMessage()
     if (planMode && sessionId && scope.surface === 'web') {
-      const goal = await readEveBotGoal(tx, scope, sessionId)
-      if (goal?.status === 'starting' || goal?.status === 'active' || goal?.status === 'pausing') {
-        // Preserve an admitted request's receipt after the thread has moved to Goal.
-        const replay = input.submissionId && await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)
-        if (!replay) throw new ActionFailureError('threadDeliveryUnavailable')
-      }
+      const planReceipt = duplicate ? await readPlanReceipt(tx, scope, eventId, sessionId) : null
+      if (planReceipt) return { eventId, planReceipt, goalStart: null, createdTaskId: undefined }
+      if (await eveGoalBlocksPlan(tx, scope, sessionId)) throw new ActionFailureError('threadDeliveryUnavailable')
     }
-    const { eventId } = await recordMessage()
     const goalStart = objective?.success && sessionId && input.submissionId ? await recordEveGoalStart(tx, scope, {
       sessionId, operationId: input.submissionId, sourceEventId: eventId, objective: objective.data,
     }) : null
@@ -139,11 +146,12 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     })
     return { eventId, createdTaskId: created.issueId, goalStart }
   }
-  const { eventId, createdTaskId, goalStart } = await db.transaction(async tx => {
+  const { eventId, createdTaskId, goalStart, planReceipt } = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
     return withDatabaseTransaction(tx, () => accept(tx))
   })
-  ingress.set(request,{scope,eventId,goalStart})
+  if (planReceipt) return { eventId, context: [], planMode, planReceipt }
+  ingress.set(request,{scope,eventId,goalStart,planMode})
   const contextual = text === input.text ? [] : [withQuote(withBrowserNotes('',product.notes) ?? '',product.quote)]
   if (product.mentions?.length) {
     const { pool } = await import('../db')
@@ -206,14 +214,15 @@ export async function projectEventMessage(tx:{execute:(query:any)=>Promise<any>}
  * already stopped this input (a stop that reached the event first, or one that asked while it was being delivered):
  * the caller then stops the turn eve just started (decision 2026-11-22-1600).
  */
-export async function markEventAccepted(scope:EveScope,eventId:string):Promise<boolean> {
+export async function markEventAccepted(scope:EveScope,eventId:string,planReceipt?:PlanDeliveryReceipt):Promise<boolean> {
   const [{ db },{ sql },{ botChatChanged },{ coordinatorSessionChanged }] = await Promise.all([
     import('../db'),import('drizzle-orm'),import('../live/chats'),import('../live/coordinator-session'),
   ])
   return await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
     // One statement claims the event and, when it is no longer there to claim, says whether a stop took it first.
-    const row = (await tx.execute(sql`WITH claimed AS (UPDATE coordinator_events SET "deliveredAt"=now()
+    const binding = planReceipt ? sql`,payload=payload || ${JSON.stringify({ planSessionId: planReceipt.sessionId, planDeliveryId: planReceipt.deliveryId })}::jsonb` : sql``
+    const row = (await tx.execute(sql`WITH claimed AS (UPDATE coordinator_events SET "deliveredAt"=now()${binding}
       WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL
       RETURNING id,kind,"runId","issueId",payload,tier,"createdAt")
       SELECT claimed.*,(SELECT prior.payload->>'stoppedBeforeTurn' FROM coordinator_events prior
@@ -227,9 +236,13 @@ export async function markEventAccepted(scope:EveScope,eventId:string):Promise<b
     return event.payload?.stopRequested === true
   })
 }
-export async function commitEveIngress(request:Request,sessionId?:string) {
+export async function commitEveIngress(request:Request,sessionId?:string,response?:Response) {
   const accepted = ingress.get(request)
-  if (!accepted || !await markEventAccepted(accepted.scope,accepted.eventId) || !sessionId) return
+  if (!accepted) return
+  const receipt = accepted.planMode && response?.status === 202
+    ? planDeliveryReceipt.safeParse(await response.clone().json().catch(() => null)) : null
+  const planReceipt = receipt?.success && receipt.data.sessionId === sessionId ? receipt.data : undefined
+  if (!await markEventAccepted(accepted.scope,accepted.eventId,planReceipt) || !sessionId) return
   const { eveClient } = await import('./server-client')
   const session = eveClient(accepted.scope).sessions.attach(sessionId)
   if (accepted.goalStart) {
@@ -247,27 +260,34 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
   const event = (await pool.query('SELECT * FROM coordinator_events WHERE id=$1 AND "userId"=$2 AND "botId"=$3',[eventId,scope.ownerId,scope.botId])).rows[0]
   if (!event) throw new Error('notFound')
   if (goalStart && goalStart.sessionId !== session.id) throw new Error('operationBindingConflict')
+  const planMode = event.payload.planMode === true
+  if (planMode && event.payload.planSessionId && event.payload.planSessionId !== session.id) throw new Error('operationBindingConflict')
   // Claim it under the chat's lock: a stop that reached it first keeps it from ever starting a turn, and a stop that
   // comes while it is on its way finds it claimed and asks markEventAccepted to stop the turn (stop-before-turn.ts).
   const { db } = await import('../db')
   const { sql } = await import('drizzle-orm')
   // A delivered event may be sent again (its idempotency key keeps one turn); only one the person stopped is not.
-  const stopped = await db.transaction(async tx => {
+  const recorded = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
+    const { rows: [row] } = await tx.execute<{ stopped: string | null; accepted: boolean }>(sql`
+      SELECT payload->>'stoppedBeforeTurn' AS stopped,"deliveredAt" IS NOT NULL AS accepted
+      FROM coordinator_events WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)
+    if (row?.stopped === 'true') return { sessionId: session.id, deliveryId: '' }
+    if (planMode && row?.accepted) return await readPlanReceipt(tx, scope, eventId, session.id) ?? { sessionId: session.id, deliveryId: '' }
+    if (planMode && await eveGoalBlocksPlan(tx, scope, session.id)) throw new ActionFailureError('threadDeliveryUnavailable')
     await tx.execute(sql`UPDATE coordinator_events SET "wakeLeaseUntil"=now()+interval '2 minutes'
       WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL`)
-    const row = (await tx.execute(sql`SELECT payload->>'stoppedBeforeTurn' AS stopped FROM coordinator_events WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)).rows[0] as { stopped: string | null } | undefined
-    return row?.stopped === 'true'
+    return null
   })
-  if (stopped) return { sessionId: session.id, deliveryId: '' }
+  if (recorded) return recorded
   const { eventPrompt } = await import('../coordinator/context')
   const context = scheduledTaskContext(event)
   const delivery = await session.send(eventPrompt(event),{
-    auth:goalStart ? eveGoalAuth(scope, goalStart.authority) : eveEventAuth(scope, event.id, event.payload.planMode === true),
+    auth:goalStart ? eveGoalAuth(scope, goalStart.authority) : eveEventAuth(scope, event.id, planMode),
     ...(context.length ? { context } : {}),
-    idempotencyKey:goalStart?.authority.operationId ?? 'mikka-event:'+event.id,turnPolicy:'queue',
+    idempotencyKey:goalStart?.authority.operationId ?? (planMode ? z.uuid().safeParse(event.payload.submissionId).data : undefined) ?? 'mikka-event:'+event.id,turnPolicy:'queue',
   })
-  if (await markEventAccepted(scope,eventId)) {
+  if (await markEventAccepted(scope,eventId,planMode ? delivery : undefined)) {
     if (goalStart) {
       const { stopEveBotGoals } = await import('./goal-store')
       const turnId = await stopEveBotGoals(scope, session.id, goalStart.authority)
