@@ -11,6 +11,7 @@ import * as harnessProtocol from '@mikka/protocol/harness'
 import * as policySnapshotProtocol from '@mikka/protocol/policy-snapshot'
 import * as repositoryProtocol from '@mikka/protocol/repository'
 import * as runProtocol from '@mikka/protocol/run'
+import * as slashCommandsProtocol from '@mikka/protocol/slash-commands'
 import * as subscriptionProtocol from '@mikka/protocol/subscription'
 import * as taskSecretsProtocol from '@mikka/protocol/task-secrets'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
@@ -91,6 +92,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@mikka/protocol/daemon':daemonProtocol,
     '@mikka/protocol/repository':repositoryProtocol,
     '@mikka/protocol/run':runProtocol,
+    '@mikka/protocol/slash-commands':slashCommandsProtocol,
     '@mikka/protocol/subscription':subscriptionProtocol,
     '@mikka/protocol/task-secrets':taskSecretsProtocol,
     '@mikka/protocol/policy-snapshot':policySnapshotProtocol,
@@ -142,6 +144,10 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/app-tools-server':{runAppToolkits:async()=>[]},
     '@/lib/run-leases':{failRunForDaemonUpgrade:async()=>{throw Error('The fixture advertises its supported claim protocol')},failQueuedSubscriptionRuntime:async()=>{throw Error('A benchmark without subscriptions must not fail a subscription runtime')}},'@/lib/daemon-release':{daemonTooOld:()=>false},'@/lib/run-retry':{},
     '@/lib/thread-continuation':{continuationFollowUp:()=>null},
+    '@/lib/thread-goal-device':{
+      acceptsClaudeGoal:()=>assert.fail('Benchmark claims in this fixture do not use Claude Goal'),
+      matchesClaudeGoalModel:()=>assert.fail('Benchmark claims in this fixture do not use Claude Goal'),
+    },
     '@/lib/run-completion-effects':{afterRunEnded:async()=>{calls.push('runEnded');return 0}},
     '@/lib/factory/profile-admission':{AgentProfileAdmissionError:class extends Error {},refreshProfileQuota:async()=>{}},
     '@/lib/factory/profile-native-session':{profileNativeSessionMatches:(before:{agentProfile?:unknown}|null|undefined,after:{agentProfile?:unknown}|null|undefined)=>{
