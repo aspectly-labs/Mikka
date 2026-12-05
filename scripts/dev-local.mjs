@@ -36,7 +36,7 @@ const daemonUser = process.getuid?.() === 0 ? process.env.MIKKA_DEV_DAEMON_USER 
 const children = []
 const closers = []
 // Keep local API/fixture traffic on loopback, preserving inherited exclusions.
-const childEnv = { ...stripInheritedObjectStorage(process.env), NODE_USE_ENV_PROXY: '1', NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(',') }
+const childEnv = { ...stripInheritedObjectStorage(process.env), MIKKA_DEV_SKIP_ENV_FILES: '1', NODE_USE_ENV_PROXY: '1', NO_PROXY: [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(',') }
 const log = message => console.log(`dev:local ${message}`)
 let stopping = false
 const stop = (exitCode = 0) => {
