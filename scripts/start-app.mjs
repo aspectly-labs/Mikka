@@ -84,7 +84,7 @@ export async function startApp({ root = process.cwd(), args = process.argv.slice
     const { MVP_ORIGIN } = await import('../tests/mvp/isolated-env.mjs')
     const origin = new URL(MVP_ORIGIN)
     if (options.hostname !== origin.hostname || options.port !== Number(origin.port)) fail('APP_NIGHTLY_AUTHORITY_MISMATCH')
-    const { HOSTED_API_HEADERS } = await import('../packages/protocol/src/version.ts')
+    const { HOSTED_API_HEADERS } = await import('@mikka/protocol/version')
     versionHeaders = HOSTED_API_HEADERS
   }
   if (env.MIKKA_FIXTURE) {

@@ -539,6 +539,9 @@ importers:
       '@mikka/eve-cloudflare-world':
         specifier: workspace:*
         version: link:../../packages/eve-cloudflare-world
+      '@mikka/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@workflow/world-postgres':
         specifier: 5.4.1
         version: 5.4.1(patch_hash=bb769f6de99c7a9bef428611c55f1cb7748d928b5680cd38770abc7283bd6d56)(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.7)(sql.js@1.16.0)(typescript@6.0.3)

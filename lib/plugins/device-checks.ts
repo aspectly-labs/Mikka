@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { mcpDeviceCheckCommandSchema, mcpDeviceCheckReceiptSchema, scrubMcpCheckTools, type McpDeviceCheckCommand } from '../../packages/protocol/src/mcp-check'
+import { mcpDeviceCheckCommandSchema, mcpDeviceCheckReceiptSchema, scrubMcpCheckTools, type McpDeviceCheckCommand } from '@mikka/protocol/mcp-check'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 import { PluginError } from './contracts'
