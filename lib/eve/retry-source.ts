@@ -1,4 +1,6 @@
 import {z} from 'zod'
+import { and, desc, eq, exists, sql } from 'drizzle-orm'
+import { coordinatorEvents, coordinatorMessages } from '../db/schema'
 import type {EveScope} from './scope'
 
 export interface EveRetrySource {position:number;id:string;payload:Record<string,unknown>;taskRequestSourceEventId:string}
@@ -6,21 +8,30 @@ export interface EveRetrySource {position:number;id:string;payload:Record<string
 /** A failed native session can be replaced before the owner retries. Only the
  * latest user message in this Bot may supply that previous turn. */
 export async function latestEveRetryPosition(scope:EveScope) {
-  const {pool}=await import('../db')
-  const {rows:[row]} = await pool.query<{position:number; session_id:string; turn_id:string}>(`
-    SELECT m.position,t.session_id,t.turn_id
-    FROM (
-      SELECT position,message FROM coordinator_messages
-      WHERE "userId"=$1 AND "botId"=$2 AND message->>'role'='user' AND NOT message ? 'mikkaSuperseded'
-      ORDER BY position DESC LIMIT 1
-    ) m
-    JOIN coordinator_events e ON e.id::text=m.message#>>'{mikkaUserEvent,id}' AND e."userId"=$1 AND e."botId"=$2 AND e.kind='user_message'
-    JOIN eve_turn_sources t ON t.source_event_id=e.id
-    JOIN eve_sessions s ON s.session_id=t.session_id AND s.owner_id=$1 AND s.bot_id=$2 AND s.workspace_id=$3 AND s.surface=$4
-    JOIN coordinator_messages a ON a."userId"=$1 AND a."botId"=$2 AND a.message->>'role'='assistant'
-      AND a.message->>'mikkaStreamId'='eve:'||t.session_id||':'||t.turn_id AND a.message ? 'mikkaFailure'
-    WHERE m.message ? 'mikkaFailure' AND NOT m.message ? 'mikkaRetried'
-    ORDER BY a.position DESC LIMIT 1`, [scope.ownerId,scope.botId,scope.workspaceId,scope.surface])
+  const { db } = await import('../db')
+  const mine = and(eq(coordinatorMessages.userId, scope.ownerId), eq(coordinatorMessages.botId, scope.botId))
+  const latest = db.select({ position: coordinatorMessages.position, message: coordinatorMessages.message })
+    .from(coordinatorMessages)
+    .where(and(mine, sql`${coordinatorMessages.message}->>'role' = 'user'`, sql`NOT ${coordinatorMessages.message} ? 'mikkaSuperseded'`))
+    .orderBy(desc(coordinatorMessages.position)).limit(1).as('latest_user_message')
+  const sessionId = sql<string>`retry_turn.session_id`
+  const turnId = sql<string>`retry_turn.turn_id`
+  const failedReply = db.select({ id: coordinatorMessages.id }).from(coordinatorMessages).where(and(
+    mine,
+    sql`${coordinatorMessages.message}->>'role' = 'assistant'`,
+    sql`${coordinatorMessages.message}->>'mikkaStreamId' = 'eve:' || ${sessionId} || ':' || ${turnId}`,
+    sql`${coordinatorMessages.message} ? 'mikkaFailure'`,
+  ))
+  const [row] = await db.select({ position: latest.position, sessionId, turnId }).from(latest)
+    .innerJoin(coordinatorEvents, and(
+      eq(coordinatorEvents.userId, scope.ownerId), eq(coordinatorEvents.botId, scope.botId), eq(coordinatorEvents.kind, 'user_message'),
+      sql`${coordinatorEvents.id}::text = ${latest.message}#>>'{mikkaUserEvent,id}'`,
+    ))
+    .innerJoin(sql`eve_turn_sources AS retry_turn`, sql`retry_turn.source_event_id = ${coordinatorEvents.id}`)
+    .innerJoin(sql`eve_sessions AS retry_session`, sql`retry_session.session_id = ${sessionId}
+      AND retry_session.owner_id = ${scope.ownerId} AND retry_session.bot_id = ${scope.botId}
+      AND retry_session.workspace_id = ${scope.workspaceId} AND retry_session.surface = ${scope.surface}`)
+    .where(and(sql`${latest.message} ? 'mikkaFailure'`, sql`NOT ${latest.message} ? 'mikkaRetried'`, exists(failedReply)))
   return row
 }
 
