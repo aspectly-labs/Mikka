@@ -5,6 +5,15 @@ import { createSecretMasker, withCredentialMasking } from './secrets/mask'
 import { maskStreamedChunks } from './secrets/stream-mask'
 import { officialUiSkip } from '../scripts/official-ui-requirement.mjs'
 
+test('a stored answer carries its own question through a fresh transcript', async () => {
+  const accepted = { id: 'accepted', author: 'Alex', mine: true, text: 'Use the wider panel.', at: new Date(1000) }
+  const answer = { id: 'accepted-question', question: 'Which default panel width should we use?' }
+  const items = await threadItems([], [{ ...accepted, answer }, { ...accepted, id: 'ordinary', at: new Date(2000) }])
+  assert.deepEqual(items.filter(item => item.kind === 'person').map(item => [item.id, item.answer]), [
+    ['accepted', answer], ['ordinary', undefined],
+  ])
+})
+
 async function resultStep(output: unknown, toolDurationMs?: unknown) {
   const [item] = await threadItems([
     { chunk: { type: 'tool-input-available', toolCallId: 'cmd', toolName: 'bash', input: { command: 'pnpm test' } }, at: '2026-11-08T00:00:00Z' },

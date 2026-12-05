@@ -49,7 +49,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { ISSUE_THREAD_LIMIT, canReadThread, isThreadRun, projectIssueThreads, threadQuestionRunId, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { readThreadQuestionState, type ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
-import { runIsActive } from '@/lib/issue-run-conversation'
+import { runIsActive, type ThreadQuestionAnswer } from '@/lib/issue-run-conversation'
 import { issueThreadListText } from '@/lib/issue-thread-list-projection'
 import { listIssueRunChains, readRunChain, readRunChainCheckpoint } from '@/lib/run-chain'
 import type { HarnessInfo } from '@mikka/protocol/harness'
@@ -400,7 +400,7 @@ export interface IssueThreadDetail {
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
   chunks: { chunk: Record<string, unknown>; at: Date }[]
-  messages: { id: string; sourceRunId?:string|null; editable?:boolean; submissionId?: string; systemEvent?: SystemEventData; text: string; at: Date; author: string; image: string | null; mine: boolean }[]
+  messages: { id: string; sourceRunId?:string|null; editable?:boolean; submissionId?: string; systemEvent?: SystemEventData; text: string; at: Date; author: string; image: string | null; mine: boolean; answer?: ThreadQuestionAnswer }[]
   /** Where `chunks` ends; passed back, the next read returns only later chunks. */
   chunkCursor: ThreadChunkCursor | null
   /** `chunks` holds only the chunks after the cursor that was passed: append them to the ones held. */
@@ -552,21 +552,37 @@ async function readThreadComposerModel(runId: string) {
 async function readThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids?: string[]): Promise<IssueThreadDetail['messages']> {
   if (ids && !ids.length) return []
   const { systemEventDataSchema } = await import('@mikka/protocol/slash-commands')
+  // The answer and its history message are written at the same transaction
+  // time. An older message with a colliding ID did not record this answer.
+  const answer = viewerId === ownerUserId ? sql<ThreadQuestionAnswer | null>`(
+    SELECT json_build_object('id', q.id, 'question', q.question)
+    FROM factory_questions q
+    JOIN agent_runs origin ON origin.id=q."originRunId" AND origin."issueId"=q."issueId" AND origin."userId"=q."userId"
+    JOIN factory_tasks task ON task.id=q."taskId" AND task."issueId"=q."issueId"
+      AND task."userId"=q."userId" AND task."workspaceId"=origin."workspaceId"
+    WHERE q."answerId"=${runMessages.id} AND q."originRunId"=${runMessages.runId}
+      AND q."userId"=${runMessages.userId} AND q."userId"=${viewerId}
+      AND q."answeredAt"=${runMessages.createdAt} AND q."answeredAt"=${runMessages.deliveredAt}
+      AND q."continuationRunId" IS NOT NULL AND q.answer#>>'{input,text}'=${runMessages.text}
+      AND q."answerSource" IN ('human','human_event')
+  )` : sql<null>`NULL`
   const messages = await db.select({ id: runMessages.id, sourceRunId:runMessages.runId, editable:sql<boolean>`${runMessages.origin}='owner' AND ${runMessages.deliveredAt} IS NOT NULL AND failure IS NULL`,
       submissionId: sql<string | null>`${coordinatorEvents.payload}#>>'{threadSubmission,requestId}'`,
       systemEvent: sql<unknown>`${coordinatorEvents.payload}->'threadSystemEvent'`,
-      text: runMessages.text, at: runMessages.createdAt, userId: runMessages.userId, name: users.name, email: users.email, image: users.image })
+      answer, text: runMessages.text, at: runMessages.createdAt, userId: runMessages.userId, name: users.name, email: users.email, image: users.image })
       .from(runMessages).leftJoin(users, eq(users.id, runMessages.userId))
       .leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id), eq(coordinatorEvents.userId, runMessages.userId),
         inArray(coordinatorEvents.kind, ['user_message', 'thread_system_event'])))
       .where(ids ? and(inArray(runMessages.runId, runIds), inArray(runMessages.id, ids)) : inArray(runMessages.runId, runIds))
       .orderBy(asc(runMessages.createdAt), asc(runMessages.id))
+  const masker = messages.some(message => message.answer) ? (await import('@/lib/factory/note-mask')).maskFactoryNote : undefined
   const mapped = messages.map(message => {
     const parsedEvent = message.systemEvent ? systemEventDataSchema.safeParse(message.systemEvent) : null
     return {
-      id: message.id, sourceRunId: message.sourceRunId, editable: message.editable && message.userId === viewerId,
+      id: message.id, sourceRunId: message.sourceRunId, editable: !message.answer && message.editable && message.userId === viewerId,
       ...(message.submissionId && message.userId === viewerId ? { submissionId: message.submissionId } : {}),
       ...(parsedEvent?.success ? { systemEvent: parsedEvent.data } : {}),
+      ...(message.answer && masker ? { answer: { id: message.answer.id, question: masker(message.answer.question) } } : {}),
       text: message.text, at: message.at,
       author: message.name || message.email || '', image: message.image ?? null, mine: message.userId === viewerId,
     }
