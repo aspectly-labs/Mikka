@@ -1,3 +1,4 @@
+import { writeJsonAtomic } from "./fs-util"
 import type { DeviceRepo } from "./server-link"
 
 /** Persisted in `device.json` (mode 0600). */
@@ -59,5 +60,15 @@ export function loadDeviceStatusFile(raw: unknown): DeviceStatusFile {
     ...(typeof input.deviceId === "string" ? { deviceId: input.deviceId } : {}),
     ...(typeof input.workspaceId === "string" ? { workspaceId: input.workspaceId } : {}),
     signedIn: input.signedIn === true,
+  }
+}
+
+/** Writes the derived non-secret snapshot without letting it break device state. */
+export function writeDeviceStatusSnapshot(file: string, device: DeviceFile): boolean {
+  try {
+    writeJsonAtomic(file, deviceStatusFile(device))
+    return true
+  } catch {
+    return false
   }
 }
