@@ -1,6 +1,6 @@
 import 'server-only'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { AuthContext } from 'better-auth'
 import { decryptOAuthToken, setTokenUtil } from 'better-auth/oauth2'
 import { db } from '@/lib/db'
@@ -55,6 +55,7 @@ export async function startGitHubConnect(userId: string) {
   url.search = new URLSearchParams({ client_id: clientId, redirect_uri: callbackURL(), state, allow_signup: 'false' }).toString()
   return {
     url: url.toString(),
+    state,
     cookie: { name: GITHUB_CONNECT_COOKIE, value: `${state}.${userId}`, options: { httpOnly: true, sameSite: 'lax' as const, secure: callbackURL().startsWith('https:'), path: GITHUB_CALLBACK_PATH, maxAge: STATE_TTL_SECONDS } },
   }
 }
@@ -145,8 +146,12 @@ export async function githubConnection(userId: string): Promise<GitHubConnection
   return row ?? null
 }
 
-export async function disconnectGitHub(userId: string) {
-  await db.delete(githubConnections).where(eq(githubConnections.userId, userId))
+export async function disconnectGitHub(userId: string, expectedGithubAccountId?: string) {
+  const deleted = await db.delete(githubConnections).where(and(
+    eq(githubConnections.userId, userId),
+    expectedGithubAccountId === undefined ? undefined : eq(githubConnections.githubAccountId, expectedGithubAccountId),
+  )).returning({ userId: githubConnections.userId })
+  return deleted.length > 0
 }
 
 /**

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { uiExists, unverifiable } from './official-ui-tree.mjs'
 import test from 'node:test'
 import { auditNavigation, auditRepository, navigationAllowlist, navigationModules, staleAllowances } from './navigation-policy.mjs'
@@ -7,6 +11,37 @@ const rules = (source, file = 'components/example.tsx') => auditNavigation(file,
 
 test('nothing in the app writes history or builds a workspace address outside the navigation modules', () => {
   assert.deepEqual(auditRepository().map(d => `${d.file}:${d.line}:${d.column} ${d.rule}`), [])
+})
+
+test('the repository audit checks real renderer directories after the layer split', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'mikka-navigation-policy-'))
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: fixture })
+    for (const [file, contents] of Object.entries({
+      'core/renderer/start-page.tsx': 'window.history.pushState(null, "", url)',
+      'features/threads/new-entry.tsx': 'router.push("/settings")',
+      'routes/tasks.tsx': 'const href = `/?issue=${id}`',
+      'shared/navigate.test.harness.tsx': 'window.history.pushState(null, "", url)',
+      'ui/thread-link.tsx': 'goTo({ mainThread: id })',
+    })) {
+      const location = join(fixture, '.hosted-ui', file)
+      mkdirSync(dirname(location), { recursive: true })
+      writeFileSync(location, contents)
+    }
+    const module = new URL('./navigation-policy.mjs', import.meta.url).href
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { auditRepository } from ${JSON.stringify(module)}
+      const findings = auditRepository().map(({ file, rule }) => [file, rule]).sort()
+      console.log(JSON.stringify(findings))
+    `], { cwd: fixture, encoding: 'utf8' })
+    assert.deepEqual(JSON.parse(output), [
+      ['core/renderer/start-page.tsx', 'navigation/history'],
+      ['features/threads/new-entry.tsx', 'navigation/router'],
+      ['routes/tasks.tsx', 'navigation/address'],
+    ])
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
 })
 
 test('every allowance exists, says why, and is no larger than the file needs', () => {

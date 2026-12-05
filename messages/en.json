@@ -548,6 +548,25 @@
       "mobileThreadsHeading": "Thread mobility",
       "addRepositoryButton": "Add repository",
       "repoKeyLabel": "Repository",
+      "localDaemonLabel": "This computer",
+      "daemonCredentialLabel": "Daemon credential",
+      "serverLinkLabel": "Server link",
+      "servingLabel": "Serving",
+      "credentialPresent": "Present",
+      "credentialMissing": "Missing",
+      "servingCurrent": "This workspace",
+      "servingOther": "Another workspace",
+      "servingNone": "None",
+      "localDaemonStatus": {
+        "online": "Online",
+        "connecting": "Connecting",
+        "offline": "Offline"
+      },
+      "serverLinkStatus": {
+        "online": "Online",
+        "offline": "Offline",
+        "unregistered": "Not registered"
+      },
       "tokenLabel": "Credential",
       "mobileThreadsDescription": "Control how a thread's working directory moves between devices and the cloud.",
       "accessHeading": "Access",
@@ -578,7 +597,35 @@
       "copyFilesPlaceholder": ".env.local\n.npmrc",
       "worktreeIncludeHint": "Repo-root .worktreeinclude is auto-detected",
       "setupCommandLabel": "Worktree setup command",
-      "setupCommandPlaceholder": "pnpm install --frozen-lockfile"
+      "setupCommandPlaceholder": "pnpm install --frozen-lockfile",
+      "openInEditor": "Open",
+      "openInTerminal": "Terminal",
+      "revealInFiles": "Files",
+      "chooseFolder": "Choose folder",
+      "pickedPathNotRepo": "The chosen folder is not in a git repository.",
+      "pickLocalPathFailed": "Could not choose a folder.",
+      "repoActionError": {
+        "invalid_input": "Action unavailable.",
+        "invalid_path": "The local path does not exist.",
+        "not_a_repo": "This directory is not a git repository.",
+        "unavailable": "No matching application is available on this computer.",
+        "failed": "Could not open this repository."
+      },
+      "agentHistoryHeading": "Agent history",
+      "agentHistoryDescription": "Import local sessions",
+      "agentHistoryRefresh": "Refresh",
+      "agentHistoryEmpty": "No local history",
+      "agentHistoryMessages": "{count} messages",
+      "agentHistoryImport": "Import",
+      "agentHistoryImported": "History imported",
+      "agentHistoryAlreadyImported": "Already imported",
+      "agentHistoryScanError": "Could not scan history",
+      "agentHistoryImportError": "Could not import history",
+      "agentHistoryReadError": {
+        "invalid_input": "Invalid history item",
+        "not_found": "History not found",
+        "unreadable": "Could not read history"
+      }
     },
     "integrations": {
       "githubAppCreate": "Create GitHub App",
@@ -591,6 +638,8 @@
       "madeDefault": "{account} is now the default",
       "githubLinkFailed": "GitHub authorization did not finish. The account is not linked.",
       "githubDisconnectFailed": "Could not disconnect GitHub.",
+      "githubDisconnectConsequence": "Any access from GitHub sign-in stays available.",
+      "githubPersonalDisconnected": "Personal GitHub connection removed.",
       "slack": "Slack",
       "toolsHeading": "Tools",
       "githubNotConfigured": "Not set up",
@@ -721,6 +770,7 @@
       "link": "Link my Slack account",
       "unlink": "Unlink my account",
       "failed": "Slack authorization did not finish. Use the same Mikka account and try again.",
+      "cancelled": "Slack authorization cancelled",
       "disable": "Disable",
       "toggle": "{action} #{channel}",
       "readFailed": "Could not load the Slack connection.",
@@ -1620,7 +1670,8 @@
       "scopeGlobal": "Global",
       "scopeWorkspace": "Workspace",
       "fixedHeading": "Built-in shortcuts",
-      "resetDescription": "{count, plural, one {# custom shortcut returns to its default keys.} other {# custom shortcuts return to their default keys.}}"
+      "resetDescription": "{count, plural, one {# custom shortcut returns to its default keys.} other {# custom shortcuts return to their default keys.}}",
+      "resetUnconfirmed": "Restore not confirmed"
     },
     "threadTitles": {
       "triggers": "Regenerate the title when",
@@ -2388,7 +2439,7 @@
       "loading": "Checking…",
       "notConnected": "Not connected",
       "openTelegram": "Open Telegram",
-      "disconnectConfirm": "Disconnect Telegram and delete this chat's unconfirmed draft?",
+      "disconnectConfirm": "Unconfirmed task drafts from Telegram will be deleted.",
       "notConfigured": "Not set up",
       "connected": "Connected",
       "linkTitle": "Finish linking"
@@ -2588,6 +2639,9 @@
       "lazyRepositories": "Cloned on demand",
       "lazyRepositoriesEmpty": "Cloned when a thread needs one",
       "scopeLabel": "Who can use it",
+      "scopeChangeUnconfirmed": "Sharing change not confirmed",
+      "scopeAccessNeedsRefresh": "Sharing changed. Check access again.",
+      "scopeCheckAgain": "Check again",
       "pendingTag": "Coming soon"
     },
     "workspaceUnavailable": "Couldn't load the workspace. Refresh and try again.",
@@ -2632,6 +2686,7 @@
       "autoApproveHint": "Write high-confidence facts directly.",
       "statusRemembered": "Remembered",
       "addError": "Failed to add memory. Your draft was kept.",
+      "addUnconfirmed": "Save unconfirmed",
       "shareToWorkspace": "Share memory to workspace",
       "deleteFactNamed": "Delete {subject}",
       "manageFacts": "Manage remembered facts",
@@ -2725,7 +2780,9 @@
       "actions": "Actions for {name}",
       "moveUp": "Move up",
       "namePlaceholder": "e.g. In review",
-      "mergeLabel": "Merge label"
+      "mergeLabel": "Merge label",
+      "deleteDefaultBlocked": "Set another state in this category as default",
+      "mergeLabelBlocked": "Add another label to merge"
     },
     "subscriptions": {
       "enabled": "On",
@@ -4769,6 +4826,7 @@
     "authRequired": "Sign in required",
     "issueTitleInvalid": "Please check the new task title.",
     "workspaceAccessDenied": "You do not have permission to manage this workspace, or your membership is suspended.",
+    "workspaceTaskLabelsAccessDenied": "You don’t have permission to view these labels.",
     "billingCheckoutPending": "A previous checkout is still being reconciled. Return to billing shortly to continue the same purchase.",
     "tokenNotFound": "This token does not exist or was already revoked.",
     "inboxInvalid": "Check the inbox request and choose a future time.",
@@ -6503,6 +6561,7 @@
         "interval": "Every"
       },
       "effortDefault": "Model default",
+      "eventTriggerLimit": "Up to {count} event triggers per automation",
       "missing": {
         "title": "Add a name",
         "interval": "The interval must be between 1 minute and 1 year",
@@ -6691,6 +6750,7 @@
       "create": "Create",
       "takeOver": "Take over",
       "postAsRunner": "Post as the person it runs as",
+      "postAsRunnerOnly": "Only the person it runs as can turn this on.",
       "lateness": "Run up to",
       "misfireCatchUp": "Run it once",
       "autoPaused": "Paused automatically: {reason}",
@@ -9253,6 +9313,7 @@
     "moveFailed": "Could not move the task. Please try again.",
     "savingProperties": "Saving task properties…",
     "openTask": "Open task: {title}",
+    "readOnlyTask": "Read-only task",
     "creator": "Created by: {name}",
     "task": "Task"
   },
@@ -9591,6 +9652,10 @@
       "reload": "Reload",
       "confirmAction": "Restore description",
       "restoreFailed": "Could not restore the description.",
+      "restoreUnconfirmed": "Description restore unconfirmed",
+      "checkRestore": "Check again",
+      "checkingRestore": "Checking history",
+      "restoreChecked": "Current description checked",
       "highlight": "Highlight changes",
       "nextChange": "Next change",
       "noChanges": "No description changes",
@@ -9697,6 +9762,13 @@
     "breadcrumbBoard": "Board",
     "unavailableDescription": "The task may have been deleted, or you do not have access.",
     "propertiesHeading": "Properties",
+    "environment": {
+      "unavailable": "Unavailable",
+      "bindingReadFailed": "Couldn’t read the task environment",
+      "optionsReadFailed": "Couldn’t read the environment list",
+      "retryBinding": "Retry task environment",
+      "retryOptions": "Retry environment list"
+    },
     "nextTask": "Next task",
     "unavailableTitle": "Task unavailable",
     "copySuccess": "Copied to clipboard",
@@ -11488,6 +11560,8 @@
     "viewAll": "View all",
     "title": "Threads",
     "writeError": "Couldn’t save the read status. Try again.",
+    "writeUnconfirmed": "Read status change unconfirmed.",
+    "checkAgain": "Check again",
     "working": "Working",
     "idle": "Idle",
     "archiveIdle": "Automatically archive idle threads",
@@ -11811,7 +11885,10 @@
       "afterTurn": "Sends after this turn",
       "whenContinued": "Sends when the thread continues",
       "sendNow": "Send now",
-      "delete": "Delete"
+      "delete": "Delete",
+      "deleteTitle": "Delete queued message?",
+      "returnToComposer": "Return to composer",
+      "recoveredMessage": "Recovered queued message"
     },
     "paused": {
       "label": "Paused on usage limit",
@@ -11831,6 +11908,8 @@
     "skills": "Skills",
     "pasted": "Pasted text · {lines, plural, =1 {1 line} other {# lines}}",
     "pastedFile": "Pasted text",
+    "pastedReadFailed": "Could not read",
+    "pastedUnavailable": "Unavailable",
     "expand": "Show pasted text",
     "removePasted": "Remove pasted text",
     "remove": "Remove {name}",
@@ -12330,6 +12409,7 @@
       "compact": "Compact context",
       "clear": "Clear history",
       "review": "Review code changes",
+      "plan": "Plan the work",
       "init": "Update AGENTS.md",
       "schedules": "Manage automations",
       "memory": "Inspect or update memory",

@@ -9,9 +9,24 @@ export const eveScopeSchema = z.object({
 })
 export type EveScope = z.infer<typeof eveScopeSchema>
 
+// Eve uses issuer to decide which deliveries can share a turn. Keep each
+// Plan request separate while retaining the authenticated Mikka owner.
+export function evePlanIssuer(sourceEventId: string) {
+  return `urn:mikka:bot:plan:${sourceEventId}`
+}
+
 export function scopeAuth(scope: EveScope): AuthResult {
   return { authenticator: 'mikka', principalType: 'user', principalId: scope.ownerId,
     attributes: { botId: scope.botId, workspaceId: scope.workspaceId, surface: scope.surface } }
+}
+
+export function eveEventAuth(scope: EveScope, sourceEventId: string, planMode = false): AuthResult {
+  const auth = scopeAuth(scope)
+  return {
+    ...auth,
+    ...(planMode ? { issuer: evePlanIssuer(sourceEventId) } : {}),
+    attributes: { ...auth.attributes, sourceEventId },
+  }
 }
 
 export function scopeFromAuth(auth: AuthResult | null | undefined): EveScope {

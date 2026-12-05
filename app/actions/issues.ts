@@ -20,7 +20,7 @@ import type { ThreadRecord } from '@/lib/rich-text/comments-model'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { issueTeamScope } from '@/lib/issue-team-access'
 import { db } from '@/lib/db'
-import { agentRuns, agents, issues, issueDocuments, issueVersions, issueMembers, users } from '@/lib/db/schema'
+import { agents, issues, issueDocuments, issueVersions, issueMembers, users } from '@/lib/db/schema'
 import { requireIssueAccess, requireIssueAccessWithoutBody, requireUser } from '@/lib/issue-access'
 import { checklistView, issueAttrsContent, issueChecklistChecked, issueChecklistTotal } from '@/lib/issue-summary-columns'
 import { ISSUE_PRIORITY_CODES, ISSUE_STATUS_CODES, type IssueStatus } from '@/lib/issue-meta'
@@ -44,7 +44,7 @@ import { issueStatusEvent } from '@/lib/coordinator-events'
 import { changeIssueScopeLocally, previewPersonalScope } from '@/lib/issue-scope-store'
 import { TASK_SCOPES } from '@/lib/task-identifier'
 import { ISSUE_ACTIVITY_PAGE_SIZE, taskActivityVersions } from '@/lib/task-activity-versions'
-import { enrichActivityActors } from '@/lib/activity-actor-server'
+import { enrichActivityActors, issueVersionActor } from '@/lib/activity-actor-server'
 import { actingContext, activityActor } from '@/lib/activity-actor'
 import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { queryVersion, queryVersionFromRowSignatures, queryVersions } from '@/lib/db/query-version'
@@ -220,8 +220,11 @@ async function readIssueSnapshot(workspaceId?: string, known?: string, previous?
   }
   const candidateSelect = {
     id: issues.id, ownerId: issues.userId, issuedIdentifier: issues.issuedIdentifier, ownerName: users.name, ownerImage: users.image,
-    title: issues.title, content: issueAttrsContent.as('content'), checklistTotal: issueChecklistTotal.as('checklistTotal'),
+    // The list decodes only attrs. Its metadata projection can omit the document type.
+    title: issues.title, content: sql<JSONContent>`${issueAttrsContent} - 'type'`.as('content'), checklistTotal: issueChecklistTotal.as('checklistTotal'),
     checklistChecked: issueChecklistChecked.as('checklistChecked'), status: issues.status, stateId: listStateId.as('stateId'),
+    canSteer: resourceAccessPredicate(userId, issues.workspaceId, 'task', issues.id, 'canSteer').as('canSteer'),
+    canDelete: sql<boolean>`(${issues.userId} = ${userId} and ${resourceAccessPredicate(userId, issues.workspaceId, 'task', issues.id, 'canManageAccess')})`.as('canDelete'),
     priority: issues.priority, scope: issues.scope, revision: issues.revision, createdAt: issues.createdAt, updatedAt: issues.updatedAt,
   }
   const notDeleted = sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`
@@ -415,17 +418,7 @@ async function persistIssue(input: SaveIssueInput, block?: BlockFlag, state?: Ch
         if (changed) await recordCoordinatorEvent(tx, changed)
         if (!issue) return { error: 'issueStale' }
         reviewTaskChanged(tx, latest, issue)
-        const actor = activityActor(userId)
-        if (actor.sourceRunId) {
-          // Provenance is server supplied, but check the immutable run/task/tenant/agent
-          // association again inside the same transaction as the history write.
-          if (actor.actorType !== 'agent' || !actor.actorId) throw new ActionFailureError('workspaceAccessDenied')
-          const [source] = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(
-            eq(agentRuns.id, actor.sourceRunId), eq(agentRuns.userId, userId), eq(agentRuns.issueId, id),
-            eq(agentRuns.workspaceId, context.workspace.id), eq(agentRuns.agentId, actor.actorId),
-          )).limit(1)
-          if (!source) throw new ActionFailureError('workspaceAccessDenied')
-        }
+        const actor = await issueVersionActor(tx, userId, id, context.workspace.id)
         await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: id, userId: ownerId, revision: issue.revision, title: issue.title, content: issue.content, status: issue.status, priority: issue.priority, ...actor })
         // A saved (or restored) description keeps the inline files it names; comments' files are the document's to track.
         await syncTaskInlineFileReferences(tx, id, referencedTaskFileIds(issue.content as JSONContent, []), { onlyAdd: true })

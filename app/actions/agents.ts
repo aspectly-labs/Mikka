@@ -1,9 +1,11 @@
 'use server'
 
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { desktopHumanSessionId } from '@/lib/desktop-rpc/session'
+import { RpcConflictError } from '@/lib/desktop-rpc/conflict'
 import { deploymentSwitch } from '@/lib/deployment-switches'
 import { withFreshSession } from '@/lib/fresh-session'
 
@@ -1554,8 +1556,15 @@ export async function getThreadGitHistory(issueId: string | null, runId: string,
     if (!scope) return null
     const { listRunGitHistory } = await import('@/lib/coding-workspace/git/service')
     const { workspacePool } = await import('@/lib/workspace-db')
-    return (await listRunGitHistory({ database: pool, membership: workspacePool }, scope.actor, scope.runId, scope.repoId,
-      { ...(input?.cursor ? { cursor: input.cursor } : {}), limit: input?.limit ?? 20 })).value
+    try {
+      return (await listRunGitHistory({ database: pool, membership: workspacePool }, scope.actor, scope.runId, scope.repoId,
+        { ...(input?.cursor ? { cursor: input.cursor } : {}), limit: input?.limit ?? 20 })).value
+    } catch (error) {
+      if (input?.cursor && error instanceof CodingWorkspaceError && error.code === 'workspace_version_conflict') {
+        throw new RpcConflictError(error.code, error)
+      }
+      throw error
+    }
   })
 }
 

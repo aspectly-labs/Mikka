@@ -15,7 +15,7 @@ import type { EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { currentMonth, monthBounds, monthDays, usageMonth } from '@/lib/usage/month'
 import { readBillingAccount, billingPortalUrl, planCheckoutUrl } from './service'
 import { readCreditBillingAccount } from './history'
-import { readResourceBudgets } from './resource-budgets'
+import { readBillingResourceTargets, readResourceBudgets } from './resource-budgets'
 import { setWorkspaceBudget } from './budget-service'
 import { saveAutoRechargePolicy } from './auto-recharge'
 import { saveOveragePolicy } from './overage'
@@ -142,8 +142,7 @@ export async function billingManagementView(actorId: string, target: BillingScop
           group by 1 order by "costMicroUsd" desc, model`, [...usageParams, usageMemberId, BYOK_WEB_SEARCH_USAGE_LABEL])
         : null,
     ])
-    const resources = budgetWorkspaceId && policies.rows[0]?.available ? (await pool.query<BillingManagementView['resourceTargets'][number]>(`
-      select id,kind,visibility,"ownerId" from resource_access_policies where "workspaceId"=$1 and kind in ('project','thread') order by kind,id limit 200`, [budgetWorkspaceId])).rows : []
+    const resources = budgetWorkspaceId && policies.rows[0]?.available ? await readBillingResourceTargets(pool, budgetWorkspaceId) : []
     // A null day is the member grouping (including historical unattributed calls).
     const byMember = totals.rows.filter(row => row.day === null)
     const byDay = new Map(totals.rows.filter(row => row.day !== null).map(row => [row.day, row]))

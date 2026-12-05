@@ -19,7 +19,7 @@ or download a file they sent.
 
 | Surface | Current entry and transport | Implemented path |
 | --- | --- | --- |
-| Bot chat, web and desktop | `components/coordinator/coordinator-chat.tsx`; shared `ChatComposer`; `useCoordinatorSubmit` | Attachments in immutable submission identity, send, retry, history and reload; connect existing server image support |
+| Bot chat, web and desktop | Shared Bot chat and `ChatComposer`; Bot message submission | Attachments in immutable submission identity, send, retry, history and reload; connect existing server image support |
 | Group chat, web and desktop | `components/workspace/group-chat-view.tsx`; shared `ChatComposer`; group message transport | Store and authorize attachments with the group's message; all answering bots receive content |
 | Agent thread, web and desktop | `components/workspace/issue-thread-panel.tsx`; shared `ChatComposer`; `sendIssueThreadReply` | Carry file references through live input and ended-thread continuation; materialize files for the actual harness, including image input |
 | Mobile bot chat | `apps/mobile/lib/attachments.ts`; image outbox and text-file picker | Match supported formats, preserve native camera/library/file pickers and failed-message retry |

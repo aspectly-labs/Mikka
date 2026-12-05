@@ -8,7 +8,8 @@ import { agentKitEnabled } from '../../../../lib/agent-kit/config'
 export default defineDynamic(async ctx => {
   if (subscriptionCommand(ctx.session.auth.current)) return {}
   if(evaluationBindingId(ctx.session.auth.current))return null
-  if (turnRequest.get().scheduledRead) return null
+  const { scheduledRead, planMode } = turnRequest.get()
+  if (scheduledRead || planMode) return null
   const scope = scopeFromAuth(ctx.session.auth.current)
   const policy = turnPolicy.get()
   const { personalPlugins } = await import('../../../../lib/plugins/runtime')

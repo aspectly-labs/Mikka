@@ -548,6 +548,25 @@
       "mobileThreadsHeading": "移动线程",
       "addRepositoryButton": "添加仓库",
       "repoKeyLabel": "仓库标识",
+      "localDaemonLabel": "本机后台服务",
+      "daemonCredentialLabel": "后台服务凭据",
+      "serverLinkLabel": "服务器连接",
+      "servingLabel": "服务对象",
+      "credentialPresent": "已持有",
+      "credentialMissing": "未持有",
+      "servingCurrent": "当前工作区",
+      "servingOther": "其他工作区",
+      "servingNone": "无",
+      "localDaemonStatus": {
+        "online": "在线",
+        "connecting": "连接中",
+        "offline": "离线"
+      },
+      "serverLinkStatus": {
+        "online": "在线",
+        "offline": "离线",
+        "unregistered": "未注册"
+      },
       "tokenLabel": "认证方式",
       "mobileThreadsDescription": "设置线程的工作目录如何在设备和云端之间移动。",
       "accessHeading": "访问",
@@ -578,7 +597,35 @@
       "copyFilesPlaceholder": ".env.local\n.npmrc",
       "worktreeIncludeHint": "自动读取仓库根目录 .worktreeinclude",
       "setupCommandLabel": "新工作树准备命令",
-      "setupCommandPlaceholder": "pnpm install --frozen-lockfile"
+      "setupCommandPlaceholder": "pnpm install --frozen-lockfile",
+      "openInEditor": "打开",
+      "openInTerminal": "终端",
+      "revealInFiles": "文件夹",
+      "chooseFolder": "选择文件夹",
+      "pickedPathNotRepo": "所选文件夹不在 Git 仓库中。",
+      "pickLocalPathFailed": "无法选择文件夹。",
+      "repoActionError": {
+        "invalid_input": "操作不可用。",
+        "invalid_path": "本地路径不存在。",
+        "not_a_repo": "此目录不是 Git 仓库。",
+        "unavailable": "此电脑没有可用的应用。",
+        "failed": "无法打开此仓库。"
+      },
+      "agentHistoryHeading": "智能体历史",
+      "agentHistoryDescription": "导入本机记录",
+      "agentHistoryRefresh": "刷新",
+      "agentHistoryEmpty": "没有本机历史",
+      "agentHistoryMessages": "{count} 条消息",
+      "agentHistoryImport": "导入",
+      "agentHistoryImported": "历史已导入",
+      "agentHistoryAlreadyImported": "历史已存在",
+      "agentHistoryScanError": "无法扫描历史",
+      "agentHistoryImportError": "无法导入历史",
+      "agentHistoryReadError": {
+        "invalid_input": "历史项目无效",
+        "not_found": "找不到历史",
+        "unreadable": "无法读取历史"
+      }
     },
     "integrations": {
       "githubAppCreate": "创建 GitHub App",
@@ -591,6 +638,8 @@
       "madeDefault": "{account} 已设为默认",
       "githubLinkFailed": "GitHub 授权没有完成，账号未关联。",
       "githubDisconnectFailed": "无法断开 GitHub",
+      "githubDisconnectConsequence": "通过 GitHub 登录获得的访问权限将保留。",
+      "githubPersonalDisconnected": "已移除 GitHub 个人连接。",
       "slack": "Slack",
       "toolsHeading": "工具",
       "githubNotConfigured": "未配置",
@@ -721,6 +770,7 @@
       "link": "关联我的 Slack 账号",
       "unlink": "解除我的关联",
       "failed": "Slack 授权未完成。请使用同一 Mikka 账号重试。",
+      "cancelled": "Slack 授权已取消",
       "disable": "停用",
       "toggle": "{action} #{channel}",
       "readFailed": "无法读取 Slack 连接。",
@@ -1620,7 +1670,8 @@
       "scopeGlobal": "全局",
       "scopeWorkspace": "工作区",
       "fixedHeading": "固定快捷键",
-      "resetDescription": "{count, plural, other {# 项自定义快捷键将恢复为默认按键。}}"
+      "resetDescription": "{count, plural, other {# 项自定义快捷键将恢复为默认按键。}}",
+      "resetUnconfirmed": "无法确认是否已恢复默认快捷键"
     },
     "threadTitles": {
       "triggers": "重新生成标题的时机",
@@ -2388,7 +2439,7 @@
       "loading": "正在检查…",
       "notConnected": "未连接",
       "openTelegram": "打开 Telegram",
-      "disconnectConfirm": "断开 Telegram 并删除此聊天中尚未确认的任务草稿？",
+      "disconnectConfirm": "将删除来自 Telegram 的未确认任务草稿。",
       "notConfigured": "未配置",
       "connected": "已连接",
       "linkTitle": "完成连接"
@@ -2588,6 +2639,9 @@
       "lazyRepositories": "按需克隆的仓库",
       "lazyRepositoriesEmpty": "线程用到时才克隆",
       "scopeLabel": "谁可以使用",
+      "scopeChangeUnconfirmed": "共享变更未确认",
+      "scopeAccessNeedsRefresh": "共享已变更，请重新检查访问权限。",
+      "scopeCheckAgain": "重新检查",
       "pendingTag": "待接入"
     },
     "workspaceUnavailable": "无法读取工作区，请刷新后重试。",
@@ -2632,6 +2686,7 @@
       "autoApproveHint": "高置信事实直接写入。",
       "statusRemembered": "已记住",
       "addError": "添加记忆失败，内容已保留。",
+      "addUnconfirmed": "保存结果未确认",
       "shareToWorkspace": "共享记忆到工作区",
       "deleteFactNamed": "删除 {subject}",
       "manageFacts": "管理已记住的事实",
@@ -2725,7 +2780,9 @@
       "actions": "{name} 的操作",
       "moveUp": "上移",
       "namePlaceholder": "例如：评审中",
-      "mergeLabel": "合并标签"
+      "mergeLabel": "合并标签",
+      "deleteDefaultBlocked": "先将同一类别的另一状态设为默认",
+      "mergeLabelBlocked": "再添加一个标签即可合并"
     },
     "subscriptions": {
       "enabled": "启用",
@@ -4769,6 +4826,7 @@
     "authRequired": "需要先登录",
     "issueTitleInvalid": "请检查新任务标题。",
     "workspaceAccessDenied": "没有管理此工作区的权限，或成员资格已被停用。",
+    "workspaceTaskLabelsAccessDenied": "你没有查看这些标签的权限。",
     "billingCheckoutPending": "上一笔结账仍在对账，请稍后回到计费页继续同一笔购买。",
     "tokenNotFound": "令牌不存在或已被撤销。",
     "inboxInvalid": "请检查请求并选择未来时间。",
@@ -6503,6 +6561,7 @@
         "interval": "每隔"
       },
       "effortDefault": "按模型默认",
+      "eventTriggerLimit": "每个自动化最多 {count} 个事件触发条件",
       "missing": {
         "title": "需填写名称",
         "interval": "间隔要在 1 分钟到 1 年之间",
@@ -6691,6 +6750,7 @@
       "create": "创建",
       "takeOver": "接手",
       "postAsRunner": "以运行身份的成员发帖",
+      "postAsRunnerOnly": "仅运行身份本人可开启。",
       "lateness": "最多迟到",
       "misfireCatchUp": "补跑一次",
       "autoPaused": "已自动暂停：{reason}",
@@ -9253,6 +9313,7 @@
     "moveFailed": "移动失败，请重试。",
     "savingProperties": "正在保存任务属性…",
     "openTask": "打开任务：{title}",
+    "readOnlyTask": "只读任务",
     "creator": "创建者：{name}",
     "task": "任务"
   },
@@ -9591,6 +9652,10 @@
       "reload": "重新加载",
       "confirmAction": "确认恢复描述",
       "restoreFailed": "恢复失败。",
+      "restoreUnconfirmed": "描述恢复未确认",
+      "checkRestore": "重新检查",
+      "checkingRestore": "正在检查历史",
+      "restoreChecked": "已检查当前描述",
       "highlight": "高亮变更",
       "nextChange": "下一处变更",
       "noChanges": "无描述变更",
@@ -9697,6 +9762,13 @@
     "breadcrumbBoard": "看板",
     "unavailableDescription": "任务可能已删除，或你没有访问权限。",
     "propertiesHeading": "属性",
+    "environment": {
+      "unavailable": "环境不可用",
+      "bindingReadFailed": "无法读取任务环境",
+      "optionsReadFailed": "无法读取环境列表",
+      "retryBinding": "重试读取任务环境",
+      "retryOptions": "重试读取环境列表"
+    },
     "nextTask": "下一个任务",
     "unavailableTitle": "任务不可用",
     "copySuccess": "已复制到剪贴板",
@@ -11488,6 +11560,8 @@
     "viewAll": "查看全部",
     "title": "线程",
     "writeError": "未能保存已读状态，请重试。",
+    "writeUnconfirmed": "已读状态更改未确认。",
+    "checkAgain": "重新检查",
     "working": "运行中",
     "idle": "空闲",
     "archiveIdle": "闲置线程自动归档",
@@ -11811,7 +11885,10 @@
       "afterTurn": "本轮结束后发送",
       "whenContinued": "线程继续后发送",
       "sendNow": "立即发送",
-      "delete": "删除"
+      "delete": "删除",
+      "deleteTitle": "删除排队消息？",
+      "returnToComposer": "移回输入框",
+      "recoveredMessage": "已找回的排队消息"
     },
     "paused": {
       "label": "因用量上限暂停",
@@ -11831,6 +11908,8 @@
     "skills": "技能",
     "pasted": "粘贴的文本 · {lines, plural, other {# 行}}",
     "pastedFile": "粘贴的文本",
+    "pastedReadFailed": "读取失败",
+    "pastedUnavailable": "不可读取",
     "expand": "展开粘贴的文本",
     "removePasted": "移除粘贴的文本",
     "remove": "移除 {name}",
@@ -12330,6 +12409,7 @@
       "compact": "压缩上下文",
       "clear": "清空历史",
       "review": "审查代码改动",
+      "plan": "制定计划",
       "init": "更新 AGENTS.md",
       "schedules": "管理自动化",
       "memory": "查看或更新记忆",

@@ -98,7 +98,8 @@ async function readTaskRuns() {
   const items: TaskRun[] = rows.map(({ expiresAt: _expiresAt, conversationTitle: stored, asked, ...row }) => ({ ...row,
     issueTitle: threadTitle({ title: stored, name: threadName(asked ?? '', ''), issue: { title: row.issueTitle } }),
     failureDetails: readCompactRunFailure(row.failureDetails), issueId: row.issueId! }))
-  return { items, live }
+  // Delayed notification clicks need the workspace that authorized these rows.
+  return { items, workspaceId: context.workspace.id, live }
 }
 
 /** A thread: one run, newest first. Its name comes from its task, else its prompt. */

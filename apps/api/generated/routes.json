@@ -70,6 +70,15 @@
       "sourceHash": "325d796cb6d556075e2c71c2a23f90802e6d08df9fcf878974e6fd334d58be49"
     },
     {
+      "path": "/mikka/api/agent-history/import",
+      "template": "/api/agent-history/import",
+      "source": "app/api/agent-history/import/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "abb54b62e082ac67131ff03c76fc7905ceaa4bb9486267d349f75d05c66be3cf"
+    },
+    {
       "path": "/mikka/api/agent/images",
       "template": "/api/agent/images",
       "source": "app/api/agent/images/route.ts",
@@ -1495,7 +1504,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "ef150f7025d3e27f406e828e36d2d6b1b034b44133e0a9705e918a9c5826a926"
+      "sourceHash": "4d658e4bf74a149a992fa99df88607bc8e17a2509fa2ba3fb80c58faa7dd8f55"
     },
     {
       "path": "/mikka/api/integrations/github/connect",
@@ -1504,7 +1513,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "8e80c8022027acf73eb7250e78b7b2ebc16701ae19360baae1e901e59aa57bb8"
+      "sourceHash": "6702bf1afb110c55efa7118bb7c8d31e092ccd89af62806233863f5cf294169f"
     },
     {
       "path": "/mikka/api/integrations/github/connect/intent",
@@ -1524,6 +1533,15 @@
         "POST"
       ],
       "sourceHash": "8ffb445b944a26c3336d0a19785f0b5f0a38c8fdf2e1f7290ca38bdaaaaa4cbc"
+    },
+    {
+      "path": "/mikka/api/integrations/github/connection",
+      "template": "/api/integrations/github/connection",
+      "source": "app/api/integrations/github/connection/route.ts",
+      "methods": [
+        "DELETE"
+      ],
+      "sourceHash": "33afde15b1abd8d4e5f19eedd5a5f92b2d2e83a20b98ac92a1b80581a7c578cc"
     },
     {
       "path": "/mikka/api/integrations/github/install",
@@ -1833,7 +1851,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "fb4afb5c62f2e0e4abd1325a047be38e8def1b0719f197f7b91de939345d11c5"
+      "sourceHash": "153f0755368813447faa2fba1a36371fdfb42bc1cdf62a4603c7e3300bb9e7c9"
     },
     {
       "path": "/mikka/api/integrations/slack/connect",
@@ -1842,7 +1860,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "761b200419116bd27ecce25639a87d786f7606391b1f18ea85fa40b18b71e8ba"
+      "sourceHash": "33045264a22e48d513791f8adf3d58d4457ba5859ebbd2bd73123c95b5beb3ce"
     },
     {
       "path": "/mikka/api/internal/eve/slack-credential",
