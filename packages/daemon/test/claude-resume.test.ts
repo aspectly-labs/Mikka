@@ -118,3 +118,16 @@ it("revokes the gate and refuses a fresh session when the missing Claude session
   expect(fixture.liveChecks()).toBe(1)
   expect(fixture.gate.revoked).toBe(true)
 })
+
+it("keeps a native Goal control on the original Claude session when that session is unavailable", async () => {
+  const fixture = await missingSession()
+  await expect(fixture.adapter.start({
+    ...fixture.options,
+    continueSession: {
+      ...fixture.options.continueSession!,
+      followUpControl: { kind: "slash", name: "goal", args: "clear" },
+    },
+  })).rejects.toThrow("Original Claude session is unavailable for Goal")
+  expect(fixture.liveChecks()).toBe(1)
+  expect(fixture.gate.revoked).toBe(true)
+})

@@ -650,6 +650,9 @@ export class ClaudeAdapter implements AgentAdapter {
     const approval = requireRunToolApproval(options.runId, options.toolApproval)
     if (!await approval.checkLive()) { approval.revoke(); throw new Error('Run tool approval unavailable') }
     const plan = Boolean(options.planTask)
+    const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
+    const nativeGoalControl = followUpControl?.kind === "slash" && normalizeCommandName(followUpControl.name).toLowerCase() === "goal"
+    const requiresOriginalSession = options.requireSessionResume || nativeGoalControl
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
     const externalAuth = this.options.subscriptionAuth
@@ -1049,7 +1052,7 @@ export class ClaudeAdapter implements AgentAdapter {
       const handoff = ctx.readHandoff(log)
       // A missing continuation may be replaced by the caller below. Close
       // this transport without revoking the gate that the fresh open rechecks.
-      const retryingContinuation = checkingContinuation && !options.requireSessionResume && !externalAuth && !providerFailure
+      const retryingContinuation = checkingContinuation && !requiresOriginalSession && !externalAuth && !providerFailure
       void end(
         handoff ?? {
           outcome: "failed",
@@ -1068,12 +1071,12 @@ export class ClaudeAdapter implements AgentAdapter {
         for await (const message of session) {
           generations.observe(message)
           if (
-            options.requireSessionResume &&
+            requiresOriginalSession &&
             "session_id" in message &&
             typeof message.session_id === "string" &&
             message.session_id !== sessionId
           )
-            throw new Error("Claude resumed a different question session")
+            throw new Error(nativeGoalControl ? "Claude resumed a different Goal session" : "Claude resumed a different question session")
           if (!ending && firstPromptId && message.type === 'user' && message.session_id === sessionId &&
             message.uuid === firstPromptId && message.parent_tool_use_id == null)
             runRuntimeTimings.agentAccepted(options.runId, 'claude_user_ack')
@@ -1292,7 +1295,6 @@ export class ClaudeAdapter implements AgentAdapter {
       }
     }
 
-    const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
     if (followUpControl?.kind === "compact") {
       const raw = followUpControl.instructions?.trim() ? `/compact ${followUpControl.instructions.trim()}` : "/compact"
       firstPromptId = prompts.push(raw)
@@ -1330,9 +1332,12 @@ export class ClaudeAdapter implements AgentAdapter {
         await end(null)
         throw Object.assign(new ProviderFailureError(providerFailure), { failureDetails })
       }
-      if (options.requireSessionResume || externalAuth || followUpControl?.kind === "compact") {
+      if (requiresOriginalSession || externalAuth || followUpControl?.kind === "compact") {
         await end(null)
-        throw new Error(externalAuth ? SUBSCRIPTION_ERROR : followUpControl?.kind === "compact" ? 'Original Claude session is unavailable for compaction' : 'Original Claude question session is unavailable; refusing a fresh session')
+        if (externalAuth) throw new Error(SUBSCRIPTION_ERROR)
+        if (nativeGoalControl) throw new Error("Original Claude session is unavailable for Goal")
+        if (followUpControl?.kind === "compact") throw new Error("Original Claude session is unavailable for compaction")
+        throw new Error("Original Claude question session is unavailable; refusing a fresh session")
       }
       log.info(
         { stderr: redactDiagnostic(stderrTail(), secrets) },
