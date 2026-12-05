@@ -574,6 +574,44 @@ it.each(['new', 'existing'] as const)("keeps an admitted Codex goal alive across
   }
 })
 
+it('restores the paused Goal with its remaining budget before opening the original thread', async () => {
+  const binary = resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs')
+  const stateDir = tempDir('mikka-codex-goal-resume-')
+  const logFile = join(stateDir, 'received.jsonl')
+  const cwd = await makeRepo()
+  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
+  const log = createLogger({ level: 'silent' })
+  const goal = { id: 'f1e7993a-41b9-4d0f-90db-8644272aefd9', objective: 'Verify the scripted fixture', tokenBudget: 500 }
+  const paused = await adapter.start({ runId: 'goal-to-resume', cwd, env: { ...env, FAKE_CODEX_HOLD_GOAL: '1' }, log,
+    prompt: goal.objective, codexGoal: goal, toolApproval: new ToolApprovalGate('goal-to-resume', { isLive: () => true }) })
+  for await (const event of paused.events()) {
+    if (event.type === 'chunk' && event.chunk.type === 'data-codex-goal' && event.chunk.data.status === 'active' && event.chunk.data.tokensUsed === 12)
+      await paused.pauseGoal!(goal.id)
+    if (event.type === 'exit') expect(event.stopReason).toBe('goal_stopped')
+  }
+  const session = await adapter.start({ runId: 'resumed-goal', cwd, env: { ...env, FAKE_CODEX_LOG_FILE: logFile }, log,
+    prompt: goal.objective, codexGoal: { ...goal, priorUsage: { tokensUsed: 12, timeUsedSeconds: 1 } },
+    continueSession: { sessionId: paused.sessionId, runId: 'goal-to-resume', message: goal.objective },
+    toolApproval: new ToolApprovalGate('resumed-goal', { isLive: () => true }) })
+  const events: AgentEvent[] = []
+  for await (const event of session.events()) events.push(event)
+  const requests = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const lifecycle = requests.filter(({ method }) => ['thread/goal/get', 'thread/goal/set', 'thread/resume', 'thread/inject_items', 'turn/start'].includes(method))
+  expect(lifecycle.map(({ method }) => method)).toEqual(['thread/goal/get', 'thread/goal/set', 'thread/resume', 'thread/goal/set'])
+  expect(lifecycle[1]?.params).toMatchObject({ threadId: paused.sessionId, status: 'paused', objective: goal.objective, tokenBudget: 488 })
+  expect(lifecycle[3]?.params).toEqual({ threadId: paused.sessionId, status: 'active', origin: 'user' })
+  expect(session.sessionId).toBe(paused.sessionId)
+  expect(events.flatMap(event => event.type === 'chunk' && event.chunk.type === 'data-codex-goal' ? [event.chunk.data] : []))
+    .toEqual([
+      { status: 'active', tokensUsed: 12, timeUsedSeconds: 1 },
+      { status: 'active', tokensUsed: 24, timeUsedSeconds: 2 },
+      { status: 'complete', tokensUsed: 35, timeUsedSeconds: 3 },
+      { status: 'complete', tokensUsed: 36, timeUsedSeconds: 3 },
+    ].map(receipt => ({ goalId: goal.id, sessionId: paused.sessionId, ...receipt })))
+  expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_finished' })
+})
+
 it.each([
   { pauseFailures: 0, interruptFailures: 0, paused: true },
   { pauseFailures: 1, interruptFailures: 1, paused: true },

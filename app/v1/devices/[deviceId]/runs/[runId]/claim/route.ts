@@ -124,7 +124,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   const definition = run.agentDefinition
   const goal = definition?.codexGoal === undefined ? undefined : codexGoalBindingSchema.safeParse(definition.codexGoal)
   if (goal && (!goal.success || goal.data.runId !== runId || run.retryOf || definition?.harness !== 'codex'
-    || definition.followUpControl || run.questionContinuation || (run.kind !== 'implement' && run.kind !== 'fix'))) {
+    || definition.followUpControl || run.questionContinuation || (run.kind !== 'implement' && run.kind !== 'fix')
+    || goal.data.priorUsage && (!run.continuesRunId || (goal.data.tokenBudget !== null && goal.data.priorUsage.tokensUsed >= goal.data.tokenBudget)))) {
     return RouteResponse.json({ error: 'Goal admission does not match this run.', code: 'runInvalid' }, { status: 409 })
   }
   if (goal && request.headers.get(CODEX_GOAL_HEADER) !== '1') {
@@ -748,6 +749,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     const currentGoal = current.agentDefinition?.codexGoal
     if (goal?.success ? !currentGoal || currentGoal.id !== goal.data.id || currentGoal.runId !== runId
       || currentGoal.objective !== goal.data.objective || currentGoal.tokenBudget !== goal.data.tokenBudget
+      || currentGoal.priorUsage?.tokensUsed !== goal.data.priorUsage?.tokensUsed
+      || currentGoal.priorUsage?.timeUsedSeconds !== goal.data.priorUsage?.timeUsedSeconds
       || current.agentDefinition?.harness !== 'codex' || current.agentDefinition.followUpControl || current.questionContinuation
       || current.retryOf || current.kind !== run.kind || current.continuesRunId !== run.continuesRunId
       || current.sessionId && current.sessionId !== resumeSessionId

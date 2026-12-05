@@ -1250,7 +1250,7 @@ export class RunSupervisor {
     }
     const adapter = this.adapterFor(runId)
     const goal = assignment.codexGoal
-    if (goal && (entry.sessionId || assignment.resumeSessionId && (!assignment.continuesRunId ||
+    if (goal && (entry.sessionId || goal.priorUsage && !assignment.resumeSessionId || assignment.resumeSessionId && (!assignment.continuesRunId ||
       assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential)))) {
       throw new Error('The original Codex Goal session is unavailable')
     }
@@ -1339,7 +1339,7 @@ export class RunSupervisor {
       apps: runApps(assignment.mcp),
       mcp: runMcp(assignment.mcp, traceContext),
       runId,
-      ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget } } : {}),
+      ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
       factoryCheck: assignment.factoryCheck,

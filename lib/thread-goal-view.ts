@@ -34,5 +34,6 @@ export async function readThreadGoal(database: Pool, ownerId: string, workspaceI
   if (ongoing) status = run.pauseRequestedAt ? 'pausing' : progress ? 'active' : 'starting'
   else if (run.stopReason === 'goal_finished' && run.status === 'succeeded' && progress?.status === 'complete') status = 'complete'
   else if (run.stopReason === 'goal_stopped' && progress && progress.status !== 'active' && progress.status !== 'complete') status = progress.status
-  return { ...goal, status, usage: progress ? { tokensUsed: progress.tokensUsed, timeUsedSeconds: progress.timeUsedSeconds } : null }
+  return { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, runId: goal.runId, status,
+    usage: progress ? { tokensUsed: progress.tokensUsed, timeUsedSeconds: progress.timeUsedSeconds } : goal.priorUsage ?? null }
 }

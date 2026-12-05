@@ -823,6 +823,15 @@ function safeHttpUrl(value: string) {
 }
 
 /** Something a person says in a running thread; the daemon delivers it to the agent. */
+async function requireThreadHumanSession(userId: string) {
+  const requestHeaders = await headers()
+  if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
+    throw new ActionFailureError('authRequired')
+  const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
+  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError('authRequired')
+  return session
+}
+
 export async function sendIssueThreadMessage(input: {
   issueId: string | null
   runId: string
@@ -851,10 +860,7 @@ export async function sendIssueThreadMessage(input: {
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text)
   if (!text.success) throw new ActionFailureError('messageRequired')
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  const requestHeaders=await headers()
-  if(!desktopHumanSessionId()&&(requestHeaders.has('authorization')||!requestHeaders.get('cookie')))throw new ActionFailureError('authRequired')
-  const session=await auth.api.getSession({headers:requestHeaders,query:{disableCookieCache:true}})
-  if(!session?.user||!session.session?.id||session.user.id!==user.id)throw new ActionFailureError('authRequired')
+  const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId && session.user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
   if (input.expectedWorkspaceId && (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
   if(row.userId!==user.id)throw new ActionFailureError('runNotFound')
@@ -1181,6 +1187,24 @@ export async function pauseThreadGoal(input: { issueId: string | null; runId: st
     const { requestThreadGoalPause } = await import('@/lib/thread-goal-pause')
     await requestThreadGoalPause(user.id, row.workspaceId, row.id, input.goalId)
     return { requested: true as const }
+  })
+}
+
+export async function resumeThreadGoal(input: { issueId: string | null; runId: string; goalId: string; requestId: string; expectedOwnerId: string; expectedWorkspaceId: string }) {
+  return runAction(async () => {
+    const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+    const session = await requireThreadHumanSession(user.id)
+    if (input.expectedOwnerId !== session.user.id) throw new ActionFailureError('authRequired')
+    if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
+    if (row.workspaceId !== input.expectedWorkspaceId || (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId)
+      throw new ActionFailureError('workspaceAccessDenied')
+    await assertHumanWritableThread(user.id, row)
+    const { readThreadGoal } = await import('@/lib/thread-goal-view')
+    const goal = await readThreadGoal(pool, user.id, row.workspaceId, [row.id])
+    if (!goal || goal.id !== input.goalId || goal.status !== 'paused') throw new ActionFailureError('threadDeliveryUnavailable')
+    return sendThreadMessage(user.id, row.id, goal.objective, { source: 'human', sessionId: session.session.id },
+      input.requestId, undefined, undefined, undefined, undefined,
+      { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, resume: true })
   })
 }
 

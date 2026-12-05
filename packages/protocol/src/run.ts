@@ -18,16 +18,23 @@ export const codexGoalSchema = z.strictObject({
 })
 export type CodexGoal = z.infer<typeof codexGoalSchema>
 export const codexGoalRequestSchema = codexGoalSchema.pick({ tokenBudget: true })
+export const codexGoalIntentSchema = codexGoalSchema.extend({ resume: z.literal(true).optional() })
+export type CodexGoalIntent = z.infer<typeof codexGoalIntentSchema>
+
+const codexGoalUsage = z.strictObject({
+  tokensUsed: z.number().int().nonnegative(),
+  timeUsedSeconds: z.number().int().nonnegative(),
+})
+export const codexGoalExecutionSchema = codexGoalSchema.extend({ priorUsage: codexGoalUsage.optional() })
+export type CodexGoalExecution = z.infer<typeof codexGoalExecutionSchema>
 
 /** A retry cannot inherit the authority to activate a Goal from another run. */
-export const codexGoalBindingSchema = codexGoalSchema.extend({ runId: z.string().min(1).max(64) })
+export const codexGoalBindingSchema = codexGoalExecutionSchema.extend({ runId: z.string().min(1).max(64) })
 export type CodexGoalBinding = z.infer<typeof codexGoalBindingSchema>
-export const codexGoalProgressSchema = z.strictObject({
+export const codexGoalProgressSchema = codexGoalUsage.extend({
   goalId: z.uuid(),
   sessionId: z.string().min(1).max(500),
   status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
-  tokensUsed: z.number().int().nonnegative(),
-  timeUsedSeconds: z.number().int().nonnegative(),
 })
 export type CodexGoalProgress = z.infer<typeof codexGoalProgressSchema>
 

@@ -16,7 +16,7 @@ import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { runChanged } from '@/lib/live/panels'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import { isDeviceOnline } from '@mikka/protocol/device'
-import type { CodexGoal } from '@mikka/protocol/run'
+import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 
 type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
@@ -33,11 +33,11 @@ const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERR
  */
 export type ThreadMessageControl = NonNullable<import('@mikka/protocol/device').RunAssignment['followUpControl']>
 
-export async function sendThreadMessage(userId: string, runId: string, text: string, source: Source = 'user', requestId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl, systemEvent?: GitHubThreadEvent, codexGoal?: CodexGoal): Promise<{ runId: string; continued: boolean }> {
+export async function sendThreadMessage(userId: string, runId: string, text: string, source: Source = 'user', requestId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl, systemEvent?: GitHubThreadEvent, codexGoal?: CodexGoalIntent): Promise<{ runId: string; continued: boolean }> {
   const parsed = z.object({ runId: z.uuid(), text: z.string().trim().min(1).max(10_000), requestId: z.uuid().optional(), modelChoice: threadModelChoice.optional() }).safeParse({ runId, text, requestId, modelChoice })
   if (!parsed.success) throw new ActionFailureError('messageRequired')
   if (codexGoal && (typeof source !== 'object' || source.source !== 'human' || !requestId ||
-    codexGoal.id !== requestId.toLowerCase() || codexGoal.objective !== parsed.data.text ||
+    (codexGoal.resume ? codexGoal.id === requestId.toLowerCase() : codexGoal.id !== requestId.toLowerCase()) || codexGoal.objective !== parsed.data.text ||
     delivery || modelChoice || control || systemEvent || splitChatFiles(parsed.data.text).files.length))
     throw new ActionFailureError('validationGeneric')
   // The owner's chain only: a teammate who can see a shared thread cannot run it.
@@ -220,7 +220,7 @@ async function attachMessageControl(userId: string, runId: string, eventId: stri
 
 async function continueThread(userId: string, text: string, source: Source,
   chain: NonNullable<Awaited<ReturnType<typeof readRunChain>>>, sourceEventId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl,
-  peerAdmission?: AccountPeerMessageAdmission, systemEvent?: GitHubThreadEvent, codexGoal?: CodexGoal): Promise<{ runId: string; continued: boolean }> {
+  peerAdmission?: AccountPeerMessageAdmission, systemEvent?: GitHubThreadEvent, codexGoal?: CodexGoalIntent): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
   if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
   const automatic = Boolean(systemEvent) || (typeof source === 'object' && source.source === 'orchestrator')
@@ -328,9 +328,11 @@ async function continueThread(userId: string, text: string, source: Source,
   // The words are already in the new run's note; this row shows them in the thread and is never delivered again.
   // A peer's or orchestrator's words stay theirs, as addRunMessage records them: never the owner's, never editable.
   const origin = source === 'user' || (typeof source === 'object' && source.source === 'human') ? 'owner' : 'peer'
-  const display = db.insert(runMessages).values({ id: sourceEventId ?? crypto.randomUUID(), runId: result.runId, userId, text, origin, mailboxWakeDepth: -1, deliveredAt: new Date() })
-  if (sourceEventId) await display.onConflictDoNothing()
-  else await display
+  if (!codexGoal?.resume) {
+    const display = db.insert(runMessages).values({ id: sourceEventId ?? crypto.randomUUID(), runId: result.runId, userId, text, origin, mailboxWakeDepth: -1, deliveredAt: new Date() })
+    if (sourceEventId) await display.onConflictDoNothing()
+    else await display
+  }
   await runChanged(db, result.runId)
   return { runId: result.runId, continued: true }
 }
@@ -562,7 +564,7 @@ async function queueNextSideRun(
 
 /** The thread's next run, queued the way its last one was: on the bot's cloud computer, else on the same device. */
 /** `fork`: queue a new thread instead (#2936), keeping the run's place and model; its value names the request. */
-async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, previous: TaskThreadRun, note: string | undefined, request?: { sourceEventId: string; botId: string | null }, modelChoice?: ThreadModelChoice, fork?: string, control?: ThreadMessageControl, systemEventId?: string, codexGoal?: CodexGoal) {
+async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, previous: TaskThreadRun, note: string | undefined, request?: { sourceEventId: string; botId: string | null }, modelChoice?: ThreadModelChoice, fork?: string, control?: ThreadMessageControl, systemEventId?: string, codexGoal?: CodexGoalIntent) {
   const eventId = systemEventId ?? request?.sourceEventId
   const issueId = run.issueId!
   const { threadRunModel, latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
@@ -593,7 +595,7 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
   }
   if (codexGoal) {
     if (previous.cloud || previous.harness !== 'codex' || previous.readOnly || !run.deviceId || !run.sessionId ||
-      runModel.subscriptionBindingId || run.agentDefinition?.codexGoal || !request)
+      runModel.subscriptionBindingId || !request || Boolean(run.agentDefinition?.codexGoal) !== Boolean(codexGoal.resume))
       throw new ActionFailureError('threadCannotContinue')
     const [device] = await db.select().from(devices).where(and(eq(devices.id, run.deviceId),
       eq(devices.ownerId, userId), eq(devices.kind, 'local'), eq(devices.enabled, true), isNull(devices.removedAt))).limit(1)

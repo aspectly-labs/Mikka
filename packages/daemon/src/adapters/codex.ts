@@ -1,6 +1,6 @@
 import type { AnonymousCodexCandidate } from '../anonymous-codex-spare'
 import { readCodexGoal, type CodexGoalProgress } from './codex-goal'
-import { codexGoalSchema } from '@mikka/protocol/run'
+import { codexGoalExecutionSchema } from '@mikka/protocol/run'
 import type { FreshCandidate } from '../anonymous-claude-spare'
 import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
 import { codexFailureInfo, codexFailureMessage, type CodexFailureInfo, type CodexFailurePhase } from "./codex-failure"
@@ -455,8 +455,12 @@ export class CodexAdapter implements AgentAdapter {
     options: SessionOptions &
       Partial<Pick<StartOptions, "prompt" | "continueSession">>,
   ): Promise<AgentSession> {
-    const goal = options.codexGoal ? codexGoalSchema.parse(options.codexGoal) : undefined
+    const goal = options.codexGoal ? codexGoalExecutionSchema.parse(options.codexGoal) : undefined
     if (goal && mode === 'restart') throw new Error('Codex goal recovery requires restored usage and authorization')
+    const priorUsage = goal?.priorUsage
+    if (goal && priorUsage && (mode !== 'continue' || !threadId || (goal.tokenBudget !== null && priorUsage.tokensUsed >= goal.tokenBudget)))
+      throw new Error('Codex goal recovery requires the original thread and remaining budget')
+    const goalBudget = goal?.tokenBudget == null ? null : goal.tokenBudget - (priorUsage?.tokensUsed ?? 0)
     const approval = requireRunToolApproval(options.runId, options.toolApproval)
     if (!await approval.checkLive()) { approval.revoke(); throw new Error('Run tool approval unavailable') }
     const log = options.log.child({ harness: "codex" })
@@ -789,10 +793,11 @@ export class CodexAdapter implements AgentAdapter {
       log.warn({ method }, "unhandled codex request; declining")
       return { decision: "decline" }
     })
+    let pauseRequested = false
     const observeGoal = (value: unknown) => {
       if (!goal || !goalStarted || ending) return
       const progress = readCodexGoal(value, sessionId, goal.objective)
-      if (!progress) return
+      if (!progress || (priorUsage && !pauseRequested && progress.status === 'paused')) return
       if (goalProgress && (
         (goalProgress.status !== 'active' && progress.status !== goalProgress.status) ||
         progress.tokensUsed < goalProgress.tokensUsed ||
@@ -801,7 +806,8 @@ export class CodexAdapter implements AgentAdapter {
           progress.tokensUsed === goalProgress.tokensUsed && progress.timeUsedSeconds === goalProgress.timeUsedSeconds)
       )) return
       goalProgress = progress
-      queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, ...progress } })
+      queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, status: progress.status,
+        tokensUsed: progress.tokensUsed + (priorUsage?.tokensUsed ?? 0), timeUsedSeconds: progress.timeUsedSeconds + (priorUsage?.timeUsedSeconds ?? 0) } })
     }
     const finishGoal = () => {
       if (!goalProgress || goalProgress.status === 'active') return
@@ -1176,6 +1182,15 @@ export class CodexAdapter implements AgentAdapter {
         if (goal) {
           const prior = await ready(rpc.sendRequest<{ goal: unknown }>('thread/goal/get', { threadId }), 'thread/goal/get')
           if (prior?.goal !== null) throw new Error('The Codex thread already has a Goal')
+          if (priorUsage) {
+            if (!await approval.checkLive()) throw new Error('Codex goal lease ended before restoration')
+            const restored = await ready(rpc.sendRequest<{ goal: unknown }>('thread/goal/set', {
+              threadId, objective: goal.objective, tokenBudget: goalBudget, origin: 'user', status: 'paused',
+            }), 'thread/goal/set')
+            const progress = readCodexGoal(restored?.goal, threadId, goal.objective)
+            if (!progress || progress.status !== 'paused' || progress.tokenBudget !== goalBudget || progress.tokensUsed !== 0 || progress.timeUsedSeconds !== 0)
+              throw new Error('The restored Codex Goal did not preserve its remaining budget')
+          }
         }
         try {
           response = await ready(
@@ -1239,7 +1254,7 @@ export class CodexAdapter implements AgentAdapter {
         await verify?.()
         sensitiveText.push(firstMessage)
         sensitiveText.push(goal.objective)
-        if (firstMessage.trim()) {
+        if (!priorUsage && firstMessage.trim()) {
           await ready(rpc.sendRequest('thread/inject_items', {
             threadId: sessionId,
             items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: firstMessage }] }],
@@ -1250,12 +1265,12 @@ export class CodexAdapter implements AgentAdapter {
         // Goal activation itself starts a native turn and schedules subsequent turns.
         const receipt = await ready(rpc.sendRequest<{ goal?: unknown }>('thread/goal/set', {
           threadId: sessionId,
-          objective: goal.objective,
-          tokenBudget: goal.tokenBudget,
+          ...(priorUsage ? {} : { objective: goal.objective, tokenBudget: goal.tokenBudget }),
           origin: 'user',
           status: 'active',
         }), 'thread/goal/set')
-        if (!readCodexGoal(receipt?.goal, sessionId, goal.objective)) throw new Error('Codex goal receipt was invalid')
+        const activated = readCodexGoal(receipt?.goal, sessionId, goal.objective)
+        if (!activated || (priorUsage && activated.tokenBudget !== goalBudget)) throw new Error('Codex goal receipt was invalid')
         observeGoal(receipt.goal)
       } else if (followUpControl?.kind === "compact") {
         await ready(runCompact(), "thread/compact/start")
@@ -1346,6 +1361,7 @@ export class CodexAdapter implements AgentAdapter {
           throw new Error('Codex Goal is unavailable')
         // Retry this one owner request locally. There need not be another
         // device wake while Codex is waiting for the model.
+        pauseRequested = true
         for (let attempt = 0; attempt < 3; attempt++) {
           if (ending || cancelling || !await approval.checkLive()) return
           try {

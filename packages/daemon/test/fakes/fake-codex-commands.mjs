@@ -74,6 +74,13 @@ lines.on("line", line => {
     return send({ id, result: { goal } })
   }
   if (method === "thread/goal/set") {
+    if (params.status === 'paused' && !heldGoal && params.objective) {
+      heldGoal = { threadId, objective: params.objective, tokenBudget: params.tokenBudget,
+        status: 'paused', tokensUsed: 0, timeUsedSeconds: 0 }
+      send({ id, result: { goal: heldGoal } })
+      send({ method: 'thread/goal/updated', params: { threadId, goal: heldGoal } })
+      return
+    }
     if (params.status === 'paused' && heldGoal) {
       if (pauseFailures > 0) {
         pauseFailures--
@@ -84,7 +91,8 @@ lines.on("line", line => {
       send({ method: 'thread/goal/updated', params: { threadId, goal: heldGoal } })
       return
     }
-    const goal = { threadId, objective: params.objective, status: "active", tokensUsed: 0, timeUsedSeconds: 0 }
+    const goal = { threadId, objective: params.objective ?? heldGoal?.objective,
+      tokenBudget: params.tokenBudget ?? heldGoal?.tokenBudget, status: "active", tokensUsed: 0, timeUsedSeconds: 0 }
     const goalChanged = snapshot => send({ method: "thread/goal/updated", params: { threadId: snapshot.threadId, goal: snapshot } })
     const goalTurn = (event, turnId, status) =>
       send({ method: `turn/${event}`, params: { threadId, turn: { id: turnId, status, error: null } } })

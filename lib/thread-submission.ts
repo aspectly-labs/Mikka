@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { ActionFailureError } from './action-error'
 import { factoryEventId } from './factory/event-id'
 import { runChanged } from './live/panels'
-import type { CodexGoal } from '@mikka/protocol/run'
+import type { CodexGoalIntent } from '@mikka/protocol/run'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import { agentRuns, runMessages } from './db/schema'
 
@@ -16,7 +16,7 @@ type Input = {
   userId: string; requestId: string; rootRunId: string; requestedRunId: string
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
-  codexGoal?: CodexGoal
+  codexGoal?: CodexGoalIntent
   mode: 'message' | 'continuation'
   systemEvent?: GitHubThreadEvent
   orchestrated?: boolean
@@ -36,7 +36,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   const id = factoryEventId('thread-submission', JSON.stringify([input.userId, requestId]))
   const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
   const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
-    ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget } } : {}) }
+    ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget, resume: input.codexGoal.resume } } : {}) }
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
   const client = await pool.connect()
@@ -68,12 +68,14 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || recorded?.delivery !== binding.delivery
     || recorded?.modelKey !== binding.modelKey
     || recorded?.codexGoal?.id !== binding.codexGoal?.id || recorded?.codexGoal?.tokenBudget !== binding.codexGoal?.tokenBudget
+    || recorded?.codexGoal?.resume !== binding.codexGoal?.resume
     || recorded?.rootRunId !== binding.rootRunId || recorded?.requestedRunId !== binding.requestedRunId
     || !['message','continuation'].includes(recorded?.mode)
     || !z.uuid().safeParse(event.payload?.previousRunId).success) throw new ActionFailureError('submissionConflict')
   const previousRunId: string = event.payload.previousRunId
 
   const showOnce = async (result: ThreadSubmissionResult) => {
+    if (input.codexGoal?.resume) return
     // A recovered Factory acceptance can precede the original response's
     // display row. This is history only: the target already reached its epoch.
     const shown = await drizzle(pool).execute(sql`INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")

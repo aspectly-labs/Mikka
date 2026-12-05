@@ -259,6 +259,27 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       randomUUID(), 'afterRun', undefined, undefined, { kind: 'github_event', id: randomUUID(), pullNumber: 1, pullUrl: 'https://github.com/octo/repo/pull/1',
         headSha: 'a'.repeat(40), event: 'ci_completed', occurredAt: new Date().toISOString() }), { code: 'threadDeliveryUnavailable' })
     assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 2)
+    const resume = (requestId: string, intent = goal, userId = owner.id) =>
+      sendThreadMessage(userId, accepted.runId, intent.objective, human, requestId, undefined, undefined, undefined, undefined,
+        { ...intent, resume: true })
+    await assert.rejects(resume(randomUUID()), { code: 'threadDeliveryUnavailable' })
+    const pausedUsage = { tokensUsed: 400, timeUsedSeconds: 4 }
+    await pool.query('UPDATE run_goal_progress SET seq=3,data=$2 WHERE run_id=$1',
+      [accepted.runId, { goalId: goal.id, sessionId: nativeSessionId, status: 'paused', ...pausedUsage }])
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'paused', usage: pausedUsage })
+    await assert.rejects(resume(randomUUID(), goal, a.id), { code: 'runNotFound' })
+    await assert.rejects(resume(randomUUID(), { ...goal, tokenBudget: 2_000 }), { code: 'threadDeliveryUnavailable' })
+    const resumeId = randomUUID()
+    const resumed = await resume(resumeId)
+    assert.deepEqual(await resume(resumeId), resumed)
+    assert.equal(resumed.continued, true)
+    const { rows: [run] } = await pool.query('SELECT "deviceId","agentDefinition" FROM agent_runs WHERE id=$1', [resumed.runId])
+    assert.equal(run.deviceId, owner.deviceId)
+    assert.deepEqual(run.agentDefinition.codexGoal, { ...goal, runId: resumed.runId, priorUsage: pausedUsage })
+    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.attempts.length, 3)
+    const { rows: [messageCount] } = await pool.query('SELECT count(*)::int AS count FROM run_messages WHERE "runId"=$1 AND text=$2',
+      [resumed.runId, goal.objective])
+    assert.equal(messageCount.count, 0)
   })
 
   await t.test('a lost reply and concurrent retries reuse one owner submission, epoch, run and message', async () => {

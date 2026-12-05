@@ -96,7 +96,8 @@ export async function persistRunEventBatch(runId: string, fromSeq: number, input
       if (!goal.success || goal.data.runId !== runId || run?.definition?.harness !== 'codex') return false
       for (const event of goalEvents) {
         const progress = codexGoalProgressSchema.safeParse(event.data)
-        if (!progress.success || progress.data.goalId !== goal.data.id || progress.data.sessionId !== run.sessionId) return false
+        if (!progress.success || progress.data.goalId !== goal.data.id || progress.data.sessionId !== run.sessionId ||
+          (goal.data.priorUsage && (progress.data.tokensUsed < goal.data.priorUsage.tokensUsed || progress.data.timeUsedSeconds < goal.data.priorUsage.timeUsedSeconds))) return false
         goalReceipts.set(event.seq, progress.data)
       }
     }

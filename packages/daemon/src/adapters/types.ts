@@ -99,7 +99,7 @@ export interface SessionOptions {
   /** Question answers must not fall back to a fresh conversation. */
   requireSessionResume?: boolean
   /** The host-admitted objective for this Codex execution lease. */
-  codexGoal?: import('@mikka/protocol/run').CodexGoal
+  codexGoal?: import('@mikka/protocol/run').CodexGoalExecution
   /**
    * What the orchestrator dispatched this run for (ADR 0023). A `plan` run
    * is told to write a spec instead of code (ADR ORV-205).
