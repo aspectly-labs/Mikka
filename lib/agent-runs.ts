@@ -1,4 +1,5 @@
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import type { SystemEventData } from '@mikka/protocol/slash-commands'
 import { readCompactRunFailure, runFailureBrief, type CompactRunFailure } from './run-failure-projection'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
@@ -81,7 +82,7 @@ export interface RunDetail {
   decisionWarnings?: ProjectDecisionWarning[]
   run: RunView
   chunks: Record<string, unknown>[]
-  messages: { id: string; text: string; createdAt: Date; sourceRunId?: string | null; editable?: boolean; submissionId?: string | null }[]
+  messages: { id: string; text: string; createdAt: Date; sourceRunId?: string | null; editable?: boolean; submissionId?: string | null; systemEvent?: SystemEventData }[]
 }
 
 export const runViewColumns = {
