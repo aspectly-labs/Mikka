@@ -57,7 +57,7 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
     })
     return outcome
   })
-  assert.equal(planOutcome, 'completed')
+  assert.equal(planOutcome, 'handled')
   const [first, second] = await Promise.all([runGoal(null, 'default'), runGoal(named.id, 'named')])
   assert.notEqual(first.sessionId, second.sessionId)
   assert.equal(second.sessionId, originalPlan.sessionId)
