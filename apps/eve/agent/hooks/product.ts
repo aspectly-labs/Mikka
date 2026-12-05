@@ -1,7 +1,7 @@
 import {evaluationBindingId} from '../../../../lib/eve/evaluation-context'
 import { defineHook } from 'eve/hooks'
 import { sessions } from 'eve/server'
-import { scopeFromAuth, registerSession } from '../../../../lib/eve/scope'
+import { scopeFromAuth, registerSession, evePlanIssuer } from '../../../../lib/eve/scope'
 import { turnModel, turnPolicy, turnRequest, eveFactoryTurnStarted } from '../../../../lib/eve/runtime'
 import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/eve/factory/session'
 
@@ -30,6 +30,8 @@ export default defineHook({events:{
       if (bound.sourceEventId !== originalSource) throw new Error('notFound')
       planMode = bound.planMode
     }
+    const expectedIssuer = planMode && originalSource ? evePlanIssuer(originalSource) : undefined
+    if (ctx.session.auth.current?.issuer !== expectedIssuer) throw new Error('notFound')
     const scheduled = originalSource ? await (await import('../../../../lib/eve/scheduled-read')).loadScheduledRead(scope,originalSource) : null
     turnRequest.update(() => ({ sourceEventId: originalSource, scheduledRead: scheduled, startIndex: ctx.position?.line, planMode }))
     const { asProductPrincipal } = await import('../../../../lib/eve/product-principal')

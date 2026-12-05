@@ -11,6 +11,7 @@ const scope: EveScope = {
   workspaceId: '00000000-0000-4000-8000-000000000002', surface: 'web',
 }
 const serverId = '00000000-0000-4000-8000-000000000003'
+const planIssuer = 'urn:mikka:bot:plan:fixture-source'
 let runtime: HostedRuntimeSnapshot = { harness: 'ai_sdk', model: 'fixture-model' }
 let definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', tools: ['web_search'] as typeof DEFAULT_AGENT_DEFINITION.tools }
 let modelReads = 0, policyReads = 0, pluginReads = 0, sourceReads = 0, scheduleReads = 0
@@ -22,6 +23,7 @@ let principal: EveScope | null = null
 const plugins = () => ({ servers: [{ id: serverId, name: 'Fixture MCP', revision: 1 }], skills: [], toolkits: [] })
 
 mock.module(new URL('./scope.ts', import.meta.url).href, { namedExports: {
+  evePlanIssuer: () => planIssuer,
   scopeFromAuth: (auth: { attributes: { surface: EveScope['surface'] } }) => ({ ...scope, surface: auth.attributes.surface }),
   async registerSession() {},
 } })
@@ -144,7 +146,7 @@ const readSkills = skills as unknown as (ctx: DynamicModelContext) => Promise<un
 function context({ turnId = 'turn_1', parent = false, evaluated = false, surface = 'web' as EveScope['surface'] } = {}): DynamicModelContext {
   return {
     session: { id: parent ? 'fixture-child' : 'fixture-session', auth: { current: {
-      authenticator: 'mikka', attributes: { ...scope, surface, ...parent ? {} : { sourceEventId: 'fixture-source' }, ...evaluated ? { evaluationBindingId: 'fixture-evaluation' } : {} },
+      authenticator: 'mikka', ...(turnId === 'plan-turn' ? { issuer: planIssuer } : {}), attributes: { ...scope, surface, ...parent ? {} : { sourceEventId: 'fixture-source' }, ...evaluated ? { evaluationBindingId: 'fixture-evaluation' } : {} },
     } }, ...parent ? { parent: { sessionId: 'fixture-parent', turn: { id: 'parent-turn' } } } : {} },
     turn: { id: turnId }, position: { line: 7, index: 0 },
   } as unknown as DynamicModelContext
@@ -250,6 +252,15 @@ test('interleaved sessions and a later message keep their own planning mode', as
     await started({ data: { turnId: 'followup-turn' } }, followup)
     assert.ok(await readConnections(followup))
     assert.doesNotMatch(await instructionsForSession(followup), /Plan Mode is active/)
+  })
+})
+
+test('a planning delivery cannot run with a mismatched stored turn source', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    const plan = context({ turnId: 'plan-turn' })
+    await assert.rejects(started({ data: { turnId: 'plan-turn' } }, plan), /notFound/)
+    assert.equal(modelReads, 0)
+    assert.equal(pluginReads, 0)
   })
 })
 

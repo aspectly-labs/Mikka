@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { ActionFailureError } from '../action-error'
 import type { MessageContent } from 'eve/channels'
 import type { Session } from 'eve/sessions'
-import { scopeAuth, assertEveScope, type EveScope } from './scope'
+import { eveEventAuth, assertEveScope, type EveScope } from './scope'
 import { withQuote, QUOTE_TEXT_MAX } from '../artifacts/quote'
 import { withBrowserNotes, NOTE_MAX, NOTES_MAX } from '../browser/note'
 import { isDeepStrictEqual } from 'node:util'
@@ -34,6 +34,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   const input = personalSubmissionInput.parse({ text:rawText,images:images.length ? images : undefined,submissionId:request.headers.get('x-mikka-submission-id') ?? undefined })
   const command = scope.surface === 'web' ? parseLeadingSlashCommand(input.text) : null
   const plan = command?.name.toLowerCase() === 'plan' ? command : null
+  const planMode = plan !== null || retry?.payload.planMode === true
   const withNotes = withBrowserNotes(input.text,product.notes)
   if (withNotes === null) throw new Error('messageTooLong')
   const text = withQuote(withNotes,product.quote)
@@ -50,7 +51,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   // A plan requires a fresh, read-only turn. Steering could append it to a
   // writable turn that is already executing.
   if (plan && !plan.args) throw new ActionFailureError('messageRequired')
-  if ((plan || retry?.payload.planMode === true) && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
+  if (planMode && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
   if (isTask && !(await import('../coordinator/issue-tools-enabled')).issueMutationsEnabled()) throw new Error('issueToolsDisabled')
   if (product.taskDestination?.kind === 'device') {
     const {pool} = await import('../db')
@@ -71,7 +72,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     if (session?.user.id === scope.ownerId && !session.tokenWorkspaceId) humanSessionId = session.session.id
   }
   if ((product.taskCommand?.teamId || product.taskCommand?.projectId) && !humanSessionId) throw new Error('teamIssueAccessDenied')
-  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(plan || retry?.payload.planMode === true ? {planMode: true as const} : {}),...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
+  const options={turnPolicy,botId:scope.botId,submissionId:input.submissionId,images:input.images,taskDestination:product.taskDestination,profileId:product.profileId,taskTitle:product.taskTitle,taskCommand:product.taskCommand,...(planMode ? {planMode: true as const} : {}),...(product.mentions?.length?{mentions:product.mentions}:{}),...(product.retryOf?{retryOf:product.retryOf}:{}),...(retry?{taskRequestSourceEventId:retry.taskRequestSourceEventId}:{}),...(humanSessionId ? {humanSessionId} : {})}
   const record = (executor: Parameters<typeof recordPersonalSubmission>[0]) => recordPersonalSubmission(executor, scope.ownerId, text,
     options, (_botId, ids) => validateEveChatAttachments(scope, sessionId, ids, request.signal))
   async function recordMessage() {
@@ -123,7 +124,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   }
   if (createdTaskId) contextual.push(`The person selected Create and dispatch. The host has created Task ${createdTaskId} for this request. Dispatch that Task with the existing Machine, Profile, approval and resource checks. Reuse any execution receipt for this request.`)
   if(retry)contextual.push('The person explicitly retried this failed request. Continue from the conversation and its completed tool receipts. Do not repeat actions that already succeeded. Keep the original task identity and selected destination, profile and title.')
-  return {eventId,context:contextual}
+  return {eventId,context:contextual,planMode}
 }
 
 /**
@@ -208,7 +209,7 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
   const { eventPrompt } = await import('../coordinator/context')
   const context = scheduledTaskContext(event)
   const delivery = await session.send(eventPrompt(event),{
-    auth:{...scopeAuth(scope),attributes:{...scopeAuth(scope).attributes,sourceEventId:event.id}},
+    auth:eveEventAuth(scope, event.id, event.payload.planMode === true),
     ...(context.length ? { context } : {}),
     idempotencyKey:'mikka-event:'+event.id,turnPolicy:'queue',
   })

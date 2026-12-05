@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { ActionFailureError } from '../action-error'
 import { PersonalSubmissionBodyError, readPersonalSubmissionBody } from '../coordinator/submission-body'
 import { authenticateEveRequest, internalEveRequestScope } from './auth'
-import { assertSessionScope, conversationAddress, registerSession, scopeFromAuth, scopeAuth, type EveScope } from './scope'
+import { assertSessionScope, conversationAddress, eveEventAuth, registerSession, scopeFromAuth, scopeAuth, type EveScope } from './scope'
 import { priorHistory } from './history'
 import { withSessionControlDelivery } from './session-control-delivery.mjs'
 import { forwardEveRequest } from './forward-request'
@@ -67,7 +67,7 @@ export function mikkaEveChannel() {
       // The first message after an Edit or Regenerate cleared the Bot's history brings the chat's remaining history back
       // (lib/eve/revise.ts): the Bot then knows what the chat shows, without the turn it replaced.
       const restored = scope.surface === 'web' && await (await import('../coordinator/turn-revisions')).claimRevisionImport((await import('../db')).pool, { userId: scope.ownerId, botId: scope.botId })
-      return { auth: { ...scopeAuth(scope), attributes: { ...scopeAuth(scope).attributes, sourceEventId: accepted.eventId } }, context: accepted.context, clientContext: [],
+      return { auth: eveEventAuth(scope, accepted.eventId, accepted.planMode), context: accepted.context, clientContext: [],
         ...(restored ? { history: await priorHistory(scope) } : {}) }
     },
   })

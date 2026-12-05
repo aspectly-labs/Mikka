@@ -158,7 +158,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
         await Promise.all([registerSession(first, firstSession), registerSession(peer, peerSession)])
         const { acceptEveMessage } = await import('./submission')
         const { readEveTurnSource } = await import('./turn-source')
-        const send = (target: typeof scope, message: string, policy?: 'steer') =>
+        const send = (target: typeof first, message: string, policy?: 'steer') =>
           acceptEveMessage(target, message, {}, new Request('https://app.example/eve/v1/session'), policy)
         await assert.rejects(send(first, '/plan'), /messageRequired/)
         await assert.rejects(send(first, '/plan Review the release', 'steer'), /validationGeneric/)

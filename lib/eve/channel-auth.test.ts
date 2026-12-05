@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, mock, test } from 'node:test'
 import { eveChannel } from 'eve/channels/eve'
 import type { RouteHandlerArgs, HttpRouteDefinition } from 'eve/channels'
+import { evePlanIssuer, scopeFromAuth } from './scope'
 
 const botId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
@@ -13,6 +14,7 @@ let scopeReadFailure: Error | undefined
 let pauseAuthentication: Promise<void> | undefined
 let forwarded: Request
 let nativeAuth: (request: Request) => unknown
+const sentAuth: NonNullable<Parameters<typeof scopeFromAuth>[0]>[] = []
 const admittedOwners: string[] = []
 
 mock.module('eve/channels/eve', { namedExports: {
@@ -49,10 +51,10 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { p
 } } })
 mock.module(new URL('./history.ts', import.meta.url).href, { namedExports: { priorHistory: async () => [] } })
 mock.module(new URL('./submission.ts', import.meta.url).href, { namedExports: {
-  async acceptEveMessage(scope: { ownerId: string }, _message: unknown, _context: unknown, request: Request) {
+  async acceptEveMessage(scope: { ownerId: string }, message: unknown, _context: unknown, request: Request) {
     forwarded = request
     admittedOwners.push(scope.ownerId)
-    return { eventId: 'fixture-event', context: [] }
+    return { eventId: 'fixture-event', context: [], planMode: message === '/plan Compare options' }
   },
   commitEveIngress: async () => {},
 } })
@@ -67,18 +69,19 @@ const args = {
   from: () => ({ create: async () => ({ session: { id: sessionId } }) }),
   attachSession: () => ({
     id: sessionId,
-    async send() {
+    async send(_message: unknown, options: { auth: (typeof sentAuth)[number] }) {
       if (sendFails) throw new Error('fixture admission failure')
+      sentAuth.push(options.auth)
       return { sessionId, deliveryId: 'fixture-delivery' }
     },
     getLineStream: async () => new ReadableStream({ start(controller) { controller.close() } }),
   }),
 } as unknown as RouteHandlerArgs
 const sendRoute = route('POST', '/eve/v1/session/:sessionId')
-function request(path = sessionId, headers: Record<string, string> = {}) {
+function request(path = sessionId, headers: Record<string, string> = {}, message = 'Hello') {
   return new Request('https://app.test/eve/v1/session/' + path, {
     method: 'POST', headers: { origin: 'https://app.test', cookie: 'owner=alice', 'content-type': 'application/json', ...headers },
-    body: JSON.stringify({ message: 'Hello' }),
+    body: JSON.stringify({ message }),
   })
 }
 
@@ -89,6 +92,7 @@ beforeEach(() => {
   scopeReadFailure = undefined
   pauseAuthentication = undefined
   admittedOwners.length = 0
+  sentAuth.length = 0
 })
 
 test('native submission rejects oversized or malformed bodies before delivery', async () => {
@@ -139,6 +143,16 @@ test('native existing and create-message routes authenticate once, including sub
     assert.equal(await nativeAuth(forwarded), null, 'verified identity expires when native dispatch returns')
     revoked = false
   }
+})
+
+test('Plan and ordinary messages reach the same Bot session with distinct Eve delivery authority', async () => {
+  for (const message of ['/plan Compare options', 'Continue as usual']) {
+    assert.equal((await sendRoute.handler(request(sessionId, {}, message), args)).status, 202)
+  }
+  const [planning, ordinary] = sentAuth
+  assert.equal(planning?.issuer, evePlanIssuer('fixture-event'))
+  assert.equal(ordinary?.issuer, undefined)
+  assert.deepEqual(scopeFromAuth(planning), scopeFromAuth(ordinary))
 })
 
 test('native stream rewrites authenticate once and keep session ownership checks', async () => {
