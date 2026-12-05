@@ -1,7 +1,7 @@
 # Replace-first disposable engineering sandboxes
 
 - Date: 2026-11-29
-- **Status:** Accepted
+- **Status:** Accepted; cross-task reuse preference superseded in part by [fresh Medium sandbox for new tasks](2026-12-05-0346-fresh-medium-sandbox-for-new-tasks.md)
 - Source: User decision during #3484 after the original Pro 2 disk-capacity failure and both sessions' execution-channel interruptions.
 - Extends: [Medium-first](2026-11-28-2021-docker-engineering-medium-default.md) and [Parallel-first](2026-11-28-2055-parallel-engineering-sandboxes.md).
 - Rule: [Engineering Handbook — Local-first development discipline](../../engineering/HANDBOOK.md#local-first-development-discipline), [Development workflow — Parallel work and stalls](../../dev-workflow.md#9-parallel-work-and-stalls).

@@ -606,3 +606,8 @@ cp -R "$SRC/Default/Local Storage" "$DST/Default/"
 - 规则：对照 Capy 画任何页面时，先在内置浏览器里把这一页的每个弹出层点一遍、截图（右键、⋯、筛选、显示、新建、二级菜单），再一页一页画 Mikka 版。
 - 规则：画之前先读 main 上的实际实现。侧栏的真实实现在私有层 `.hosted-ui`（capy-sidebar / app-frame），公开仓库的 `components/app-sidebar.tsx` 和 `nav-main.tsx` 已是死代码。文案取 `messages/en.json`。
 - 规则：Figma 里用 `resize()` 改过尺寸的 auto-layout 容器，主轴会被锁成 FIXED，要再设 `primaryAxisSizingMode="AUTO"`，否则内容会被裁掉。
+
+## 2026-12-05 查 Docker Cloud Sandbox 必须用 `sbx --cloud`
+
+- 纠正：我先查了已移除的 `docker sandbox` 和本机 `sbx ls`，没看到沙箱就转向 Oracle；用户指出「你用SBX看不到虚拟机吗」。
+- 规则：Mikka 工程沙箱先跑 `sbx --cloud ls`；本机 `sbx ls` 只列本地 sandboxd，不能代表云端。`docker sandbox` 已移除，不能作为无沙箱证据。优先复用健康、干净、已释放的 Medium cloud sandbox；确实没有或不符合要求时再按授权创建 Medium。
