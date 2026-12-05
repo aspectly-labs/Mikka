@@ -19,8 +19,10 @@ type Input = {
   codexGoal?: CodexGoal
   mode: 'message' | 'continuation'
   systemEvent?: GitHubThreadEvent
+  orchestrated?: boolean
 }
 const resultSchema = z.object({ runId: z.uuid(), continued: z.boolean() }).strict()
+const wakeRefusalSchema = z.enum(['threadReplaced', 'threadDeliveryUnavailable'])
 
 /** This is the existing owner turn's receipt, not another inbox or dispatcher.
  * A client ID belongs to one owner and immutable thread/payload. An existing
@@ -75,7 +77,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     // A recovered Factory acceptance can precede the original response's
     // display row. This is history only: the target already reached its epoch.
     const shown = await drizzle(pool).execute(sql`INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-      SELECT ${id},id,${input.userId},${input.text},${input.systemEvent ? 'peer' : 'owner'},-1,now() FROM ${agentRuns}
+      SELECT ${id},id,${input.userId},${input.text},${input.systemEvent || input.orchestrated ? 'peer' : 'owner'},-1,now() FROM ${agentRuns}
       WHERE id=${result.runId} AND "userId"=${input.userId} AND "issueId" IS NOT DISTINCT FROM ${input.issueId}::uuid
       ON CONFLICT DO NOTHING RETURNING id`)
     if (shown.rowCount) await runChanged(pool, result.runId)
@@ -138,8 +140,8 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     }
     const { rows: [message] } = await pool.query(`SELECT m."runId" FROM run_messages m
       JOIN agent_runs r ON r.id=m."runId" WHERE m.id=$1 AND m."userId"=$2 AND r."userId"=$2
-        AND r."issueId" IS NOT DISTINCT FROM $3::uuid AND m.text=$4 AND m.origin='owner'`,
-    [id, input.userId, input.issueId, input.text])
+        AND r."issueId" IS NOT DISTINCT FROM $3::uuid AND m.text=$4 AND m.origin=$5`,
+    [id, input.userId, input.issueId, input.text, input.orchestrated ? 'peer' : 'owner'])
     return message ? saveResult({ runId: message.runId, continued: message.runId !== previousRunId }) : null
   }
   if (!inserted) {
@@ -152,6 +154,8 @@ export async function submitThreadOnce(pool: Pool, input: Input,
         await recoverQuestion?.(id, previousRunId, true)
       return outcome
     }
+    const refusal = wakeRefusalSchema.safeParse(recorded.refusal)
+    if (input.orchestrated && refusal.success) throw new ActionFailureError(refusal.data)
     const answer = recorded.mode === 'continuation' ? await recoverQuestion?.(id, previousRunId, false) : null
     if (answer) return saveResult(answer)
     // A queue-owned event can safely retry the exact Factory admission key.
@@ -166,6 +170,12 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     // committed. A host receipt can acknowledge it; a missing receipt cannot.
     const outcome = await readOutcome()
     if (outcome) return outcome
+    // A legacy wake that lost its task lock can acknowledge this exact refusal on redelivery.
+    const refusal = wakeRefusalSchema.safeParse(error instanceof ActionFailureError ? error.code : undefined)
+    if (input.orchestrated && refusal.success) await pool.query(`UPDATE coordinator_events
+      SET payload=jsonb_set(payload,'{threadSubmission,refusal}',$3::jsonb)
+      WHERE id=$1 AND "userId"=$2 AND payload#>'{threadSubmission,result}' IS NULL
+        AND payload#>'{threadSubmission,refusal}' IS NULL`, [id, input.userId, JSON.stringify(refusal.data)])
     throw error
   }
 }

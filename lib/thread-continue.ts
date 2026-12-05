@@ -43,7 +43,8 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
   // The owner's chain only: a teammate who can see a shared thread cannot run it.
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
-  if (systemEvent || (typeof source === 'object' && source.source === 'orchestrator')) {
+  const orchestrated = !systemEvent && typeof source === 'object' && source.source === 'orchestrator'
+  if (systemEvent || orchestrated) {
     const [run] = await db.select({ definition: agentRuns.agentDefinition }).from(agentRuns)
       .where(and(eq(agentRuns.id, chain.latestRunId), eq(agentRuns.userId, userId))).limit(1)
     if (run?.definition?.codexGoal) throw new ActionFailureError('threadDeliveryUnavailable')
@@ -77,7 +78,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
       requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery, modelChoice: parsed.data.modelChoice, systemEvent, codexGoal,
-      mode: !systemEvent && active ? 'message' : 'continuation' },
+      mode: !systemEvent && active ? 'message' : 'continuation', orchestrated },
     sourceEventId => {
       // Resolve an exact prior receipt first; only new work checks the current turn.
       if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
