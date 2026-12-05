@@ -78,6 +78,7 @@ export const RUN_RECOVERY_DUE_SQL = `
         WHERE e."taskId" = t.id AND e.request->>'kind' = 'task_watchdog' AND e.request->>'attemptId' = t."attemptId"::text) w ON true
       WHERE $3 AND (t.status IN ('pending','running') OR (t.status = 'blocked' AND a.output->'watchdog'->>'reasonCode' = 'task_stalled'))
         AND t.stage IN ('spec','execute','review','verify','monitor') AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
+        AND live.report->>'awaitingCi' IS NULL
 `
 
 export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle]

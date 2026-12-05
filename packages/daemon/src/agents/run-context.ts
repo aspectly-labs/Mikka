@@ -173,6 +173,7 @@ interface HandoffFile {
   openQuestions?: string[]
   question?: RunQuestion
   blockedOn?: string
+  awaitingCi?: unknown
   /** A planning hand-in; see `planFromHandoff`. */
   plan?: unknown
   /** Per acceptance criterion, with the evidence the agent saw. */
@@ -627,6 +628,7 @@ export class RunContext {
       openQuestions: file.openQuestions ?? [],
       nextStep: file.nextStep ?? null,
       ...(file.blockedOn ? { blockedOn: file.blockedOn } : {}),
+      ...(typeof file.awaitingCi === 'string' && /^[a-f0-9-]{36}$/i.test(file.awaitingCi) ? { awaitingCi: file.awaitingCi } : {}),
       ...(plan ? { plan } : {}),
       ...(typeof file.previewDatabaseBranch === "string" ? { previewDatabaseBranch: file.previewDatabaseBranch } : {}),
       ...(Array.isArray(file.criteria) ? { criteria: file.criteria } : {}),
@@ -743,8 +745,15 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
     ...(delivers(github, policy, kind) ? [
       `- You own delivery to https://github.com/${github.repository}. Keep the current local branch. Commit your tested work and push HEAD to ${github.branch} using the HTTPS repository URL. Never force-push.`,
       `- Open or update the task pull request with gh, using head ${github.branch}. Its body must end with <!-- mikka-issue:${github.issueId} --> so Mikka can attach the result.`,
+      ...(github.subscribePr ? [
+        ...(github.draft ? ['- Open the pull request as a draft.'] : []),
+        '- Immediately call `watch_pr` on the mikka MCP server with the PR URL and pushed SHA. Keep working while CI runs.',
+        '- When local work is complete and CI still needs to run or repair, call `submit` with the active subscription receipt as awaitingCi. The same thread gets the result. Leave the worktree clean.',
+        '- On a CI event, use gh pr checks <PR URL> --required to verify the latest PR head. Fix failures and push to the same PR. Report that CI passed only after all required checks ran successfully.',
+      ] : [
       '- Run gh pr checks <PR URL> --watch. Read failing CI logs, fix the code, test, commit and push again, and repeat until every check has finished successfully. A queued, pending, missing or failed check is not a successful delivery.',
       '- Only submit after CI passes for the final pushed commit and the worktree is clean. Do not change files after the final successful CI run.',
+      ]),
     ] : github ? [] : ["- Do not commit, push or switch branches. Mikka verifies, commits and pushes your work after you hand it in."]),
     "- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends.",
     "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",

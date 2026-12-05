@@ -1,5 +1,7 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { githubThreadEventSchema, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
+import { armDueTimerSoon } from './due-timer'
 import { ActionFailureError } from './action-error'
 import { factoryEventId } from './factory/event-id'
 import { runChanged } from './live/panels'
@@ -21,6 +23,7 @@ type QueueRow = {
   claimRunId?: string | null
   claimMode?: 'steer' | 'afterRun' | null
   failureCode: string | null
+  systemEvent: GitHubThreadEvent | null
 }
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
@@ -111,6 +114,30 @@ export async function queueThreadReply(pool: Pool, userId: string, chain: RunCha
   })
 }
 
+/** Store the provider occurrence before acknowledging Eve. No active-turn send is available for these rows. */
+export async function queueGitHubThreadEvent(pool: Pool, userId: string, rootRunId: string, input: GitHubThreadEvent) {
+  const event = githubThreadEventSchema.parse(input)
+  const chain = await readRunChain(pool, userId, rootRunId)
+  if (!chain || chain.rootRunId !== rootRunId) return
+  const requestId = factoryEventId('github-thread-event', JSON.stringify([rootRunId, event.id]))
+  const id = factoryEventId('thread-queue', JSON.stringify([userId, requestId]))
+  const text = `GitHub system event (${event.event}) for ${event.pullUrl} at ${event.headSha}. Check the current pull request and required checks before acting. Continue the assigned task.`
+  await withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: chain.latestRunId }, async () => {
+    const queued = await pool.query(`INSERT INTO thread_queued_messages
+      (id,"userId","workspaceId","rootRunId","runId",text,"requestId","requestedRunId","systemEvent")
+      SELECT $1,r."userId",r."workspaceId",root.id,r.id,$5,$6,r.id,$7::jsonb
+      FROM agent_runs r JOIN agent_runs root ON root.id=$4 AND root."userId"=r."userId" AND root."workspaceId"=r."workspaceId"
+      WHERE r.id=$2 AND r."userId"=$3 AND r."deletedAt" IS NULL AND root."deletedAt" IS NULL
+        AND root."threadReplacedBy" IS NULL AND r."stopRequestedAt" IS NULL AND r."issueId" IS NOT NULL
+      ON CONFLICT DO NOTHING RETURNING id`, [id, chain.latestRunId, userId, rootRunId, text, requestId, JSON.stringify(event)])
+    if (queued.rowCount) {
+      armDueTimerSoon('run-recovery')
+      await runChanged(pool, chain.latestRunId)
+    }
+  })
+  await deliverQueuedThreadReply(pool, userId, chain.latestRunId, undefined, chain.rootRunId)
+}
+
 export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId: string, latestRunId: string): Promise<import('./thread-delivery').ThreadDeliveryView> {
   const { rows: [run] } = await pool.query<{ workspaceId: string; status: string; stopRequestedAt: Date | null; harness: string; canSteer: boolean; interrupt: boolean; continuable: boolean }>(
     `SELECT r."workspaceId",r.status,r."stopRequestedAt",coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,
@@ -135,7 +162,7 @@ export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId:
          q."createdAt"
        FROM thread_queued_messages q
        LEFT JOIN coordinator_events ce ON ce."userId"=q."userId" AND ce."dedupeKey"=('thread-queue-control:' || q.id::text)
-       WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3 AND q.status IN ('queued','delivering','failed')
+       WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3 AND q.status IN ('queued','delivering','failed') AND q."systemEvent" IS NULL
        UNION ALL
        SELECT m.id,e.payload->>'text',CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'failed' ELSE 'delivering' END,
          CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'threadDeliveryUnavailable' END,
@@ -160,7 +187,7 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
         `SELECT q.status, r."issueId", r."botId"
          FROM thread_queued_messages q
          JOIN agent_runs r ON r.id=$1 AND r."userId"=$2 AND r."workspaceId"=q."workspaceId"
-         WHERE q."rootRunId"=$3 AND q."userId"=$2 AND q.id=$4
+         WHERE q."rootRunId"=$3 AND q."userId"=$2 AND q.id=$4 AND q."systemEvent" IS NULL
          FOR UPDATE OF q`,
         [runId, userId, chain.rootRunId, messageId],
       )
@@ -235,7 +262,7 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
     if (!chain) throw new ActionFailureError('runNotFound')
     const { rows: [row] } = await pool.query<Pick<QueueRow,'status'>>(`UPDATE thread_queued_messages q SET status='cancelled'
       FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=q."workspaceId"
-      AND q."rootRunId"=$3 AND q."userId"=$2 AND q.id=$4 AND q.status IN ('queued','cancelled')
+      AND q."rootRunId"=$3 AND q."userId"=$2 AND q.id=$4 AND q.status IN ('queued','cancelled') AND q."systemEvent" IS NULL
       RETURNING q.status`, [runId, userId, chain.rootRunId, messageId])
     if (row) { await runChanged(pool, runId); return 'cancelled' as const }
     const prior = await pool.query('SELECT 1 FROM thread_queued_messages WHERE id=$1 AND "userId"=$2 AND "rootRunId"=$3', [messageId, userId, chain.rootRunId])
@@ -246,11 +273,11 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
 
 /** The terminal receipt is the wake. Serializing claims on the root prevents
  * completion replay and concurrent send-now from admitting the same message. */
-export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId: string, sendNowId?: string) {
+export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId: string, sendNowId?: string, systemRoot?: string) {
   const possible = await pool.query(`SELECT bool_or(q.status='delivering') AS "hasClaim" FROM thread_queued_messages q JOIN agent_runs r ON r.id=$1
     AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId" WHERE q."userId"=$2 AND q.status IN ('queued','delivering')
-    AND (q."claimRunId"=$1 OR q."runId"=$1 OR EXISTS (SELECT 1 FROM thread_queued_messages previous WHERE previous."rootRunId"=q."rootRunId"
-      AND previous."sentRunId"=$1)) GROUP BY q."userId"`, [runId, userId])
+    AND (q."claimRunId"=$1 OR q."runId"=$1 OR (q."systemEvent" IS NOT NULL AND q."rootRunId"=$3) OR EXISTS (SELECT 1 FROM thread_queued_messages previous WHERE previous."rootRunId"=q."rootRunId"
+      AND previous."sentRunId"=$1)) GROUP BY q."userId"`, [runId, userId, systemRoot ?? null])
   if (!possible.rowCount) return false
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
     const chain = await readRunChain(pool, userId, runId)
@@ -261,9 +288,8 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       // A stopped/revoked run must never restart just because input was queued.
       // Preserve the user's text and expose the failed prerequisite.
       const held = await pool.query(`UPDATE thread_queued_messages SET status='failed',"failureCode"='threadDeliveryUnavailable'
-        WHERE "userId"=$1 AND "rootRunId"=$2 AND status='queued' RETURNING id`, [userId, chain.rootRunId])
+        WHERE "userId"=$1 AND "rootRunId"=$2 AND status='queued' AND "systemEvent" IS NULL RETURNING id`, [userId, chain.rootRunId])
       if (held.rowCount) await runChanged(pool, runId)
-      return false
     }
     const client = await pool.connect()
     let claimed: QueueRow | undefined
@@ -287,7 +313,7 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
         }
         const { rows } = await client.query<QueueRow>(`UPDATE thread_queued_messages SET status='delivering',"claimRunId"=$5,"claimMode"=$6
           WHERE id=(SELECT id FROM thread_queued_messages q WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3
-            AND q.status='queued' AND ($4::uuid IS NULL OR q.id=$4) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
+            AND q.status='queued' AND ($4::uuid IS NULL OR (q.id=$4 AND q."systemEvent" IS NULL)) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
           [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId, sendNowId ? 'steer' : 'afterRun'])
         claimed = rows[0]
       }
@@ -301,7 +327,13 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       // a replacement request. Recheck the exact run under ordinary admission.
       if (!claimed.claimRunId || !claimed.claimMode) throw new ActionFailureError('threadRecoveryUnavailable')
       const queuedControl = await readQueuedControl(pool, userId, claimed.id)
-      const sent = await sendThreadMessage(userId, claimed.claimRunId, claimed.text, 'user', claimed.id, claimed.claimMode, undefined, queuedControl)
+      const event = claimed.systemEvent ? githubThreadEventSchema.parse(claimed.systemEvent) : undefined
+      if (event && !await (await import('./eve/thread-pr-subscriptions')).canDeliverQueuedGitHubEvent(userId, claimed.rootRunId, event)) {
+        await pool.query("UPDATE thread_queued_messages SET status='cancelled' WHERE id=$1 AND status='delivering'", [claimed.id])
+        return false
+      }
+      const sent = await sendThreadMessage(userId, claimed.claimRunId, claimed.text,
+        event ? { source: 'orchestrator' } : 'user', claimed.id, claimed.claimMode, undefined, queuedControl, event)
       await pool.query("UPDATE thread_queued_messages SET status='sent',\"sentRunId\"=$2 WHERE id=$1 AND status='delivering'", [claimed.id, sent.runId])
     } catch (error) {
       // Another replay can be between admission and writing its outcome.

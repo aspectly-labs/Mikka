@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { ActionFailureError } from './action-error'
 import { factoryEventId } from './factory/event-id'
 import { runChanged } from './live/panels'
+import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 
 export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
@@ -12,6 +13,7 @@ type Input = {
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
   mode: 'message' | 'continuation'
+  systemEvent?: GitHubThreadEvent
 }
 const resultSchema = z.object({ runId: z.uuid(), continued: z.boolean() }).strict()
 
@@ -40,7 +42,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     VALUES($1,$2,$3,$4,'user_message',$5,$6,'background',now()) ON CONFLICT DO NOTHING RETURNING id`,
   [id, input.userId, input.botId, input.issueId, `thread-submission:${id}`,
     JSON.stringify({ text: input.text, source: 'thread_continuation', previousRunId: input.previousRunId,
-      postedToChat: true, threadSubmission: binding })])
+      postedToChat: true, threadSubmission: binding, ...(input.systemEvent ? { threadSystemEvent: input.systemEvent } : {}) })])
     inserted = Boolean(receipt.rowCount)
     await client.query('COMMIT')
   } catch (error) {
@@ -52,6 +54,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   const recorded = event?.payload?.threadSubmission
   if (!event || event.userId !== input.userId || event.botId !== input.botId || event.issueId !== input.issueId
     || event.kind !== 'user_message' || event.payload?.source !== 'thread_continuation'
+    || event.payload?.threadSystemEvent?.id !== input.systemEvent?.id
     || event.payload?.text !== input.text || recorded?.requestId !== binding.requestId
     || recorded?.delivery !== binding.delivery
     || recorded?.modelKey !== binding.modelKey
@@ -64,9 +67,9 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     // A recovered Factory acceptance can precede the original response's
     // display row. This is history only: the target already reached its epoch.
     const shown = await pool.query(`INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-      SELECT $1,id,$2,$3,'owner',-1,now() FROM agent_runs
+      SELECT $1,id,$2,$3,$6,-1,now() FROM agent_runs
       WHERE id=$4 AND "userId"=$2 AND "issueId" IS NOT DISTINCT FROM $5::uuid
-      ON CONFLICT DO NOTHING RETURNING id`, [id, input.userId, input.text, result.runId, input.issueId])
+      ON CONFLICT DO NOTHING RETURNING id`, [id, input.userId, input.text, result.runId, input.issueId, input.systemEvent ? 'peer' : 'owner'])
     if (shown.rowCount) await runChanged(pool, result.runId)
   }
   const saveResult = async (result: ThreadSubmissionResult) => {

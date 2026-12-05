@@ -1,10 +1,13 @@
 import { defineAgent, defineDynamic } from 'eve'
+import { subscriptionCommand } from '../../../lib/eve/subscription-command'
 import { readEnv } from '../../../lib/env/server'
 
 const workflowTargetWorld = readEnv('WORKFLOW_TARGET_WORLD')
 
 export default defineAgent({
   async approval(ctx) {
+    const command = subscriptionCommand(ctx.session.auth.current)
+    if (command) return command.calls.some(call => call.name === ctx.toolName) ? 'not-applicable' : 'denied'
     const {evaluationBindingId}=await import('../../../lib/eve/evaluation-context')
     const id=evaluationBindingId(ctx.session.auth.current)
     if(!id)return undefined

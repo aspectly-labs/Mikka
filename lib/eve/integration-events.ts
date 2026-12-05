@@ -19,13 +19,13 @@ export const eventInput = {
   linear: z.object({ organization: scopeId, team: scopeId }).strict(),
   slack: z.object({ app: scopeId, team: scopeId, channel: scopeId }).strict(),
   webhook: z.object({ schedule: z.uuid() }).strict(),
-  github: z.object({ owner: scopeId, repo: scopeId, number: z.number().int().positive() }).strict(),
+  github: z.object({ owner: scopeId, repo: scopeId, number: z.number().int().positive().optional() }).strict(),
 }
 
 export const integrationEvent = z.discriminatedUnion('source', [
   z.object({ source: z.literal('linear'), name: z.enum(sourceEvents.linear), input: eventInput.linear, id: z.string().min(1).max(256), description: z.string().max(16_000) }),
   z.object({ source: z.literal('slack'), name: z.enum(sourceEvents.slack), input: eventInput.slack, id: z.string().min(1).max(256), description: z.string().max(16_000) }),
-  z.object({ source: z.literal('github'), name: z.enum(sourceEvents.github), input: eventInput.github, id: z.string().min(1).max(256), description: z.string().max(16_000) }),
+  z.object({ source: z.literal('github'), name: z.enum(sourceEvents.github), input: eventInput.github, id: z.string().min(1).max(256), description: z.string().max(16_000), githubPayload: z.record(z.string(), z.unknown()).optional() }),
   z.object({ source: z.literal('webhook'), name: z.enum(sourceEvents.webhook), input: eventInput.webhook, id: z.string().min(1).max(256), description: z.string().max(66_000) }),
 ])
 type IntegrationEvent = z.infer<typeof integrationEvent>

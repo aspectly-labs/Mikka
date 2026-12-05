@@ -1,4 +1,5 @@
 import {evaluationBindingId} from '../../../../lib/eve/evaluation-context'
+import { subscriptionCommand } from '../../../../lib/eve/subscription-command'
 import { defineHook } from 'eve/hooks'
 import { sessions } from 'eve/server'
 import { scopeFromAuth, registerSession } from '../../../../lib/eve/scope'
@@ -7,10 +8,16 @@ import { eveFactorySessionAuth, eveFactoryProjectTurn } from '../../../../lib/ev
 
 export default defineHook({events:{
   async 'session.started'(_event,ctx) {
+    if (subscriptionCommand(ctx.session.auth.current)) {
+      const { bindSubscriptionSession } = await import('../../../../lib/eve/thread-pr-subscriptions')
+      await bindSubscriptionSession(ctx.session.auth.current, ctx.session.id)
+      return
+    }
     if(evaluationBindingId(ctx.session.auth.current))return
     await registerSession(scopeFromAuth(ctx.session.auth.current),ctx.session.id)
   },
   async 'turn.started'(event,ctx) {
+    if (subscriptionCommand(ctx.session.auth.current)) return
     if(evaluationBindingId(ctx.session.auth.current))return
     const scope = scopeFromAuth(ctx.session.auth.current)
     // #3082: a Factory role session has no chat source event, no Bot runtime
@@ -69,6 +76,7 @@ export default defineHook({events:{
     }
   },
   async 'turn.settled'(event,ctx) {
+    if (subscriptionCommand(ctx.session.auth.current)) return
     if(evaluationBindingId(ctx.session.auth.current))return
     const scope = scopeFromAuth(ctx.session.auth.current)
     const [{ projectEveTurn, stoppedTurnDisplay }, { productRpc }] = await Promise.all([

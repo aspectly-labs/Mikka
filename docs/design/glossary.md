@@ -12,7 +12,7 @@ The thread and task definitions follow Alex’s [November 13 decision](https://g
 | --- | --- | --- | --- | --- |
 | **Bot** | Bot | Chats with people. Does web tasks itself through sub-agents (分身, R-72), each with its own browser, and dispatches real tasks such as coding to threads. The user creates it (Grok Bot style) and can put several bots in a group chat. The Coordinator is a bot too. Stored in its own `bots` table (name, colour, shape) and runs on Mikka's own AI SDK on Vercel; it is not a row in `agents`. | **Bot list** (left column), one row per bot or group chat. | The bot's own name, e.g. "Mikka Frontend". |
 | **Thread** | 线程 | What a person opens, names and replies to: an Agent's root run in `agent_runs` and the continuations and retries that keep its `rootRunId` (`lib/run-chain.ts`). It has its own title, per-user read position, pin and archive state, and can exist without a task. Code says `thread`. | The 线程 directory, the Bot sidebar and a task's thread list. | Its stored title or the existing fallback. |
-| **Bot or group chat** | Bot 线程 / 群聊 | The message history addressed to the selected Bot, Coordinator or group. A Bot can take part in other chats. Stored in the `conversations` table family. | The selected chat. | Its Bot or group name. |
+| **Bot or group chat** | Bot 聊天 / 群聊 | The message history addressed to the selected Bot, Coordinator or group. A Bot can take part in other chats. Stored in the `conversations` table family. | The selected chat. | Its Bot or group name. |
 | **Task** | 任务 | A unit of work with its own ID, title, assignee and status. It can link to several threads and PRs. | Board, task list and task detail. | Its task title and issued identifier. |
 | **Run** | 运行 | One execution: one row in `agent_runs`. A thread's runs are its root run and its continuations and retries; there is no third word for the chain. | A thread opens through its root run ID, and its transcript keeps the run order. Existing run or thread deep links resolve through their original access checks. Run result (运行结果) and 重试 name one run. | The thread's title for the product entry; the run identity when inspecting execution. |
 
@@ -89,6 +89,11 @@ title it was given, at any length.
 _Avoid_: 运行中 / 排队中 / 等待你 / 失败 as a task's status, a list grouped by
 them, 「任务状态」 for the Agent mark.
 
+A Bot dispatches work to a Claude Code or Codex thread. Factory records which
+stage is active. A single Run can include several tool calls, including opening
+a pull request and subscribing to CI. GitHub events subscribed to by a thread
+enter its queue. The next Run in that thread can act on them.
+
 ## Run result (运行结果)
 
 How one run came out, in one set of words on every surface that shows it: the
@@ -133,7 +138,7 @@ Decided by Alex, 2026-10-28.
 
 - Use **Bot list** for the Bot navigation. The 线程 directory lists threads, Bot chats and group chats, so its English name stays **Conversations**.
 - Use **Thread / 线程 / `thread`** for what a person opens, names and replies to, **Run / 运行 / `run`** for one execution, and **Task / 任务** for the linked work item.
-- 对话 anywhere in the Chinese UI (Alex, 2026-11-15): a thread, a Bot chat, the directory and its create actions are all 线程; a group chat named as one is 群聊; only 对话框 (a dialog box) keeps the characters. `pnpm i18n:check` fails on any other 对话.
+- 对话 anywhere in the Chinese UI (Alex, 2026-11-15): use 线程 for Agent work, Bot 聊天 for messages exchanged with a Bot, and 群聊 for group chats; only 对话框 (a dialog box) keeps the characters. `pnpm i18n:check` fails on any other 对话.
 - For a thread: 会话, 执行线程, 运行链 in Chinese; "Conversation", "session" or "run chain" in English UI; `conversation` or `session` in code. Code keeps `conversation` for the `conversations` table family (`conversations`, `conversation_members`, `conversation_messages`, `conversation_reads`, `conversation_links`, `telegram_conversations`) and the code about it. `session` stays for sign-in sessions and the harness's own `agent_runs.sessionId`. 会话 stays only for a sign-in session.
 - A Chinese word for Artifact. Keep **Artifact**.
 - "浏览器" for a bot's cloud computer, or "电脑" for the local browser.

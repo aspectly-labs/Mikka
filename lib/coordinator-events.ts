@@ -81,7 +81,7 @@ export function runFinishedEvent(run: { id: string; userId: string; botId?: stri
     dedupeKey: `run_finished:${run.id}`,
     issueId: run.issueId,
     runId: run.id,
-    payload: { status: run.status, stopReason: run.stopReason, runKind: run.kind, summary: run.report?.summary ?? null, ...(run.report?.verify?.status === 'not_run' && run.kind !== 'plan' ? { verification: 'not_run' } : {}), ...(run.publication ? { publication: run.publication } : {}) },
+    payload: { status: run.status, stopReason: run.stopReason, runKind: run.kind, summary: run.report?.summary ?? null, ...(run.report?.awaitingCi ? { awaitingCi: true } : {}), ...(run.report?.verify?.status === 'not_run' && run.kind !== 'plan' ? { verification: 'not_run' } : {}), ...(run.publication ? { publication: run.publication } : {}) },
   }
 }
 

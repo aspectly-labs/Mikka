@@ -1,6 +1,7 @@
 import type { DynamicModelContext } from 'eve'
 import { defineState } from 'eve/context'
 import { scopeFromAuth } from './scope'
+import { subscriptionCommand, subscriptionCommandModel } from './subscription-command'
 import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort } from '../model-routing'
 import type { DefinitionSnapshot } from '../agent-kit/definition'
 import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
@@ -27,6 +28,8 @@ export async function modelForSession(ctx: DynamicModelContext) {
   // Eve evaluates authored definitions while compiling. Turn state must be
   // available then; loading model/workflow implementations belongs to a turn.
   const {evaluationForSession,evaluationModel}=await import('./evaluation-runtime')
+  const command = subscriptionCommand(ctx.session.auth.current)
+  if (command) return subscriptionCommandModel(command)
   const evaluation=await evaluationForSession(ctx)
   if(evaluation)return evaluationModel(evaluation)
   const scope = scopeFromAuth(ctx.session.auth.current)
@@ -71,6 +74,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
 }
 
 export async function instructionsForSession(ctx: DynamicModelContext) {
+  if (subscriptionCommand(ctx.session.auth.current)) return 'Complete the host subscription operation.'
   const {evaluationForSession}=await import('./evaluation-runtime')
   const evaluation=await evaluationForSession(ctx)
   if(evaluation)return evaluation.instructions

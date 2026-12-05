@@ -318,6 +318,10 @@ export function createFactoryReconciler(
           recoveredItem++;
           return;
         }
+        if (task.stage === 'execute' && run.status === 'succeeded' && run.report?.awaitingCi && !run.stopRequestedAt) {
+          await commitFactoryTransaction(tx);
+          return;
+        }
         if (task.stage === "review" || task.stage === "verify" || task.stage === "monitor") {
           const consumer = consumers[task.stage];
           if (!consumer) throw new FactoryError("factoryDispatchAdapterRequired");

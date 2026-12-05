@@ -82,6 +82,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
       AND t.stage IN ('spec','execute','review','verify','monitor')
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
+      AND live.report->>'awaitingCi' IS NULL
       AND (($2::text IS NULL AND t."updatedAt" < $1::timestamptz - interval '1 minute'
         AND NOT EXISTS(SELECT 1 FROM factory_events w WHERE w."taskId"=t.id AND w.request->>'kind'='task_watchdog'
           AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>$1))

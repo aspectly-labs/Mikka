@@ -1,6 +1,7 @@
 import { githubChannel } from 'eve/channels/github'
 import { describeGitHubEvent } from 'eve/experimental/channels/github'
 import { z } from 'zod'
+import { subscriptionCommand } from '../../../../lib/eve/subscription-command'
 import { canSubscribeGitHub } from '../../../../lib/eve/github-subscription-access'
 
 const githubDelivery = z.object({ payload: z.object({
@@ -27,9 +28,19 @@ export default githubChannel({
     subscriptions: {
       events: ['check_suite.completed', 'pull_request', 'pull_request_review.submitted', 'pull_request_review_comment.created'],
       async onSubscribe({ auth, sessionId, subscription }) {
-        if (!await canSubscribeGitHub(auth, sessionId, subscription.input)) throw new Error('githubRepositoryForbidden')
+        const { authorizedThreadPrSubscription } = await import('../../../../lib/eve/thread-pr-subscriptions')
+        const accepted = subscriptionCommand(auth)
+          ? await authorizedThreadPrSubscription(auth, sessionId, subscription.input)
+          : await canSubscribeGitHub(auth, sessionId, subscription.input)
+        if (!accepted) throw new Error('githubRepositoryForbidden')
       },
       async onEvent({ auth, sessionId, event, subscription }) {
+        if (subscriptionCommand(auth)) {
+          const { authorizedThreadPrSubscription, deliverThreadPrSubscription } = await import('../../../../lib/eve/thread-pr-subscriptions')
+          const binding = await authorizedThreadPrSubscription(auth, sessionId, subscription.input)
+          if (binding) await deliverThreadPrSubscription(binding, event)
+          return null
+        }
         const delivery = githubDelivery.safeParse(event.data)
         if (!delivery.success) return null
         const { repository, installation } = delivery.data.payload

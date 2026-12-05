@@ -18,7 +18,7 @@ export async function emitCloudGitHubEvent(event: string | null, rawBody: string
   if (!parsed.success) return false
   const name = eventName.safeParse(`github.${event}.${parsed.data.action}`)
   if (!name.success) return false
-  const suite = completedCiSuite(event, payload)
+  const suite = completedCiSuite(event ?? '', payload)
   const repository = parsed.data.repository.full_name.toLowerCase()
   let numbers = parsed.data.pull_request ? [parsed.data.pull_request.number] : suite?.numbers ?? []
   if (!numbers.length && suite) {
@@ -34,12 +34,21 @@ export async function emitCloudGitHubEvent(event: string | null, rawBody: string
       return Number.isSafeInteger(number) && number > 0 ? [number] : []
     })
   }
-  if (!numbers.length) return false
+  if (!numbers.length && !suite) return false
   const [owner, repo] = repository.split('/') as [string, string]
+  if (suite) await emitIntegrationEvent({ source: 'github', name: name.data, id: deliveryId, input: { owner, repo },
+    description: 'A GitHub check suite completed.', githubPayload: subscriptionPayload(payload) })
   for (const number of numbers) {
     await emitIntegrationEvent({ source: 'github', name: name.data, id: deliveryId, input: { owner, repo, number },
       description: JSON.stringify({ repository: `${owner}/${repo}`, number, headSha: suite?.heads[number] ?? suite?.headSha,
-        conclusion: suite?.conclusion, instruction: 'Read the current GitHub PR and checks before acting.' }) })
+        conclusion: suite?.conclusion, instruction: 'Read the current GitHub PR and checks before acting.' }),
+      githubPayload: subscriptionPayload(payload) })
   }
   return true
+}
+
+function subscriptionPayload(payload: unknown) {
+  const row = z.record(z.string(), z.unknown()).parse(payload)
+  return { action: row.action, installation: row.installation, repository: row.repository,
+    ...(row.pull_request ? { pull_request: row.pull_request } : {}), ...(row.check_suite ? { check_suite: row.check_suite } : {}) }
 }
