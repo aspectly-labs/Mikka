@@ -2761,7 +2761,9 @@
       "actions": "{name} 的操作",
       "moveUp": "上移",
       "namePlaceholder": "例如：评审中",
-      "mergeLabel": "合并标签"
+      "mergeLabel": "合并标签",
+      "deleteDefaultBlocked": "先将同一类别的另一状态设为默认",
+      "mergeLabelBlocked": "再添加一个标签即可合并"
     },
     "subscriptions": {
       "enabled": "启用",
