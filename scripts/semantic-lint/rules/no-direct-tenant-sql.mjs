@@ -34,6 +34,14 @@ function fingerprint(value) {
   return crypto.createHash('sha256').update(normalizeSqlish(value)).digest('hex').slice(0, 24)
 }
 
+function looksLikeTenantSql(value) {
+  const normalized = normalizeSqlish(value)
+  // Wire action names and schema keys may contain domain nouns such as
+  // `issues`/`artifacts` without being SQL. The ratchet is about tenant SQL,
+  // so require an actual SQL verb or relational clause before fingerprinting.
+  return TENANT_TABLE_RE.test(normalized) && /\b(?:select|insert|update|delete|with|from|join)\b/i.test(normalized)
+}
+
 function collectStaticBindings(sf, ts) {
   const bindings = new Map()
   const evaluate = (node, depth = 0) => {
@@ -78,8 +86,8 @@ export function tenantOccurrences(source, ts, sf) {
   const occurrences = []
   const seenExpressionPositions = new Set()
   const record = (node, value) => {
-    if (!value || !TENANT_TABLE_RE.test(value)) return
-    occurrences.push({ pos: node.getStart(sf), hash: fingerprint(value), table: TENANT_TABLE_RE.exec(value)[1].toLowerCase() })
+    if (!value || !looksLikeTenantSql(value)) return
+    occurrences.push({ pos: node.getStart(sf), hash: fingerprint(value), table: TENANT_TABLE_RE.exec(normalizeSqlish(value))[1].toLowerCase() })
   }
   const visit = node => {
     let value
