@@ -13,7 +13,7 @@ export const architectureBoundaryMessage = 'Cross-package source must flow throu
 const CODE = /\.(?:[cm]?[jt]sx?)$/
 const GENERATED_OR_FIXTURE = /(?:^|\/)(?:node_modules|\.next|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
-const ROOT_IMPLEMENTATION = /^(?:app|lib|scripts|tests)\//
+const ROOT_IMPLEMENTATION = /^(?:app|apps|lib|scripts|tests)\//
 
 const scriptKind = file => file.endsWith('.tsx') ? ts.ScriptKind.TSX : file.endsWith('.jsx') ? ts.ScriptKind.JSX : file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS
 

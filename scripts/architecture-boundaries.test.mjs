@@ -161,6 +161,16 @@ test('manifestless Cloudflare worker deployment units have enforced boundaries',
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.target === 'cloudflare/worker'))
 })
 
+
+test('unmanifested application implementation is still a reverse dependency for deployment units', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/wrangler.jsonc', '{ "name": "worker", "main": "index.mjs" }\n')
+  f.write('apps/api/runtime/http-policy.mjs', 'export const policy = true\n')
+  f.write('cloudflare/worker/index.mjs', "import { policy } from '../../apps/api/runtime/http-policy.mjs'\nexport default { policy }\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.spec.includes('apps/api/runtime/http-policy')))
+})
+
 test('the debt ledger cannot grow relative to the target branch, while first bootstrap is explicit', t => {
   const f = fixture(t)
   f.write('packages/consumer/src/escape.ts', "import { sharedValue } from '../../shared/src/public'\n")
