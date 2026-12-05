@@ -197,12 +197,10 @@ test('only the validated prepared owner readers contribute revision kinds across
 })
 
 test('batch items apply the same producer output schema before aggregation', async () => {
-  const actions = {
-    ...Object.fromEntries(READ_BATCH_ACTIONS.map(name => [name, {
-      args: desktopActionSchemas[name], result: name === 'teams.listTeams' ? z.array(z.string()) : undefined,
-      invoke: async () => name === 'teams.listTeams' ? { not: 'an-array' } : [],
-    }]))
-  } as Record<string, DesktopActions[string]>
+  const actions = Object.fromEntries(READ_BATCH_ACTIONS.map(name => [name, {
+    args: desktopActionSchemas[name], result: name === 'teams.listTeams' ? z.array(z.string()) : undefined,
+    invoke: async () => name === 'teams.listTeams' ? { not: 'an-array' } : [],
+  }])) as Record<string, DesktopActions[string]>
   const batch = createReadBatch(() => actions)
   actions[READ_BATCH_ACTION] = { args: desktopActionSchemas[READ_BATCH_ACTION], invoke: async ([calls]) => batch(calls) }
   const handle = createDesktopRpc({

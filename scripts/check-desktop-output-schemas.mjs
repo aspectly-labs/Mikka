@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const BASELINE_PATH = 'scripts/desktop-output-schema-baseline.json'
@@ -27,7 +28,7 @@ export function outputSchemaViolations(registrySource, outputSource, baseline) {
 }
 
 export function readSources(root = fileURLToPath(new URL('..', import.meta.url))) {
-  const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+  const read = path => readFileSync(join(root, path), 'utf8')
   return { registry: read('lib/desktop-rpc/registry.ts'), outputs: read('lib/desktop-rpc/output-schemas.ts'), baseline: JSON.parse(read(BASELINE_PATH)) }
 }
 
