@@ -157,6 +157,67 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('DELETE FROM devices WHERE id=$1',[device])
       }
     })
+    await t.test('the original thread alone labels its confirmed answer across refreshes and workspace boundaries', async () => {
+      const otherWorkspace = await seedFixtureWorkspace(pool, owner, 'team')
+      const otherIssue = randomUUID(), otherRun = randomUUID()
+      const message = 'Use the wider panel.'
+      const question = 'Which width? FIXTURE_TOKEN=synthetic-fixture-value'
+      const answerId = randomUUID(), ordinaryId = randomUUID(), foreignAnswerId = randomUUID()
+      const questionId = randomUUID(), foreignQuestionId = randomUUID()
+      const sourceId = randomUUID(), foreignSourceId = randomUUID()
+      const { rows: [scope] } = await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM issues WHERE id=$1', [issue])
+      const seedAnswer = async (input: { workspace: string; issueId: string; origin: string; answerId: string; questionId: string; sourceId: string; question: string }) => {
+        const taskId = randomUUID(), attemptId = randomUUID()
+        const tx = await pool.connect()
+        try {
+          await tx.query('BEGIN')
+          await tx.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey","issueId","runId",payload)
+            VALUES ($1,$2,'run_question',$1::text,$3,$4,'{}')`, [input.sourceId, owner, input.issueId, input.origin])
+          await tx.query(`INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
+            VALUES ($1,$2,$3,$4,$5,'{}','execute','passed',$6,'Confirmed question fixture')`, [taskId, owner, input.workspace, input.issueId, input.sourceId, attemptId])
+          await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
+            VALUES ($1,$2,'execute',1,1,'passed',$3,'Confirmed question fixture')`, [attemptId, taskId, input.origin])
+          await tx.query(`INSERT INTO factory_questions (id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,
+             "sourceEventId","answerId","answerSource","answeredAt","continuationRunId")
+            VALUES ($1,$2,$3,$4,$5,'execute',$6,'fixture-session',1,'{}','decision',$7,'{}','resolved','Confirmed question fixture',$8,$9,'human',now(),$10)`,
+          [input.questionId, owner, input.issueId, taskId, attemptId, input.origin, input.question, input.sourceId, input.answerId, randomUUID()])
+          await tx.query(`INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())`, [input.answerId, input.origin, owner, message])
+          await tx.query('COMMIT')
+        } catch (error) {
+          await tx.query('ROLLBACK')
+          throw error
+        } finally { tx.release() }
+      }
+      try {
+        await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority,"ownershipState")
+          VALUES ($1,$2,$3,'Other workspace task','{}','doing','normal','bound')`, [otherIssue, owner, otherWorkspace])
+        await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","workspaceId",status,prompt)
+          VALUES ($1,$2,$3,$4,$5,'succeeded','Other workspace thread')`, [otherRun, owner, agent, otherIssue, otherWorkspace])
+        await seedAnswer({ workspace: scope.workspaceId, issueId: issue, origin: run, answerId, questionId, sourceId, question })
+        await seedAnswer({ workspace: otherWorkspace, issueId: otherIssue, origin: otherRun, answerId: foreignAnswerId, questionId: foreignQuestionId, sourceId: foreignSourceId, question: 'A separate question with the same answer.' })
+        await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())`, [ordinaryId, run, owner, message])
+        const original = () => withActivitySession(owner, () => getIssueThread(issue, run, { kind: 'history' }), scope.workspaceId)
+        const beforeRefresh = await original(), afterRefresh = await original()
+        for (const { messages } of [beforeRefresh, afterRefresh]) {
+          const accepted = messages.filter(row => row.answer)
+          assert.deepEqual(accepted.map(row => [row.id, row.answer, row.text, row.editable]), [
+            [answerId, { id: questionId, question: 'Which width? FIXTURE_TOKEN=[REDACTED]' }, message, false],
+          ])
+          assert.equal(messages.find(row => row.id === ordinaryId)?.answer, undefined)
+          assert.ok(!messages.some(row => row.id === foreignAnswerId))
+        }
+        const foreign = await withActivitySession(owner, () => getIssueThread(otherIssue, otherRun, { kind: 'history' }), otherWorkspace)
+        assert.deepEqual(foreign.messages.map(row => [row.id, row.answer?.id]), [[foreignAnswerId, foreignQuestionId]])
+        await assert.rejects(withActivitySession(owner, () => getIssueThread(otherIssue, run), otherWorkspace), { code: 'runNotFound' })
+      } finally {
+        await pool.query('DELETE FROM factory_questions WHERE id=ANY($1::uuid[])', [[questionId, foreignQuestionId]])
+        await pool.query('DELETE FROM factory_tasks WHERE "sourceEventId"=ANY($1::uuid[])', [[sourceId, foreignSourceId]])
+        await pool.query('DELETE FROM coordinator_events WHERE id=ANY($1::uuid[])', [[sourceId, foreignSourceId]])
+        await pool.query('DELETE FROM run_messages WHERE id=ANY($1::uuid[])', [[answerId, ordinaryId, foreignAnswerId]])
+        await pool.query('DELETE FROM agent_runs WHERE id=$1', [otherRun])
+        await pool.query('DELETE FROM issues WHERE id=$1', [otherIssue])
+      }
+    })
     t.diagnostic(JSON.stringify({ promptChars: prompt.length, reportJsonBytes: JSON.stringify(report).length, firstReadJsonBytes: first.bytes, laterReadJsonBytes: later.bytes }))
   } finally {
     await pool.query('delete from run_chunks where "runId"=$1', [run])
