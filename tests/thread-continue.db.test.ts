@@ -227,6 +227,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const bound = (await pool.query(`SELECT "deviceId","continuesRunId","agentDefinition"->'codexGoal' AS goal
       FROM agent_runs WHERE id=$1 AND "userId"=$2`, [accepted.runId, owner.id])).rows[0]
     assert.deepEqual(bound, { deviceId: owner.deviceId, continuesRunId: initial.runId, goal: { ...goal, runId: accepted.runId } })
+    const { readThreadGoal } = await import('../lib/thread-goal-view')
+    const readGoal = () => readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId])
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'starting', usage: null })
+    assert.equal(await readThreadGoal(pool, a.id, owner.ws.id, [accepted.runId]), null)
+    assert.equal(await readThreadGoal(pool, owner.id, a.ws.id, [accepted.runId]), null)
     await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}'
         WHERE "userId"=$1 AND payload->'threadSubmission'->>'requestId'=$2`, [owner.id, goal.id])
     assert.deepEqual(await start(), accepted)
@@ -235,7 +240,16 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const automatic = { source: 'orchestrator' as const }
     await assert.rejects(sendThreadMessage(owner.id, initial.runId, 'Earlier PR checks need attention.', automatic, randomUUID()),
       { code: 'threadDeliveryUnavailable' })
-    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='goal_stopped',"finishedAt"=now() WHERE id=$1`, [accepted.runId])
+    const nativeSessionId = 'native-fixture-goal-source'
+    const usage = { tokensUsed: 1_000, timeUsedSeconds: 4 }
+    await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='goal_stopped',"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
+      [accepted.runId, nativeSessionId])
+    const progress = (seq: number, nativeId: string) => pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,$3,$4)`,
+      [randomUUID(), accepted.runId, seq, { type: 'data-codex-goal', data: { goalId: goal.id, sessionId: nativeId, status: 'budgetLimited', ...usage } }])
+    await progress(1, 'unrelated-session')
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'stopped', usage: null })
+    await progress(2, nativeSessionId)
+    assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'budgetLimited', usage })
     const refusedWakeId = randomUUID()
     const wake = () => sendThreadMessage(owner.id, initial.runId, 'Earlier PR checks still need attention.', automatic, refusedWakeId)
     await assert.rejects(wake(), { code: 'threadDeliveryUnavailable' })
