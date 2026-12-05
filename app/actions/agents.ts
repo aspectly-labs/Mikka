@@ -419,6 +419,7 @@ export interface IssueThreadDetail {
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
   /** The owner's latest admitted Goal and its lease-bound native progress. */
   goal?: import('@/lib/thread-goal-view').ThreadGoalView
+  goalActions?: { start: boolean; resume: boolean }
 }
 
 /**
@@ -692,7 +693,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
   const goalWorkspaceId = row.userId === user.id ? row.workspaceId : null
-  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goal] = await Promise.all([
+  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
     // Over the whole chain and the whole brief, so a cursor read reports what a full one does.
@@ -704,8 +705,12 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     quotaView?.then(({ threadModelFallbackState }) => threadModelFallbackState(user.id, chainRunIds, thread.latestRunId)),
     row.userId === user.id && runIsActive(liveStatus) && runIds.includes(thread.latestRunId)
       ? import('@/lib/thread-plan-read').then(({ readRunPlan }) => readRunPlan(pool, { runId: thread.latestRunId, ownerId: user.id })) : undefined,
-    goalWorkspaceId ? import('@/lib/thread-goal-view').then(({ readThreadGoal }) =>
-      readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)) : undefined,
+    goalWorkspaceId ? import('@/lib/thread-goal-view').then(async ({ readThreadGoal, readThreadGoalActions }) => {
+      const goal = await readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)
+      const goalActions = replyAvailable && row.issueId && !runIsActive(liveStatus) && !thread.question
+        ? await readThreadGoalActions(user.id, goalWorkspaceId, row.issueId, thread.latestRunId, goal) : null
+      return { goal, goalActions }
+    }) : undefined,
   ])
   return {
     readReceipts,
@@ -721,7 +726,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     context,
     ...(composerModel ? { composerModel } : {}),
     ...(plan !== undefined ? { plan } : {}),
-    ...(goal ? { goal } : {}),
+    ...(goalDetails?.goal ? { goal: goalDetails.goal } : {}),
+    ...(goalDetails?.goalActions ? { goalActions: goalDetails.goalActions } : {}),
     ...(promptOmitted ? { promptOmitted: true as const } : {}),
   }
 }

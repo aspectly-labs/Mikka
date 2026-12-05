@@ -3,7 +3,7 @@ import 'server-only'
 import { and, eq, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
-import { agentRuns, devices, runMessages } from '@/lib/db/schema'
+import { agentRuns, runMessages } from '@/lib/db/schema'
 import { threadModelChoice, threadModelKey, type ThreadModelChoice } from '@/lib/thread-model-choice'
 import type { TaskThreadRun } from '@/lib/thread-dispatch'
 import type { OrderEntry } from '@/lib/model-order-plan'
@@ -15,7 +15,6 @@ import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { runChanged } from '@/lib/live/panels'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
-import { isDeviceOnline } from '@mikka/protocol/device'
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 
@@ -599,10 +598,8 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     if (previous.cloud || previous.harness !== 'codex' || previous.readOnly || !run.deviceId || !run.sessionId ||
       runModel.subscriptionBindingId || !request || Boolean(priorGoal) !== Boolean(codexGoal.resume))
       throw new ActionFailureError('threadCannotContinue')
-    const [device] = await db.select().from(devices).where(and(eq(devices.id, run.deviceId),
-      eq(devices.ownerId, userId), eq(devices.kind, 'local'), eq(devices.enabled, true), isNull(devices.removedAt))).limit(1)
-    if (!device || !isDeviceOnline(device) || !device.harnesses.some(harness => harness.harness === 'codex' && harness.installed &&
-      harness.codexGoal && (!codexGoal.resume || harness.codexGoalResume)))
+    const { acceptsCodexGoal, readGoalDevice } = await import('@/lib/thread-goal-device')
+    if (!acceptsCodexGoal(await readGoalDevice(userId, run.deviceId), Boolean(codexGoal.resume)))
       throw new ActionFailureError('threadCannotContinue')
   }
   const readOnly = previous.readOnly ? { readOnly: true } : {}

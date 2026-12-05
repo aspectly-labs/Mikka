@@ -1,15 +1,33 @@
 import 'server-only'
-import { sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { codexGoalBindingSchema, codexGoalProgressSchema, type CodexGoal } from '@mikka/protocol/run'
 import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
+import { db } from '@/lib/db'
+import { acceptsCodexGoal, readGoalDevice } from '@/lib/thread-goal-device'
 
 export type ThreadGoalView = CodexGoal & {
   runId: string
   status: 'starting' | 'active' | 'pausing' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete' | 'stopped'
   usage: { tokensUsed: number; timeUsedSeconds: number } | null
+}
+
+export async function readThreadGoalActions(ownerId: string, workspaceId: string, issueId: string, latestRunId: string, goal: ThreadGoalView | null) {
+  const resume = goal?.runId === latestRunId && goal.status === 'paused' && goal.usage !== null &&
+    (goal.tokenBudget === null || goal.usage.tokensUsed < goal.tokenBudget)
+  if (goal && !resume) return null
+  const [run] = await db.select({ deviceId: agentRuns.deviceId, repoId: agentRuns.deviceRepoId, sessionId: agentRuns.sessionId,
+    kind: agentRuns.kind, status: agentRuns.status, definition: agentRuns.agentDefinition, question: agentRuns.questionContinuation })
+    .from(agentRuns).where(and(eq(agentRuns.id, latestRunId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
+      eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt), isNull(agentRuns.threadReplacedBy))).limit(1)
+  if (!run?.deviceId || !run.repoId || !run.sessionId || run.definition?.harness !== 'codex' || run.definition.readOnly ||
+    !run.definition.model || run.definition.subscription || run.question?.requireSessionResume || (run.kind !== 'implement' && run.kind !== 'fix') ||
+    UNFINISHED_RUN_STATUSES.some(status => status === run.status)) return null
+  if (Boolean(run.definition.codexGoal && !run.definition.codexGoalClearedAt) !== resume) return null
+  if (!acceptsCodexGoal(await readGoalDevice(ownerId, run.deviceId), resume)) return null
+  return { start: !resume, resume }
 }
 
 export async function readThreadGoal(database: Pool, ownerId: string, workspaceId: string, runIds: readonly string[]): Promise<ThreadGoalView | null> {

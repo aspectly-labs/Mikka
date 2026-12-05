@@ -227,9 +227,12 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const bound = (await pool.query(`SELECT "deviceId","continuesRunId","agentDefinition"->'codexGoal' AS goal
       FROM agent_runs WHERE id=$1 AND "userId"=$2`, [accepted.runId, owner.id])).rows[0]
     assert.deepEqual(bound, { deviceId: owner.deviceId, continuesRunId: initial.runId, goal: { ...goal, runId: accepted.runId } })
-    const { readThreadGoal } = await import('../lib/thread-goal-view')
+    const { readThreadGoal, readThreadGoalActions } = await import('../lib/thread-goal-view')
     const readGoal = () => readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId])
     assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'starting', usage: null })
+    const actions = (runId: string, goal: Awaited<ReturnType<typeof readGoal>>) =>
+      readThreadGoalActions(owner.id, owner.ws.id, owner.issueId, runId, goal)
+    assert.equal(await actions(accepted.runId, await readGoal()), null)
     assert.equal(await readThreadGoal(pool, a.id, owner.ws.id, [accepted.runId]), null)
     assert.equal(await readThreadGoal(pool, owner.id, a.ws.id, [accepted.runId]), null)
     await pool.query(`UPDATE coordinator_events SET payload=payload #- '{threadSubmission,result}'
@@ -251,6 +254,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'stopped', usage: null })
     await progress(2, nativeSessionId)
     assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'budgetLimited', usage })
+    assert.equal(await actions(accepted.runId, await readGoal()), null)
     const refusedWakeId = randomUUID()
     const wake = () => sendThreadMessage(owner.id, initial.runId, 'Earlier PR checks still need attention.', automatic, refusedWakeId)
     await assert.rejects(wake(), { code: 'threadDeliveryUnavailable' })
@@ -270,6 +274,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await pool.query('UPDATE run_goal_progress SET seq=3,data=$2 WHERE run_id=$1',
       [accepted.runId, { goalId: goal.id, sessionId: nativeSessionId, status: 'paused', ...pausedUsage }])
     assert.deepEqual(await readGoal(), { ...goal, runId: accepted.runId, status: 'paused', usage: pausedUsage })
+    assert.deepEqual(await actions(accepted.runId, await readGoal()), { start: false, resume: true })
     await assert.rejects(resume(randomUUID(), goal, a.id), { code: 'runNotFound' })
     await assert.rejects(resume(randomUUID(), { ...goal, tokenBudget: 2_000 }), { code: 'threadDeliveryUnavailable' })
     const resumeId = randomUUID()
@@ -311,6 +316,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await clear(), { cleared: true })
     assert.deepEqual(await clear(), { cleared: true })
     assert.equal(await readThreadGoal(pool, owner.id, owner.ws.id, [initial.runId, accepted.runId, resumed.runId]), null)
+    assert.deepEqual(await actions(resumed.runId, null), { start: true, resume: false })
     assert.equal((await pool.query('SELECT data FROM run_goal_progress WHERE run_id=$1', [resumed.runId])).rows[0].data.tokensUsed, pausedUsage.tokensUsed)
     await assert.rejects(sendThreadMessage(owner.id, resumed.runId, goal.objective, human, randomUUID(), undefined, undefined, undefined, undefined,
       { ...goal, resume: true }), { code: 'threadCannotContinue' })
