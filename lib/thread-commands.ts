@@ -1,5 +1,7 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import {
   availableCommandsChunkDataSchema,
   mergeAvailableCommands,
@@ -12,10 +14,13 @@ import {
   type SystemEventData,
 } from '@mikka/protocol/slash-commands'
 import { pool as defaultPool } from '@/lib/db'
+import { agentRuns, agents, deviceRepos, runChunks } from '@/lib/db/schema'
 import { readRunChain } from '@/lib/run-chain'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
 import { threadChanged } from '@/lib/live/panels'
+
+type ThreadDatabase = Pool | PoolClient
 
 function isCodexPlan(command: AvailableCommand): boolean {
   return command._meta.source === 'codex' && command.name === 'plan'
@@ -35,16 +40,16 @@ export interface ThreadRuntimeCommands {
 
 /** The command catalogue belongs to the thread, outside its paged transcript. */
 export async function readLatestThreadCommandPayload(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   ownerId: string,
   runIds: string[],
 ): Promise<AvailableCommandsChunkData | null> {
-  const { rows: [latest] } = await database.query<{ chunk: Record<string, unknown> }>(
-    `SELECT c.chunk FROM run_chunks c JOIN agent_runs r ON r.id=c."runId"
-     WHERE c."runId" = ANY($1::uuid[]) AND r."userId"=$2 AND r."deletedAt" IS NULL
+  const ids = sql.param(runIds)
+  const { rows: [latest] } = await drizzle(database).execute<{ chunk: Record<string, unknown> }>(
+    sql`SELECT c.chunk FROM ${runChunks} c JOIN ${agentRuns} r ON r.id=c."runId"
+     WHERE c."runId" = ANY(${ids}::uuid[]) AND r."userId"=${ownerId} AND r."deletedAt" IS NULL
        AND c.chunk->>'type' = 'data-available-commands'
-     ORDER BY array_position($1::uuid[], c."runId") DESC, c.seq DESC LIMIT 1`,
-    [runIds, ownerId],
+     ORDER BY array_position(${ids}::uuid[], c."runId") DESC, c.seq DESC LIMIT 1`,
   )
   const parsed = availableCommandsChunkDataSchema.safeParse(latest?.chunk?.data)
   return parsed.success ? parsed.data : null
@@ -55,7 +60,7 @@ export async function readLatestThreadCommandPayload(
  * across a thread's run chain.
  */
 export async function readThreadRuntimeCommands(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
 ): Promise<ThreadRuntimeCommands | null> {
@@ -63,16 +68,15 @@ export async function readThreadRuntimeCommands(
   if (!chain) return null
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const latest = chain.attempts.at(-1)
-  const { rows: [meta] } = await database.query<{ harness: string | null; issueId: string | null; repositoryAvailable: boolean; stopRequestedAt: Date | null }>(
-    `SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId", r."stopRequestedAt",
+  const { rows: [meta] } = await drizzle(database).execute<{ harness: string | null; issueId: string | null; repositoryAvailable: boolean; stopRequestedAt: Date | null }>(
+    sql`SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId", r."stopRequestedAt",
        (d.id IS NOT NULL AND (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
          SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
          AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
        ))) AS "repositoryAvailable"
-     FROM agent_runs r JOIN agents a ON a.id=r."agentId"
-     LEFT JOIN device_repos d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
-     WHERE r.id=$1 AND r."userId"=$2`,
-    [chain.latestRunId, userId],
+     FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
+     LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
+     WHERE r.id=${chain.latestRunId} AND r."userId"=${userId}`,
   )
   if (!meta) return null
   const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
@@ -115,7 +119,7 @@ export async function readThreadRuntimeCommands(
  * duplicates) + runtime-reported harness, skill, and MCP commands.
  */
 export async function readThreadAvailableCommands(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
 ): Promise<{
@@ -141,7 +145,7 @@ export async function readThreadAvailableCommands(
 
 /** Save the choice on the owner's thread root, independent of any one turn. */
 export async function setThreadCodexPlanSelection(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
   enabled: boolean,
@@ -151,9 +155,9 @@ export async function setThreadCodexPlanSelection(
   if (enabled && (!runtime.canPlan || !runtime.commands.some(isCodexPlan))) {
     throw new ActionFailureError('threadDeliveryUnavailable')
   }
-  const { rowCount } = await database.query(
-    `UPDATE agent_runs SET "codexPlanEnabled"=$3 WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL AND "threadReplacedBy" IS NULL`,
-    [runtime.rootRunId, userId, enabled],
+  const { rowCount } = await drizzle(database).execute(
+    sql`UPDATE ${agentRuns} SET "codexPlanEnabled"=${enabled}
+        WHERE id=${runtime.rootRunId} AND "userId"=${userId} AND "deletedAt" IS NULL AND "threadReplacedBy" IS NULL`,
   )
   if (!rowCount) throw new ActionFailureError('runNotFound')
   await threadChanged(database, runtime.rootRunId)
@@ -164,7 +168,7 @@ export async function setThreadCodexPlanSelection(
 
 /** Revalidate capabilities independently of the selection saved on the root. */
 export async function prepareSelectedCodexPlan(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
   task: string,
@@ -372,7 +376,7 @@ export type PreparedThreadSlashMessage =
  * via typed `control`, and honors explicit `sendAsText` (`client_composed`).
  */
 export async function prepareThreadSlashMessage(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
   text: string,

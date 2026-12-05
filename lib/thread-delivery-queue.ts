@@ -328,8 +328,8 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
     let claimed: QueueRow | undefined
     try {
       await client.query('BEGIN')
-      const { rows: [root] } = await client.query<{ workspaceId: string; threadReplacedBy: string | null; codexPlanEnabled: boolean }>(
-        'SELECT "workspaceId","threadReplacedBy","codexPlanEnabled" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [chain.rootRunId, userId])
+      const { rows: [root] } = await drizzle(client).execute<{ workspaceId: string; threadReplacedBy: string | null; codexPlanEnabled: boolean }>(
+        sql`SELECT "workspaceId","threadReplacedBy","codexPlanEnabled" FROM ${agentRuns} WHERE id=${chain.rootRunId} AND "userId"=${userId} FOR UPDATE`)
       if (!root || root.threadReplacedBy) throw new ActionFailureError('threadReplaced')
       // A process may disappear after claiming or after the host admitted a
       // continuation. Reuse the claim's exact request, target and mode. The

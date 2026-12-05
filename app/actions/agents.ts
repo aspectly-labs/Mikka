@@ -797,7 +797,7 @@ type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?
 
 /** Host binding check for human composer/write actions: independent checks and subagents are strictly read-only for humans (Alex, 2026-11-24). */
 async function readHumanControlTarget(runId: string, userId: string, issueId: string | null): Promise<HumanControlTarget | null> {
-  const { rows: [target] } = await pool.query<HumanControlTarget>(`SELECT EXISTS (
+  const { rows: [target] } = await db.execute<HumanControlTarget>(sql`SELECT EXISTS (
     SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
     ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent,
     (d.id IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness)='codex' AND
@@ -805,9 +805,9 @@ async function readHumanControlTarget(runId: string, userId: string, issueId: st
         SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
         AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
       ))) AS "codexRepository",
-    r.kind FROM agent_runs r JOIN agents a ON a.id=r."agentId"
-    LEFT JOIN device_repos d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."issueId" IS NOT DISTINCT FROM $3::uuid`, [runId, userId, issueId])
+    r.kind FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
+    LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${userId} AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`)
   return target ?? null
 }
 

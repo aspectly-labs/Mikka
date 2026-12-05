@@ -1,6 +1,6 @@
 import { queueTaskRun } from '@/lib/factory/queue-local'
 import 'server-only'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { agentRuns, runMessages } from '@/lib/db/schema'
@@ -284,12 +284,11 @@ async function continueThread(userId: string, text: string, source: Source,
   const isSideThread = run.threadRelation === 'side'
   // Another thread took the task over (a new thread was asked for): this one is history now.
   if (!isSideThread && (await latestTaskRun(pool, userId, issueId))?.id !== run.id) throw new ActionFailureError('threadReplaced')
-  const version = delivery === 'version' ? (await pool.query<{ executionNote: string; plan: boolean }>(
-    `SELECT v."executionNote", anchor."agentDefinition"#>>'{followUpControl,kind}'='plan' AS plan
-     FROM thread_reply_versions v JOIN agent_runs anchor ON anchor.id=v."anchorRunId"
+  const version = delivery === 'version' ? (await db.execute<{ executionNote: string; plan: boolean }>(
+    sql`SELECT v."executionNote", anchor."agentDefinition"#>>'{followUpControl,kind}'='plan' AS plan
+     FROM thread_reply_versions v JOIN ${agentRuns} anchor ON anchor.id=v."anchorRunId"
        AND anchor."userId"=v."userId" AND anchor."workspaceId"=v."workspaceId"
-     WHERE v."sourceEventId"=$1 AND v."userId"=$2 AND v."workspaceId"=$3 AND v."admissionRunId"=$4 AND v.text=$5`,
-    [sourceEventId,userId,run.workspaceId,run.id,text])).rows[0] : undefined
+     WHERE v."sourceEventId"=${sourceEventId} AND v."userId"=${userId} AND v."workspaceId"=${run.workspaceId} AND v."admissionRunId"=${run.id} AND v.text=${text}`)).rows[0] : undefined
   if (delivery === 'version' && !version) throw new ActionFailureError('submissionConflict')
   // A pending native question keeps its answer path above. Only a new owner
   // turn snapshots Plan into the existing provider continuation contract.
