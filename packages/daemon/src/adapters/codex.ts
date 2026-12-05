@@ -729,7 +729,19 @@ export class CodexAdapter implements AgentAdapter {
         const turnId = activeTurn
         const question = !ending && turnId ? codexPlanQuestion(params, sessionId, turnId) : null
         if (question && await approval.checkLive() && !ending && !approval.revoked && activeTurn === turnId) {
-          void finish({ outcome: 'succeeded', stopReason: 'asked_human', report: { question, openQuestions: [question.question] } })
+          if (options.canAskPlanQuestion) {
+            void finish({ outcome: 'succeeded', stopReason: 'asked_human', report: { question, openQuestions: [question.question] } })
+          } else {
+            // This runner cannot resume a durable question. Present the native
+            // question in chat with the command for a read-only follow-up.
+            const clarification = {
+              type: 'agentMessage' as const,
+              id: question.questionId,
+              text: [question.question, question.context, '`/plan …`'].filter(Boolean).join('\n\n'),
+            }
+            for (const chunk of codexItemChunks('completed', clarification, streamed, ctx.worktree)) queue.chunk(chunk)
+            void finish({ outcome: 'succeeded', stopReason: 'plan_finished' })
+          }
         }
         return { answers: {} }
       }

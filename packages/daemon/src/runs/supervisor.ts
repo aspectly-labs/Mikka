@@ -1197,6 +1197,11 @@ export class RunSupervisor {
     const { assignment } = entry
     const planTask = assignment.followUpControl?.kind === 'plan' ? assignment.followUpControl.task : undefined
     if (planTask && assignment.harness !== 'codex') throw new Error('Plan Mode requires Codex')
+    const canAskPlanQuestion = Boolean(planTask && assignment.factoryExecuteKind && (
+      this.deps.startCredential
+        ? assignment.subscriptionBinding && assignment.subscriptionContext
+        : !assignment.subscriptionBinding
+    ))
     if (this.deps.acquireWorkspaceControl) {
       const signal = AbortSignal.any([this.stopController.signal, run.abort.signal])
       run.workspaceControl = await this.deps.acquireWorkspaceControl(assignment, signal, () => {
@@ -1327,6 +1332,7 @@ export class RunSupervisor {
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
       planTask,
+      canAskPlanQuestion,
       factoryCheck: assignment.factoryCheck,
       verifyCommand: assignment.verifyCommand,
       env: taskExecutionEnv(buildChildEnv({

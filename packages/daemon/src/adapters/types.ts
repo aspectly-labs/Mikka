@@ -151,6 +151,8 @@ export interface SessionOptions {
   serviceTier?: 'fast' | 'ultrafast'
   /** Native Codex Plan Mode for this run, including recovery of the same run. */
   planTask?: string
+  /** Whether the Factory can resume a native Plan question on this runner. */
+  canAskPlanQuestion?: boolean
 }
 
 export interface StartOptions extends SessionOptions {

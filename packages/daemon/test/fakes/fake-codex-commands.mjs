@@ -101,11 +101,12 @@ lines.on("line", line => {
     send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", error: null } } })
     if (prompt === "KEEP_OPEN") return
     const planning = params?.collaborationMode?.mode === 'plan'
-    if (planning && process.env.FAKE_CODEX_PLAN_CLARIFICATION === 'native') {
+    const clarification = process.env.FAKE_CODEX_PLAN_CLARIFICATION
+    if (planning && ['native', 'foreign', 'secret'].includes(clarification)) {
       send({ id: 'native-question', method: 'item/tool/requestUserInput', params: {
-        threadId, turnId, itemId: 'fixture-question', isBlocking: true,
+        threadId: clarification === 'foreign' ? 'another-thread' : threadId, turnId, itemId: 'fixture-question', isBlocking: true,
         questions: [{ id: 'scope', header: 'Scope', question: 'Which workflow should the plan cover?',
-          isSecret: false, isOther: false, options: [{ label: 'Build', description: 'Compile the project' }, { label: 'Release', description: 'Publish the build' }] }],
+          isSecret: clarification === 'secret', isOther: false, options: [{ label: 'Build', description: 'Compile the project' }, { label: 'Release', description: 'Publish the build' }] }],
       } })
       return
     }

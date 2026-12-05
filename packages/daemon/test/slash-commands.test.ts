@@ -453,6 +453,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
       runId: 'native-question',
       prompt: 'Check which workflow to plan',
       planTask: 'Check which workflow to plan',
+      canAskPlanQuestion: true,
       toolApproval: new ToolApprovalGate('native-question', { isLive: () => true }),
     })
     const questionEvents: AgentEvent[] = []
@@ -460,6 +461,27 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     expect(questionEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human', report: {
       question: { kind: 'decision', question: 'Which workflow should the plan cover?', options: ['Build', 'Release'] },
     } })
+    for (const clarification of ['native', 'foreign', 'secret']) {
+      const runId = `blocked-${clarification}`
+      const ordinary = await adapter.start({
+        ...options,
+        env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: clarification },
+        runId,
+        prompt: 'Check which workflow to plan',
+        planTask: 'Check which workflow to plan',
+        canAskPlanQuestion: clarification !== 'native',
+        toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+      })
+      const ended: AgentEvent[] = []
+      for await (const event of ordinary.events()) ended.push(event)
+      expect(ended.at(-1)).toEqual({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+      const clarificationReply = ended.find(event => event.type === 'chunk' && event.chunk.type === 'text-delta')
+      if (clarification === 'native') {
+        expect(clarificationReply).toMatchObject({ chunk: { delta: expect.stringContaining('`/plan …`') } })
+      } else {
+        expect(clarificationReply).toBeUndefined()
+      }
+    }
   })
 
   it("CodexAdapter rewrites discovered skills/list /<skill> invocations to $<skill> on active send and resumed continuation (#3333)", async () => {
