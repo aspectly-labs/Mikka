@@ -379,6 +379,7 @@ export const portableTaskWorkspaceReceiptSchema = z.strictObject({
 })
 export const ENVIRONMENT_REPOSITORIES_HEADER = 'x-mikka-environment-repositories'
 export const PROJECT_ENVIRONMENT_HEADER = "x-mikka-project-environment"
+export const CLAUDE_GOAL_HEADER = 'x-mikka-claude-goal'
 export const CODEX_GOAL_HEADER = 'x-mikka-codex-goal'
 export const CODEX_GOAL_RESUME_HEADER = 'x-mikka-codex-goal-resume'
 

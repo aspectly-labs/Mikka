@@ -139,6 +139,47 @@ it.each(['restart', 'missing worktree', 'managed credential', 'subscription'] as
   },
 )
 
+it.each(['missing worktree', 'managed credential'] as const)(
+  'keeps an unavailable native Claude Goal control from starting a fresh run: %s', async scenario => {
+    const f = await fixture()
+    const adapter = f.deps.adapters.get('mock')!
+    f.deps.adapters = new Map(f.deps.adapters).set('claude_code', {
+      ...adapter, harness: 'claude_code', capabilities: { ...adapter.capabilities, supportsResume: true },
+    })
+    const assignment: RunAssignment = {
+      ...f.assignment, harness: 'claude_code', mcp: undefined,
+      continuesRunId: randomUUID(), resumeSessionId: 'native-original',
+      followUpControl: { kind: 'slash', name: 'goal', args: 'clear' },
+    }
+    const managed = vi.fn<NonNullable<SupervisorDeps['startCredential']>>((_assignment, options) => adapter.start(options))
+    if (scenario === 'managed credential') {
+      assignment.modelCredential = {
+        kind: 'provider', protocol: 'anthropic', key: 'mkg_' + 'a'.repeat(43),
+        baseUrl: 'https://mikka.invalid/api/model-gateway/anthropic',
+      }
+      f.deps.startCredential = managed
+    }
+    f.repositoryRelease.resolve()
+    f.supervisor.start(assignment)
+    await f.supervisor.idle()
+    expect(f.deps.journal.get(assignment.runId)?.error).toContain('Original Claude session is unavailable for Goal')
+    expect(f.start).not.toHaveBeenCalled()
+    expect(managed).not.toHaveBeenCalled()
+  },
+)
+
+it('keeps a stopped Claude Goal worktree available for native status and resume', async () => {
+  const f = await fixture()
+  const assignment: RunAssignment = { ...f.assignment, harness: 'claude_code',
+    followUpControl: { kind: 'slash', name: 'goal', args: 'Verify the fixture' } }
+  f.deps.journal.put({ assignment, state: 'cancelled', stopReason: 'cancelled', sessionId: 'native-original',
+    worktree: f.deps.worktrees.pathFor(assignment.runId), lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+  const discard = vi.spyOn(f.deps.worktrees, 'discardIfEmpty').mockResolvedValue(true)
+  expect(await f.supervisor.discardIfEmpty(assignment.runId)).toBe(false)
+  expect(await f.supervisor.discardIfEmpty(assignment.runId, assignment.runId)).toBe(false)
+  expect(discard).not.toHaveBeenCalled()
+})
+
 it.each(['repository', 'mailbox'] as const)('overlaps the enabled mailbox with clone and joins both when %s finishes first', async first => {
   const f = await fixture()
   f.supervisor.start(f.assignment)

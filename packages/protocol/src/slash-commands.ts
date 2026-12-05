@@ -37,6 +37,10 @@ export function isThreadPlanCommand(command: AvailableCommand): boolean {
   return command.name === 'plan' && (command._meta.source === 'codex' || command._meta.source === 'mikka')
 }
 
+export function isNativeClaudeGoalCommand(command: AvailableCommand | undefined): boolean {
+  return command?._meta.source === 'claude-code' && command.name.toLowerCase() === 'goal'
+}
+
 export const availableCommandsChunkDataSchema = z.object({
   harness: z.enum(['claude_code', 'codex', 'eve', 'mock']),
   commands: z.array(availableCommandSchema).max(500),
@@ -182,6 +186,11 @@ export function parseLeadingSlashCommand(text: string): { name: string; args: st
     name: match[1]!,
     args: (match[2] ?? '').trim(),
   }
+}
+
+export function isClaudeGoalControl(harness: string | null | undefined, control: { kind: string; name?: string; args?: string } | undefined): control is { kind: 'slash'; name: string; args?: string } {
+  return harness === 'claude_code' && control?.kind === 'slash' &&
+    typeof control.name === 'string' && normalizeCommandName(control.name).toLowerCase() === 'goal'
 }
 
 export type BlockedCommandCheck =
