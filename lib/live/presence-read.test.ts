@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { withDevicePresence } from './presence-read'
-import { readDevicePresenceGrant } from '../device-presence-grant'
+import { readDevicePresenceGrant } from '@mikka/protocol/device-presence'
 import { liveChannelId } from './scope'
-import type { PresenceDevice } from './presence'
+import type { PresenceDevice } from '@mikka/protocol/live-presence'
 
 const now = 1_800_000_000_000
 const live = { ownerId: 'owner', workspaceId: '10000000-0000-4000-8000-000000000001', revisions: { thread_list: 4 }, deadline: { at: '2027-02-01T00:00:00Z', afterMs: 5_000 } }

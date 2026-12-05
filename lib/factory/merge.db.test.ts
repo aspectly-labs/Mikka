@@ -12,7 +12,7 @@ import { createFactoryMerges, FactoryMergeRefused, type FactoryMergeBoundary, ty
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { threadGroup } from '../thread-groups'
 import { observePoolCommits } from '../db/commit-effects'
-import type { LiveInvalidation } from '../live/events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import type { LiveScope } from '../live/scope'
 
 // #528: acceptance is the person's own merge of the candidate PR. Real

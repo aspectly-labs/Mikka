@@ -1,8 +1,8 @@
 import { runtimeEnv } from '@/lib/env/server'
-import { devicePresenceGrant } from '../device-presence-grant'
+import { devicePresenceGrant } from '@mikka/protocol/device-presence'
 import { liveGatewayConfig } from './scope'
 import type { ListLiveRead } from './list-read'
-import type { PresenceDevice } from './presence'
+import type { PresenceDevice } from '@mikka/protocol/live-presence'
 
 /** Reuse the home and owned device rows from the ordinary authenticated read.
  * Missing transport/proof stays explicit so a newer client retains fallback. */

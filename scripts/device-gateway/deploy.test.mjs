@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { affectsWorker, selectRelease } from './select-release.mjs'
+import { affectsWorker, gatewayInputs, selectRelease } from './select-release.mjs'
 import { readWebAuthority } from '../release/cloudflare-promoted-web.mjs'
 import { ALIAS, PROJECT, TEAM, WORKER, deployGateway, gitRepository, readJson, validateConfig } from './deploy.mjs'
 
@@ -193,9 +193,9 @@ test('real Git ancestry and file comparisons permit unrelated main changes and r
     writeFileSync(join(directory, 'cloudflare/device-gateway/src/source.test.ts'), 'export const tests = true\n')
     git(['add', '.']); git(['commit', '--quiet', '-m', 'new gateway regression only'])
     assert.equal(await repository.sameInputs(source, git(['rev-parse', 'HEAD'])), true, 'a test-only push must not abandon an in-flight release')
-    mkdirSync(join(directory, 'lib/live'), { recursive: true })
-    writeFileSync(join(directory, 'lib/live/presence.ts'), 'export const protocol = 1\n')
-    writeFileSync(join(directory, 'lib/device-presence-grant.ts'), 'export const signature = 1\n')
+    mkdirSync(join(directory, 'packages/protocol/src'), { recursive: true })
+    writeFileSync(join(directory, 'packages/protocol/src/live-presence.ts'), 'export const protocol = 1\n')
+    writeFileSync(join(directory, 'packages/protocol/src/device-presence.ts'), 'export const signature = 1\n')
     git(['add', '.']); git(['commit', '--quiet', '-m', 'presence protocol'])
     const presence = git(['rev-parse', 'HEAD'])
     assert.equal(await repository.sameInputs(business, presence), false, 'new signing/protocol inputs must supersede an older Worker release')
@@ -209,7 +209,7 @@ test('real Git ancestry and file comparisons permit unrelated main changes and r
 
 test('only production runtime and protocol changes qualify automatic publication', () => {
   for (const p of ['cloudflare/device-gateway/src/route.ts', 'cloudflare/device-gateway/wrangler.jsonc',
-    'lib/live/revocation.ts', 'lib/device-presence-grant.ts', 'lib/live/session-ticket.ts']) assert.ok(affectsWorker('device', p))
+    'packages/protocol/src/live-revocation.ts', 'packages/protocol/src/device-presence.ts', 'lib/live/session-ticket.ts']) assert.ok(affectsWorker('device', p))
   for (const p of ['cloudflare/device-gateway/src/route.test.ts', 'cloudflare/device-gateway/test/runtime.test.mjs',
     'scripts/device-gateway/deploy.mjs', 'lib/db/commit-effects.ts', 'lib/db/commit-effects.test.ts',
     '.github/workflows/device-gateway.yml', 'cloudflare/suggestions-cron/src/index.mjs']) assert.equal(affectsWorker('device', p), false)
@@ -217,6 +217,14 @@ test('only production runtime and protocol changes qualify automatic publication
   assert.ok(affectsWorker('cron', 'cloudflare/suggestions-cron/wrangler.jsonc'))
   assert.equal(affectsWorker('cron', 'cloudflare/suggestions-cron/src/index.test.mjs'), false)
   assert.throws(() => affectsWorker('unknown', 'any'), /unknown_edge_workload/)
+})
+
+test('the main push workflow watches every protocol release input', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/device-gateway.yml', import.meta.url), 'utf8')
+  for (const path of gatewayInputs) {
+    if (!path.startsWith('packages/protocol/')) continue
+    assert.ok(workflow.includes(`'${path}'`), `${path} must trigger the device gateway workflow`)
+  }
 })
 
 test('legacy credentials remain unavailable to ambiguous and Cloudflare origin observations', async () => {

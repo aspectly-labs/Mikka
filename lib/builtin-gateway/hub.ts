@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { DEVICE_GATEWAY_PING_MS, DEVICE_GATEWAY_SILENCE_MS } from '@mikka/protocol/device'
-import { liveInvalidations, liveReady, withoutRevisions, type LiveInvalidation } from '../live/events'
-import { presenceCommand } from '../live/presence'
+import { liveInvalidations, liveReady, withoutRevisions, type LiveInvalidation } from '@mikka/protocol/live'
+import { presenceCommand } from '@mikka/protocol/live-presence'
 import { PresenceWatches, type DeviceSnapshot } from './presence'
 import { DeviceSessionReports, type SessionReportOptions } from './session-reports'
 
