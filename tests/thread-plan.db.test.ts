@@ -107,6 +107,7 @@ test('live plan read', { skip: !dbUrl }, async t => {
         { name: 'plan', description: 'An installed skill', _meta: { source: 'skill' } },
       ] } })
       await assert.rejects(setThreadCodexPlanSelection(pool, owner, root, true), { code: 'threadDeliveryUnavailable' })
+      await assert.rejects(prepareThreadSlashMessage(pool, owner, root, '/plan Review the fixture'), { code: 'threadDeliveryUnavailable' })
     }
     await insert(root, { type: 'data-available-commands', data: { harness, commands: [
       { name: 'plan', description: 'Plan the work', _meta: { source } },

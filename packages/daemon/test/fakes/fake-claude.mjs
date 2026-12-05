@@ -66,7 +66,8 @@ const result = () =>
     usage: { input_tokens: 10, output_tokens: 5 },
   })
 
-out({ type: "system", subtype: "init", cwd: process.cwd(), ...(flag("--model") === "delayed-requested" ? {} : { model: "observed:root-model" }) })
+out({ type: "system", subtype: "init", cwd: process.cwd(), claude_code_version: process.env.FAKE_CLAUDE_NATIVE_VERSION ?? "2.1.305",
+  permissionMode: flag("--permission-mode"), ...(flag("--model") === "delayed-requested" ? {} : { model: "observed:root-model" }) })
 if (flag("--resume")) text(`resumed ${sessionId}`)
 
 let release = null

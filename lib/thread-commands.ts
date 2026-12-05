@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import {
   availableCommandsChunkDataSchema,
+  isNativeThreadPlanHarness,
   isThreadPlanCommand,
   mergeAvailableCommands,
   mikkaHostCommands,
@@ -398,7 +399,7 @@ export async function prepareThreadSlashMessage(
   let control: import('@/lib/thread-continue').ThreadMessageControl | undefined
   if (leadingSlash && runtime) {
     const cmdLower = leadingSlash.name.toLowerCase()
-    if (cmdLower === 'plan' && (runtime.harness === 'codex' || runtime.harness === 'claude_code' && runtime.commands.some(isThreadPlanCommand))) {
+    if (cmdLower === 'plan' && isNativeThreadPlanHarness(runtime.harness)) {
       if (!leadingSlash.args) throw new ActionFailureError('planTaskRequired')
       if (!runtime.canPlan || !runtime.commands.some(isThreadPlanCommand)) {
         throw new ActionFailureError('threadDeliveryUnavailable')

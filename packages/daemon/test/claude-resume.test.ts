@@ -56,6 +56,27 @@ it("publishes a native Claude Plan question on the existing answer path", async 
   }
 })
 
+it("refuses a Claude Plan when the native CLI is too old to advertise the verified mode", async () => {
+  const runId = "claude-old-plan-cli"
+  const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")
+  chmodSync(binary, 0o755)
+  const adapter = new ClaudeAdapter({ stateDir: tempDir(), binary })
+  const prompt = "Plan the fixture change"
+  const session = await adapter.start({
+    runId, cwd: await makeRepo(), prompt, planTask: prompt,
+    toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+    env: { ...buildChildEnv(), FAKE_CLAUDE_NATIVE_VERSION: "2.1.0" }, log: createLogger({ level: "silent" }),
+  })
+  try {
+    const events: AgentEvent[] = []
+    for await (const event of session.events()) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "failed" })
+    expect(events.some(event => event.type === "chunk" && event.chunk.type === "text-delta")).toBe(false)
+  } finally {
+    await session.detach?.()
+  }
+})
+
 async function missingSession() {
   const runId = "claude-missing-session"
   const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")

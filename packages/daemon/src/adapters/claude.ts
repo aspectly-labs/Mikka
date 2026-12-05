@@ -1,5 +1,6 @@
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
 import { runQuestion } from '@mikka/protocol/run'
+import { meetsMinimumVersion } from '@mikka/protocol/version'
 import { z } from 'zod'
 import { prepareMikkaMcpBridge } from '../agents/mikka-mcp-bridge'
 import type { AnonymousClaudeCandidate, FreshCandidate } from '../anonymous-claude-spare'
@@ -600,6 +601,7 @@ const planCommand: AvailableCommand = {
   input: { hint: '<task>' },
   _meta: { source: 'mikka' },
 }
+const MIN_NATIVE_PLAN_CLI = '2.1.305'
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly harness = "claude_code" as const
@@ -756,8 +758,9 @@ export class ClaudeAdapter implements AgentAdapter {
     let initSlashCommands: string[] = []
     let initSkills: string[] = []
     let availableCommands: AvailableCommand[] = normalizeClaudeCommands({})
+    let supportsPlan = false
     const emitAvailableCommands = (commands: AvailableCommand[]) => {
-      availableCommands = mergeAvailableCommands([planCommand], commands)
+      availableCommands = supportsPlan ? mergeAvailableCommands([planCommand], commands) : commands
       queue.chunk({
         type: "data-available-commands",
         id: "available-commands",
@@ -884,10 +887,11 @@ export class ClaudeAdapter implements AgentAdapter {
         systemPrompt: {
           type: "preset" as const,
           preset: "claude_code" as const,
-          append: plan ? `${append}\nUse the read-only tools to inspect the work and return your plan in the reply. Ask about a missing product decision using AskUserQuestion. Do not implement the plan in this turn.` : append,
+          append,
         },
         ...(plan ? {
           permissionMode: "plan" as const,
+          planModeInstructions: "Use the read-only tools to inspect the work and return your plan in the reply. Ask about a missing product decision using AskUserQuestion.",
           tools: ["Read", "Glob", "Grep", "AskUserQuestion"],
           canUseTool: async (name: string, input: Record<string, unknown>) => {
             const question = name === "AskUserQuestion" && !ending ? claudePlanQuestion(input) : undefined
@@ -899,7 +903,7 @@ export class ClaudeAdapter implements AgentAdapter {
             } else {
               const id = question.questionId
               queue.chunk({ type: "text-start", id })
-              queue.chunk({ type: "text-delta", id, delta: [question.question, question.context].filter(Boolean).join("\n\n") })
+              queue.chunk({ type: "text-delta", id, delta: [question.question, question.context, "`/plan …`"].filter(Boolean).join("\n\n") })
               queue.chunk({ type: "text-end", id })
               void end({ outcome: "succeeded", stopReason: "plan_finished" })
             }
@@ -1076,6 +1080,11 @@ export class ClaudeAdapter implements AgentAdapter {
           if (message.type === "system" && message.subtype === "init" && typeof message.model === "string")
             runtimeModel = message.model || null
           if (message.type === "system" && message.subtype === "init" && !ending) {
+            supportsPlan = meetsMinimumVersion(message.claude_code_version, MIN_NATIVE_PLAN_CLI)
+            if (plan && (!supportsPlan || message.permissionMode !== "plan")) {
+              void end({ outcome: "failed", error: "The installed Claude Code CLI did not enter Plan mode." })
+              break
+            }
             const initMsg = message as {
               slash_commands?: unknown
               terminal_slash_commands?: unknown
