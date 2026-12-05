@@ -1,6 +1,7 @@
 // Native CLI transport with a protocol fixture; no daemon, socket or provider.
-import { chmodSync } from "node:fs"
-import { resolve } from "node:path"
+import { randomUUID } from "node:crypto"
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { afterEach, expect, it } from "vitest"
 
 import { ClaudeAdapter } from "../src/adapters/claude"
@@ -75,6 +76,27 @@ it("refuses a Claude Plan when the native CLI is too old to advertise the verifi
   } finally {
     await session.detach?.()
   }
+})
+
+it("refuses Plan in an original Claude session whose native Goal is still active", async () => {
+  const stateDir = tempDir()
+  const originalRunId = "goal-run"
+  const runId = "plan-run"
+  const sessionId = randomUUID()
+  const project = join(stateDir, "runs", originalRunId, "native-home", ".claude", "projects", "fixture")
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, sessionId + ".jsonl"), JSON.stringify({
+    type: "attachment", attachment: { type: "goal_status", met: false, sentinel: true },
+  }) + "\n")
+  const binary = resolve(import.meta.dirname, "fakes/fake-claude.mjs")
+  const adapter = new ClaudeAdapter({ stateDir, binary })
+  const gate = new ToolApprovalGate(runId, { isLive: () => true })
+  await expect(adapter.start({
+    runId, cwd: await makeRepo(), prompt: "Plan the fixture", planTask: "Plan the fixture",
+    continueSession: { runId: originalRunId, sessionId, message: "Plan the fixture" },
+    toolApproval: gate, env: buildChildEnv(), log: createLogger({ level: "silent" }),
+  })).rejects.toThrow("Clear the active Claude Code Goal before starting Plan mode")
+  expect(gate.revoked).toBe(true)
 })
 
 async function missingSession() {

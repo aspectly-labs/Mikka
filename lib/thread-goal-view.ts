@@ -15,8 +15,8 @@ export type ThreadGoalView = CodexGoal & {
   usage: { tokensUsed: number; timeUsedSeconds: number } | null
 }
 
-export async function readThreadGoalActions({ ownerId, workspaceId, issueId, rootRunId, latestRunId, goal }: {
-  ownerId: string; workspaceId: string; issueId: string; rootRunId: string; latestRunId: string; goal: ThreadGoalView | null
+export async function readThreadGoalActions({ ownerId, workspaceId, issueId, rootRunId, latestRunId, goal, allowPlanSwitch }: {
+  ownerId: string; workspaceId: string; issueId: string; rootRunId: string; latestRunId: string; goal: ThreadGoalView | null; allowPlanSwitch?: true
 }) {
   const resume = goal?.runId === latestRunId && goal.status === 'paused' && goal.usage !== null &&
     (goal.tokenBudget === null || goal.usage.tokensUsed < goal.tokenBudget)
@@ -26,7 +26,7 @@ export async function readThreadGoalActions({ ownerId, workspaceId, issueId, roo
     kind: agentRuns.kind, status: agentRuns.status, relation: agentRuns.threadRelation,
     definition: agentRuns.agentDefinition, question: agentRuns.questionContinuation })
     .from(agentRuns).innerJoin(root, and(eq(root.id, rootRunId), eq(root.userId, ownerId), eq(root.workspaceId, workspaceId),
-      eq(root.issueId, issueId), isNull(root.deletedAt), isNull(root.threadReplacedBy), eq(root.codexPlanEnabled, false)))
+      eq(root.issueId, issueId), isNull(root.deletedAt), isNull(root.threadReplacedBy), allowPlanSwitch ? undefined : eq(root.codexPlanEnabled, false)))
     .where(and(eq(agentRuns.id, latestRunId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
       eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt), isNull(agentRuns.threadReplacedBy))).limit(1)
   if (!run?.deviceId || !run.repoId || !run.sessionId || !run.definition || run.definition.readOnly ||

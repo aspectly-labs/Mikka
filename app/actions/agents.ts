@@ -738,7 +738,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
       const goal = await readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)
       const goalActions = replyAvailable && row.issueId && !runIsActive(liveStatus) && !thread.question
         ? await readThreadGoalActions({ ownerId: user.id, workspaceId: goalWorkspaceId, issueId: row.issueId,
-          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal }) : null
+          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal, allowPlanSwitch: true }) : null
       return { goal, goalActions }
     }) : undefined,
     row.userId === user.id && history

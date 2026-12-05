@@ -32,6 +32,7 @@ import { join } from "node:path"
 import { daemonTracer, runIdHash } from "../tracing"
 import { ClaudeGenerationMetrics } from './generation-metrics'
 import { prepareClaudeSession, ClaudeProjectSettingsNotClaimable, type ClaudePrewarmBinding, type ClaudePreparation } from './claude-prewarm'
+import { hasActiveClaudeGoal } from './claude-native-goal'
 import { runRuntimeTimings } from '../run-runtime-timing'
 import type { Readable, Writable } from "node:stream"
 
@@ -701,6 +702,10 @@ export class ClaudeAdapter implements AgentAdapter {
       carryHistory(join(runPaths(this.options.stateDir, options.continueSession.runId).runDir, "native-home", ".claude"), configDir, ["projects"])
     }
     if (externalAuth && options.credential) throw new Error(SUBSCRIPTION_ERROR)
+    if (plan && mode === 'continue' && await hasActiveClaudeGoal(configDir, sessionId)) {
+      approval.revoke()
+      throw new Error('Clear the active Claude Code Goal before starting Plan mode')
+    }
     const credentialEnv = claudeCredentialEnv(options.credential)
     const providerDomain = credentialDomain(options.credential)
     const computerMcp = plan ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)

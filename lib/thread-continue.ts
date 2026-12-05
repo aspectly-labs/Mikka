@@ -331,7 +331,7 @@ async function continueThread(userId: string, text: string, source: Source,
     ...(sourceEventId ? { expectedRunId: run.id } : {}),
     start: async (previous, note) => {
       if (previous?.id !== run.id) throw new ActionFailureError('threadReplaced')
-      if ((automatic || codexGoal) && (await readRunChain(pool, userId, chain.rootRunId))?.codexPlanEnabled)
+      if ((automatic || codexGoal || claudeGoal) && (await readRunChain(pool, userId, chain.rootRunId))?.codexPlanEnabled)
         throw new ActionFailureError('threadPlanChanged')
       const resolvedNote = await withReferenceNote(userId, run.workspaceId, text, version?.executionNote ?? note, source)
       if (isSideThread) {
