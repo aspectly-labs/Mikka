@@ -1,0 +1,10 @@
+{
+  "unfrozenCount": 429,
+  "frozenActions": [
+    "agents.stopRun",
+    "artifacts.getArtifactText",
+    "desktop.accounts",
+    "desktop.session",
+    "issues.getDispatchedTaskReceipt"
+  ]
+}
