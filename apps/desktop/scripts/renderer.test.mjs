@@ -5,7 +5,7 @@ import { build } from 'esbuild'
 import { Window } from 'happy-dom'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { actionReferences, actionSignatures } from './renderer-transforms.mjs'
+import { actionReferences, actionSignatures } from '@mikka/renderer-build'
 import { compileApplication } from '../../frontend/scripts/application-test-build.mjs'
 import { needsOfficialUi, officialRenderer, officialUiResolution } from './official-ui.mjs'
 

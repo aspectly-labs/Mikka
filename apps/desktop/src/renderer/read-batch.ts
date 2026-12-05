@@ -2,22 +2,8 @@ import { carryReadDispatch } from '@/lib/swr/read-observer'
 import { MAX_READ_BATCH, READ_BATCH_ACTION, type BatchReadAction, type ReadBatchItem } from '@/lib/desktop-rpc/read-batch-contract'
 import type { Locale } from './location'
 
-// These fetchers return their response snapshot without merging cached rows or
-// issuing a second read, so its actual dispatch can prove live coverage.
-const snapshotReads: ReadonlySet<string> = new Set([
-  'task-runs.pollTaskRuns', 'coordinator.pollBotChatSummaries', 'bots.pollBots',
-  'teams.listTeams', 'team-relations.listProjectTeams',
-])
-export const isSnapshotReadAction = (action: string) => snapshotReads.has(action)
-
-export class DesktopTransportError extends Error {
-  readonly status?: number
-  constructor(readonly code: string, options?: ErrorOptions & { status?: number }) {
-    super(code, options)
-    this.name = 'DesktopTransportError'
-    this.status = options?.status
-  }
-}
+import { DesktopTransportError } from '@/lib/client-runtime/rpc-error'
+import { isSnapshotReadAction } from '@/lib/client-runtime/snapshot-reads'
 
 type ReadContext = { locale: Locale; workspace: string | null; currentWorkspace: () => string | null; isCurrent?: () => boolean; onDispatch?: () => void }
 type Send = (action: string, args: unknown[], context: { locale: Locale; isCurrent: () => boolean; onDispatch?: () => void }) => Promise<unknown>

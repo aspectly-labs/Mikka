@@ -1,7 +1,7 @@
-import { callRemoteAction } from '../../../desktop/src/renderer/rpc'
+import { callRemoteAction } from '@/lib/client-runtime/rpc'
 import { getSessionOwnerVersion } from './session-owner'
 import { currentWebServers } from '@/lib/web-connection/browser'
-export { DesktopTransportError } from '../../../desktop/src/renderer/rpc'
+export { DesktopTransportError } from '@/lib/client-runtime/rpc'
 
 /** Browser cookies and CSRF stay on the independent web entry. No desktop
  * bearer, cache proof or token-rotation header is available in this runtime. */
