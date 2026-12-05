@@ -12,7 +12,7 @@ const fixture = fileURLToPath(new URL('./fixtures/native-code-cache.cjs', import
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
 /** Read the actual registration without executing the application's main. */
-export function registeredScheme(source) {
+export function registeredScheme(source, name = 'mikka') {
   const file = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true)
   const calls = []
   const visit = node => {
@@ -34,8 +34,9 @@ export function registeredScheme(source) {
   }
   assert.equal(calls[0].arguments.length, 1)
   const result = literal(calls[0].arguments[0])
-  assert.equal(result.length, 1); assert.equal(result[0].scheme, 'mikka')
-  return result[0]
+  const matches = result.filter(scheme => scheme.scheme === name)
+  assert.equal(matches.length, 1)
+  return matches[0]
 }
 
 async function cacheFiles(directory) {
