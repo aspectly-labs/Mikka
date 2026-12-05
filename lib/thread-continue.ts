@@ -11,6 +11,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { ACTION_ERROR_CODES, type ActionErrorCode } from '@/lib/action-result'
 import { addRunMessage, type AccountPeerMessageAdmission } from '@/lib/agent-runs'
 import { readRunChain } from '@/lib/run-chain'
+import { linkReplyVersionResult } from '@/lib/thread-reply-versions'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { runChanged } from '@/lib/live/panels'
@@ -281,7 +282,7 @@ async function continueThread(userId: string, text: string, source: Source,
       if (previous?.id !== run.id) throw new ActionFailureError('threadReplaced')
       const resolvedNote = await withReferenceNote(userId, run.workspaceId, text, version?.executionNote ?? note, source)
       if (isSideThread) {
-        return queueNextSideRun(userId, run, previous, resolvedNote, sourceEventId, modelChoice, control)
+        return queueNextSideRun(userId, run, previous, resolvedNote, sourceEventId, modelChoice, control, Boolean(version))
       }
       // This is provenance for this already authorized thread action, not a
       // second Bot inbox message. Preserve the raw turn before adding the
@@ -344,6 +345,7 @@ async function queueNextSideRun(
   sourceEventId?: string,
   modelChoice?: ThreadModelChoice,
   control?: ThreadMessageControl,
+  isReplyVersion = false,
 ): Promise<{ runId: string }> {
   const issueId = run.issueId!
   const { threadRunModel, latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
@@ -406,6 +408,9 @@ async function queueNextSideRun(
           `UPDATE agent_runs SET "continuesRunId"=$2,"threadRelation"='side',"updatedAt"=now() WHERE id=$1 AND "userId"=$3`,
           [out.runId, run.id, userId],
         )
+        if (isReplyVersion && sourceEventId) {
+          await linkReplyVersionResult(client, { sourceEventId, admissionRunId: run.id, userId, resultRunId: out.runId, issueId })
+        }
         await client.query('COMMIT')
         return out
       } catch (error) {
@@ -525,6 +530,9 @@ async function queueNextSideRun(
       )
       if (!inserted) throw new ActionFailureError('runNotFound')
       createdRunId = inserted.id
+    }
+    if (isReplyVersion && sourceEventId) {
+      await linkReplyVersionResult(client, { sourceEventId, admissionRunId: run.id, userId, resultRunId: createdRunId, issueId })
     }
     await client.query('COMMIT')
   } catch (error) {

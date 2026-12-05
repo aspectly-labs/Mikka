@@ -9,6 +9,7 @@ import { factoryBinding, createFactoryDispatch, type FactoryQueue } from './disp
 import { factoryEventId } from './event-id'
 import { factoryLifecycleEnabled, factoryRuntimeForBot } from './runtime'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
+import { linkReplyVersionResult } from '../thread-reply-versions'
 import { advanceFactoryRequest, factoryContinuationSource } from './request-epoch'
 import { assertFactoryTransaction } from './transaction'
 import type { FactoryTask } from './store'
@@ -139,10 +140,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
     if (initializeDelegate) await initializeDelegate(result.runId)
     const threadRequestKey = `thread:${input.previousRunId}:${sourceEventId}`
     if (input.previousRunId && (input.key === threadRequestKey || input.key === `coordinator:${threadRequestKey}`))
-      await tx.query(`UPDATE thread_reply_versions v SET "resultRunId"=r.id FROM agent_runs r
-        WHERE v."sourceEventId"=$1 AND v."admissionRunId"=$2 AND v."userId"=$3 AND r.id=$4 AND r."userId"=v."userId"
-          AND r."workspaceId"=v."workspaceId" AND r."issueId"=$5 AND v."resultRunId" IS NULL`,
-      [sourceEventId,input.previousRunId,userId,result.runId,input.issueId])
+      await linkReplyVersionResult(tx, { sourceEventId, admissionRunId: input.previousRunId, userId, resultRunId: result.runId, issueId: input.issueId })
     if (input.previousRunId) await tx.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1 AND "userId"=$3', [result.runId, input.previousRunId, userId])
     await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)', [task.id, receiptId, JSON.stringify({ key, digest, sourceEventId }), JSON.stringify({ runId: result.runId })])
     if (!existing) {
