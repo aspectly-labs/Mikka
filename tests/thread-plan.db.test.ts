@@ -9,6 +9,7 @@ test('live plan read', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { readRunPlan } = await import('../lib/thread-plan-read')
+  const { readLatestThreadCommandPayload } = await import('../lib/thread-commands')
   const { readLatestThreadHistory } = await import('../lib/thread-history-read')
   const { THREAD_HISTORY_PAGE_SIZE } = await import('../lib/thread-history')
   t.after(() => pool.end())
@@ -28,6 +29,10 @@ test('live plan read', { skip: !dbUrl }, async t => {
   const todo = (id: string, items: [string, string][]) => ({ type: 'tool-input-available', toolCallId: id, toolName: 'TodoWrite',
     input: { todos: items.map(([content, status]) => ({ content, status, activeForm: content })) } })
   // The plan and a task the newer tools add, then more than a page of the run's words.
+  const catalogue = { harness: 'claude_code', commands: [
+    { name: 'compact', description: 'Compact the thread', _meta: { source: 'claude-code' } },
+  ] }
+  await insert(run, { type: 'data-available-commands', data: catalogue })
   await insert(run, todo('todo-1', [['Read the brief', 'completed'], ['Write the parser', 'in_progress'], ['Add tests', 'pending']]))
   await insert(run, { type: 'tool-output-available', toolCallId: 'todo-1', output: 'ok' })
   await insert(run, { type: 'tool-input-available', toolCallId: 'task-1', toolName: 'TaskCreate', input: { subject: 'Review', description: 'x' } })
@@ -46,6 +51,14 @@ test('live plan read', { skip: !dbUrl }, async t => {
     assert.deepEqual(plan?.map(item => [item.text, item.status]), [
       ['Read the brief', 'completed'], ['Write the parser', 'in_progress'], ['Add tests', 'pending'], ['Review', 'in_progress'],
     ])
+  })
+
+  await t.test('the runtime catalogue stays available after it leaves the transcript page', async () => {
+    const page = await readLatestThreadHistory([run], undefined)
+    assert.ok(!page.chunks.some(({ chunk }) => chunk.type === 'data-available-commands'))
+    assert.deepEqual(await readLatestThreadCommandPayload(pool, owner, [run]), catalogue)
+    assert.equal(await readLatestThreadCommandPayload(pool, teammate, [run]), null)
+    assert.equal(await readLatestThreadCommandPayload(pool, stranger, [run]), null)
   })
 
   await t.test('only the run owner reads it', async () => {

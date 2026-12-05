@@ -8,6 +8,7 @@ import {
   normalizeCodexCommands,
   normalizeEveCommands,
   type AvailableCommand,
+  type AvailableCommandsChunkData,
   type SystemEventData,
 } from '@mikka/protocol/slash-commands'
 import { pool as defaultPool } from '@/lib/db'
@@ -28,6 +29,23 @@ export interface ThreadRuntimeCommands {
   hasTask: boolean
   latestRunId: string
   rootRunId: string
+}
+
+/** The command catalogue belongs to the thread, outside its paged transcript. */
+export async function readLatestThreadCommandPayload(
+  database: Pick<Pool, 'query'>,
+  ownerId: string,
+  runIds: string[],
+): Promise<AvailableCommandsChunkData | null> {
+  const { rows: [latest] } = await database.query<{ chunk: Record<string, unknown> }>(
+    `SELECT c.chunk FROM run_chunks c JOIN agent_runs r ON r.id=c."runId"
+     WHERE c."runId" = ANY($1::uuid[]) AND r."userId"=$2 AND r."deletedAt" IS NULL
+       AND c.chunk->>'type' = 'data-available-commands'
+     ORDER BY array_position($1::uuid[], c."runId") DESC, c.seq DESC LIMIT 1`,
+    [runIds, ownerId],
+  )
+  const parsed = availableCommandsChunkDataSchema.safeParse(latest?.chunk?.data)
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -51,19 +69,13 @@ export async function readThreadRuntimeCommands(
   )
   if (!meta) return null
   const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
-  const { rows: [latestChunk] } = await database.query<{ chunk: Record<string, unknown> }>(
-    `SELECT chunk FROM run_chunks
-     WHERE "runId" = ANY($1::uuid[]) AND chunk->>'type' = 'data-available-commands'
-     ORDER BY "createdAt" DESC, seq DESC LIMIT 1`,
-    [runIds],
-  )
-  const parsed = latestChunk ? availableCommandsChunkDataSchema.safeParse(latestChunk.chunk?.data) : null
+  const payload = await readLatestThreadCommandPayload(database, userId, runIds)
   const active = UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
-  if (parsed?.success) {
+  if (payload?.harness === harness) {
     return {
       harness,
-      commands: parsed.data.commands,
-      terminalSlashCommands: parsed.data.terminalSlashCommands ?? [],
+      commands: payload.commands,
+      terminalSlashCommands: payload.terminalSlashCommands ?? [],
       discovered: true,
       active,
       hasTask: Boolean(meta.issueId),
