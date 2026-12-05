@@ -30,6 +30,11 @@ export async function billingManagementResponse(request: Request, scope: Billing
         const { readBudgetThreadLabels } = await import('./budget-thread-labels')
         return json({ threads: await readBudgetThreadLabels(session.user, scope, workspaceId) })
       }
+      if (query.get('view') === 'run-budget-labels') {
+        const workspaceId = z.uuid().parse(query.get('budgetWorkspace'))
+        const { readBudgetRunLabels } = await import('./budget-run-labels')
+        return json({ runs: await readBudgetRunLabels(session.user, scope, workspaceId) })
+      }
       return json(await billingManagementView(
         session.user.id,
         scope,
