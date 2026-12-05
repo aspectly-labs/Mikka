@@ -787,7 +787,6 @@ export class CodexAdapter implements AgentAdapter {
       log.warn({ method }, "unhandled codex request; declining")
       return { decision: "decline" }
     })
-    let planReady = false
     rpc.onNotification((method: string, params: unknown) => {
       // A subagent/late foreign thread cannot rewrite the authority of this
       // host-bound run. Turn authority comes from our turn/start response.
@@ -822,7 +821,6 @@ export class CodexAdapter implements AgentAdapter {
         case "item/completed": {
           const phase = method === "item/started" ? "started" : "completed"
           const { item, threadId: itemThread, turnId: itemTurn } = params as ItemNotification
-          if (planTask && itemThread === sessionId && phase === 'completed' && item.type === 'plan' && 'text' in item && item.text.trim()) planReady = true
           if (item.type === 'mcpToolCall' && itemThread === sessionId && typeof itemTurn === 'string') {
             const mcpItem = item as Extract<ThreadItem,{type:'mcpToolCall'}>
             if (phase === 'completed') pendingMcp.delete(item.id)
@@ -951,7 +949,7 @@ export class CodexAdapter implements AgentAdapter {
               : lastError
         })
       }
-      if (planTask && planReady && turn.status === 'completed') return finish({ outcome: 'succeeded', stopReason: 'plan_ready' })
+      if (planTask && turn.status === 'completed') return finish({ outcome: 'succeeded', stopReason: 'plan_finished' })
       return finish({ outcome: "succeeded" })
     }
 

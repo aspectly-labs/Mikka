@@ -272,7 +272,8 @@ async function continueThread(userId: string, text: string, source: Source,
     [sourceEventId,userId,run.workspaceId,run.id,text])).rows[0] : undefined
   if (delivery === 'version' && !version) throw new ActionFailureError('submissionConflict')
   const result = await dispatchToTask(userId, issueId, {
-    note: text, requireContinuation: Boolean(modelChoice),
+    note: control?.kind === 'plan' ? control.task : text,
+    requireContinuation: Boolean(modelChoice || control?.kind === 'plan'),
     ...(isSideThread ? { sideRunId: run.id } : {}),
     ...(sourceEventId ? { expectedRunId: run.id } : {}),
     start: async (previous, note) => {

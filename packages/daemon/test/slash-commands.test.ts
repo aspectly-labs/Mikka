@@ -403,7 +403,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     })
     const events: AgentEvent[] = []
     for await (const event of planning.events()) events.push(event)
-    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_ready' })
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
     expect(events).toContainEqual({ type: 'chunk', chunk: { type: 'text-delta', id: 'plan-1', delta: '1. Inspect the repository' } })
     expect(events).toContainEqual(expect.objectContaining({ type: 'chunk', chunk: expect.objectContaining({
       type: 'data-available-commands', data: expect.objectContaining({ commands: expect.arrayContaining([
@@ -433,6 +433,19 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
       }),
     ])
     expect(turns[1]).not.toHaveProperty('sandboxPolicy')
+
+    const clarification = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: '1' },
+      runId: 'clarification',
+      prompt: 'Check which workflow to plan',
+      planTask: 'Check which workflow to plan',
+      toolApproval: new ToolApprovalGate('clarification', { isLive: () => true }),
+    })
+    const clarificationEvents: AgentEvent[] = []
+    for await (const event of clarification.events()) clarificationEvents.push(event)
+    expect(clarificationEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+    expect(clarificationEvents).toContainEqual({ type: 'chunk', chunk: { type: 'text-delta', id: 'msg-1', delta: 'Codex received: Check which workflow to plan' } })
   })
 
   it("CodexAdapter rewrites discovered skills/list /<skill> invocations to $<skill> on active send and resumed continuation (#3333)", async () => {

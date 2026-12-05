@@ -100,7 +100,7 @@ lines.on("line", line => {
       method: "item/completed",
       params: { threadId, turnId, item: { type: "agentMessage", id: `msg-${turn}`, text: `Codex received: ${prompt}` } },
     })
-    if (planning) send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'plan', id: `plan-${turn}`, text: '1. Inspect the repository' } } })
+    if (planning && process.env.FAKE_CODEX_PLAN_CLARIFICATION !== '1') send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'plan', id: `plan-${turn}`, text: '1. Inspect the repository' } } })
     send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } })
     return
   }

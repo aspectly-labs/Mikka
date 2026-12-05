@@ -569,7 +569,10 @@ test(
           );
       }
       const state = (id: string) => store.read("owner", id);
-      await t.test('composer Plan completion waits for the owner without creating a candidate', async () => {
+      for (const result of [
+        { state: 'succeeded', stopReason: 'plan_finished', taskState: 'waiting' },
+        { state: 'failed', stopReason: 'error', taskState: 'failed' },
+      ] as const) await t.test(`composer Plan ${result.state} holds for the owner without creating a candidate`, async () => {
         const issueId = randomUUID();
         const sourceEventId = randomUUID();
         await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope)
@@ -581,11 +584,13 @@ test(
           missingInformation: [], missingPermissions: [], needsSpec: false,
         });
         const { runId } = await start(routed.task);
-        await db.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='plan_ready',"finishedAt"=now(),
-          "sessionId"=$2,report='{"verify":{"status":"not_run"}}' WHERE id=$1`, [runId, `plan-${runId}`]);
+        await db.query(`UPDATE agent_runs SET status=$3,"stopReason"=$4,"finishedAt"=now(),
+          "sessionId"=$2,report='{"verify":{"status":"not_run"}}',
+          "agentDefinition"=coalesce("agentDefinition",'{}'::jsonb) || '{"followUpControl":{"kind":"plan","task":"Plan the work"}}'
+          WHERE id=$1`, [runId, `plan-${runId}`, result.state, result.stopReason]);
         await reconcile.run('owner', runId);
         const finished = await state(routed.task.id);
-        assert.equal(finished.task.status, 'waiting');
+        assert.equal(finished.task.status, result.taskState);
         assert.equal(finished.task.stage, 'execute');
         assert.equal(finished.task.candidateId, null);
         assert.deepEqual(finished.candidates, []);
