@@ -1,6 +1,6 @@
-import { liveInvalidation, liveReadiness, LIVE_ID, LIVE_REVISION_PARAM, type LiveKind } from './events'
+import { liveInvalidation, liveReadiness, LIVE_ID, LIVE_REVISION_PARAM, type LiveKind } from '@mikka/protocol/live'
 import { liveRevisionKey, type LiveRevisions } from './revisions'
-import { LIVE_PRESENCE_PARAM, PRESENCE_MAX_TOKEN_BYTES, PRESENCE_MAX_WATCHES_PER_SOCKET, presenceReply, type PresenceCommand, type PresenceProof } from './presence'
+import { LIVE_PRESENCE_PARAM, PRESENCE_MAX_TOKEN_BYTES, PRESENCE_MAX_WATCHES_PER_SOCKET, presenceReply, type PresenceCommand, type PresenceProof } from '@mikka/protocol/live-presence'
 import { readBoundary } from '../swr/read-observer'
 
 export const LIVE_FALLBACK_MS = 60_000

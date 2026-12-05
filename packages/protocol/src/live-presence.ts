@@ -1,4 +1,4 @@
-import { LIVE_CHANNEL, LIVE_ID } from './events'
+import { LIVE_CHANNEL, LIVE_ID } from './live'
 
 /** Presence is negotiated separately: old v1/v2 readiness shapes stay exact. */
 export const LIVE_PRESENCE_PARAM = 'presence'

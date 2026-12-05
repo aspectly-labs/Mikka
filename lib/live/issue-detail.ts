@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit } from '../db/commit-effects'
 import { readIssueMetadata } from '../issue-metadata'
-import { LIVE_ID, type LiveInvalidation } from './events'
+import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import { liveGatewayConfig, type LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
@@ -51,7 +51,7 @@ async function changed(executor: object, key: string, resolve: (database: Databa
     const { workspacePool } = await import('../workspace-db')
     await withoutDatabaseClient(async () => {
       const sends: Promise<void>[] = []
-      // One request carries at most 16 keys (lib/live/events.ts).
+      // One request carries at most 16 keys (@mikka/protocol/live).
       for (const target of await resolve(pool, workspacePool)) for (let start = 0; start < target.events.length; start += 16) {
         sends.push(sendLiveInvalidations(target.scope, target.events.slice(start, start + 16)))
       }

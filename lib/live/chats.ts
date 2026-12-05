@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit } from '../db/commit-effects'
-import { LIVE_ID, type LiveInvalidation } from './events'
+import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import { coordinatorSessionScope } from './coordinator-session'
 import { liveGatewayConfig, type LiveScope } from './scope'
 

@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { isLiveRevisionKind, liveRevision, LIVE_ID, type LiveInvalidation, type LiveKind } from './events'
+import { isLiveRevisionKind, liveRevision, LIVE_ID, type LiveInvalidation, type LiveKind } from '@mikka/protocol/live'
 
 type Database = Pick<PoolClient, 'query'>
 export type LiveRef = { kind: LiveKind; id: string }

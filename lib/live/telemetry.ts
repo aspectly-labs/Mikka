@@ -1,4 +1,4 @@
-import { LIVE_ID, LIVE_KINDS } from './events'
+import { LIVE_ID, LIVE_KINDS } from '@mikka/protocol/live'
 import type { LiveObservation } from './channel'
 
 let sink: ((event: string, properties: Record<string, string | number>) => void) | undefined

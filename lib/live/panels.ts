@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit, databaseCommitScope } from '../db/commit-effects'
-import { LIVE_ID, type LiveInvalidation } from './events'
+import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { batchStreamInvalidation } from './stream-batch'
 import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'

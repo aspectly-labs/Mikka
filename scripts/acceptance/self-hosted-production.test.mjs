@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { liveReady } from '../../lib/live/events.ts'
+import { liveReady } from '@mikka/protocol/live'
 import { CORE_MODE, CORE_WORKFLOW, CORE_ISSUES, coreProductionGuard, attestCoreProduction, assertCoreProductionTarget } from './self-hosted-production-target.mjs'
 import { coreLiveSocket, coreDeviceSocket, readCoreCapabilities } from './self-hosted-production-probes.mjs'
 

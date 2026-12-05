@@ -1,5 +1,5 @@
 import 'server-only'
-import type { LiveKind } from './events'
+import type { LiveKind } from '@mikka/protocol/live'
 import type { LiveRef, LiveRevisions } from './revisions'
 import type { LiveScope } from './scope'
 import { readBatchOwnerRevisions, readBatchWorkspaceRevisions } from '../desktop-rpc/read-batch-context'

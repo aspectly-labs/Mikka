@@ -14,8 +14,15 @@ on:
       - 'scripts/release/cloudflare-promoted-web.test.mjs'
       - 'lib/builtin-gateway/config.ts'
       - 'lib/edition.ts'
+      - 'packages/protocol/package.json'
       - 'packages/protocol/src/coded-error.ts'
       - 'packages/protocol/src/device.ts'
+      - 'packages/protocol/src/device-gateway.ts'
+      - 'packages/protocol/src/device-presence.ts'
+      - 'packages/protocol/src/live.ts'
+      - 'packages/protocol/src/live-channel.ts'
+      - 'packages/protocol/src/live-presence.ts'
+      - 'packages/protocol/src/live-revocation.ts'
       - '.github/workflows/device-gateway.yml'
   workflow_dispatch:
 permissions:

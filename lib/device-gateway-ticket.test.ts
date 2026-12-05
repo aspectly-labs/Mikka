@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bearerMatches, deviceGatewayTicket, deviceGatewayTicketValid } from './device-gateway-ticket'
+import { bearerMatches, deviceGatewayTicket, deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
 
 const secret = 'gateway-test-secret'
 const deviceId = '6f1c2b8e-2a8e-4c39-9d1a-3b5d7c9e1f20'
