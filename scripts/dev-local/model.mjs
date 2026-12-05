@@ -9,6 +9,12 @@ export const textOf = message => typeof message?.content === 'string' ? message.
 const text = value => ({ content: [{ type: 'text', text: value }], finishReason: 'stop' })
 const call = (toolName, input) => ({ content: [{ type: 'tool-call', toolCallId: `local-${randomUUID()}`, toolName, input: JSON.stringify(input) }], finishReason: 'tool-calls' })
 
+export function localShortTitleAnswer({ model, prompt = [] }) {
+  if (model !== 'mikka-title' || !prompt.some(message => message.role === 'system' && textOf(message).includes('为编码线程起一个'))) return null
+  const value = JSON.parse(textOf(prompt.findLast(message => message.role === 'user')).trim())
+  return value.task && typeof value.task.title === 'string' ? text(JSON.stringify({ title: '检查本地任务' })) : null
+}
+
 /** Only explicitly scripted request features match; an unfamiliar prompt fails. */
 export function localModelAnswer(request) {
   const prompt = request.prompt ?? []
@@ -27,11 +33,7 @@ export function localModelAnswer(request) {
     return call(toolName, input)
   }
   if (user.startsWith('/echo ')) return text(`Local model: ${user.slice(6)}`)
-  if (request.model === 'mikka-title' && prompt.some(message => message.role === 'system' && textOf(message).includes('为编码线程起一个'))) {
-    const value = JSON.parse(user)
-    if (value.task && typeof value.task.title === 'string') return text(JSON.stringify({ title: '检查本地任务' }))
-  }
-  return localLoopModelAnswer(request) ?? nativeLocalModelAnswer(request)
+  return localShortTitleAnswer(request) ?? localLoopModelAnswer(request) ?? nativeLocalModelAnswer(request)
 }
 
 export function localDecision(input) {

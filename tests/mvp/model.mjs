@@ -31,7 +31,9 @@ export function answerModel(request, scenario, observe = () => {}) {
   const start = scenario ? prompt.findLastIndex(message => message.role === 'user' && body(message).includes(scenario.marker)) : -1
   if (start < 0) return null
   const messages = prompt.slice(start)
-  const selected = body(prompt[start]).match(/The person selected device ([a-f0-9-]{36}) in the task dialog\./)?.[1]
+  const promptedDevice = body(prompt[start]).match(/The person selected device ([a-f0-9-]{36}) in the task dialog\./)?.[1]
+  // Native Eve submits the destination through a structured host contract.
+  const selected = promptedDevice ?? (scenario.destinationMode === 'structured' ? scenario.deviceId : undefined)
   if (!scenario.deviceId || selected !== scenario.deviceId) throw fixtureModelError('MODEL_DESTINATION_MISMATCH')
   observe({ kind: 'destination', deviceId: selected })
   const call = (toolName, input, phase = 'dispatch') => {
@@ -69,7 +71,9 @@ export function answerModel(request, scenario, observe = () => {}) {
   const identity = identities.find(row => row.deviceId === selected && row.harness === harness && row.deviceOnline)
   if (!identity) throw fixtureModelError('MODEL_IDENTITY_MISSING', 'list_agents')
   const run = output(messages, 'dispatch_run')
-  if (!run) return call('dispatch_run', { issueId: issue.id, agentId: identity.id, repo: scenario.repo })
+  if (!run) return call('dispatch_run', { issueId: issue.id, agentId: identity.id, repo: scenario.repo,
+    ...(scenario.destinationMode === 'structured' ? { target: { deviceId: selected }, model: { harness } } : {}),
+  })
   if (!run.runId) throw fixtureModelError('MODEL_RUN_NOT_QUEUED', 'dispatch_run')
   observe({ kind: 'dispatched', issueId: issue.id, runId: run.runId, deviceId: selected })
   return text('已在你选择的电脑上启动线程。')

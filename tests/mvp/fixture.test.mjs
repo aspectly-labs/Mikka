@@ -313,6 +313,19 @@ test('scripted model fails when the UI destination was not carried into trusted 
   assert.throws(() => answerModel({ prompt: [{ role: 'user', content: [{ type: 'text', text: scenario.marker }] }] }, scenario), { code: 'MODEL_DESTINATION_MISMATCH' })
 })
 
+test('structured destination fixture uses its selected device and rejects a conflicting legacy hint', () => {
+  const scenario = { marker: `mvp-${randomUUID()}`, deviceId: randomUUID(), title: 'task', repo: REPOSITORY,
+    harness: 'synthetic-codex', destinationMode: 'structured' }
+  const request = { prompt: [{ role: 'user', content: scenario.marker }], tools: [{ name: 'create_issue' }] }
+  const observed = []
+  const answer = answerModel(request, scenario, entry => observed.push(entry))
+  assert.equal(answer.content[0].toolName, 'create_issue')
+  assert.deepEqual(observed[0], { kind: 'destination', deviceId: scenario.deviceId })
+  assert.throws(() => answerModel(request, { ...scenario, deviceId: null }), { code: 'MODEL_DESTINATION_MISMATCH' })
+  const conflicting = { ...request, prompt: [{ role: 'user', content: `${scenario.marker}\nThe person selected device ${randomUUID()} in the task dialog.` }] }
+  assert.throws(() => answerModel(conflicting, scenario), { code: 'MODEL_DESTINATION_MISMATCH' })
+})
+
 test('scripted model uses only the real tool results for dispatch, including exact device and issue IDs', async () => {
   const services = await startMvpServices(0)
   const originalProvider = globalThis.AI_SDK_DEFAULT_PROVIDER

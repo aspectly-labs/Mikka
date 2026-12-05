@@ -146,7 +146,7 @@ try {
     const traceparent = `00-${traceId}-${randomBytes(8).toString('hex')}-01`
     const privatePrompt = `trace-private-prompt-${randomUUID()}`, privateFailure = `trace-private-error-${randomUUID()}`
     collector.forbid(privatePrompt); collector.forbid(privateFailure)
-    const scenario = await service('/scenario', { marker, title: `Trace ${kind}`, githubAccountId, harness: 'synthetic-codex' })
+    const scenario = await service('/scenario', { marker, title: `Trace ${kind}`, githubAccountId, harness: 'synthetic-codex', destinationMode: 'structured' })
     const caseDirectory = join(directory, kind), fixtureDirectory = join(caseDirectory, 'fixtures'), daemonDirectory = join(caseDirectory, 'daemon')
     peerDirectories.push({ kind, directory: daemonDirectory })
     await mkdir(fixtureDirectory, { recursive: true, mode: 0o700 })
@@ -192,10 +192,12 @@ try {
           execution = rows[0]
           if (!execution) return null
         }
-        const row = (await pool.query('SELECT id,"issueId",status,"stopReason","agentDefinition"->\'traceContext\' AS carrier FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3', [execution.id, ownerId, device.id])).rows[0]
+        const row = (await pool.query(`SELECT id,"issueId",status,"stopReason", "agentDefinition"->>'harness' AS harness,
+          "agentDefinition"->'traceContext' AS carrier FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3`, [execution.id, ownerId, device.id])).rows[0]
         return row && ['succeeded', 'failed', 'stopped', 'cancelled'].includes(row.status) ? row : null
       }, 180_000)
       assert.equal(run.status, kind === 'success' ? 'succeeded' : 'failed', 'UNEXPECTED_RUN_OUTCOME')
+      assert.equal(run.harness, 'codex', 'DURABLE_RUN_HARNESS_MISMATCH')
       assert.equal(run.carrier?.traceparent?.slice(3, 35), traceId, 'DURABLE_RUN_LOST_TRACE')
       if (kind === 'success') {
         checkpoint(`${kind}-publication`)
