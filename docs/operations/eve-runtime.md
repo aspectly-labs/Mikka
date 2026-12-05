@@ -1,6 +1,6 @@
 # Bot runtime deployment
 
-Mikka builds the pinned `eve@1.3.0` agent in `apps/eve` alongside the
+Mikka builds the pinned `eve@1.9.0` agent in `apps/eve` alongside the
 frontend and API. Run `pnpm build:app` to produce both services. The final
 packaging step rejects different application and agent revisions.
 
@@ -15,6 +15,42 @@ Only operators configure the upstream origin; a request cannot choose it.
 The existing `/mikka/api/webhooks/slack` endpoint forwards the exact signed
 body to eve's `/eve/v1/slack` channel. Slack signature and ownership checks
 remain channel responsibilities.
+
+## Webhook subscriptions in preview
+
+Preview releases enable official subscriptions on the API and Eve processes.
+In a local rehearsal, set `MIKKA_EVE_EVENT_SUBSCRIPTIONS=1` on both processes.
+An explicit `0` disables the feature. Use the same host authorization secret
+on both processes.
+
+The GitHub App endpoint forwards the original signed body to Eve's GitHub
+channel. An instance using Mikka Cloud receives the event through the existing
+authenticated relay and emits it to Eve's custom channel. A hosted preview
+uses the staged GitHub webhook Worker to forward signed check suites to its
+paired application. Enable the production setting after the staging checks
+below pass.
+
+Codex and Claude Code open the PR with GitHub credentials and register it with
+`watch_pr`. The private Eve session owns the official subscriptions for that
+PR. Mikka places each matching GitHub event on the original execution thread's
+queue. After that thread processes the event, its Run report returns to the
+Bot that dispatched it. The PR badge reflects GitHub state independently of
+task completion. Use a desktop daemon build that advertises `watch_pr` for
+desktop acceptance.
+
+GitHub, Slack, Linear and custom webhooks reach Automation rules through an
+authenticated Eve channel. Mikka stores the rule, its owner and its active or
+paused state. The existing clock claims each occurrence and Eve delivers it
+through its schedule callback. The application uses the same occurrence ID
+when it retries.
+
+Before removing the legacy GitHub wake, verify both Codex and Claude Code with
+preview-owned PRs. Exercise CI success and failure, duplicate delivery,
+delivery during an active Run, and a new commit arriving before the earlier
+checks finish. In the preview, check the GitHub marker, the resumed thread,
+the original Bot's Run report, and a merged PR on a task that remains open.
+Test event and time triggers with an active rule, a paused rule and a resumed
+rule, including a gateway restart between receipt and execution.
 
 ## Node and Docker
 

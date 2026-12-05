@@ -1,3 +1,4 @@
+import { subscriptionCommand } from '../../../../lib/eve/subscription-command'
 import { defineDynamic } from 'eve/tools'
 import { webSearch } from 'eve/tools/web_search'
 import { turnModel, turnPolicy } from '../../../../lib/eve/runtime'
@@ -6,6 +7,7 @@ import { EVE_FACTORY_ROLE_TOOLS, eveFactorySessionAuth } from '../../../../lib/e
 
 /** Product actions keep their existing ownership, billing and audit boundaries. */
 export default defineDynamic(async ctx => {
+  if (subscriptionCommand(ctx.session.auth.current)) return {}
   const {evaluationForSession,evaluationNativeTools}=await import('../../../../lib/eve/evaluation-runtime')
   const evaluation=await evaluationForSession(ctx)
   if(evaluation)return evaluationNativeTools(evaluation)

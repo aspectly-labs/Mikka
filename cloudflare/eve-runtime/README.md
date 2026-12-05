@@ -1,6 +1,6 @@
 # Cloudflare Eve host
 
-The Node 24 image runs the Nitro server produced by Eve `1.3.0` from
+The Node 24 image runs the Nitro server produced by Eve `1.9.0` from
 `apps/eve`. The agent selects `@workflow/world-postgres` `5.4.1` when
 `WORKFLOW_TARGET_WORLD=@workflow/world-postgres`. PostgreSQL stores sessions and Graphile
 Worker processes their queued work inside the Eve server. Task sandbox ownership

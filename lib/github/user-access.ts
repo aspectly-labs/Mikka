@@ -28,7 +28,7 @@ function githubId(value: unknown): string {
   throw new GitHubAccessError('githubUnavailable', 502)
 }
 
-async function githubGet(token: string, path: string, budget?: RequestBudget): Promise<{ data: Json; next: boolean }> {
+export async function githubGet(token: string, path: string, budget?: RequestBudget): Promise<{ data: Json; next: boolean }> {
   const started = Date.now()
   try {
     const { data, next } = await githubRequest(token, path, budget)
