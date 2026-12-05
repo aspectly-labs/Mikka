@@ -158,7 +158,7 @@ function botPlan(c) {
 
 function botGoal(c) {
   const goal = c.prompt.filter(message => message.role === 'system').map(textOf).join('\n')
-  const marker = /Bot Goal acceptance ([a-f0-9-]+):(default|named|answer)/.exec(goal)
+  const marker = /Bot Goal acceptance ([a-f0-9-]+):(default|named|answer|no-tool)/.exec(goal)
   if (!marker || !goal.includes('Goal mode is active.')) return null
   const [, runId, name] = marker
   const evidence = `Goal evidence ${runId}:${name}`
@@ -179,6 +179,7 @@ function botGoal(c) {
     if (answer.answer !== 'Use the original thread') return { status: 422, code: 'fixture_goal_question_answer' }
   }
   if (name === 'default' && !c.all.includes(`Goal progress ${runId}`)) return reply(`Goal progress ${runId}`)
+  if (name === 'no-tool' && !c.user.includes('Resume work on the active Goal.')) return reply(`No tool needed ${runId}`)
   return c.call('report_goal_result', { result: 'complete', evidence })
 }
 

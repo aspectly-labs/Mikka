@@ -104,5 +104,18 @@ export async function verifyBotGoal({ account, json, query, until, signal, progr
   ])
   assert.equal((await control(answered, named.id, 'clear')).status, 200)
   await progress(item, 'answered-in-original-turn', `${answering.sessionId}:${unansweredTurn.turn_id}`)
+
+  const noTools = await runGoal(named.id, 'no-tool')
+  const stoppedAutomatically = await current(named.id, 'paused')
+  assert.equal(stoppedAutomatically.sessionId, noTools.sessionId)
+  const outcomes = async target => (await turns(target)).map(row => [row.generation, row.outcome, row.result])
+  const noToolTurns = [[1, 'completed', null], [1, 'completed', null]]
+  assert.deepEqual(await outcomes(stoppedAutomatically), noToolTurns)
+  assert.equal((await control(stoppedAutomatically, named.id, 'resume')).status, 200)
+  const finished = await current(named.id, 'complete')
+  assert.equal(finished.sessionId, noTools.sessionId)
+  assert.deepEqual(await outcomes(finished), [...noToolTurns, [2, 'completed', 'complete']])
+  assert.equal((await control(finished, named.id, 'clear')).status, 200)
+  await progress(item, 'no-tool-continuation-pauses', noTools.sessionId)
   await progress(item, 'native-sessions', `default=${first.sessionId} named=${second.sessionId}`)
 }
