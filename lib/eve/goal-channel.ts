@@ -30,9 +30,11 @@ export const eveGoalRoutes = [
     if (!target) return Response.json({ error: 'notFound' }, { status: 404 })
     if (!target.session) return Response.json({ goal: null, sessionId: null })
     const { db } = await import('../db')
-    const { readEveBotGoal } = await import('./goal-store')
-    const goal = await readEveBotGoal(db, target.scope, target.session.id)
-    return Response.json({ goal: visibleGoal(goal), sessionId: target.session.id })
+    const { scope, session } = target
+    const { readEveBotGoal, readEveGoalRetryControl } = await import('./goal-store')
+    const goal = await readEveBotGoal(db, scope, session.id)
+    const retryControl = await readEveGoalRetryControl(db, scope, session.id, goal)
+    return Response.json({ goal: visibleGoal(goal), sessionId: session.id, retryControl })
   }),
   POST(controlPath, async (request, args) => {
     const target = await goalSession(request, args)

@@ -6,6 +6,7 @@ import { db } from '../db'
 import { botChatChanged } from '../live/chats'
 import { snapshotDigest } from '../operations/write-target'
 import type { TurnOutcome } from 'eve/events'
+import type { BotGoalRead } from '@mikka/protocol/run'
 import type { EveGoalAuthority } from './goal-auth'
 import type { EveScope } from './scope'
 
@@ -68,6 +69,20 @@ export async function readEveBotGoal(tx: Executor, scope: EveScope, sessionId: s
     SELECT g.* FROM eve_bot_goals g JOIN eve_sessions s USING(session_id)
     WHERE ${sessionBinding(scope, sessionId)} AND g.status <> 'cleared'`)
   return goal ?? null
+}
+
+/** A reconnected client retries the recorded operation instead of opening a new generation. */
+export async function readEveGoalRetryControl(tx: Executor, scope: EveScope, sessionId: string, goal: GoalRow | null): Promise<BotGoalRead['retryControl']> {
+  const kind = goal?.status === 'starting' ? 'resume' : goal?.status === 'pausing' ? 'pause' : null
+  if (!goal || !kind) return undefined
+  const { rows: [receipt] } = await tx.execute<{ operation_id: string }>(sql`
+    SELECT o.operation_id FROM eve_bot_goal_operations o JOIN eve_sessions s USING(session_id)
+    JOIN eve_bot_goals g ON g.session_id=o.session_id AND g.id=o.goal_id AND g.generation=o.generation
+    WHERE ${sessionBinding(scope, sessionId)} AND g.id=${goal.id}::uuid AND g.status=${goal.status}
+      AND o.generation=${goal.generation} AND o.kind=${kind}
+    ORDER BY o.created_at,o.operation_id LIMIT 1`)
+  if (!receipt) return undefined
+  return { kind, goalId: goal.id, generation: kind === 'resume' ? goal.generation - 1 : goal.generation, operationId: receipt.operation_id }
 }
 
 async function readOperation(tx: Executor, scope: EveScope, sessionId: string, operationId: string) {

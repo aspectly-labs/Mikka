@@ -9,7 +9,7 @@ if (process.env.REQUIRE_DB === '1' && !isolated) throw new Error('Eve Goal tests
 
 test('Bot Goals bind native deliveries, independent Bots, and exact operation replays', { skip: !isolated }, async t => {
   const { db, pool } = await import('../db')
-  const { admitEveGoalTurn, pauseUnclaimedEveGoal, readEveBotGoal, recordEveGoalControl, recordEveGoalResult,
+  const { admitEveGoalTurn, pauseUnclaimedEveGoal, readEveBotGoal, readEveGoalRetryControl, recordEveGoalControl, recordEveGoalResult,
     settleEveGoalTurn } = await import('./goal-store')
   const { registerSession } = await import('./scope')
   const { acceptEveMessage } = await import('./submission')
@@ -79,9 +79,15 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     const resumed = await recordEveGoalControl(scope, resumeInput)
     assert.ok(resumed.resume)
     assert.equal(resumed.resume.generation, 2)
-    assert.deepEqual((await recordEveGoalControl(scope, resumeInput)).resume, resumed.resume)
+    const retry = await readEveGoalRetryControl(db, scope, sessionId, resumed.goal)
+    assert.deepEqual(retry, {
+      goalId: authority.goalId, generation: 1, operationId: resumeInput.operationId, kind: 'resume',
+    })
+    assert.ok(retry)
+    assert.deepEqual((await recordEveGoalControl(scope, { sessionId, ...retry })).resume, resumed.resume)
     const resumedTurn = await admitEveGoalTurn(scope, { ...bindings, turnId: 'turn_2', deliveryId: 'delivery-2', authority: resumed.resume })
     assert.equal(resumedTurn?.status, 'active')
+    assert.equal(await readEveGoalRetryControl(db, scope, sessionId, resumedTurn), undefined)
     await assert.rejects(recordEveGoalControl(scope, { ...resumeInput, operationId: randomUUID(), kind: 'pause' }), /submissionConflict/)
     await t.test('only the admitted active generation can submit durable completion evidence', async () => {
       const result = { sessionId, turnId: 'turn_2', goalId: authority.goalId, generation: 2, callId: 'call-2', result: 'complete' as const }

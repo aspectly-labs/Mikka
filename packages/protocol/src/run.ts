@@ -37,6 +37,7 @@ export const botGoalReadSchema = z.strictObject({
     status: z.enum(['starting', 'active', 'pausing', 'paused', 'blocked', 'complete']),
   }).nullable(),
   sessionId: z.string().min(1).nullable(),
+  retryControl: botGoalControlSchema.extend({ kind: z.enum(['pause', 'resume']) }).optional(),
 })
 export type BotGoalRead = z.infer<typeof botGoalReadSchema>
 
