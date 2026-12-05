@@ -177,6 +177,7 @@ jobs:
       - name: Shadow selection against full baseline scenarios
         run: node scripts/ci/shadow.mjs
       - run: pnpm check:cloud-boundary
+      - run: pnpm check:architecture-boundaries
       - run: pnpm check:sql-safety
       - run: pnpm check:route-guard
         if: always()

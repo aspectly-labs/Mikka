@@ -1,0 +1,294 @@
+// Architecture boundary gate for the modular monolith and its workspace packages.
+// Uses TypeScript AST imports plus package.json exports; string matching alone is
+// deliberately not enough for aliases, re-exports, dynamic imports and require().
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { posix, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import ts from 'typescript'
+
+export const ARCHITECTURE_BASELINE_PATH = 'scripts/architecture-boundary-baseline.json'
+export const architectureBoundaryMessage = 'Cross-package source must flow through the owning package manifest exports and declared dependencies. Do not bypass a package public interface with relative paths or aliases; extract a shared contract or use the exported API instead.'
+
+const CODE = /\.(?:[cm]?[jt]sx?)$/
+const GENERATED_OR_FIXTURE = /(?:^|\/)(?:node_modules|\.next|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
+
+const scriptKind = file => file.endsWith('.tsx') ? ts.ScriptKind.TSX : file.endsWith('.jsx') ? ts.ScriptKind.JSX : file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS
+
+export function gitFiles(root = process.cwd(), patterns = []) {
+  return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...patterns], {
+    cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  }).split('\0').filter(Boolean).sort()
+}
+
+export function discoverPackages(root = process.cwd()) {
+  return gitFiles(root, ['**/package.json'])
+    .filter(file => file !== 'package.json' && !GENERATED_OR_FIXTURE.test(file))
+    .map(file => {
+      const manifest = JSON.parse(readFileSync(resolve(root, file), 'utf8'))
+      return { name: manifest.name ?? posix.dirname(file), manifest, manifestPath: file, root: posix.dirname(file) }
+    })
+    .filter(pkg => pkg.name)
+    .sort((a, b) => b.root.length - a.root.length)
+}
+
+export function sourceFiles(root = process.cwd()) {
+  return gitFiles(root).filter(file => CODE.test(file) && !GENERATED_OR_FIXTURE.test(file) && existsSync(resolve(root, file)))
+}
+
+export function ownerFor(file, packages) {
+  return packages.find(pkg => file === pkg.root || file.startsWith(`${pkg.root}/`)) ?? null
+}
+
+export function importSpecifiers(file, source) {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind(file))
+  const found = []
+  const add = (node, spec, kind) => found.push({
+    spec, kind,
+    line: source.slice(0, node.getStart(tree)).split('\n').length,
+    column: node.getStart(tree) - source.lastIndexOf('\n', node.getStart(tree)),
+  })
+  function visit(node) {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      add(node.moduleSpecifier, node.moduleSpecifier.text, ts.isImportDeclaration(node) ? 'import' : 'export')
+    }
+    if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], node.arguments[0].text, 'dynamic-import')
+      if (node.expression.getText(tree) === 'require') add(node.arguments[0], node.arguments[0].text, 'require')
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return found
+}
+
+function exportTarget(value) {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) return value.map(exportTarget).find(Boolean) ?? null
+  if (value && typeof value === 'object') {
+    for (const key of ['types', 'import', 'require', 'default']) {
+      const resolved = exportTarget(value[key])
+      if (resolved) return resolved
+    }
+  }
+  return null
+}
+
+function wildcardMatch(pattern, subpath) {
+  if (!pattern.includes('*')) return pattern === subpath
+  const [prefix, suffix] = pattern.split('*')
+  return subpath.startsWith(prefix) && subpath.endsWith(suffix)
+}
+
+function resolveWildcardTarget(target, pattern, subpath) {
+  if (!target?.includes('*')) return target
+  const [prefix, suffix] = pattern.split('*')
+  return target.replaceAll('*', subpath.slice(prefix.length, subpath.length - suffix.length))
+}
+
+export function resolvePackageExport(pkg, spec) {
+  const subpath = spec === pkg.name ? '.' : `./${spec.slice(pkg.name.length + 1)}`
+  if (!pkg.manifest.exports) {
+    if (subpath === '.' && typeof pkg.manifest.main === 'string') {
+      return { subpath, target: pkg.manifest.main, targetPath: posix.normalize(posix.join(pkg.root, pkg.manifest.main)) }
+    }
+    return { subpath, error: 'package has no exports map' }
+  }
+  for (const [key, value] of Object.entries(pkg.manifest.exports)) {
+    if (!wildcardMatch(key, subpath)) continue
+    const raw = exportTarget(value)
+    if (!raw) return { subpath, error: `export ${key} has no string target` }
+    const target = resolveWildcardTarget(raw, key, subpath)
+    return { subpath, target, targetPath: posix.normalize(posix.join(pkg.root, target)) }
+  }
+  return { subpath, error: 'subpath is not declared in package exports' }
+}
+
+function declaredDependency(pkg, name) {
+  return DEPENDENCY_FIELDS.some(field => pkg.manifest[field]?.[name])
+}
+
+function entryKey(entry) {
+  return [entry.file, entry.importer, entry.target, entry.spec].join('\0')
+}
+
+function edgeKey(edge) {
+  return [edge.importer, edge.target, edge.file, edge.spec].join('\0')
+}
+
+export function analyzeArchitectureBoundaries(root = process.cwd()) {
+  const packages = discoverPackages(root)
+  const byName = new Map(packages.map(pkg => [pkg.name, pkg]))
+  const packageNames = [...byName.keys()].sort((a, b) => b.length - a.length)
+  const rootManifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+  const rootOwner = { name: rootManifest.name ?? '<root>', manifest: rootManifest, manifestPath: 'package.json', root: '<root>' }
+  const files = sourceFiles(root)
+  const relative = [], missingDependency = [], invalidExport = [], forbiddenDirection = [], serverBoundary = []
+  const edges = []
+
+  for (const file of files) {
+    const importerPackage = ownerFor(file, packages)
+    const importer = importerPackage?.root ?? '<root>'
+    const importerManifestOwner = importerPackage ?? rootOwner
+    const source = readFileSync(resolve(root, file), 'utf8')
+    for (const item of importSpecifiers(file, source)) {
+      let targetPackage = null
+      let access = null
+      let resolvedPath = null
+      if (item.spec.startsWith('.')) {
+        resolvedPath = posix.normalize(posix.join(posix.dirname(file), item.spec))
+        targetPackage = ownerFor(resolvedPath, packages)
+        access = 'relative'
+      } else if (item.spec.startsWith('@/')) {
+        resolvedPath = posix.normalize(item.spec.slice(2))
+        targetPackage = ownerFor(resolvedPath, packages)
+        access = 'alias'
+      } else {
+        const name = packageNames.find(candidate => item.spec === candidate || item.spec.startsWith(`${candidate}/`))
+        if (!name) {
+          if (importerPackage?.root === 'apps/frontend' && file.startsWith('apps/frontend/src/') && /^(?:node:)?(?:fs|path|crypto|os|child_process|http|https|net|dns)(?:\/|$)/.test(item.spec)) {
+            serverBoundary.push({ file, line: item.line, column: item.column, importer, target: '<node-builtin>', spec: item.spec, reason: 'browser application source must not import Node server builtins' })
+          }
+          continue
+        }
+        targetPackage = byName.get(name)
+        access = 'package'
+        if (targetPackage !== importerPackage && !declaredDependency(importerManifestOwner, name)) {
+          missingDependency.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, package: name, spec: item.spec })
+        }
+        const exported = resolvePackageExport(targetPackage, item.spec)
+        if (exported.error || !existsSync(resolve(root, exported.targetPath ?? ''))) {
+          invalidExport.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, package: name, spec: item.spec, reason: exported.error ?? `export target missing: ${exported.target}` })
+        }
+      }
+      if (access !== 'package' && importerPackage?.root.startsWith('packages/') && resolvedPath && !targetPackage && !resolvedPath.startsWith(`${importerPackage.root}/`)) {
+        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: '<root>', spec: item.spec, access, reason: 'shared packages must not reverse-depend on application, script or test implementation outside their package boundary' })
+      }
+      if (!targetPackage || targetPackage === importerPackage) continue
+      const edge = { importer, target: targetPackage.root, file, spec: item.spec, access }
+      edges.push(edge)
+      if (access !== 'package') {
+        relative.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access })
+      }
+      if ((importerPackage?.root === 'packages/protocol' || importerPackage?.root === 'packages/config') && targetPackage.root !== importerPackage.root) {
+        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access, reason: 'base protocol/config packages must not depend on another package' })
+      }
+    }
+  }
+
+  const cyclicEdges = cyclicPackageEdges(edges)
+  return { packages, files, relative, missingDependency, invalidExport, forbiddenDirection, serverBoundary, cyclicEdges, edges }
+}
+
+function cyclicPackageEdges(edges) {
+  const names = [...new Set(edges.flatMap(edge => [edge.importer, edge.target]))].filter(name => name !== '<root>')
+  const outgoing = new Map(names.map(name => [name, new Set()]))
+  for (const edge of edges) if (edge.importer !== '<root>' && edge.target !== '<root>') outgoing.get(edge.importer)?.add(edge.target)
+  const index = new Map(), low = new Map(), stack = [], onStack = new Set(), components = []
+  let next = 0
+  function strongconnect(node) {
+    index.set(node, next); low.set(node, next); next += 1
+    stack.push(node); onStack.add(node)
+    for (const target of outgoing.get(node) ?? []) {
+      if (!index.has(target)) {
+        strongconnect(target)
+        low.set(node, Math.min(low.get(node), low.get(target)))
+      } else if (onStack.has(target)) low.set(node, Math.min(low.get(node), index.get(target)))
+    }
+    if (low.get(node) === index.get(node)) {
+      const component = []
+      for (;;) {
+        const item = stack.pop(); onStack.delete(item); component.push(item)
+        if (item === node) break
+      }
+      if (component.length > 1) components.push(new Set(component))
+    }
+  }
+  for (const name of names) if (!index.has(name)) strongconnect(name)
+  const cyclic = []
+  for (const edge of edges) {
+    if (edge.importer === '<root>' || edge.target === '<root>') continue
+    if (components.some(component => component.has(edge.importer) && component.has(edge.target))) cyclic.push(edge)
+  }
+  return cyclic
+}
+
+export function loadArchitectureBaseline(root = process.cwd()) {
+  const file = resolve(root, ARCHITECTURE_BASELINE_PATH)
+  if (!existsSync(file)) return { version: 1, relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }
+  const parsed = JSON.parse(readFileSync(file, 'utf8'))
+  return { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [], ...parsed }
+}
+
+function baselineMap(entries) {
+  const map = new Map()
+  for (const entry of entries ?? []) {
+    const key = entryKey(entry)
+    map.set(key, (map.get(key) ?? 0) + (entry.count ?? 1))
+  }
+  return map
+}
+
+export function auditArchitectureBoundaries(root = process.cwd(), baseline = loadArchitectureBaseline(root)) {
+  const analysis = analyzeArchitectureBoundaries(root)
+  const findings = []
+  for (const item of analysis.missingDependency) findings.push({ ...item, rule: 'architecture/missing-workspace-dependency', message: `${item.importer} imports ${item.package} without declaring it in ${item.importer === '<root>' ? 'package.json' : `${item.importer}/package.json`}.` })
+  for (const item of analysis.invalidExport) findings.push({ ...item, rule: 'architecture/undeclared-package-export', message: `${item.spec} does not resolve through the owning package exports (${item.reason}).` })
+  for (const item of analysis.serverBoundary) findings.push({ ...item, rule: 'architecture/server-code-in-browser-package', message: item.reason })
+
+  const allowedDirection = baselineMap(baseline.forbiddenDependencyDirection)
+  const actualDirection = baselineMap(analysis.forbiddenDirection)
+  for (const [key, count] of actualDirection) {
+    if (count > (allowedDirection.get(key) ?? 0)) {
+      const item = analysis.forbiddenDirection.find(candidate => entryKey(candidate) === key)
+      findings.push({ ...item, rule: 'architecture/forbidden-dependency-direction', message: item.reason })
+    }
+  }
+
+  const allowedRelative = baselineMap(baseline.relativePackageBoundary)
+  const actualRelative = baselineMap(analysis.relative)
+  for (const [key, count] of actualRelative) {
+    const allowed = allowedRelative.get(key) ?? 0
+    if (count > allowed) {
+      const item = analysis.relative.find(candidate => entryKey(candidate) === key)
+      findings.push({ ...item, rule: 'architecture/relative-package-boundary', message: architectureBoundaryMessage })
+    }
+  }
+  const stale = []
+  for (const [key, count] of allowedDirection) {
+    const actual = actualDirection.get(key) ?? 0
+    if (actual < count) {
+      const entry = baseline.forbiddenDependencyDirection.find(candidate => entryKey(candidate) === key)
+      stale.push(`stale forbidden-direction baseline entry; shrink the ledger after removing reverse dependency debt: ${entry.file} -> ${entry.spec}`)
+    }
+  }
+  for (const [key, count] of allowedRelative) {
+    const actual = actualRelative.get(key) ?? 0
+    if (actual < count) {
+      const entry = baseline.relativePackageBoundary.find(candidate => entryKey(candidate) === key)
+      stale.push(`stale relative-package boundary baseline entry; shrink the ledger after removing debt: ${entry.file} -> ${entry.spec}`)
+    }
+  }
+
+  const cyclicKeys = new Set(analysis.cyclicEdges.map(edgeKey))
+  const allowedCycleKeys = new Set((baseline.cyclicPackageEdges ?? []).map(edgeKey))
+  for (const edge of analysis.cyclicEdges) {
+    if (!allowedCycleKeys.has(edgeKey(edge))) findings.push({ ...edge, line: 1, column: 1, rule: 'architecture/package-cycle', message: `Package dependency cycle ${edge.importer} ↔ ${edge.target}; remove the edge or move the shared contract downward.` })
+  }
+  for (const key of allowedCycleKeys) {
+    if (!cyclicKeys.has(key)) {
+      const edge = baseline.cyclicPackageEdges.find(candidate => edgeKey(candidate) === key)
+      stale.push(`stale package-cycle baseline edge; shrink the ledger after breaking the cycle: ${edge.importer} -> ${edge.target}`)
+    }
+  }
+  return { analysis, findings, stale }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const result = auditArchitectureBoundaries()
+  for (const finding of result.findings) console.error(`${finding.file}:${finding.line}:${finding.column} ${finding.rule}: ${finding.message}`)
+  for (const stale of result.stale) console.error(stale)
+  if (result.findings.length || result.stale.length) process.exitCode = 1
+  else console.log('architecture boundaries: package exports, dependency declarations, direction and cycles pass')
+}
