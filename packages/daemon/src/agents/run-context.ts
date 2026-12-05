@@ -749,7 +749,7 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
         ...(github.draft ? ['- Open the pull request as a draft.'] : []),
         '- Immediately call `watch_pr` on the mikka MCP server with the PR URL and pushed SHA. Keep working while CI runs.',
         '- When local work is complete and CI still needs to run or repair, call `submit` with the active subscription receipt as awaitingCi. The same thread gets the result. Leave the worktree clean.',
-        '- On a CI event, use gh pr checks <PR URL> --required to verify the latest PR head. Fix failures and push to the same PR. Report that CI passed only after all required checks ran successfully.',
+        '- On a CI event, use gh pr checks <PR URL> --required to verify the latest PR head. If you fix a failure, push to the same PR and call `watch_pr` with the new SHA. Report that CI passed only after all required checks ran successfully.',
       ] : [
       '- Run gh pr checks <PR URL> --watch. Read failing CI logs, fix the code, test, commit and push again, and repeat until every check has finished successfully. A queued, pending, missing or failed check is not a successful delivery.',
       '- Only submit after CI passes for the final pushed commit and the worktree is clean. Do not change files after the final successful CI run.',

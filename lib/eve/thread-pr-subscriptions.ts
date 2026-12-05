@@ -172,7 +172,8 @@ export async function watchThreadPullRequest(run: WorkerRun, input: z.infer<type
   if (!binding.subscriptions) await callEve(binding, 'subscribe', signal)
   // The first provider delivery may predate the subscription. Read GitHub
   // after registration, so a result will either be here or be queued for us.
-  const checks = await readReviewChecks(async requestPath => (await githubGet(credential.token, requestPath, budget)).data, path, input.headSha)
+  const readback = { deadline: Date.now() + 15_000, signal }
+  const checks = await readReviewChecks(async requestPath => (await githubGet(credential.token, requestPath, readback)).data, path, input.headSha)
   return { status: 'active' as const, subscription: binding.generation, url: pull.html_url, headSha: input.headSha,
     checks: reviewCheckCounts(checks, input.headSha).counts }
 }
