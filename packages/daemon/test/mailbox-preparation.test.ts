@@ -176,6 +176,7 @@ it('keeps a stopped Claude Goal worktree available for native status and resume'
     worktree: f.deps.worktrees.pathFor(assignment.runId), lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
   const discard = vi.spyOn(f.deps.worktrees, 'discardIfEmpty').mockResolvedValue(true)
   expect(await f.supervisor.discardIfEmpty(assignment.runId)).toBe(false)
+  expect(await f.supervisor.discardIfEmpty(assignment.runId, assignment.runId)).toBe(false)
   expect(discard).not.toHaveBeenCalled()
 })
 
