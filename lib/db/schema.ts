@@ -694,6 +694,7 @@ export const runGoalProgress = pgTable('run_goal_progress', {
   runId: uuid('run_id').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
   seq: integer('seq').notNull(),
   data: jsonb('data').$type<import('@mikka/protocol/run').CodexGoalProgress>().notNull(),
+  pauseRequestedAt: timestamp('pause_requested_at', { withTimezone: true }),
 })
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' })

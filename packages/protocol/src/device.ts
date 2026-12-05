@@ -826,6 +826,7 @@ export const runCommandSchema = z.discriminatedUnion("kind", [
     instructions: z.string().max(10_000).optional(),
   }),
   z.object({ kind: z.literal("stop"), runId: id }),
+  z.object({ kind: z.literal('pause_goal'), runId: id, goalId: z.uuid() }),
   // A host notification carries addresses only; peer content remains behind
   // the authenticated mailbox read and retains its original provenance.
   z.object({ kind: z.literal('mailbox_notice'), runId: id, messageIds: z.array(z.uuid()).min(1).max(50) }),

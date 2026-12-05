@@ -1294,7 +1294,8 @@ export class CodexAdapter implements AgentAdapter {
         const sendOpts = normalizeSendOptions(modeOrOptions)
         sensitiveText.push(message)
         if (ending) throw new Error("The Codex session already ended")
-        if (goal && (sendOpts.slashCommand || !activeTurn)) throw new Error('Codex goal can only be steered during its active turn')
+        if (goal && (sendOpts.slashCommand || !activeTurn || (goalProgress && goalProgress.status !== 'active')))
+          throw new Error('Codex goal can only be steered during its active turn')
         if (sendOpts.slashCommand) {
           const cmd = normalizeCommandName(sendOpts.slashCommand.name).toLowerCase()
           if (cmd === "compact") {
@@ -1338,6 +1339,20 @@ export class CodexAdapter implements AgentAdapter {
         if (goal) throw new Error('Codex goal is active')
         await runCompact()
       },
+      ...(goal ? { async pauseGoal(goalId: string) {
+        if (goalId !== goal.id || !goalStarted || ending || cancelling || !await approval.checkLive())
+          throw new Error('Codex Goal is unavailable')
+        if (goalProgress?.status !== 'paused') {
+          const receipt = await ready(rpc.sendRequest<{ goal?: unknown }>('thread/goal/set', {
+            threadId: sessionId, origin: 'user', status: 'paused',
+          }), 'thread/goal/set')
+          const progress = readCodexGoal(receipt?.goal, sessionId, goal.objective)
+          if (progress?.status !== 'paused') throw new Error('Codex did not confirm the Goal pause')
+          observeGoal(receipt.goal)
+        }
+        if (!activeTurn) { await finishGoal(); return }
+        await ready(rpc.sendRequest('turn/interrupt', { threadId: sessionId, turnId: activeTurn }), 'turn/interrupt')
+      } } : {}),
       async cancel() {
         // Revoking the gate tears down the owned proxy/CLI immediately. Mark
         // intent first so that child exit or turn/completed cannot win the

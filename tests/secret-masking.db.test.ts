@@ -210,6 +210,54 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     assert.deepEqual(rows, [{ seq: 3, data: progress }])
   })
 
+  await t.test('an owner Goal pause reaches only the admitted device lease until it settles', async () => {
+    const runId = await newRun(), goalId = randomUUID(), sessionId = 'native-pause-fixture'
+    const goal = { id: goalId, runId, objective: 'Verify and pause the fixture.', tokenBudget: 1_000 }
+    await pool.query(`UPDATE agent_runs SET "sessionId"=$2,"agentDefinition"=$3 WHERE id=$1`,
+      [runId, sessionId, { harness: 'codex', codexGoal: goal }])
+    const { MIN_DAEMON_VERSION, CODEX_GOAL_HEADER } = await import('@mikka/protocol/device')
+    const { POST } = await import('../app/v1/runs/[runId]/events/route')
+    const { GET } = await import('../app/v1/devices/[deviceId]/commands/route')
+    const { POST: complete } = await import('../app/v1/runs/[runId]/complete/route')
+    const { requestThreadGoalPause } = await import('../lib/thread-goal-pause')
+    const { readThreadGoal } = await import('../lib/thread-goal-view')
+    const progress = async (fromSeq: number, status: 'active' | 'paused') => POST(new Request(`http://localhost/v1/runs/${runId}/events`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify({ fromSeq, chunks: [{ type: 'data-codex-goal', data: { goalId, sessionId, status, tokensUsed: 12, timeUsedSeconds: 1 } }] }),
+    }), { params: Promise.resolve({ runId }) })
+    assert.equal((await progress(1, 'active')).status, 200)
+    await assert.rejects(requestThreadGoalPause(admin, randomUUID(), runId, goalId), { code: 'threadDeliveryUnavailable' })
+    await assert.rejects(requestThreadGoalPause(admin, ws.id, runId, randomUUID()), { code: 'threadDeliveryUnavailable' })
+    await requestThreadGoalPause(admin, ws.id, runId, goalId)
+    assert.equal((await readThreadGoal(pool, admin, ws.id, [runId]))?.status, 'pausing')
+    const siblingToken = `fixture-${randomUUID()}`
+    await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), admin, hashDeviceToken(siblingToken)])
+    const commands = async (capable: boolean, auth = token) => {
+      const request = new Request(`http://localhost/v1/devices/${device}/commands`, { headers: {
+        authorization: `Bearer ${auth}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION,
+        ...(capable ? { [CODEX_GOAL_HEADER]: '1' } : {}),
+      } })
+      const response = await GET(request, { params: Promise.resolve({ deviceId: device }) })
+      assert.equal(response.status, 200)
+      const payload = await response.json()
+      return payload.commands.filter((command: { runId: string; kind: string }) => command.runId === runId && command.kind === 'pause_goal')
+    }
+    assert.deepEqual(await commands(false), [])
+    assert.deepEqual(await commands(true, siblingToken), [])
+    assert.deepEqual(await commands(true), [{ kind: 'pause_goal', runId, goalId }])
+    assert.equal((await progress(2, 'paused')).status, 200)
+    assert.equal((await readThreadGoal(pool, admin, ws.id, [runId]))?.status, 'pausing')
+    const request = new Request(`http://localhost/v1/runs/${runId}/complete`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, 'content-type': 'application/json' },
+      body: JSON.stringify({ stopReason: 'goal_stopped' }),
+    })
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const stopped = await runRequestScope(createRequestScope(request), () => complete(request, { params: Promise.resolve({ runId }) }))
+    assert.equal(stopped.status, 204)
+    assert.deepEqual(await commands(true), [])
+    assert.deepEqual(await readThreadGoal(pool, admin, ws.id, [runId]), { ...goal, status: 'paused', usage: { tokensUsed: 12, timeUsedSeconds: 1 } })
+  })
+
   await t.test('mobile steps read masked tool output and source timing through a retried event batch', async () => {
     const events = await import('../app/v1/runs/[runId]/events/route')
     const { threadItems } = await import('../lib/issue-run-conversation')

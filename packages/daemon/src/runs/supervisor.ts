@@ -744,6 +744,12 @@ export class RunSupervisor {
     await run.session.compact(instructions)
   }
 
+  async pauseGoal(runId: string, goalId: string) {
+    const run = this.active.get(runId)
+    if (!run?.session?.pauseGoal || run.cancelRequested) throw new RunNotFoundError(runId)
+    await run.session.pauseGoal(goalId)
+  }
+
   async cancel(runId: string): Promise<RunSummary> {
     const entry = this.deps.journal.get(runId)
     if (!entry) throw new RunNotFoundError(runId)

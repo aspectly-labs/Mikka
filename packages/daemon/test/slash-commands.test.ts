@@ -573,3 +573,34 @@ it.each(['new', 'existing'] as const)("keeps an admitted Codex goal alive across
     expect(refused).not.toContain('turn/start')
   }
 })
+
+it('pauses the native Goal before interrupting its turn and retains usage', async () => {
+  const binary = resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs')
+  const stateDir = tempDir('mikka-codex-goal-pause-')
+  const logFile = join(stateDir, 'received.jsonl')
+  const cwd = await makeRepo()
+  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const goal = { id: 'f1e7993a-41b9-4d0f-90db-8644272aefd9', objective: 'Verify the scripted fixture', tokenBudget: 500 }
+  const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
+  const session = await adapter.start({ runId: 'pause-native-goal', cwd, prompt: goal.objective, codexGoal: goal,
+    env: { ...env, FAKE_CODEX_HOLD_GOAL: '1', FAKE_CODEX_LOG_FILE: logFile }, log: createLogger({ level: 'silent' }),
+    toolApproval: new ToolApprovalGate('pause-native-goal', { isLive: () => true }) })
+  const events: AgentEvent[] = []
+  for await (const event of session.events()) {
+    events.push(event)
+    if (event.type !== 'chunk' || event.chunk.type !== 'data-codex-goal') continue
+    if (event.chunk.data.status === 'active' && event.chunk.data.tokensUsed === 12) {
+      await expect(session.pauseGoal!('different-goal')).rejects.toThrow('Codex Goal is unavailable')
+      await session.pauseGoal!(goal.id)
+    }
+  }
+  expect(events).toContainEqual(expect.objectContaining({ type: 'chunk', chunk: expect.objectContaining({
+    type: 'data-codex-goal', data: { goalId: goal.id, sessionId: session.sessionId, status: 'paused', tokensUsed: 12, timeUsedSeconds: 1 },
+  }) }))
+  expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_stopped' })
+  const requests = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const stop = requests.filter(request => ['thread/goal/set', 'turn/interrupt'].includes(request.method))
+  expect(stop.map(request => [request.method, request.params.status ?? request.params.turnId])).toEqual([
+    ['thread/goal/set', 'active'], ['thread/goal/set', 'paused'], ['turn/interrupt', 'goal-turn-1'],
+  ])
+})

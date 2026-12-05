@@ -13,6 +13,7 @@ const record = entry => {
 }
 
 let turn = 0
+let heldGoal
 const threadId = "codex-cmd-thread-1"
 const lines = createInterface({ input: process.stdin })
 lines.on("line", line => {
@@ -71,6 +72,12 @@ lines.on("line", line => {
     return send({ id, result: { goal } })
   }
   if (method === "thread/goal/set") {
+    if (params.status === 'paused' && heldGoal) {
+      heldGoal = { ...heldGoal, status: 'paused' }
+      send({ id, result: { goal: heldGoal } })
+      send({ method: 'thread/goal/updated', params: { threadId, goal: heldGoal } })
+      return
+    }
     const goal = { threadId, objective: params.objective, status: "active", tokensUsed: 0, timeUsedSeconds: 0 }
     const goalChanged = snapshot => send({ method: "thread/goal/updated", params: { threadId: snapshot.threadId, goal: snapshot } })
     const goalTurn = (event, turnId, status) =>
@@ -78,6 +85,11 @@ lines.on("line", line => {
     send({ id, result: { goal } })
     goalChanged(goal)
     goalTurn("started", "goal-turn-1", "inProgress")
+    if (process.env.FAKE_CODEX_HOLD_GOAL) {
+      heldGoal = { ...goal, tokensUsed: 12, timeUsedSeconds: 1 }
+      goalChanged(heldGoal)
+      return
+    }
     writeFileSync(join(process.env.CODEX_HOME, "..", "handoff.json"), JSON.stringify({ kind: "submit", summary: "Early handoff" }))
     goalChanged({ ...goal, threadId: "foreign-thread", status: "complete" })
     goalChanged({ ...goal, status: "complete", objective: "Another goal" })
@@ -89,6 +101,11 @@ lines.on("line", line => {
     goalChanged({ ...goal, status: "complete", tokensUsed: 23, timeUsedSeconds: 2 })
     goalChanged({ ...goal, status: "complete", tokensUsed: 24, timeUsedSeconds: 2 })
     goalTurn("completed", "goal-turn-2", "completed")
+    return
+  }
+  if (method === 'turn/interrupt' && heldGoal?.status === 'paused' && params.turnId === 'goal-turn-1') {
+    send({ id, result: {} })
+    send({ method: 'turn/completed', params: { threadId, turn: { id: params.turnId, status: 'interrupted', error: null } } })
     return
   }
   if (method === "thread/compact/start") {

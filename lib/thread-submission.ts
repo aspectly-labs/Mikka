@@ -138,10 +138,9 @@ export async function submitThreadOnce(pool: Pool, input: Input,
       await showOnce(result)
       return saveResult(result)
     }
-    const { rows: [message] } = await pool.query(`SELECT m."runId" FROM run_messages m
-      JOIN agent_runs r ON r.id=m."runId" WHERE m.id=$1 AND m."userId"=$2 AND r."userId"=$2
-        AND r."issueId" IS NOT DISTINCT FROM $3::uuid AND m.text=$4 AND m.origin=$5`,
-    [id, input.userId, input.issueId, input.text, input.orchestrated ? 'peer' : 'owner'])
+    const { rows: [message] } = await drizzle(pool).execute<{ runId: string }>(sql`SELECT m."runId" FROM ${runMessages} m
+      JOIN ${agentRuns} r ON r.id=m."runId" WHERE m.id=${id} AND m."userId"=${input.userId} AND r."userId"=${input.userId}
+        AND r."issueId" IS NOT DISTINCT FROM ${input.issueId}::uuid AND m.text=${input.text} AND m.origin=${input.orchestrated ? 'peer' : 'owner'}`)
     return message ? saveResult({ runId: message.runId, continued: message.runId !== previousRunId }) : null
   }
   if (!inserted) {

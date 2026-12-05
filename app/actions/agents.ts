@@ -1173,6 +1173,17 @@ async function refuseUnavailableReferences(userId: string, runId: string, text: 
   if ((await unavailableReferences({ userId, workspaceId: run.workspaceId }, text)).length) throw new ActionFailureError('referenceBroken')
 }
 
+export async function pauseThreadGoal(input: { issueId: string | null; runId: string; goalId: string }) {
+  return runAction(async () => {
+    const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+    if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
+    await assertHumanWritableThread(user.id, row)
+    const { requestThreadGoalPause } = await import('@/lib/thread-goal-pause')
+    await requestThreadGoalPause(user.id, row.workspaceId, row.id, input.goalId)
+    return { requested: true as const }
+  })
+}
+
 /**
  * The composer's send: the same as sendIssueThreadMessage, with a refusal the
  * person can act on (threadReplaced, threadCannotContinue, threadStopping, a
