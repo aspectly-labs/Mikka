@@ -108,6 +108,8 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
       agentId,
       status: 'succeeded',
       kind: 'implement',
+      origin: 'web',
+      originRef: null,
       prompt: firstUser,
       dispatchKey,
       dispatchFingerprint: createHash('sha256').update(JSON.stringify([transcript.sessionId, transcript.messages.length])).digest('hex'),
