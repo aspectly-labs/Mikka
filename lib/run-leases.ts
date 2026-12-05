@@ -371,11 +371,14 @@ async function moveToCloud(run: Run, cloud: CloudTarget, attempt: number, now: D
     if (!issue || !run.issueId) throw new Error('Issue unavailable')
     const { queueCloudRun } = await import('@/lib/computer/queue-run')
     const repo = await ensureDeviceRepository(run.userId, cloud.deviceId, cloud.remoteUrl)
+    const followUpControl = run.agentDefinition?.followUpControl
     const { runId } = await queueCloudRun(pool, actor, { botId: cloud.botId, issueId: run.issueId, agentId: cloud.agentId, deviceRepoId: repo.id, title: issue.title, body: tiptapToText(issue.content),
       // Moving the lost run to the cloud keeps its entry; a legacy run keeps
       // the host's automatic recovery as its origin rather than guessing 'web'.
       ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
-      executionNote: retryNote(attempt) + handoff, withoutBot: run.botId === null, idempotencyKey: `retry:${run.id}`, threadRunId: run.id, ...await cloudRetryModel(run, cloud) })
+      ...(followUpControl?.kind === 'plan' ? { followUpControl } : {}),
+      executionNote: (followUpControl?.kind === 'plan' ? followUpControl.task : retryNote(attempt)) + handoff,
+      withoutBot: run.botId === null, idempotencyKey: `retry:${run.id}`, threadRunId: run.id, ...await cloudRetryModel(run, cloud) })
     await db.update(agentRuns).set({ retryOf: run.id, attempt, updatedAt: now }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId)))
     await recordCoordinatorEvent(db, runRetriedEvent(run, { runId, attempt, maxAttempts: MAX_RUN_ATTEMPTS, movedTo: { kind: 'cloud' } }))
     await startThreadMachine(actor, runId)

@@ -15,6 +15,7 @@ export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
   userId: string; requestId: string; rootRunId: string; requestedRunId: string
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
+  expectedCodexPlan?: boolean
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
   codexGoal?: CodexGoalIntent
   mode: 'message' | 'continuation'
@@ -35,7 +36,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   const requestId = z.uuid().parse(input.requestId).toLowerCase()
   const id = factoryEventId('thread-submission', JSON.stringify([input.userId, requestId]))
   const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
-  const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
+  const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget, resume: input.codexGoal.resume } } : {}) }
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
@@ -69,6 +70,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || recorded?.modelKey !== binding.modelKey
     || recorded?.codexGoal?.id !== binding.codexGoal?.id || recorded?.codexGoal?.tokenBudget !== binding.codexGoal?.tokenBudget
     || recorded?.codexGoal?.resume !== binding.codexGoal?.resume
+    || recorded?.expectedCodexPlan !== binding.expectedCodexPlan
     || recorded?.rootRunId !== binding.rootRunId || recorded?.requestedRunId !== binding.requestedRunId
     || !['message','continuation'].includes(recorded?.mode)
     || !z.uuid().safeParse(event.payload?.previousRunId).success) throw new ActionFailureError('submissionConflict')
@@ -157,6 +159,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     }
     const refusal = wakeRefusalSchema.safeParse(recorded.refusal)
     if (input.orchestrated && refusal.success) throw new ActionFailureError(refusal.data)
+    if (recorded.error === 'threadPlanChanged') throw new ActionFailureError('threadPlanChanged')
     const answer = recorded.mode === 'continuation' ? await recoverQuestion?.(id, previousRunId, false) : null
     if (answer) return saveResult(answer)
     // A queue-owned event can safely retry the exact Factory admission key.
@@ -177,6 +180,10 @@ export async function submitThreadOnce(pool: Pool, input: Input,
       SET payload=jsonb_set(payload,'{threadSubmission,refusal}',$3::jsonb)
       WHERE id=$1 AND "userId"=$2 AND payload#>'{threadSubmission,result}' IS NULL
         AND payload#>'{threadSubmission,refusal}' IS NULL`, [id, input.userId, JSON.stringify(refusal.data)])
+    if (!input.systemEvent && error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
+      await pool.query(`UPDATE coordinator_events SET payload=jsonb_set(payload,'{threadSubmission,error}',to_jsonb($3::text))
+        WHERE id=$1 AND "userId"=$2`, [id, input.userId, error.code])
+    }
     throw error
   }
 }

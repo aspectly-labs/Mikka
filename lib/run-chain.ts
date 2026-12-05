@@ -42,6 +42,7 @@ export interface RunAttempt {
 
 export interface RunChain {
   rootRunId: string
+  codexPlanEnabled?: true
   /** The chain's newest run: what status and send act on. */
   latestRunId: string
   attempts: RunAttempt[]
@@ -179,10 +180,11 @@ export async function readRunChain(q: RunChainQueryable, userId: string, runId: 
   if (!new RegExp(UUID.slice(1, -1)).test(runId)) return null
   const { rows } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
-    SELECT ${selectAttempts(true)}, now() AS "rootCreatedAt"
-    FROM selected a JOIN agent_runs x ON x.id = a.id`, [runId, userId, RUN_CHAIN_MAX_DEPTH])
+    SELECT ${selectAttempts(true)}, now() AS "rootCreatedAt", root."codexPlanEnabled"
+    FROM selected a JOIN agent_runs x ON x.id = a.id JOIN agent_runs root ON root.id = a.root`, [runId, userId, RUN_CHAIN_MAX_DEPTH])
   const [chain] = foldChains(rows)
-  return chain && chain.attempts.some(attempt => attempt.runId === runId) ? chain : null
+  if (!chain || !chain.attempts.some(attempt => attempt.runId === runId)) return null
+  return rows[0]?.codexPlanEnabled === true ? { ...chain, codexPlanEnabled: true } : chain
 }
 
 /** Read one checkpoint for the authorized chain without transporting every

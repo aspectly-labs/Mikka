@@ -56,6 +56,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   verifyBusinessWorld(evidence, await readFile('world-business.mjs'))
   if (process.argv[2] === 'verify-image') {
     verifyImage(evidence, process.env)
+    // Resolve external SDK dependencies inside the finished image without network access.
+    await import('ai')
   } else {
     verifyConfiguration(process.env)
     await configureOpsAlertForwarder(process.env)

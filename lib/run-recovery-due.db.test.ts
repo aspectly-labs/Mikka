@@ -44,14 +44,23 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
   await t.test('GitHub thread events become due after their Run ends and only while enabled', async () => {
     const previous = process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS
     try {
-      const id = await run({ status: 'running', outcome: 'success' })
+      const workspaceId = randomUUID()
+      const id = await run({ status: 'running', outcome: 'success', workspaceId })
       const overdue = new Date(await dbNow() - 61_000)
       await pool.query(`INSERT INTO thread_queued_messages
         (id,"requestId","requestedRunId","userId","workspaceId","rootRunId","runId",text,"systemEvent","createdAt")
-        VALUES ($1,$1,$2,'owner',$1,$2,$2,'GitHub system event','{"kind":"github_event"}',$3)`, [randomUUID(), id, overdue])
+        VALUES ($1,$1,$2,'owner',$4,$2,$2,'GitHub system event','{"kind":"github_event"}',$3)`, [randomUUID(), id, overdue, workspaceId])
       process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = '1'
       assert.equal(await due(), null)
       await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=$2 WHERE id=$1`, [id, overdue])
+      assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
+      await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=true WHERE id=$1', [id])
+      assert.equal(await due(), null)
+      await pool.query("UPDATE thread_queued_messages SET status='delivering' WHERE \"rootRunId\"=$1", [id])
+      assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
+      await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"='infinity' WHERE "rootRunId"=$1`, [id])
+      assert.equal(await due(), null)
+      await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=false WHERE id=$1', [id])
       assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
       process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = '0'
       assert.equal(await due(), null)

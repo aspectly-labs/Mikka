@@ -220,6 +220,10 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
               return 'invalid' as const
             }
             const cmdLower = leadingSlash.name.toLowerCase()
+            if (runtime.harness === 'codex' && cmdLower === 'plan') {
+              await client.query('ROLLBACK')
+              return 'invalid' as const
+            }
             if (cmdLower === 'compact') {
               const instructions = leadingSlash.args.trim().slice(0, 4_000)
               nextControl = { kind: 'compact', ...(instructions ? { instructions } : {}) }
@@ -277,9 +281,11 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
 export async function recoverGitHubThreadEvents(pool: Pool) {
   const { rows } = await drizzle(pool).execute<{ userId: string; rootRunId: string }>(sql`SELECT DISTINCT q."userId",q."rootRunId"
     FROM thread_queued_messages q JOIN ${agentRuns} r ON r.id=q."runId" AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId"
+    JOIN ${agentRuns} root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
     WHERE q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
+      AND (root."codexPlanEnabled" IS NOT TRUE OR (q.status='delivering' AND q."nextSystemAttemptAt" IS DISTINCT FROM 'infinity'::timestamptz))
       AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
-      AND coalesce(q."nextSystemAttemptAt",'-infinity')<=now()
+      AND (q."nextSystemAttemptAt"='infinity' OR coalesce(q."nextSystemAttemptAt",'-infinity')<=now())
     ORDER BY q."rootRunId" LIMIT 40`)
   for (const row of rows) {
     const chain = await readRunChain(pool, row.userId, row.rootRunId)
@@ -308,6 +314,7 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
     const chain = await readRunChain(pool, userId, runId)
     if (!chain) return false
+    if (sendNowId && chain.codexPlanEnabled) return false
     const recoverOnly = !sendNowId && (chain.latestRunId !== runId || isActive(chain.attempts.at(-1)?.status))
     if (recoverOnly && !possible.rows[0]?.hasClaim) return false
     if (!sendNowId && !recoverOnly && chain.attempts.at(-1)?.status !== 'succeeded') {
@@ -321,8 +328,8 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
     let claimed: QueueRow | undefined
     try {
       await client.query('BEGIN')
-      const { rows: [root] } = await client.query<{ workspaceId: string; threadReplacedBy: string | null }>(
-        'SELECT "workspaceId","threadReplacedBy" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [chain.rootRunId, userId])
+      const { rows: [root] } = await drizzle(client).execute<{ workspaceId: string; threadReplacedBy: string | null; codexPlanEnabled: boolean }>(
+        sql`SELECT "workspaceId","threadReplacedBy","codexPlanEnabled" FROM ${agentRuns} WHERE id=${chain.rootRunId} AND "userId"=${userId} FOR UPDATE`)
       if (!root || root.threadReplacedBy) throw new ActionFailureError('threadReplaced')
       // A process may disappear after claiming or after the host admitted a
       // continuation. Reuse the claim's exact request, target and mode. The
@@ -339,8 +346,9 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
         }
         const { rows } = await client.query<QueueRow>(`UPDATE thread_queued_messages SET status='delivering',"claimRunId"=$5,"claimMode"=$6
           WHERE id=(SELECT id FROM thread_queued_messages q WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3
-            AND q.status='queued' AND ($4::uuid IS NULL OR (q.id=$4 AND q."systemEvent" IS NULL)) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
-          [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId, sendNowId ? 'steer' : 'afterRun'])
+            AND q.status='queued' AND ($4::uuid IS NULL OR (q.id=$4 AND q."systemEvent" IS NULL))
+            AND ($7::boolean IS NOT TRUE OR q."systemEvent" IS NULL) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
+          [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId, sendNowId ? 'steer' : 'afterRun', root.codexPlanEnabled])
         claimed = rows[0]
       }
       await client.query('COMMIT')
@@ -360,13 +368,20 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       }
       const sent = await sendThreadMessage(userId, claimed.claimRunId, claimed.text,
         event ? { source: 'orchestrator' } : 'user', event ? factoryEventId('github-thread-admission', `${claimed.id}:${claimed.claimRunId}`) : claimed.id,
-        claimed.claimMode, undefined, queuedControl, event)
+        claimed.claimMode, undefined, queuedControl, undefined, event)
       await pool.query("UPDATE thread_queued_messages SET status='sent',\"sentRunId\"=$2 WHERE id=$1 AND status='delivering'", [claimed.id, sent.runId])
     } catch (error) {
       // Another replay can be between admission and writing its outcome.
       // Preserve that in-flight claim until its host receipt can be recovered.
       if (error instanceof Error && error.message === 'threadSubmissionOutcomeUnconfirmed') return false
       if (claimed.systemEvent && !(error instanceof ActionFailureError)) throw error
+      if (claimed.systemEvent && error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
+        // Keep the claim and its admission key. Another worker can be about
+        // to confirm this same claim after the owner deselects Plan.
+        await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"='infinity'
+          WHERE id=$1 AND status='delivering' AND "claimRunId"=$2`, [claimed.id, claimed.claimRunId])
+        return false
+      }
       if (claimed.systemEvent && error instanceof ActionFailureError && ['threadReplaced','threadCannotContinue'].includes(error.code)) {
         const head = await readRunChain(pool, userId, claimed.rootRunId)
         if (head?.rootRunId === claimed.rootRunId && head.latestRunId !== claimed.claimRunId) {

@@ -69,6 +69,7 @@ export const RUN_STOP_REASONS = [
   "submitted",
   "goal_finished",
   "goal_stopped",
+  "plan_finished",
   "turn_ended",
   "asked_human",
   "blocked",

@@ -610,6 +610,32 @@ test(
         assert.equal(finished.task.candidateId, null);
         assert.deepEqual(finished.candidates, []);
       });
+      for (const result of [
+        { state: 'succeeded', stopReason: 'plan_finished', taskState: 'waiting' },
+        { state: 'failed', stopReason: 'error', taskState: 'failed' },
+      ] as const) await t.test(`composer Plan ${result.state} holds for the owner without creating a candidate`, async () => {
+        const issueId = randomUUID();
+        const sourceEventId = randomUUID();
+        await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope)
+          VALUES ($1,'owner','Plan fixture','{}','todo','normal',$2,'bound','workspace')`, [issueId, billingWorkspaceId]);
+        await db.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+          VALUES ($1,'owner',$2,'user_message',$1::uuid::text,'{"text":"Plan the work"}')`, [sourceEventId, coordinatorBot]);
+        const routed = await store.route('owner', {
+          issueId, sourceEventId, eventId: randomUUID(), rationale: 'Plan requested',
+          missingInformation: [], missingPermissions: [], needsSpec: false,
+        });
+        const { runId } = await start(routed.task);
+        await db.query(`UPDATE agent_runs SET status=$3,"stopReason"=$4,"finishedAt"=now(),
+          "sessionId"=$2,report='{"verify":{"status":"not_run"}}',
+          "agentDefinition"=coalesce("agentDefinition",'{}'::jsonb) || '{"followUpControl":{"kind":"plan","task":"Plan the work"}}'
+          WHERE id=$1`, [runId, `plan-${runId}`, result.state, result.stopReason]);
+        await reconcile.run('owner', runId);
+        const finished = await state(routed.task.id);
+        assert.equal(finished.task.status, result.taskState);
+        assert.equal(finished.task.stage, 'execute');
+        assert.equal(finished.task.candidateId, null);
+        assert.deepEqual(finished.candidates, []);
+      });
       // Native events are synthetic fixtures in the already migrated isolated PG.
       // The production dispatch, assignment and observation readers remain real.
       const handoffText = 'mikka-group-policy-v3\npath=claude-code\nstatus=ready\n';

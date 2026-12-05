@@ -593,6 +593,8 @@ export const agentRuns = pgTable('agent_runs', {
   conversationArchivedAt: timestamp('conversationArchivedAt', { withTimezone: true }),
   conversationRestoredAt: timestamp('conversationRestoredAt', { withTimezone: true }),
   conversationPinnedAt: timestamp('conversationPinnedAt', { withTimezone: true }),
+  /** The owner's native Codex Plan selection on this thread's canonical root. */
+  codexPlanEnabled: boolean('codexPlanEnabled').notNull().default(false),
   /** On a thread's root run: the root of the thread that replaced it, when the person explicitly asked for a new one. */
   threadReplacedBy: uuid('threadReplacedBy').references((): AnyPgColumn => agentRuns.id, { onDelete: 'set null' }),
   /** The thread this one descends from (#2936); `threadRelation` names the link: fork, side or subagent. Shared with F. */

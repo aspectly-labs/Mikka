@@ -55,15 +55,23 @@ let actions: typeof import('../app/actions/agents')
 before(async () => {
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => requestHeaders } })
   stub('../lib/auth.ts', { auth: { api: { getSession: async () => ({ user: { id: viewer }, session: { id: 'fixture-human-session' } }) } } })
-  stub('../lib/db/index.ts', { pool, db: { select: (fields: Record<string, unknown>) => {
-    if ('prompt' in fields) return selection([fixtureRun()])
-    if ('summary' in fields) {
-      const { prompt, report: _report, error: _error, ...row } = fixtureRun()
-      return selection([{ ...row, name: prompt, summary: null }])
-    }
-    if (gitHistoryFailure && 'userId' in fields && 'workspaceId' in fields) return selection([fixtureRun()])
-    return selection('id' in fields ? memberIds.map(id => ({ id })) : [])
-  } } })
+  stub('../lib/db/index.ts', { pool, db: {
+    async execute(query: SQL) {
+      const { sql, params } = dialect.sqlToQuery(query)
+      assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."issueId" IS NOT DISTINCT FROM \$3::uuid/)
+      assert.deepEqual(params, [CHILD, OWNER, ISSUE])
+      return { rows: [{ independentCheck: false, subagent: false, codexRepository: false }] }
+    },
+    select: (fields: Record<string, unknown>) => {
+      if ('prompt' in fields) return selection([fixtureRun()])
+      if ('summary' in fields) {
+        const { prompt, report: _report, error: _error, ...row } = fixtureRun()
+        return selection([{ ...row, name: prompt, summary: null }])
+      }
+      if (gitHistoryFailure && 'userId' in fields && 'workspaceId' in fields) return selection([fixtureRun()])
+      return selection('id' in fields ? memberIds.map(id => ({ id })) : [])
+    },
+  } })
   stub('../lib/db/request-scope.ts', {
     inDatabaseTransaction: () => false,
     withoutDatabaseClient: (work: () => unknown) => work(),

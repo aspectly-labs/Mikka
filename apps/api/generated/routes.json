@@ -1238,7 +1238,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "3ad44e119739b95e55442a5234f604e6f2a93342a53e43957b5cb5ed0dba8394"
+      "sourceHash": "f068d267b0bf1e46a5f45c37ef60051a502d8cb756c92574e4ca58fecacd1ab9"
     },
     {
       "path": "/mikka/api/factory/questions/[questionId]",
@@ -4439,7 +4439,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "4e0c200c082d1d36a83e41f7b73d77ecb4ec1d4c5a9bb55858962e23c1bb6963"
+      "sourceHash": "47ab5b2cef613a77d5faa0352d3bb491e8b9896c7320ebbad9e493c4c5793247"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",

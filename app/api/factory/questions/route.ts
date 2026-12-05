@@ -5,7 +5,7 @@ import { auth } from '@/lib/api-auth';
 import { factoryLifecycleEnabled, factoryRuntimeForBot } from '@/lib/factory/runtime';
 import { handleFactoryQuestionList } from '@/lib/factory/questions/ask-user';
 import { defineRoute } from '@/lib/primitives/define-route'
-/** GET /api/factory/questions[?taskId=|?runId=] — pending questions in AskUserQuestion shape. */
+/** GET /api/factory/questions[?taskId=|?runId=|?botId=] — pending questions in AskUserQuestion shape. */
 async function unguardedGET(request: Request) {
   if (!factoryLifecycleEnabled()) return RouteResponse.json({error:'factoryLifecycleUnavailable'},{status:404});
   const sessionHeaders=request.headers.has('authorization')?humanSessionHeaders(request):request.headers;
@@ -28,7 +28,7 @@ async function unguardedGET(request: Request) {
       if (hasBoundIssue) {
         const { attachFactoryQuestionTaskLabels } = await import('@/lib/factory/questions/issue-labels');
         const questions = await attachFactoryQuestionTaskLabels(result.body.questions);
-        return RouteResponse.json({ questions }, { status: 200, headers: { 'Cache-Control': 'private, no-store' } });
+        return RouteResponse.json({ ...result.body, questions }, { status: 200, headers: { 'Cache-Control': 'private, no-store' } });
       }
     }
     return RouteResponse.json(result.body, { status: result.status, headers: { 'Cache-Control': 'private, no-store' } });

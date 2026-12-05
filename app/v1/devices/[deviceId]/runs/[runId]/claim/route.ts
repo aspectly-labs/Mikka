@@ -576,10 +576,13 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // proves their harness; an unknown source on another Agent cannot resume.
   const retryHarness = lost?.agentDefinition?.harness
     ?? (lost?.agentDefinition == null && lost?.agentId === run.agentId ? agent.harness : undefined)
+  const frozenControl = run.agentDefinition?.followUpControl
+  const lostControl = lost?.agentDefinition?.followUpControl
+  const planControl = frozenControl?.kind === 'plan' ? frozenControl : lostControl?.kind === 'plan' ? lostControl : undefined
   const retry = run.retryOf
     ? {
       // A continuation after a used-up quota (lib/run-quota.ts) is told that, not a lost machine.
-      continuesRunId: run.retryOf, followUp: lost?.stopReason === 'provider_failure' ? providerContinuationNote() : lost?.stopReason === 'quota_exhausted' ? quotaContinuationNote() : retryNote(run.attempt),
+      continuesRunId: run.retryOf, followUp: planControl?.task ?? (lost?.stopReason === 'provider_failure' ? providerContinuationNote() : lost?.stopReason === 'quota_exhausted' ? quotaContinuationNote() : retryNote(run.attempt)),
       // A fallback keeps the worktree across harnesses, but native session
       // identifiers belong only to the harness that created them.
       ...(lost?.sessionId && lost.deviceId === deviceId && retryHarness === harness && profileNativeSessionMatches(lost.agentDefinition, run.agentDefinition) ? { resumeSessionId: lost.sessionId } : {}),
@@ -734,6 +737,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ...threadContinuation,
     ...retry,
     ...(goal?.success ? { codexGoal: goal.data } : {}),
+    ...(planControl ? { followUpControl: planControl } : {}),
     ...withFactoryQuestionDeliveryContext(factoryClaim, {
       issueId: run.issueId, kind: current.kind, readOnly: assignmentPolicy.readOnly,
       gitPush: assignmentPolicy.permissions.git_push,
