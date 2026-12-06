@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { z } from 'zod'
 import { desktopActionOutputSchemas } from './output-schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
@@ -10,6 +11,31 @@ const issue = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0005'
 const bot = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0006'
 const capture = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0007'
 const stamp = '2026-12-05T23:00:00.000Z'
+
+
+function schemaNormalizationProblems(schema: z.ZodType, path = 'root', seen = new Set<z.ZodType>()): string[] {
+  if (seen.has(schema)) return []
+  seen.add(schema)
+  const def = schema._zod.def as Record<string, unknown> & { type?: string; checks?: unknown[]; shape?: Record<string, unknown> }
+  const problems = []
+  if (['default', 'prefault', 'pipe', 'transform', 'catch'].includes(def.type ?? '')) problems.push(`${path}: ${def.type}`)
+  for (const check of def.checks ?? []) {
+    const checkDef = (check as { _zod?: { def?: { check?: string } } })._zod?.def
+    if (checkDef?.check === 'overwrite') problems.push(`${path}: overwrite`)
+  }
+  const children: [string, z.ZodType][] = []
+  const isSchema = (value: unknown): value is z.ZodType => Boolean(value && typeof value === 'object' && (value as z.ZodType)._zod?.def)
+  for (const key of ['innerType', 'in', 'out', 'element', 'catchall', 'keyType', 'valueType', 'left', 'right', 'base', 'schema']) {
+    const value = def[key]
+    if (isSchema(value)) children.push([key, value])
+  }
+  if (def.shape) for (const [key, value] of Object.entries(def.shape)) if (isSchema(value)) children.push([`shape.${key}`, value])
+  for (const key of ['options', 'items']) {
+    const value = def[key]
+    if (Array.isArray(value)) value.forEach((item, index) => { if (isSchema(item)) children.push([`${key}[${index}]`, item]) })
+  }
+  return [...problems, ...children.flatMap(([key, child]) => schemaNormalizationProblems(child, `${path}.${key}`, seen))]
+}
 
 function schema(name: keyof typeof desktopActionOutputSchemas) {
   const found = desktopActionOutputSchemas[name]
@@ -85,4 +111,104 @@ test('vertical output schemas reject additive or missing fields before they beco
   assert.equal(schema('desktop.readBatch').safeParse([{ ok: false, status: 403, error: { code: 'x', extra: true } }]).success, false)
   assert.equal(schema('artifacts.listArtifacts').safeParse([{ id: artifact, extra: true }]).success, false)
   assert.equal(schema('artifacts.getArtifact').safeParse({ id: artifact, extra: true }).success, false)
+})
+
+test('project resource and environment output fixtures pass frozen schemas', () => {
+  const repositoryKey = 'v2/github.com/acme/mikka'
+  const configuration = {
+    baseImage: 'mikka-runtime-v1', runtime: 'cloud', harness: 'codex',
+    setup: { copyFiles: [], command: 'pnpm install', approved: true },
+    e2bMachineSize: null, startScript: 'pnpm dev', networkAccess: 'restricted',
+    variables: { FEATURE_MODE: 'test' }, secretIds: [capture], repositoryKeys: [repositoryKey],
+  }
+  const environmentRow = {
+    id: artifact, workspaceId: workspace, name: 'Mikka dev', revision: 2, configuration,
+    instructions: 'Use pnpm', archivedAt: null, defaultMachineSize: 'standard-3', scope: 'workspace', ownerId: null,
+    repositories: [{ key: repositoryKey, clone: 'start', baseBranch: 'main', primary: true }],
+  }
+  const resources = {
+    policy: { mode: 'restricted', repositoryKeys: [repositoryKey], revision: 3 },
+    environments: [environmentRow],
+    repositories: [{ repositoryKey, baseBranch: 'main', environmentId: artifact, isPrimary: true }],
+    environmentBindings: [{ environmentId: artifact, isDefault: true }],
+  }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(resources).success, true)
+  const unicodeInstructions = { ...resources, environments: [{ ...environmentRow, instructions: `${'x'.repeat(1999)}😀` }] }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(unicodeInstructions).success, true, '2,000 Unicode code points remain valid even past 2,000 UTF-16 units')
+
+  const { workspaceId: _workspaceId, archivedAt: _archivedAt, defaultMachineSize: _storedSize, instructions: _rawInstructions, ...environmentBase } = environmentRow
+  const view = {
+    ...environmentBase,
+    instructions: 'Use pnpm', archived: false, defaultMachineSize: 'standard-3', canEdit: true, canShare: false, canUnshare: true,
+  }
+  const environments = {
+    environments: [view],
+    projects: [{ id: issue, name: 'Project', revision: 1, environmentId: artifact, canEditProperties: true }],
+    canManage: true,
+    canCreatePersonal: true,
+    availableRepositories: [{ key: repositoryKey, label: 'acme/mikka' }],
+    availableSecrets: [{ id: capture, name: 'NPM_TOKEN', scopeType: 'workspace', scopeRef: '', delivery: { mode: 'protected' } }],
+    e2bMachineOptions: [{ provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 4096, hourlyMicroUsd: 1000, kind: 'codex' }],
+  }
+  assert.equal(schema('environments.listEnvironments').safeParse(environments).success, true)
+  const unicodeEnvironmentView = { ...environments, environments: [{ ...view, instructions: `${'x'.repeat(1999)}😀` }] }
+  assert.equal(schema('environments.listEnvironments').safeParse(unicodeEnvironmentView).success, true, '2,000 Unicode code points remain valid even past 2,000 UTF-16 units')
+  const longRepositoryLabel = { ...environments, availableRepositories: [{ key: repositoryKey, label: `${'owner-'.repeat(30)}/${'repo-'.repeat(40)}` }] }
+  assert.equal(schema('environments.listEnvironments').safeParse(longRepositoryLabel).success, true, 'repository labels are not capped beyond the producer key contract')
+})
+
+test('project resource and environment output schemas reject additive or malformed fields', () => {
+  const badResources = { policy: { mode: 'inherit', repositoryKeys: [], revision: 0, extra: true }, environments: [], repositories: [], environmentBindings: [] }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(badResources).success, false)
+  const badSetup = {
+    policy: { mode: 'inherit', repositoryKeys: [], revision: 0 }, repositories: [], environmentBindings: [],
+    environments: [{ id: artifact, workspaceId: workspace, name: 'Env', revision: 1, configuration: { setup: { copyFiles: [], approved: true, extra: true } }, archivedAt: null, defaultMachineSize: null, scope: 'workspace', ownerId: null, repositories: [] }],
+  }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(badSetup).success, false)
+  const badEnvironments = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [], availableSecrets: [], extra: true }
+  assert.equal(schema('environments.listEnvironments').safeParse(badEnvironments).success, false)
+  const badSecret = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [], availableSecrets: [{ id: capture, name: 'TOKEN', scopeType: 'workspace', scopeRef: '', delivery: { mode: 'protected', extra: true } }] }
+  assert.equal(schema('environments.listEnvironments').safeParse(badSecret).success, false)
+
+  const repositoryKey = 'v2/github.com/acme/mikka'
+  const validEnvironment = {
+    id: artifact, workspaceId: workspace, name: 'Env', revision: 1,
+    configuration: { repositoryKeys: [repositoryKey] }, archivedAt: null, defaultMachineSize: null,
+    scope: 'workspace', ownerId: null,
+    repositories: [{ key: repositoryKey, clone: 'start', baseBranch: 'main', primary: false }],
+  }
+  const validResources = {
+    policy: { mode: 'restricted' as const, repositoryKeys: [repositoryKey], revision: 1 },
+    environments: [validEnvironment],
+    repositories: [{ repositoryKey, baseBranch: 'main', environmentId: null, isPrimary: false }],
+    environmentBindings: [],
+  }
+  const paddedKey = ` ${repositoryKey.toUpperCase()} `
+  const withPolicyKey = { ...validResources, policy: { ...validResources.policy, repositoryKeys: [paddedKey] } }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(withPolicyKey).success, false, 'output keys are not trimmed or lowercased')
+  const withConfigurationKey = { ...validResources, environments: [{ ...validEnvironment, configuration: { repositoryKeys: [paddedKey] } }] }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(withConfigurationKey).success, false, 'configuration output keys are not normalized during validation')
+  for (const repositories of [
+    [{ key: repositoryKey, baseBranch: 'main', primary: false }],
+    [{ key: repositoryKey, clone: 'start', primary: false }],
+    [{ key: repositoryKey, clone: 'start', baseBranch: 'main' }],
+    [{ key: repositoryKey, clone: 'start', baseBranch: ' main ', primary: false }],
+  ]) {
+    const candidate = { ...validResources, environments: [{ ...validEnvironment, repositories }] }
+    assert.equal(schema('project-resources.listProjectResources').safeParse(candidate).success, false, 'repository output rows require explicit canonical fields')
+  }
+  const badAvailable = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [{ key: paddedKey, label: 'acme/mikka' }], availableSecrets: [] }
+  assert.equal(schema('environments.listEnvironments').safeParse(badAvailable).success, false, 'available repository keys are canonical output values')
+})
+
+test('frozen output schemas prove wire values without normalization', () => {
+  for (const [name, outputSchema] of Object.entries(desktopActionOutputSchemas)) {
+    assert.deepEqual(schemaNormalizationProblems(outputSchema), [], `${name} must not transform, default, catch, overwrite, or pipe producer output`)
+  }
+  assert.ok(schemaNormalizationProblems(z.string().trim()).some(problem => problem.endsWith('overwrite')))
+  assert.ok(schemaNormalizationProblems(z.string().toLowerCase()).some(problem => problem.endsWith('overwrite')))
+  assert.ok(schemaNormalizationProblems(z.string().default('x')).some(problem => problem.endsWith('default')))
+  assert.ok(schemaNormalizationProblems(z.string().transform(value => value)).some(problem => problem.endsWith('pipe')))
+  assert.ok(schemaNormalizationProblems(z.string().catch('x')).some(problem => problem.endsWith('catch')))
+  assert.ok(schemaNormalizationProblems(z.strictObject({ nested: z.string().trim() })).some(problem => problem.includes('shape.nested')))
 })
