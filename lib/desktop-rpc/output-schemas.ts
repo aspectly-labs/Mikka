@@ -3,7 +3,7 @@ import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-arti
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
-import { MACHINE_SIZES, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
+import { MACHINE_SIZES, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
 import type { DesktopActionName } from './schemas'
@@ -376,6 +376,51 @@ const environmentsOutput = object({
   })).max(9).optional(),
 })
 
+
+const selectableCloudMachineSize = z.enum(['standard-1', 'standard-2', 'standard-3', 'standard-4'])
+/** A stored thread preference can still name the quota-gated catalogue size even though it is never selectable. */
+const knownCloudMachineSize = z.enum(['standard-1', 'standard-2', 'standard-3', 'standard-4', 'standard-4-16'])
+const e2bComputeSpecOutput = object({
+  provider: z.literal('e2b'),
+  pricingVersion: z.string().min(1).max(100),
+  size: z.enum(E2B_MACHINE_SIZES),
+  cpuCount: z.number().int().min(1).max(128),
+  memoryMB: z.number().int().min(256).max(1_048_576),
+  // Historical lease facts: version/price may remain from an earlier rate card,
+  // but provider size and observed hardware geometry are one catalogue fact.
+  hourlyMicroUsd: z.number().int().nonnegative().max(1_000_000_000),
+}).superRefine((compute, context) => {
+  const geometry = machineSkuGeometry({ provider: 'e2b', size: compute.size })
+  if (compute.cpuCount !== geometry.vcpu || compute.memoryMB !== geometry.ramGib * 1024)
+    context.addIssue({ code: 'custom', path: ['cpuCount'], message: 'e2b machine size/hardware mismatch' })
+})
+const threadMachineOutput = object({
+  kind: z.enum(['cloud', 'laptop', 'server']),
+  state: z.enum(['online', 'offline', 'starting', 'running', 'paused', 'restore', 'ended', 'error']),
+  name: z.string().max(200).nullable(),
+  platform: z.string().max(100).nullable(),
+  arch: z.string().max(100).nullable(),
+  hostname: z.string().max(255).nullable(),
+  lastSeenAt: isoDateTime.nullable(),
+  cloud: object({
+    sandboxId: z.string().min(1).max(255),
+    template: z.string().max(500),
+    createdAt: isoDateTime,
+    endedAt: isoDateTime.nullable(),
+    compute: e2bComputeSpecOutput.optional(),
+  }).nullable(),
+}).nullable()
+const threadMachineOptionsOutput = object({
+  current: knownCloudMachineSize,
+  options: z.array(object({
+    id: selectableCloudMachineSize,
+    vcpu: z.number().positive().max(128),
+    ramGib: z.number().positive().max(1024),
+    hourlyUsd: z.number().positive().max(1000),
+    isDefault: z.boolean(),
+  })).max(4),
+})
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -398,6 +443,8 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.getThreadCommands': threadCommandsOutput,
+  'agents.getThreadMachine': threadMachineOutput,
+  'agents.getThreadMachineOptions': threadMachineOptionsOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
