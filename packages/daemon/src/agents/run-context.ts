@@ -39,7 +39,7 @@ import {
   type RunSkill,
   type SkillAssignmentReceipt,
 } from "@mikka/protocol/skill"
-import { verifyAssignedSkills, verifyMountedSkill } from './skill-artifact'
+import { verifyAssignedSkills, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 
 import type { AgentReport, ExitEvent } from "../adapters/types"
 import { assertSafeId } from "../ids"

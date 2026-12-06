@@ -114,7 +114,7 @@ test('team single-MD review, tenant-bound assignment and withdrawal use the exis
     assert.equal(bytes,saved.markdown)
     assert.equal(createHash('sha256').update(bytes).digest('hex'),artifact.sha256)
     const file=join(directory,'SKILL.md');await writeFile(file,bytes)
-    const{verifyMountedSkill}=await import('../../packages/daemon/src/agents/skill-artifact')
+    const{verifyMountedSkill}=await import('@mikka/protocol/node-skill-artifact')
     verifyMountedSkill(file,assigned.skillReceipt)
     await writeFile(file,bytes+'unreviewed content');assert.throws(()=>verifyMountedSkill(file,assigned.skillReceipt!))
     await pool.query('UPDATE agent_runs SET status=\'running\' WHERE id=$1',[first.id])
