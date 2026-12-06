@@ -123,3 +123,20 @@ Binary files a/a file.bin and b/a file.bin differ
   assert.equal(file.path, 'a file.bin')
   assert.equal(file.binary, true)
 })
+
+test('binary paths containing the header separator keep the unchanged real path', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/a b/file.bin b/a b/file.bin
+index c1b0730..a08fd8b 100644
+Binary files a/a b/file.bin and b/a b/file.bin differ
+`).files
+  assert.equal(file.path, 'a b/file.bin')
+})
+
+test('quoted paths with many escapes parse in linear time', () => {
+  const escaped = 'x'.repeat(10000).replace(/x/g, '\u4e2d')
+  const [file] = parseUnifiedDiff(`diff --git "${escaped}" "${escaped}"
+index c1b0730..a08fd8b 100644
+Binary files "${escaped}" and "${escaped}" differ
+`).files
+  assert.equal(file.path.length, 10000)
+})

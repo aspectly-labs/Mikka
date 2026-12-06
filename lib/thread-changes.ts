@@ -41,15 +41,39 @@ function stripPrefix(path: string) {
   return clean === '/dev/null' ? null : clean.replace(/^[ab]\//, '')
 }
 
+function quotedPath(text: string, start: number): { token: string; end: number } | null {
+  if (text[start] !== '"') return null
+  let index = start + 1
+  while (index < text.length) {
+    if (text[index] === '\\') { index += 2; continue }
+    if (text[index] === '"') return { token: text.slice(start, index + 1), end: index + 1 }
+    index++
+  }
+  return null
+}
+
+function splitDiffGitPaths(rest: string): [string | null, string | null] | null {
+  const candidates: [string | null, string | null][] = []
+  for (let boundary = rest.indexOf(' b/'); boundary >= 0; boundary = rest.indexOf(' b/', boundary + 1)) {
+    if (!rest.slice(0, boundary).startsWith('a/')) continue
+    candidates.push([stripPrefix(rest.slice(0, boundary)), stripPrefix(rest.slice(boundary + 1))])
+  }
+  const unchanged = candidates.find(([oldPath, newPath]) => oldPath !== null && oldPath === newPath)
+  if (unchanged) return unchanged
+  if (candidates.length) return candidates[0]
+  const simple = /^(\S+) (\S+)$/.exec(rest)
+  return simple ? [stripPrefix(simple[1]), stripPrefix(simple[2])] : null
+}
+
 function diffGitPaths(line: string): [string | null, string | null] | null {
   const rest = GIT_HEADER.exec(line)?.[1]
   if (!rest) return null
-  const quoted = /^("(?:\\.|[^"])*") ("(?:\\.|[^"])*")$/.exec(rest)
-  if (quoted) return [stripPrefix(quoted[1]), stripPrefix(quoted[2])]
-  const boundary = rest.startsWith('a/') ? rest.indexOf(' b/') : -1
-  if (boundary >= 0) return [stripPrefix(rest.slice(0, boundary)), stripPrefix(rest.slice(boundary + 1))]
-  const simple = /^(\S+) (\S+)$/.exec(rest)
-  return simple ? [stripPrefix(simple[1]), stripPrefix(simple[2])] : null
+  const first = quotedPath(rest, 0)
+  if (first && rest[first.end] === ' ') {
+    const second = quotedPath(rest, first.end + 1)
+    if (second && second.end === rest.length) return [stripPrefix(first.token), stripPrefix(second.token)]
+  }
+  return splitDiffGitPaths(rest)
 }
 
 /** Parses `git diff` output into files, in the diff's order, with 「N 行未修改」 gaps between hunks. */
