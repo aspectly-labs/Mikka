@@ -5,11 +5,18 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // XML 1.0 disallows most ASCII control characters except TAB (0x09), LF (0x0A), CR (0x0D).
-const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g
+function stripInvalidXmlChars(text) {
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    const allowed = code === 0x09 || code === 0x0a || code === 0x0d || (code >= 0x20 && code !== 0x7f)
+    if (allowed) out += text[i]
+  }
+  return out
+}
 
 export function escapeXml(value) {
-  return String(value ?? '')
-    .replace(INVALID_XML_CHARS, '')
+  return stripInvalidXmlChars(String(value ?? ''))
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -95,7 +102,7 @@ export function parseTapToSuite(tapText, { suiteName = 'node-test', classname = 
     if (subtestMatch) {
       const indent = subtestMatch[1].length
       scopeByIndent.set(indent, subtestMatch[2].trim())
-      for (const existingIndent of [...scopeByIndent.keys()]) {
+      for (const existingIndent of scopeByIndent.keys()) {
         if (existingIndent > indent) scopeByIndent.delete(existingIndent)
       }
       index++
