@@ -1,8 +1,13 @@
 import { z } from 'zod'
+import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import type { DesktopActionName } from './schemas'
 
 const object = z.strictObject
 const uuid = z.uuid()
+const count = z.number().int().nonnegative()
+const isoDateTime = z.iso.datetime()
+const actorId = z.string().min(1).max(255)
+const dateOnly = z.union([z.literal(''), z.iso.date()])
 
 const desktopSession = object({
   user: object({
@@ -15,12 +20,112 @@ const desktopSession = object({
   session: object({ id: z.string().min(1).max(200) }),
 })
 
+const desktopBootstrap = desktopSession.extend({
+  edition: z.enum(['community', 'cloud']).optional(),
+  googleEnabled: z.boolean(),
+  githubEnabled: z.boolean(),
+  emailEnabled: z.boolean(),
+  features: object({ flags: z.record(z.string(), z.boolean()), cloudComputer: z.boolean() }),
+  daemonPackageName: z.string().min(1),
+  onboarding: z.boolean(),
+  computer: z.enum(['none', 'ask']),
+  requestedWorkspaceSelected: z.boolean().optional(),
+  cacheWorkspace: object({ workspaceId: uuid, role: z.enum(['admin', 'member']) }).nullable(),
+  liveHomeWorkspaceId: uuid.nullable(),
+})
+
 const dispatchedTaskReceipt = object({
   version: z.literal(1),
   taskId: uuid,
   identifier: z.string().min(1).max(100),
   dispatch: object({ sourceEventId: uuid, botId: uuid }),
 })
+
+const artifactKind = z.enum(['markdown', 'html'])
+const artifactSummary = object({
+  id: uuid,
+  kind: artifactKind,
+  title: z.string().max(200),
+  latestVersion: z.number().int().positive(),
+  engine: z.enum(ARTIFACT_ENGINES),
+  externalId: z.string().max(500).nullable(),
+  artifactType: z.enum(RICH_ARTIFACT_TYPES).nullable(),
+  embedUrl: z.string().max(2048).nullable(),
+  acceptanceTaskId: uuid.nullable(),
+})
+const artifactListItem = artifactSummary.extend({
+  runId: uuid.nullable(),
+  issueId: uuid.nullable(),
+  botId: uuid.nullable(),
+  authorName: z.string().max(1000).nullable(),
+  issueKey: z.string().max(100).nullable(),
+  updatedAt: isoDateTime,
+})
+const artifactVersion = object({
+  version: z.number().int().positive(),
+  authorName: z.string().max(1000),
+  authorColor: z.string().max(100).nullable(),
+  authorShape: z.string().max(100).nullable(),
+  authorHarness: z.string().max(100).nullable().optional(),
+  createdAt: isoDateTime,
+})
+const artifactMedia = object({ captureId: uuid, kind: z.enum(['image', 'video']), title: z.string().max(200) })
+const artifactDetail = artifactSummary.extend({
+  runId: uuid.nullable(),
+  issueId: uuid.nullable(),
+  versions: z.array(artifactVersion),
+  botId: uuid.nullable(),
+  shared: z.boolean(),
+  media: z.array(artifactMedia).max(40),
+  issueKey: z.string().max(100).nullable(),
+})
+
+const projectPropertiesOutput = object({
+  color: z.enum(['green', 'purple', 'yellow', 'gray']),
+  health: z.enum(['none', 'onTrack', 'atRisk', 'offTrack']).optional(),
+  members: z.array(actorId),
+  labels: z.array(z.string().min(1).max(50)).max(20),
+  dependencyIds: z.array(uuid).max(50),
+  milestones: z.array(object({ id: uuid, name: z.string().min(1).max(200), targetDate: dateOnly, completed: z.boolean() })).max(50),
+})
+const workspaceProject = object({
+  id: uuid,
+  workspaceId: uuid,
+  userId: actorId,
+  leadUserId: actorId.nullable(),
+  archivedAt: z.date().nullable(),
+  archivedBy: actorId.nullable(),
+  name: z.string().min(1).max(200),
+  summary: z.string().max(500),
+  description: z.string().max(50_000),
+  status: z.enum(['backlog', 'planned', 'started', 'paused', 'completed', 'canceled']),
+  priority: z.enum(['none', 'urgent', 'high', 'normal', 'low']),
+  lead: z.string().max(255),
+  team: z.string().max(100),
+  startDate: dateOnly,
+  targetDate: dateOnly,
+  properties: projectPropertiesOutput,
+  issueIds: z.array(uuid),
+  revision: z.number().int().positive(),
+  createdAt: z.date(),
+  updatedAt: z.date(),
+  createdBy: actorId,
+  memberIds: z.array(actorId),
+  canEditProperties: z.boolean(),
+  taskCounts: object({ total: count, done: count }),
+})
+
+const actionError = z.string().min(1).max(1000)
+const workspaceSwitchErrorCode = z.enum(['workspaceAccessDenied', 'workspaceAccountSwitchDenied', 'validationFailed', 'governanceDenied', 'workspaceOperationFailed'])
+const workspaceSwitchResult = z.union([
+  object({ ok: z.literal(true), data: object({ workspaceId: uuid.optional() }) }),
+  object({ ok: z.literal(false), error: actionError, code: workspaceSwitchErrorCode }),
+])
+
+const readBatchItem = z.union([
+  object({ ok: z.literal(true), result: z.unknown() }),
+  object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
+])
 
 /** Producer-owned output contracts for the vertical slices whose clients already
  * depend on a stable wire shape. Actions absent from this map are legacy unfrozen
@@ -29,7 +134,15 @@ const dispatchedTaskReceipt = object({
 export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.ZodType>> = {
   'desktop.session': desktopSession.nullable(),
   'desktop.accounts': z.array(object({ id: z.string().min(1).max(200), providerId: z.string().min(1).max(200) })).max(100),
+  'desktop.bootstrap': desktopBootstrap,
+  'workspace.switchWorkspace': workspaceSwitchResult,
+  'projects.listWorkspaceProjects': z.array(workspaceProject),
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
+  'artifacts.listArtifacts': z.array(artifactListItem).max(200),
+  'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),
+  'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
+  'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }
