@@ -572,3 +572,232 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
+
+function gitReadFixtures() {
+  const repoId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0010'
+  const deviceId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0011'
+  const sessionId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0012'
+  const shaA = 'a'.repeat(40)
+  const shaB = 'b'.repeat(40)
+  const digestA = 'c'.repeat(64)
+  const digestB = 'd'.repeat(64)
+  const repoIdentity = {
+    version: 1 as const,
+    runId: run,
+    repoId,
+    workspaceId: workspace,
+    ownerId: owner,
+    repositoryKey: 'v2/github.com/acme/mikka',
+  }
+  const worktreeIdentity = { ...repoIdentity, deviceId, bindingId: digestA }
+  const branch = {
+    headSha: shaA,
+    baseSha: shaB,
+    branch: 'feat/rpc-freeze-wave9-git-review-reads',
+    detached: false,
+    upstream: { remote: 'origin', branch: 'feat/rpc-freeze-wave9-git-review-reads', ahead: 1, behind: 0 },
+  }
+  const workingRevision = { source: 'working' as const, headSha: shaA, baseSha: shaB, version: digestB }
+  const commit = {
+    sha: shaA,
+    parents: [shaB],
+    authorName: 'Alex',
+    authorEmail: 'alex@example.com',
+    authoredAt: stamp,
+    committedAt: stamp,
+    subject: 'Freeze Wave 9 git read contracts',
+    head: true,
+    base: false,
+  }
+  const frozenBase = {
+    ok: true as const,
+    identity: repoIdentity,
+    observedAt: stamp,
+    availability: 'offline' as const,
+    frozen: true as const,
+    reason: 'no_live_checkout' as const,
+    source: 'commit' as const,
+    branch: null as string | null,
+    commitSha: null as string | null,
+    baseSha: null as string | null,
+    pullRequest: null as { number: number; url: string; headSha: string; state: 'open' | 'closed' | 'merged' } | null,
+    commits: [],
+  }
+  const onlineBase = {
+    ok: true as const,
+    identity: worktreeIdentity,
+    observedAt: stamp,
+    availability: 'online' as const,
+    revision: workingRevision,
+    commitSha: shaA,
+    workingTreeVersion: digestB,
+    branch,
+  }
+  return { sessionId, shaA, shaB, digestA, digestB, repoIdentity, commit, frozenBase, onlineBase }
+}
+
+test('git status, history, turns, checkpoints, review sessions, and pull pins output schemas accept canonical wire shapes', () => {
+  const { sessionId, shaA, shaB, digestA, digestB, repoIdentity, commit, frozenBase, onlineBase } = gitReadFixtures()
+
+  for (const statusValue of [
+    null,
+    {
+      ...onlineBase,
+      kind: 'git_status',
+      entries: [
+        {
+          path: 'lib/desktop-rpc/output-schemas.ts',
+          previousPath: null,
+          index: null,
+          worktree: 'modified',
+          conflicted: false,
+          untracked: false,
+          mode: '100644',
+          size: 1024,
+          contentSha256: digestA,
+          workingVersion: digestB,
+          binary: false,
+          lfs: false,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      ...frozenBase,
+      kind: 'git_status',
+      source: 'pull_request',
+      branch: 'main',
+      commitSha: shaA,
+      baseSha: shaB,
+      pullRequest: {
+        number: 4130,
+        url: 'https://github.com/acme/mikka/pull/4130',
+        headSha: shaA,
+        state: 'open',
+      },
+    },
+  ]) {
+    assert.equal(schema('agents.getThreadGitStatus').safeParse(statusValue).success, true)
+  }
+
+  for (const historyValue of [
+    null,
+    { ...onlineBase, kind: 'git_history', commits: [commit], nextCursor: 'cursor-2' },
+    { ...frozenBase, kind: 'git_history', reason: 'machine_unavailable', source: 'checkpoint', baseSha: shaB },
+  ]) {
+    assert.equal(schema('agents.getThreadGitHistory').safeParse(historyValue).success, true)
+  }
+
+  for (const turnsValue of [
+    null,
+    { ok: true, identity: repoIdentity, turns: [] },
+    {
+      ok: true,
+      identity: repoIdentity,
+      turns: [{ runId: run, attempt: 1, status: 'completed', baseSha: shaB, headSha: shaA, finishedAt: stamp }],
+    },
+  ]) {
+    assert.equal(schema('agents.getThreadGitTurns').safeParse(turnsValue).success, true)
+  }
+
+  for (const checkpointsValue of [
+    null,
+    { ok: true, identity: repoIdentity, checkpoints: [] },
+    {
+      ok: true,
+      identity: repoIdentity,
+      checkpoints: [
+        {
+          checkpointId: 'latest',
+          revision: { source: 'checkpoint', baseSha: shaB, headSha: shaA, treeSha: null, version: digestA },
+          takenAt: stamp,
+          files: 3,
+          restorable: true,
+          reason: null,
+        },
+      ],
+    },
+  ]) {
+    assert.equal(schema('agents.listThreadGitCheckpoints').safeParse(checkpointsValue).success, true)
+  }
+
+  for (const sessionsValue of [
+    null,
+    [],
+    [
+      { id: sessionId, kind: 'terminal', name: 'shell-1', expiresAt: stamp, createdAt: stamp },
+      { id: capture, kind: 'preview', name: '', expiresAt: stamp, createdAt: stamp },
+    ],
+  ]) {
+    assert.equal(schema('agents.listThreadReviewSessions').safeParse(sessionsValue).success, true)
+  }
+
+  for (const pinsValue of [
+    [],
+    ['https://github.com/acme/mikka/pull/1', 'https://github.com/aspectly-labs/mikka/pull/4130'],
+  ]) {
+    assert.equal(schema('list-views.listPullPins').safeParse(pinsValue).success, true)
+  }
+})
+
+test('git status, history, turns, checkpoints, review sessions, and pull pins output schemas reject drift and invalid payloads', () => {
+  const { sessionId, shaA, shaB, digestA, repoIdentity, commit, frozenBase, onlineBase } = gitReadFixtures()
+
+  assert.equal(schema('agents.getThreadGitStatus').safeParse({ ...frozenBase, kind: 'git_history' }).success, false)
+  assert.equal(schema('agents.getThreadGitStatus').safeParse({ ...frozenBase, kind: 'git_status', extra: true }).success, false)
+  assert.equal(schema('agents.getThreadGitStatus').safeParse({
+    ...onlineBase,
+    kind: 'git_status',
+    commitSha: shaB,
+    entries: [],
+    truncated: false,
+  }).success, false)
+
+  assert.equal(schema('agents.getThreadGitHistory').safeParse({ ...frozenBase, kind: 'git_status' }).success, false)
+  assert.equal(schema('agents.getThreadGitHistory').safeParse({ ...frozenBase, kind: 'git_history', extra: true }).success, false)
+  assert.equal(schema('agents.getThreadGitHistory').safeParse({
+    ...onlineBase,
+    kind: 'git_history',
+    commits: [commit, { ...commit, sha: shaB, head: true }],
+    nextCursor: null,
+  }).success, false)
+
+  assert.equal(schema('agents.getThreadGitTurns').safeParse({
+    ok: true,
+    identity: repoIdentity,
+    turns: [{ runId: run, attempt: 0, status: 'running', baseSha: null, headSha: null, finishedAt: null }],
+  }).success, false)
+  assert.equal(schema('agents.getThreadGitTurns').safeParse({ ok: true, identity: repoIdentity, turns: [], extra: true }).success, false)
+
+  assert.equal(schema('agents.listThreadGitCheckpoints').safeParse({
+    ok: true,
+    identity: repoIdentity,
+    checkpoints: Array.from({ length: 51 }, (_, index) => ({
+      checkpointId: `cp-${index}`,
+      revision: { source: 'checkpoint', baseSha: shaB, headSha: shaA, treeSha: null, version: digestA },
+      takenAt: stamp,
+      files: 1,
+      restorable: false,
+      reason: 'missing_payload',
+    })),
+  }).success, false)
+  assert.equal(schema('agents.listThreadGitCheckpoints').safeParse({ ok: true, identity: repoIdentity, checkpoints: [], extra: true }).success, false)
+
+  for (const invalidSession of [
+    [{ id: 'not-a-uuid', kind: 'terminal', name: '', expiresAt: stamp, createdAt: stamp }],
+    [{ id: sessionId, kind: 'ssh', name: '', expiresAt: stamp, createdAt: stamp }],
+    [{ id: sessionId, kind: 'preview', name: '', expiresAt: '2026-12-05', createdAt: stamp }],
+    [{ id: sessionId, kind: 'terminal', name: '', expiresAt: stamp, createdAt: stamp, extra: true }],
+  ]) {
+    assert.equal(schema('agents.listThreadReviewSessions').safeParse(invalidSession).success, false)
+  }
+
+  for (const invalidPins of [
+    ['https://github.com/Acme/Mikka/pull/1'],
+    ['https://github.com/acme/mikka/pull/1/'],
+    ['https://github.com/acme/mikka/issues/1'],
+    Array.from({ length: 201 }, (_, index) => `https://github.com/acme/mikka/pull/${index + 1}`),
+  ]) {
+    assert.equal(schema('list-views.listPullPins').safeParse(invalidPins).success, false)
+  }
+})

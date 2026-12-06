@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 28,
-  "schemaDigest": "fc1da2872f9587ea09a10294175e06b98450c94f87bced87a434738f55b5b15f",
+  "frozenActionCount": 34,
+  "schemaDigest": "a441c1660cf286918c2e6b8fb24560922ffed68d3b919eb05907ffca6565161d",
   "actions": {
     "agents.compactThread": {
       "schemaDigest": "ed31b0451bb084dbd3eb94c85d36bca9ac667cdd96ca0927c6848c1f9ccb00cb",
@@ -858,6 +858,1319 @@
           "usage"
         ],
         "type": "object"
+      }
+    },
+    "agents.getThreadGitHistory": {
+      "schemaDigest": "d55e247bcc3dded57a091611a80b0166142c1649546516a78ba7d582fbe06f26",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "availability": {
+                    "const": "online",
+                    "type": "string"
+                  },
+                  "branch": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baseSha": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "branch": {
+                        "anyOf": [
+                          {
+                            "maxLength": 255,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "detached": {
+                        "type": "boolean"
+                      },
+                      "headSha": {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      "upstream": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "ahead": {
+                                "maximum": 1000000000,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "behind": {
+                                "maximum": 1000000000,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "branch": {
+                                "maxLength": 255,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "remote": {
+                                "maxLength": 255,
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "remote",
+                              "branch",
+                              "ahead",
+                              "behind"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "headSha",
+                      "baseSha",
+                      "branch",
+                      "detached",
+                      "upstream"
+                    ],
+                    "type": "object"
+                  },
+                  "commitSha": {
+                    "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "authorEmail": {
+                          "maxLength": 320,
+                          "type": "string"
+                        },
+                        "authorName": {
+                          "maxLength": 200,
+                          "type": "string"
+                        },
+                        "authoredAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "base": {
+                          "type": "boolean"
+                        },
+                        "committedAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "head": {
+                          "type": "boolean"
+                        },
+                        "parents": {
+                          "items": {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          "maxItems": 8,
+                          "type": "array"
+                        },
+                        "sha": {
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                          "type": "string"
+                        },
+                        "subject": {
+                          "maxLength": 1000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sha",
+                        "parents",
+                        "authorName",
+                        "authorEmail",
+                        "authoredAt",
+                        "committedAt",
+                        "subject",
+                        "head",
+                        "base"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 51,
+                    "type": "array"
+                  },
+                  "identity": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "bindingId": {
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      },
+                      "deviceId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "ownerId": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "repoId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "repositoryKey": {
+                        "maxLength": 4000,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "runId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "version": {
+                        "const": 1,
+                        "type": "number"
+                      },
+                      "workspaceId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "runId",
+                      "repoId",
+                      "deviceId",
+                      "workspaceId",
+                      "ownerId",
+                      "repositoryKey",
+                      "bindingId"
+                    ],
+                    "type": "object"
+                  },
+                  "kind": {
+                    "const": "git_history",
+                    "type": "string"
+                  },
+                  "nextCursor": {
+                    "anyOf": [
+                      {
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "observedAt": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "ok": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "revision": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baseSha": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "headSha": {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      "source": {
+                        "const": "working",
+                        "type": "string"
+                      },
+                      "version": {
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "headSha",
+                      "baseSha",
+                      "version"
+                    ],
+                    "type": "object"
+                  },
+                  "workingTreeVersion": {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "identity",
+                  "observedAt",
+                  "availability",
+                  "kind",
+                  "revision",
+                  "commitSha",
+                  "workingTreeVersion",
+                  "branch",
+                  "commits",
+                  "nextCursor"
+                ],
+                "type": "object",
+                "x-mikka-producer-refinements": [
+                  {
+                    "digest": "567b3524bf34918c489870ca871af454e18fd591f149b52c6855cadedc76663f"
+                  }
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "availability": {
+                    "const": "offline",
+                    "type": "string"
+                  },
+                  "baseSha": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "branch": {
+                    "anyOf": [
+                      {
+                        "maxLength": 255,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "commitSha": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "commits": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "authorEmail": {
+                          "maxLength": 320,
+                          "type": "string"
+                        },
+                        "authorName": {
+                          "maxLength": 200,
+                          "type": "string"
+                        },
+                        "authoredAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "base": {
+                          "type": "boolean"
+                        },
+                        "committedAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "head": {
+                          "type": "boolean"
+                        },
+                        "parents": {
+                          "items": {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          "maxItems": 8,
+                          "type": "array"
+                        },
+                        "sha": {
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                          "type": "string"
+                        },
+                        "subject": {
+                          "maxLength": 1000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sha",
+                        "parents",
+                        "authorName",
+                        "authorEmail",
+                        "authoredAt",
+                        "committedAt",
+                        "subject",
+                        "head",
+                        "base"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  },
+                  "frozen": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "identity": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ownerId": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "repoId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "repositoryKey": {
+                        "maxLength": 4000,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "runId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "version": {
+                        "const": 1,
+                        "type": "number"
+                      },
+                      "workspaceId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "runId",
+                      "repoId",
+                      "workspaceId",
+                      "ownerId",
+                      "repositoryKey"
+                    ],
+                    "type": "object"
+                  },
+                  "kind": {
+                    "const": "git_history",
+                    "type": "string"
+                  },
+                  "observedAt": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "ok": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "pullRequest": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "baseSha": {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          "headSha": {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          "number": {
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991,
+                            "type": "integer"
+                          },
+                          "state": {
+                            "enum": [
+                              "open",
+                              "closed",
+                              "merged"
+                            ],
+                            "type": "string"
+                          },
+                          "url": {
+                            "format": "uri",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "number",
+                          "url",
+                          "headSha",
+                          "state"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "enum": [
+                      "machine_unavailable",
+                      "checkout_unavailable",
+                      "no_live_checkout"
+                    ],
+                    "type": "string"
+                  },
+                  "source": {
+                    "enum": [
+                      "checkpoint",
+                      "commit",
+                      "pull_request"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "identity",
+                  "kind",
+                  "observedAt",
+                  "availability",
+                  "frozen",
+                  "reason",
+                  "source",
+                  "branch",
+                  "commitSha",
+                  "baseSha",
+                  "pullRequest",
+                  "commits"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "agents.getThreadGitStatus": {
+      "schemaDigest": "e228357f41cb70a8964a4dd11104f5112660ad460f5871337c5adbc94b144e30",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "availability": {
+                    "const": "online",
+                    "type": "string"
+                  },
+                  "branch": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baseSha": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "branch": {
+                        "anyOf": [
+                          {
+                            "maxLength": 255,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "detached": {
+                        "type": "boolean"
+                      },
+                      "headSha": {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      "upstream": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "ahead": {
+                                "maximum": 1000000000,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "behind": {
+                                "maximum": 1000000000,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "branch": {
+                                "maxLength": 255,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "remote": {
+                                "maxLength": 255,
+                                "minLength": 1,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "remote",
+                              "branch",
+                              "ahead",
+                              "behind"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "headSha",
+                      "baseSha",
+                      "branch",
+                      "detached",
+                      "upstream"
+                    ],
+                    "type": "object"
+                  },
+                  "commitSha": {
+                    "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                    "type": "string"
+                  },
+                  "entries": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "binary": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "conflicted": {
+                          "type": "boolean"
+                        },
+                        "contentSha256": {
+                          "anyOf": [
+                            {
+                              "pattern": "^[a-f0-9]{64}$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "index": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "added",
+                                "modified",
+                                "deleted",
+                                "renamed",
+                                "copied",
+                                "type_changed",
+                                "untracked",
+                                "conflicted"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "lfs": {
+                          "type": "boolean"
+                        },
+                        "mode": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "100644",
+                                "100755",
+                                "120000",
+                                "160000"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "path": {
+                          "maxLength": 1024,
+                          "type": "string",
+                          "x-mikka-producer-refinements": [
+                            {
+                              "digest": "0ffbb5deb1a62313439125bc61848f438d032570e549a874d4ec04fca231bdb1"
+                            },
+                            {
+                              "digest": "02c0454a08ea3db5b8f7a0b20a9bc18157147152c2deb39862eed5426818fe5c"
+                            }
+                          ]
+                        },
+                        "previousPath": {
+                          "anyOf": [
+                            {
+                              "maxLength": 1024,
+                              "type": "string",
+                              "x-mikka-producer-refinements": [
+                                {
+                                  "digest": "0ffbb5deb1a62313439125bc61848f438d032570e549a874d4ec04fca231bdb1"
+                                },
+                                {
+                                  "digest": "02c0454a08ea3db5b8f7a0b20a9bc18157147152c2deb39862eed5426818fe5c"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "size": {
+                          "anyOf": [
+                            {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "untracked": {
+                          "type": "boolean"
+                        },
+                        "workingVersion": {
+                          "pattern": "^[a-f0-9]{64}$",
+                          "type": "string"
+                        },
+                        "worktree": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "added",
+                                "modified",
+                                "deleted",
+                                "renamed",
+                                "copied",
+                                "type_changed",
+                                "untracked",
+                                "conflicted"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "previousPath",
+                        "index",
+                        "worktree",
+                        "conflicted",
+                        "untracked",
+                        "mode",
+                        "size",
+                        "contentSha256",
+                        "workingVersion",
+                        "binary",
+                        "lfs"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 5000,
+                    "type": "array"
+                  },
+                  "identity": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "bindingId": {
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      },
+                      "deviceId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "ownerId": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "repoId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "repositoryKey": {
+                        "maxLength": 4000,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "runId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "version": {
+                        "const": 1,
+                        "type": "number"
+                      },
+                      "workspaceId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "runId",
+                      "repoId",
+                      "deviceId",
+                      "workspaceId",
+                      "ownerId",
+                      "repositoryKey",
+                      "bindingId"
+                    ],
+                    "type": "object"
+                  },
+                  "kind": {
+                    "const": "git_status",
+                    "type": "string"
+                  },
+                  "observedAt": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "ok": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "revision": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baseSha": {
+                        "anyOf": [
+                          {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "headSha": {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      "source": {
+                        "const": "working",
+                        "type": "string"
+                      },
+                      "version": {
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "headSha",
+                      "baseSha",
+                      "version"
+                    ],
+                    "type": "object"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "workingTreeVersion": {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "identity",
+                  "observedAt",
+                  "availability",
+                  "kind",
+                  "revision",
+                  "commitSha",
+                  "workingTreeVersion",
+                  "branch",
+                  "entries",
+                  "truncated"
+                ],
+                "type": "object",
+                "x-mikka-producer-refinements": [
+                  {
+                    "digest": "8cd3806002685bb6b4e79af9df26f61899c02c3dcae0f449483e51a918459f67"
+                  }
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "availability": {
+                    "const": "offline",
+                    "type": "string"
+                  },
+                  "baseSha": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "branch": {
+                    "anyOf": [
+                      {
+                        "maxLength": 255,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "commitSha": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "commits": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "authorEmail": {
+                          "maxLength": 320,
+                          "type": "string"
+                        },
+                        "authorName": {
+                          "maxLength": 200,
+                          "type": "string"
+                        },
+                        "authoredAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "base": {
+                          "type": "boolean"
+                        },
+                        "committedAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "head": {
+                          "type": "boolean"
+                        },
+                        "parents": {
+                          "items": {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          "maxItems": 8,
+                          "type": "array"
+                        },
+                        "sha": {
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                          "type": "string"
+                        },
+                        "subject": {
+                          "maxLength": 1000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sha",
+                        "parents",
+                        "authorName",
+                        "authorEmail",
+                        "authoredAt",
+                        "committedAt",
+                        "subject",
+                        "head",
+                        "base"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  },
+                  "frozen": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "identity": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ownerId": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "repoId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "repositoryKey": {
+                        "maxLength": 4000,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "runId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "version": {
+                        "const": 1,
+                        "type": "number"
+                      },
+                      "workspaceId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "runId",
+                      "repoId",
+                      "workspaceId",
+                      "ownerId",
+                      "repositoryKey"
+                    ],
+                    "type": "object"
+                  },
+                  "kind": {
+                    "const": "git_status",
+                    "type": "string"
+                  },
+                  "observedAt": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "ok": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "pullRequest": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "baseSha": {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          "headSha": {
+                            "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                            "type": "string"
+                          },
+                          "number": {
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991,
+                            "type": "integer"
+                          },
+                          "state": {
+                            "enum": [
+                              "open",
+                              "closed",
+                              "merged"
+                            ],
+                            "type": "string"
+                          },
+                          "url": {
+                            "format": "uri",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "number",
+                          "url",
+                          "headSha",
+                          "state"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "enum": [
+                      "machine_unavailable",
+                      "checkout_unavailable",
+                      "no_live_checkout"
+                    ],
+                    "type": "string"
+                  },
+                  "source": {
+                    "enum": [
+                      "checkpoint",
+                      "commit",
+                      "pull_request"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "identity",
+                  "kind",
+                  "observedAt",
+                  "availability",
+                  "frozen",
+                  "reason",
+                  "source",
+                  "branch",
+                  "commitSha",
+                  "baseSha",
+                  "pullRequest",
+                  "commits"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "agents.getThreadGitTurns": {
+      "schemaDigest": "6248d60f80f239313ea975e55fbbce652ce06c8221fc2a7f16631c64d4ccaa25",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "identity": {
+                "additionalProperties": false,
+                "properties": {
+                  "ownerId": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "repoId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "repositoryKey": {
+                    "maxLength": 4000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "runId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "const": 1,
+                    "type": "number"
+                  },
+                  "workspaceId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "runId",
+                  "repoId",
+                  "workspaceId",
+                  "ownerId",
+                  "repositoryKey"
+                ],
+                "type": "object"
+              },
+              "ok": {
+                "const": true,
+                "type": "boolean"
+              },
+              "turns": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "attempt": {
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
+                    },
+                    "baseSha": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "finishedAt": {
+                      "anyOf": [
+                        {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "headSha": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "runId": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "status": {
+                      "maxLength": 32,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "runId",
+                    "attempt",
+                    "status",
+                    "baseSha",
+                    "headSha",
+                    "finishedAt"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 256,
+                "type": "array"
+              }
+            },
+            "required": [
+              "ok",
+              "identity",
+              "turns"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "agents.getThreadInstructions": {
@@ -2008,6 +3321,227 @@
               "changes"
             ],
             "type": "object"
+          }
+        ]
+      }
+    },
+    "agents.listThreadGitCheckpoints": {
+      "schemaDigest": "2f89bb979c2856f598d2c383bad23aa1d95452cec6a27eed81161d782504547a",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "checkpoints": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "checkpointId": {
+                      "maxLength": 80,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "files": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "reason": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "missing_evidence",
+                            "too_large",
+                            "unsupported",
+                            "version_changed",
+                            "missing_payload"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "restorable": {
+                      "type": "boolean"
+                    },
+                    "revision": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "baseSha": {
+                          "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                          "type": "string"
+                        },
+                        "headSha": {
+                          "anyOf": [
+                            {
+                              "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "source": {
+                          "const": "checkpoint",
+                          "type": "string"
+                        },
+                        "treeSha": {
+                          "anyOf": [
+                            {
+                              "pattern": "^[a-f0-9]{40}(?:[a-f0-9]{24})?$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "version": {
+                          "pattern": "^[a-f0-9]{64}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "headSha",
+                        "baseSha",
+                        "version",
+                        "treeSha"
+                      ],
+                      "type": "object"
+                    },
+                    "takenAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "checkpointId",
+                    "revision",
+                    "takenAt",
+                    "files",
+                    "restorable",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              "identity": {
+                "additionalProperties": false,
+                "properties": {
+                  "ownerId": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "repoId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "repositoryKey": {
+                    "maxLength": 4000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "runId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "version": {
+                    "const": 1,
+                    "type": "number"
+                  },
+                  "workspaceId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "runId",
+                  "repoId",
+                  "workspaceId",
+                  "ownerId",
+                  "repositoryKey"
+                ],
+                "type": "object"
+              },
+              "ok": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok",
+              "identity",
+              "checkpoints"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "agents.listThreadReviewSessions": {
+      "schemaDigest": "2482248e8e4570f73386e824f3aabb604bc612d53a8badb97469a750d44e48c1",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "createdAt": {
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                  "type": "string"
+                },
+                "expiresAt": {
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                  "type": "string"
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "terminal",
+                    "preview"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "name",
+                "expiresAt",
+                "createdAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
           }
         ]
       }
@@ -4077,6 +5611,19 @@
             "type": "null"
           }
         ]
+      }
+    },
+    "list-views.listPullPins": {
+      "schemaDigest": "55884b46e6a95f8ac770c5134a199cb7942293502953c2ab80225eaf2244e973",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "items": {
+          "maxLength": 500,
+          "pattern": "^https:\\/\\/github\\.com\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+\\/pull\\/[1-9]\\d{0,9}$",
+          "type": "string"
+        },
+        "maxItems": 200,
+        "type": "array"
       }
     },
     "project-resources.listProjectResources": {
