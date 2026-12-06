@@ -9,20 +9,13 @@ import {
   type ThreadHistoryScopeInput,
 } from './thread-history-strategy'
 
-export type { ResolvedThreadHistoryScope, ThreadHistoryScopeInput } from './thread-history-strategy'
-export {
-  LEGACY_RUN_CHAIN_COMPAT_META,
-  planThreadHistoryRead,
-  resolveThreadHistoryRunScope,
-} from './thread-history-strategy'
-
 type Row = ThreadHistoryPosition & { createdAt: Date; chunk: Record<string, unknown> | null }
 
 function emptyHistoryPage() {
   return { more: false, earliest: null, latest: null, chunks: [] as ReturnType<typeof chainChunks>, messageIds: [] as string[] }
 }
 
-export async function readThreadHistory(runIds: string[], direction: 'latest' | 'before' | 'after', cursor?: ThreadHistoryPosition) {
+async function readThreadHistory(runIds: string[], direction: 'latest' | 'before' | 'after', cursor?: ThreadHistoryPosition) {
   if (runIds.length === 0) return emptyHistoryPage()
   const order = direction === 'after' ? 'ASC' : 'DESC'
   const compare = direction === 'latest' ? '' : direction === 'before' ? '<' : '>'

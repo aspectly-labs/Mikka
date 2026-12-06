@@ -1,49 +1,18 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import {
-  LEGACY_RUN_CHAIN_COMPAT_META,
-  canAppendHistoryWindow,
-  dedupeNonEmptyRunIds,
-  planThreadHistoryRead,
-  resolveThreadHistoryRunScope,
-} from './thread-history-strategy'
-
-test('planThreadHistoryRead prefers threadId direct lookup over legacy runIds and fails closed when empty (#4072)', () => {
-  assert.deepEqual(
-    planThreadHistoryRead({ threadId: '  thread-1  ', legacyRunIds: ['run-legacy-1'] }),
-    { ok: true, source: 'thread_id_direct', threadId: 'thread-1', fallbackUsed: false },
-  )
-
-  assert.deepEqual(
-    planThreadHistoryRead({ threadId: null, legacyRunIds: ['run-1', 'run-1', '  ', 'run-2'] }),
-    {
-      ok: true,
-      source: 'legacy_run_chain_fallback',
-      threadId: null,
-      runIds: ['run-1', 'run-2'],
-      fallbackUsed: true,
-      compat: LEGACY_RUN_CHAIN_COMPAT_META,
-    },
-  )
-
-  assert.deepEqual(planThreadHistoryRead({ threadId: '   ', legacyRunIds: [''] }), {
-    ok: false,
-    code: 'thread_history_target_required',
-  })
-  assert.deepEqual(dedupeNonEmptyRunIds(undefined), [])
-})
+import { canAppendHistoryWindow, resolveThreadHistoryRunScope } from './thread-history-strategy'
 
 test('resolveThreadHistoryRunScope reads directly by threadId without invoking legacy Run Chain (#4072)', async () => {
   let directCalls = 0
   let legacyCalls = 0
 
   const direct = await resolveThreadHistoryRunScope({
-    threadId: 'thread-42',
+    threadId: '  thread-42  ',
     resolveRunIdsByThreadId: async id => {
       directCalls++
       assert.equal(id, 'thread-42')
-      return ['run-a', 'run-b', 'run-a']
+      return ['run-a', 'run-b', 'run-a', '  ']
     },
     resolveLegacyRunChain: async () => {
       legacyCalls++
@@ -68,20 +37,25 @@ test('resolveThreadHistoryRunScope uses explicit R4 legacy Run Chain fallback on
     resolveRunIdsByThreadId: async () => assert.fail('direct threadId resolver should not run when threadId is null'),
     resolveLegacyRunChain: async () => {
       legacyCalls++
-      return ['run-old-1', 'run-old-2']
+      return ['run-old-1', 'run-old-2', 'run-old-1']
     },
   })
 
-  assert.deepEqual(fallback, {
-    source: 'legacy_run_chain_fallback',
-    threadId: null,
-    runIds: ['run-old-1', 'run-old-2'],
-    fallbackUsed: true,
-    compat: LEGACY_RUN_CHAIN_COMPAT_META,
-  })
+  assert.equal(fallback.source, 'legacy_run_chain_fallback')
+  assert.equal(fallback.threadId, null)
+  assert.deepEqual(fallback.runIds, ['run-old-1', 'run-old-2'])
+  assert.equal(fallback.fallbackUsed, true)
+  assert.equal(fallback.compat.policyRule, 'R4')
+  assert.equal(fallback.compat.trackingIssue, '#4072')
+  assert.equal(fallback.compat.adr, '2026-12-06-1325')
   assert.equal(legacyCalls, 1)
-  assert.equal(LEGACY_RUN_CHAIN_COMPAT_META.policyRule, 'R4')
-  assert.equal(LEGACY_RUN_CHAIN_COMPAT_META.trackingIssue, '#4072')
+
+  const empty = await resolveThreadHistoryRunScope({
+    threadId: '   ',
+    resolveLegacyRunChain: async () => [''],
+  })
+  assert.equal(empty.source, 'legacy_run_chain_fallback')
+  assert.deepEqual(empty.runIds, [])
 })
 
 test('canAppendHistoryWindow validates chain identity and cursor membership', () => {
@@ -97,10 +71,14 @@ test('canAppendHistoryWindow validates chain identity and cursor membership', ()
   }
 })
 
-test('lib/thread-history-read.ts wires Thread-ID-first entrypoints to resolveThreadHistoryRunScope', () => {
-  const source = readFileSync(new URL('./thread-history-read.ts', import.meta.url), 'utf8')
-  assert.match(source, /export async function readThreadHistoryByTarget\b/)
-  assert.match(source, /export async function readLatestThreadHistoryByTarget\b/)
-  assert.match(source, /resolveThreadHistoryRunScope\(target\)/)
-  assert.match(source, /canAppendHistoryWindow\(/)
+test('production callers in app/actions/agents.ts and lib/thread-history-read.ts are wired with zero dead barrel re-exports', () => {
+  const readerSource = readFileSync(new URL('./thread-history-read.ts', import.meta.url), 'utf8')
+  assert.match(readerSource, /export async function readThreadHistoryByTarget\b/)
+  assert.match(readerSource, /export async function readLatestThreadHistoryByTarget\b/)
+  assert.match(readerSource, /resolveThreadHistoryRunScope\(target\)/)
+  assert.doesNotMatch(readerSource, /export \{[\s\S]*from '\.\/thread-history-strategy'/)
+
+  const actionsSource = readFileSync(new URL('../app/actions/agents.ts', import.meta.url), 'utf8')
+  assert.match(actionsSource, /readThreadHistoryByTarget\(buildHistoryTarget\(row, runIds\), 'before', position\)/)
+  assert.match(actionsSource, /readLatestThreadHistoryByTarget\(buildHistoryTarget\(row, runIds\), history\.after\)/)
 })

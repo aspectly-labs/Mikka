@@ -7,9 +7,7 @@
  * with R4 compatibility metadata for eventual retirement.
  */
 
-export type ThreadHistoryReadSource = 'thread_id_direct' | 'legacy_run_chain_fallback'
-
-export interface LegacyRunChainCompatMetadata {
+interface LegacyRunChainCompatMetadata {
   readonly policyRule: 'R4'
   readonly owner: 'mikka-threads-architecture'
   readonly trackingIssue: '#4072'
@@ -17,7 +15,7 @@ export interface LegacyRunChainCompatMetadata {
   readonly retirementCondition: string
 }
 
-export const LEGACY_RUN_CHAIN_COMPAT_META: LegacyRunChainCompatMetadata = Object.freeze({
+const LEGACY_RUN_CHAIN_COMPAT_META: LegacyRunChainCompatMetadata = Object.freeze({
   policyRule: 'R4',
   owner: 'mikka-threads-architecture',
   trackingIssue: '#4072',
@@ -25,31 +23,6 @@ export const LEGACY_RUN_CHAIN_COMPAT_META: LegacyRunChainCompatMetadata = Object
   retirementCondition:
     'Retire once every agent_runs row has a non-null threadId backfilled from Stage 2 threads table and all callers pass threadId directly.',
 })
-
-export interface ThreadHistoryTargetSpec {
-  readonly threadId?: string | null
-  readonly legacyRunIds?: readonly string[]
-}
-
-export type ThreadHistoryReadPlan =
-  | {
-      readonly ok: true
-      readonly source: 'thread_id_direct'
-      readonly threadId: string
-      readonly fallbackUsed: false
-    }
-  | {
-      readonly ok: true
-      readonly source: 'legacy_run_chain_fallback'
-      readonly threadId: null
-      readonly runIds: readonly string[]
-      readonly fallbackUsed: true
-      readonly compat: LegacyRunChainCompatMetadata
-    }
-  | {
-      readonly ok: false
-      readonly code: 'thread_history_target_required'
-    }
 
 export interface ThreadHistoryScopeInput {
   readonly threadId?: string | null
@@ -78,7 +51,7 @@ function normalizeId(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-export function dedupeNonEmptyRunIds(runIds: readonly string[] | undefined): readonly string[] {
+function dedupeNonEmptyRunIds(runIds: readonly string[] | undefined): readonly string[] {
   if (!runIds || runIds.length === 0) return Object.freeze([])
   const seen = new Set<string>()
   const unique: string[] = []
@@ -90,32 +63,6 @@ export function dedupeNonEmptyRunIds(runIds: readonly string[] | undefined): rea
     }
   }
   return Object.freeze(unique)
-}
-
-export function planThreadHistoryRead(target: ThreadHistoryTargetSpec): ThreadHistoryReadPlan {
-  const threadId = normalizeId(target?.threadId)
-  if (threadId !== null) {
-    return {
-      ok: true,
-      source: 'thread_id_direct',
-      threadId,
-      fallbackUsed: false,
-    }
-  }
-
-  const runIds = dedupeNonEmptyRunIds(target?.legacyRunIds)
-  if (runIds.length === 0) {
-    return { ok: false, code: 'thread_history_target_required' }
-  }
-
-  return {
-    ok: true,
-    source: 'legacy_run_chain_fallback',
-    threadId: null,
-    runIds,
-    fallbackUsed: true,
-    compat: LEGACY_RUN_CHAIN_COMPAT_META,
-  }
 }
 
 /**
