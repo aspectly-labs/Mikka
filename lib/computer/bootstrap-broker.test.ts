@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlink
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CommandInputHandle } from 'e2b'
-import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '../../packages/daemon/src/cloud-bootstrap-broker.mjs'
+import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '@mikka/protocol/node-cloud-bootstrap-broker'
 import { openWorkerBootstrapBroker, WORKER_BROKER_SHA256, workerBrokerCommand, type WorkerBrokerConfig } from './bootstrap-broker'
 import { REGISTRATION_COMPLETE, quoteShell } from './registration-command'
 
