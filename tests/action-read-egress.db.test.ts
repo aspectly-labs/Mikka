@@ -492,6 +492,17 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         if (result.state !== 'ready') assert.fail('the continuation checkpoint is readable')
         assert.deepEqual(result.changes.files.map(file => file.path), ['continued.md'])
       }
+      const chainTurn = await measured(() => withActivitySession(owner, () => getThreadTurnChanges(issue, linked, continued), workspace))
+      assert.equal(chainTurn.value.state, 'ready')
+      validThreadChangesOutput(chainTurn.value)
+      if (chainTurn.value.state !== 'ready') assert.fail('the selected continuation checkpoint is readable')
+      assert.deepEqual(chainTurn.value.changes.files.map(file => file.path), ['continued.md'])
+      for (const turnRunId of [peerRun, solo]) {
+        const wrongChain = await measured(() => withActivitySession(owner, () => getThreadTurnChanges(issue, linked, turnRunId), workspace))
+        assert.deepEqual(wrongChain.value, { state: 'none' })
+        validThreadChangesOutput(wrongChain.value)
+        assert.ok(wrongChain.reads.every(read => !/\bfrom\s+run_checkpoints\b/i.test(read.text)), 'a foreign or wrong-chain turn never reaches checkpoint content')
+      }
       await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])
     })
     await t.test('a cyclic chain fails before returning checkpoint content', async () => {

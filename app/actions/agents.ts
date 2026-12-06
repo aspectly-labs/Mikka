@@ -810,7 +810,7 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   return withDatabaseOperation('/actions/threads/turn-changes', async () => {
     const { row } = await readableThread(issueId, runId, threadIdentityColumns)
     const chain = await readRunChain(pool, row.userId, row.id)
-    if (chain && !chain.attempts.some(attempt => attempt.runId === turnRunId)) return { state: 'none' }
+    if (!chain || !chain.attempts.some(attempt => attempt.runId === turnRunId)) return { state: 'none' }
     const { rows: [checkpoint] } = await pool.query<{ patch: Buffer | null; unavailableReason: string | null }>(
       'SELECT patch,"unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2', [turnRunId, row.userId])
     if (!checkpoint?.patch) return { state: 'none' }
