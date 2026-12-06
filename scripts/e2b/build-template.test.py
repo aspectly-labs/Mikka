@@ -933,10 +933,10 @@ class WorkerHash(unittest.TestCase):
                 write('scripts/e2b/viewer-gateway.py', 'guard'); git('add', '.'); git('commit', '-qm', 'viewer guard')
                 self.assertNotEqual(bt.worker_hash('HEAD'), recipe)
                 viewer = bt.worker_hash('HEAD')
-                write('scripts/e2b/acceptance-bootstrap.mts', 'candidate helper'); git('add', '.'); git('commit', '-qm', 'candidate helper')
+                write('packages/daemon/acceptance/acceptance-bootstrap.mts', 'candidate helper'); git('add', '.'); git('commit', '-qm', 'candidate helper')
                 helper = bt.worker_hash('HEAD')
                 self.assertNotEqual(helper, viewer)
-                write('scripts/e2b/acceptance-bootstrap.mts', 'changed candidate helper'); git('commit', '-qam', 'candidate helper change')
+                write('packages/daemon/acceptance/acceptance-bootstrap.mts', 'changed candidate helper'); git('commit', '-qam', 'candidate helper change')
                 self.assertNotEqual(bt.worker_hash('HEAD'), helper)
             finally:
                 bt.ROOT = root

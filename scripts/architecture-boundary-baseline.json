@@ -940,62 +940,6 @@
       "count": 1
     },
     {
-      "file": "scripts/e2b/acceptance-bootstrap.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/device-gateway.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/acceptance-bootstrap.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/acceptance-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cloud-model-probe.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/acceptance-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/hosted-binaries.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/acceptance-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/login.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/acceptance-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/paths.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/acceptance-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link-http.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/e2b/cloud-local-acceptance.mjs",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -1698,14 +1642,6 @@
       "importer": "cloudflare/web",
       "target": "<root>",
       "spec": "../../apps/api/runtime/http-policy.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "packages/daemon/test/candidate-bootstrap.test.ts",
-      "importer": "packages/daemon",
-      "target": "<root>",
-      "spec": "../../../scripts/e2b/acceptance-bootstrap.mts",
       "access": "relative",
       "count": 1
     },

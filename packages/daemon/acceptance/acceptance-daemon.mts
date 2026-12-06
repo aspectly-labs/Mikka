@@ -10,11 +10,11 @@ import { promisify } from 'node:util'
 import { hostname, platform, arch } from 'node:os'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol'
 import { holdCandidateRegistration, publishCandidateBootstrap, waitForCandidateStart } from './acceptance-bootstrap.mts'
-import { registrationLogin } from '../../packages/daemon/src/login.ts'
-import { HttpServerLink } from '../../packages/daemon/src/server-link-http.ts'
-import { DAEMON_VERSION } from '../../packages/daemon/src/paths.ts'
-import { probeHostedRuntimeModels } from '../../packages/daemon/src/cloud-model-probe.ts'
-import { hostedBinaries, readHostedCliManifest } from '../../packages/daemon/src/hosted-binaries.ts'
+import { registrationLogin } from '../src/login.ts'
+import { HttpServerLink } from '../src/server-link-http.ts'
+import { DAEMON_VERSION } from '../src/paths.ts'
+import { probeHostedRuntimeModels } from '../src/cloud-model-probe.ts'
+import { hostedBinaries, readHostedCliManifest } from '../src/hosted-binaries.ts'
 
 async function main() {
   const origin = process.env.MIKKA_ACCEPTANCE_ORIGIN
