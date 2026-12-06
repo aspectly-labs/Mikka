@@ -349,7 +349,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const { and, eq, isNull, sql } = await import('drizzle-orm')
   const { agentRuns, agents, users } = await import('../lib/db/schema')
   const { runBotName, runBotId } = await import('../lib/run-bot-name')
-  const { findThreadIssue, getThreadChanges, getThreadTurnChanges } = await import('../app/actions/agents')
+  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const threadChangesOutput = desktopActionOutputSchemas['agents.getThreadChanges']
   const threadTurnChangesOutput = desktopActionOutputSchemas['agents.getThreadTurnChanges']
@@ -362,6 +362,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const owner = 'thread-identity-' + randomUUID(), peer = 'thread-peer-' + randomUUID(), outsider = 'thread-outsider-' + randomUUID()
   const workspace = randomUUID(), personalWorkspace = randomUUID(), team = randomUUID(), issue = randomUUID(), bot = randomUUID()
   const agent = randomUUID(), peerAgent = randomUUID()
+  const device = randomUUID(), deviceRepo = randomUUID()
   const linked = randomUUID(), peerRun = randomUUID(), solo = randomUUID(), botRun = randomUUID()
   const runIds = [linked, peerRun, solo, botRun]
   const filler = 'private payload '.repeat(600)
@@ -390,6 +391,8 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
     await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issue, team, workspace, owner])
     await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'Thread identity\')', [bot, owner, workspace])
     await pool.query('INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,\'Read fixture\',\'codex\'),($3,$4,\'Peer fixture\',\'claude_code\')', [agent, owner, peerAgent, peer])
+    await pool.query('INSERT INTO devices(id,"ownerId",name) VALUES($1,$2,\'Thread identity device\')', [device, owner])
+    await pool.query('INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES($1,$2,$3,\'/fixture\',\'https://github.com/mikka-fixture/thread-identity.git\',\'main\')', [deviceRepo, owner, device])
     await seedFixtureWorkspace(pool, owner, 'personal', personalWorkspace)
     for (const [id, userId, issueId, agentId, botId] of [[linked, owner, issue, agent, null], [peerRun, peer, issue, peerAgent, null], [solo, owner, null, agent, null], [botRun, owner, null, agent, bot]]) {
       await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","botId",status,prompt,report,error,"workspaceId") VALUES($1,$2,$3,$4,$5,\'failed\',$6,$7,$8,$9)', [id, userId, issueId, agentId, botId, 'Read identity\n' + filler, JSON.stringify({ summary: 'Read fixture', files: filler }), 'subscriptionQuotaReached\n' + filler, id === solo ? personalWorkspace : workspace])
@@ -503,6 +506,12 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         validThreadChangesOutput(wrongChain.value)
         assert.ok(wrongChain.reads.every(read => !/\bfrom\s+run_checkpoints\b/i.test(read.text)), 'a foreign or wrong-chain turn never reaches checkpoint content')
       }
+      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [linked, deviceRepo])
+      for (const turnRunId of [peerRun, solo]) {
+        const wrongGitTurn = await measured(() => withActivitySession(owner, () => getThreadGitTurnDiff(issue, linked, { turnRunId }), workspace))
+        assert.equal(wrongGitTurn.value, null)
+        assert.ok(wrongGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a foreign or wrong-chain git turn never reaches workspace diff or checkpoint content')
+      }
       await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])
     })
     await t.test('a cyclic chain fails before returning checkpoint content', async () => {
@@ -512,6 +521,9 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [first, second])
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [second, first])
       await assert.rejects(withActivitySession(owner, () => getThreadChanges(null, first), personalWorkspace), /runChainDepthExceeded/)
+      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [first, deviceRepo])
+      const cyclicGitTurn = await measured(() => assert.rejects(withActivitySession(owner, () => getThreadGitTurnDiff(null, first, { turnRunId: second }), personalWorkspace), /runChainDepthExceeded/))
+      assert.ok(cyclicGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a cyclic chain never reaches workspace diff or checkpoint content')
     })
     await t.test('suspension and removal are read afresh, including Bot threads without an issue', async () => {
       for (const status of ['suspended', 'removed']) {
@@ -530,6 +542,8 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
     })
   } finally {
     await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=ANY($2::text[])', [runIds, [owner, peer]])
+    await pool.query('DELETE FROM device_repos WHERE id=$1', [deviceRepo])
+    await pool.query('DELETE FROM devices WHERE id=$1', [device])
     await pool.query('DELETE FROM agents WHERE id=ANY($1::uuid[])', [[agent, peerAgent]])
     await pool.query('DELETE FROM bots WHERE id=$1 AND "ownerId"=$2', [bot, owner])
     await pool.query('DELETE FROM mikka_team_issues WHERE "issueId"=$1', [issue])
