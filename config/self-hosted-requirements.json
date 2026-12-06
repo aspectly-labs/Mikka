@@ -2894,6 +2894,13 @@
     "test": "lib/thread-child-entries.test.ts",
     "suite": "test:lib-units"
   },
+  "lib/threads/lifecycle-policy.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Enforces independent Task and Thread lifecycles so deleting, archiving, or unlinking a Task never cascade-deletes linked Threads, wipes chat/execution history, or mutates immutable Thread Environments.",
+    "test": "lib/threads/lifecycle-policy.test.ts",
+    "suite": "test:lib-units"
+  },
   "lib/task-work-read.ts": {
     "mode": "built-in",
     "environment": [],
