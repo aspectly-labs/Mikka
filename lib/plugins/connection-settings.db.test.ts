@@ -16,7 +16,7 @@ import { McpOAuthStore } from './mcp-oauth'
 import { createMcpSchema } from './contracts'
 import { createPersonalMcpRuntime } from './mcp'
 import { McpDeviceChecks } from './device-checks'
-import { checkStdioMcp } from '../../packages/daemon/src/mcp-check'
+import { checkStdioMcp } from '@mikka/daemon/mcp-check'
 import { ownerIntegrationSettingsTargets } from '../live/lists'
 
 const database = process.env.E2E_DATABASE_URL

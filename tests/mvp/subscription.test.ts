@@ -17,8 +17,8 @@ import { startMvpServices } from './services.mjs'
 import { MVP_SERVICES,REPOSITORY } from './isolated-env.mjs'
 import { MVP_NATIVE_ACCOUNT, MVP_NATIVE_TOKEN, MVP_SUBSCRIPTION_MODEL } from './subscription.mjs'
 import { createTraceCodexBinary, createTraceGitHubBinary, checkTracePrerequisites, traceGitCommand } from './trace-codex.mjs'
-import { preflightLocalSubscription } from '../../packages/daemon/src/subscription-preflight'
-import { HARNESS_PINS } from '../../packages/daemon/src/harness-install'
+import { preflightLocalSubscription } from '@mikka/daemon/subscription-preflight'
+import { HARNESS_PINS } from '@mikka/daemon/harness-install'
 import { answerModel, tracePublicationReady } from './model.mjs'
 
 test('trace subscription fixture supports the catalogue and native metadata ABI, scoped to a run', async () => {

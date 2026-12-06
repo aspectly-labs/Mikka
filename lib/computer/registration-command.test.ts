@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlink
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { writeCloudRegistration } from '../../packages/daemon/src/cloud-registration'
+import { writeCloudRegistration } from '@mikka/daemon/cloud-registration'
 import { REGISTRATION_SCRIPT, REGISTRATION_COMPLETE, REGISTRATION_LEGACY, quoteShell, type RegistrationCommand } from './registration-command'
 
 const credential = 'orv_' + 'x'.repeat(43)
