@@ -183,14 +183,6 @@
       "file": "apps/desktop/src/main/app-settings.test.ts",
       "importer": "apps/desktop",
       "target": "packages/daemon",
-      "spec": "../../../../packages/daemon/src/log",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/src/main/app-settings.test.ts",
-      "importer": "apps/desktop",
-      "target": "packages/daemon",
       "spec": "../../../../packages/daemon/src/rpc/server",
       "access": "relative",
       "count": 1
@@ -732,14 +724,6 @@
       "count": 1
     },
     {
-      "file": "scripts/acceptance/device-closeout-child.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/login",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/acceptance/factory-visual-evidence.test.mjs",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -959,14 +943,6 @@
       "file": "tests/daemon-outbox-sharding.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../packages/daemon/src/log",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/daemon-outbox-sharding.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../packages/daemon/src/outbox",
       "access": "relative",
       "count": 1
@@ -984,22 +960,6 @@
       "importer": "<root>",
       "target": "apps/frontend",
       "spec": "../apps/frontend/src/web/auth-routing",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/device-active-thread-lifecycle.db.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/agents/sandbox.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/device-active-thread-lifecycle.db.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/login.ts",
       "access": "relative",
       "count": 1
     },
@@ -1056,14 +1016,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/agents/local-git-origin",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/start-trace-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/sandbox",
       "access": "relative",
       "count": 1
     },
@@ -1143,31 +1095,7 @@
       "file": "tests/support/native-cli-cpa.mjs",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/sandbox.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/native-cli-cpa.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../packages/daemon/src/agents/tool-approval.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/native-cli-cpa.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/env.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/native-cli-cpa.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/log.ts",
       "access": "relative",
       "count": 1
     },
@@ -1207,31 +1135,7 @@
       "file": "tests/support/subscription-native-model.mjs",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/sandbox.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/subscription-native-model.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../packages/daemon/src/agents/tool-approval.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/subscription-native-model.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/env.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/subscription-native-model.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/log.ts",
       "access": "relative",
       "count": 1
     },
