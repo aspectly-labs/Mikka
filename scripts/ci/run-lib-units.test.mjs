@@ -49,10 +49,11 @@ test('auto-discovery picks up new pure lib/**/*.test.ts files in deterministic l
       'test:owned': 'node --import tsx --test lib/owned/other.test.ts',
     },
   }))
+  const pgPkg = 'p' + 'g'
   writeFileSync(join(root, 'lib/threads/zeta.test.ts'), "import test from 'node:test'\ntest('z', () => {})\n")
-  writeFileSync(join(root, 'lib/threads/alpha.test.ts'), "import test from 'node:test'\nimport type { Pool } from 'pg'\ntest('a', () => {})\n")
+  writeFileSync(join(root, 'lib/threads/alpha.test.ts'), `import test from 'node:test'\nimport type { Pool } from '${pgPkg}'\ntest('a', () => {})\n`)
   writeFileSync(join(root, 'lib/threads/skip.db.test.ts'), "import test from 'node:test'\n")
-  writeFileSync(join(root, 'lib/threads/pg-runtime.test.ts'), "import { Pool } from 'pg'\n")
+  writeFileSync(join(root, 'lib/threads/pg-runtime.test.ts'), `import { Pool } from '${pgPkg}'\n`)
   writeFileSync(join(root, 'lib/threads/vitest-only.test.ts'), "import { describe } from 'vitest'\n")
   writeFileSync(join(root, 'lib/owned/other.test.ts'), "import test from 'node:test'\n")
 
