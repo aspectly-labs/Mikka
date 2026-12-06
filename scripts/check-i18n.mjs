@@ -61,21 +61,21 @@ export function extractActionErrorCodes(source) {
 }
 
 /**
- * A bot never owns or runs a thread: an Agent runs it and the bot only
- * dispatches it (Alex, 2026-11-02). Copy says 「<Bot> 派出的线程」,
- * never 「<Bot> 的线程」 or 「所属 Bot」, nor "a bot's threads"; and an
- * Agent never dispatches, so 「{agent} 派出」 fails too.
+ * A Bot owns and manages its threads (2026-12-06-1325-product-architecture-subtraction.md),
+ * so management-ownership copy such as 「所属 Bot」 / 「<Bot> 的线程」 / "bot's threads"
+ * is permitted. Coding execution is still performed by an Agent (Claude Code, Codex, Cursor),
+ * never dispatched by one, so 「{agent} 派出」 / "dispatched by {agent}" remains forbidden.
  */
 const THREAD_OWNER = {
-  'zh-CN': [/所属\s*Bot/i, /(?:Bot|Coordinator|\{(?:agent|bot|botName)\})\s*的[^，。]{0,6}线程/i, /它们的线程/, /\{agent\}\s*派出/],
-  en: [/\bbots?(?:['’]s?)?\s+threads?\b/i, /\{(?:agent|bot|botName)\}(?:['’]s)?\s+threads?\b/, /\bbots?\b[^.]*\btheir threads\b/i, /\bthreads?\s+of\s+(?:this\s+)?bot\b/i, /\{agent\}\s+dispatched|dispatched by \{agent\}/i],
+  'zh-CN': [/\{agent\}\s*派出/],
+  en: [/\{agent\}\s+dispatched|dispatched by \{agent\}/i],
 }
 
 export function findThreadOwnership(messages) {
   const problems = []
   for (const [locale, patterns] of Object.entries(THREAD_OWNER)) {
     for (const [key, value] of flattenMessages(messages[locale] ?? {})) {
-      if (typeof value === 'string' && patterns.some(pattern => pattern.test(value))) problems.push(`${locale}: "${key}" says a bot owns a thread ("${value}"); say 「<Bot> 派出的线程」 / "threads a bot dispatched"`)
+      if (typeof value === 'string' && patterns.some(pattern => pattern.test(value))) problems.push(`${locale}: "${key}" says an Agent dispatched a thread ("${value}"); a Bot dispatches/manages threads and an Agent executes them`)
     }
   }
   return problems
