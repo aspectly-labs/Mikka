@@ -610,7 +610,7 @@ async function queueNextSideRun(
 
 /** The thread's next run, queued the way its last one was: on the bot's cloud computer, else on the same device. */
 /** `fork`: queue a new thread instead (#2936), keeping the run's place and model; its value names the request. */
-async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, previous: TaskThreadRun, note: string | undefined, request?: { sourceEventId: string; botId: string | null }, modelChoice?: ThreadModelChoice, fork?: string, control?: ThreadMessageControl, systemEventId?: string, codexGoal?: CodexGoalIntent) {
+async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, previous: TaskThreadRun, note: string | undefined, request?: { sourceEventId: string; botId: string | null }, modelChoice?: ThreadModelChoice, fork?: string, control?: ThreadMessageControl, systemEventId?: string, codexGoal?: CodexGoalIntent, forkParentRunId?: string) {
   const eventId = systemEventId ?? request?.sourceEventId
   const issueId = run.issueId!
   const { threadRunModel, latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
@@ -669,11 +669,12 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
       ...runModel, ...(fork ? forkEnvironment : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
-  // Non-destructive local Fork (#4073): admit directly via queueRun so any live
-  // Factory task on the same issueId is never cancelled or stopped.
+  // Non-destructive local Fork (#4073): admit directly via queueRun with fork metadata
+  // so any live primary run or Factory task on the same issueId is never cancelled or blocked.
   if (fork) {
     const { queueRun } = await import('@/lib/agent-runs')
     return queueRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
+      fork: { parentRunId: forkParentRunId ?? run.id },
       requestKey: `fork:${run.id}:${fork}`, ...readOnly }, run.botId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
   }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
@@ -707,7 +708,7 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   const { readTaskThreadRun } = await import('@/lib/thread-dispatch')
   const sourceRun = await readTaskThreadRun(pool, userId, run.id)
   if (!sourceRun) throw new ActionFailureError('runNotFound')
-  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId)
+  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, parsed.data.runId)
   if ('error' in queued) throw new ActionFailureError(isActionErrorCode(queued.error) ? queued.error : 'runInvalid')
   // The fork's edge to its source (#2936, #4073): preserves the source thread untouched.
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
