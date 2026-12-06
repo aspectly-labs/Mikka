@@ -7,9 +7,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createLocalSubscriptionRunner } from '../../packages/daemon/src/subscription-local-runner.ts'
 import { ToolApprovalGate } from '../../packages/daemon/src/agents/tool-approval.ts'
-import { NoSandbox } from '../../packages/daemon/src/agents/sandbox.ts'
-import { createLogger } from '../../packages/daemon/src/log.ts'
-import { buildChildEnv } from '../../packages/daemon/src/env.ts'
+import { NoSandbox } from '@mikka/daemon/sandbox'
+import { createLogger } from '@mikka/daemon/log'
+import { buildChildEnv } from '@mikka/daemon/env'
 
 const root = process.argv[2]
 const input = JSON.parse(process.argv[3])
