@@ -292,7 +292,8 @@
     "architecture:graph": "node scripts/architecture-graph.mjs",
     "check:build-boundaries": "node scripts/build-task-boundaries.mjs && node --test scripts/build-task-boundaries.test.mjs",
     "test:desktop-rpc": "node --experimental-test-module-mocks --import ./scripts/server-test.mjs --import tsx --test lib/desktop-rpc/handler.test.ts lib/desktop-rpc/read-batch.test.ts lib/desktop-rpc/wire.test.ts lib/desktop-rpc/output-schemas.test.ts && node scripts/check-desktop-output-schemas.mjs && node --test scripts/check-desktop-output-schemas.test.mjs",
-    "test:output-contract-audit": "node --test scripts/output-contract-audit/check.test.mjs"
+    "test:output-contract-audit": "node --test scripts/output-contract-audit/check.test.mjs",
+    "test:task-workspace-archive": "node --test packages/daemon/test/task-workspace-archive.node-test.mjs && node --experimental-test-module-mocks --import ./scripts/server-test.mjs --import tsx --test lib/cloud-computer/task-workspace-archive-store.db.test.ts lib/cloud-computer/task-workspace-archive-park.db.test.ts tests/portable-compute-provider-flow.db.test.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.108",
