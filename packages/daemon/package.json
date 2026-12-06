@@ -22,7 +22,15 @@
     "./sandbox": "./src/agents/sandbox.ts",
     "./worktrees": "./src/worktrees.ts",
     "./run-context": "./src/agents/run-context.ts",
-    "./task-secret-bridge": "./src/task-secret-bridge.ts"
+    "./task-secret-bridge": "./src/task-secret-bridge.ts",
+    "./journal": "./src/runs/journal.ts",
+    "./coding-workspace-diff": "./src/coding-workspace/diff.ts",
+    "./coding-workspace-files": "./src/coding-workspace/files.ts",
+    "./coding-workspace-git": "./src/coding-workspace/git.ts",
+    "./coding-workspace-git-parse": "./src/coding-workspace/git-parse.ts",
+    "./repositories": "./src/repositories.ts",
+    "./tool-approval": "./src/agents/tool-approval.ts",
+    "./subscription-local-runner": "./src/subscription-local-runner.ts"
   },
   "scripts": {
     "daemon": "tsx bin/mikka.ts daemon",
