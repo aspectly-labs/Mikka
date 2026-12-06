@@ -114,6 +114,33 @@ test('thread reply output schemas reject additive fields, malformed commands and
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
 })
 
+test('thread commands output fixtures pass frozen catalog schema', () => {
+  const command = { name: 'compact', description: 'Compact the thread', input: { hint: '[instructions]' }, _meta: { source: 'claude-code', aliases: ['compactify'], server: 'local' } }
+  const valid = { harness: 'claude_code', commands: [command], discovering: false, terminalSlashCommands: ['terminal'] }
+  assert.equal(schema('agents.getThreadCommands').safeParse(valid).success, true)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, harness: 'codex', commands: [], discovering: true, terminalSlashCommands: [] }).success, true)
+  const commands = Array.from({ length: 509 }, (_, index) => ({ name: `c${index}`, description: '', _meta: { source: 'mikka' } }))
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, commands }).success, true)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, commands: [...commands, { name: 'c509', description: '', _meta: { source: 'mikka' } }] }).success, false)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, terminalSlashCommands: Array.from({ length: 200 }, (_, index) => `t${index}`) }).success, true)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, terminalSlashCommands: Array.from({ length: 201 }, (_, index) => `t${index}`) }).success, false)
+})
+
+test('thread commands output schema rejects additive malformed or legacy catalog fields', () => {
+  const command = { name: 'compact', description: 'Compact the thread', _meta: { source: 'claude-code' } }
+  const valid = { harness: 'claude_code', commands: [command], discovering: false, terminalSlashCommands: [] }
+  for (const candidate of [
+    { ...valid, extra: true },
+    { ...valid, harness: 'eve' },
+    { ...valid, commands: [{ ...command, extra: true }] },
+    { ...valid, commands: [{ ...command, name: '' }] },
+    { ...valid, commands: [{ ...command, description: undefined }] },
+    { ...valid, commands: [{ ...command, _meta: { ...command._meta, source: 'unknown' } }] },
+    { ...valid, commands: [{ ...command, _meta: { ...command._meta, aliases: Array.from({ length: 11 }, (_, index) => `a${index}`) } }] },
+    { ...valid, terminalSlashCommands: ['x'.repeat(161)] },
+  ]) assert.equal(schema('agents.getThreadCommands').safeParse(candidate).success, false)
+})
+
 test('thread changes output fixtures pass frozen discriminated schemas', () => {
   assert.equal(schema('agents.getThreadChanges').safeParse({ state: 'none' }).success, true)
   assert.equal(schema('agents.getThreadChanges').safeParse({ state: 'tooLarge' }).success, true)
