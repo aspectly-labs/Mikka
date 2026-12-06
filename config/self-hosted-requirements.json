@@ -2101,11 +2101,11 @@
     "test": "lib/eve/runtime.test.ts",
     "suite": "test:eve"
   },
-  "lib/eve/session-control-delivery.mjs": {
+  "packages/protocol/src/node-session-control-delivery.mjs": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Propagate only a verified native cancel or end request to its own session wake, across asynchronous calls from the official Eve channel.",
-    "test": "lib/eve/session-control-delivery.test.mjs"
+    "test": "packages/protocol/src/node-session-control-delivery.test.mjs"
   },
   "lib/factory/checks.ts": {
     "mode": "built-in",
