@@ -151,3 +151,17 @@ copy to a b/copy.bin
   assert.equal(file.status, 'added')
   assert.equal(file.previousPath, null)
 })
+
+test('prefix-free deletions with spaces keep the old metadata path', () => {
+  const [file] = parseUnifiedDiff(`diff --git old file.txt old file.txt
+deleted file mode 100644
+index 1111111..0000000 100644
+--- old file.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-before
+`).files
+  assert.equal(file.path, 'old file.txt')
+  assert.equal(file.status, 'deleted')
+  assert.equal(file.deletions, 1)
+})
