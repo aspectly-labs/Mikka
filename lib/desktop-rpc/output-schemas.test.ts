@@ -127,6 +127,8 @@ test('thread machine read and option output fixtures pass frozen schemas', () =>
     { id: 'standard-3', vcpu: 2, ramGib: 8, hourlyUsd: 0.2, isDefault: true },
   ] }).success, true)
   assert.equal(schema('agents.getThreadMachineOptions').safeParse({ current: 'standard-3', options: [] }).success, true)
+  assert.equal(schema('agents.getThreadMachineOptions').safeParse({ current: 'standard-4-16', options: [] }).success, true,
+    'a stored quota-gated legacy preference remains representable even when it is not selectable')
 })
 
 test('thread machine output schemas reject additive malformed or non-contract values', () => {
@@ -143,7 +145,7 @@ test('thread machine output schemas reject additive malformed or non-contract va
   const valid = { current: 'standard-3', options: [{ id: 'standard-3', vcpu: 2, ramGib: 8, hourlyUsd: 0.2, isDefault: true }] }
   for (const candidate of [
     { ...valid, extra: true },
-    { ...valid, current: 'standard-4-16' },
+    { ...valid, current: 'standard-5' },
     { ...valid, options: [{ ...valid.options[0], extra: true }] },
     { ...valid, options: [{ ...valid.options[0], id: 'standard-4-16' }] },
     { ...valid, options: [{ ...valid.options[0], hourlyUsd: 0 }] },

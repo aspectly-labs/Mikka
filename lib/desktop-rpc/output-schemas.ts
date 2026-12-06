@@ -378,6 +378,8 @@ const environmentsOutput = object({
 
 
 const selectableCloudMachineSize = z.enum(['standard-1', 'standard-2', 'standard-3', 'standard-4'])
+/** A stored thread preference can still name the quota-gated catalogue size even though it is never selectable. */
+const knownCloudMachineSize = z.enum(['standard-1', 'standard-2', 'standard-3', 'standard-4', 'standard-4-16'])
 const e2bComputeSpecOutput = object({
   provider: z.literal('e2b'),
   pricingVersion: z.string().min(1).max(100),
@@ -403,7 +405,7 @@ const threadMachineOutput = object({
   }).nullable(),
 }).nullable()
 const threadMachineOptionsOutput = object({
-  current: selectableCloudMachineSize,
+  current: knownCloudMachineSize,
   options: z.array(object({
     id: selectableCloudMachineSize,
     vcpu: z.number().positive().max(128),
