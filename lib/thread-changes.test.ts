@@ -165,3 +165,16 @@ index 1111111..0000000 100644
   assert.equal(file.status, 'deleted')
   assert.equal(file.deletions, 1)
 })
+
+test('custom source prefixes do not corrupt deleted file destinations', () => {
+  const [file] = parseUnifiedDiff(`diff --git old/foo b/foo
+deleted file mode 100644
+index 1111111..0000000 100644
+--- old/foo
++++ /dev/null
+@@ -1 +0,0 @@
+-before
+`).files
+  assert.equal(file.path, 'foo')
+  assert.equal(file.status, 'deleted')
+})

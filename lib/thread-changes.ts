@@ -116,7 +116,7 @@ export function parseUnifiedDiff(text: string): ThreadChanges {
     else if (line.startsWith('rename to ')) file.path = unquote(line.slice(10))
     else if (line.startsWith('copy to ')) { file.path = unquote(line.slice(8)); file.status = 'added' }
     else if (line.startsWith('Binary files ') || line === 'GIT binary patch') file.binary = true
-    else if (line.startsWith('--- ')) { const path = stripPrefix(line.slice(4)); if (path && file.status === 'deleted') file.path = path }
+    else if (line.startsWith('--- ')) { const path = stripPrefix(line.slice(4)); if (path && file.status === 'deleted' && !file.path) file.path = path }
     else if (line.startsWith('+++ ')) { const path = stripPrefix(line.slice(4)); if (path) file.path = path }
   }
   return { files, additions: files.reduce((sum, item) => sum + item.additions, 0), deletions: files.reduce((sum, item) => sum + item.deletions, 0) }
