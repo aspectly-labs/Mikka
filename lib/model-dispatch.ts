@@ -7,7 +7,7 @@ import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
 import { credentialStates, creditsModelSpeedModes, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
@@ -88,7 +88,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const excluded = new Set(dependencies.excludeEntryKeys)
   const allowedAgent = (entry: Pick<OrderEntry, 'harness'>) => (!dependencies.harness || entry.harness === dependencies.harness)
     && (!asked?.harness || entry.harness === asked.harness)
-  const targetHarness = asked?.harness ?? dependencies.harness ?? exact?.harness ?? stored.preferredHarness
+  const targetHarness = effectiveAgentHarness(stored.entries, stored.preferredHarness, asked?.harness ?? dependencies.harness ?? exact?.harness)
   // Single-Agent dispatch only (decision 2026-11-17-1800): never include another Agent's entries as fallback.
   const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).

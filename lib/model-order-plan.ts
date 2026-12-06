@@ -174,6 +174,21 @@ export function entriesForAgent<T extends { harness: OrderHarness }>(entries: re
   return entries.filter(entry => entry.harness === harness)
 }
 
+/**
+ * Resolves the single Agent to dispatch for:
+ * - An explicit Agent (`explicit`) always wins and never falls back to another Agent.
+ * - Otherwise uses `preferred` when it has entries, or the sole configured Agent (`entries[0].harness`)
+ *   when the user never connected `preferred` (e.g. Codex-only workspace with untouched default).
+ */
+export function effectiveAgentHarness(
+  entries: readonly { harness: OrderHarness }[],
+  preferred: OrderHarness,
+  explicit?: OrderHarness | null,
+): OrderHarness {
+  if (explicit) return explicit
+  return entries.some(entry => entry.harness === preferred) ? preferred : entries[0]?.harness ?? preferred
+}
+
 export function planDispatch(input: {
   entries: readonly OrderEntry[]
   /** Required Agent scope when dispatching a single-Agent list (decision 2026-11-17-1800). */

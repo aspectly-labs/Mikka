@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentsByOffer, defaultOrderByAgent, deviceModel, dispatchOrder, entriesForAgent, latestDefaultCandidates, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
+import { agentsByOffer, defaultOrderByAgent, deviceModel, dispatchOrder, effectiveAgentHarness, entriesForAgent, latestDefaultCandidates, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
 
 // Model names here are fixtures standing for what a CLI or provider reported.
 const sub = (id: string, harness: OrderEntry['harness'], model: string, connectionId = `conn-${harness}`): StoredEntry => ({ id, harness, model, source: { kind: 'subscription', connectionId } })
@@ -282,11 +282,15 @@ test('a configured cloud without measured template models cannot take a subscrip
   assert.equal(plan.kind === 'none' && plan.reason, 'cloudModelsUnknown')
 })
 
-test('entriesForAgent keeps only the chosen Agent without cross-Agent fallback; dispatchOrder remains display-only grouping', () => {
+test('entriesForAgent keeps only the chosen Agent without cross-Agent fallback; effectiveAgentHarness handles single-Agent workspaces', () => {
   const rows = [{ id: 'codex-a', harness: 'codex' as const }, { id: 'claude-x', harness: 'claude_code' as const }, { id: 'codex-b', harness: 'codex' as const }, { id: 'claude-y', harness: 'claude_code' as const }]
+  const codexOnly = rows.filter(row => row.harness === 'codex')
   assert.deepEqual(entriesForAgent(rows, 'claude_code').map(row => row.id), ['claude-x', 'claude-y'])
   assert.deepEqual(entriesForAgent(rows, 'codex').map(row => row.id), ['codex-a', 'codex-b'])
-  assert.deepEqual(entriesForAgent(rows.filter(row => row.harness === 'codex'), 'claude_code'), [])
+  assert.deepEqual(entriesForAgent(codexOnly, 'claude_code'), [])
+  assert.equal(effectiveAgentHarness(codexOnly, 'claude_code'), 'codex', 'Codex-only workspace resolves to codex when default preferredHarness has no entries')
+  assert.equal(effectiveAgentHarness(codexOnly, 'claude_code', 'claude_code'), 'claude_code', 'explicit harness never falls back to another Agent')
+  assert.equal(effectiveAgentHarness(rows, 'claude_code'), 'claude_code', 'preferred Agent wins when it has entries')
   assert.deepEqual(dispatchOrder(rows, 'claude_code').map(row => row.id), ['claude-x', 'claude-y', 'codex-a', 'codex-b'])
   assert.deepEqual(dispatchOrder(rows, 'codex').map(row => row.id), ['codex-a', 'codex-b', 'claude-x', 'claude-y'])
   assert.deepEqual(dispatchOrder([], 'codex'), [])
