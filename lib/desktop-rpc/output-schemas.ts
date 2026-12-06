@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { ACTION_ERROR_CODES } from '@/lib/action-result'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
@@ -511,6 +512,111 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const genericActionFailureOutput = object({
+  error: z.enum(ACTION_ERROR_CODES),
+  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+  requestId: uuid.optional(),
+  confirmable: z.literal(true).optional(),
+})
+const actionResultOf = <T extends z.ZodType>(success: T) => z.union([success, genericActionFailureOutput])
+
+const passwordStatusOutput = actionResultOf(object({
+  hasPassword: z.boolean(),
+}))
+
+const signedInDeviceOutput = object({
+  id: z.string().min(1).max(200),
+  label: z.string().min(1).max(200).nullable(),
+  client: z.string().min(1).max(100).nullable(),
+  os: z.string().min(1).max(100).nullable(),
+  app: z.boolean(),
+  current: z.boolean(),
+  createdAt: isoDateTime,
+  lastActiveAt: isoDateTime,
+})
+const listSessionsOutput = actionResultOf(object({
+  sessions: z.array(signedInDeviceOutput),
+}))
+
+const sharedArtifactLinkOutput = object({
+  artifactId: uuid,
+  title: z.string(),
+  kind: z.enum(['markdown', 'html']),
+  links: z.number().int().positive(),
+  sharedAt: isoDateTime,
+})
+const listSharedLinksOutput = actionResultOf(object({
+  links: z.array(sharedArtifactLinkOutput),
+}))
+
+const cardVerificationStatusOutput = actionResultOf(object({
+  status: z.enum(['unavailable', 'unverified', 'pending', 'verified']),
+  last4: z.string().regex(/^\d{4}$/).nullable(),
+  allowance: z.enum(['granted', 'claimed_elsewhere']).nullable(),
+  remainingAllowanceMicroUsd: z.number().nonnegative(),
+  remainingAllowancePoints: z.number().nonnegative(),
+}).refine(value =>
+  value.status === 'verified'
+  || (value.last4 === null
+    && value.allowance === null
+    && value.remainingAllowanceMicroUsd === 0
+    && value.remainingAllowancePoints === 0),
+))
+
+const billingReceiptsPolicyOutput = object({
+  receiptsManagedBy: z.literal('stripe_portal'),
+  source: z.literal('provider'),
+})
+const autoRechargePolicyOutput = object({
+  state: z.literal('provider_unsupported'),
+  enabled: z.literal(false),
+  provider: z.literal('stripe_managed_payments'),
+  thresholdPoints: count.nullable(),
+  amountPoints: count.nullable(),
+  monthlyCapPoints: count.nullable(),
+  revision: count,
+})
+const overagePolicyOutput = object({
+  enabled: z.boolean(),
+  monthlyCapPoints: count.nullable(),
+  spentOveragePoints: count,
+  remainingOveragePoints: count.nullable(),
+  revision: count,
+}).refine(value => (value.monthlyCapPoints === null) === (value.remainingOveragePoints === null))
+
+const billingSettingsOutput = actionResultOf(object({
+  workspaceId: uuid,
+  accountWorkspaceId: uuid,
+  canManageRecharge: z.boolean(),
+  receiptsManagedBy: z.literal('stripe_portal'),
+  source: z.literal('provider'),
+  receipts: billingReceiptsPolicyOutput,
+  autoRecharge: autoRechargePolicyOutput,
+  overage: overagePolicyOutput.optional(),
+}))
+
+const billingViewOutput = actionResultOf(object({
+  configured: z.boolean(),
+  resourceCheckoutAvailable: z.boolean(),
+  billingModel: z.enum(['legacy_seat', 'resource_v1']).nullable(),
+  entitlementPlan: z.enum(['free', 'pro', 'enterprise']),
+  entitlementExpiresAt: isoDateTime.nullable(),
+  plan: z.string().min(1).max(200).nullable(),
+  status: z.string().min(1).max(100).nullable(),
+  live: z.boolean(),
+  seats: count,
+  members: count,
+  currentPeriodEnd: isoDateTime.nullable(),
+  hasCustomer: z.boolean(),
+  planPoints: z.number().nonnegative().nullable(),
+  planPointsLimit: z.number().positive().nullable(),
+  purchasedPoints: z.number().nonnegative(),
+  autoRecharge: autoRechargePolicyOutput.optional(),
+  overage: overagePolicyOutput.optional(),
+  receiptsManagedBy: z.literal('stripe_portal').optional(),
+  receipts: billingReceiptsPolicyOutput.optional(),
+}))
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -524,6 +630,12 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'desktop.session': desktopSession.nullable(),
   'desktop.accounts': z.array(object({ id: z.string().min(1).max(200), providerId: z.string().min(1).max(200) })).max(100),
   'desktop.bootstrap': desktopBootstrap,
+  'account.getPasswordStatus': passwordStatusOutput,
+  'account.listSessions': listSessionsOutput,
+  'account.listSharedLinks': listSharedLinksOutput,
+  'billing.cardVerificationStatus': cardVerificationStatusOutput,
+  'billing.getBilling': billingViewOutput,
+  'billing.getBillingSettings': billingSettingsOutput,
   'workspace.switchWorkspace': workspaceSwitchResult,
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,
