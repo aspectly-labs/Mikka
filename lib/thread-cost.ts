@@ -13,12 +13,15 @@ export { THREAD_COST_GROUPINGS, type ThreadCostGrouping }
  * What counts as charged (#2934, as Capy: free usage is never shown as a charge).
  * Settlement (HostedUsageStore.settle) splits a Mikka 额度 receipt's cost and records
  * the part the platform funded in hosted_usage."platformMicroUsd":
- * - charged, the workspace's own money: plan allowance (Mikka Pro's monthly 额度, paid
- *   for by the plan), purchased credit, and debt (an overrun past purchased credit,
- *   which the workspace owes and repays from its next credit);
- * - covered, funded by the platform: a free-message turn (no card, nothing bought,
- *   the whole cost) and free credit (a hosted_allowances grant made before the
- *   2026-11-15 no-trial decision).
+ * - charged (`planMicroUsd + purchasedMicroUsd`), the workspace's own authorized charge:
+ *   plan allowance (Mikka Pro's monthly 额度, paid for by the plan), purchased credit,
+ *   and authorized overrun debt (an authorized overrun past purchased credit, which
+ *   balance() recovers from future credit);
+ * - covered (`platformMicroUsd`), absorbed by the platform and never recovered from
+ *   protected purchased credits: a free-message turn (no card, nothing bought, the
+ *   whole cost), legacy free credit (a hosted_allowances grant made before the
+ *   2026-11-15 no-trial decision), and policy-blocked unauthorized overage (single-call
+ *   overrun past overage-off or monthly overage cap).
  * A receipt settled before that column existed has NULL: its funding is unknown and is
  * counted apart, as neither charged nor covered. "unpaidMicroUsd" cannot stand in for
  * it: it counts free credit and debt together for the platform's daily cap.
@@ -97,8 +100,8 @@ export interface ThreadCost {
     credits: ThreadCostAmount
     included: ThreadCostAmount & { bySource: Record<Exclude<ThreadCostSource, 'credits'>, ThreadCostAmount> }
     /**
-     * Mikka 额度 usage the platform funded (a free-message turn, free credit), at list cost: shown apart, never
-     * as a charge.
+     * Mikka 额度 usage absorbed by the platform (free-message turns, legacy free credit, and
+     * policy-blocked unauthorized overage), at list cost: shown apart, never as a charge.
      */
     covered: ThreadFundingAmount
     /** Mikka 额度 receipts settled before funding was recorded: cost known, who paid unknown. Neither charged nor covered. */
