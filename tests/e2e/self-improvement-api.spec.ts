@@ -7,7 +7,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { REPO_ORIGIN_HEADER } from '@mikka/protocol/device'
 import { remoteKey } from '@mikka/protocol/repository'
 import { SKILL_ARTIFACT_HEADER, skillSlug } from '@mikka/protocol/skill'
-import { verifySkillAssignment } from '../../packages/daemon/src/agents/skill-artifact'
+import { verifySkillAssignment } from '@mikka/protocol/node-skill-artifact'
 import { RunContext } from '../../packages/daemon/src/agents/run-context'
 import { test,expect,register,app,leavePage } from './fixtures'
 

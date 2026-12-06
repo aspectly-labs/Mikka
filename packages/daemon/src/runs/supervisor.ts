@@ -42,7 +42,7 @@ import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { fixedCheckSnapshot } from "./check"
-import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '../agents/skill-artifact'
+import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
 import { runPaths } from "../agents/run-context"
 import { removeRunCredentials } from "../run-scratch"

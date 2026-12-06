@@ -25,7 +25,7 @@ import { handleFactoryApproval } from '../factory/approval-http'
 import { insertRunOnce } from '../run-dispatch'
 import { assertFactoryTransaction, factoryDispatchDatabase } from '../factory/transaction'
 import { digest } from './contract'
-import { verifySkillAssignment } from '../../packages/daemon/src/agents/skill-artifact'
+import { verifySkillAssignment } from '@mikka/protocol/node-skill-artifact'
 
 // Explicit test-only training evaluator fixture; no model evaluation or production acceptance claim.
 const qualityProvider: FailureQualityProvider = async (_tx, _userId, sources) => ({

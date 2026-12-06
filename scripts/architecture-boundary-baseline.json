@@ -719,14 +719,6 @@
       "file": "lib/self-improvement/assignments.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/skill-artifact",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/assignments.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../packages/daemon/src/runs/journal",
       "access": "relative",
       "count": 1
@@ -744,30 +736,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/agents/run-context",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/skill-compilation-retained.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/skill-artifact",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/team-skills.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/skill-artifact",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/wiring-postgres.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/skill-artifact",
       "access": "relative",
       "count": 1
     },
@@ -1056,14 +1024,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/agents/run-context",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/e2e/self-improvement-api.spec.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/skill-artifact",
       "access": "relative",
       "count": 1
     },
