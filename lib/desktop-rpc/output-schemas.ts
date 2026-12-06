@@ -90,6 +90,44 @@ const createTaskOnlyOutput = z.union([
   actionFailureOutput,
 ])
 
+const threadDiffLine = z.union([
+  object({ kind: z.literal('context'), old: count, new: count, text: z.string() }),
+  object({ kind: z.literal('added'), old: z.null(), new: count, text: z.string() }),
+  object({ kind: z.literal('removed'), old: count, new: z.null(), text: z.string() }),
+])
+const threadDiffBlock = z.union([
+  object({ kind: z.literal('line'), line: threadDiffLine }),
+  object({ kind: z.literal('unchanged'), count: z.number().int().positive() }),
+])
+const threadChangedFileBase = object({
+  path: z.string().min(1),
+  binary: z.boolean(),
+  additions: count,
+  deletions: count,
+  blocks: z.array(threadDiffBlock),
+  url: z.url().optional()
+    .refine(value => {
+      if (value === undefined) return true
+      try { const url = new URL(value); return url.protocol === 'https:' && url.pathname.endsWith('/files') && /^#diff-[0-9a-f]{64}$/.test(url.hash) } catch { return false }
+    }),
+})
+const threadChangedFile = z.union([
+  threadChangedFileBase.extend({ status: z.literal('renamed'), previousPath: z.string().min(1) }),
+  threadChangedFileBase.extend({ status: z.enum(['added', 'deleted', 'modified']), previousPath: z.null() }),
+])
+const threadChangesOutput = z.union([
+  object({ state: z.literal('none') }),
+  object({ state: z.literal('tooLarge') }),
+  object({
+    state: z.literal('ready'),
+    changes: object({
+      files: z.array(threadChangedFile).min(1),
+      additions: count,
+      deletions: count,
+    }),
+  }),
+])
+
 const artifactKind = z.enum(['markdown', 'html'])
 const artifactSummary = object({
   id: uuid,
@@ -288,6 +326,8 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'issues.createTaskOnly': createTaskOnlyOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
+  'agents.getThreadChanges': threadChangesOutput,
+  'agents.getThreadTurnChanges': threadChangesOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),

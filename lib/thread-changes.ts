@@ -29,7 +29,7 @@ export interface ThreadChanges { files: ChangedFile[]; additions: number; deleti
 export type ThreadChangesResult = { state: 'none' } | { state: 'tooLarge' } | { state: 'ready'; changes: ThreadChanges }
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
-const GIT_HEADER = /^diff --git ("[^"]*"|\S+) ("[^"]*"|\S+)$/
+const GIT_HEADER = /^diff --git (.+)$/
 
 function unquote(path: string) {
   if (!path.startsWith('"')) return path
@@ -39,6 +39,41 @@ function unquote(path: string) {
 function stripPrefix(path: string) {
   const clean = unquote(path.trim())
   return clean === '/dev/null' ? null : clean.replace(/^[ab]\//, '')
+}
+
+function quotedPath(text: string, start: number): { token: string; end: number } | null {
+  if (text[start] !== '"') return null
+  let index = start + 1
+  while (index < text.length) {
+    if (text[index] === '\\') { index += 2; continue }
+    if (text[index] === '"') return { token: text.slice(start, index + 1), end: index + 1 }
+    index++
+  }
+  return null
+}
+
+function splitDiffGitPaths(rest: string): [string | null, string | null] | null {
+  const candidates: [string | null, string | null][] = []
+  for (let boundary = rest.indexOf(' b/'); boundary >= 0; boundary = rest.indexOf(' b/', boundary + 1)) {
+    if (!rest.slice(0, boundary).startsWith('a/')) continue
+    candidates.push([stripPrefix(rest.slice(0, boundary)), stripPrefix(rest.slice(boundary + 1))])
+  }
+  const unchanged = candidates.find(([oldPath, newPath]) => oldPath !== null && oldPath === newPath)
+  if (unchanged) return unchanged
+  if (candidates.length) return candidates[0]
+  const simple = /^(\S+) (\S+)$/.exec(rest)
+  return simple ? [stripPrefix(simple[1]), stripPrefix(simple[2])] : null
+}
+
+function diffGitPaths(line: string): [string | null, string | null] | null {
+  const rest = GIT_HEADER.exec(line)?.[1]
+  if (!rest) return null
+  const first = quotedPath(rest, 0)
+  if (first && rest[first.end] === ' ') {
+    const second = quotedPath(rest, first.end + 1)
+    if (second && second.end === rest.length) return [stripPrefix(first.token), stripPrefix(second.token)]
+  }
+  return splitDiffGitPaths(rest)
 }
 
 /** Parses `git diff` output into files, in the diff's order, with 「N 行未修改」 gaps between hunks. */
@@ -57,8 +92,8 @@ export function parseUnifiedDiff(text: string): ThreadChanges {
       oldLeft = newLeft = 0
     }
     if (line.startsWith('diff --git ')) {
-      const match = GIT_HEADER.exec(line)
-      file = { path: (match && stripPrefix(match[2])) ?? '', previousPath: null, status: 'modified', binary: false, additions: 0, deletions: 0, blocks: [] }
+      const paths = diffGitPaths(line)
+      file = { path: paths?.[1] ?? '', previousPath: null, status: 'modified', binary: false, additions: 0, deletions: 0, blocks: [] }
       files.push(file); oldEnd = 1
       continue
     }
@@ -79,7 +114,9 @@ export function parseUnifiedDiff(text: string): ThreadChanges {
     else if (line.startsWith('deleted file mode')) file.status = 'deleted'
     else if (line.startsWith('rename from ')) { file.previousPath = unquote(line.slice(12)); file.status = 'renamed' }
     else if (line.startsWith('rename to ')) file.path = unquote(line.slice(10))
+    else if (line.startsWith('copy to ')) { file.path = unquote(line.slice(8)); file.status = 'added' }
     else if (line.startsWith('Binary files ') || line === 'GIT binary patch') file.binary = true
+    else if (line.startsWith('--- ')) { const path = stripPrefix(line.slice(4)); if (path && file.status === 'deleted' && !file.path) file.path = path }
     else if (line.startsWith('+++ ')) { const path = stripPrefix(line.slice(4)); if (path) file.path = path }
   }
   return { files, additions: files.reduce((sum, item) => sum + item.additions, 0), deletions: files.reduce((sum, item) => sum + item.deletions, 0) }

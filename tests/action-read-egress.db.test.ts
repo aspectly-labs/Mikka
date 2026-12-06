@@ -1,6 +1,6 @@
 import { seedFixtureWorkspace } from './helpers/task-workspace'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { Client, type QueryResult } from 'pg'
@@ -349,7 +349,16 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const { and, eq, isNull, sql } = await import('drizzle-orm')
   const { agentRuns, agents, users } = await import('../lib/db/schema')
   const { runBotName, runBotId } = await import('../lib/run-bot-name')
-  const { findThreadIssue, getThreadChanges } = await import('../app/actions/agents')
+  const { findThreadIssue, getThreadChanges, getThreadTurnChanges } = await import('../app/actions/agents')
+  const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
+  const threadChangesOutput = desktopActionOutputSchemas['agents.getThreadChanges']
+  const threadTurnChangesOutput = desktopActionOutputSchemas['agents.getThreadTurnChanges']
+  assert.ok(threadChangesOutput)
+  assert.ok(threadTurnChangesOutput)
+  const validThreadChangesOutput = (value: unknown) => {
+    assert.equal(threadChangesOutput.safeParse(value).success, true)
+    assert.equal(threadTurnChangesOutput.safeParse(value).success, true)
+  }
   const owner = 'thread-identity-' + randomUUID(), peer = 'thread-peer-' + randomUUID(), outsider = 'thread-outsider-' + randomUUID()
   const workspace = randomUUID(), personalWorkspace = randomUUID(), team = randomUUID(), issue = randomUUID(), bot = randomUUID()
   const agent = randomUUID(), peerAgent = randomUUID()
@@ -395,6 +404,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         assert.deepEqual(located.value, { issueId })
         const changed = await measured(() => changes(owner, issueId, runId))
         assert.deepEqual(changed.value, { state: 'none' })
+        validThreadChangesOutput(changed.value)
         for (const [action, result] of [['find-issue', located], ['changes', changed]] as const) {
           const selected = result.reads.findLast(read => read.text.includes('from "agent_runs" inner join "agents"'))
           assert.ok(selected)
@@ -444,12 +454,29 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await pool.query('INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt") VALUES($1,$2,$3,$4,1,now())', [linked, owner, 'a'.repeat(40), gzipSync(patch)])
       const result = await changes(owner, issue, linked)
       assert.equal(result.state, 'ready')
+      validThreadChangesOutput(result)
       if (result.state !== 'ready') assert.fail('the valid checkpoint is readable')
       assert.equal(result.changes.files[0].path, 'README.md')
+      assert.equal(result.changes.files[0].url, undefined)
+      const pullRequestUrl = 'https://github.com/acme/mikka/pull/1'
+      await pool.query('INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest") VALUES($1,$2,$3,$4,$5,\'published\',$6::jsonb)', [
+        linked, owner, issue, 'https://github.com/acme/mikka', 'github.com/acme/mikka', JSON.stringify({ url: pullRequestUrl, state: 'open' }),
+      ])
+      const published = await changes(owner, issue, linked)
+      validThreadChangesOutput(published)
+      if (published.state !== 'ready') assert.fail('the published checkpoint is readable')
+      assert.equal(published.changes.files[0].url, `${pullRequestUrl}/files#diff-${createHash('sha256').update('README.md').digest('hex')}`)
+      const turn = await withActivitySession(owner, () => getThreadTurnChanges(issue, linked, linked), workspace)
+      validThreadChangesOutput(turn)
+      assert.deepEqual(turn, published)
       await pool.query('UPDATE run_checkpoints SET "unavailableReason"=\'too_large\' WHERE "runId"=$1', [linked])
-      assert.deepEqual(await changes(owner, issue, linked), { state: 'tooLarge' })
+      const unavailable = await changes(owner, issue, linked)
+      assert.deepEqual(unavailable, { state: 'tooLarge' })
+      validThreadChangesOutput(unavailable)
       await pool.query('UPDATE run_checkpoints SET "unavailableReason"=NULL,patch=$2 WHERE "runId"=$1', [linked, Buffer.from('not gzip')])
-      assert.deepEqual(await changes(owner, issue, linked), { state: 'tooLarge' })
+      const unreadable = await changes(owner, issue, linked)
+      assert.deepEqual(unreadable, { state: 'tooLarge' })
+      validThreadChangesOutput(unreadable)
     })
     await t.test('the newest checkpoint follows only the same owner and workspace chain', async () => {
       const continued = randomUUID()
