@@ -2,7 +2,7 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
-import { agentRuns, bots, coordinatorBots, threads } from '@/lib/db/schema'
+import { agentRuns, bots, coordinatorBots, issues, threads } from '@/lib/db/schema'
 import {
   assertThreadCreation,
   assertThreadReparenting,
@@ -62,6 +62,16 @@ export async function createThread(
     environmentId,
     bot: targetBot,
   })
+  if (input.issueId) {
+    const [issue] = await db
+      .select({ id: issues.id, workspaceId: issues.workspaceId })
+      .from(issues)
+      .where(and(eq(issues.id, input.issueId), eq(issues.workspaceId, input.workspaceId)))
+      .limit(1)
+    if (!issue) {
+      throw Object.assign(new Error('thread_issue_workspace_mismatch'), { code: 'thread_issue_workspace_mismatch' })
+    }
+  }
   const id = input.id ?? randomUUID()
   const [created] = await db
     .insert(threads)
@@ -151,6 +161,14 @@ export async function attachRunToThread(
   db: ThreadDb,
   input: { runId: string; workspaceId: string; threadId: string },
 ): Promise<boolean> {
+  const [thread] = await db
+    .select({ id: threads.id })
+    .from(threads)
+    .where(and(eq(threads.id, input.threadId), eq(threads.workspaceId, input.workspaceId)))
+    .limit(1)
+  if (!thread) {
+    throw Object.assign(new Error('run_thread_workspace_mismatch'), { code: 'run_thread_workspace_mismatch' })
+  }
   const updated = await db
     .update(agentRuns)
     .set({ threadId: input.threadId })

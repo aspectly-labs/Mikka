@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #4071 Add partial concurrent index on agent_runs.thread_id without modifying existing rows
 -- target: MIKKA_DATABASE_URL
 -- migrate: no-transaction
 

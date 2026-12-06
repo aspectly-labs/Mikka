@@ -1,9 +1,10 @@
+-- migrate: reviewed-data #4071 Add first-class threads table, nullable agent_runs.thread_id column, and invariant guard triggers; additive only, modifies zero existing rows.
 -- target: MIKKA_DATABASE_URL
 
 -- Stage 2 (Slice 1) of ADR 2026-12-06-1325-product-architecture-subtraction.md:
 -- First-class `threads` entity, direct `agent_runs.thread_id` ownership, and
 -- DB-level invariants for bot_home uniqueness, immutable Thread.environment_id,
--- rigid Bot <-> Thread Environment alignment, and reparenting rules.
+-- rigid Bot <-> Thread Environment alignment, cross-workspace guards, and reparenting rules.
 
 CREATE TABLE threads (
   id uuid PRIMARY KEY,
@@ -43,6 +44,7 @@ DECLARE
   target_workspace_id uuid;
   target_env_id uuid;
   target_is_coordinator boolean;
+  issue_workspace_id uuid;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF NEW.workspace_id IS DISTINCT FROM OLD.workspace_id THEN
@@ -59,11 +61,28 @@ BEGIN
     END IF;
   END IF;
 
+  IF NEW.issue_id IS NOT NULL THEN
+    SELECT i."workspaceId"
+      INTO issue_workspace_id
+      FROM issues i
+      WHERE i.id = NEW.issue_id;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'thread_issue_not_found' USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    IF issue_workspace_id IS DISTINCT FROM NEW.workspace_id THEN
+      RAISE EXCEPTION 'thread_issue_workspace_mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
   IF NEW.bot_id IS NOT NULL THEN
+    -- Lock the Bot row so concurrent Bot environment updates and Thread writes serialize.
     SELECT b."workspaceId", b."environmentId"
       INTO target_workspace_id, target_env_id
       FROM bots b
-      WHERE b.id = NEW.bot_id;
+      WHERE b.id = NEW.bot_id
+      FOR KEY SHARE;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'thread_bot_not_found' USING ERRCODE = 'foreign_key_violation';
@@ -81,6 +100,9 @@ BEGIN
         RAISE EXCEPTION 'coordinator_thread_environment_must_be_null' USING ERRCODE = 'check_violation';
       END IF;
     ELSE
+      IF target_env_id IS NULL THEN
+        RAISE EXCEPTION 'standard_bot_requires_environment' USING ERRCODE = 'check_violation';
+      END IF;
       IF NEW.environment_id IS DISTINCT FROM target_env_id THEN
         RAISE EXCEPTION 'thread_environment_mismatch' USING ERRCODE = 'check_violation';
       END IF;
@@ -95,6 +117,37 @@ CREATE TRIGGER threads_enforce_invariants
   BEFORE INSERT OR UPDATE ON threads
   FOR EACH ROW
   EXECUTE FUNCTION mikka_enforce_threads_invariants();
+
+CREATE OR REPLACE FUNCTION mikka_enforce_run_thread_workspace()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  thread_workspace_id uuid;
+BEGIN
+  IF NEW.thread_id IS NOT NULL THEN
+    SELECT t.workspace_id
+      INTO thread_workspace_id
+      FROM threads t
+      WHERE t.id = NEW.thread_id;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'run_thread_not_found' USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    IF thread_workspace_id IS DISTINCT FROM NEW."workspaceId" THEN
+      RAISE EXCEPTION 'run_thread_workspace_mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER agent_runs_enforce_thread_workspace
+  BEFORE INSERT OR UPDATE OF thread_id, "workspaceId" ON agent_runs
+  FOR EACH ROW
+  EXECUTE FUNCTION mikka_enforce_run_thread_workspace();
 
 CREATE OR REPLACE FUNCTION mikka_enforce_bot_environment_invariants()
 RETURNS trigger

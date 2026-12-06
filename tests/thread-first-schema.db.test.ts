@@ -183,6 +183,31 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   assert.equal(survivedWork.rowCount, 1)
   assert.equal(survivedWork.rows[0].bot_id, null)
   assert.equal(survivedWork.rows[0].environment_id, env1)
+
+  // 6. Cross-workspace issue & run attachment guards (P1 tenant isolation)
+  const foreignIssue = await seedIssue(pool, ownerId, wsB.id)
+  await assert.rejects(
+    createThread(db, { workspaceId: wsA.id, ownerId, kind: 'work', botId: null, environmentId: env1, issueId: foreignIssue }),
+    (err: { code?: string }) => err.code === 'thread_issue_workspace_mismatch',
+  )
+  await assert.rejects(
+    pool.query(`INSERT INTO threads (id, workspace_id, owner_id, kind, issue_id) VALUES ($1, $2, $3, 'work', $4)`,
+      [randomUUID(), wsA.id, ownerId, foreignIssue]),
+    /thread_issue_workspace_mismatch/,
+  )
+  const agentId = await seedAgent(pool, ownerId)
+  const foreignRun = await seedRun(pool, { userId: ownerId, agentId, workspaceId: wsB.id })
+  await assert.rejects(
+    attachRunToThread(db, { runId: foreignRun, workspaceId: wsB.id, threadId: workA.id }),
+    (err: { code?: string }) => err.code === 'run_thread_workspace_mismatch',
+  )
+  await assert.rejects(
+    pool.query('UPDATE agent_runs SET thread_id = $1 WHERE id = $2', [workA.id, foreignRun]),
+    /run_thread_workspace_mismatch/,
+  )
+  await pool.query('DELETE FROM agent_runs WHERE id = $1', [foreignRun])
+  await pool.query('DELETE FROM agents WHERE id = $1', [agentId])
+  await pool.query('DELETE FROM issues WHERE id = $1', [foreignIssue])
 })
 
 test('backfillRunThreads maps historical Run Chains to deterministic thread_id idempotently', { skip: !dbUrl }, async t => {
@@ -225,9 +250,10 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
   // Chain 2: standalone task-free run (issueId = null, botId = null)
   const standaloneRunId = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId: null, issueId: null })
 
-  const first = await backfillRunThreads(pool)
-  assert.ok(first.threadsCreated >= 2)
-  assert.ok(first.runsLinked >= 5)
+  // Scope backfill to this isolated test workspace so concurrent DB suites are unaffected
+  const first = await backfillRunThreads(pool, { workspaceId: ws.id })
+  assert.equal(first.threadsCreated, 2)
+  assert.equal(first.runsLinked, 5)
 
   // Verify all 4 runs in Chain 1 share thread_id = rootId
   const chainRows = await pool.query<{ id: string; thread_id: string }>(
@@ -257,7 +283,7 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
   assert.equal(t2.issue_id, null)
 
   // Verify idempotency: second run does nothing
-  const second = await backfillRunThreads(pool)
+  const second = await backfillRunThreads(pool, { workspaceId: ws.id })
   assert.equal(second.threadsCreated, 0)
   assert.equal(second.runsLinked, 0)
 

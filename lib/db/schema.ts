@@ -541,8 +541,10 @@ export const threads = pgTable('threads', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
+  check('threads_kind_check', sql`${table.kind} IN ('work', 'bot_home')`),
+  check('threads_bot_home_requires_bot_check', sql`${table.kind} <> 'bot_home' OR ${table.botId} IS NOT NULL`),
   uniqueIndex('threads_bot_home_unique_idx').on(table.botId).where(sql`${table.kind} = 'bot_home'`),
-  index('threads_workspace_updated_idx').on(table.workspaceId, table.archivedAt, table.updatedAt, table.id),
+  index('threads_workspace_updated_idx').on(table.workspaceId, table.archivedAt, table.updatedAt.desc(), table.id),
   index('threads_workspace_bot_idx').on(table.workspaceId, table.botId).where(sql`${table.botId} IS NOT NULL`),
   index('threads_workspace_issue_idx').on(table.workspaceId, table.issueId).where(sql`${table.issueId} IS NOT NULL`),
 ])
