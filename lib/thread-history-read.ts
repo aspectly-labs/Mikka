@@ -12,7 +12,13 @@ import {
 type Row = ThreadHistoryPosition & { createdAt: Date; chunk: Record<string, unknown> | null }
 
 function emptyHistoryPage() {
-  return { more: false, earliest: null, latest: null, chunks: [] as ReturnType<typeof chainChunks>, messageIds: [] as string[] }
+  return {
+    more: false,
+    earliest: null as ThreadHistoryPosition | null,
+    latest: null as ThreadHistoryPosition | null,
+    chunks: [] as { chunk: Record<string, unknown>; at: Date }[],
+    messageIds: [] as string[],
+  }
 }
 
 async function readThreadHistory(runIds: string[], direction: 'latest' | 'before' | 'after', cursor?: ThreadHistoryPosition) {
