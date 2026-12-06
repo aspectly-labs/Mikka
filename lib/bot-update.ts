@@ -5,7 +5,6 @@ import { ACCEPTED_BOT_SHAPES, BOT_NAME_MAX, isStoredBotColor } from '@/lib/bot-s
 import { assertBotEnvironmentUpdateBinding } from '@/lib/bot-environment-binding'
 import type { BotSettingsInput } from '@/lib/bot-settings'
 import { aliasConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
-import { isCoordinatorBot } from '@/lib/coordinator/coordinator-bot'
 import { db, pool } from '@/lib/db'
 import { bots } from '@/lib/db/schema'
 import { botGroupsChanged, botListChanged } from './live/lists'
@@ -47,6 +46,7 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
     const [mine] = await db.select({ id: bots.id, environmentId: bots.environmentId }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))).limit(1)
     if (!mine) throw new ActionFailureError('botNotFound')
     if (settings.environmentId !== undefined) {
+      const { isCoordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
       const coordinator = await isCoordinatorBot(pool, owner.ownerId, botId)
       assertBotEnvironmentUpdateBinding({
         isCoordinator: coordinator,
