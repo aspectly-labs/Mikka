@@ -130,10 +130,10 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
       assert.ok(body.ok && !body.result?.error,action+': '+(body.result?.error||body.error?.code||''))
       return body.result
     }
-    const {registrationLogin} = await import('../packages/daemon/src/login.ts')
+    const {registrationLogin} = await import('@mikka/daemon/login')
     const {HttpServerLink} = await import('@mikka/daemon/http-link')
     const {startDaemon} = await import('@mikka/daemon')
-    const {NoSandbox} = await import('../packages/daemon/src/agents/sandbox.ts')
+    const {NoSandbox} = await import('@mikka/daemon/sandbox')
     const grant = await owner.request('devices/enrollment','POST')
     assert.equal(grant.status,200)
     const credential = await registrationLogin({serverUrl:origin+'/mikka',token:(await grant.json()).token})

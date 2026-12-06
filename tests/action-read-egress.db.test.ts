@@ -349,12 +349,16 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const { and, eq, isNull, sql } = await import('drizzle-orm')
   const { agentRuns, agents, users } = await import('../lib/db/schema')
   const { runBotName, runBotId } = await import('../lib/run-bot-name')
-  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff } = await import('../app/actions/agents')
+  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff, getThreadMachine, getThreadMachineOptions } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const threadChangesOutput = desktopActionOutputSchemas['agents.getThreadChanges']
   const threadTurnChangesOutput = desktopActionOutputSchemas['agents.getThreadTurnChanges']
+  const threadMachineOutput = desktopActionOutputSchemas['agents.getThreadMachine']
+  const threadMachineOptionsOutput = desktopActionOutputSchemas['agents.getThreadMachineOptions']
   assert.ok(threadChangesOutput)
   assert.ok(threadTurnChangesOutput)
+  assert.ok(threadMachineOutput)
+  assert.ok(threadMachineOptionsOutput)
   const validThreadChangesOutput = (value: unknown) => {
     assert.equal(threadChangesOutput.safeParse(value).success, true)
     assert.equal(threadTurnChangesOutput.safeParse(value).success, true)
@@ -362,7 +366,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const owner = 'thread-identity-' + randomUUID(), peer = 'thread-peer-' + randomUUID(), outsider = 'thread-outsider-' + randomUUID()
   const workspace = randomUUID(), personalWorkspace = randomUUID(), team = randomUUID(), issue = randomUUID(), bot = randomUUID()
   const agent = randomUUID(), peerAgent = randomUUID()
-  const device = randomUUID(), deviceRepo = randomUUID()
+  const device = randomUUID(), deviceRepo = randomUUID(), machineOperation = randomUUID()
   const linked = randomUUID(), peerRun = randomUUID(), solo = randomUUID(), botRun = randomUUID()
   const runIds = [linked, peerRun, solo, botRun]
   const filler = 'private payload '.repeat(600)
@@ -452,6 +456,45 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await assert.rejects(changes(owner, null, 'not-a-uuid'), { code: 'runNotFound' })
       await assert.rejects(changes(owner, null, randomUUID()), { code: 'runNotFound' })
     })
+    await t.test('thread machine reads validate real owner output and owner-only boundaries', async () => {
+      await pool.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [linked, device])
+      const machine = await withActivitySession(owner, () => getThreadMachine(issue, linked), workspace)
+      await pool.query('UPDATE agent_runs SET "deviceId"=NULL WHERE id=$1', [linked])
+      assert.deepEqual(machine, { kind: 'laptop', state: 'offline', name: 'Thread identity device', platform: null, arch: null, hostname: null, lastSeenAt: null, cloud: null })
+      assert.equal(threadMachineOutput.safeParse(machine).success, true)
+      const previousMachinePlanLimits = process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS
+      const machinePlanLimits = (value: null | { vcpu: number; ramGib: number }) => JSON.stringify({ free: value, pro: value, enterprise: value })
+      try {
+        process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS = machinePlanLimits({ vcpu: 4, ramGib: 16 })
+        const options = await withActivitySession(owner, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace)
+        assert.equal(threadMachineOptionsOutput.safeParse(options).success, true)
+        assert.equal(options.current, 'standard-3')
+        assert.ok(options.options.length > 0)
+        await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set(coalesce("agentDefinition", '{}'::jsonb), '{preferredMachineSize}', to_jsonb('standard-4-16'::text), true) WHERE id=$1`, [linked])
+        const quotaGated = await withActivitySession(owner, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace)
+        assert.equal(threadMachineOptionsOutput.safeParse(quotaGated).success, true)
+        assert.equal(quotaGated.current, 'standard-4', 'a capped workspace falls back to the highest selectable tier when the stored preference is quota-gated')
+        process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS = machinePlanLimits(null)
+        const disallowed = await withActivitySession(owner, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace)
+        assert.equal(threadMachineOptionsOutput.safeParse(disallowed).success, true)
+        assert.deepEqual(disallowed, { current: 'standard-4-16', options: [] }, 'a stored quota-gated preference remains representable when the plan disallows every selectable machine')
+      } finally {
+        if (previousMachinePlanLimits === undefined) delete process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS
+        else process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS = previousMachinePlanLimits
+      }
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'preferredMachineSize' WHERE id=$1`, [linked])
+      await pool.query('INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","operationId",state,"deviceId") VALUES($1,$2,$3,$4,$5,$6,\'running\',$7)', [linked, workspace, owner, 'sb-contract', 'template-contract', machineOperation, device])
+      await pool.query('INSERT INTO e2b_compute_leases("operationId","ownerId","workspaceId","providerScope","templateId","size","cpuCount","memoryMB","hourlyMicroUsd","pricingVersion","sandboxId") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [machineOperation, owner, workspace, 'fixture', 'template-contract', 'medium', 2, 8192, 230400, '2026-11-26', 'sb-contract'])
+      const cloudMachine = await withActivitySession(owner, () => getThreadMachine(issue, linked), workspace)
+      assert.equal(threadMachineOutput.safeParse(cloudMachine).success, true)
+      assert.equal(cloudMachine?.kind, 'cloud')
+      assert.equal(cloudMachine?.state, 'running')
+      assert.equal(cloudMachine?.cloud?.sandboxId, 'sb-contract')
+      assert.deepEqual(cloudMachine?.cloud?.compute, { provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 8192, hourlyMicroUsd: 230400 })
+      await assert.rejects(withActivitySession(peer, () => getThreadMachine(issue, linked), workspace), { code: 'runNotFound' })
+      await assert.rejects(withActivitySession(peer, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace), { code: 'runNotFound' })
+    })
+
     await t.test('the changes result still returns valid checkpoints and rejects unreadable gzip', async () => {
       const patch = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-before\n+after\n'
       await pool.query('INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt") VALUES($1,$2,$3,$4,1,now())', [linked, owner, 'a'.repeat(40), gzipSync(patch)])
@@ -541,6 +584,8 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       assert.deepEqual(await changes(owner, null, botRun), { state: 'none' })
     })
   } finally {
+    await pool.query('DELETE FROM e2b_compute_leases WHERE "operationId"=$1', [machineOperation])
+    await pool.query('DELETE FROM thread_machines WHERE "runId"=$1', [linked])
     await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=ANY($2::text[])', [runIds, [owner, peer]])
     await pool.query('DELETE FROM device_repos WHERE id=$1', [deviceRepo])
     await pool.query('DELETE FROM devices WHERE id=$1', [device])
