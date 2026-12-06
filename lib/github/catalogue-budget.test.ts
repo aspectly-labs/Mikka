@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { createMCPClient } from '@ai-sdk/mcp'
 import { createGitHubMcpRuntime } from './mcp'
 import { SubscriptionService } from '../subscription-service'
-import { subscriptionFixture } from '../../tests/fixtures/subscription'
+import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
 import { fixtureSubscriptionChat } from '../../tests/fixtures/subscription-chat'
 import { withCoordinatorPresentation } from '../coordinator/native-prompt'
 
