@@ -89,6 +89,7 @@
     "./node-policy-snapshot": "node-only",
     "./node-session-control-delivery": "node-only",
     "./node-skill-artifact": "node-only",
+    "./node-task-workspace-archive": "node-only",
     "./relay": "dependency-review",
     "./relay-client": "dependency-review",
     "./repository": "desktop-or-server-only",
@@ -96,7 +97,6 @@
     "./task-workspace-storage": "desktop-or-server-only",
     "./test-fixtures/subscription": "test-or-dev-only",
     "./version": "dependency-review",
-    "./web-url-policy": "node-only",
-    "./node-task-workspace-archive": "node-only"
+    "./web-url-policy": "node-only"
   }
 }
