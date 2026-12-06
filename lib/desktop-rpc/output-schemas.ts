@@ -116,9 +116,10 @@ const workspaceProject = object({
 })
 
 const actionError = z.string().min(1).max(1000)
+const workspaceSwitchErrorCode = z.enum(['workspaceAccessDenied', 'workspaceAccountSwitchDenied', 'validationFailed', 'governanceDenied', 'workspaceOperationFailed'])
 const workspaceSwitchResult = z.union([
   object({ ok: z.literal(true), data: object({ workspaceId: uuid.optional() }) }),
-  object({ ok: z.literal(false), error: actionError }),
+  object({ ok: z.literal(false), error: actionError, code: workspaceSwitchErrorCode }),
 ])
 
 /** Producer-owned output contracts for the vertical slices whose clients already

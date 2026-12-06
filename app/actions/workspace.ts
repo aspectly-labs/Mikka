@@ -39,20 +39,24 @@ type InvitationOutcome =
   | { email: string; created: false; reason: 'alreadyMember' | 'duplicate' }
 
 async function result<T>(operation: () => Promise<T>) {
+  const failure = (code: 'workspaceAccessDenied' | 'workspaceAccountSwitchDenied' | 'validationFailed' | 'governanceDenied' | 'workspaceOperationFailed', error: string) =>
+    ({ ok: false as const, error, code })
   try {
     return { ok: true as const, data: await operation() }
   } catch (error) {
     if (error instanceof GovernanceError) {
       const t = await getTranslations('RunErrors.governance_denied')
-      return { ok: false as const, error: t(error.detail ?? 'default') }
+      return failure('governanceDenied', t(error.detail ?? 'default'))
     }
     const t = await getTranslations('Errors')
     if (error instanceof WorkspaceError) {
-      return { ok: false as const, error: t.has(error.code as never) ? t(error.code as never) : error.message }
+      const message = t.has(error.code as never) ? t(error.code as never) : error.message
+      const code = error.code === 'workspaceAccessDenied' || error.code === 'workspaceAccountSwitchDenied' ? error.code : 'workspaceOperationFailed'
+      return failure(code, message)
     }
-    if (error instanceof z.ZodError) return { ok: false as const, error: t('validationGeneric') }
+    if (error instanceof z.ZodError) return failure('validationFailed', t('validationGeneric'))
     console.error('Workspace operation failed', error instanceof Error ? error.name : 'UnknownError')
-    return { ok: false as const, error: t('generic') }
+    return failure('workspaceOperationFailed', t('generic'))
   }
 }
 
@@ -96,7 +100,6 @@ export async function createWorkspace(input: string | { name: string; slug: stri
 }
 
 async function switchWorkspaceBody(input: string | { workspaceId?: string; accountId?: string }) {
-  const i18nText = await getTranslations()
   return result(async () => {
     const user = await requireUser()
     const parsed = typeof input === 'string'
@@ -107,7 +110,7 @@ async function switchWorkspaceBody(input: string | { workspaceId?: string; accou
     if (pinned && (accountId !== user.id || parsed.workspaceId && parsed.workspaceId !== pinned)) throw new WorkspaceError('workspaceAccessDenied')
     const deviceSessions: DeviceSessionSummary[] = accountId === user.id ? [] : await auth.api.listDeviceSessions({ headers: await headers() })
     const deviceSession = deviceSessions.find(item => item.user.id === accountId)
-    if (accountId !== user.id && !deviceSession) throw new WorkspaceError(i18nText('FeatureCopy.c_c2e795ad'))
+    if (accountId !== user.id && !deviceSession) throw new WorkspaceError('workspaceAccountSwitchDenied')
     if (parsed.workspaceId) await workspaceDb.transaction(async tx => {
       const { workspace } = await requireWorkspace(tx, parsed.workspaceId!, accountId)
       if (workspace.kind === 'personal' && workspace.userId !== accountId) throw new WorkspaceError('workspaceAccessDenied')

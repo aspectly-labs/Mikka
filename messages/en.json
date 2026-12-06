@@ -4826,6 +4826,7 @@
     "authRequired": "Sign in required",
     "issueTitleInvalid": "Please check the new task title.",
     "workspaceAccessDenied": "You do not have permission to manage this workspace, or your membership is suspended.",
+    "workspaceAccountSwitchDenied": "This account session expired. Add the account again.",
     "workspaceTaskLabelsAccessDenied": "You don’t have permission to view these labels.",
     "billingCheckoutPending": "A previous checkout is still being reconciled. Return to billing shortly to continue the same purchase.",
     "tokenNotFound": "This token does not exist or was already revoked.",

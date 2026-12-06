@@ -46,7 +46,7 @@ test('vertical bootstrap, workspace, project and artifact output fixtures pass f
   }
   assert.equal(schema('desktop.bootstrap').safeParse(bootstrap).success, true)
   assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: true, data: { workspaceId: workspace } }).success, true)
-  assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: false, error: 'workspaceAccessDenied' }).success, true)
+  assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: false, error: 'denied', code: 'workspaceAccessDenied' }).success, true)
 
   const project = {
     id: issue, workspaceId: workspace, userId: 'user_1', leadUserId: null, archivedAt: null, archivedBy: null,
