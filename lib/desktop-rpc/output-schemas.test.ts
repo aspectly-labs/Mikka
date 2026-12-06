@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { z } from 'zod'
 import { desktopActionOutputSchemas } from './output-schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
@@ -10,6 +11,31 @@ const issue = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0005'
 const bot = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0006'
 const capture = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0007'
 const stamp = '2026-12-05T23:00:00.000Z'
+
+
+function schemaNormalizationProblems(schema: z.ZodType, path = 'root', seen = new Set<z.ZodType>()): string[] {
+  if (seen.has(schema)) return []
+  seen.add(schema)
+  const def = schema._zod.def as Record<string, unknown> & { type?: string; checks?: unknown[]; shape?: Record<string, unknown> }
+  const problems = []
+  if (['default', 'prefault', 'pipe', 'transform', 'catch'].includes(def.type ?? '')) problems.push(`${path}: ${def.type}`)
+  for (const check of def.checks ?? []) {
+    const checkDef = (check as { _zod?: { def?: { check?: string } } })._zod?.def
+    if (checkDef?.check === 'overwrite') problems.push(`${path}: overwrite`)
+  }
+  const children: [string, z.ZodType][] = []
+  const isSchema = (value: unknown): value is z.ZodType => Boolean(value && typeof value === 'object' && (value as z.ZodType)._zod?.def)
+  for (const key of ['innerType', 'in', 'out', 'element', 'catchall', 'keyType', 'valueType', 'left', 'right', 'base', 'schema']) {
+    const value = def[key]
+    if (isSchema(value)) children.push([key, value])
+  }
+  if (def.shape) for (const [key, value] of Object.entries(def.shape)) if (isSchema(value)) children.push([`shape.${key}`, value])
+  for (const key of ['options', 'items']) {
+    const value = def[key]
+    if (Array.isArray(value)) value.forEach((item, index) => { if (isSchema(item)) children.push([`${key}[${index}]`, item]) })
+  }
+  return [...problems, ...children.flatMap(([key, child]) => schemaNormalizationProblems(child, `${path}.${key}`, seen))]
+}
 
 function schema(name: keyof typeof desktopActionOutputSchemas) {
   const found = desktopActionOutputSchemas[name]
@@ -173,4 +199,16 @@ test('project resource and environment output schemas reject additive or malform
   }
   const badAvailable = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [{ key: paddedKey, label: 'acme/mikka' }], availableSecrets: [] }
   assert.equal(schema('environments.listEnvironments').safeParse(badAvailable).success, false, 'available repository keys are canonical output values')
+})
+
+test('frozen output schemas prove wire values without normalization', () => {
+  for (const [name, outputSchema] of Object.entries(desktopActionOutputSchemas)) {
+    assert.deepEqual(schemaNormalizationProblems(outputSchema), [], `${name} must not transform, default, catch, overwrite, or pipe producer output`)
+  }
+  assert.ok(schemaNormalizationProblems(z.string().trim()).some(problem => problem.endsWith('overwrite')))
+  assert.ok(schemaNormalizationProblems(z.string().toLowerCase()).some(problem => problem.endsWith('overwrite')))
+  assert.ok(schemaNormalizationProblems(z.string().default('x')).some(problem => problem.endsWith('default')))
+  assert.ok(schemaNormalizationProblems(z.string().transform(value => value)).some(problem => problem.endsWith('pipe')))
+  assert.ok(schemaNormalizationProblems(z.string().catch('x')).some(problem => problem.endsWith('catch')))
+  assert.ok(schemaNormalizationProblems(z.strictObject({ nested: z.string().trim() })).some(problem => problem.includes('shape.nested')))
 })
