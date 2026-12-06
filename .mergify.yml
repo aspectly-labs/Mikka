@@ -1,3 +1,16 @@
+
+# The Devin GitHub App may enqueue/requeue its own reviewed PRs. Keep the
+# normal write-permission path for everyone else; this does not weaken any
+# queue or merge condition.
+commands_restrictions:
+  queue:
+    conditions:
+      - or:
+          - sender-permission >= write
+          - and:
+              - sender = devin-ai-integration[bot]
+              - author = devin-ai-integration[bot]
+
 merge_queue:
   max_parallel_checks: 2
 
