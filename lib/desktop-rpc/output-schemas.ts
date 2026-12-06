@@ -63,6 +63,7 @@ const createTaskOnlyError = z.enum([
   'accessChangeConfirmationRequired',
   'agentNotFound',
   'issueCreateFailed',
+  'issueMetadataInvalid',
   'issueNotFound',
   'issueOutdated',
   'memberNotFound',

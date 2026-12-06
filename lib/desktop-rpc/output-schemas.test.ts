@@ -66,6 +66,7 @@ test('initial frozen output schemas reject additive and malformed fields before 
 test('create task output fixtures pass frozen success and typed refusal schemas', () => {
   assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: issue, identifier: 'MIK-1', dispatch: null }).success, true)
   assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'submissionConflict', params: { requestId: run } }).success, true)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'issueMetadataInvalid' }).success, true)
   assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: run }).success, true)
   assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'accessChangeConfirmationRequired', confirmable: true }).success, true)
 })
