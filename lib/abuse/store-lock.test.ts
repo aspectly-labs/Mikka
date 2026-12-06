@@ -157,6 +157,10 @@ test('overrun settle acquires workspace lock, then FOR UPDATE, then hosted-free-
   await store.settle('call-settle-overrun', 25_000, 10, 5)
   assert.deepEqual(lockSequence(queries), [`hosted:${ws}`, 'hosted-free-budget'])
   assertLockOrder(queries, ws, true)
+  const settleUpdate = queries.find(q => q.sql.includes("UPDATE hosted_usage SET state='settled'"))
+  assert.equal(settleUpdate?.params[3], 25_000, 'authorized overrun stays in purchasedMicroUsd')
+  assert.equal(settleUpdate?.params[7], 15_000, 'authorized overrun contributes to unpaidMicroUsd')
+  assert.equal(settleUpdate?.params[13], 0, 'authorized overrun is workspace charge, not platformMicroUsd')
 })
 
 test('unknown receipt settle and settleMeasuredMachine skip hosted-free-budget', async () => {
@@ -187,6 +191,11 @@ test('policy-denied overage debt acquires hosted-free-budget after workspace loc
   await store.settle('call-overage-denied', 150_000, 10, 5)
   assert.deepEqual(lockSequence(queries), [`hosted:${ws}`, 'hosted-free-budget'])
   assertLockOrder(queries, ws, true)
+  const settleUpdate = queries.find(q => q.sql.includes("UPDATE hosted_usage SET state='settled'"))
+  assert.equal(settleUpdate?.params[8], 100_000, 'plan consumes active plan allowance')
+  assert.equal(settleUpdate?.params[3], 0, 'policy-denied overage never touches purchasedMicroUsd')
+  assert.equal(settleUpdate?.params[7], 50_000, 'policy-denied overage counts toward unpaidMicroUsd cap')
+  assert.equal(settleUpdate?.params[13], 50_000, 'policy-denied overage is recorded in platformMicroUsd')
 })
 
 test('budget-service locks per-workspace hosted key instead of global hosted-free-budget', () => {

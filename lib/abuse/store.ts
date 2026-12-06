@@ -624,9 +624,12 @@ export class HostedUsageStore {
             0,
             purchased - available.purchased - Number(row.reservedPurchased),
           )
-        : 0) + unauthorizedOverage // Any one-call overrun stays as debt; unauthorized overage never drains protected purchased credits.
-    // "unpaidMicroUsd" counts free credit and debt together for the platform's daily cap, so it cannot
-    // say who paid. The platform funded `free` alone; plan, purchased and debt are charged.
+        : 0) + unauthorizedOverage // Authorized overrun stays in purchasedMicroUsd as recoverable debt; unauthorized overage never drains protected purchased credits.
+    // "unpaidMicroUsd" counts free credit, authorized debt, and unauthorized overage for the platform's
+    // daily exposure cap, so it cannot say who paid. "platformMicroUsd" records the non-collectible
+    // platform-funded share (`free + unauthorizedOverage`), while `plan + purchased` (including
+    // recoverable authorized overrun debt) is the workspace's authorized charge: cost = charged + platform.
+    const platformFunded = free + unauthorizedOverage
     if (reservedFree > 0 || free > 0) {
       await tx.query(
         'UPDATE hosted_allowances SET remaining=remaining+$2-$3 WHERE "workspaceId"=$1',
@@ -634,7 +637,7 @@ export class HostedUsageStore {
       )
     }
     await tx.query(
-      `UPDATE hosted_usage SET state='settled',"costMicroUsd"=$2,"freeMicroUsd"=$3,"purchasedMicroUsd"=$4,"inputTokens"=$5,"outputTokens"=$6,"generationId"=COALESCE($7,"generationId"),"unpaidMicroUsd"=$8,"planMicroUsd"=$9,"planAllocations"=$10,"purchasedAllocations"=$11,"cacheReadTokens"=$12,"cacheWriteTokens"=$13,"platformMicroUsd"=$3,"settledAt"=now() WHERE id=$1`,
+      `UPDATE hosted_usage SET state='settled',"costMicroUsd"=$2,"freeMicroUsd"=$3,"purchasedMicroUsd"=$4,"inputTokens"=$5,"outputTokens"=$6,"generationId"=COALESCE($7,"generationId"),"unpaidMicroUsd"=$8,"planMicroUsd"=$9,"planAllocations"=$10,"purchasedAllocations"=$11,"cacheReadTokens"=$12,"cacheWriteTokens"=$13,"platformMicroUsd"=$14,"settledAt"=now() WHERE id=$1`,
       [
         id,
         cost,
@@ -648,6 +651,7 @@ export class HostedUsageStore {
         JSON.stringify(allocations),
         JSON.stringify(purchasedAllocations),
         ...cacheColumns,
+        platformFunded,
       ],
     )
   }
@@ -792,10 +796,15 @@ export class HostedUsageStore {
         )
       }
 
+      const oldPlatform = row.platformMicroUsd === null || row.platformMicroUsd === undefined ? null : Number(row.platformMicroUsd)
+      const oldUnauthorizedOverage = oldPlatform === null ? 0 : Math.max(0, oldPlatform - Number(row.freeMicroUsd ?? 0))
+      const unauthorizedOverageReduce = Math.min(unpaidReduce, oldUnauthorizedOverage)
+      const nextPlatform = oldPlatform === null ? null : free + (oldUnauthorizedOverage - unauthorizedOverageReduce)
+
       const nextState = targetCostMicroUsd === 0 ? 'failed' : 'settled'
       await tx.query(
         `UPDATE hosted_usage SET state=$2,"costMicroUsd"=$3,"freeMicroUsd"=$4,"purchasedMicroUsd"=$5,
-          "unpaidMicroUsd"=$6,"planMicroUsd"=$7,"planAllocations"=$8,"purchasedAllocations"=$9,"platformMicroUsd"=$4
+          "unpaidMicroUsd"=$6,"planMicroUsd"=$7,"planAllocations"=$8,"purchasedAllocations"=$9,"platformMicroUsd"=$10
          WHERE id=$1`,
         [
           id,
@@ -807,6 +816,7 @@ export class HostedUsageStore {
           plan,
           JSON.stringify(planAllocations),
           JSON.stringify(purchasedAllocations),
+          nextPlatform,
         ],
       )
       return { adjusted: true, refundedMicroUsd: oldCost - targetCostMicroUsd }
