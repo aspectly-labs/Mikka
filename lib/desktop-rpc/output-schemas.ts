@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { APP_ACCESS } from '@/lib/app-policy/apps'
+import { isComposioToolkitSlug, TOOLKIT_SLUG } from '@/lib/composio-accounts'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
@@ -511,6 +513,75 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const appPolicyOutput = z.union([
+  object({
+    apps: z.array(object({
+      app: z.string().regex(TOOLKIT_SLUG).refine(isComposioToolkitSlug),
+      access: z.enum(APP_ACCESS),
+    })),
+    canEdit: z.boolean(),
+    connectedUnavailable: z.literal(true).optional(),
+  }),
+  object({
+    error: z.enum(['authRequired', 'generic', 'validationGeneric', 'workspaceAccessDenied']),
+    params: z.undefined().optional(),
+  }),
+])
+
+const telegramIntegrationStatusOutput = object({
+  configured: z.boolean(),
+  botUsername: z.string().nullable(),
+  connected: z.boolean(),
+  telegramUserName: z.string().nullable(),
+  linkedAt: isoDateTime.nullable(),
+}).refine(value => value.connected || (value.telegramUserName === null && value.linkedAt === null))
+
+const linearIntegrationStateOutput = object({
+  workspaceId: z.null(),
+  enabled: z.literal(false),
+  configured: z.literal(false),
+  connected: z.literal(false),
+  organizationName: z.null(),
+  syncs: z.tuple([]),
+  errors: z.tuple([]),
+  inboundErrors: z.tuple([]),
+})
+
+const linearBoardSyncOutput = object({
+  synced: z.literal(false),
+})
+
+const composerSlackChannelsOutput = object({
+  connected: z.boolean(),
+  channels: z.array(object({
+    id: z.string().min(1),
+    name: z.string(),
+    private: z.boolean(),
+  })),
+}).refine(value => value.connected || value.channels.length === 0)
+
+const instructionPreviewLevel = z.enum(['workspace', 'environment', 'bot', 'personal', 'memory'])
+const instructionPreviewLayerOutput = object({
+  level: instructionPreviewLevel,
+  source: instructionPreviewLevel,
+  sourceId: z.string().nullable(),
+  content: z.string().min(1),
+  charCount: count,
+}).refine(value => value.level === value.source && value.charCount === [...value.content].length)
+const instructionPreviewOutput = z.union([
+  object({
+    workspaceId: uuid,
+    environmentId: uuid.nullable(),
+    botId: uuid.nullable(),
+    layers: z.array(instructionPreviewLayerOutput).max(5),
+    mergedPreview: z.string(),
+  }),
+  object({
+    error: z.enum(['authRequired', 'botNotFound', 'generic', 'projectEnvironmentUnavailable', 'validationGeneric', 'workspaceAccessDenied']),
+    params: z.undefined().optional(),
+  }),
+])
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -548,5 +619,11 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'app-policy.getAppPolicy': appPolicyOutput,
+  'linear-sync.getLinearBoardSync': linearBoardSyncOutput,
+  'linear-sync.getLinearIntegrationState': linearIntegrationStateOutput,
+  'settings.getInstructionPreview': instructionPreviewOutput,
+  'task-runs.listComposerSlackChannels': composerSlackChannelsOutput,
+  'telegram.getTelegramIntegrationStatus': telegramIntegrationStatusOutput,
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }
