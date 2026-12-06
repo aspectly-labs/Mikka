@@ -445,3 +445,130 @@ test('thread context usage output schemas reject additive, unpartitioned, or mal
   assert.equal(schema('agents.getThreadContextStats').safeParse({ usage: valid, extra: true }).success, false)
   assert.equal(schema('agents.getThreadContextStats').safeParse({}).success, false)
 })
+
+test('thread summary, name, instructions, and compact output fixtures pass frozen schemas', () => {
+  const usage = contextUsage({
+    prompt: '# Fix parser\n\nHost guidance rules',
+    task: '# Fix parser',
+    messages: ['Please check tabs'],
+    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
+    model: 'gpt-5.4',
+    composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4' },
+  })
+  const totals = {
+    credits: { microUsd: 2_000, unpricedReceipts: 1 },
+    included: {
+      microUsd: 500,
+      unpricedReceipts: 2,
+      bySource: {
+        subscription: { microUsd: 300, unpricedReceipts: 1 },
+        api_key: { microUsd: 200, unpricedReceipts: 1 },
+      },
+    },
+    covered: { microUsd: 100, receipts: 1 },
+    fundingUnknown: { microUsd: 0, receipts: 0 },
+  }
+  const e2bCompute = {
+    provider: 'e2b' as const,
+    pricingVersion: '2026-11-26',
+    size: 'medium' as const,
+    cpuCount: 2,
+    memoryMB: 8192,
+    hourlyMicroUsd: 120_000,
+  }
+  for (const summary of [
+    null,
+    {
+      cost: totals,
+      machine: { kind: 'cloud', size: 'standard-2', state: 'running', e2bCompute },
+      repository: 'https://github.com/acme/mikka',
+      branch: 'feat/parser',
+      context: { ...usage, windowTokens: 200_000 },
+    },
+    {
+      cost: null,
+      machine: { kind: 'laptop', size: null, state: 'online' },
+      repository: null,
+      branch: null,
+      context: { ...usage, windowTokens: null },
+    },
+    {
+      cost: null,
+      machine: null,
+      repository: null,
+      branch: null,
+      context: { ...usage, windowTokens: null },
+    },
+  ]) {
+    assert.equal(schema('agents.getThreadSummary').safeParse(summary).success, true)
+  }
+  assert.equal(schema('agents.getThreadName').safeParse('MIK-11 群聊建表').success, true)
+  assert.equal(schema('agents.getThreadName').safeParse(null).success, true)
+  assert.equal(schema('agents.getThreadInstructions').safeParse('# Full prompt').success, true)
+  assert.equal(schema('agents.getThreadInstructions').safeParse('').success, true)
+  assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false }).success, true)
+  assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: true }).success, true)
+})
+
+test('thread summary, name, instructions, and compact output schemas reject additive or malformed fields', () => {
+  const usage = contextUsage({ prompt: '# Task', task: '# Task', messages: [], chunks: [] })
+  const baseSummary = {
+    cost: {
+      credits: { microUsd: 0, unpricedReceipts: 0 },
+      included: {
+        microUsd: 0,
+        unpricedReceipts: 0,
+        bySource: {
+          subscription: { microUsd: 0, unpricedReceipts: 0 },
+          api_key: { microUsd: 0, unpricedReceipts: 0 },
+        },
+      },
+      covered: { microUsd: 0, receipts: 0 },
+      fundingUnknown: { microUsd: 0, receipts: 0 },
+    },
+    machine: { kind: 'cloud', size: 'standard-2', state: 'running' },
+    repository: 'https://github.com/acme/mikka',
+    branch: 'main',
+    context: { ...usage, windowTokens: 200_000 },
+  }
+  for (const invalid of [
+    { ...baseSummary, extra: true },
+    { ...baseSummary, cost: { ...baseSummary.cost, extra: true } },
+    {
+      ...baseSummary,
+      cost: {
+        ...baseSummary.cost,
+        included: {
+          ...baseSummary.cost.included,
+          microUsd: 99,
+        },
+      },
+    },
+    {
+      ...baseSummary,
+      machine: {
+        kind: 'laptop',
+        size: null,
+        state: 'online',
+        e2bCompute: {
+          provider: 'e2b',
+          pricingVersion: '2026-11-26',
+          size: 'medium',
+          cpuCount: 2,
+          memoryMB: 8192,
+          hourlyMicroUsd: 120_000,
+        },
+      },
+    },
+    { ...baseSummary, context: { ...usage, windowTokens: 0 } },
+    { ...baseSummary, context: { ...usage, windowTokens: -1 } },
+    { ...baseSummary, context: { ...usage, compactAtTokens: 10_000, windowTokens: 200_000 } },
+  ]) {
+    assert.equal(schema('agents.getThreadSummary').safeParse(invalid).success, false)
+  }
+  assert.equal(schema('agents.getThreadName').safeParse(42).success, false)
+  assert.equal(schema('agents.getThreadInstructions').safeParse(null).success, false)
+  assert.equal(schema('agents.compactThread').safeParse({ requested: false, runId: run, continued: false }).success, false)
+  assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
+  assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
+})
