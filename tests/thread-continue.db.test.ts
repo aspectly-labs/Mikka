@@ -1445,13 +1445,13 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(rows, [{ id: first.runId, status: 'queued', continuesRunId: original.runId }])
   })
 
-  await t.test('a fork from a message is a new thread of the task that replaces the source; only its owner forks', async () => {
+  await t.test('a fork from a message creates an independent sibling thread without stopping or replacing the source (#4073); only its owner forks', async () => {
     const { forkThread } = await import('../lib/thread-continue')
     const owner = await person()
     const source = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     await pool.query(`INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3),($4,$2,2,$5)`, [randomUUID(), source.runId,
       JSON.stringify({ type: 'text-delta', id: 'p1', delta: 'The skeleton is three bars.' }), randomUUID(), JSON.stringify({ type: 'text-delta', id: 'p2', delta: 'Rewrote it as the page shape.' })])
-    await end(source.runId, 'succeeded')
+    await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [source.runId])
     await observeFixtureAllowance(owner)
     const input = { runId: source.runId, itemId: 'text:p1', mode: 'full' as const, text: 'Try a CSS-only skeleton.', requestId: randomUUID() }
     const count = async () => (await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [owner.issueId])).rows[0].n
@@ -1473,7 +1473,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const fork = await forkThread(owner.id, owner.ws.id, input)
     assert.notEqual(fork.runId, source.runId)
     assert.equal(fork.threadId, fork.runId, 'the fork is its own thread')
-    assert.equal(fork.replacedThreadId, source.runId)
+    assert.equal(fork.replacedThreadId, null, 'true fork never replaces the source thread')
     const { rows: [run] } = await pool.query('SELECT status,"issueId","continuesRunId","parentRunId","threadRelation",prompt FROM agent_runs WHERE id=$1', [fork.runId])
     assert.deepEqual([run.status, run.issueId, run.continuesRunId, run.parentRunId, run.threadRelation], ['queued', owner.issueId, null, source.runId, 'fork'])
     assert.match(run.prompt, /## Forked thread/)
@@ -1482,12 +1482,20 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.match(run.prompt, /Try a CSS-only skeleton\./)
     const { rows: shown } = await pool.query('SELECT text,origin,"deliveredAt" FROM run_messages WHERE "runId"=$1', [fork.runId])
     assert.deepEqual(shown.map(row => [row.text, row.origin, row.deliveredAt !== null]), [['Try a CSS-only skeleton.', 'owner', true]], 'the instruction shows in the fork, already delivered')
-    const { rows: [replaced] } = await pool.query('SELECT "threadReplacedBy" FROM agent_runs WHERE id=$1', [source.runId])
-    assert.equal(replaced.threadReplacedBy, fork.runId)
+    const { rows: [sourceState] } = await pool.query('SELECT status,"stopRequestedAt","threadReplacedBy" FROM agent_runs WHERE id=$1', [source.runId])
+    assert.deepEqual([sourceState.status, sourceState.stopRequestedAt, sourceState.threadReplacedBy], ['running', null, null], 'source thread remains running and unreplaced after fork')
     assert.equal((await readRunChain(pool, owner.id, fork.runId))?.rootRunId, fork.runId)
-    // The source is history now: forking it again, or sending to it, is refused.
-    await assert.rejects(forkThread(owner.id, owner.ws.id, { ...input, requestId: randomUUID() }), { code: 'threadReplaced' })
-    await assert.rejects(sendThreadMessage(owner.id, source.runId, 'Again.'), { code: 'threadReplaced' })
+    // Replaying the exact same requestId is idempotent and inserts only one owner instruction row.
+    const replayed = await forkThread(owner.id, owner.ws.id, input)
+    assert.equal(replayed.runId, fork.runId)
+    const { rows: afterReplay } = await pool.query('SELECT text,origin FROM run_messages WHERE "runId"=$1', [fork.runId])
+    assert.equal(afterReplay.length, 1, 'requestId replay must not duplicate the fork instruction message')
+    // Source thread stays alive: sending to it or forking again with a new requestId succeeds.
+    const sentToSource = await sendThreadMessage(owner.id, source.runId, 'Keep going on the original thread.')
+    assert.equal(sentToSource.runId, source.runId)
+    const secondFork = await forkThread(owner.id, owner.ws.id, { ...input, requestId: randomUUID(), text: 'Try a second branch.' })
+    assert.notEqual(secondFork.runId, fork.runId)
+    assert.equal(secondFork.replacedThreadId, null)
   })
 
   await t.test('a send whose continuation is frozen on another owner\'s binding is refused before a run queues', async () => {
