@@ -87,7 +87,8 @@
     "./trace-context": "./src/trace-context.ts",
     "./tracing": "./src/tracing.ts",
     "./codex-startup": "./src/codex-startup.ts",
-    "./slash-commands": "./src/slash-commands.ts"
+    "./slash-commands": "./src/slash-commands.ts",
+    "./workspace-switcher": "./src/workspace-switcher.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",

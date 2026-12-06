@@ -17,7 +17,7 @@ Current known gaps are the unbounded Project list, Artifact version history, Env
 
 ## Canonical discovery and batching
 
-Workspace discovery is currently the authenticated REST surface `GET /api/workspace/switcher`, not an RPC action. Its success/error output, explicit `currentAccountId`, and compatibility ordering are frozen in `@mikka/protocol/workspace-switcher`; that direct schema source still is not the browser-safe generated SDK artifact required below.
+Workspace discovery is currently the authenticated REST surface `GET /api/workspace/switcher`, not an RPC action. Its producer success output is frozen by `@mikka/protocol/workspace-switcher` and validated fail-closed before wire encoding; error bodies are constructed through the same strict error schema. `currentAccountId` is the authenticated account identity. For hosted-consumer compatibility it is always `accounts[0].id`; additional device accounts follow in provider order. New consumers must branch on `currentAccountId`, not infer identity from array position. That protocol subpath is dependency-light schema source, but it is still not the browser SDK artifact: consumers may not treat direct source import as implementation authorization until the generated artifact/provenance/digest boundary exists.
 
 `desktop.readBatch` is client-visible transport infrastructure, not a domain read. Its outer item envelope is frozen. Output items are positional: exactly one output item is returned for each validated input call, in the same order, with no dropping or reordering. Each item result remains owned by the original action's output schema; consumers must not infer domain shape from the batch envelope itself.
 
