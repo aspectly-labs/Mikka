@@ -127,6 +127,8 @@ test('project resource and environment output fixtures pass frozen schemas', () 
   assert.equal(schema('environments.listEnvironments').safeParse(environments).success, true)
   const unicodeEnvironmentView = { ...environments, environments: [{ ...view, instructions: `${'x'.repeat(1999)}😀` }] }
   assert.equal(schema('environments.listEnvironments').safeParse(unicodeEnvironmentView).success, true, '2,000 Unicode code points remain valid even past 2,000 UTF-16 units')
+  const longRepositoryLabel = { ...environments, availableRepositories: [{ key: repositoryKey, label: `${'owner-'.repeat(30)}/${'repo-'.repeat(40)}` }] }
+  assert.equal(schema('environments.listEnvironments').safeParse(longRepositoryLabel).success, true, 'repository labels are not capped beyond the producer key contract')
 })
 
 test('project resource and environment output schemas reject additive or malformed fields', () => {

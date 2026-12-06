@@ -205,7 +205,7 @@ const environmentsOutput = object({
   projects: z.array(object({ id: uuid, name: z.string().min(1).max(200), revision: z.number().int().positive(), environmentId: uuid.nullable(), canEditProperties: z.boolean() })),
   canManage: z.boolean(),
   canCreatePersonal: z.boolean(),
-  availableRepositories: z.array(object({ key: projectRepositoryKey, label: z.string().min(1).max(200) })),
+  availableRepositories: z.array(object({ key: projectRepositoryKey, label: z.string().min(1) })),
   availableSecrets: z.array(object({
     id: uuid,
     name: z.string().min(1).max(255),
