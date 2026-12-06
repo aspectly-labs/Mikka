@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 const contracts = {
   project: {
@@ -55,7 +56,7 @@ export function checkAuditFile(type, file) {
   return auditViolations(type, audit)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const type = process.argv[2]
   const file = process.argv[3]
   if (!type || !file) {

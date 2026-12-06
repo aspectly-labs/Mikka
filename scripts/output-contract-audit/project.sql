@@ -27,12 +27,12 @@ shape as (
   from base
 ),
 member_rows as (
-  select b.id, value#>>'{}' as value
+  select b.id, value as raw, value#>>'{}' as value
   from base b cross join lateral jsonb_array_elements(case when jsonb_typeof(b.properties->'members') = 'array' then b.properties->'members' else '[]'::jsonb end)
 ),
 member_stats as (
   select
-    count(*) filter (where value is null or length(value) = 0 or length(value) > 255) as invalid_member_values,
+    count(*) filter (where jsonb_typeof(raw) <> 'string' or value is null or length(value) = 0 or length(value) > 255) as invalid_member_values,
     count(*) as member_values
   from member_rows
 ),
@@ -42,11 +42,11 @@ member_duplicates as (
   ) duplicates
 ),
 label_rows as (
-  select b.id, value#>>'{}' as value
+  select b.id, value as raw, value#>>'{}' as value
   from base b cross join lateral jsonb_array_elements(case when jsonb_typeof(b.properties->'labels') = 'array' then b.properties->'labels' else '[]'::jsonb end)
 ),
 label_stats as (
-  select count(*) filter (where value is null or length(value) = 0 or length(value) > 50) as invalid_label_values from label_rows
+  select count(*) filter (where jsonb_typeof(raw) <> 'string' or value is null or length(value) = 0 or length(value) > 50) as invalid_label_values from label_rows
 ),
 label_duplicates as (
   select count(*) as projects_with_duplicate_labels from (
@@ -54,11 +54,11 @@ label_duplicates as (
   ) duplicates
 ),
 dependency_rows as (
-  select b.id, value#>>'{}' as value
+  select b.id, value as raw, value#>>'{}' as value
   from base b cross join lateral jsonb_array_elements(case when jsonb_typeof(b.properties->'dependencyIds') = 'array' then b.properties->'dependencyIds' else '[]'::jsonb end)
 ),
 dependency_stats as (
-  select count(*) filter (where value !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') as invalid_dependency_ids from dependency_rows
+  select count(*) filter (where jsonb_typeof(raw) <> 'string' or value !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') as invalid_dependency_ids from dependency_rows
 ),
 dependency_duplicates as (
   select count(*) as projects_with_duplicate_dependencies from (
