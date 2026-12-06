@@ -55,7 +55,7 @@ import { rawCliShellAvailable, runPolicy } from "../permissions"
 import { toolOutputTail, type RunChunk } from "../chunks"
 import { DAEMON_VERSION } from "../paths"
 import { buildChildEnv } from "../env"
-import { taskExecutionEnv } from '../task-env'
+import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { mailboxToolResult } from '../run-mailbox'
 import { codexMailboxCatalogue, codexMailboxResumeVersion, recordCodexMailboxSession, verifyCodexMailboxResume } from './codex-mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"

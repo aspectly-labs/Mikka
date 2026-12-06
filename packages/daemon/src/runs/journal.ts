@@ -10,7 +10,7 @@ import type { RunSkillMount, RunExecution, RunRuntime } from "@mikka/protocol/ru
 
 import { readJson, writeJsonAtomic } from "../fs-util"
 import type { RunAssignment } from "../server-link"
-import { withoutTaskEnv } from "../task-env"
+import { withoutTaskEnv } from '@mikka/protocol/task-env'
 
 /**
  * 4e3: the task's user variables (secrets) and the run's model credential live
