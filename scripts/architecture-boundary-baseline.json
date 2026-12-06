@@ -1998,14 +1998,6 @@
       "count": 1
     },
     {
-      "file": "packages/daemon/test/subscription.test.ts",
-      "importer": "packages/daemon",
-      "target": "<root>",
-      "spec": "../../../tests/fixtures/subscription",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "packages/eve-cloudflare-world/src/node-queue.mjs",
       "importer": "packages/eve-cloudflare-world",
       "target": "<root>",
@@ -2026,14 +2018,6 @@
       "importer": "packages/eve-cloudflare-world",
       "target": "<root>",
       "spec": "../../../lib/eve/session-control-delivery.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "packages/protocol/src/subscription.test.ts",
-      "importer": "packages/protocol",
-      "target": "<root>",
-      "spec": "../../../tests/fixtures/subscription",
       "access": "relative",
       "count": 1
     },
