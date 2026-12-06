@@ -115,11 +115,21 @@ export async function accessibleProjects(reader: ProjectReader, tx: ProjectTrans
     .innerJoin(workspaces, eq(workspaces.id, projects.workspaceId))
     .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, projects.workspaceId))
     .where(and(projectMembership(reader, workspaceId), inArray(projects.id, ids)))
-  return rows.map(({ project, issueIds, memberIds }) => ({
-    ...project, workspaceId, createdBy: project.userId, issueIds, memberIds, canEditProperties: permissions.get(project.id) === true,
-    lead: project.leadUserId ?? '',
-    properties: { ...project.properties, members: memberIds },
-  }))
+  return rows.map(({ project, issueIds, memberIds }) => {
+    const stored = project.properties
+    return {
+      ...project, workspaceId, createdBy: project.userId, issueIds, memberIds, canEditProperties: permissions.get(project.id) === true,
+      lead: project.leadUserId ?? '',
+      properties: {
+        color: stored.color,
+        ...(stored.health === undefined ? {} : { health: stored.health }),
+        members: memberIds,
+        labels: stored.labels,
+        dependencyIds: stored.dependencyIds,
+        milestones: stored.milestones,
+      },
+    }
+  })
 }
 
 /** Display projection for tasks already authorized by their caller: the task's Project and its

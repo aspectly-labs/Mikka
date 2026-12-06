@@ -20,3 +20,10 @@ test('schemas cannot be attached to unregistered actions', () => {
   const wrong = outputs.replace('}\n', "  'ghost.action': schema,\n}\n")
   assert.ok(outputSchemaViolations(registry, wrong, baseline).some(v => v.includes('no registered RPC action')))
 })
+
+test('a frozen schema must be moved out of the legacy unfrozen ledger', () => {
+  const output = outputs.replace('}\n', "  'legacy.action': schema,\n}\n")
+  const violations = outputSchemaViolations(registry, output, baseline)
+  assert.ok(violations.some(v => v.includes('missing from the freeze ledger')))
+  assert.ok(violations.some(v => v.includes('both frozen and legacy-unfrozen')))
+})
