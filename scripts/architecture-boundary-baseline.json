@@ -1110,14 +1110,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/eve-runtime/test/package.test.mjs",
-      "importer": "cloudflare/eve-runtime",
-      "target": "<root>",
-      "spec": "../../../scripts/package-cf-eve-host.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/litellm/request.mjs",
       "importer": "cloudflare/litellm",
       "target": "<root>",
