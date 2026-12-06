@@ -61,6 +61,7 @@
     "./slash-commands",
     "./subagent",
     "./subscription",
+    "./suggestions-schedule",
     "./task-env",
     "./task-labels",
     "./task-mcp",

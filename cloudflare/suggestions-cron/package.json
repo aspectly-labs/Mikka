@@ -1,0 +1,8 @@
+{
+  "name": "@mikka/cloudflare-suggestions-cron",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mikka/protocol": "workspace:*"
+  }
+}
