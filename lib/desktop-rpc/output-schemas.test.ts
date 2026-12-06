@@ -139,6 +139,7 @@ test('thread machine output schemas reject additive malformed or non-contract va
     { ...machine, state: 'unknown' },
     { ...machine, lastSeenAt: 'not-a-date' },
     { ...machine, cloud: {} },
+    { ...machine, cloud: { sandboxId: 'sb', template: '', createdAt: stamp, endedAt: null } },
     { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, extra: true } },
     { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, compute: { provider: 'cloudflare', pricingVersion: 'x', size: 'medium', cpuCount: 2, memoryMB: 8192, hourlyMicroUsd: 1 } } },
     { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, compute: { provider: 'e2b', pricingVersion: 'x', size: 'medium', cpuCount: 1, memoryMB: 8192, hourlyMicroUsd: 230400 } } },
@@ -150,6 +151,9 @@ test('thread machine output schemas reject additive malformed or non-contract va
     { ...valid, current: 'standard-5' },
     { ...valid, options: [{ ...valid.options[0], extra: true }] },
     { ...valid, options: [{ ...valid.options[0], id: 'standard-4-16' }] },
+    { ...valid, options: [{ ...valid.options[0], vcpu: 99 }] },
+    { ...valid, options: [{ ...valid.options[0], ramGib: 999 }] },
+    { ...valid, options: [{ ...valid.options[0], hourlyUsd: 999 }] },
     { ...valid, options: [{ ...valid.options[0], hourlyUsd: 0 }] },
     { ...valid, options: Array.from({ length: 5 }, () => valid.options[0]) },
   ]) assert.equal(schema('agents.getThreadMachineOptions').safeParse(candidate).success, false)
