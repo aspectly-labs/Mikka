@@ -5,6 +5,7 @@ import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
+import { desktopActionSchemas } from './schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
 const workspace = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0002'
@@ -571,4 +572,94 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: false, runId: run, continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
+})
+
+test('wave 13 uploads, changed files, and thread folders fixtures pass frozen schemas and reject bounds violations', () => {
+  const validUpload = {
+    id: artifact,
+    runId: run,
+    name: 'screenshot.png',
+    mediaType: 'image/png',
+    size: 4096,
+    createdAt: stamp,
+  }
+  assert.equal(schema('agents.listThreadUploads').safeParse([validUpload]).success, true)
+  assert.equal(schema('agents.listThreadUploads').safeParse([{ ...validUpload, createdAt: new Date(stamp) }]).success, true)
+  assert.equal(schema('agents.listThreadUploads').safeParse(Array.from({ length: 200 }, () => validUpload)).success, true)
+  assert.equal(schema('agents.listThreadUploads').safeParse(null).success, true)
+  assert.equal(schema('agents.listThreadUploads').safeParse(Array.from({ length: 201 }, () => validUpload)).success, false)
+  assert.equal(schema('agents.listThreadUploads').safeParse([{ ...validUpload, extra: true }]).success, false)
+  assert.equal(schema('agents.listThreadUploads').safeParse([{ ...validUpload, size: -1 }]).success, false)
+
+  const validBotUpload = {
+    id: artifact,
+    name: 'spec.pdf',
+    mediaType: 'application/pdf',
+    size: 2048,
+    createdAt: stamp,
+  }
+  assert.equal(schema('task-runs.readBotChatUploads').safeParse([validBotUpload]).success, true)
+  assert.equal(schema('task-runs.readBotChatUploads').safeParse(Array.from({ length: 200 }, () => validBotUpload)).success, true)
+  assert.equal(schema('task-runs.readBotChatUploads').safeParse({ error: 'botNotFound' }).success, true)
+  assert.equal(schema('task-runs.readBotChatUploads').safeParse(Array.from({ length: 201 }, () => validBotUpload)).success, false)
+  assert.equal(schema('task-runs.readBotChatUploads').safeParse([{ ...validBotUpload, extra: true }]).success, false)
+  assert.equal(schema('task-runs.readBotChatUploads').safeParse({ error: 'runNotFound' }).success, false)
+
+  assert.equal(schema('agents.listThreadChangedFiles').safeParse([{ runId: run, path: 'src/app.ts', file: { status: 'modified' } }]).success, true)
+  assert.equal(schema('agents.listThreadChangedFiles').safeParse(null).success, true)
+  assert.equal(schema('agents.listThreadChangedFiles').safeParse([{ runId: 'bad', path: 'src/app.ts', file: null }]).success, false)
+  assert.equal(schema('agents.listThreadChangedFiles').safeParse([{ runId: run, path: '', file: null }]).success, false)
+  assert.equal(schema('agents.listThreadChangedFiles').safeParse([{ runId: run, path: 'src/app.ts', file: null, extra: true }]).success, false)
+
+  assert.equal(schema('task-runs.listThreadFolders').safeParse({ folders: ['Infra', 'Design'] }).success, true)
+  assert.equal(schema('task-runs.listThreadFolders').safeParse({ folders: [] }).success, true)
+  assert.equal(schema('task-runs.listThreadFolders').safeParse({ folders: [''] }).success, false)
+  assert.equal(schema('task-runs.listThreadFolders').safeParse({ folders: [], extra: true }).success, false)
+})
+
+test('wave 13 link preview single and batch fixtures pass frozen schemas and enforce batch bounds', () => {
+  const validPreview = {
+    url: 'https://example.com/docs',
+    host: 'example.com',
+    siteName: 'Example',
+    title: 'Docs',
+    description: 'Reference documentation',
+    image: 'https://example.com/og.png',
+    icon: 'https://example.com/favicon.ico',
+  }
+  assert.equal(schema('link-preview.getLinkPreview').safeParse(validPreview).success, true)
+  assert.equal(schema('link-preview.getLinkPreview').safeParse(null).success, true)
+  assert.equal(schema('link-preview.getLinkPreview').safeParse({ ...validPreview, extra: true }).success, false)
+  assert.equal(schema('link-preview.getLinkPreview').safeParse({ ...validPreview, host: '' }).success, false)
+
+  assert.equal(schema('link-preview.getLinkPreviews').safeParse({
+    'https://example.com/docs': validPreview,
+    'https://example.com/missing': null,
+  }).success, true)
+  assert.equal(schema('link-preview.getLinkPreviews').safeParse(
+    Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`https://example.com/${index}`, null])),
+  ).success, true)
+  assert.equal(schema('link-preview.getLinkPreviews').safeParse(
+    Object.fromEntries(Array.from({ length: 51 }, (_, index) => [`https://example.com/${index}`, null])),
+  ).success, false)
+})
+
+test('wave 13 Files/Uploads/LinkPreview RPC input schemas enforce strict arguments', () => {
+  assert.equal(desktopActionSchemas['agents.listThreadUploads'].safeParse([null, run]).success, true)
+  assert.equal(desktopActionSchemas['agents.listThreadUploads'].safeParse([issue, 'bad']).success, false)
+
+  assert.equal(desktopActionSchemas['task-runs.readBotChatUploads'].safeParse([bot]).success, true)
+  assert.equal(desktopActionSchemas['task-runs.readBotChatUploads'].safeParse(['bad']).success, false)
+
+  assert.equal(desktopActionSchemas['agents.listThreadChangedFiles'].safeParse([issue, run]).success, true)
+  assert.equal(desktopActionSchemas['agents.listThreadChangedFiles'].safeParse([issue, run, 'extra']).success, false)
+
+  assert.equal(desktopActionSchemas['task-runs.listThreadFolders'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['task-runs.listThreadFolders'].safeParse(['extra']).success, false)
+
+  assert.equal(desktopActionSchemas['link-preview.getLinkPreview'].safeParse(['https://example.com']).success, true)
+  assert.equal(desktopActionSchemas['link-preview.getLinkPreview'].safeParse(['ftp://example.com']).success, false)
+
+  assert.equal(desktopActionSchemas['link-preview.getLinkPreviews'].safeParse([['https://example.com']]).success, true)
+  assert.equal(desktopActionSchemas['link-preview.getLinkPreviews'].safeParse([Array.from({ length: 201 }, () => 'https://example.com')]).success, false)
 })

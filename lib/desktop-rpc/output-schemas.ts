@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
+import { LINK_PREVIEW_MAX_URL_LENGTH, LINK_PREVIEWS_PER_REQUEST } from '@/lib/link-preview-batch'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
 import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
@@ -511,6 +512,53 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const threadUploadsOutput = z.array(object({
+  id: uuid,
+  runId: uuid,
+  name: z.string(),
+  mediaType: z.string(),
+  size: count,
+  createdAt: z.union([isoDateTime, z.date()]),
+})).max(200).nullable()
+
+const botChatUploadsOutput = z.union([
+  z.array(object({
+    id: uuid,
+    name: z.string(),
+    mediaType: z.string(),
+    size: count,
+    createdAt: isoDateTime,
+  })).max(200),
+  object({
+    error: z.literal('botNotFound'),
+  }),
+])
+
+const threadChangedFilesListOutput = z.array(object({
+  runId: uuid,
+  path: z.string().min(1),
+  file: z.unknown(),
+})).nullable()
+
+const threadFoldersOutput = object({
+  folders: z.array(z.string().min(1)),
+})
+
+const linkPreviewOutput = object({
+  url: z.string().min(1),
+  host: z.string().min(1),
+  siteName: z.string().nullable(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  image: z.string().nullable(),
+  icon: z.string().nullable(),
+}).nullable()
+
+const linkPreviewsBatchOutput = z.record(
+  z.string().min(1).max(LINK_PREVIEW_MAX_URL_LENGTH),
+  linkPreviewOutput,
+).refine(value => Object.keys(value).length <= LINK_PREVIEWS_PER_REQUEST)
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -543,10 +591,16 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.getThreadSummary': threadSummaryOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
+  'agents.listThreadChangedFiles': threadChangedFilesListOutput,
+  'agents.listThreadUploads': threadUploadsOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'link-preview.getLinkPreview': linkPreviewOutput,
+  'link-preview.getLinkPreviews': linkPreviewsBatchOutput,
+  'task-runs.listThreadFolders': threadFoldersOutput,
+  'task-runs.readBotChatUploads': botChatUploadsOutput,
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }
