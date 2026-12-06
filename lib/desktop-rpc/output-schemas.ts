@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { ACTION_ERROR_CODES } from '@/lib/action-result'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
@@ -511,6 +512,64 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const genericActionFailureOutput = object({
+  error: z.enum(ACTION_ERROR_CODES),
+  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+  requestId: uuid.optional(),
+  confirmable: z.literal(true).optional(),
+})
+const actionResultOf = <T extends z.ZodType>(success: T) => z.union([success, genericActionFailureOutput])
+
+const workspaceGeneralOutput = actionResultOf(object({
+  id: uuid,
+  name: z.string(),
+  slug: z.string().nullable(),
+  icon: z.string().nullable(),
+  taskPrefix: z.string().nullable(),
+  canEdit: z.boolean(),
+  canTransfer: z.boolean(),
+  personal: z.boolean(),
+}).refine(value => (!value.personal || !value.canTransfer) && (value.canEdit || !value.canTransfer)))
+
+const workspaceDeletionImpactOutput = actionResultOf(object({
+  bots: count,
+  tasks: count,
+  teams: count,
+  purchasedPoints: count,
+}))
+
+const workspaceTransferTargetOutput = object({
+  userId: actorId,
+  name: z.string(),
+  email: z.string(),
+})
+const workspaceTransferTargetsOutput = actionResultOf(z.array(workspaceTransferTargetOutput))
+
+const archivedBotOutput = object({
+  id: uuid,
+  name: z.string(),
+  color: z.string(),
+  shape: z.string(),
+})
+const listArchivedBotsOutput = actionResultOf(object({
+  bots: z.array(archivedBotOutput),
+}))
+
+const teamLifecycleImpactOutput = actionResultOf(object({
+  teamId: uuid,
+  name: z.string(),
+  tasks: count,
+  projects: count,
+  runs: count,
+  pullRequests: count,
+  archivedAt: isoDateTime.nullable(),
+  canDelete: z.boolean(),
+  recovery: z.literal('restore_archive'),
+}).refine(value =>
+  !value.canDelete
+  || (value.tasks === 0 && value.projects === 0 && value.runs === 0 && value.pullRequests === 0),
+))
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -525,6 +584,12 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'desktop.accounts': z.array(object({ id: z.string().min(1).max(200), providerId: z.string().min(1).max(200) })).max(100),
   'desktop.bootstrap': desktopBootstrap,
   'workspace.switchWorkspace': workspaceSwitchResult,
+  'workspace-settings.getWorkspaceGeneral': workspaceGeneralOutput,
+  'workspace-settings.getWorkspaceDeletionImpact': workspaceDeletionImpactOutput,
+  'workspace-settings.getWorkspaceTransferTargets': workspaceTransferTargetsOutput,
+  'workspace-settings.listArchivedBots': listArchivedBotsOutput,
+  'teams.getTeamDeletionImpact': teamLifecycleImpactOutput,
+  'teams.getTeamLifecycleImpact': teamLifecycleImpactOutput,
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,
   'environments.listEnvironments': environmentsOutput,

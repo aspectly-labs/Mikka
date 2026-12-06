@@ -572,3 +572,114 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
+
+test('workspace settings and team lifecycle impact read outputs enforce action results and invariants', () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000020'
+  const botId = '00000000-0000-4000-8000-000000000021'
+  const teamId = '00000000-0000-4000-8000-000000000022'
+  const now = '2026-12-06T12:00:00.000Z'
+
+  assert.equal(schema('workspace-settings.getWorkspaceGeneral').safeParse({
+    id: workspaceId,
+    name: 'Acme',
+    slug: 'acme',
+    icon: null,
+    taskPrefix: 'ACM',
+    canEdit: true,
+    canTransfer: true,
+    personal: false,
+  }).success, true)
+  assert.equal(schema('workspace-settings.getWorkspaceGeneral').safeParse({
+    id: workspaceId,
+    name: 'Personal',
+    slug: null,
+    icon: null,
+    taskPrefix: null,
+    canEdit: true,
+    canTransfer: false,
+    personal: true,
+  }).success, true)
+  assert.equal(schema('workspace-settings.getWorkspaceGeneral').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+  for (const invalid of [
+    { id: workspaceId, name: 'Personal', slug: null, icon: null, taskPrefix: null, canEdit: true, canTransfer: true, personal: true },
+    { id: workspaceId, name: 'Acme', slug: 'acme', icon: null, taskPrefix: null, canEdit: false, canTransfer: true, personal: false },
+    { id: 'not-a-uuid', name: 'Acme', slug: 'acme', icon: null, taskPrefix: null, canEdit: false, canTransfer: false, personal: false },
+  ]) {
+    assert.equal(schema('workspace-settings.getWorkspaceGeneral').safeParse(invalid).success, false)
+  }
+
+  assert.equal(schema('workspace-settings.getWorkspaceDeletionImpact').safeParse({
+    bots: 2,
+    tasks: 14,
+    teams: 1,
+    purchasedPoints: 500,
+  }).success, true)
+  assert.equal(schema('workspace-settings.getWorkspaceDeletionImpact').safeParse({
+    bots: -1,
+    tasks: 0,
+    teams: 0,
+    purchasedPoints: 0,
+  }).success, false)
+
+  assert.equal(schema('workspace-settings.getWorkspaceTransferTargets').safeParse([
+    { userId: 'user_2', name: 'Alex', email: 'alex@example.com' },
+  ]).success, true)
+  assert.equal(schema('workspace-settings.getWorkspaceTransferTargets').safeParse([
+    { userId: '', name: 'Alex', email: 'alex@example.com' },
+  ]).success, false)
+
+  assert.equal(schema('workspace-settings.listArchivedBots').safeParse({
+    bots: [{ id: botId, name: 'Build Bot', color: '#2563eb', shape: 'circle' }],
+  }).success, true)
+  assert.equal(schema('workspace-settings.listArchivedBots').safeParse({
+    bots: [{ id: 'not-a-uuid', name: 'Build Bot', color: '#2563eb', shape: 'circle' }],
+  }).success, false)
+
+  for (const action of ['teams.getTeamDeletionImpact', 'teams.getTeamLifecycleImpact'] as const) {
+    assert.equal(schema(action).safeParse({
+      teamId,
+      name: 'Core',
+      tasks: 0,
+      projects: 0,
+      runs: 0,
+      pullRequests: 0,
+      archivedAt: null,
+      canDelete: true,
+      recovery: 'restore_archive',
+    }).success, true)
+    assert.equal(schema(action).safeParse({
+      teamId,
+      name: 'Core',
+      tasks: 3,
+      projects: 1,
+      runs: 2,
+      pullRequests: 1,
+      archivedAt: now,
+      canDelete: false,
+      recovery: 'restore_archive',
+    }).success, true)
+    assert.equal(schema(action).safeParse({ error: 'teamNotFound' }).success, true)
+    assert.equal(schema(action).safeParse({
+      teamId,
+      name: 'Core',
+      tasks: 1,
+      projects: 0,
+      runs: 0,
+      pullRequests: 0,
+      archivedAt: null,
+      canDelete: true,
+      recovery: 'restore_archive',
+    }).success, false)
+    assert.equal(schema(action).safeParse({
+      teamId,
+      name: 'Core',
+      tasks: 0,
+      projects: 0,
+      runs: 0,
+      pullRequests: 0,
+      archivedAt: null,
+      canDelete: true,
+      recovery: 'hard_delete',
+    }).success, false)
+  }
+})
