@@ -121,7 +121,7 @@ const threadChangesOutput = z.union([
   object({
     state: z.literal('ready'),
     changes: object({
-      files: z.array(threadChangedFile),
+      files: z.array(threadChangedFile).min(1),
       additions: count,
       deletions: count,
     }),
@@ -327,6 +327,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.getThreadChanges': threadChangesOutput,
+  'agents.getThreadTurnChanges': threadChangesOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),

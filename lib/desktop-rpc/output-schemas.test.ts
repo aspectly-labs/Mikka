@@ -103,6 +103,7 @@ Binary files a/image.png and b/image.png differ
 `)
   const output = { state: 'ready', changes: { ...parsed, files: parsed.files.map((file, index) => index === 0 ? { ...file, url: 'https://github.com/acme/mikka/pull/1/files#diff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } : file) } }
   assert.equal(schema('agents.getThreadChanges').safeParse(output).success, true)
+  assert.equal(schema('agents.getThreadTurnChanges').safeParse(output).success, true)
 })
 
 test('thread changes output schemas reject additive malformed or ambiguous fields', () => {
@@ -122,6 +123,9 @@ test('thread changes output schemas reject additive malformed or ambiguous field
     { state: 'ready', changes: { files: [{ ...file, blocks: [{ kind: 'line', line: { ...line, kind: 'unknown' } }] }], additions: 0, deletions: 0 } },
     { state: 'ready', changes: { files: [{ ...file, blocks: [{ kind: 'unchanged', count: 0 }] }], additions: 0, deletions: 0 } },
   ]) assert.equal(schema('agents.getThreadChanges').safeParse(candidate).success, false)
+  const emptyReady = { state: 'ready', changes: { files: [], additions: 0, deletions: 0 } }
+  assert.equal(schema('agents.getThreadChanges').safeParse(emptyReady).success, false)
+  assert.equal(schema('agents.getThreadTurnChanges').safeParse(emptyReady).success, false)
 })
 
 test('vertical bootstrap, workspace, project and artifact output fixtures pass frozen schemas', () => {

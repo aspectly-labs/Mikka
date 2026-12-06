@@ -1,7 +1,8 @@
 {
-  "unfrozenCount": 417,
+  "unfrozenCount": 416,
   "frozenActions": [
     "agents.getThreadChanges",
+    "agents.getThreadTurnChanges",
     "agents.stopRun",
     "artifacts.getArtifact",
     "artifacts.getArtifactText",
@@ -59,7 +60,6 @@
     "agents.getThreadName",
     "agents.getThreadReplyVersions",
     "agents.getThreadSummary",
-    "agents.getThreadTurnChanges",
     "agents.getThreadUploadDownloadUrl",
     "agents.listAgents",
     "agents.listDevices",
