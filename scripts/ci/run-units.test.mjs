@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { main } from './run-units.mjs'
+import { CORE_TASK_WEIGHTS, FFMPEG_REQUIRED_UNITS, main, needsFfmpeg, shardUnitNames } from './run-units.mjs'
 const env = { ...process.env, CI_UNITS:'["ci-core-6"]', FORCE_COLOR:'true' }
 test('task children retain plain numeric process output despite inherited Nx color settings', () => {
   const status = main('core',env,(_command,_args,options) => {
@@ -53,4 +53,36 @@ test('core and integration lanes ignore retired public Web UI and OpenUI tasks f
   assert.throws(() => main('core', { CI_UNITS: JSON.stringify(['ci-core-7', 'ci-unknown']) }), /invalidUnitSelection/)
   assert.throws(() => main('core', { CI_UNITS: '["ci-integration-2"]' }), /invalidUnitSelection/)
   assert.throws(() => main('integration', { CI_UNITS: '["ci-core-8"]' }), /invalidUnitSelection/)
+})
+
+test('core unit sharding is disjoint, exhaustive, weight-balanced, and gates FFmpeg only on the shard that needs it', () => {
+  const allCore = Object.keys(CORE_TASK_WEIGHTS).concat(['ci-core-2', 'ci-core-4', 'ci-core-5'])
+  const shards = ['1/3', '2/3', '3/3'].map(shard => shardUnitNames(allCore, shard, CORE_TASK_WEIGHTS))
+  const combined = shards.flat()
+  assert.equal(new Set(combined).size, allCore.length, 'core shards must not overlap')
+  assert.deepEqual([...combined].sort(), [...allCore].sort(), 'core shards must cover every selected task')
+  // Top 3 heaviest tasks must land on 3 distinct shards.
+  const heavy = ['ci-core-54', 'ci-core-20', 'ci-core-31']
+  assert.equal(new Set(heavy.map(task => shards.findIndex(shard => shard.includes(task)))).size, 3)
+
+  // Only the single shard containing ci-core-3 requires FFmpeg.
+  const ffmpegShards = ['1/3', '2/3', '3/3'].filter(shard => needsFfmpeg('core', { CI_UNITS: '["*"]', CI_UNIT_SHARD: shard }))
+  assert.equal(ffmpegShards.length, 1)
+  assert.equal(FFMPEG_REQUIRED_UNITS.has('ci-core-3'), true)
+  // A PR that does not select ci-core-3 needs FFmpeg on zero shards.
+  for (const shard of ['1/3', '2/3', '3/3']) {
+    assert.equal(needsFfmpeg('core', { CI_UNITS: '["ci-core-7"]', CI_UNIT_SHARD: shard }), false)
+  }
+
+  // Narrow PRs with fewer selected core tasks than shards succeed cleanly on empty shards without spawning Nx.
+  let spawned = 0
+  for (const shard of ['1/3', '2/3', '3/3']) {
+    const status = main('core', { CI_UNITS: '["ci-core-7"]', CI_UNIT_SHARD: shard }, () => { spawned++; return { status: 0 } })
+    assert.equal(status, 0)
+  }
+  assert.equal(spawned, 1)
+
+  for (const bad of ['0/3', '4/3', '1/0', 'abc', '1/3/2']) {
+    assert.throws(() => shardUnitNames(allCore, bad, CORE_TASK_WEIGHTS), /invalidUnitShard/)
+  }
 })
