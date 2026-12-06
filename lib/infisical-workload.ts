@@ -1,7 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { classifyUniversalAuthRejection, type UniversalAuthRejection } from './infisical-auth-diagnostics'
-import { currentSubscriptionWorkerTiming } from '../packages/daemon/src/subscription-worker-timing'
+import { currentSubscriptionWorkerTiming } from './subscription-worker-timing'
 
 export type InfisicalWorkloadFailure = { kind: 'http'; status: number } & UniversalAuthRejection
 

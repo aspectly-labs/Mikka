@@ -3,7 +3,7 @@ import type { SubscriptionModelCatalogue } from './subscription-service-tier'
 import type { Pool } from 'pg'
 import { quotaSnapshotSchema, type QuotaSnapshot } from '@mikka/protocol'
 import { subscriptionBindingSchema, type SubscriptionRoute, SubscriptionRefusal } from '@mikka/protocol/subscription'
-import type { CredentialScope } from '../packages/daemon/src/subscription-worker-client'
+import type { CredentialScope } from './subscription-worker-client'
 import { runMayUseCredentialSql } from './personal-policy'
 import { quotaDisplayKey } from './subscription-quota'
 

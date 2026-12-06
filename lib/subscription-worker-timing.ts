@@ -1,3 +1,4 @@
+import 'server-only'
 // Node-only numeric observation. Never retain a request, credential or identity.
 import { AsyncLocalStorage } from 'node:async_hooks'
 

@@ -5,7 +5,7 @@
  * it ended, how many input and output tokens it used and how many tools it was
  * offered. Logged for the platform route and for a person's subscription.
  */
-import type { SubscriptionCallTiming, SubscriptionStages, WorkerTransportTiming, WorkerServiceTier } from '../packages/daemon/src/subscription-worker-timing'
+import type { SubscriptionCallTiming, SubscriptionStages, WorkerTransportTiming, WorkerServiceTier } from './subscription-worker-timing'
 
 export type ModelRoute = 'hosted' | 'subscription'
 

@@ -1,3 +1,4 @@
+import 'server-only'
 import type { CredentialScope, WorkerConfiguration } from './subscription-worker-client'
 
 type ObjectValue = Record<string, unknown>

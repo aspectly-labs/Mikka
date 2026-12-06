@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { accessSnapshotReady } from '../src/subscription-access-ready'
+import { accessSnapshotReady } from './subscription-access-ready'
 
 const now = Date.UTC(2026, 10, 7)
 const scope = { ownerId: 'owner', workspaceId: 'workspace', connectionId: 'connection', provider: 'codex' as const }

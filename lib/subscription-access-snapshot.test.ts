@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { authorizedAccessName, subscriptionAccessSnapshot } from './subscription-access-snapshot'
-import { SubscriptionCallTiming, withSubscriptionTiming, withSubscriptionWorkerTiming } from '../packages/daemon/src/subscription-worker-timing'
+import { SubscriptionCallTiming, withSubscriptionTiming, withSubscriptionWorkerTiming } from './subscription-worker-timing'
 
 const name = 'mikka-byos-00000000-0000-4000-8000-000000000001'
 const config = { origin: 'https://vault.example', clientId: 'client', clientSecret: 'private', project: 'access-project', environment: 'dev', path: '/access', name }
