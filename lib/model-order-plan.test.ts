@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentsByOffer, defaultOrder, deviceModel, dispatchOrder, latestDefaultCandidates, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
+import { agentsByOffer, defaultOrderByAgent, deviceModel, dispatchOrder, entriesForAgent, latestDefaultCandidates, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
 
 // Model names here are fixtures standing for what a CLI or provider reported.
 const sub = (id: string, harness: OrderEntry['harness'], model: string, connectionId = `conn-${harness}`): StoredEntry => ({ id, harness, model, source: { kind: 'subscription', connectionId } })
@@ -39,8 +39,10 @@ const device = (id: string, over: Partial<PoolDevice> = {}): PoolDevice => ({
 })
 const usable = (): CredentialState => ({ usable: true })
 const first = sub('1', 'claude_code', 'reported-claude-top')
+const secondClaude = sub('2-claude', 'claude_code', 'reported-claude-next')
 const second = sub('2', 'codex', 'reported-codex-a')
 const keyed = key('3', 'claude_code', 'key-model')
+const paidCredits: OrderEntry = { id: '4-credits', harness: 'claude_code', model: 'anthropic/claude-opus', source: { kind: 'credits' } }
 
 test('an allowance check that failed keeps the subscription preference and does not silently charge a key', () => {
   const plan = planDispatch({ entries: [first, keyed], location: 'local', devices: [device('mac')], credential: entry => entry.id === first.id ? { usable: false, reason: 'checking' } : usable(), cloudReady: false })
@@ -54,15 +56,55 @@ test('the first allowed model that can run takes the run; the full provider mode
   assert.deepEqual([plan.kind, plan.kind === 'device' && plan.entry.id, plan.kind === 'device' && plan.model], ['device', '1', 'reported-claude-top'])
 })
 
-test('ordered fallback: quota used up, signed out, or no device moves to the next model, and says why each was skipped', () => {
+test('ordered same-Agent fallback: quota used up, signed out, or no device moves to the next model of the same Agent, and says why each was skipped', () => {
   const credential = (entry: OrderEntry): CredentialState => entry.id === '1' ? { usable: false, reason: 'quota', resetsAt: '2026-11-02T14:20:00Z' } : usable()
-  const plan = planDispatch({ entries: [first, second], location: 'local', devices: [device('mac')], credential, cloudReady: false })
-  assert.equal(plan.kind === 'device' && plan.entry.id, '2')
+  const plan = planDispatch({ entries: [first, secondClaude], location: 'local', devices: [device('mac')], credential, cloudReady: false })
+  assert.equal(plan.kind === 'device' && plan.entry.id, '2-claude')
   assert.deepEqual(plan.skipped.map(item => [item.entry.id, item.block.reason]), [['1', 'quota']])
-  const noClaude = planDispatch({ entries: [first, second], location: 'local', devices: [device('box', { harnesses: [{ harness: 'codex', installed: true, subscriptionBroker: true, models: ['reported-codex-a'] }] })], credential: usable, cloudReady: false })
-  assert.deepEqual([noClaude.kind === 'device' && noClaude.entry.id, noClaude.skipped.map(item => item.block.reason)], ['2', ['noDevice']])
-  const expired = planDispatch({ entries: [first, second], location: 'local', devices: [device('mac')], credential: entry => entry.id === '2' ? usable() : { usable: false, reason: 'expired' }, cloudReady: false })
-  assert.equal(expired.kind === 'device' && expired.entry.id, '2')
+  const noBroker = planDispatch({ entries: [first, keyed], location: 'local', devices: [device('box', { harnesses: [{ harness: 'claude_code', installed: true }] })], credential: usable, cloudReady: false })
+  assert.deepEqual([noBroker.kind === 'device' && noBroker.entry.id, noBroker.skipped.map(item => item.block.reason)], ['3', ['noDevice']])
+  const expired = planDispatch({ entries: [first, secondClaude], location: 'local', devices: [device('mac')], credential: entry => entry.id === '2-claude' ? usable() : { usable: false, reason: 'expired' }, cloudReady: false })
+  assert.equal(expired.kind === 'device' && expired.entry.id, '2-claude')
+})
+
+test('no cross-Agent fallback and no unauthorized paid credits fallback (decision 2026-11-17-1800, #4074)', () => {
+  const quotaOut = planDispatch({
+    entries: [first, second],
+    location: 'local',
+    devices: [device('mac')],
+    credential: entry => entry.id === first.id ? { usable: false, reason: 'quota' } : usable(),
+    cloudReady: false,
+  })
+  assert.deepEqual([quotaOut.kind, quotaOut.kind === 'none' && quotaOut.reason], ['none', 'unavailable'])
+  assert.deepEqual(quotaOut.skipped.map(item => [item.entry.id, item.block.reason]), [['1', 'quota']])
+
+  const noClaudeDevice = planDispatch({
+    entries: [first, second],
+    location: 'local',
+    devices: [device('box', { harnesses: [{ harness: 'codex', installed: true, subscriptionBroker: true, models: ['reported-codex-a'] }] })],
+    credential: usable,
+    cloudReady: false,
+  })
+  assert.deepEqual([noClaudeDevice.kind, noClaudeDevice.kind === 'none' && noClaudeDevice.reason], ['none', 'noDevice'])
+
+  const noUnauthorizedCredits = planDispatch({
+    entries: [first, paidCredits],
+    location: 'local',
+    devices: [device('mac')],
+    credential: entry => entry.id === first.id ? { usable: false, reason: 'quota' } : usable(),
+    cloudReady: false,
+  })
+  assert.deepEqual([noUnauthorizedCredits.kind, noUnauthorizedCredits.kind === 'none' && noUnauthorizedCredits.reason], ['none', 'unavailable'])
+
+  const explicitCredits = planDispatch({
+    entries: [first],
+    explicit: paidCredits,
+    location: 'local',
+    devices: [device('mac')],
+    credential: usable,
+    cloudReady: false,
+  })
+  assert.equal(explicitCredits.kind === 'device' && explicitCredits.entry.id, paidCredits.id)
 })
 
 test('本地 picks only among the devices that can run it, never one with 参与调度 off, offline, or unable to take a subscription run', () => {
@@ -133,16 +175,20 @@ test('本地 order: a server before a computer, then the fewest unfinished runs,
   assert.equal(pickDevice([]), undefined)
 })
 
-test('a model the person picked for the thread goes first, before the list', () => {
+test('explicit Agent/Model/Connection choice is preserved and never silently falls back to another Agent, model, or connection', () => {
   const plan = planDispatch({ entries: [first, second], explicit: second, location: 'local', devices: [device('mac')], credential: usable, cloudReady: false })
   assert.equal(plan.kind === 'device' && plan.entry.id, '2')
-  const fallsBack = planDispatch({ entries: [first, second], explicit: second, location: 'local', devices: [device('mac')], credential: entry => entry.id === '2' ? { usable: false, reason: 'quota' } : usable(), cloudReady: false })
-  assert.equal(fallsBack.kind === 'device' && fallsBack.entry.id, '1')
+  const refusedCrossAgent = planDispatch({ entries: [first, second], explicit: second, location: 'local', devices: [device('mac')], credential: entry => entry.id === '2' ? { usable: false, reason: 'quota' } : usable(), cloudReady: false })
+  assert.deepEqual([refusedCrossAgent.kind, refusedCrossAgent.kind === 'none' && refusedCrossAgent.reason], ['none', 'unavailable'])
+  const refusedConnectionSwap = planDispatch({ entries: [first, keyed], explicit: first, location: 'local', devices: [device('mac')], credential: entry => entry.id === first.id ? { usable: false, reason: 'quota' } : usable(), cloudReady: false })
+  assert.deepEqual([refusedConnectionSwap.kind, refusedConnectionSwap.kind === 'none' && refusedConnectionSwap.reason], ['none', 'unavailable'])
+  const mismatchedHarness = planDispatch({ entries: [first], harness: 'claude_code', explicit: second, location: 'local', devices: [device('mac')], credential: usable, cloudReady: false })
+  assert.deepEqual([mismatchedHarness.kind, mismatchedHarness.kind === 'none' && mismatchedHarness.reason], ['none', 'noModels'])
 })
 
-test('云端 runs the first usable model on the person\'s E2B machine', () => {
-  const plan = planDispatch({ entries: [first, second], location: 'cloud', devices: [], credential: entry => entry.id === '1' ? { usable: false, reason: 'paused' } : usable(), cloudReady: true, cloudModel: () => 'ready' })
-  assert.deepEqual([plan.kind, plan.kind === 'cloud' && plan.entry.id], ['cloud', '2'])
+test('云端 runs the first usable model of the Agent on the person\'s E2B machine', () => {
+  const plan = planDispatch({ entries: [first, secondClaude], location: 'cloud', devices: [], credential: entry => entry.id === '1' ? { usable: false, reason: 'paused' } : usable(), cloudReady: true, cloudModel: () => 'ready' })
+  assert.deepEqual([plan.kind, plan.kind === 'cloud' && plan.entry.id], ['cloud', '2-claude'])
 })
 
 test('nothing can run: the card names why', () => {
@@ -172,9 +218,9 @@ test('an untouched list: opus first, then the first Codex model reported, else t
     { harness: 'claude_code' as const, model: 'reported-deepseek-chat', name: 'reported-deepseek-chat', source: key('d') },
     { harness: 'claude_code' as const, model: 'reported-deepseek-reasoner', name: 'reported-deepseek-reasoner', source: key('d') },
   ]
-  const models = (items: Parameters<typeof defaultOrder>[0]) => defaultOrder(items).map(item => item.model)
+  const models = (items: Parameters<typeof defaultOrderByAgent>[0]) => defaultOrderByAgent(items).map(item => item.model)
   assert.deepEqual(models(chatgpt), ['reported-codex-top'], 'only ChatGPT: its Codex model, no tier word needed')
-  assert.deepEqual(models([...claude, ...chatgpt]), ['reported-opus-x', 'reported-codex-top'], 'Claude and ChatGPT: opus, then Codex')
+  assert.deepEqual(models([...claude, ...chatgpt]), ['reported-opus-x', 'reported-codex-top'], 'Claude and ChatGPT: each Agent keeps its own default')
   assert.deepEqual(models(deepseek), ['reported-deepseek-chat'], 'only a DeepSeek key: its first model')
   assert.deepEqual(models(claude), ['reported-opus-x'], 'no Codex: opus only')
   assert.deepEqual(models([...claude, ...deepseek]), ['reported-opus-x'], 'opus placed: other keys stay out')
@@ -185,13 +231,13 @@ test('an untouched list: opus first, then the first Codex model reported, else t
   // An OpenAI-compatible key reports Codex models too.
   assert.deepEqual(models([{ harness: 'codex' as const, model: 'key-codex', name: 'key-codex', source: key('o') }]), ['key-codex'])
   assert.deepEqual(models([]), [], 'nothing connected: nothing')
-  // A DeepSeek key serves both Agents: alone, its first model on Claude Code; beside ChatGPT, ChatGPT's Codex model still comes second.
+  // A DeepSeek key serves both Agents: alone, its first model on Claude Code; beside ChatGPT, ChatGPT's Codex model stays on Codex.
   const both = deepseek.flatMap(item => [item, { ...item, harness: 'codex' as const }])
-  assert.deepEqual(defaultOrder(both).map(item => [item.model, item.harness]), [['reported-deepseek-chat', 'claude_code']])
-  assert.deepEqual(defaultOrder([...claude, ...chatgpt, ...both]).map(item => [item.model, item.harness]), [['reported-opus-x', 'claude_code'], ['reported-codex-top', 'codex']])
+  assert.deepEqual(defaultOrderByAgent(both).map(item => [item.model, item.harness]), [['reported-deepseek-chat', 'claude_code']])
+  assert.deepEqual(defaultOrderByAgent([...claude, ...chatgpt, ...both]).map(item => [item.model, item.harness]), [['reported-opus-x', 'claude_code'], ['reported-codex-top', 'codex']])
   // 优先使用的 Agent Codex: the same DeepSeek model lands on Codex instead.
-  assert.deepEqual(defaultOrder(both, 'codex').map(item => [item.model, item.harness]), [['reported-deepseek-chat', 'codex']])
-  assert.deepEqual(defaultOrder([...claude, ...both], 'codex').map(item => [item.model, item.harness]), [['reported-opus-x', 'claude_code'], ['reported-deepseek-chat', 'codex']])
+  assert.deepEqual(defaultOrderByAgent(both, 'codex').map(item => [item.model, item.harness]), [['reported-deepseek-chat', 'codex']])
+  assert.deepEqual(defaultOrderByAgent([...claude, ...both], 'codex').map(item => [item.model, item.harness]), [['reported-opus-x', 'claude_code'], ['reported-deepseek-chat', 'codex']])
   // Which Agents run each model and credential; one-Agent credentials are untouched by the preference.
   assert.deepEqual(agentsByOffer(both).get(`reported-deepseek-chat\u0000d`), ['claude_code', 'codex'])
   assert.deepEqual(onPreferredAgent([...claude, ...both], 'codex').map(item => item.harness), ['claude_code', 'claude_code', 'codex', 'codex'])
@@ -204,10 +250,10 @@ test('云端: the cloud, then a server, then a computer; a place is tried only w
   assert.equal(where(planDispatch({ entries: [first], location: 'cloud', devices: [laptop, server], credential: usable, cloudReady: true, cloudModel: () => 'ready' })), 'cloud')
   assert.equal(where(planDispatch({ entries: [first], location: 'cloud', devices: [laptop, server], credential: usable, cloudReady: false })), 'box')
   assert.equal(where(planDispatch({ entries: [first], location: 'cloud', devices: [laptop, device('box', { server: true, online: false })], credential: usable, cloudReady: false })), 'mac')
-  // A computer always comes last: a later model on a server goes before an earlier one on a computer.
-  const codexServer = device('box', { server: true, harnesses: [{ harness: 'codex', installed: true, subscriptionBroker: true, models: ['reported-codex-a'] }] })
-  const later = planDispatch({ entries: [first, second], location: 'cloud', devices: [laptop, codexServer], credential: usable, cloudReady: false })
-  assert.deepEqual([where(later), later.kind === 'device' && later.entry.id, later.skipped.map(item => [item.entry.id, item.block.reason])], ['box', '2', [['1', 'noDevice']]])
+  // A computer always comes last: a later same-Agent model on a server goes before an earlier one on a computer.
+  const keyServer = device('box', { server: true, harnesses: [{ harness: 'claude_code', installed: true }] })
+  const later = planDispatch({ entries: [first, keyed], location: 'cloud', devices: [laptop, keyServer], credential: usable, cloudReady: false })
+  assert.deepEqual([where(later), later.kind === 'device' && later.entry.id, later.skipped.map(item => [item.entry.id, item.block.reason])], ['box', '3', [['1', 'noDevice']]])
 })
 
 test('本地: a server, then a computer, never the cloud', () => {
@@ -223,10 +269,10 @@ test('a run the person put in the cloud goes nowhere else', () => {
 })
 
 test('a model whose allowance check failed stops the search in every place, unless one before it can run', () => {
-  const checking = (entry: OrderEntry): CredentialState => entry.id === '2' ? { usable: false, reason: 'checking' } : usable()
-  const stops = planDispatch({ entries: [first, second, keyed], location: 'cloud', devices: [device('box', { server: true, harnesses: [] })], credential: checking, cloudReady: false })
+  const checking = (entry: OrderEntry): CredentialState => entry.id === secondClaude.id ? { usable: false, reason: 'checking' } : usable()
+  const stops = planDispatch({ entries: [first, secondClaude, keyed], location: 'cloud', devices: [device('box', { server: true, harnesses: [] })], credential: checking, cloudReady: false })
   assert.deepEqual([stops.kind, stops.kind === 'none' && stops.reason], ['none', 'checking'])
-  const runs = planDispatch({ entries: [first, second, keyed], location: 'cloud', devices: [device('mac')], credential: checking, cloudReady: false })
+  const runs = planDispatch({ entries: [first, secondClaude, keyed], location: 'cloud', devices: [device('mac')], credential: checking, cloudReady: false })
   assert.equal(runs.kind === 'device' && runs.entry.id, '1')
 })
 
@@ -236,12 +282,13 @@ test('a configured cloud without measured template models cannot take a subscrip
   assert.equal(plan.kind === 'none' && plan.reason, 'cloudModelsUnknown')
 })
 
-test('dispatch order: the 优先使用的 Agent\'s list first, then the other\'s, each keeping its own order (decision 2026-11-05-0400)', () => {
+test('entriesForAgent keeps only the chosen Agent without cross-Agent fallback; dispatchOrder remains display-only grouping', () => {
   const rows = [{ id: 'codex-a', harness: 'codex' as const }, { id: 'claude-x', harness: 'claude_code' as const }, { id: 'codex-b', harness: 'codex' as const }, { id: 'claude-y', harness: 'claude_code' as const }]
+  assert.deepEqual(entriesForAgent(rows, 'claude_code').map(row => row.id), ['claude-x', 'claude-y'])
+  assert.deepEqual(entriesForAgent(rows, 'codex').map(row => row.id), ['codex-a', 'codex-b'])
+  assert.deepEqual(entriesForAgent(rows.filter(row => row.harness === 'codex'), 'claude_code'), [])
   assert.deepEqual(dispatchOrder(rows, 'claude_code').map(row => row.id), ['claude-x', 'claude-y', 'codex-a', 'codex-b'])
   assert.deepEqual(dispatchOrder(rows, 'codex').map(row => row.id), ['codex-a', 'codex-b', 'claude-x', 'claude-y'])
-  // One Agent only, or nothing: unchanged; the input is never reordered in place.
-  assert.deepEqual(dispatchOrder(rows.filter(row => row.harness === 'codex'), 'claude_code').map(row => row.id), ['codex-a', 'codex-b'])
   assert.deepEqual(dispatchOrder([], 'codex'), [])
   assert.deepEqual(rows.map(row => row.id), ['codex-a', 'claude-x', 'codex-b', 'claude-y'])
 })
