@@ -3,8 +3,7 @@
 ## codeburn
 
 The subscription-quota readers under `packages/daemon/src/quota/`
-(`claude.ts`, `codex.ts`, `cursor.ts`, `files.ts`, and the usage-response
-parsing in `parse.ts`) are adapted from
+(`claude.ts`, `codex.ts`, `cursor.ts`, and `files.ts`) are adapted from
 [codeburn](https://github.com/getagentseal/codeburn), Copyright (c) 2026
 AgentSeal, licensed under the MIT License below.
 

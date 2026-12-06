@@ -15,8 +15,9 @@ import { describe, expect, it } from "vitest"
 
 import { sanitizeError } from "./files"
 import { readKeychainPassword } from "./files"
-import { decodeClaudeUsage, readClaudeQuota } from "./claude"
-import { decodeCodexUsage, isCodexTokenEndpoint, readCodexQuota } from "./codex"
+import { decodeClaudeUsage, decodeCodexUsage } from "@mikka/protocol/quota-decode"
+import { readClaudeQuota } from "./claude"
+import { isCodexTokenEndpoint, readCodexQuota } from "./codex"
 import {
   cursorDatabasePath,
   cursorSessionCookie,

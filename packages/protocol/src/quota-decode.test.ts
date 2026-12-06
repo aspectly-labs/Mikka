@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { readSubscriptionQuota } from '../src/subscription-quota'
+import { readSubscriptionQuota } from './quota-decode'
 
 for (const provider of ['codex','claude'] as const) {
  const body=()=>provider==='codex'?{credits:{has_credits:false,unlimited:false},rate_limit:{primary_window:{used_percent:20,limit_window_seconds:18000}}}:{extra_usage:{is_enabled:false},five_hour:{utilization:20}}

@@ -2,24 +2,14 @@
 // Credential location and payload fields are adapted from codeburn (MIT),
 // Copyright (c) 2026 AgentSeal. See packages/daemon/THIRD_PARTY_NOTICES.md.
 // This reader never refreshes or writes the credential.
-import type { QuotaSnapshot, QuotaVendor, QuotaWindow } from "@mikka/protocol"
+import type { QuotaSnapshot, QuotaVendor } from "@mikka/protocol"
+import { decodeClaudeUsage, type ClaudeCredentialMeta } from "@mikka/protocol/quota-decode"
 
 import type { KeychainOutcome } from "./files"
 import { sanitizeError } from "./files"
-import {
-  cleanText,
-  isoString,
-  parseJson,
-  percentPoints,
-  quotaGet,
-} from "./parse"
+import { parseJson, quotaGet } from "./parse"
 
 const ENDPOINT = "https://api.anthropic.com/api/oauth/usage"
-
-export interface ClaudeCredentialMeta {
-  subscriptionType?: string
-  rateLimitTier?: string
-}
 
 interface ClaudeCredential extends ClaudeCredentialMeta {
   accessToken: string
@@ -62,93 +52,6 @@ export function parseClaudeCredential(raw: string): ClaudeCredential | null {
         ? record.subscriptionType
         : undefined,
   }
-}
-
-export function claudePlanLabel(
-  credential: ClaudeCredentialMeta
-): string | null {
-  const subscriptionType = credential.subscriptionType?.toLowerCase() ?? ""
-  const tier = credential.rateLimitTier?.toLowerCase() ?? ""
-  const hasMax20 =
-    tier.includes("max_20x") ||
-    tier.includes("max20x") ||
-    tier.includes("max-20x")
-  const hasMax = tier.includes("max")
-  let label = "Subscription"
-  if (
-    subscriptionType === "team" ||
-    (subscriptionType === "" && tier.includes("team"))
-  ) {
-    label = hasMax ? "Team Premium" : "Team"
-  } else if (
-    subscriptionType === "enterprise" ||
-    (subscriptionType === "" && tier.includes("enterprise"))
-  ) {
-    label = hasMax ? "Enterprise Premium" : "Enterprise"
-  } else if (subscriptionType === "max" || hasMax) {
-    label = hasMax20 ? "Max 20x" : "Max 5x"
-  } else if (subscriptionType === "pro" || tier.includes("pro")) {
-    label = "Pro"
-  }
-  return cleanText(label)
-}
-
-function windowFrom(
-  kind: QuotaWindow["kind"],
-  value: unknown,
-  model?: string
-): QuotaWindow | null {
-  if (!value || typeof value !== "object") return null
-  const row = value as Record<string, unknown>
-  const used = percentPoints(row.utilization ?? row.percent)
-  if (used === null) return null
-  const name = model ? cleanText(model) : null
-  return {
-    kind,
-    used,
-    resetsAt: isoString(row.resets_at),
-    ...(name ? { model: name } : {}),
-  }
-}
-
-export function decodeClaudeUsage(
-  body: unknown,
-  credential: ClaudeCredentialMeta
-): { plan: string | null; windows: QuotaWindow[] } | null {
-  const data =
-    body && typeof body === "object" ? (body as Record<string, unknown>) : {}
-  const windows: QuotaWindow[] = []
-  const five = windowFrom("five_hour", data.five_hour)
-  const weekly = windowFrom("weekly", data.seven_day)
-  const opus = windowFrom("weekly", data.seven_day_opus, "Opus")
-  const sonnet = windowFrom("weekly", data.seven_day_sonnet, "Sonnet")
-  for (const row of [five, weekly, opus, sonnet]) {
-    if (row) windows.push(row)
-  }
-  const seen = new Set(
-    windows
-      .map((row) => row.model?.toLowerCase())
-      .filter((model) => model !== undefined)
-  )
-  if (Array.isArray(data.limits)) {
-    for (const item of data.limits) {
-      if (!item || typeof item !== "object") continue
-      const row = item as Record<string, unknown>
-      const scope = row.scope as
-        | { model?: { display_name?: unknown } }
-        | undefined
-      const display = scope?.model?.display_name
-      if (row.kind !== "weekly_scoped" || typeof display !== "string") continue
-      const name = cleanText(display)
-      if (!name || seen.has(name.toLowerCase())) continue
-      const window = windowFrom("weekly", row, name)
-      if (!window) continue
-      seen.add(name.toLowerCase())
-      windows.push(window)
-    }
-  }
-  if (windows.length === 0) return null
-  return { plan: claudePlanLabel(credential), windows }
 }
 
 function unknown(vendor: QuotaVendor, observedAt: string): QuotaSnapshot {
