@@ -99,19 +99,23 @@ export interface FactoryActivationDecision {
  * 4. If one or more triggers are present, activate `factory_on_demand` with only the
  *    required subsystems enabled.
  */
+function eveDirectDecision(bypassReason: FactoryBypassReason): FactoryActivationDecision {
+  return {
+    mode: 'eve_direct',
+    activateFactory: false,
+    triggers: [],
+    bypassReason,
+    enabledSubsystems: [],
+    injectFactoryPromptPolicy: false,
+    requiresFactoryRecovery: false,
+  }
+}
+
 export function evaluateFactoryActivation(
   input: FactoryActivationInput,
 ): FactoryActivationDecision {
   if (!input.switches.factoryRouting || !input.switches.factoryLifecycle) {
-    return {
-      mode: 'eve_direct',
-      activateFactory: false,
-      triggers: [],
-      bypassReason: 'factory_switches_disabled',
-      enabledSubsystems: [],
-      injectFactoryPromptPolicy: false,
-      requiresFactoryRecovery: false,
-    }
+    return eveDirectDecision('factory_switches_disabled')
   }
 
   const triggers: FactoryActivationTrigger[] = []
@@ -132,19 +136,11 @@ export function evaluateFactoryActivation(
   }
 
   if (triggers.length === 0) {
-    const bypassReason: FactoryBypassReason =
+    return eveDirectDecision(
       input.workKind === 'chat' || input.workKind === 'thread'
         ? 'ordinary_chat_or_thread'
-        : 'no_engineering_pipeline_requested'
-    return {
-      mode: 'eve_direct',
-      activateFactory: false,
-      triggers: [],
-      bypassReason,
-      enabledSubsystems: [],
-      injectFactoryPromptPolicy: false,
-      requiresFactoryRecovery: false,
-    }
+        : 'no_engineering_pipeline_requested',
+    )
   }
 
   const subsystems = new Set<FactorySubsystem>(['routing', 'lifecycle'])
