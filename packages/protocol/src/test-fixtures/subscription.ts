@@ -1,5 +1,5 @@
 // Synthetic metadata only. No token or real account is needed by BYOS tests.
-import { SUBSCRIPTION_ROUTES, type SubscriptionAccess, type SubscriptionRoute, type SubscriptionUse } from '@mikka/protocol/subscription'
+import { SUBSCRIPTION_ROUTES, type SubscriptionAccess, type SubscriptionRoute, type SubscriptionUse } from '../subscription'
 
 export const SUBSCRIPTION_TEST_NOW = Date.parse('2026-10-24T06:00:00Z')
 export function subscriptionFixture(route: SubscriptionRoute = 'codex_cli') {
