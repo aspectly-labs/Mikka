@@ -101,7 +101,6 @@ export const unifiedConnectionContractSchema = z.discriminatedUnion('scope', [
   personalConnectionContractSchema,
   workspaceConnectionContractSchema,
 ])
-type UnifiedConnectionContract = z.infer<typeof unifiedConnectionContractSchema>
 
 export interface CanonicalConnectionView {
   id: string
