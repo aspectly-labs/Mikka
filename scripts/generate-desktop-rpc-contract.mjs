@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { desktopActionOutputSchemas } from '../lib/desktop-rpc/output-schemas.ts'
@@ -153,17 +153,63 @@ function readBaseline(root) {
   return JSON.parse(readFileSync(join(root, BASELINE_PATH), 'utf8'))
 }
 
+function resolveLocalImport(root, fromFile, specifier) {
+  let candidateBase
+  if (specifier.startsWith('@/')) {
+    candidateBase = join(root, specifier.slice(2))
+  } else if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    candidateBase = join(dirname(join(root, fromFile)), specifier)
+  } else {
+    return null
+  }
+  const candidates = [
+    candidateBase,
+    `${candidateBase}.ts`,
+    `${candidateBase}.mts`,
+    `${candidateBase}.mjs`,
+    `${candidateBase}.js`,
+    join(candidateBase, 'index.ts'),
+    join(candidateBase, 'index.mjs'),
+  ]
+  for (const candidate of candidates) {
+    try {
+      if (statSync(candidate).isFile()) {
+        const rel = relative(root, candidate).replaceAll('\\', '/')
+        if (!rel.startsWith('..')) return rel
+      }
+    } catch {
+      // candidate does not exist
+    }
+  }
+  return null
+}
+
+export function collectTransitiveSourcePaths(root, entryPaths) {
+  const visited = new Set()
+  const queue = [...entryPaths]
+  const importPattern = /(?:^|\n)\s*(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g
+
+  while (queue.length > 0) {
+    const relPath = queue.shift()
+    if (!relPath || visited.has(relPath)) continue
+    visited.add(relPath)
+    if (!/\.(?:ts|mts|mjs|js)$/.test(relPath)) continue
+    const content = readFileSync(join(root, relPath), 'utf8')
+    for (const match of content.matchAll(importPattern)) {
+      const resolved = resolveLocalImport(root, relPath, match[1])
+      if (resolved && !visited.has(resolved)) queue.push(resolved)
+    }
+  }
+  return [...visited].sort(compareCodePoints)
+}
+
 export function sourceFileDigests(root, sourcePaths) {
+  const paths = collectTransitiveSourcePaths(root, Object.values(sourcePaths))
   return Object.fromEntries(
-    Object.entries(sourcePaths)
-      .sort(([a], [b]) => compareCodePoints(a, b))
-      .map(([key, relativePath]) => [
-        key,
-        {
-          path: relativePath,
-          sha256: sha256Text(readFileSync(join(root, relativePath))),
-        },
-      ]),
+    paths.map(relativePath => [
+      relativePath,
+      sha256Text(readFileSync(join(root, relativePath))),
+    ]),
   )
 }
 

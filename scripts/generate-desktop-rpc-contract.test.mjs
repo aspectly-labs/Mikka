@@ -105,7 +105,13 @@ test('producer .refine() and .superRefine() checks are recorded as x-mikka-produ
   )
 
   const digests = sourceFileDigests(root, generated.source)
-  for (const key of ['baseline', 'outputSchemas', 'wireCodec']) {
-    assert.match(digests[key].sha256, /^[0-9a-f]{64}$/)
+  for (const requiredPath of [
+    'lib/desktop-rpc/output-schemas.ts',
+    'lib/desktop-rpc/wire.ts',
+    'scripts/desktop-output-schema-baseline.json',
+    'lib/cloud-computer/machine-pricing.ts',
+    'lib/context-usage.ts',
+  ]) {
+    assert.match(digests[requiredPath], /^[0-9a-f]{64}$/, `${requiredPath} must be hashed in provenance`)
   }
 })
