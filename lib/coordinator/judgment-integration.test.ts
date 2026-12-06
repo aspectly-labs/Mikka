@@ -281,7 +281,7 @@ test('unverified pre-request failures persist a reason without assigning a tier'
  events=[{id:'unknown',kind:'run_finished',payload:{status:'failed'},tier:null}]
  await wake.wakeCoordinator('synthetic')
  assert.equal(events[0].tier,null);assert.equal(starts,0);assert.equal(requests.length,0)
- assert.deepEqual(failures,[{id:'unknown',reason:'litellm_not_configured'},{id:'unknown',reason:'litellm_not_configured'}])
+ assert.deepEqual(failures,[{id:'unknown',reason:'litellm_not_configured'}])
 })
 test('direct user delivery does not require a semantic classification or a new confirmation layer',async()=>{
  delete process.env.MIKKA_LITELLM_MASTER_KEY;events=[{id:'user',kind:'user_message',payload:{text:'authorized task'},tier:null}]
