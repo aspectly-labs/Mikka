@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { isSessionControlWake, withSessionControlDelivery } from './session-control-delivery.mjs'
+import { isSessionControlWake, withSessionControlDelivery } from './node-session-control-delivery.mjs'
 
 test('only the authorized native Session and hook wake in each concurrent request receive control delivery', async () => {
   const route = {method:'POST', path:'/eve/v1/session/:sessionId/cancel'}

@@ -16,7 +16,7 @@ import { validateEveChatAttachments } from './product-rpc'
 import { goalObjectiveSchema } from '@mikka/protocol/run'
 import { eveGoalBlocksPlan, recordEveGoalStart, recoverEveGoalStart } from './goal-store'
 import { eveGoalAuth, type EveGoalAuthority } from './goal-auth'
-import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
+import { deliverAuthorizedSessionControl } from '@mikka/protocol/node-session-control-delivery'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 
 import { parseLeadingSlashCommand, resolveSkillMentionsForHarness, structuredMentionsSchema } from '@mikka/protocol/slash-commands'

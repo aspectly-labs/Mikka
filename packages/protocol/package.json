@@ -18,6 +18,8 @@
     "./coding-workspace-git": "./src/coding-workspace-git.ts",
     "./task-secrets": "./src/task-secrets.ts",
     "./task-env": "./src/task-env.ts",
+    "./deployment-id": "./src/deployment-id.mjs",
+    "./node-session-control-delivery": "./src/node-session-control-delivery.mjs",
     "./task-workspace-storage": "./src/task-workspace-storage.mjs",
     "./claude-startup": "./src/claude-startup.ts",
     "./chat-attachments": "./src/chat-attachments.ts",
