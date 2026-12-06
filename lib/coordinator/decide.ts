@@ -161,7 +161,7 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
     if (store) await store.settle(callId,requestStarted ? null : 0)
     // No upstream text, credentials, image bytes or untrusted purpose in logs.
     console.error('Decision unavailable', { purpose: purpose.replace(/[^a-z0-9_-]/gi, '').slice(0, 80), ...safeErrorAttributes(error),
-      ...(error instanceof DecisionHttpError ? { status: error.status, message: error.message } : {}) })
+      ...(error instanceof DecisionHttpError ? { status: error.status } : {}) })
     return null
   }
   } catch (error) {

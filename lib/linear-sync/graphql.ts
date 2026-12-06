@@ -1,8 +1,8 @@
 import 'server-only'
 
 export class LinearApiError extends Error {
-  constructor(message: string, readonly retryable: boolean, readonly status?: number, readonly credentialRejected = false) {
-    super(message)
+  constructor(message: string, readonly retryable: boolean, readonly status?: number, readonly credentialRejected = false, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'LinearApiError'
   }
 }
@@ -29,14 +29,14 @@ export async function linearGraphQL<T>(accessToken: string, query: string, varia
       signal: AbortSignal.timeout(linearRequestTimeout.ms),
     })
   } catch (error) {
-    throw Object.assign(new LinearApiError('Linear could not be reached', true), { cause: error })
+    throw new LinearApiError('Linear could not be reached', true, undefined, false, { cause: error })
   }
 
   let result: { data?: T; errors?: { message?: string; extensions?: { code?: string } }[] }
   try {
     result = await response.json()
   } catch (error) {
-    throw Object.assign(new LinearApiError('Linear returned an invalid response', response.status >= 500, response.status), { cause: error })
+    throw new LinearApiError('Linear returned an invalid response', response.status >= 500, response.status, false, { cause: error })
   }
 
   const error = result.errors?.[0]

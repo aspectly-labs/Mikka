@@ -50,3 +50,14 @@ test('a lost decision response is uncertain and is never retried by the client',
   globalThis.fetch = async () => Response.json({ error: 'writeDenied' }, { status: 409 })
   await assert.rejects(decideApprovedWrite('send_slack_message', 'same-action', true), error => error instanceof ApprovedWriteClientError && !error.uncertain)
 })
+
+test('ApprovedWriteClientError preserves transport failures as non-enumerable cause', async () => {
+  const networkFailure = new TypeError('synthetic-fetch-reset')
+  globalThis.fetch = async () => { throw networkFailure }
+  await assert.rejects(
+    loadApprovedWriteAvailability(),
+    (error: unknown) => error instanceof ApprovedWriteClientError
+      && error.cause === networkFailure
+      && !Object.keys(error).includes('cause'),
+  )
+})

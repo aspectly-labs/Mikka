@@ -29,7 +29,7 @@ export async function postToken(form: URLSearchParams) {
       signal: AbortSignal.timeout(10_000),
     })
   } catch (error) {
-    throw Object.assign(new LinearApiError('Could not reach Linear OAuth', true), { cause: error })
+    throw new LinearApiError('Could not reach Linear OAuth', true, undefined, false, { cause: error })
   }
   if (!response.ok) {
     const reason = response.status === 400 ? await response.json().catch(() => null) : null

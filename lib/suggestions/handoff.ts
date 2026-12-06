@@ -49,7 +49,7 @@ export async function handoffSuggestionToCoordinator(
     })
   } catch (error) {
     if (error instanceof SubmissionConflictError) {
-      throw Object.assign(new ActionFailureError('submissionConflict'), { cause: error })
+      throw new ActionFailureError('submissionConflict', undefined, undefined, { cause: error })
     }
     throw error
   }

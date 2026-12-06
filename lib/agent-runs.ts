@@ -268,7 +268,7 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
   }
   const parsed = z.object({ issueId: z.uuid(), agentId: z.uuid(), repo: z.string().trim().min(1).max(4_000), note: z.string().trim().max(10_000).optional(), requestKey: dispatchRequestKey.optional(), model: z.string().trim().min(1).max(128).optional(), pinnedDeviceId: z.uuid().optional(), readOnly: z.boolean().optional(), apiKeyId: z.uuid().optional(), subscriptionBindingId: z.uuid().optional() }).refine(value => !(value.apiKeyId && value.subscriptionBindingId)).safeParse(input)
   if (!parsed.success) throw new ActionFailureError('runInvalid')
-  try { normalizeRepository(parsed.data.repo, { allowFile: daemonTestMode(runtimeEnv()) }) } catch (error) { throw Object.assign(new ActionFailureError('repoPathInvalid'), { cause: error }) }
+  try { normalizeRepository(parsed.data.repo, { allowFile: daemonTestMode(runtimeEnv()) }) } catch (error) { throw new ActionFailureError('repoPathInvalid', undefined, undefined, { cause: error }) }
   const issue = await issueForUser(userId, parsed.data.issueId, false, executor)
   if (!issue || issue.ownershipState !== 'bound' || !issue.workspaceId) throw new ActionFailureError('issueNotFound')
   // A task already owns its tenant. A bot-less dispatch and a continuation
@@ -314,7 +314,7 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
     // that scope now so health/recovery never consult another workspace later.
     const { freezeExecutionIdentity, ExecutionIdentityError } = await import('./execution-identity')
     agentDefinition.executionIdentity = await freezeExecutionIdentity(query, { userId, botId, deviceId: agent.deviceId, agentDefinition }, undefined, workspaceId)
-      .catch(error => { if (error instanceof ExecutionIdentityError) throw new ActionFailureError('executionAccountUnavailable'); throw error })
+      .catch(error => { if (error instanceof ExecutionIdentityError) throw new ActionFailureError('executionAccountUnavailable', undefined, undefined, { cause: error }); throw error })
   }
   return (await import('@/lib/run-admission-store')).acceptLocalRun({ id: runId, userId, botId, issueId: issue.id, agentId: agent.id, deviceId: agent.deviceId,
     deviceRepoId: repo.id, prompt, promptTaskLength, source: dispatch.source, origin: dispatch.origin, originRef: dispatch.originRef, definition: agentDefinition!, profileSourceRunId: input.threadRunId, refreshTaskEnvironment: input.refreshTaskEnvironment, factoryContext: internal?.factoryContext, ...(requestEventId ? { requestEventId } : {}), ...(parsed.data.requestKey ? { dispatch: { issueId: issue.id, agentId: agent.id, deviceRepoId: repo.id, note: parsed.data.note, requestKey: parsed.data.requestKey, ...(parsed.data.subscriptionBindingId ? { subscriptionBindingId: parsed.data.subscriptionBindingId } : {}) } } : {}), ...(internal ? { continuation: true, sourceRunId: internal.sourceRunId, frozenSourceRunId: internal.frozenSourceRunId } : {}), ...(input.delegation ? { delegation: input.delegation, continuation: true } : {}) }, internal?.client)
