@@ -219,7 +219,7 @@ export async function startDevelopment({ args = [], root = repository, log = con
   Object.assign(env, prepared.env)
   if (prepared.overlay.missingDependencies) installOverlay(join(root, env.MIKKA_UI_OVERLAY_DIR))
   const [{ build, createDevServer, createNitro, prepare }, { compileTracing }, { frontendConfig }] = await Promise.all([
-    import('nitro/builder'), import('./finalize-build.mjs'), import('../../frontend/vite.config.mjs'),
+    import('nitro/builder'), import('./finalize-build.mjs'), import('@mikka/frontend/vite-config'),
   ])
   const generate = () => execute(process.execPath, ['apps/api/scripts/generate-routes.mjs'], { cwd: root, maxBuffer: 1024 * 1024 })
   const { generateRoutes } = await import('./generate-routes.mjs')
