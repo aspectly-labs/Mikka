@@ -110,7 +110,7 @@ after(async () => {
 // network roundtrip below tests a different, trusted host boundary and must
 // not be presented as equivalent implementation of those original assertions.
 test('real HTTP claim carries policy, and its run gate creates no approvals (decision 2026-11-01-2335)', async () => {
-  const { HttpServerLink } = await import('../../packages/daemon/src/server-link-http')
+  const { HttpServerLink } = await import('@mikka/daemon/http-link')
   const link = new HttpServerLink(origin)
   Object.assign(link, { credential: 'synthetic' })
   const settings = async (cookie: string, payload: object) => fetch(`${origin}/api/agent-cli-policy`, { method:'POST', headers:{cookie,origin,'content-type':'application/json'}, body:JSON.stringify(payload) })
@@ -152,7 +152,7 @@ test('real HTTP claim carries policy, and its run gate creates no approvals (dec
 
 test('a policy stop persists a stop command; operations check locally and legacy HTTP checks retain safe diagnostics', async () => {
   assert.ok(claimed, 'the claim test above runs first')
-  const { HttpServerLink } = await import('../../packages/daemon/src/server-link-http')
+  const { HttpServerLink } = await import('@mikka/daemon/http-link')
   const sends: string[] = []
   const link = new HttpServerLink(origin, (async (input, init) => {
     sends.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname)
