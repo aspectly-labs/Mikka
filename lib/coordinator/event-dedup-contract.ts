@@ -264,7 +264,7 @@ function canonicalizeJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalizeJson)
   const record = value as Record<string, unknown>
   const sorted: Record<string, unknown> = {}
-  for (const key of Object.keys(record).sort()) {
+  for (const key of Object.keys(record).sort((a, b) => a.localeCompare(b))) {
     const entry = record[key]
     if (entry !== undefined) sorted[key] = canonicalizeJson(entry)
   }
