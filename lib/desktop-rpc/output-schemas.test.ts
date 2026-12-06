@@ -47,6 +47,7 @@ test('vertical bootstrap, workspace, project and artifact output fixtures pass f
   assert.equal(schema('desktop.bootstrap').safeParse(bootstrap).success, true)
   assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: true, data: { workspaceId: workspace } }).success, true)
   assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: false, error: 'denied', code: 'workspaceAccessDenied' }).success, true)
+  assert.equal(schema('desktop.readBatch').safeParse([{ ok: true, result: null }, { ok: false, status: 403, error: { code: 'workspaceAccessDenied' } }]).success, true)
 
   const project = {
     id: issue, workspaceId: workspace, userId: 'user_1', leadUserId: null, archivedAt: null, archivedBy: null,
@@ -80,6 +81,7 @@ test('vertical output schemas reject additive or missing fields before they beco
   assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: true, data: {} }).success, true)
   assert.equal(schema('desktop.bootstrap').safeParse({ extra: true }).success, false)
   assert.equal(schema('projects.listWorkspaceProjects').safeParse([{ id: owner, extra: true }]).success, false)
+  assert.equal(schema('desktop.readBatch').safeParse([{ ok: false, status: 403, error: { code: 'x', extra: true } }]).success, false)
   assert.equal(schema('artifacts.listArtifacts').safeParse([{ id: artifact, extra: true }]).success, false)
   assert.equal(schema('artifacts.getArtifact').safeParse({ id: artifact, extra: true }).success, false)
 })

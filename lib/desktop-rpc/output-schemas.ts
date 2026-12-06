@@ -122,6 +122,11 @@ const workspaceSwitchResult = z.union([
   object({ ok: z.literal(false), error: actionError, code: workspaceSwitchErrorCode }),
 ])
 
+const readBatchItem = z.union([
+  object({ ok: z.literal(true), result: z.unknown() }),
+  object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
+])
+
 /** Producer-owned output contracts for the vertical slices whose clients already
  * depend on a stable wire shape. Actions absent from this map are legacy unfrozen
  * outputs tracked by scripts/check-desktop-output-schemas.mjs; new RPC actions
@@ -139,4 +144,5 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }
