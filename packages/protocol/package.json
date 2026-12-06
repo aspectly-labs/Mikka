@@ -86,6 +86,7 @@
     "./coordinator": "./src/coordinator.ts",
     "./computer": "./src/computer.ts",
     "./subscription": "./src/subscription.ts",
+    "./suggestions-schedule": "./src/suggestions-schedule.mjs",
     "./repository": "./src/repository.ts",
     "./subagent": "./src/subagent.ts",
     "./trace-context": "./src/trace-context.ts",

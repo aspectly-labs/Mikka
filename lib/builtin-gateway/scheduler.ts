@@ -1,4 +1,4 @@
-import { QUARTER_HOUR, runSchedule } from '../../cloudflare/suggestions-cron/src/schedule.mjs'
+import { QUARTER_HOUR, runSchedule } from '@mikka/protocol/suggestions-schedule'
 import { isCloudEdition } from '../edition'
 import { runtimeEnv } from '@/lib/env/server'
 
