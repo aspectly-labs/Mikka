@@ -163,9 +163,6 @@ export function pickDevice<T extends { device: Pick<PoolDevice, 'id' | 'server' 
  */
 export type PlanPlaces = RunLocation | 'cloudOnly'
 
-/** Canonical 3-choice execution selection: Agent (`harness`), Model (`model`), and Connection (`source`). */
-export type AgentModelChoice = Pick<OrderEntry, 'harness' | 'model' | 'source'>
-
 /**
  * Returns only entries belonging to `harness`, preserving their order (decision 2026-11-17-1800).
  * Never appends another Agent's entries as a cross-Agent fallback.
