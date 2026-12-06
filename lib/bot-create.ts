@@ -5,6 +5,7 @@ import { db, pool, withDatabaseTransaction } from '@/lib/db'
 import { bots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
 import { ACCEPTED_BOT_SHAPES, DEFAULT_BOT_COLOR, isStoredBotColor } from '@/lib/bot-shapes'
 import { defaultBotEnvironment } from '@/lib/bot-environment'
+import { assertBotEnvironmentCreateBinding } from '@/lib/bot-environment-binding'
 import type { BotSettingsInput } from '@/lib/bot-settings'
 import { aliasConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { repositoryAvailable, workspaceBotDefaults } from '@/lib/workspace-admin/bots'
@@ -47,12 +48,21 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
   // A bot works only in a repository the workspace has installed; never trust the client's choice.
   if (repository && !(await repositoryAvailable(owner.workspaceId, repository))) throw new ActionFailureError('botDefaultRepositoryUnavailable')
   await assertBotSettings(pool, owner, settings)
+  // Standard Bots must bind rigidly to a non-null Environment; explicit null fails closed.
+  if (settings.environmentId === null) {
+    assertBotEnvironmentCreateBinding({ isCoordinator: false, explicitEnvironmentId: null, resolvedEnvironmentId: null })
+  }
   const actor = { userId: owner.ownerId, workspaceId: owner.workspaceId }
   const access_ = await import('@/lib/bot-access')
   const defaults = model === undefined || (!settings.environmentId && repository === undefined) ? await workspaceBotDefaults(owner.workspaceId) : null
   // Every new Bot has an Environment: the one picked, else the default (made now in a workspace with none).
-  const environmentId = settings.environmentId
+  const resolvedEnvironmentId = settings.environmentId
     ?? await defaultBotEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
+  const environmentId = assertBotEnvironmentCreateBinding({
+    isCoordinator: false,
+    explicitEnvironmentId: settings.environmentId,
+    resolvedEnvironmentId,
+  })
   const bot = { id: crypto.randomUUID(), ...look }
   // The Bot, its access and its followers commit together or not at all.
   await withTaskWorkspace(owner.ownerId, owner.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {

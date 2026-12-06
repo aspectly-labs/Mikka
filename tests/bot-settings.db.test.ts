@@ -244,4 +244,24 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.equal(again.bound + again.created, 0, 'a second deploy changes nothing')
     assert.equal((await pool.query(`select count(*)::int as n from workspace_environments where "workspaceId"=$1`, [fresh.id])).rows[0].n, 1)
   })
+
+  await t.test('rigid 1:1 Bot Environment binding and Coordinator environmentId = null guard (ADR 2026-12-06-1325)', async () => {
+    // Creating a standard Bot with explicit environmentId: null fails closed.
+    await rejects(createOwnedBot(me, { name: 'NullEnvBot', color: 'encre', shape: 'cercle', environmentId: null }), 'botEnvironmentUnavailable')
+
+    // Once bound to defaultEnv, a standard Bot cannot switch to apiEnv or detach to null,
+    // while idempotent re-save of defaultEnv succeeds.
+    const bound = await createOwnedBot(me, { name: 'RigidBot', color: 'encre', shape: 'cercle', environmentId: defaultEnv })
+    await rejects(updateOwnedBot(me, { botId: bound.id, environmentId: apiEnv }), 'botEnvironmentUnavailable')
+    await rejects(updateOwnedBot(me, { botId: bound.id, environmentId: null }), 'botEnvironmentUnavailable')
+    await updateOwnedBot(me, { botId: bound.id, environmentId: defaultEnv })
+    assert.equal((await row(bound.id)).environmentId, defaultEnv)
+
+    // Coordinator Bot must always keep environmentId = null.
+    const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
+    const coordBot = (await coordinatorBot(owner, ws.id)).botId
+    await rejects(updateOwnedBot(me, { botId: coordBot, environmentId: defaultEnv }), 'botEnvironmentUnavailable')
+    await updateOwnedBot(me, { botId: coordBot, environmentId: null })
+    assert.equal((await row(coordBot)).environmentId, null)
+  })
 })
