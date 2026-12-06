@@ -349,12 +349,16 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const { and, eq, isNull, sql } = await import('drizzle-orm')
   const { agentRuns, agents, users } = await import('../lib/db/schema')
   const { runBotName, runBotId } = await import('../lib/run-bot-name')
-  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff } = await import('../app/actions/agents')
+  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff, getThreadMachine, getThreadMachineOptions } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const threadChangesOutput = desktopActionOutputSchemas['agents.getThreadChanges']
   const threadTurnChangesOutput = desktopActionOutputSchemas['agents.getThreadTurnChanges']
+  const threadMachineOutput = desktopActionOutputSchemas['agents.getThreadMachine']
+  const threadMachineOptionsOutput = desktopActionOutputSchemas['agents.getThreadMachineOptions']
   assert.ok(threadChangesOutput)
   assert.ok(threadTurnChangesOutput)
+  assert.ok(threadMachineOutput)
+  assert.ok(threadMachineOptionsOutput)
   const validThreadChangesOutput = (value: unknown) => {
     assert.equal(threadChangesOutput.safeParse(value).success, true)
     assert.equal(threadTurnChangesOutput.safeParse(value).success, true)
@@ -452,6 +456,20 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await assert.rejects(changes(owner, null, 'not-a-uuid'), { code: 'runNotFound' })
       await assert.rejects(changes(owner, null, randomUUID()), { code: 'runNotFound' })
     })
+    await t.test('thread machine reads validate real owner output and owner-only boundaries', async () => {
+      await pool.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [linked, device])
+      const machine = await withActivitySession(owner, () => getThreadMachine(issue, linked), workspace)
+      await pool.query('UPDATE agent_runs SET "deviceId"=NULL WHERE id=$1', [linked])
+      assert.deepEqual(machine, { kind: 'laptop', state: 'offline', name: 'Thread identity device', platform: null, arch: null, hostname: null, lastSeenAt: null, cloud: null })
+      assert.equal(threadMachineOutput.safeParse(machine).success, true)
+      const options = await withActivitySession(owner, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace)
+      assert.equal(threadMachineOptionsOutput.safeParse(options).success, true)
+      assert.equal(options.current, 'standard-3')
+      assert.ok(options.options.length > 0)
+      await assert.rejects(withActivitySession(peer, () => getThreadMachine(issue, linked), workspace), { code: 'runNotFound' })
+      await assert.rejects(withActivitySession(peer, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace), { code: 'runNotFound' })
+    })
+
     await t.test('the changes result still returns valid checkpoints and rejects unreadable gzip', async () => {
       const patch = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-before\n+after\n'
       await pool.query('INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt") VALUES($1,$2,$3,$4,1,now())', [linked, owner, 'a'.repeat(40), gzipSync(patch)])
