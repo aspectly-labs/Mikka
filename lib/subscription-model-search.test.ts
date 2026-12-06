@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { subscriptionFixture } from '../tests/fixtures/subscription'
+import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
 import { readGatewayReceipt } from './model-gateway/usage'
 
 const source = 'https://example.com/source'

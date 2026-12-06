@@ -88,7 +88,8 @@
     "./tracing": "./src/tracing.ts",
     "./codex-startup": "./src/codex-startup.ts",
     "./slash-commands": "./src/slash-commands.ts",
-    "./workspace-switcher": "./src/workspace-switcher.ts"
+    "./workspace-switcher": "./src/workspace-switcher.ts",
+    "./test-fixtures/subscription": "./src/test-fixtures/subscription.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",
