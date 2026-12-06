@@ -7,7 +7,9 @@ commands_restrictions:
     conditions:
       - or:
           - sender-permission >= write
-          - sender = devin-ai-integration[bot]
+          - and:
+              - sender = devin-ai-integration[bot]
+              - author = devin-ai-integration[bot]
 
 merge_queue:
   max_parallel_checks: 2
