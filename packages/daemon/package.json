@@ -12,6 +12,7 @@
     ".": "./src/main.ts",
     "./cli": "./src/cli.ts",
     "./client": "./src/rpc/client.ts",
+    "./checkpoint": "./src/agents/checkpoint.ts",
     "./env": "./src/env.ts",
     "./paths": "./src/paths.ts",
     "./device-status": "./src/device-status.ts",

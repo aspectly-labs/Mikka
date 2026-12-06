@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
-import { MACHINE_SIZES, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
+import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
 import type { DesktopActionName } from './schemas'
@@ -158,6 +159,43 @@ const threadCommandsOutput = object({
   commands: z.array(availableCommandOutput).max(509),
   discovering: z.boolean(),
   terminalSlashCommands: z.array(z.string().max(160)).max(200),
+})
+
+const contextSegmentKey = z.enum(CONTEXT_SEGMENT_KEYS)
+const contextSegmentOutput = object({
+  key: contextSegmentKey,
+  tokens: z.number().int().positive(),
+})
+const contextComposerModelOutput = object({
+  selected: z.string().nullable(),
+  served: z.string().nullable(),
+}).refine(value => value.selected !== null || value.served !== null)
+const threadContextUsageOutput = object({
+  estimated: z.literal(true),
+  used: count,
+  segments: z.array(contextSegmentOutput).max(CONTEXT_SEGMENT_KEYS.length),
+  unmeasured: z.array(contextSegmentKey).max(CONTEXT_SEGMENT_KEYS.length),
+  promptUsed: count,
+  promptBudget: z.literal(PROMPT_BUDGET_TOKENS),
+  model: z.string().nullable(),
+  composerModel: contextComposerModelOutput.optional(),
+  compactAtTokens: z.null(),
+  windowTokens: z.null(),
+}).refine(value => {
+  const segmentKeys = new Set(value.segments.map(segment => segment.key))
+  const unmeasuredKeys = new Set(value.unmeasured)
+  if (segmentKeys.size !== value.segments.length || unmeasuredKeys.size !== value.unmeasured.length) return false
+  if (segmentKeys.size + unmeasuredKeys.size !== CONTEXT_SEGMENT_KEYS.length) return false
+  for (const key of segmentKeys) if (unmeasuredKeys.has(key)) return false
+  let total = 0
+  for (let i = 0; i < value.segments.length; i++) {
+    total += value.segments[i].tokens
+    if (i > 0 && value.segments[i - 1].tokens < value.segments[i].tokens) return false
+  }
+  return total === value.used
+})
+const threadContextStatsOutput = object({
+  usage: threadContextUsageOutput,
 })
 
 const threadDiffLine = z.union([
@@ -404,7 +442,7 @@ const threadMachineOutput = object({
   lastSeenAt: isoDateTime.nullable(),
   cloud: object({
     sandboxId: z.string().min(1).max(255),
-    template: z.string().max(500),
+    template: z.string().min(1).max(500),
     createdAt: isoDateTime,
     endedAt: isoDateTime.nullable(),
     compute: e2bComputeSpecOutput.optional(),
@@ -418,6 +456,10 @@ const threadMachineOptionsOutput = object({
     ramGib: z.number().positive().max(1024),
     hourlyUsd: z.number().positive().max(1000),
     isDefault: z.boolean(),
+  }).superRefine((option, context) => {
+    const catalogue = MACHINE_SIZES[option.id]
+    if (option.vcpu !== catalogue.vcpu || option.ramGib !== catalogue.gib || option.hourlyUsd !== machineHourlyUsd(option.id))
+      context.addIssue({ code: 'custom', path: ['vcpu'], message: 'cloud machine option/catalogue mismatch' })
   })).max(4),
 })
 
@@ -442,6 +484,8 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
+  'agents.getIssueThreadContext': threadContextUsageOutput,
+  'agents.getThreadContextStats': threadContextStatsOutput,
   'agents.getThreadCommands': threadCommandsOutput,
   'agents.getThreadMachine': threadMachineOutput,
   'agents.getThreadMachineOptions': threadMachineOptionsOutput,

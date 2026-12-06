@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
 import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
+import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
 
@@ -139,6 +140,7 @@ test('thread machine output schemas reject additive malformed or non-contract va
     { ...machine, state: 'unknown' },
     { ...machine, lastSeenAt: 'not-a-date' },
     { ...machine, cloud: {} },
+    { ...machine, cloud: { sandboxId: 'sb', template: '', createdAt: stamp, endedAt: null } },
     { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, extra: true } },
     { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, compute: { provider: 'cloudflare', pricingVersion: 'x', size: 'medium', cpuCount: 2, memoryMB: 8192, hourlyMicroUsd: 1 } } },
     { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, compute: { provider: 'e2b', pricingVersion: 'x', size: 'medium', cpuCount: 1, memoryMB: 8192, hourlyMicroUsd: 230400 } } },
@@ -150,6 +152,9 @@ test('thread machine output schemas reject additive malformed or non-contract va
     { ...valid, current: 'standard-5' },
     { ...valid, options: [{ ...valid.options[0], extra: true }] },
     { ...valid, options: [{ ...valid.options[0], id: 'standard-4-16' }] },
+    { ...valid, options: [{ ...valid.options[0], vcpu: 99 }] },
+    { ...valid, options: [{ ...valid.options[0], ramGib: 999 }] },
+    { ...valid, options: [{ ...valid.options[0], hourlyUsd: 999 }] },
     { ...valid, options: [{ ...valid.options[0], hourlyUsd: 0 }] },
     { ...valid, options: Array.from({ length: 5 }, () => valid.options[0]) },
   ]) assert.equal(schema('agents.getThreadMachineOptions').safeParse(candidate).success, false)
@@ -387,4 +392,56 @@ test('frozen output schemas prove wire values without normalization', () => {
   assert.ok(schemaNormalizationProblems(z.string().transform(value => value)).some(problem => problem.endsWith('pipe')))
   assert.ok(schemaNormalizationProblems(z.string().catch('x')).some(problem => problem.endsWith('catch')))
   assert.ok(schemaNormalizationProblems(z.strictObject({ nested: z.string().trim() })).some(problem => problem.includes('shape.nested')))
+})
+
+test('thread context usage output fixtures pass frozen schemas', () => {
+  const populated = contextUsage({
+    prompt: '# Fix parser\n\nHost guidance rules',
+    task: '# Fix parser',
+    messages: ['Please check tabs'],
+    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
+    model: 'gpt-5.4',
+    composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4-2026-01-01' },
+  })
+  const empty = contextUsage({ prompt: '', task: '', messages: [], chunks: [] })
+  const selectedOnly = { ...empty, composerModel: { selected: 'claude-sonnet-4-6', served: null } }
+  const servedOnly = { ...empty, composerModel: { selected: null, served: 'claude-sonnet-4-6' } }
+
+  for (const usage of [populated, empty, selectedOnly, servedOnly]) {
+    assert.equal(schema('agents.getIssueThreadContext').safeParse(usage).success, true)
+    assert.equal(schema('agents.getThreadContextStats').safeParse({ usage }).success, true)
+  }
+})
+
+test('thread context usage output schemas reject additive, unpartitioned, or malformed fields', () => {
+  const valid = contextUsage({
+    prompt: '# Fix parser\n\nHost guidance rules',
+    task: '# Fix parser',
+    messages: ['Please check tabs'],
+    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
+    model: 'gpt-5.4',
+    composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4' },
+  })
+  const invalidPayloads = [
+    { ...valid, extra: true },
+    { ...valid, estimated: false },
+    { ...valid, used: valid.used + 1 },
+    { ...valid, promptBudget: PROMPT_BUDGET_TOKENS + 1 },
+    { ...valid, compactAtTokens: 1000 },
+    { ...valid, windowTokens: 128_000 },
+    { ...valid, composerModel: { selected: null, served: null } },
+    { ...valid, composerModel: { selected: 'gpt-5.4', served: null, extra: true } },
+    { ...valid, segments: [...valid.segments].reverse() },
+    { ...valid, segments: [{ key: 'conversation', tokens: 0 }], unmeasured: CONTEXT_SEGMENT_KEYS.filter(key => key !== 'conversation'), used: 0 },
+    { ...valid, unmeasured: [...valid.unmeasured, valid.segments[0]!.key] },
+    { ...valid, unmeasured: valid.unmeasured.slice(1) },
+    { ...valid, unmeasured: [...valid.unmeasured.slice(0, -1), 'unknown'] },
+    { ...valid, segments: [{ ...valid.segments[0]!, extra: true }, ...valid.segments.slice(1)] },
+  ]
+  for (const payload of invalidPayloads) {
+    assert.equal(schema('agents.getIssueThreadContext').safeParse(payload).success, false)
+    assert.equal(schema('agents.getThreadContextStats').safeParse({ usage: payload }).success, false)
+  }
+  assert.equal(schema('agents.getThreadContextStats').safeParse({ usage: valid, extra: true }).success, false)
+  assert.equal(schema('agents.getThreadContextStats').safeParse({}).success, false)
 })
