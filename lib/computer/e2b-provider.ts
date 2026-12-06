@@ -12,7 +12,7 @@ import type { PoolClient } from 'pg'
 import { computerTemplate, sandboxKeyOwner, withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { bootstrapOfficialInstance, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from './official-runtime'
-import type { ProcessedCaptureVideo, RecordingStep } from '../../packages/daemon/src/agents/capture-video.mjs'
+import type { ProcessedCaptureVideo, RecordingStep } from '@mikka/daemon/capture-video'
 import { SANDBOX_VNC_PROBE_URL } from '@/lib/env/hosts'
 import { readEnv } from '@/lib/env/server'
 
