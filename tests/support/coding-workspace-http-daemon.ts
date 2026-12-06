@@ -262,8 +262,8 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     appPool = (await import('../../lib/db')).pool; workspacePool = (await import('../../lib/workspace-db')).workspacePool
     // The daemon has its own strict TypeScript program. Keep execution real
     // without compiling its CLI/adapters under Next's global ProcessEnv types.
-    const linkModule: Record<string, unknown> = await import(new URL('@mikka/daemon/http-link', import.meta.url).href)
-    const mainModule: Record<string, unknown> = await import(new URL('@mikka/daemon', import.meta.url).href)
+    const linkModule: Record<string, unknown> = await import('@mikka/daemon/http-link')
+    const mainModule: Record<string, unknown> = await import('@mikka/daemon')
     assert.equal(typeof linkModule.HttpServerLink, 'function')
     assert.equal(typeof mainModule.startDaemon, 'function')
     const link: unknown = Reflect.construct(linkModule.HttpServerLink as Function, [`${origin}/mikka`])

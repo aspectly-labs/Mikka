@@ -95,7 +95,7 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
   const { hashDeviceToken } = await import('../lib/device-link')
   const personal = await import('../lib/secrets/user-store')
   const shared = await import('../lib/secrets/store')
-  const linkModule = new URL('@mikka/daemon/http-link', import.meta.url).href
+  const linkModule = '@mikka/daemon/http-link'
   const journalModule = new URL('../packages/daemon/src/runs/journal.ts', import.meta.url).href
   const { HttpServerLink } = await import(linkModule) as { HttpServerLink: new (base: string, fetcher: typeof fetch, version: string) => LocalLink }
   const { RunJournal } = await import(journalModule) as { RunJournal: new (path: string) => { put(entry: JournalEntry): void; get(runId: string): JournalEntry | undefined } }
