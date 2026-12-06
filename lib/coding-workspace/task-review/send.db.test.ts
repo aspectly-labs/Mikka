@@ -16,8 +16,8 @@ import { CodingWorkspaceError, workspaceReadReceipt, type RunWorktreeIdentity, t
 import { checkpointReviewEvidence, reviewBatchReceipt, taskReviewNativeRef, WorkspaceReviewError, type DiffFilePatch, type DiffSnapshot,
   type ReviewBatchReceipt, type TaskNativeReviewSubmission, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
 import { takeCheckpoint } from '@mikka/daemon/checkpoint'
-import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
-import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
+import { readWorkspaceDiffReceipt } from '@mikka/daemon/coding-workspace-diff'
+import type { JournalEntry } from '@mikka/daemon/journal'
 import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../../tests/support/drop-test-database'
