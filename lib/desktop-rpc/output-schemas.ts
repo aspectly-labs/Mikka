@@ -160,6 +160,13 @@ const threadCommandsOutput = object({
   discovering: z.boolean(),
   terminalSlashCommands: z.array(z.string().max(160)).max(200),
 })
+// Personal skills are bounded at 100 before merge (`LIMIT 100`); the fixed bot
+// host catalogue can add at most 9 commands in the current producer implementation.
+const botCommandsOutput = object({
+  harness: z.literal('eve'),
+  commands: z.array(availableCommandOutput).max(109),
+  discovering: z.literal(false),
+})
 
 const contextSegmentKey = z.enum(CONTEXT_SEGMENT_KEYS)
 const contextSegmentOutput = object({
@@ -511,6 +518,47 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const coordinatorToolCallOutput = object({
+  input: z.string().optional(),
+  inputCut: z.literal(true).optional(),
+  output: z.string().optional(),
+  outputCut: z.literal(true).optional(),
+}).refine(value =>
+  (value.inputCut === undefined || value.input !== undefined)
+  && (value.outputCut === undefined || value.output !== undefined)).nullable()
+
+const coordinatorTurnVersionOutput = object({
+  person: z.string(),
+  reply: z.string(),
+  at: isoDateTime,
+})
+const coordinatorTurnVersionsOutput = z.record(z.string().min(1), z.array(coordinatorTurnVersionOutput))
+
+const threadReplyVersionOutput = object({
+  id: uuid,
+  anchorRunId: uuid,
+  anchorKey: z.string().min(1),
+  originalText: z.string(),
+  text: z.string(),
+  resultRunId: uuid.nullable(),
+  output: z.string().nullable(),
+  pullRequest: z.string().nullable(),
+  originalOutput: z.string().nullable(),
+  originalPullRequest: z.string().nullable(),
+})
+
+// Each of the 7 reference categories is producer-bounded at 8 items (7 * 8 = 56).
+const threadReferenceOutput = object({
+  kind: z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']),
+  id: z.string().min(1),
+  title: z.string(),
+  conversationKind: z.literal('chat').optional(),
+  detail: z.string().optional(),
+}).refine(value =>
+  (value.conversationKind === undefined || value.kind === 'thread')
+  && (value.detail === undefined || value.kind === 'device' || value.kind === 'subagent' || value.kind === 'plugin'))
+const threadReferencesOutput = z.array(threadReferenceOutput).max(56)
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -543,10 +591,16 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.getThreadSummary': threadSummaryOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
+  'agents.getThreadReplyVersions': z.array(threadReplyVersionOutput),
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'coordinator.coordinatorReasoning': z.string().nullable(),
+  'coordinator.coordinatorToolCall': coordinatorToolCallOutput,
+  'coordinator.coordinatorTurnVersions': coordinatorTurnVersionsOutput,
+  'coordinator.getBotCommands': botCommandsOutput,
+  'task-runs.findThreadReferences': threadReferencesOutput,
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }
