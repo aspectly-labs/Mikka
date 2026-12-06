@@ -152,35 +152,34 @@ export function requiresSafeStopOnArchive(activity: ThreadExecutionActivity): bo
   return ACTIVE_EXECUTION_STATES.has(activity)
 }
 
+type LifecycleAccessAction = 'archive' | 'unarchive'
+type LifecycleAccessError<Action extends LifecycleAccessAction> =
+  | `${Action}_thread_id_required`
+  | `${Action}_actor_required`
+  | `${Action}_cross_workspace_forbidden`
+  | `${Action}_permission_denied`
+
+function validateLifecycleAccess<Action extends LifecycleAccessAction>(
+  action: Action,
+  actor: ArchiveActor | undefined,
+  thread: ArchivableThreadSnapshot | undefined,
+): LifecycleAccessError<Action> | null {
+  if (!isNonEmptyId(thread?.id)) return `${action}_thread_id_required`
+  if (!isNonEmptyId(actor?.userId) || !isNonEmptyId(actor?.workspaceId)) return `${action}_actor_required`
+  if (actor.workspaceId !== thread.workspaceId) return `${action}_cross_workspace_forbidden`
+  if (!hasArchiveAuthority(actor, thread)) return `${action}_permission_denied`
+  return null
+}
+
 export function evaluateArchiveThreadRequest(input: ArchiveThreadRequest): ArchiveThreadDecision {
-  if (!isNonEmptyId(input.thread?.id)) return { ok: false, code: 'archive_thread_id_required' }
-  if (!isNonEmptyId(input.actor?.userId) || !isNonEmptyId(input.actor?.workspaceId)) {
-    return { ok: false, code: 'archive_actor_required' }
-  }
-  if (input.actor.workspaceId !== input.thread.workspaceId) {
-    return { ok: false, code: 'archive_cross_workspace_forbidden' }
-  }
-  if (!hasArchiveAuthority(input.actor, input.thread)) {
-    return { ok: false, code: 'archive_permission_denied' }
-  }
-  if (input.thread.kind === 'bot_home') {
-    return { ok: false, code: 'archive_bot_home_forbidden' }
-  }
-  if (input.thread.lifecycleState === 'deleted') {
-    return { ok: false, code: 'archive_thread_deleted' }
-  }
-  if (input.thread.lifecycleState === 'archived') {
-    return { ok: false, code: 'archive_already_archived' }
-  }
-  if (input.cascadeToTask) {
-    return { ok: false, code: 'archive_task_cascade_forbidden' }
-  }
-  if (input.deleteArtifacts) {
-    return { ok: false, code: 'archive_artifact_deletion_forbidden' }
-  }
-  if (input.purgeHistory) {
-    return { ok: false, code: 'archive_history_purge_forbidden' }
-  }
+  const accessError = validateLifecycleAccess('archive', input.actor, input.thread)
+  if (accessError) return { ok: false, code: accessError }
+  if (input.thread.kind === 'bot_home') return { ok: false, code: 'archive_bot_home_forbidden' }
+  if (input.thread.lifecycleState === 'deleted') return { ok: false, code: 'archive_thread_deleted' }
+  if (input.thread.lifecycleState === 'archived') return { ok: false, code: 'archive_already_archived' }
+  if (input.cascadeToTask) return { ok: false, code: 'archive_task_cascade_forbidden' }
+  if (input.deleteArtifacts) return { ok: false, code: 'archive_artifact_deletion_forbidden' }
+  if (input.purgeHistory) return { ok: false, code: 'archive_history_purge_forbidden' }
 
   return {
     ok: true,
@@ -199,28 +198,14 @@ export function evaluateArchiveThreadRequest(input: ArchiveThreadRequest): Archi
 }
 
 export function evaluateUnarchiveThreadRequest(input: UnarchiveThreadRequest): UnarchiveThreadDecision {
-  if (!isNonEmptyId(input.thread?.id)) return { ok: false, code: 'unarchive_thread_id_required' }
-  if (!isNonEmptyId(input.actor?.userId) || !isNonEmptyId(input.actor?.workspaceId)) {
-    return { ok: false, code: 'unarchive_actor_required' }
-  }
-  if (input.actor.workspaceId !== input.thread.workspaceId) {
-    return { ok: false, code: 'unarchive_cross_workspace_forbidden' }
-  }
-  if (!hasArchiveAuthority(input.actor, input.thread)) {
-    return { ok: false, code: 'unarchive_permission_denied' }
-  }
-  if (input.thread.lifecycleState === 'deleted') {
-    return { ok: false, code: 'unarchive_thread_deleted' }
-  }
-  if (input.thread.lifecycleState !== 'archived') {
-    return { ok: false, code: 'unarchive_not_archived' }
-  }
+  const accessError = validateLifecycleAccess('unarchive', input.actor, input.thread)
+  if (accessError) return { ok: false, code: accessError }
+  if (input.thread.lifecycleState === 'deleted') return { ok: false, code: 'unarchive_thread_deleted' }
+  if (input.thread.lifecycleState !== 'archived') return { ok: false, code: 'unarchive_not_archived' }
   if (input.requestedEnvironmentId !== undefined && input.requestedEnvironmentId !== input.thread.environmentId) {
     return { ok: false, code: 'unarchive_environment_mismatch' }
   }
-  if (input.autoResumeExecution) {
-    return { ok: false, code: 'unarchive_auto_resume_forbidden' }
-  }
+  if (input.autoResumeExecution) return { ok: false, code: 'unarchive_auto_resume_forbidden' }
 
   return {
     ok: true,
