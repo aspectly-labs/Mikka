@@ -33,7 +33,7 @@ async function measured<T>(work: () => Promise<T>) {
 test('an open thread\'s later reads leave its prompt and report in the database and show the same thread', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pool } = await import('../lib/db')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
-  const { getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats } = await import('../app/actions/agents')
+  const { getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats, getThreadInstructions, getThreadName } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const { mergeThreadChunks } = await import('../lib/issue-run-conversation')
   const owner = `thread-detail-${randomUUID()}`
@@ -94,6 +94,11 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       const threadContextStats = await as(() => getThreadContextStats({ issueId: issue, runId: run }))
       assert.deepEqual(threadContextStats.usage, threadContext)
       assert.equal(desktopActionOutputSchemas['agents.getThreadContextStats']!.safeParse(threadContextStats).success, true)
+      const threadInstructions = await as(() => getThreadInstructions(issue, run))
+      assert.equal(threadInstructions, prompt + instructions)
+      assert.equal(desktopActionOutputSchemas['agents.getThreadInstructions']!.safeParse(threadInstructions).success, true)
+      const threadName = await as(() => getThreadName(run))
+      assert.equal(desktopActionOutputSchemas['agents.getThreadName']!.safeParse(threadName).success, true)
       assert.ok(initial.historyPage?.before)
       assert.ok(initial.historyPage.latest)
       const history = [initial.chunks]
