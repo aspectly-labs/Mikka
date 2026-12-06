@@ -1,5 +1,5 @@
 // Synthetic metadata only. No token or real account is needed by BYOS tests.
-import { SUBSCRIPTION_ROUTES, type SubscriptionAccess, type SubscriptionRoute, type SubscriptionUse } from '../subscription'
+import { SUBSCRIPTION_ROUTES, subscriptionQuotaVendor, type SubscriptionAccess, type SubscriptionRoute, type SubscriptionUse } from '../subscription'
 
 export const SUBSCRIPTION_TEST_NOW = Date.parse('2026-10-24T06:00:00Z')
 export function subscriptionFixture(route: SubscriptionRoute = 'codex_cli') {
@@ -17,7 +17,7 @@ export function subscriptionFixture(route: SubscriptionRoute = 'codex_cli') {
       id: 'connection-a', ownerId: use.ownerId, workspaceId: use.workspaceId,
       provider: spec.provider, state: 'connected', revision: 1,
       quota: {
-        vendor: spec.provider === 'openai' ? 'codex' : 'claude_code', source: 'official',
+        vendor: subscriptionQuotaVendor(route), source: 'official',
         status: 'ok', plan: null, observedAt: new Date(SUBSCRIPTION_TEST_NOW).toISOString(),
         windows: [{ kind: 'five_hour', used: 0.2, resetsAt: null }],
       },
