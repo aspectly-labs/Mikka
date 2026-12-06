@@ -24,7 +24,7 @@ import { DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION, MIN_DAEMON_VERSION, type
 import type { RunCompletion } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import type { TaskSecretAccess } from '@mikka/protocol/task-secrets'
-import { taskExecutionEnv } from '../packages/daemon/src/task-env'
+import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { startTaskSecretBridge, type TaskSecretBridge } from '../packages/daemon/src/task-secret-bridge'
 import { executeEgressRequest, pinnedEgressRequestOptions, type EgressHttpTarget, type EgressUpstreamResponse } from '../lib/secrets/egress-http'
 import { taskSecretEgressResponse } from '../lib/secrets/egress-route'
