@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 406,
+  "unfrozenCount": 400,
   "frozenActions": [
     "agents.compactThread",
     "agents.getIssueThreadContext",
@@ -28,6 +28,12 @@
     "issues.getDispatchedTaskReceipt",
     "project-resources.listProjectResources",
     "projects.listWorkspaceProjects",
+    "teams.getTeamDeletionImpact",
+    "teams.getTeamLifecycleImpact",
+    "workspace-settings.getWorkspaceDeletionImpact",
+    "workspace-settings.getWorkspaceGeneral",
+    "workspace-settings.getWorkspaceTransferTargets",
+    "workspace-settings.listArchivedBots",
     "workspace.switchWorkspace"
   ],
   "unfrozenActions": [
@@ -392,9 +398,7 @@
     "teams.archiveTeam",
     "teams.changeTeamMember",
     "teams.deleteTeam",
-    "teams.getTeamDeletionImpact",
     "teams.getTeamLifecycleAudit",
-    "teams.getTeamLifecycleImpact",
     "teams.listTeamMembers",
     "teams.listTeams",
     "teams.loadTeamDirectory",
@@ -425,10 +429,6 @@
     "workspace-secrets.replaceSecret",
     "workspace-secrets.saveE2BKey",
     "workspace-settings.deleteWorkspace",
-    "workspace-settings.getWorkspaceDeletionImpact",
-    "workspace-settings.getWorkspaceGeneral",
-    "workspace-settings.getWorkspaceTransferTargets",
-    "workspace-settings.listArchivedBots",
     "workspace-settings.takeOverArchivedBot",
     "workspace-settings.transferWorkspace",
     "workspace-settings.updateWorkspace",
