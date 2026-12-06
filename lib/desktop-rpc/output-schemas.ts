@@ -170,18 +170,11 @@ const contextComposerModelOutput = object({
   selected: z.string().nullable(),
   served: z.string().nullable(),
 }).refine(value => value.selected !== null || value.served !== null)
-const threadContextUsageOutput = object({
-  estimated: z.literal(true),
-  used: count,
-  segments: z.array(contextSegmentOutput).max(CONTEXT_SEGMENT_KEYS.length),
-  unmeasured: z.array(contextSegmentKey).max(CONTEXT_SEGMENT_KEYS.length),
-  promptUsed: count,
-  promptBudget: z.literal(PROMPT_BUDGET_TOKENS),
-  model: z.string().nullable(),
-  composerModel: contextComposerModelOutput.optional(),
-  compactAtTokens: z.null(),
-  windowTokens: z.null(),
-}).refine(value => {
+const validContextUsagePartition = (value: {
+  used: number
+  segments: readonly { key: typeof CONTEXT_SEGMENT_KEYS[number]; tokens: number }[]
+  unmeasured: readonly typeof CONTEXT_SEGMENT_KEYS[number][]
+}) => {
   const segmentKeys = new Set(value.segments.map(segment => segment.key))
   const unmeasuredKeys = new Set(value.unmeasured)
   if (segmentKeys.size !== value.segments.length || unmeasuredKeys.size !== value.unmeasured.length) return false
@@ -193,7 +186,20 @@ const threadContextUsageOutput = object({
     if (i > 0 && value.segments[i - 1].tokens < value.segments[i].tokens) return false
   }
   return total === value.used
+}
+const threadContextUsageBase = object({
+  estimated: z.literal(true),
+  used: count,
+  segments: z.array(contextSegmentOutput).max(CONTEXT_SEGMENT_KEYS.length),
+  unmeasured: z.array(contextSegmentKey).max(CONTEXT_SEGMENT_KEYS.length),
+  promptUsed: count,
+  promptBudget: z.literal(PROMPT_BUDGET_TOKENS),
+  model: z.string().nullable(),
+  composerModel: contextComposerModelOutput.optional(),
+  compactAtTokens: z.null(),
+  windowTokens: z.null(),
 })
+const threadContextUsageOutput = threadContextUsageBase.refine(validContextUsagePartition)
 const threadContextStatsOutput = object({
   usage: threadContextUsageOutput,
 })
@@ -463,6 +469,48 @@ const threadMachineOptionsOutput = object({
   })).max(4),
 })
 
+const threadCostAmountOutput = object({
+  microUsd: count,
+  unpricedReceipts: count,
+})
+const threadFundingAmountOutput = object({
+  microUsd: count,
+  receipts: count,
+})
+const threadCostTotalsOutput = object({
+  credits: threadCostAmountOutput,
+  included: threadCostAmountOutput.extend({
+    bySource: object({
+      subscription: threadCostAmountOutput,
+      api_key: threadCostAmountOutput,
+    }),
+  }).refine(value =>
+    value.microUsd === value.bySource.subscription.microUsd + value.bySource.api_key.microUsd
+    && value.unpricedReceipts === value.bySource.subscription.unpricedReceipts + value.bySource.api_key.unpricedReceipts),
+  covered: threadFundingAmountOutput,
+  fundingUnknown: threadFundingAmountOutput,
+})
+const threadSummaryMachineOutput = object({
+  kind: z.enum(['cloud', 'laptop', 'server']),
+  size: z.string().nullable(),
+  state: z.enum(['online', 'offline', 'starting', 'running', 'paused', 'restore', 'ended', 'error']),
+  e2bCompute: e2bComputeSpecOutput.optional(),
+}).refine(value => value.e2bCompute === undefined || value.kind === 'cloud')
+const threadSummaryOutput = object({
+  cost: threadCostTotalsOutput.nullable(),
+  machine: threadSummaryMachineOutput.nullable(),
+  repository: z.string().nullable(),
+  branch: z.string().nullable(),
+  context: threadContextUsageBase.extend({
+    windowTokens: z.number().int().positive().nullable(),
+  }).refine(validContextUsagePartition),
+}).nullable()
+const compactThreadOutput = object({
+  requested: z.literal(true),
+  runId: uuid,
+  continued: z.boolean(),
+})
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -484,11 +532,15 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
+  'agents.compactThread': compactThreadOutput,
   'agents.getIssueThreadContext': threadContextUsageOutput,
   'agents.getThreadContextStats': threadContextStatsOutput,
   'agents.getThreadCommands': threadCommandsOutput,
+  'agents.getThreadInstructions': z.string(),
   'agents.getThreadMachine': threadMachineOutput,
   'agents.getThreadMachineOptions': threadMachineOptionsOutput,
+  'agents.getThreadName': z.string().nullable(),
+  'agents.getThreadSummary': threadSummaryOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
