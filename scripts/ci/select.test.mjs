@@ -198,6 +198,10 @@ test('selected DB suites remain a nonempty subset and dynamic shards are exhaust
   assert.equal(shardScripts(scripts,'1/1').length,2)
   assert.throws(()=>shardScripts(scripts,'3/3'))
 })
+test('full DB inventory scales to 6 balanced shards', async () => {
+  const full = await select(plan, [], { force: true })
+  assert.deepEqual(full.db_matrix, { shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] })
+})
 test('shared aliases and glob imports become graph edges rather than missed test inputs', () => {
   assert(Object.values(plan.graph.dependencies).some(edges=>edges.some(e=>e.target.startsWith('source:packages/protocol/'))))
 })
