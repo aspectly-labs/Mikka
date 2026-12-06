@@ -612,6 +612,9 @@ export class HostedUsageStore {
     }
     const purchased = Math.min(excess, maxOverage)
     const unauthorizedOverage = excess - purchased
+    if (unauthorizedOverage > 0 && !needsFreeBudget) {
+      await this.lockFreeBudget(tx)
+    }
     const allocatablePurchased = Math.min(purchased, Number(row.reservedPurchased) + available.purchased)
     const { allocations: purchasedAllocations } = await this.allocateBucketGrants(tx, row.workspaceId, 'purchased', allocatablePurchased, row.createdAt)
     const unpaid =

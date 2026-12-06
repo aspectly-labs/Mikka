@@ -218,6 +218,57 @@ test('unknown receipt settle and settleMeasuredMachine skip hosted-free-budget',
   assert.equal(hasDailyUnpaidScan(queries), false)
 })
 
+test('policy-denied overage debt acquires hosted-free-budget after workspace lock and FOR UPDATE', async () => {
+  const ws = 'abababab-0000-4000-8000-000000000007'
+  const createdAt = new Date('2026-12-06T00:00:00Z')
+  const { pool, queries } = createMockPool((sql) => {
+    if (sql.includes('SELECT "workspaceId", state FROM hosted_usage')) {
+      return { rows: [{ workspaceId: ws, state: 'pending' }] }
+    }
+    if (sql.includes('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE')) {
+      return {
+        rows: [{
+          id: 'call-overage-denied',
+          workspaceId: ws,
+          state: 'pending',
+          createdAt,
+          generationId: null,
+          reservedFree: 0,
+          reservedPurchased: 0,
+          reservedUnpaid: 0,
+        }],
+      }
+    }
+    if (sql.includes('WITH usage AS MATERIALIZED')) {
+      return { rows: [{ verified: true, free: 0, plan: 100_000, purchased: 100_000 }] }
+    }
+    if (sql.includes("g.bucket='plan'")) {
+      return { rows: [{ id: 'grant-plan-1', remaining: 100_000 }] }
+    }
+    if (sql.includes("to_regclass('workspace_billing')")) {
+      return { rows: [{ available: true }] }
+    }
+    if (sql.includes('FROM workspace_billing')) {
+      return {
+        rows: [{
+          billingModel: 'resource_v1',
+          billingExpiresAt: new Date(Date.now() + 86_400_000),
+          overageEnabled: false,
+          overageMonthlyCapPoints: null,
+        }],
+      }
+    }
+    return { rows: [] }
+  })
+  const store = new HostedUsageStore(pool)
+  await store.settle('call-overage-denied', 150_000, 10, 5)
+  assert.deepEqual(lockSequence(queries), [`hosted:${ws}`, 'hosted-free-budget'])
+  const wsLockIndex = queries.findIndex(q => q.params[0] === `hosted:${ws}`)
+  const forUpdateIndex = queries.findIndex(q => q.sql.includes('FOR UPDATE'))
+  const freeLockIndex = queries.findIndex(q => q.sql.includes('hosted-free-budget'))
+  assert.ok(wsLockIndex >= 0 && wsLockIndex < forUpdateIndex && forUpdateIndex < freeLockIndex)
+})
+
 test('budget-service locks per-workspace hosted key instead of global hosted-free-budget', () => {
   const source = readFileSync('lib/billing/budget-service.ts', 'utf8')
   assert.equal(source.includes('hosted-free-budget'), false)
