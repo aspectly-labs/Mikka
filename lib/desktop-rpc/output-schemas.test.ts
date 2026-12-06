@@ -90,6 +90,8 @@ test('thread reply output fixtures pass frozen success and typed refusal schemas
   }).success, true)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: undefined }).success, true)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadSubmissionOutcomeUnconfirmed' }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'agentHarnessMissing' }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'agentNoDevice' }).success, true)
 })
 
 test('thread reply output schemas reject additive fields, malformed commands and unknown errors', () => {

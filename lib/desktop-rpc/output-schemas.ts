@@ -91,6 +91,8 @@ const createTaskOnlyOutput = z.union([
 ])
 
 const sendIssueThreadReplyError = z.enum([
+  'agentHarnessMissing',
+  'agentNoDevice',
   'agentRepoMissing',
   'authRequired',
   'executionAccountUnavailable',
