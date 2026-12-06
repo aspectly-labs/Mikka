@@ -4024,6 +4024,13 @@
     "suite": "test:bot-threads-db",
     "behavior": "Reads the workspace's Environments from the installation's workspace database to bind a Bot and find the repository its work starts in."
   },
+  "lib/bots/environment-binding-guard.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Enforces rigid 1:1 Environment binding for standard Bots, null Environment for Coordinator, and forbids rebinding while active/running or once bound.",
+    "test": "lib/bots/environment-binding-guard.test.ts",
+    "suite": "test:lib-units"
+  },
   "lib/bot-access.ts": {
     "mode": "built-in",
     "environment": [],
