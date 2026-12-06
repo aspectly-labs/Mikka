@@ -17,6 +17,9 @@ export function outputSchemaViolations(registrySource, outputSource, baseline) {
   const actions = actionNames(registrySource)
   const frozen = outputSchemaNames(outputSource)
   const violations = []
+  for (const method of ['transform', 'default', 'trim', 'toLowerCase', 'toUpperCase']) {
+    if (outputSource.includes(`.${method}(`)) violations.push(`output schemas must not use .${method}(); validation proves the wire value and never normalizes it`)
+  }
   const actionSet = new Set(actions), frozenSet = new Set(frozen), required = new Set(baseline.frozenActions ?? [])
   const legacyUnfrozen = new Set(baseline.unfrozenActions ?? [])
   for (const name of frozen) if (!actionSet.has(name)) violations.push(`${name} has an output schema but no registered RPC action`)

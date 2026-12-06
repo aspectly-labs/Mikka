@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 421,
+  "unfrozenCount": 419,
   "frozenActions": [
     "agents.stopRun",
     "artifacts.getArtifact",
@@ -11,7 +11,9 @@
     "desktop.bootstrap",
     "desktop.readBatch",
     "desktop.session",
+    "environments.listEnvironments",
     "issues.getDispatchedTaskReceipt",
+    "project-resources.listProjectResources",
     "projects.listWorkspaceProjects",
     "workspace.switchWorkspace"
   ],
@@ -198,7 +200,6 @@
     "enabled-models.setModelEnabled",
     "environments.buildSnapshot",
     "environments.getSnapshot",
-    "environments.listEnvironments",
     "environments.listTaskEnvironments",
     "environments.setTaskEnvironment",
     "execution-settings.chooseBotModel",
@@ -305,7 +306,6 @@
     "preferences.updatePreferences",
     "project-resources.getEnvironmentInstructions",
     "project-resources.listDependencyRepositories",
-    "project-resources.listProjectResources",
     "project-resources.listProjectSetupVersions",
     "project-resources.replaceDependencyRepositories",
     "project-resources.rollbackProjectSetup",
