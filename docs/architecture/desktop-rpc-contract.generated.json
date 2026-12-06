@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 28,
-  "schemaDigest": "fc1da2872f9587ea09a10294175e06b98450c94f87bced87a434738f55b5b15f",
+  "frozenActionCount": 34,
+  "schemaDigest": "a94c6020dc57bc050e0edc08d48a7d873371b8f55724034c0170bc2726bace60",
   "actions": {
     "agents.compactThread": {
       "schemaDigest": "ed31b0451bb084dbd3eb94c85d36bca9ac667cdd96ca0927c6848c1f9ccb00cb",
@@ -2178,6 +2178,90 @@
         "type": "object"
       }
     },
+    "app-policy.getAppPolicy": {
+      "schemaDigest": "fa565bb6b9bf94694b7633fb1b638ee073f796af80b5765a5a808249c1d50557",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "apps": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "access": {
+                      "enum": [
+                        "allow",
+                        "deny"
+                      ],
+                      "type": "string"
+                    },
+                    "app": {
+                      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                      "type": "string",
+                      "x-mikka-producer-refinements": [
+                        {
+                          "digest": "58fa7a161499d79285ac073966ea149cb8df42bafcaf2917a175414df7fa6532"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "app",
+                    "access"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "canEdit": {
+                "type": "boolean"
+              },
+              "connectedUnavailable": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "apps",
+              "canEdit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
     "artifacts.getArtifact": {
       "schemaDigest": "ebd0720097c541aa72e463c4b4a35783fddd65eb278578e4021e272120238dc7",
       "outputSchema": {
@@ -4079,6 +4163,79 @@
         ]
       }
     },
+    "linear-sync.getLinearBoardSync": {
+      "schemaDigest": "f3c9a982e6e124c93e182fb25f0c4b5f21d8b8613618c91c12c826c044e7700d",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "synced": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "synced"
+        ],
+        "type": "object"
+      }
+    },
+    "linear-sync.getLinearIntegrationState": {
+      "schemaDigest": "56251afef6d2715d356c0d9941efd08b4ff4132af34ac7fa10868ca4f8f50ed0",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "const": false,
+            "type": "boolean"
+          },
+          "connected": {
+            "const": false,
+            "type": "boolean"
+          },
+          "enabled": {
+            "const": false,
+            "type": "boolean"
+          },
+          "errors": {
+            "items": false,
+            "maxItems": 0,
+            "prefixItems": [],
+            "type": "array"
+          },
+          "inboundErrors": {
+            "items": false,
+            "maxItems": 0,
+            "prefixItems": [],
+            "type": "array"
+          },
+          "organizationName": {
+            "type": "null"
+          },
+          "syncs": {
+            "items": false,
+            "maxItems": 0,
+            "prefixItems": [],
+            "type": "array"
+          },
+          "workspaceId": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "workspaceId",
+          "enabled",
+          "configured",
+          "connected",
+          "organizationName",
+          "syncs",
+          "errors",
+          "inboundErrors"
+        ],
+        "type": "object"
+      }
+    },
     "project-resources.listProjectResources": {
       "schemaDigest": "f3b8b8a461f70b5d5d6202f3091087fedae86550b2ccbad163b86b76c34ae572",
       "outputSchema": {
@@ -4845,6 +5002,246 @@
           "type": "object"
         },
         "type": "array"
+      }
+    },
+    "settings.getInstructionPreview": {
+      "schemaDigest": "8988339a9ef1b291ad7cb3abf12148baff7a3f94ec81e1fd7aa237b594707821",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "botId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "environmentId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "layers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "charCount": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "content": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "level": {
+                      "enum": [
+                        "workspace",
+                        "environment",
+                        "bot",
+                        "personal",
+                        "memory"
+                      ],
+                      "type": "string"
+                    },
+                    "source": {
+                      "enum": [
+                        "workspace",
+                        "environment",
+                        "bot",
+                        "personal",
+                        "memory"
+                      ],
+                      "type": "string"
+                    },
+                    "sourceId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "level",
+                    "source",
+                    "sourceId",
+                    "content",
+                    "charCount"
+                  ],
+                  "type": "object",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "2d988c18fe393050b0c8b580d226366280dc86d01e23d89cef08bfc589dd4218"
+                    }
+                  ]
+                },
+                "maxItems": 5,
+                "type": "array"
+              },
+              "mergedPreview": {
+                "type": "string"
+              },
+              "workspaceId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspaceId",
+              "environmentId",
+              "botId",
+              "layers",
+              "mergedPreview"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "botNotFound",
+                  "generic",
+                  "projectEnvironmentUnavailable",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "task-runs.listComposerSlackChannels": {
+      "schemaDigest": "fa6fdff99d805357827dcc9129c3417e1bcf6b720b9b7cf21b619d5eeade0547",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "channels": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "private": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "private"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "connected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "connected",
+          "channels"
+        ],
+        "type": "object",
+        "x-mikka-producer-refinements": [
+          {
+            "digest": "7b7d90783e6f81866c5f8c575ceb05af1805610b0cc350d2e89d0cdf5e0fbc78"
+          }
+        ]
+      }
+    },
+    "telegram.getTelegramIntegrationStatus": {
+      "schemaDigest": "f71891dd6a89829a52939c3edcffc11503683ee0879f6e8ac6213ac2e8be8aca",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "botUsername": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "linkedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "telegramUserName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "configured",
+          "botUsername",
+          "connected",
+          "telegramUserName",
+          "linkedAt"
+        ],
+        "type": "object",
+        "x-mikka-producer-refinements": [
+          {
+            "digest": "20538bae5d995cc4a203a881f5096358b9c77c89299d11308c6b0617d1769d6e"
+          }
+        ]
       }
     },
     "workspace.switchWorkspace": {

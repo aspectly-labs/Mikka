@@ -5,6 +5,7 @@ import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
+import { desktopActionSchemas } from './schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
 const workspace = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0002'
@@ -571,4 +572,144 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: false, runId: run, continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
+})
+
+test('wave 8 app policy and integration status fixtures pass frozen schemas and reject invariant violations', () => {
+  assert.equal(schema('app-policy.getAppPolicy').safeParse({
+    apps: [{ app: 'slack', access: 'allow' }, { app: 'notion', access: 'deny' }],
+    canEdit: true,
+  }).success, true)
+  assert.equal(schema('app-policy.getAppPolicy').safeParse({
+    apps: [],
+    canEdit: false,
+    connectedUnavailable: true,
+  }).success, true)
+  assert.equal(schema('app-policy.getAppPolicy').safeParse({ error: 'workspaceAccessDenied', params: undefined }).success, true)
+
+  for (const invalid of [
+    { apps: [{ app: 'INVALID_UPPER', access: 'allow' }], canEdit: true },
+    { apps: [{ app: 'slack', access: 'ask' }], canEdit: true },
+    { apps: [], canEdit: false, connectedUnavailable: false },
+    { apps: [], canEdit: false, extra: true },
+    { error: 'unknownFailure' },
+  ]) {
+    assert.equal(schema('app-policy.getAppPolicy').safeParse(invalid).success, false)
+  }
+
+  assert.equal(schema('telegram.getTelegramIntegrationStatus').safeParse({
+    configured: true,
+    botUsername: 'mikka_bot',
+    connected: true,
+    telegramUserName: 'alex',
+    linkedAt: stamp,
+  }).success, true)
+  assert.equal(schema('telegram.getTelegramIntegrationStatus').safeParse({
+    configured: false,
+    botUsername: null,
+    connected: false,
+    telegramUserName: null,
+    linkedAt: null,
+  }).success, true)
+
+  for (const invalid of [
+    { configured: true, botUsername: 'mikka_bot', connected: false, telegramUserName: 'alex', linkedAt: null },
+    { configured: true, botUsername: 'mikka_bot', connected: false, telegramUserName: null, linkedAt: stamp },
+    { configured: true, botUsername: 'mikka_bot', connected: true, telegramUserName: 'alex', linkedAt: '2026-12-06' },
+    { configured: true, botUsername: 'mikka_bot', connected: true, telegramUserName: 'alex', linkedAt: stamp, extra: true },
+  ]) {
+    assert.equal(schema('telegram.getTelegramIntegrationStatus').safeParse(invalid).success, false)
+  }
+
+  const validLinearState = {
+    workspaceId: null,
+    enabled: false,
+    configured: false,
+    connected: false,
+    organizationName: null,
+    syncs: [],
+    errors: [],
+    inboundErrors: [],
+  }
+  assert.equal(schema('linear-sync.getLinearIntegrationState').safeParse(validLinearState).success, true)
+  assert.equal(schema('linear-sync.getLinearIntegrationState').safeParse({ ...validLinearState, enabled: true }).success, false)
+  assert.equal(schema('linear-sync.getLinearIntegrationState').safeParse({ ...validLinearState, syncs: ['x'] }).success, false)
+  assert.equal(schema('linear-sync.getLinearIntegrationState').safeParse({ ...validLinearState, extra: true }).success, false)
+
+  assert.equal(schema('linear-sync.getLinearBoardSync').safeParse({ synced: false }).success, true)
+  assert.equal(schema('linear-sync.getLinearBoardSync').safeParse({ synced: true }).success, false)
+  assert.equal(schema('linear-sync.getLinearBoardSync').safeParse({ synced: false, extra: true }).success, false)
+})
+
+test('wave 8 Slack channels and instruction preview fixtures pass frozen schemas and reject malformed payloads', () => {
+  assert.equal(schema('task-runs.listComposerSlackChannels').safeParse({
+    connected: true,
+    channels: [{ id: 'C12345', name: 'engineering', private: false }],
+  }).success, true)
+  assert.equal(schema('task-runs.listComposerSlackChannels').safeParse({
+    connected: false,
+    channels: [],
+  }).success, true)
+
+  for (const invalid of [
+    { connected: false, channels: [{ id: 'C12345', name: 'engineering', private: false }] },
+    { connected: true, channels: [{ id: '', name: 'engineering', private: false }] },
+    { connected: true, channels: [], extra: true },
+  ]) {
+    assert.equal(schema('task-runs.listComposerSlackChannels').safeParse(invalid).success, false)
+  }
+
+  const validPreview = {
+    workspaceId: workspace,
+    environmentId: capture,
+    botId: bot,
+    layers: [
+      { level: 'workspace', source: 'workspace', sourceId: workspace, content: 'Ship clean.', charCount: 11 },
+      { level: 'bot', source: 'bot', sourceId: bot, content: 'Be brief.', charCount: 9 },
+    ],
+    mergedPreview: '[workspace]\nShip clean.\n\n[bot]\nBe brief.',
+  }
+  assert.equal(schema('settings.getInstructionPreview').safeParse(validPreview).success, true)
+  assert.equal(schema('settings.getInstructionPreview').safeParse({
+    workspaceId: workspace,
+    environmentId: null,
+    botId: null,
+    layers: [],
+    mergedPreview: '',
+  }).success, true)
+  assert.equal(schema('settings.getInstructionPreview').safeParse({ error: 'botNotFound', params: undefined }).success, true)
+
+  const layer = { level: 'workspace', source: 'workspace', sourceId: workspace, content: 'ok', charCount: 2 }
+  for (const invalid of [
+    { ...validPreview, extra: true },
+    { ...validPreview, layers: [{ ...layer, source: 'bot' }] },
+    { ...validPreview, layers: [{ ...layer, charCount: 99 }] },
+    { ...validPreview, layers: [{ ...layer, content: '', charCount: 0 }] },
+    { ...validPreview, layers: [layer, layer, layer, layer, layer, layer] },
+    { error: 'unknownFailure' },
+  ]) {
+    assert.equal(schema('settings.getInstructionPreview').safeParse(invalid).success, false)
+  }
+})
+
+test('wave 8 Integrations and Instruction Preview RPC input schemas enforce strict arguments', () => {
+  assert.equal(desktopActionSchemas['app-policy.getAppPolicy'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['app-policy.getAppPolicy'].safeParse([workspace]).success, true)
+  assert.equal(desktopActionSchemas['app-policy.getAppPolicy'].safeParse(['bad']).success, false)
+
+  assert.equal(desktopActionSchemas['telegram.getTelegramIntegrationStatus'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['telegram.getTelegramIntegrationStatus'].safeParse(['extra']).success, false)
+
+  assert.equal(desktopActionSchemas['linear-sync.getLinearIntegrationState'].safeParse([workspace]).success, true)
+  assert.equal(desktopActionSchemas['linear-sync.getLinearIntegrationState'].safeParse(['bad']).success, false)
+
+  assert.equal(desktopActionSchemas['linear-sync.getLinearBoardSync'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['linear-sync.getLinearBoardSync'].safeParse(['bad']).success, false)
+
+  assert.equal(desktopActionSchemas['task-runs.listComposerSlackChannels'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['task-runs.listComposerSlackChannels'].safeParse([workspace]).success, true)
+  assert.equal(desktopActionSchemas['task-runs.listComposerSlackChannels'].safeParse(['bad']).success, false)
+
+  assert.equal(desktopActionSchemas['settings.getInstructionPreview'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['settings.getInstructionPreview'].safeParse([{ workspaceId: workspace, botId: bot }]).success, true)
+  assert.equal(desktopActionSchemas['settings.getInstructionPreview'].safeParse([{ workspaceId: workspace, extra: true }]).success, false)
 })
