@@ -298,8 +298,9 @@ async function continueThread(userId: string, text: string, source: Source,
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
   const isSideThread = run.threadRelation === 'side'
-  // Another thread took the task over (a new thread was asked for): this one is history now.
-  if (!isSideThread && (await latestTaskRun(pool, userId, issueId))?.id !== run.id) throw new ActionFailureError('threadReplaced')
+  const isForkThread = run.threadRelation === 'fork'
+  // Another thread took the task over (an explicit Replace was asked for): this primary thread is history now.
+  if (!isSideThread && !isForkThread && (await latestTaskRun(pool, userId, issueId))?.id !== run.id) throw new ActionFailureError('threadReplaced')
   const version = delivery === 'version' ? (await db.execute<{ executionNote: string; plan: boolean }>(
     sql`SELECT v."executionNote", anchor."agentDefinition"#>>'{followUpControl,kind}'='plan' AS plan
      FROM thread_reply_versions v JOIN ${agentRuns} anchor ON anchor.id=v."anchorRunId"
@@ -327,7 +328,7 @@ async function continueThread(userId: string, text: string, source: Source,
   const result = await dispatchToTask(userId, issueId, {
     note: control?.kind === 'plan' ? control.task : text,
     requireContinuation: Boolean(modelChoice || control?.kind === 'plan' || systemEvent || codexGoal || claudeGoal),
-    ...(isSideThread ? { sideRunId: run.id } : {}),
+    ...(isSideThread ? { sideRunId: run.id } : isForkThread ? { forkRunId: run.id } : {}),
     ...(sourceEventId ? { expectedRunId: run.id } : {}),
     start: async (previous, note) => {
       if (previous?.id !== run.id) throw new ActionFailureError('threadReplaced')
@@ -652,6 +653,8 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
   if (claudeGoal && (previous.cloud || !run.deviceId || runModel.subscriptionBindingId))
     throw new ActionFailureError('threadCannotContinue')
   const turnSettings = request && !systemEventId && !codexGoal && !claudeGoal && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
+  const forkEnvironment = fork && run.agentDefinition?.projectExecution
+    ? { pinnedEnvironmentId: run.agentDefinition.projectExecution.environment?.id ?? null } : {}
   if (previous.cloud) {
     if (previous.harness !== 'codex' && previous.harness !== 'claude_code') throw new ActionFailureError('threadCannotContinue')
     // The last run's repository belongs to its dedicated task machine. The
@@ -663,23 +666,31 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
       // A person's continuation in an open thread is an app entry.
       origin: 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
-      ...runModel, ...(fork ? {} : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
+      ...runModel, ...(fork ? forkEnvironment : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
+  // Non-destructive local Fork (#4073): admit directly via queueRun so any live
+  // Factory task on the same issueId is never cancelled or stopped.
+  if (fork) {
+    const { queueRun } = await import('@/lib/agent-runs')
+    return queueRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
+      requestKey: `fork:${run.id}:${fork}`, ...readOnly }, run.botId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+  }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
   return queueTaskRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...(control ? { followUpControl: control } : {}), ...runModel, ...turnSettings,
     ...(codexGoal ? { codexGoal } : {}),
     ...((codexGoal || claudeGoal) && run.deviceId ? { pinnedDeviceId: run.deviceId } : {}),
-    ...(fork ? { requestKey: `fork:${run.id}:${fork}` } : { threadRunId: run.id }), ...(eventId ? { requestKey: `thread:${run.id}:${eventId}` } : {}), ...readOnly }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+    threadRunId: run.id, ...(eventId ? { requestKey: `thread:${run.id}:${eventId}` } : {}), ...readOnly }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
 }
 
 /**
- * Fork from a message (#2936, Figma 1318:2 sections 13 and 15): a new thread of the same task whose first run starts
- * from the source thread up to that message (lib/thread-fork-context.ts) and the person's instruction, on the same
- * machine, repository and model. One task has one thread (R-81, lib/thread-dispatch.ts): choosing Fork is the person's
- * explicit request for a new thread, so the source thread stops if it is working and is marked replaced by the fork,
- * as any new thread replaces the one before it. Only the thread's owner, in its Workspace, forks it, and only from the
- * task's current thread.
+ * Fork from a message (#2936, #4073, ADR 2026-12-06-1325): creates a new independent
+ * sibling thread starting from the source thread up to that message
+ * (lib/thread-fork-context.ts) and the person's instruction, on the same machine,
+ * environment, repository and model. True Fork NEVER stops or replaces the source
+ * thread — the original thread continues running or accepting follow-up messages
+ * independently (explicit Replace stays separate in dispatchToTask). Only the
+ * thread's owner, in its Workspace, may fork it.
  */
 export async function forkThread(userId: string, workspaceId: string, input: { runId: string; itemId?: string | null; mode: import('./thread-fork-context').ForkMode; text: string; requestId: string }): Promise<{ runId: string; threadId: string; replacedThreadId: string | null }> {
   const parsed = z.object({ runId: z.uuid(), itemId: z.string().min(1).max(200).nullish(), mode: z.enum(['full', 'summary']), text: z.string().trim().min(1).max(4_000), requestId: z.uuid() }).safeParse(input)
@@ -689,27 +700,26 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   if (!chain) throw new ActionFailureError('runNotFound')
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, chain.latestRunId), eq(agentRuns.userId, userId))).limit(1)
   if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
-  if (!run.issueId || !run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.issueId) throw new ActionFailureError('threadCannotContinue')
   const { forkNote } = await import('./thread-fork-context')
   const note = await forkNote(pool, userId, chain, { runId: parsed.data.runId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
   if (!note) throw new ActionFailureError('runNotFound')
-  const { dispatchToTask } = await import('@/lib/thread-dispatch')
-  const result = await dispatchToTask(userId, run.issueId, {
-    note, newThread: true, explicit: async () => true, expectedRunId: chain.latestRunId,
-    start: async (previous, brief, replaces) => {
-      if (previous || replaces?.id !== run.id) throw new ActionFailureError('threadReplaced')
-      return queueNextRun(userId, run, replaces, brief, undefined, undefined, parsed.data.requestId)
-    },
-  })
-  if ('error' in result) throw new ActionFailureError(isActionErrorCode(result.error) ? result.error : 'runInvalid')
-  if (result.thread !== 'new') throw new ActionFailureError('threadReplaced')
-  // The fork's edge to its source (#2936): main's thread relation, the same one ⋯ Fork writes (lib/thread-lifecycle.ts).
+  const { readTaskThreadRun } = await import('@/lib/thread-dispatch')
+  const sourceRun = await readTaskThreadRun(pool, userId, run.id)
+  if (!sourceRun) throw new ActionFailureError('runNotFound')
+  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId)
+  if ('error' in queued) throw new ActionFailureError(isActionErrorCode(queued.error) ? queued.error : 'runInvalid')
+  // The fork's edge to its source (#2936, #4073): preserves the source thread untouched.
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
-    [result.runId, userId, parsed.data.runId])
+    [queued.runId, userId, parsed.data.runId])
   // The instruction is already in the run's brief; this row shows it in the new thread as the person's message, as a
-  // continuation shows its words, and is never delivered again.
-  await db.insert(runMessages).values({ id: crypto.randomUUID(), runId: result.runId, userId, text: parsed.data.text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() })
-  await runChanged(db, result.runId)
-  await (await import('@/lib/live/lists')).runListChanged(db, result.runId)
-  return { runId: result.runId, threadId: result.threadId, replacedThreadId: result.replacedThreadId ?? null }
+  // continuation shows its words, and is never delivered again. Derive a deterministic ID from requestId so replays
+  // are idempotent and never insert duplicate instruction messages.
+  const { createHash } = await import('node:crypto')
+  const digest = createHash('sha256').update(`fork-message:${queued.runId}:${parsed.data.requestId}`).digest('hex')
+  const messageId = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
+  await db.insert(runMessages).values({ id: messageId, runId: queued.runId, userId, text: parsed.data.text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() }).onConflictDoNothing({ target: runMessages.id })
+  await runChanged(db, queued.runId)
+  await (await import('@/lib/live/lists')).runListChanged(db, queued.runId)
+  return { runId: queued.runId, threadId: queued.runId, replacedThreadId: null }
 }
