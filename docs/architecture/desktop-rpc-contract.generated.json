@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 28,
-  "schemaDigest": "fc1da2872f9587ea09a10294175e06b98450c94f87bced87a434738f55b5b15f",
+  "frozenActionCount": 34,
+  "schemaDigest": "42fdd122361c9877d3950f4d2a1994bbfcb32834053b2fe97f0a9684ae6b3c6b",
   "actions": {
     "agents.compactThread": {
       "schemaDigest": "ed31b0451bb084dbd3eb94c85d36bca9ac667cdd96ca0927c6848c1f9ccb00cb",
@@ -3010,6 +3010,998 @@
         "type": "array"
       }
     },
+    "audit-log.listAuditLog": {
+      "schemaDigest": "d6f83c20240d6b88473cbcedbcf63b9ad3a422fdc75642b5fe23170d0fd0cee3",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "events": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "actorName": {
+                      "type": "string"
+                    },
+                    "actorType": {
+                      "enum": [
+                        "user",
+                        "bot",
+                        "token",
+                        "system"
+                      ],
+                      "type": "string"
+                    },
+                    "category": {
+                      "enum": [
+                        "security",
+                        "secret",
+                        "permission",
+                        "member",
+                        "billing"
+                      ],
+                      "type": "string"
+                    },
+                    "createdAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    "geoCity": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "ip": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "metadata": {
+                      "additionalProperties": {},
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "targetLabel": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "targetType": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "createdAt",
+                    "actorType",
+                    "actorName",
+                    "action",
+                    "category",
+                    "targetType",
+                    "targetLabel",
+                    "metadata",
+                    "ip",
+                    "geoCity"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "events",
+              "nextCursor"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "confirmable": {
+                "const": true,
+                "type": "boolean"
+              },
+              "error": {
+                "enum": [
+                  "invalidScheduleCommand",
+                  "scheduleWorkspaceRequired",
+                  "scheduleRequestConflict",
+                  "scheduleNotFound",
+                  "scheduleAdminRequired",
+                  "scheduleBatchNotFound",
+                  "scheduleBatchClosed",
+                  "scheduleVersionConflict",
+                  "scheduleCancelled",
+                  "scheduleNotPaused",
+                  "scheduleNotDeleted",
+                  "scheduleNotActive",
+                  "scheduleConcurrencyLimit",
+                  "scheduleDailyRunLimit",
+                  "scheduleStandingTaskUnavailable",
+                  "scheduleStandingTaskNotStarted",
+                  "scheduleWebhookOff",
+                  "scheduleLinearUnavailable",
+                  "scheduleLinearUnreachable",
+                  "scheduleSlackUnavailable",
+                  "scheduleSlackUnreachable",
+                  "scheduleRunConflict",
+                  "scheduleRunNotFound",
+                  "scheduleRunNotQueued",
+                  "scheduleRunCancelled",
+                  "scheduleTimeMustBeFuture",
+                  "invalidIanaTimezone",
+                  "invalidCron",
+                  "noNextExecution",
+                  "ambiguousLocalTime",
+                  "scheduleBotUnavailable",
+                  "scheduleRepositoryUnavailable",
+                  "scheduleDeviceUnavailable",
+                  "scheduleProfileUnavailable",
+                  "scheduleEnvironmentUnavailable",
+                  "scheduleThreadUnavailable",
+                  "scheduleRunAsUnavailable",
+                  "scheduleRunAsConsentRequired",
+                  "scheduleDispatchUnavailable",
+                  "scheduleWorkspaceAccessDenied",
+                  "scheduleOwnerUnavailable",
+                  "scheduleConversationUnavailable",
+                  "scheduleAgentReadUnavailable",
+                  "scheduleTaskAccessDenied",
+                  "scheduleUserSourceRequired",
+                  "generic",
+                  "botNotFound",
+                  "executionPlaceInvalid",
+                  "executionAutoNotAllowed",
+                  "executionHarnessUnavailable",
+                  "executionModelUnknown",
+                  "executionRuleNotFound",
+                  "executionRuleOrderInvalid",
+                  "executionCommandNotFound",
+                  "executionAccountUnavailable",
+                  "threadModelUnavailable",
+                  "runModelMissing",
+                  "authRequired",
+                  "SESSION_NOT_FRESH",
+                  "validationGeneric",
+                  "issueToolsDisabled",
+                  "validationTitleRequired",
+                  "validationDocument",
+                  "validationNameRequired",
+                  "issueNotFound",
+                  "issueRevisionInvalid",
+                  "issueStale",
+                  "issueStateNotFound",
+                  "issueStateNameTaken",
+                  "issueStateDefaultLocked",
+                  "issueStateMoveTargetInvalid",
+                  "issueSaveFailed",
+                  "issueMoveInvalid",
+                  "issuePriorityInvalid",
+                  "memberOwnerOnly",
+                  "memberInvalidEmail",
+                  "memberNotRegistered",
+                  "memberAlreadyAdded",
+                  "deviceNameTooLong",
+                  "deviceNotFound",
+                  "agentHarnessMissing",
+                  "agentRequired",
+                  "agentDuplicateName",
+                  "botDuplicateName",
+                  "botNameTooLong",
+                  "agentInvalidInput",
+                  "agentAddFailed",
+                  "agentSaveFailed",
+                  "agentNotFound",
+                  "agentNoDevice",
+                  "agentRepoMissing",
+                  "repoPathInvalid",
+                  "repoNotFound",
+                  "runInvalid",
+                  "runAlreadyActive",
+                  "runDispatchKeyConflict",
+                  "runNotFound",
+                  "runNotActive",
+                  "threadReplaced",
+                  "referenceBroken",
+                  "threadCannotContinue",
+                  "threadRecoveryUnavailable",
+                  "runChainEnded",
+                  "threadStopping",
+                  "threadWorking",
+                  "chatRevisionUnavailable",
+                  "chatRevisionBusy",
+                  "threadDeliveryUnavailable",
+                  "threadPlanChanged",
+                  "planTaskRequired",
+                  "apiKeyNotFound",
+                  "factoryQuestionNeedsAnswerTool",
+                  "artifactNotFound",
+                  "artifactNotEditable",
+                  "artifactContentEmpty",
+                  "artifactContentTooLarge",
+                  "artifactVersionConflict",
+                  "suggestionNotFound",
+                  "inboxNotFound",
+                  "inboxInvalid",
+                  "inboxConflict",
+                  "coordinatorUnavailable",
+                  "messageRequired",
+                  "messageTooLong",
+                  "submissionConflict",
+                  "threadSubmissionOutcomeUnconfirmed",
+                  "pendingActionUnavailable",
+                  "deviceSaveFailed",
+                  "tokenCreateFailed",
+                  "documentPending",
+                  "issueRelationInvalid",
+                  "issueSelfLink",
+                  "issueCrossOwner",
+                  "issueTargetRequired",
+                  "issueOutdated",
+                  "issueTargetUnavailable",
+                  "issueAccessChanged",
+                  "accessChangeConfirmationRequired",
+                  "issueParentCycle",
+                  "issueDuplicateCycle",
+                  "issueBlockCycle",
+                  "issueRelationLimit",
+                  "issueRelationSaveFailed",
+                  "issueTitleInvalid",
+                  "issueChildTitleRequired",
+                  "issueCreateFailed",
+                  "issueOperationInvalid",
+                  "issueUnavailable",
+                  "issuePreferenceLimit",
+                  "issueScopeInvalid",
+                  "issueScopeTeamRequired",
+                  "issueScopeOwnerOnly",
+                  "taskCommentNotFound",
+                  "taskCommentInvalid",
+                  "taskInlineFilesEditorRequired",
+                  "taskInlineFilesDuplicateUnavailable",
+                  "taskCommentAuthorOnly",
+                  "taskCommentDeleteForbidden",
+                  "taskCommentDeleted",
+                  "taskCommentReadOnly",
+                  "taskCommentReactionInvalid",
+                  "taskCommentReactionLimit",
+                  "issueScopeInLinear",
+                  "issueScopeConfirmationRequired",
+                  "teamIssueInvalid",
+                  "teamIssueAccessDenied",
+                  "teamIssueRequestConflict",
+                  "teamIssueChanged",
+                  "teamIssueRetry",
+                  "teamIssueOutcomeUnknown",
+                  "issueOwnerOnly",
+                  "issueRestoreWindow",
+                  "issueDeleteFailed",
+                  "issueMetadataInvalid",
+                  "issueAccessLost",
+                  "issueMetadataSaveFailed",
+                  "memberNotFound",
+                  "memberNotJoined",
+                  "validationProjectNameRequired",
+                  "validationProjectMilestoneName",
+                  "validationProjectDuplicate",
+                  "validationProjectMilestoneDuplicate",
+                  "validationProjectDateOrder",
+                  "validationProjectChangesRequired",
+                  "projectCheckFields",
+                  "projectPropertyInvalid",
+                  "projectNotFound",
+                  "pullPinLimit",
+                  "savedViewLimit",
+                  "savedViewNotFound",
+                  "projectRepositoryDenied",
+                  "projectDependencyReaderUnavailable",
+                  "projectEnvironmentUnavailable",
+                  "projectArchived",
+                  "projectDeleteNotEmpty",
+                  "projectResourceConflict",
+                  "projectBindingsRetired",
+                  "teamArchived",
+                  "teamPersonalWorkspace",
+                  "teamDeleteReferenced",
+                  "teamLifecycleConflict",
+                  "projectStale",
+                  "projectSaveConflict",
+                  "projectVisibilityChanged",
+                  "projectDependencyNotFound",
+                  "projectDependencyCycle",
+                  "projectSaveFailed",
+                  "projectMoveInvalid",
+                  "projectTaskLimit",
+                  "projectMoveFailed",
+                  "projectIssuesInvalid",
+                  "projectIssueAlreadyLinked",
+                  "projectIssuesSaveFailed",
+                  "workspaceAccessDenied",
+                  "taskWorkspaceUnresolved",
+                  "taskWorkspaceMismatch",
+                  "taskWorkspaceTransferDenied",
+                  "workspaceNotFound",
+                  "workspaceMemberExists",
+                  "workspacePaymentTaken",
+                  "workspacePersonal",
+                  "workspacePersonalDelete",
+                  "workspaceMemberNotFound",
+                  "workspaceLastAdmin",
+                  "inviteInvalid",
+                  "inviteExpired",
+                  "workspaceMembershipSuspended",
+                  "inviteInvalidEmails",
+                  "workspaceReadFailed",
+                  "timeZoneInvalid",
+                  "personalInstructionsTooLong",
+                  "dailySuggestionsNeedMemory",
+                  "suggestionSourceInvalid",
+                  "avatarInvalidType",
+                  "avatarTooLarge",
+                  "passwordIncorrect",
+                  "passwordTooShort",
+                  "passwordTooLong",
+                  "passwordNotSet",
+                  "passwordAlreadySet",
+                  "sessionNotFound",
+                  "sessionIsCurrent",
+                  "emailUnavailable",
+                  "emailDeliveryFailed",
+                  "dataExportRateLimited",
+                  "accountEmailMismatch",
+                  "accountSoleAdmin",
+                  "accountLastOrganizationOwner",
+                  "accountDeletionPending",
+                  "workspaceSlugTaken",
+                  "workspaceTaskPrefixClashesWithTeam",
+                  "workspaceIconInvalid",
+                  "workspaceDeleteNameMismatch",
+                  "workspaceHasActiveSubscription",
+                  "workspaceCannotRemoveSelf",
+                  "workspaceTransferTargetInvalid",
+                  "botTransferBusy",
+                  "botTransferNameConflict",
+                  "teamNotFound",
+                  "teamIdentifierClashesWithWorkspacePrefix",
+                  "teamIdentifierNamespaceInUse",
+                  "teamDeleteNameMismatch",
+                  "botDefaultRepositoryUnavailable",
+                  "botEnvironmentUnavailable",
+                  "botAliasInvalid",
+                  "botAliasTaken",
+                  "botTargetUnavailable",
+                  "botShareUnavailable",
+                  "privateWorkNotAllowed",
+                  "sharedWorkNotAllowed",
+                  "botSubscriberNoAccess",
+                  "usageLimitReached",
+                  "usageCreditsExhausted",
+                  "billingNotConfigured",
+                  "billingNoSubscription",
+                  "billingPlanInvalid",
+                  "billingProviderFailed",
+                  "billingResourcePlanUnavailable",
+                  "billingAutoRechargeUnavailable",
+                  "billingOverageCapRequired",
+                  "billingPolicyChanged",
+                  "billingCheckoutPending",
+                  "savedLoginNotFound",
+                  "savedLoginSiteInvalid",
+                  "savedLoginInvalid",
+                  "savedLoginsUnavailable",
+                  "deviceHasActiveRuns",
+                  "mcpNeedsConnect",
+                  "mcpConnectionChanged",
+                  "mcpToolDisabled",
+                  "mcpCheckRequiresDevice",
+                  "mcpCheckNotAvailable",
+                  "mcpCheckDeviceNotFound",
+                  "mcpCheckReceiptExpired",
+                  "invalidMcpCheckReceipt",
+                  "mcpOAuthNotSupported",
+                  "mcpOAuthOriginUnavailable",
+                  "mcpOAuthStateInvalid",
+                  "mcpOAuthExchangeFailed",
+                  "mcpOAuthUnavailable",
+                  "mcpCatalogUnavailable",
+                  "mcpCatalogRemoteUnavailable",
+                  "mcpCatalogMismatch"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "requestId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "bots.getBotAccess": {
+      "schemaDigest": "7ce1b55f8d7985824e76640084104fb030e49ff0b9679171eb8194c0badc08b5",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "ownerId": {
+                "anyOf": [
+                  {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "subscribers": {
+                "items": {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "visibility": {
+                "enum": [
+                  "shared",
+                  "private"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "visibility",
+              "ownerId",
+              "subscribers"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "confirmable": {
+                "const": true,
+                "type": "boolean"
+              },
+              "error": {
+                "enum": [
+                  "invalidScheduleCommand",
+                  "scheduleWorkspaceRequired",
+                  "scheduleRequestConflict",
+                  "scheduleNotFound",
+                  "scheduleAdminRequired",
+                  "scheduleBatchNotFound",
+                  "scheduleBatchClosed",
+                  "scheduleVersionConflict",
+                  "scheduleCancelled",
+                  "scheduleNotPaused",
+                  "scheduleNotDeleted",
+                  "scheduleNotActive",
+                  "scheduleConcurrencyLimit",
+                  "scheduleDailyRunLimit",
+                  "scheduleStandingTaskUnavailable",
+                  "scheduleStandingTaskNotStarted",
+                  "scheduleWebhookOff",
+                  "scheduleLinearUnavailable",
+                  "scheduleLinearUnreachable",
+                  "scheduleSlackUnavailable",
+                  "scheduleSlackUnreachable",
+                  "scheduleRunConflict",
+                  "scheduleRunNotFound",
+                  "scheduleRunNotQueued",
+                  "scheduleRunCancelled",
+                  "scheduleTimeMustBeFuture",
+                  "invalidIanaTimezone",
+                  "invalidCron",
+                  "noNextExecution",
+                  "ambiguousLocalTime",
+                  "scheduleBotUnavailable",
+                  "scheduleRepositoryUnavailable",
+                  "scheduleDeviceUnavailable",
+                  "scheduleProfileUnavailable",
+                  "scheduleEnvironmentUnavailable",
+                  "scheduleThreadUnavailable",
+                  "scheduleRunAsUnavailable",
+                  "scheduleRunAsConsentRequired",
+                  "scheduleDispatchUnavailable",
+                  "scheduleWorkspaceAccessDenied",
+                  "scheduleOwnerUnavailable",
+                  "scheduleConversationUnavailable",
+                  "scheduleAgentReadUnavailable",
+                  "scheduleTaskAccessDenied",
+                  "scheduleUserSourceRequired",
+                  "generic",
+                  "botNotFound",
+                  "executionPlaceInvalid",
+                  "executionAutoNotAllowed",
+                  "executionHarnessUnavailable",
+                  "executionModelUnknown",
+                  "executionRuleNotFound",
+                  "executionRuleOrderInvalid",
+                  "executionCommandNotFound",
+                  "executionAccountUnavailable",
+                  "threadModelUnavailable",
+                  "runModelMissing",
+                  "authRequired",
+                  "SESSION_NOT_FRESH",
+                  "validationGeneric",
+                  "issueToolsDisabled",
+                  "validationTitleRequired",
+                  "validationDocument",
+                  "validationNameRequired",
+                  "issueNotFound",
+                  "issueRevisionInvalid",
+                  "issueStale",
+                  "issueStateNotFound",
+                  "issueStateNameTaken",
+                  "issueStateDefaultLocked",
+                  "issueStateMoveTargetInvalid",
+                  "issueSaveFailed",
+                  "issueMoveInvalid",
+                  "issuePriorityInvalid",
+                  "memberOwnerOnly",
+                  "memberInvalidEmail",
+                  "memberNotRegistered",
+                  "memberAlreadyAdded",
+                  "deviceNameTooLong",
+                  "deviceNotFound",
+                  "agentHarnessMissing",
+                  "agentRequired",
+                  "agentDuplicateName",
+                  "botDuplicateName",
+                  "botNameTooLong",
+                  "agentInvalidInput",
+                  "agentAddFailed",
+                  "agentSaveFailed",
+                  "agentNotFound",
+                  "agentNoDevice",
+                  "agentRepoMissing",
+                  "repoPathInvalid",
+                  "repoNotFound",
+                  "runInvalid",
+                  "runAlreadyActive",
+                  "runDispatchKeyConflict",
+                  "runNotFound",
+                  "runNotActive",
+                  "threadReplaced",
+                  "referenceBroken",
+                  "threadCannotContinue",
+                  "threadRecoveryUnavailable",
+                  "runChainEnded",
+                  "threadStopping",
+                  "threadWorking",
+                  "chatRevisionUnavailable",
+                  "chatRevisionBusy",
+                  "threadDeliveryUnavailable",
+                  "threadPlanChanged",
+                  "planTaskRequired",
+                  "apiKeyNotFound",
+                  "factoryQuestionNeedsAnswerTool",
+                  "artifactNotFound",
+                  "artifactNotEditable",
+                  "artifactContentEmpty",
+                  "artifactContentTooLarge",
+                  "artifactVersionConflict",
+                  "suggestionNotFound",
+                  "inboxNotFound",
+                  "inboxInvalid",
+                  "inboxConflict",
+                  "coordinatorUnavailable",
+                  "messageRequired",
+                  "messageTooLong",
+                  "submissionConflict",
+                  "threadSubmissionOutcomeUnconfirmed",
+                  "pendingActionUnavailable",
+                  "deviceSaveFailed",
+                  "tokenCreateFailed",
+                  "documentPending",
+                  "issueRelationInvalid",
+                  "issueSelfLink",
+                  "issueCrossOwner",
+                  "issueTargetRequired",
+                  "issueOutdated",
+                  "issueTargetUnavailable",
+                  "issueAccessChanged",
+                  "accessChangeConfirmationRequired",
+                  "issueParentCycle",
+                  "issueDuplicateCycle",
+                  "issueBlockCycle",
+                  "issueRelationLimit",
+                  "issueRelationSaveFailed",
+                  "issueTitleInvalid",
+                  "issueChildTitleRequired",
+                  "issueCreateFailed",
+                  "issueOperationInvalid",
+                  "issueUnavailable",
+                  "issuePreferenceLimit",
+                  "issueScopeInvalid",
+                  "issueScopeTeamRequired",
+                  "issueScopeOwnerOnly",
+                  "taskCommentNotFound",
+                  "taskCommentInvalid",
+                  "taskInlineFilesEditorRequired",
+                  "taskInlineFilesDuplicateUnavailable",
+                  "taskCommentAuthorOnly",
+                  "taskCommentDeleteForbidden",
+                  "taskCommentDeleted",
+                  "taskCommentReadOnly",
+                  "taskCommentReactionInvalid",
+                  "taskCommentReactionLimit",
+                  "issueScopeInLinear",
+                  "issueScopeConfirmationRequired",
+                  "teamIssueInvalid",
+                  "teamIssueAccessDenied",
+                  "teamIssueRequestConflict",
+                  "teamIssueChanged",
+                  "teamIssueRetry",
+                  "teamIssueOutcomeUnknown",
+                  "issueOwnerOnly",
+                  "issueRestoreWindow",
+                  "issueDeleteFailed",
+                  "issueMetadataInvalid",
+                  "issueAccessLost",
+                  "issueMetadataSaveFailed",
+                  "memberNotFound",
+                  "memberNotJoined",
+                  "validationProjectNameRequired",
+                  "validationProjectMilestoneName",
+                  "validationProjectDuplicate",
+                  "validationProjectMilestoneDuplicate",
+                  "validationProjectDateOrder",
+                  "validationProjectChangesRequired",
+                  "projectCheckFields",
+                  "projectPropertyInvalid",
+                  "projectNotFound",
+                  "pullPinLimit",
+                  "savedViewLimit",
+                  "savedViewNotFound",
+                  "projectRepositoryDenied",
+                  "projectDependencyReaderUnavailable",
+                  "projectEnvironmentUnavailable",
+                  "projectArchived",
+                  "projectDeleteNotEmpty",
+                  "projectResourceConflict",
+                  "projectBindingsRetired",
+                  "teamArchived",
+                  "teamPersonalWorkspace",
+                  "teamDeleteReferenced",
+                  "teamLifecycleConflict",
+                  "projectStale",
+                  "projectSaveConflict",
+                  "projectVisibilityChanged",
+                  "projectDependencyNotFound",
+                  "projectDependencyCycle",
+                  "projectSaveFailed",
+                  "projectMoveInvalid",
+                  "projectTaskLimit",
+                  "projectMoveFailed",
+                  "projectIssuesInvalid",
+                  "projectIssueAlreadyLinked",
+                  "projectIssuesSaveFailed",
+                  "workspaceAccessDenied",
+                  "taskWorkspaceUnresolved",
+                  "taskWorkspaceMismatch",
+                  "taskWorkspaceTransferDenied",
+                  "workspaceNotFound",
+                  "workspaceMemberExists",
+                  "workspacePaymentTaken",
+                  "workspacePersonal",
+                  "workspacePersonalDelete",
+                  "workspaceMemberNotFound",
+                  "workspaceLastAdmin",
+                  "inviteInvalid",
+                  "inviteExpired",
+                  "workspaceMembershipSuspended",
+                  "inviteInvalidEmails",
+                  "workspaceReadFailed",
+                  "timeZoneInvalid",
+                  "personalInstructionsTooLong",
+                  "dailySuggestionsNeedMemory",
+                  "suggestionSourceInvalid",
+                  "avatarInvalidType",
+                  "avatarTooLarge",
+                  "passwordIncorrect",
+                  "passwordTooShort",
+                  "passwordTooLong",
+                  "passwordNotSet",
+                  "passwordAlreadySet",
+                  "sessionNotFound",
+                  "sessionIsCurrent",
+                  "emailUnavailable",
+                  "emailDeliveryFailed",
+                  "dataExportRateLimited",
+                  "accountEmailMismatch",
+                  "accountSoleAdmin",
+                  "accountLastOrganizationOwner",
+                  "accountDeletionPending",
+                  "workspaceSlugTaken",
+                  "workspaceTaskPrefixClashesWithTeam",
+                  "workspaceIconInvalid",
+                  "workspaceDeleteNameMismatch",
+                  "workspaceHasActiveSubscription",
+                  "workspaceCannotRemoveSelf",
+                  "workspaceTransferTargetInvalid",
+                  "botTransferBusy",
+                  "botTransferNameConflict",
+                  "teamNotFound",
+                  "teamIdentifierClashesWithWorkspacePrefix",
+                  "teamIdentifierNamespaceInUse",
+                  "teamDeleteNameMismatch",
+                  "botDefaultRepositoryUnavailable",
+                  "botEnvironmentUnavailable",
+                  "botAliasInvalid",
+                  "botAliasTaken",
+                  "botTargetUnavailable",
+                  "botShareUnavailable",
+                  "privateWorkNotAllowed",
+                  "sharedWorkNotAllowed",
+                  "botSubscriberNoAccess",
+                  "usageLimitReached",
+                  "usageCreditsExhausted",
+                  "billingNotConfigured",
+                  "billingNoSubscription",
+                  "billingPlanInvalid",
+                  "billingProviderFailed",
+                  "billingResourcePlanUnavailable",
+                  "billingAutoRechargeUnavailable",
+                  "billingOverageCapRequired",
+                  "billingPolicyChanged",
+                  "billingCheckoutPending",
+                  "savedLoginNotFound",
+                  "savedLoginSiteInvalid",
+                  "savedLoginInvalid",
+                  "savedLoginsUnavailable",
+                  "deviceHasActiveRuns",
+                  "mcpNeedsConnect",
+                  "mcpConnectionChanged",
+                  "mcpToolDisabled",
+                  "mcpCheckRequiresDevice",
+                  "mcpCheckNotAvailable",
+                  "mcpCheckDeviceNotFound",
+                  "mcpCheckReceiptExpired",
+                  "invalidMcpCheckReceipt",
+                  "mcpOAuthNotSupported",
+                  "mcpOAuthOriginUnavailable",
+                  "mcpOAuthStateInvalid",
+                  "mcpOAuthExchangeFailed",
+                  "mcpOAuthUnavailable",
+                  "mcpCatalogUnavailable",
+                  "mcpCatalogRemoteUnavailable",
+                  "mcpCatalogMismatch"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "requestId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "collaboration.listMembers": {
+      "schemaDigest": "71636c06cbc37429f3cafbc69f089f625caa64471a93e2a669d0f32897525825",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "currentUserId": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "isOwner": {
+            "type": "boolean"
+          },
+          "live": {
+            "additionalProperties": false,
+            "properties": {
+              "workspaceId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "workspaceId"
+            ],
+            "type": "object"
+          },
+          "members": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "createdAt": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$mikka": {
+                      "const": "date"
+                    },
+                    "value": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$mikka",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "id": {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "image": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "invitedBy": {
+                  "anyOf": [
+                    {
+                      "maxLength": 255,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "role": {
+                  "enum": [
+                    "owner",
+                    "member"
+                  ],
+                  "type": "string"
+                },
+                "subscribed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "email",
+                "image",
+                "role",
+                "subscribed",
+                "invitedBy",
+                "createdAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "owner": {
+            "additionalProperties": false,
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "id": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              "image": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "email",
+              "image"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "members",
+          "owner",
+          "currentUserId",
+          "isOwner",
+          "live"
+        ],
+        "type": "object"
+      }
+    },
     "desktop.accounts": {
       "schemaDigest": "bf7958b6885b5aebf1fb1f6f86cf951f12c9e6be524ee67cda581e43455fa6d9",
       "outputSchema": {
@@ -4845,6 +5837,1104 @@
           "type": "object"
         },
         "type": "array"
+      }
+    },
+    "teams.getTeamLifecycleAudit": {
+      "schemaDigest": "7fef29afc35556a997d148900c7c814a42065ce95f01a96f2714b8be9fcb7988",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "enum": [
+                    "archived",
+                    "restored",
+                    "grouping_removed",
+                    "deleted"
+                  ],
+                  "type": "string"
+                },
+                "actorId": {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "createdAt": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$mikka": {
+                      "const": "date"
+                    },
+                    "value": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$mikka",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "snapshot": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "members": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "role": {
+                            "type": "string"
+                          },
+                          "userId": {
+                            "maxLength": 255,
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "userId",
+                          "role"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "projects": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "isPrimary": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "isPrimary"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "pullRequests": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "runs": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "tasks": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "number": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "number"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "team": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "archivedAt": {
+                          "anyOf": [
+                            {
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "identifier": {
+                          "type": "string"
+                        },
+                        "lastIssueNumber": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "identifier",
+                        "archivedAt",
+                        "lastIssueNumber"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "team",
+                    "tasks",
+                    "projects",
+                    "members",
+                    "runs",
+                    "pullRequests"
+                  ],
+                  "type": "object"
+                },
+                "teamId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "workspaceId",
+                "teamId",
+                "actorId",
+                "action",
+                "snapshot",
+                "createdAt"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "confirmable": {
+                "const": true,
+                "type": "boolean"
+              },
+              "error": {
+                "enum": [
+                  "invalidScheduleCommand",
+                  "scheduleWorkspaceRequired",
+                  "scheduleRequestConflict",
+                  "scheduleNotFound",
+                  "scheduleAdminRequired",
+                  "scheduleBatchNotFound",
+                  "scheduleBatchClosed",
+                  "scheduleVersionConflict",
+                  "scheduleCancelled",
+                  "scheduleNotPaused",
+                  "scheduleNotDeleted",
+                  "scheduleNotActive",
+                  "scheduleConcurrencyLimit",
+                  "scheduleDailyRunLimit",
+                  "scheduleStandingTaskUnavailable",
+                  "scheduleStandingTaskNotStarted",
+                  "scheduleWebhookOff",
+                  "scheduleLinearUnavailable",
+                  "scheduleLinearUnreachable",
+                  "scheduleSlackUnavailable",
+                  "scheduleSlackUnreachable",
+                  "scheduleRunConflict",
+                  "scheduleRunNotFound",
+                  "scheduleRunNotQueued",
+                  "scheduleRunCancelled",
+                  "scheduleTimeMustBeFuture",
+                  "invalidIanaTimezone",
+                  "invalidCron",
+                  "noNextExecution",
+                  "ambiguousLocalTime",
+                  "scheduleBotUnavailable",
+                  "scheduleRepositoryUnavailable",
+                  "scheduleDeviceUnavailable",
+                  "scheduleProfileUnavailable",
+                  "scheduleEnvironmentUnavailable",
+                  "scheduleThreadUnavailable",
+                  "scheduleRunAsUnavailable",
+                  "scheduleRunAsConsentRequired",
+                  "scheduleDispatchUnavailable",
+                  "scheduleWorkspaceAccessDenied",
+                  "scheduleOwnerUnavailable",
+                  "scheduleConversationUnavailable",
+                  "scheduleAgentReadUnavailable",
+                  "scheduleTaskAccessDenied",
+                  "scheduleUserSourceRequired",
+                  "generic",
+                  "botNotFound",
+                  "executionPlaceInvalid",
+                  "executionAutoNotAllowed",
+                  "executionHarnessUnavailable",
+                  "executionModelUnknown",
+                  "executionRuleNotFound",
+                  "executionRuleOrderInvalid",
+                  "executionCommandNotFound",
+                  "executionAccountUnavailable",
+                  "threadModelUnavailable",
+                  "runModelMissing",
+                  "authRequired",
+                  "SESSION_NOT_FRESH",
+                  "validationGeneric",
+                  "issueToolsDisabled",
+                  "validationTitleRequired",
+                  "validationDocument",
+                  "validationNameRequired",
+                  "issueNotFound",
+                  "issueRevisionInvalid",
+                  "issueStale",
+                  "issueStateNotFound",
+                  "issueStateNameTaken",
+                  "issueStateDefaultLocked",
+                  "issueStateMoveTargetInvalid",
+                  "issueSaveFailed",
+                  "issueMoveInvalid",
+                  "issuePriorityInvalid",
+                  "memberOwnerOnly",
+                  "memberInvalidEmail",
+                  "memberNotRegistered",
+                  "memberAlreadyAdded",
+                  "deviceNameTooLong",
+                  "deviceNotFound",
+                  "agentHarnessMissing",
+                  "agentRequired",
+                  "agentDuplicateName",
+                  "botDuplicateName",
+                  "botNameTooLong",
+                  "agentInvalidInput",
+                  "agentAddFailed",
+                  "agentSaveFailed",
+                  "agentNotFound",
+                  "agentNoDevice",
+                  "agentRepoMissing",
+                  "repoPathInvalid",
+                  "repoNotFound",
+                  "runInvalid",
+                  "runAlreadyActive",
+                  "runDispatchKeyConflict",
+                  "runNotFound",
+                  "runNotActive",
+                  "threadReplaced",
+                  "referenceBroken",
+                  "threadCannotContinue",
+                  "threadRecoveryUnavailable",
+                  "runChainEnded",
+                  "threadStopping",
+                  "threadWorking",
+                  "chatRevisionUnavailable",
+                  "chatRevisionBusy",
+                  "threadDeliveryUnavailable",
+                  "threadPlanChanged",
+                  "planTaskRequired",
+                  "apiKeyNotFound",
+                  "factoryQuestionNeedsAnswerTool",
+                  "artifactNotFound",
+                  "artifactNotEditable",
+                  "artifactContentEmpty",
+                  "artifactContentTooLarge",
+                  "artifactVersionConflict",
+                  "suggestionNotFound",
+                  "inboxNotFound",
+                  "inboxInvalid",
+                  "inboxConflict",
+                  "coordinatorUnavailable",
+                  "messageRequired",
+                  "messageTooLong",
+                  "submissionConflict",
+                  "threadSubmissionOutcomeUnconfirmed",
+                  "pendingActionUnavailable",
+                  "deviceSaveFailed",
+                  "tokenCreateFailed",
+                  "documentPending",
+                  "issueRelationInvalid",
+                  "issueSelfLink",
+                  "issueCrossOwner",
+                  "issueTargetRequired",
+                  "issueOutdated",
+                  "issueTargetUnavailable",
+                  "issueAccessChanged",
+                  "accessChangeConfirmationRequired",
+                  "issueParentCycle",
+                  "issueDuplicateCycle",
+                  "issueBlockCycle",
+                  "issueRelationLimit",
+                  "issueRelationSaveFailed",
+                  "issueTitleInvalid",
+                  "issueChildTitleRequired",
+                  "issueCreateFailed",
+                  "issueOperationInvalid",
+                  "issueUnavailable",
+                  "issuePreferenceLimit",
+                  "issueScopeInvalid",
+                  "issueScopeTeamRequired",
+                  "issueScopeOwnerOnly",
+                  "taskCommentNotFound",
+                  "taskCommentInvalid",
+                  "taskInlineFilesEditorRequired",
+                  "taskInlineFilesDuplicateUnavailable",
+                  "taskCommentAuthorOnly",
+                  "taskCommentDeleteForbidden",
+                  "taskCommentDeleted",
+                  "taskCommentReadOnly",
+                  "taskCommentReactionInvalid",
+                  "taskCommentReactionLimit",
+                  "issueScopeInLinear",
+                  "issueScopeConfirmationRequired",
+                  "teamIssueInvalid",
+                  "teamIssueAccessDenied",
+                  "teamIssueRequestConflict",
+                  "teamIssueChanged",
+                  "teamIssueRetry",
+                  "teamIssueOutcomeUnknown",
+                  "issueOwnerOnly",
+                  "issueRestoreWindow",
+                  "issueDeleteFailed",
+                  "issueMetadataInvalid",
+                  "issueAccessLost",
+                  "issueMetadataSaveFailed",
+                  "memberNotFound",
+                  "memberNotJoined",
+                  "validationProjectNameRequired",
+                  "validationProjectMilestoneName",
+                  "validationProjectDuplicate",
+                  "validationProjectMilestoneDuplicate",
+                  "validationProjectDateOrder",
+                  "validationProjectChangesRequired",
+                  "projectCheckFields",
+                  "projectPropertyInvalid",
+                  "projectNotFound",
+                  "pullPinLimit",
+                  "savedViewLimit",
+                  "savedViewNotFound",
+                  "projectRepositoryDenied",
+                  "projectDependencyReaderUnavailable",
+                  "projectEnvironmentUnavailable",
+                  "projectArchived",
+                  "projectDeleteNotEmpty",
+                  "projectResourceConflict",
+                  "projectBindingsRetired",
+                  "teamArchived",
+                  "teamPersonalWorkspace",
+                  "teamDeleteReferenced",
+                  "teamLifecycleConflict",
+                  "projectStale",
+                  "projectSaveConflict",
+                  "projectVisibilityChanged",
+                  "projectDependencyNotFound",
+                  "projectDependencyCycle",
+                  "projectSaveFailed",
+                  "projectMoveInvalid",
+                  "projectTaskLimit",
+                  "projectMoveFailed",
+                  "projectIssuesInvalid",
+                  "projectIssueAlreadyLinked",
+                  "projectIssuesSaveFailed",
+                  "workspaceAccessDenied",
+                  "taskWorkspaceUnresolved",
+                  "taskWorkspaceMismatch",
+                  "taskWorkspaceTransferDenied",
+                  "workspaceNotFound",
+                  "workspaceMemberExists",
+                  "workspacePaymentTaken",
+                  "workspacePersonal",
+                  "workspacePersonalDelete",
+                  "workspaceMemberNotFound",
+                  "workspaceLastAdmin",
+                  "inviteInvalid",
+                  "inviteExpired",
+                  "workspaceMembershipSuspended",
+                  "inviteInvalidEmails",
+                  "workspaceReadFailed",
+                  "timeZoneInvalid",
+                  "personalInstructionsTooLong",
+                  "dailySuggestionsNeedMemory",
+                  "suggestionSourceInvalid",
+                  "avatarInvalidType",
+                  "avatarTooLarge",
+                  "passwordIncorrect",
+                  "passwordTooShort",
+                  "passwordTooLong",
+                  "passwordNotSet",
+                  "passwordAlreadySet",
+                  "sessionNotFound",
+                  "sessionIsCurrent",
+                  "emailUnavailable",
+                  "emailDeliveryFailed",
+                  "dataExportRateLimited",
+                  "accountEmailMismatch",
+                  "accountSoleAdmin",
+                  "accountLastOrganizationOwner",
+                  "accountDeletionPending",
+                  "workspaceSlugTaken",
+                  "workspaceTaskPrefixClashesWithTeam",
+                  "workspaceIconInvalid",
+                  "workspaceDeleteNameMismatch",
+                  "workspaceHasActiveSubscription",
+                  "workspaceCannotRemoveSelf",
+                  "workspaceTransferTargetInvalid",
+                  "botTransferBusy",
+                  "botTransferNameConflict",
+                  "teamNotFound",
+                  "teamIdentifierClashesWithWorkspacePrefix",
+                  "teamIdentifierNamespaceInUse",
+                  "teamDeleteNameMismatch",
+                  "botDefaultRepositoryUnavailable",
+                  "botEnvironmentUnavailable",
+                  "botAliasInvalid",
+                  "botAliasTaken",
+                  "botTargetUnavailable",
+                  "botShareUnavailable",
+                  "privateWorkNotAllowed",
+                  "sharedWorkNotAllowed",
+                  "botSubscriberNoAccess",
+                  "usageLimitReached",
+                  "usageCreditsExhausted",
+                  "billingNotConfigured",
+                  "billingNoSubscription",
+                  "billingPlanInvalid",
+                  "billingProviderFailed",
+                  "billingResourcePlanUnavailable",
+                  "billingAutoRechargeUnavailable",
+                  "billingOverageCapRequired",
+                  "billingPolicyChanged",
+                  "billingCheckoutPending",
+                  "savedLoginNotFound",
+                  "savedLoginSiteInvalid",
+                  "savedLoginInvalid",
+                  "savedLoginsUnavailable",
+                  "deviceHasActiveRuns",
+                  "mcpNeedsConnect",
+                  "mcpConnectionChanged",
+                  "mcpToolDisabled",
+                  "mcpCheckRequiresDevice",
+                  "mcpCheckNotAvailable",
+                  "mcpCheckDeviceNotFound",
+                  "mcpCheckReceiptExpired",
+                  "invalidMcpCheckReceipt",
+                  "mcpOAuthNotSupported",
+                  "mcpOAuthOriginUnavailable",
+                  "mcpOAuthStateInvalid",
+                  "mcpOAuthExchangeFailed",
+                  "mcpOAuthUnavailable",
+                  "mcpCatalogUnavailable",
+                  "mcpCatalogRemoteUnavailable",
+                  "mcpCatalogMismatch"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "requestId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "teams.listTeamMembers": {
+      "schemaDigest": "79c27e777229c242d5d2a926de0176ceb315ec2e9e35ed760717ec6f84fc175a",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "canManage": {
+            "type": "boolean"
+          },
+          "members": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "role": {
+                  "enum": [
+                    "owner",
+                    "member"
+                  ],
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "active",
+                    "suspended"
+                  ],
+                  "type": "string"
+                },
+                "userId": {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "userId",
+                "name",
+                "email",
+                "status",
+                "role"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "taskCount": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspaceMembers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "const": "active",
+                  "type": "string"
+                },
+                "userId": {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "userId",
+                "name",
+                "email",
+                "status"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "members",
+          "canManage",
+          "workspaceMembers"
+        ],
+        "type": "object",
+        "x-mikka-producer-refinements": [
+          {
+            "digest": "4e4ddf4d952a09e77e95699447c9c078a2c405d395b2e30dc237422247cca00e"
+          }
+        ]
+      }
+    },
+    "tokens.listAccessTokens": {
+      "schemaDigest": "9092a3fa84128fc0d7b4de20910986bca68ced1c1447e9d9a8c5273cb615ad23",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "createdAt": {
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                  "type": "string"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "expiresAt": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hint": {
+                  "maxLength": 16,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "lastUsedAt": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "legacy": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "rotatedAt": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scopes": {
+                  "items": {
+                    "enum": [
+                      "tasks:read",
+                      "tasks:write",
+                      "runs:read",
+                      "runs:write",
+                      "threads:read",
+                      "threads:write",
+                      "artifacts:read",
+                      "drive:read",
+                      "drive:write",
+                      "bots:read",
+                      "bots:write",
+                      "grants:read",
+                      "grants:write"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "hint",
+                "scopes",
+                "legacy",
+                "createdAt",
+                "expiresAt",
+                "lastUsedAt",
+                "rotatedAt",
+                "expired"
+              ],
+              "type": "object",
+              "x-mikka-producer-refinements": [
+                {
+                  "digest": "af09195a09f4666f2f51f99eb5404a1c0986414117b15328ea60fb6248e64a54"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "invalidScheduleCommand",
+                  "scheduleWorkspaceRequired",
+                  "scheduleRequestConflict",
+                  "scheduleNotFound",
+                  "scheduleAdminRequired",
+                  "scheduleBatchNotFound",
+                  "scheduleBatchClosed",
+                  "scheduleVersionConflict",
+                  "scheduleCancelled",
+                  "scheduleNotPaused",
+                  "scheduleNotDeleted",
+                  "scheduleNotActive",
+                  "scheduleConcurrencyLimit",
+                  "scheduleDailyRunLimit",
+                  "scheduleStandingTaskUnavailable",
+                  "scheduleStandingTaskNotStarted",
+                  "scheduleWebhookOff",
+                  "scheduleLinearUnavailable",
+                  "scheduleLinearUnreachable",
+                  "scheduleSlackUnavailable",
+                  "scheduleSlackUnreachable",
+                  "scheduleRunConflict",
+                  "scheduleRunNotFound",
+                  "scheduleRunNotQueued",
+                  "scheduleRunCancelled",
+                  "scheduleTimeMustBeFuture",
+                  "invalidIanaTimezone",
+                  "invalidCron",
+                  "noNextExecution",
+                  "ambiguousLocalTime",
+                  "scheduleBotUnavailable",
+                  "scheduleRepositoryUnavailable",
+                  "scheduleDeviceUnavailable",
+                  "scheduleProfileUnavailable",
+                  "scheduleEnvironmentUnavailable",
+                  "scheduleThreadUnavailable",
+                  "scheduleRunAsUnavailable",
+                  "scheduleRunAsConsentRequired",
+                  "scheduleDispatchUnavailable",
+                  "scheduleWorkspaceAccessDenied",
+                  "scheduleOwnerUnavailable",
+                  "scheduleConversationUnavailable",
+                  "scheduleAgentReadUnavailable",
+                  "scheduleTaskAccessDenied",
+                  "scheduleUserSourceRequired",
+                  "generic",
+                  "botNotFound",
+                  "executionPlaceInvalid",
+                  "executionAutoNotAllowed",
+                  "executionHarnessUnavailable",
+                  "executionModelUnknown",
+                  "executionRuleNotFound",
+                  "executionRuleOrderInvalid",
+                  "executionCommandNotFound",
+                  "executionAccountUnavailable",
+                  "threadModelUnavailable",
+                  "runModelMissing",
+                  "authRequired",
+                  "SESSION_NOT_FRESH",
+                  "validationGeneric",
+                  "issueToolsDisabled",
+                  "validationTitleRequired",
+                  "validationDocument",
+                  "validationNameRequired",
+                  "issueNotFound",
+                  "issueRevisionInvalid",
+                  "issueStale",
+                  "issueStateNotFound",
+                  "issueStateNameTaken",
+                  "issueStateDefaultLocked",
+                  "issueStateMoveTargetInvalid",
+                  "issueSaveFailed",
+                  "issueMoveInvalid",
+                  "issuePriorityInvalid",
+                  "memberOwnerOnly",
+                  "memberInvalidEmail",
+                  "memberNotRegistered",
+                  "memberAlreadyAdded",
+                  "deviceNameTooLong",
+                  "deviceNotFound",
+                  "agentHarnessMissing",
+                  "agentRequired",
+                  "agentDuplicateName",
+                  "botDuplicateName",
+                  "botNameTooLong",
+                  "agentInvalidInput",
+                  "agentAddFailed",
+                  "agentSaveFailed",
+                  "agentNotFound",
+                  "agentNoDevice",
+                  "agentRepoMissing",
+                  "repoPathInvalid",
+                  "repoNotFound",
+                  "runInvalid",
+                  "runAlreadyActive",
+                  "runDispatchKeyConflict",
+                  "runNotFound",
+                  "runNotActive",
+                  "threadReplaced",
+                  "referenceBroken",
+                  "threadCannotContinue",
+                  "threadRecoveryUnavailable",
+                  "runChainEnded",
+                  "threadStopping",
+                  "threadWorking",
+                  "chatRevisionUnavailable",
+                  "chatRevisionBusy",
+                  "threadDeliveryUnavailable",
+                  "threadPlanChanged",
+                  "planTaskRequired",
+                  "apiKeyNotFound",
+                  "factoryQuestionNeedsAnswerTool",
+                  "artifactNotFound",
+                  "artifactNotEditable",
+                  "artifactContentEmpty",
+                  "artifactContentTooLarge",
+                  "artifactVersionConflict",
+                  "suggestionNotFound",
+                  "inboxNotFound",
+                  "inboxInvalid",
+                  "inboxConflict",
+                  "coordinatorUnavailable",
+                  "messageRequired",
+                  "messageTooLong",
+                  "submissionConflict",
+                  "threadSubmissionOutcomeUnconfirmed",
+                  "pendingActionUnavailable",
+                  "deviceSaveFailed",
+                  "tokenCreateFailed",
+                  "documentPending",
+                  "issueRelationInvalid",
+                  "issueSelfLink",
+                  "issueCrossOwner",
+                  "issueTargetRequired",
+                  "issueOutdated",
+                  "issueTargetUnavailable",
+                  "issueAccessChanged",
+                  "accessChangeConfirmationRequired",
+                  "issueParentCycle",
+                  "issueDuplicateCycle",
+                  "issueBlockCycle",
+                  "issueRelationLimit",
+                  "issueRelationSaveFailed",
+                  "issueTitleInvalid",
+                  "issueChildTitleRequired",
+                  "issueCreateFailed",
+                  "issueOperationInvalid",
+                  "issueUnavailable",
+                  "issuePreferenceLimit",
+                  "issueScopeInvalid",
+                  "issueScopeTeamRequired",
+                  "issueScopeOwnerOnly",
+                  "taskCommentNotFound",
+                  "taskCommentInvalid",
+                  "taskInlineFilesEditorRequired",
+                  "taskInlineFilesDuplicateUnavailable",
+                  "taskCommentAuthorOnly",
+                  "taskCommentDeleteForbidden",
+                  "taskCommentDeleted",
+                  "taskCommentReadOnly",
+                  "taskCommentReactionInvalid",
+                  "taskCommentReactionLimit",
+                  "issueScopeInLinear",
+                  "issueScopeConfirmationRequired",
+                  "teamIssueInvalid",
+                  "teamIssueAccessDenied",
+                  "teamIssueRequestConflict",
+                  "teamIssueChanged",
+                  "teamIssueRetry",
+                  "teamIssueOutcomeUnknown",
+                  "issueOwnerOnly",
+                  "issueRestoreWindow",
+                  "issueDeleteFailed",
+                  "issueMetadataInvalid",
+                  "issueAccessLost",
+                  "issueMetadataSaveFailed",
+                  "memberNotFound",
+                  "memberNotJoined",
+                  "validationProjectNameRequired",
+                  "validationProjectMilestoneName",
+                  "validationProjectDuplicate",
+                  "validationProjectMilestoneDuplicate",
+                  "validationProjectDateOrder",
+                  "validationProjectChangesRequired",
+                  "projectCheckFields",
+                  "projectPropertyInvalid",
+                  "projectNotFound",
+                  "pullPinLimit",
+                  "savedViewLimit",
+                  "savedViewNotFound",
+                  "projectRepositoryDenied",
+                  "projectDependencyReaderUnavailable",
+                  "projectEnvironmentUnavailable",
+                  "projectArchived",
+                  "projectDeleteNotEmpty",
+                  "projectResourceConflict",
+                  "projectBindingsRetired",
+                  "teamArchived",
+                  "teamPersonalWorkspace",
+                  "teamDeleteReferenced",
+                  "teamLifecycleConflict",
+                  "projectStale",
+                  "projectSaveConflict",
+                  "projectVisibilityChanged",
+                  "projectDependencyNotFound",
+                  "projectDependencyCycle",
+                  "projectSaveFailed",
+                  "projectMoveInvalid",
+                  "projectTaskLimit",
+                  "projectMoveFailed",
+                  "projectIssuesInvalid",
+                  "projectIssueAlreadyLinked",
+                  "projectIssuesSaveFailed",
+                  "workspaceAccessDenied",
+                  "taskWorkspaceUnresolved",
+                  "taskWorkspaceMismatch",
+                  "taskWorkspaceTransferDenied",
+                  "workspaceNotFound",
+                  "workspaceMemberExists",
+                  "workspacePaymentTaken",
+                  "workspacePersonal",
+                  "workspacePersonalDelete",
+                  "workspaceMemberNotFound",
+                  "workspaceLastAdmin",
+                  "inviteInvalid",
+                  "inviteExpired",
+                  "workspaceMembershipSuspended",
+                  "inviteInvalidEmails",
+                  "workspaceReadFailed",
+                  "timeZoneInvalid",
+                  "personalInstructionsTooLong",
+                  "dailySuggestionsNeedMemory",
+                  "suggestionSourceInvalid",
+                  "avatarInvalidType",
+                  "avatarTooLarge",
+                  "passwordIncorrect",
+                  "passwordTooShort",
+                  "passwordTooLong",
+                  "passwordNotSet",
+                  "passwordAlreadySet",
+                  "sessionNotFound",
+                  "sessionIsCurrent",
+                  "emailUnavailable",
+                  "emailDeliveryFailed",
+                  "dataExportRateLimited",
+                  "accountEmailMismatch",
+                  "accountSoleAdmin",
+                  "accountLastOrganizationOwner",
+                  "accountDeletionPending",
+                  "workspaceSlugTaken",
+                  "workspaceTaskPrefixClashesWithTeam",
+                  "workspaceIconInvalid",
+                  "workspaceDeleteNameMismatch",
+                  "workspaceHasActiveSubscription",
+                  "workspaceCannotRemoveSelf",
+                  "workspaceTransferTargetInvalid",
+                  "botTransferBusy",
+                  "botTransferNameConflict",
+                  "teamNotFound",
+                  "teamIdentifierClashesWithWorkspacePrefix",
+                  "teamIdentifierNamespaceInUse",
+                  "teamDeleteNameMismatch",
+                  "botDefaultRepositoryUnavailable",
+                  "botEnvironmentUnavailable",
+                  "botAliasInvalid",
+                  "botAliasTaken",
+                  "botTargetUnavailable",
+                  "botShareUnavailable",
+                  "privateWorkNotAllowed",
+                  "sharedWorkNotAllowed",
+                  "botSubscriberNoAccess",
+                  "usageLimitReached",
+                  "usageCreditsExhausted",
+                  "billingNotConfigured",
+                  "billingNoSubscription",
+                  "billingPlanInvalid",
+                  "billingProviderFailed",
+                  "billingResourcePlanUnavailable",
+                  "billingAutoRechargeUnavailable",
+                  "billingOverageCapRequired",
+                  "billingPolicyChanged",
+                  "billingCheckoutPending",
+                  "savedLoginNotFound",
+                  "savedLoginSiteInvalid",
+                  "savedLoginInvalid",
+                  "savedLoginsUnavailable",
+                  "deviceHasActiveRuns",
+                  "mcpNeedsConnect",
+                  "mcpConnectionChanged",
+                  "mcpToolDisabled",
+                  "mcpCheckRequiresDevice",
+                  "mcpCheckNotAvailable",
+                  "mcpCheckDeviceNotFound",
+                  "mcpCheckReceiptExpired",
+                  "invalidMcpCheckReceipt",
+                  "mcpOAuthNotSupported",
+                  "mcpOAuthOriginUnavailable",
+                  "mcpOAuthStateInvalid",
+                  "mcpOAuthExchangeFailed",
+                  "mcpOAuthUnavailable",
+                  "mcpCatalogUnavailable",
+                  "mcpCatalogRemoteUnavailable",
+                  "mcpCatalogMismatch",
+                  "secretNotFound",
+                  "secretPermissionDenied",
+                  "secretNameReserved",
+                  "secretNameTaken",
+                  "secretLimitReached",
+                  "secretsUnavailable",
+                  "secretImportEmpty",
+                  "secretImportTooLarge",
+                  "secretNameShadowsWorkspace",
+                  "e2bKeyInvalid",
+                  "e2bKeyUnverifiable",
+                  "e2bKeyRateLimited",
+                  "tokenNotFound",
+                  "tokenLimitReached",
+                  "apiKeyInvalid",
+                  "apiKeyUnverifiable",
+                  "apiKeyBaseUrlInvalid",
+                  "apiKeySharingRetired"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
       }
     },
     "workspace.switchWorkspace": {

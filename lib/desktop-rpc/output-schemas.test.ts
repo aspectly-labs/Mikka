@@ -572,3 +572,160 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
+
+test('audit, bot access, member directory, and access token read outputs enforce contracts', () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000030'
+  const teamId = '00000000-0000-4000-8000-000000000031'
+  const eventId = '00000000-0000-4000-8000-000000000032'
+  const tokenId = '00000000-0000-4000-8000-000000000033'
+  const taskId = '00000000-0000-4000-8000-000000000034'
+  const nowIso = '2026-12-06T12:00:00.000Z'
+  const nowDate = new Date(nowIso)
+
+  assert.equal(schema('audit-log.listAuditLog').safeParse({
+    events: [{
+      id: eventId,
+      createdAt: nowIso,
+      actorType: 'user',
+      actorName: 'Alex',
+      action: 'member.invited',
+      category: 'member',
+      targetType: 'member',
+      targetLabel: 'Sam',
+      metadata: { role: 'member' },
+      ip: '203.0.113.10',
+      geoCity: 'San Francisco',
+    }],
+    nextCursor: 'eyJtaWNyb3MiOiIxIiwidWlkIjoiMSJ9',
+  }).success, true)
+  assert.equal(schema('audit-log.listAuditLog').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+  assert.equal(schema('audit-log.listAuditLog').safeParse({
+    events: [{
+      id: eventId,
+      createdAt: nowIso,
+      actorType: 'unknown',
+      actorName: 'Alex',
+      action: 'member.invited',
+      category: 'member',
+      targetType: null,
+      targetLabel: null,
+      metadata: {},
+      ip: null,
+      geoCity: null,
+    }],
+    nextCursor: null,
+  }).success, false)
+
+  assert.equal(schema('bots.getBotAccess').safeParse({
+    visibility: 'shared',
+    ownerId: 'user_1',
+    subscribers: ['user_2'],
+  }).success, true)
+  assert.equal(schema('bots.getBotAccess').safeParse({
+    visibility: 'public',
+    ownerId: 'user_1',
+    subscribers: [],
+  }).success, false)
+
+  assert.equal(schema('collaboration.listMembers').safeParse({
+    members: [{
+      id: 'user_2',
+      name: 'Sam',
+      email: 'sam@example.com',
+      image: null,
+      role: 'member',
+      subscribed: true,
+      invitedBy: 'user_1',
+      createdAt: nowDate,
+    }],
+    owner: { id: 'user_1', name: 'Alex', email: 'alex@example.com', image: null },
+    currentUserId: 'user_1',
+    isOwner: true,
+    live: { workspaceId },
+  }).success, true)
+  assert.equal(schema('collaboration.listMembers').safeParse({
+    members: [],
+    owner: { id: 'user_1', name: 'Alex', email: 'alex@example.com', image: null },
+    currentUserId: 'user_1',
+    isOwner: true,
+    live: { workspaceId: 'not-a-uuid' },
+  }).success, false)
+
+  assert.equal(schema('teams.getTeamLifecycleAudit').safeParse([{
+    id: eventId,
+    workspaceId,
+    teamId,
+    actorId: 'user_1',
+    action: 'archived',
+    snapshot: {
+      team: { name: 'Core', identifier: 'COR', archivedAt: null, lastIssueNumber: 12 },
+      tasks: [{ id: taskId, number: 12 }],
+      projects: [],
+      members: [{ userId: 'user_1', role: 'owner' }],
+      runs: 4,
+      pullRequests: 1,
+    },
+    createdAt: nowDate,
+  }]).success, true)
+  assert.equal(schema('teams.getTeamLifecycleAudit').safeParse([{
+    id: eventId,
+    workspaceId,
+    teamId,
+    actorId: 'user_1',
+    action: 'purged',
+    snapshot: {
+      team: { name: 'Core', identifier: 'COR', archivedAt: null, lastIssueNumber: 0 },
+      tasks: [],
+      projects: [],
+      members: [],
+      runs: 0,
+      pullRequests: 0,
+    },
+    createdAt: nowDate,
+  }]).success, false)
+
+  assert.equal(schema('teams.listTeamMembers').safeParse({
+    members: [{ userId: 'user_1', name: 'Alex', email: 'alex@example.com', status: 'active', role: 'owner' }],
+    canManage: true,
+    workspaceMembers: [{ userId: 'user_2', name: 'Sam', email: 'sam@example.com', status: 'active' }],
+    taskCount: 3,
+  }).success, true)
+  assert.equal(schema('teams.listTeamMembers').safeParse({
+    members: [{ userId: 'user_1', name: 'Alex', email: 'alex@example.com', status: 'active', role: 'member' }],
+    canManage: false,
+    workspaceMembers: [],
+    taskCount: undefined,
+  }).success, true)
+  assert.equal(schema('teams.listTeamMembers').safeParse({
+    members: [],
+    canManage: false,
+    workspaceMembers: [{ userId: 'user_2', name: 'Sam', email: 'sam@example.com', status: 'active' }],
+    taskCount: undefined,
+  }).success, false)
+
+  assert.equal(schema('tokens.listAccessTokens').safeParse([{
+    id: tokenId,
+    name: 'CI Deploy',
+    hint: 'abcd',
+    scopes: ['tasks:read', 'threads:read'],
+    legacy: false,
+    createdAt: nowIso,
+    expiresAt: null,
+    lastUsedAt: nowIso,
+    rotatedAt: null,
+    expired: false,
+  }]).success, true)
+  assert.equal(schema('tokens.listAccessTokens').safeParse({ error: 'tokenNotFound' }).success, true)
+  assert.equal(schema('tokens.listAccessTokens').safeParse([{
+    id: tokenId,
+    name: 'Legacy',
+    hint: 'abcd',
+    scopes: ['tasks:read'],
+    legacy: true,
+    createdAt: nowIso,
+    expiresAt: null,
+    lastUsedAt: null,
+    rotatedAt: null,
+    expired: false,
+  }]).success, false)
+})

@@ -1,9 +1,14 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { ACTION_ERROR_CODES } from '@/lib/action-result'
+import { AUDIT_CATEGORIES } from '@/lib/audit/categories'
+import { AUDIT_PAGE_MAX } from '@/lib/audit/cursor'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
+import { API_SCOPES, PAT_NAME_MAX } from '@/lib/tokens/format'
+import { SETTINGS_ACTION_ERROR_CODES } from '@/lib/workspace-admin/settings-action'
 import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
@@ -511,6 +516,125 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const genericActionFailureOutput = object({
+  error: z.enum(ACTION_ERROR_CODES),
+  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+  requestId: uuid.optional(),
+  confirmable: z.literal(true).optional(),
+})
+const actionResultOf = <T extends z.ZodType>(success: T) => z.union([success, genericActionFailureOutput])
+
+const settingsActionFailureOutput = object({
+  error: z.enum([...ACTION_ERROR_CODES, ...SETTINGS_ACTION_ERROR_CODES]),
+  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+})
+const settingsActionResultOf = <T extends z.ZodType>(success: T) => z.union([success, settingsActionFailureOutput])
+
+const auditEventViewOutput = object({
+  id: uuid,
+  createdAt: isoDateTime,
+  actorType: z.enum(['user', 'bot', 'token', 'system']),
+  actorName: z.string(),
+  action: z.string().min(1),
+  category: z.enum(AUDIT_CATEGORIES),
+  targetType: z.string().nullable(),
+  targetLabel: z.string().nullable(),
+  metadata: z.record(z.string(), z.unknown()),
+  ip: z.string().nullable(),
+  geoCity: z.string().nullable(),
+})
+const listAuditLogOutput = actionResultOf(object({
+  events: z.array(auditEventViewOutput).max(AUDIT_PAGE_MAX),
+  nextCursor: z.string().min(1).max(200).nullable(),
+}))
+
+const botAccessOutput = actionResultOf(object({
+  visibility: z.enum(['shared', 'private']),
+  ownerId: actorId.nullable(),
+  subscribers: z.array(actorId),
+}))
+
+const collaborationMemberOutput = object({
+  id: actorId,
+  name: z.string(),
+  email: z.string(),
+  image: z.string().nullable(),
+  role: z.enum(['owner', 'member']),
+  subscribed: z.boolean(),
+  invitedBy: actorId.nullable(),
+  createdAt: z.date(),
+})
+const collaborationOwnerOutput = object({
+  id: actorId,
+  name: z.string(),
+  email: z.string(),
+  image: z.string().nullable(),
+})
+const collaborationListMembersOutput = object({
+  members: z.array(collaborationMemberOutput),
+  owner: collaborationOwnerOutput,
+  currentUserId: actorId,
+  isOwner: z.boolean(),
+  live: object({ workspaceId: uuid.nullable() }),
+})
+
+const teamLifecycleAuditEventOutput = object({
+  id: uuid,
+  workspaceId: uuid,
+  teamId: uuid,
+  actorId,
+  action: z.enum(['archived', 'restored', 'grouping_removed', 'deleted']),
+  snapshot: object({
+    team: object({
+      name: z.string(),
+      identifier: z.string(),
+      archivedAt: isoDateTime.nullable(),
+      lastIssueNumber: count,
+    }),
+    tasks: z.array(object({ id: uuid, number: count })),
+    projects: z.array(object({ id: uuid, isPrimary: z.boolean() })),
+    members: z.array(object({ userId: actorId, role: z.string() })),
+    runs: count,
+    pullRequests: count,
+  }),
+  createdAt: z.date(),
+})
+const teamLifecycleAuditOutput = actionResultOf(z.array(teamLifecycleAuditEventOutput).max(100))
+
+const teamDirectoryMemberOutput = object({
+  userId: actorId,
+  name: z.string(),
+  email: z.string(),
+  status: z.enum(['active', 'suspended']),
+  role: z.enum(['owner', 'member']),
+})
+const teamAvailableWorkspaceMemberOutput = object({
+  userId: actorId,
+  name: z.string(),
+  email: z.string(),
+  status: z.literal('active'),
+})
+const listTeamMembersOutput = object({
+  members: z.array(teamDirectoryMemberOutput),
+  canManage: z.boolean(),
+  workspaceMembers: z.array(teamAvailableWorkspaceMemberOutput),
+  taskCount: count.optional(),
+}).refine(value => value.canManage || value.workspaceMembers.length === 0)
+
+const personalAccessTokenOutput = object({
+  id: uuid,
+  name: z.string().min(1).max(PAT_NAME_MAX),
+  hint: z.string().min(1).max(16),
+  scopes: z.array(z.enum(API_SCOPES)),
+  legacy: z.boolean(),
+  createdAt: isoDateTime,
+  expiresAt: isoDateTime.nullable(),
+  lastUsedAt: isoDateTime.nullable(),
+  rotatedAt: isoDateTime.nullable(),
+  expired: z.boolean(),
+}).refine(value => !value.legacy || value.scopes.length === 0)
+const listAccessTokensOutput = settingsActionResultOf(z.array(personalAccessTokenOutput))
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -524,6 +648,12 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'desktop.session': desktopSession.nullable(),
   'desktop.accounts': z.array(object({ id: z.string().min(1).max(200), providerId: z.string().min(1).max(200) })).max(100),
   'desktop.bootstrap': desktopBootstrap,
+  'audit-log.listAuditLog': listAuditLogOutput,
+  'bots.getBotAccess': botAccessOutput,
+  'collaboration.listMembers': collaborationListMembersOutput,
+  'teams.getTeamLifecycleAudit': teamLifecycleAuditOutput,
+  'teams.listTeamMembers': listTeamMembersOutput,
+  'tokens.listAccessTokens': listAccessTokensOutput,
   'workspace.switchWorkspace': workspaceSwitchResult,
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,
