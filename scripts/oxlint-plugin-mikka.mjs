@@ -109,7 +109,60 @@ export const RULE_ALLOWLISTS = Object.freeze({
     'cloudflare/api/ops-alert-forwarder.mjs',
     'playwright*.config.*',
   ]),
+  'require-suppression-reason': Object.freeze([]),
+  'no-retired-module-import': Object.freeze([
+    'lib/run-chain.ts',
+    'lib/run-chain.test.ts',
+    'lib/run-chain.*.test.ts',
+    'app/actions/projects.ts',
+    'app/actions/projects.test.ts',
+  ]),
 })
+
+export const RETIRED_MODULE_TARGETS = Object.freeze({
+  'lib/run-chain': 'ADR 2026-12-06-1325 (R6): recursive Run Chain inference is retiring in favor of direct Thread ownership (run.thread_id). Do not add new callers.',
+  'app/actions/projects': 'ADR 2026-12-06-1325 (R6): legacy Project actions are retiring in favor of Environment (workspace_environments). Do not add new callers.',
+})
+
+const OXLINT_DISABLE_RE = /\boxlint-disable(?:-next-line|-line)?\b([\s\S]*)/
+const TS_SUPPRESSION_RE = /@ts-(?:expect-error|ignore|nocheck)\b([\s\S]*)/
+
+export function suppressionCommentViolation(commentText) {
+  const oxlintMatch = OXLINT_DISABLE_RE.exec(commentText)
+  if (oxlintMatch) {
+    const rest = oxlintMatch[1]
+    const dashIndex = rest.indexOf('--')
+    const reason = dashIndex >= 0 ? rest.slice(dashIndex + 2).replace(/\s+/g, ' ').trim() : ''
+    if (reason.length < 4) {
+      return 'oxlint-disable suppression requires an explicit reason after `--` (at least 4 non-whitespace characters).'
+    }
+    return null
+  }
+  const tsMatch = TS_SUPPRESSION_RE.exec(commentText)
+  if (tsMatch) {
+    const reason = tsMatch[1].replace(/^[\s:;-]+/, '').replace(/\s+/g, ' ').trim()
+    if (reason.length < 4) {
+      return 'TypeScript suppression (@ts-expect-error / @ts-ignore / @ts-nocheck) requires an explicit reason (at least 4 non-whitespace characters).'
+    }
+  }
+  return null
+}
+
+export function resolveRetiredModuleTarget(specifier, importerRelPath) {
+  if (typeof specifier !== 'string' || !specifier) return null
+  let normalized = null
+  if (specifier.startsWith('@/')) {
+    normalized = path.posix.normalize(specifier.slice(2))
+  } else if (specifier.startsWith('.')) {
+    const importerDir = importerRelPath ? path.posix.dirname(importerRelPath) : '.'
+    normalized = path.posix.normalize(path.posix.join(importerDir, specifier))
+  } else {
+    return null
+  }
+  const withoutExt = normalized.replace(/\.(?:[cm]?[jt]sx?)$/, '')
+  if (Object.hasOwn(RETIRED_MODULE_TARGETS, withoutExt)) return withoutExt
+  return null
+}
 
 const GLOBAL_PROCESS_ROOTS = new Set(['globalThis', 'global'])
 const PROCESS_IMPORT_SOURCES = new Set(['process', 'node:process'])
@@ -494,11 +547,11 @@ function createRatchetedRule({ ruleName, allowlist, meta, createVisitors }) {
       })
 
       const violations = []
-      const record = (node, message) => {
-        violations.push({ node, message })
+      const record = (node, message, loc = null) => {
+        violations.push({ node, message, loc })
       }
 
-      const innerVisitors = createVisitors(record, context)
+      const innerVisitors = createVisitors(record, context, relPath)
       let programNode = null
 
       return {
@@ -518,7 +571,11 @@ function createRatchetedRule({ ruleName, allowlist, meta, createVisitors }) {
             const suffix = baseline.allowedCount > 0
               ? ` (${violations.length} found in ${relPath}, exceeding baseline max ${baseline.allowedCount})`
               : ''
-            context.report({ node: violation.node, message: `${violation.message}${suffix}` })
+            if (violation.loc) {
+              context.report({ loc: violation.loc, message: `${violation.message}${suffix}` })
+            } else {
+              context.report({ node: violation.node, message: `${violation.message}${suffix}` })
+            }
           }
         },
       }
@@ -874,11 +931,65 @@ const noHardcodedHostsRule = createRatchetedRule({
   },
 })
 
+const requireSuppressionReasonRule = createRatchetedRule({
+  ruleName: 'require-suppression-reason',
+  allowlist: RULE_ALLOWLISTS['require-suppression-reason'],
+  meta: {
+    docs: {
+      description: 'Require an explicit reason on every oxlint-disable, @ts-expect-error, @ts-ignore, and @ts-nocheck suppression comment.',
+    },
+  },
+  createVisitors(record, context) {
+    return {
+      Program(node) {
+        const sourceCode = context.sourceCode ?? (typeof context.getSourceCode === 'function' ? context.getSourceCode() : null)
+        const comments = typeof sourceCode?.getAllComments === 'function' ? sourceCode.getAllComments() : []
+        for (const comment of comments) {
+          const message = suppressionCommentViolation(comment.value ?? '')
+          if (message) record(node, message, comment.loc ?? null)
+        }
+      },
+    }
+  },
+})
+
+const noRetiredModuleImportRule = createRatchetedRule({
+  ruleName: 'no-retired-module-import',
+  allowlist: RULE_ALLOWLISTS['no-retired-module-import'],
+  meta: {
+    docs: {
+      description: 'Disallow new imports of retired legacy modules (R6: lib/run-chain, app/actions/projects).',
+    },
+  },
+  createVisitors(record, _context, relPath) {
+    const checkSourceNode = sourceNode => {
+      if (!sourceNode || sourceNode.type !== 'Literal' || typeof sourceNode.value !== 'string') return
+      const target = resolveRetiredModuleTarget(sourceNode.value, relPath)
+      if (!target) return
+      record(sourceNode, `Import of retired module "${target}" is disallowed — ${RETIRED_MODULE_TARGETS[target]}`)
+    }
+    return {
+      ImportDeclaration(node) { checkSourceNode(node.source) },
+      ExportNamedDeclaration(node) { checkSourceNode(node.source) },
+      ExportAllDeclaration(node) { checkSourceNode(node.source) },
+      ImportExpression(node) { checkSourceNode(node.source) },
+      CallExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (callee?.type === 'Identifier' && callee.name === 'require' && node.arguments?.[0]) {
+          checkSourceNode(node.arguments[0])
+        }
+      },
+    }
+  },
+})
+
 export const rules = {
   'no-raw-process-env': noRawProcessEnvRule,
   'no-plan-name-branching': noPlanNameBranchingRule,
   'no-hardcoded-model-ids': noHardcodedModelIdsRule,
   'no-hardcoded-hosts': noHardcodedHostsRule,
+  'require-suppression-reason': requireSuppressionReasonRule,
+  'no-retired-module-import': noRetiredModuleImportRule,
 }
 
 const plugin = {
