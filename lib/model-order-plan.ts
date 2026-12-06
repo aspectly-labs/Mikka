@@ -163,9 +163,37 @@ export function pickDevice<T extends { device: Pick<PoolDevice, 'id' | 'server' 
  */
 export type PlanPlaces = RunLocation | 'cloudOnly'
 
+/** Canonical 3-choice execution selection: Agent (`harness`), Model (`model`), and Connection (`source`). */
+export type AgentModelChoice = Pick<OrderEntry, 'harness' | 'model' | 'source'>
+
+/**
+ * Returns only entries belonging to `harness`, preserving their order (decision 2026-11-17-1800).
+ * Never appends another Agent's entries as a cross-Agent fallback.
+ */
+export function entriesForAgent<T extends { harness: OrderHarness }>(entries: readonly T[], harness: OrderHarness): T[] {
+  return entries.filter(entry => entry.harness === harness)
+}
+
+/**
+ * Resolves the single Agent to dispatch for:
+ * - An explicit Agent (`explicit`) always wins and never falls back to another Agent.
+ * - Otherwise uses `preferred` when it has entries, or the sole configured Agent (`entries[0].harness`)
+ *   when the user never connected `preferred` (e.g. Codex-only workspace with untouched default).
+ */
+export function effectiveAgentHarness(
+  entries: readonly { harness: OrderHarness }[],
+  preferred: OrderHarness,
+  explicit?: OrderHarness | null,
+): OrderHarness {
+  if (explicit) return explicit
+  return entries.some(entry => entry.harness === preferred) ? preferred : entries[0]?.harness ?? preferred
+}
+
 export function planDispatch(input: {
   entries: readonly OrderEntry[]
-  /** The model the person picked for this thread, when they did. */
+  /** Required Agent scope when dispatching a single-Agent list (decision 2026-11-17-1800). */
+  harness?: OrderHarness
+  /** The explicit Agent/Model/Connection choice for this thread; never silently falls back to another entry. */
   explicit?: OrderEntry | null
   location: PlanPlaces
   devices: readonly PoolDevice[]
@@ -174,7 +202,19 @@ export function planDispatch(input: {
   cloudReady: boolean
   cloudModel?: (entry: OrderEntry) => CloudModelState
 }): DispatchPlan {
-  const entries = input.explicit ? [input.explicit, ...input.entries.filter(entry => entry.id !== input.explicit!.id)] : [...input.entries]
+  const targetHarness = input.harness ?? input.explicit?.harness ?? input.entries[0]?.harness
+  let entries: OrderEntry[]
+  if (input.explicit) {
+    // Explicit 3-choice selection (Agent + Model + Connection): never silently swap to another
+    // Agent, model, or unauthorized paid fallback (decision 2026-11-17-1800, #4074).
+    entries = input.harness && input.explicit.harness !== input.harness ? [] : [input.explicit]
+  } else if (targetHarness) {
+    // Single-Agent dispatch only: keep same-Agent ordered fallback, never cross-Agent or
+    // unauthorized Mikka-credits fallback.
+    entries = entriesForAgent(input.entries, targetHarness).filter(entry => entry.source.kind !== 'credits')
+  } else {
+    entries = []
+  }
   const skipped: SkippedEntry[] = []
   if (!entries.length) return { kind: 'none', reason: 'noModels', skipped }
   if (input.location === 'cloudOnly' && !input.cloudReady) {
@@ -268,41 +308,39 @@ export function latestDefaultCandidates<T extends OrderCandidate>(candidates: re
 }
 
 /**
- * The list a person who has not touched it gets, from what they connected and
- * what it reported (Alex, decision 2026-11-02-1400). Candidates come in the
- * order `orderCandidates` gives: Claude subscriptions, other subscriptions,
- * then keys, each in the order its account or provider listed its models.
- * A model both Agents can run (a DeepSeek or Kimi key) counts once, on the
- * preferred Agent (优先使用的 Agent, Claude Code unless changed).
- * - Claude Code's opus first, from a subscription before a key.
- * - Then Codex: the first model a subscription or key reported for it (the
- *   account lists its top model first; no tier word is required).
- * - Neither: the first model anything else reported, so the list is not empty.
- * Nothing connected: an empty list.
+ * Single-Agent default selection for an untouched list (decision 2026-11-02-1400,
+ * narrowed to one Agent per decision 2026-11-17-1800 / #4074):
+ * - Claude Code: opus first (subscription before API key), else first reported model.
+ * - Codex: first reported model (subscription before API key).
+ * Never mixes another Agent's models into this Agent's default list.
  */
-export function defaultOrder(all: readonly OrderCandidate[], preferred: OrderHarness = 'claude_code'): OrderCandidate[] {
-  const candidates = onPreferredAgent(all, preferred)
-  const bySource = (items: readonly OrderCandidate[]) => [...items.filter(item => item.source.kind === 'subscription'), ...items.filter(item => item.source.kind !== 'subscription')]
-  const picked: OrderCandidate[] = []
+function defaultOrderForAgent(all: readonly OrderCandidate[], harness: OrderHarness): OrderCandidate[] {
+  const candidates = all.filter(candidate => candidate.harness === harness)
+  const bySource = (items: readonly OrderCandidate[]) => [
+    ...items.filter(item => item.source.kind === 'subscription'),
+    ...items.filter(item => item.source.kind !== 'subscription'),
+  ]
+  const ordered = bySource(candidates)
   for (const preference of DEFAULT_ORDER_PREFERENCE) {
-    const match = bySource(candidates).find(candidate => candidate.harness === preference.harness
-      && preference.words.some(word => `${candidate.model} ${candidate.name}`.toLowerCase().includes(word)))
-    if (match) picked.push(match)
+    if (preference.harness !== harness) continue
+    const match = ordered.find(candidate =>
+      preference.words.some(word => `${candidate.model} ${candidate.name}`.toLowerCase().includes(word)),
+    )
+    if (match) return [match]
   }
-  const codex = bySource(candidates).find(candidate => candidate.harness === 'codex')
-  if (codex) picked.push(codex)
-  if (!picked.length && candidates[0]) picked.push(candidates[0])
-  return picked
+  return ordered[0] ? [ordered[0]] : []
 }
 
 /**
- * The untouched list: a default for each Agent, kept apart (decision 2026-11-05-0400). 优先使用的 Agent picks which
- * one the page shows and dispatch tries first; switching it never moves a stored row between them.
+ * The untouched list: a default for each Agent, kept apart (decision 2026-11-05-0400,
+ * decision 2026-11-17-1800). Each Agent has its own independent default; switching
+ * `preferred` only decides which Agent owns multi-Agent API-key offers.
  */
 export function defaultOrderByAgent(all: readonly OrderCandidate[], preferred: OrderHarness = 'claude_code'): OrderCandidate[] {
   const seen = new Set<string>()
-  // A model both Agents run stays on the 优先使用的 Agent, as before; each Agent's own models fill its list.
-  return (['claude_code', 'codex'] as const).flatMap(harness => defaultOrder(onPreferredAgent(all, preferred).filter(candidate => candidate.harness === harness), harness))
+  const scoped = onPreferredAgent(all, preferred)
+  return (['claude_code', 'codex'] as const)
+    .flatMap(harness => defaultOrderForAgent(scoped, harness))
     .filter(candidate => { const key = entryKey(candidate); if (seen.has(key)) return false; seen.add(key); return true })
 }
 
@@ -332,8 +370,10 @@ export const entryKey = (entry: Pick<OrderEntry, 'harness' | 'model' | 'source'>
   `${entry.harness}\u0000${entry.model}\u0000${sourceId(entry.source)}`
 
 /**
- * The order dispatch tries with no Agent named (decision 2026-11-05-0400): the 优先使用的 Agent's own list first,
- * then the other Agent's list, each in its own order. The page shows only the first; the second is a fallback.
+ * Display-only grouping for prompt/catalogue listings: lists the preferred Agent's entries
+ * first followed by the other Agent's entries so both configured Agents remain visible.
+ * NEVER use this for dispatch fallback — dispatch must use `entriesForAgent` / `planDispatch`
+ * with a single Agent (decision 2026-11-17-1800, #4074).
  */
 export function dispatchOrder<T extends { harness: OrderHarness }>(entries: readonly T[], preferred: OrderHarness): T[] {
   return [...entries.filter(entry => entry.harness === preferred), ...entries.filter(entry => entry.harness !== preferred)]
