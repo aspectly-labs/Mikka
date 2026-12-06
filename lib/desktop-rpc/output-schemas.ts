@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
-import { environmentRepository, environmentScope, projectBranch, projectRepositoryKey } from '@/lib/project-resources/contracts'
+import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
 import { MACHINE_SIZES, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
@@ -13,6 +13,19 @@ const count = z.number().int().nonnegative()
 const isoDateTime = z.iso.datetime()
 const actorId = z.string().min(1).max(255)
 const dateOnly = z.union([z.literal(''), z.iso.date()])
+const environmentRepositoryKeyOutput = z.string()
+  .regex(/^v2\/[a-z0-9.-]+\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/)
+  .refine(value => value.split('/').every(part => part !== '.' && part !== '..'))
+const projectBranchOutput = z.string().min(1).max(250)
+  .refine(value => ![...value].some(char => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127 || '~^:?*[\\'.includes(char))
+    && !value.includes('..') && !value.includes('@{') && !value.endsWith('.') && !value.endsWith('/') && !value.startsWith('-')
+    && value.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock')))
+const environmentRepositoryOutput = object({
+  key: environmentRepositoryKeyOutput,
+  clone: z.enum(ENVIRONMENT_REPOSITORY_CLONES),
+  baseBranch: projectBranchOutput.nullable(),
+  primary: z.boolean(),
+})
 
 const desktopSession = object({
   user: object({
@@ -144,7 +157,7 @@ const environmentConfigurationOutput = object({
   networkAccess: z.enum(['inherit', 'full', 'restricted', 'none']).optional(),
   variables: z.record(environmentVariableName, z.string().max(32_768)).optional(),
   secretIds: z.array(uuid).max(100).optional(),
-  repositoryKeys: z.array(projectRepositoryKey).max(100).optional(),
+  repositoryKeys: z.array(environmentRepositoryKeyOutput).max(100).optional(),
 }).refine(value => !value.variables || Object.keys(value.variables).length <= 100)
 const machineSize = z.enum(Object.keys(MACHINE_SIZES) as [MachineSize, ...MachineSize[]])
 const environmentRow = object({
@@ -156,20 +169,20 @@ const environmentRow = object({
   instructions: z.string().refine(value => [...value].length <= 2000).nullable().optional(),
   archivedAt: z.date().nullable(),
   defaultMachineSize: z.string().nullable(),
-  scope: environmentScope,
+  scope: z.enum(ENVIRONMENT_SCOPES),
   ownerId: actorId.nullable(),
-  repositories: z.array(environmentRepository).max(100),
+  repositories: z.array(environmentRepositoryOutput).max(100),
 })
 const projectRepositoryBinding = object({
-  repositoryKey: projectRepositoryKey,
-  baseBranch: projectBranch.nullable(),
+  repositoryKey: environmentRepositoryKeyOutput,
+  baseBranch: projectBranchOutput.nullable(),
   environmentId: uuid.nullable(),
   isPrimary: z.boolean(),
 })
 const projectResourcesOutput = object({
   policy: object({
     mode: z.enum(['inherit', 'restricted']),
-    repositoryKeys: z.array(projectRepositoryKey).max(500),
+    repositoryKeys: z.array(environmentRepositoryKeyOutput).max(500),
     revision: z.number().int().nonnegative(),
   }),
   environments: z.array(environmentRow),
@@ -205,7 +218,7 @@ const environmentsOutput = object({
   projects: z.array(object({ id: uuid, name: z.string().min(1).max(200), revision: z.number().int().positive(), environmentId: uuid.nullable(), canEditProperties: z.boolean() })),
   canManage: z.boolean(),
   canCreatePersonal: z.boolean(),
-  availableRepositories: z.array(object({ key: projectRepositoryKey, label: z.string().min(1) })),
+  availableRepositories: z.array(object({ key: environmentRepositoryKeyOutput, label: z.string().min(1) })),
   availableSecrets: z.array(object({
     id: uuid,
     name: z.string().min(1).max(255),

@@ -17,10 +17,18 @@ Current known gaps are the unbounded Project list, Artifact version history, Env
 
 ## Canonical discovery and batching
 
-Workspace discovery is currently the authenticated REST surface `GET /api/workspace/switcher`, not an RPC action. If it becomes part of the browser SDK or desktop RPC surface, its output schema must be frozen first.
+Workspace discovery is currently the authenticated REST surface `GET /api/workspace/switcher`, not an RPC action. Its success/error output, explicit `currentAccountId`, and compatibility ordering are frozen in `@mikka/protocol/workspace-switcher`; that direct schema source still is not the browser-safe generated SDK artifact required below.
 
 `desktop.readBatch` is client-visible transport infrastructure, not a domain read. Its outer item envelope is frozen. Output items are positional: exactly one output item is returned for each validated input call, in the same order, with no dropping or reordering. Each item result remains owned by the original action's output schema; consumers must not infer domain shape from the batch envelope itself.
 
 ## Browser artifact ownership
 
 Server source files are not browser artifacts. A browser-safe SDK artifact must be generated or extracted with immutable source SHA, schema digest, provenance, license/SBOM evidence, and negative browser-bundle tests before MikkaUI implementation may consume it.
+
+## Environment output semantics
+
+Environment output schemas are output-only: they validate canonical wire values and must not trim, lowercase, default, or otherwise transform the producer result. Repository keys are already normalized lowercase `v2/...` keys; padded or uppercase values are contract violations, not input to normalize. Environment repository rows require explicit `clone`, `baseBranch`, and `primary` fields on the wire.
+
+For legacy Environment configuration JSON, missing `runtime` means `any`, missing `harness` means `any`, missing `variables` means `{}`, and missing `secretIds`/`repositoryKeys` means `[]`. New writes persist those defaults explicitly, but older rows may omit them.
+
+`project-resources.listProjectResources` exposes `defaultMachineSize` as the raw legacy persisted string-or-null field; new consumers must not treat it as the normalized machine-size contract. `environments.listEnvironments` is the editor view whose `defaultMachineSize` is normalized to the known machine-size enum or null.

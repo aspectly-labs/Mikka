@@ -143,4 +143,34 @@ test('project resource and environment output schemas reject additive or malform
   assert.equal(schema('environments.listEnvironments').safeParse(badEnvironments).success, false)
   const badSecret = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [], availableSecrets: [{ id: capture, name: 'TOKEN', scopeType: 'workspace', scopeRef: '', delivery: { mode: 'protected', extra: true } }] }
   assert.equal(schema('environments.listEnvironments').safeParse(badSecret).success, false)
+
+  const repositoryKey = 'v2/github.com/acme/mikka'
+  const validEnvironment = {
+    id: artifact, workspaceId: workspace, name: 'Env', revision: 1,
+    configuration: { repositoryKeys: [repositoryKey] }, archivedAt: null, defaultMachineSize: null,
+    scope: 'workspace', ownerId: null,
+    repositories: [{ key: repositoryKey, clone: 'start', baseBranch: 'main', primary: false }],
+  }
+  const validResources = {
+    policy: { mode: 'restricted' as const, repositoryKeys: [repositoryKey], revision: 1 },
+    environments: [validEnvironment],
+    repositories: [{ repositoryKey, baseBranch: 'main', environmentId: null, isPrimary: false }],
+    environmentBindings: [],
+  }
+  const paddedKey = ` ${repositoryKey.toUpperCase()} `
+  const withPolicyKey = { ...validResources, policy: { ...validResources.policy, repositoryKeys: [paddedKey] } }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(withPolicyKey).success, false, 'output keys are not trimmed or lowercased')
+  const withConfigurationKey = { ...validResources, environments: [{ ...validEnvironment, configuration: { repositoryKeys: [paddedKey] } }] }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(withConfigurationKey).success, false, 'configuration output keys are not normalized during validation')
+  for (const repositories of [
+    [{ key: repositoryKey, baseBranch: 'main', primary: false }],
+    [{ key: repositoryKey, clone: 'start', primary: false }],
+    [{ key: repositoryKey, clone: 'start', baseBranch: 'main' }],
+    [{ key: repositoryKey, clone: 'start', baseBranch: ' main ', primary: false }],
+  ]) {
+    const candidate = { ...validResources, environments: [{ ...validEnvironment, repositories }] }
+    assert.equal(schema('project-resources.listProjectResources').safeParse(candidate).success, false, 'repository output rows require explicit canonical fields')
+  }
+  const badAvailable = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [{ key: paddedKey, label: 'acme/mikka' }], availableSecrets: [] }
+  assert.equal(schema('environments.listEnvironments').safeParse(badAvailable).success, false, 'available repository keys are canonical output values')
 })
