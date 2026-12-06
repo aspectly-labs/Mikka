@@ -572,3 +572,136 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
+
+test('account and billing read outputs enforce action result shapes and policy invariants', () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000010'
+  const accountWorkspaceId = '00000000-0000-4000-8000-000000000011'
+  const artifactId = '00000000-0000-4000-8000-000000000012'
+  const now = '2026-12-06T12:00:00.000Z'
+
+  assert.equal(schema('account.getPasswordStatus').safeParse({ hasPassword: true }).success, true)
+  assert.equal(schema('account.getPasswordStatus').safeParse({ error: 'authRequired' }).success, true)
+  assert.equal(schema('account.getPasswordStatus').safeParse({ hasPassword: true, extra: 1 }).success, false)
+
+  assert.equal(schema('account.listSessions').safeParse({
+    sessions: [
+      { id: 'sess_1', label: 'Chrome · macOS', client: 'Chrome', os: 'macOS', app: false, current: true, createdAt: now, lastActiveAt: now },
+      { id: 'sess_2', label: null, client: null, os: null, app: false, current: false, createdAt: now, lastActiveAt: now },
+    ],
+  }).success, true)
+  assert.equal(schema('account.listSessions').safeParse({
+    sessions: [{ id: 'sess_1', label: '', client: null, os: null, app: false, current: true, createdAt: now, lastActiveAt: now }],
+  }).success, false)
+  assert.equal(schema('account.listSessions').safeParse({
+    sessions: [{ id: 'sess_1', label: null, client: null, os: null, app: false, current: true, createdAt: 'not-a-date', lastActiveAt: now }],
+  }).success, false)
+
+  assert.equal(schema('account.listSharedLinks').safeParse({
+    links: [{ artifactId, title: 'Release notes', kind: 'markdown', links: 2, sharedAt: now }],
+  }).success, true)
+  assert.equal(schema('account.listSharedLinks').safeParse({
+    links: [{ artifactId, title: 'Release notes', kind: 'markdown', links: 0, sharedAt: now }],
+  }).success, false)
+
+  assert.equal(schema('billing.cardVerificationStatus').safeParse({
+    status: 'verified',
+    last4: '4242',
+    allowance: 'granted',
+    remainingAllowanceMicroUsd: 1_500_000,
+    remainingAllowancePoints: 150,
+  }).success, true)
+  assert.equal(schema('billing.cardVerificationStatus').safeParse({
+    status: 'unverified',
+    last4: null,
+    allowance: null,
+    remainingAllowanceMicroUsd: 0,
+    remainingAllowancePoints: 0,
+  }).success, true)
+  for (const invalid of [
+    { status: 'unverified', last4: '4242', allowance: null, remainingAllowanceMicroUsd: 0, remainingAllowancePoints: 0 },
+    { status: 'pending', last4: null, allowance: 'granted', remainingAllowanceMicroUsd: 0, remainingAllowancePoints: 0 },
+    { status: 'verified', last4: '42', allowance: null, remainingAllowanceMicroUsd: 0, remainingAllowancePoints: 0 },
+    { status: 'verified', last4: '4242', allowance: null, remainingAllowanceMicroUsd: -1, remainingAllowancePoints: 0 },
+  ]) {
+    assert.equal(schema('billing.cardVerificationStatus').safeParse(invalid).success, false)
+  }
+
+  const autoRecharge = {
+    state: 'provider_unsupported' as const,
+    enabled: false as const,
+    provider: 'stripe_managed_payments' as const,
+    thresholdPoints: 500,
+    amountPoints: 1000,
+    monthlyCapPoints: 5000,
+    revision: 1,
+  }
+  const overage = {
+    enabled: true,
+    monthlyCapPoints: 2000,
+    spentOveragePoints: 350,
+    remainingOveragePoints: 1650,
+    revision: 2,
+  }
+  const receipts = { receiptsManagedBy: 'stripe_portal' as const, source: 'provider' as const }
+
+  assert.equal(schema('billing.getBillingSettings').safeParse({
+    workspaceId,
+    accountWorkspaceId,
+    canManageRecharge: true,
+    receiptsManagedBy: 'stripe_portal',
+    source: 'provider',
+    receipts,
+    autoRecharge,
+    overage,
+  }).success, true)
+  assert.equal(schema('billing.getBillingSettings').safeParse({
+    workspaceId,
+    accountWorkspaceId,
+    canManageRecharge: false,
+    receiptsManagedBy: 'stripe_portal',
+    source: 'provider',
+    receipts,
+    autoRecharge,
+    overage: { enabled: false, monthlyCapPoints: null, spentOveragePoints: 0, remainingOveragePoints: 100, revision: 0 },
+  }).success, false)
+
+  assert.equal(schema('billing.getBilling').safeParse({
+    configured: true,
+    resourceCheckoutAvailable: true,
+    billingModel: 'resource_v1',
+    entitlementPlan: 'pro',
+    entitlementExpiresAt: now,
+    plan: 'pro_monthly',
+    status: 'active',
+    live: true,
+    seats: 3,
+    members: 2,
+    currentPeriodEnd: now,
+    hasCustomer: true,
+    planPoints: 1200.5,
+    planPointsLimit: 2000,
+    purchasedPoints: 450,
+    autoRecharge,
+    overage,
+    receiptsManagedBy: 'stripe_portal',
+    receipts,
+  }).success, true)
+  assert.equal(schema('billing.getBilling').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+  assert.equal(schema('billing.getBilling').safeParse({
+    configured: false,
+    resourceCheckoutAvailable: false,
+    billingModel: null,
+    entitlementPlan: 'free',
+    entitlementExpiresAt: null,
+    plan: null,
+    status: null,
+    live: false,
+    seats: 0,
+    members: 1,
+    currentPeriodEnd: null,
+    hasCustomer: false,
+    planPoints: null,
+    planPointsLimit: 0,
+    purchasedPoints: 0,
+  }).success, false)
+})
