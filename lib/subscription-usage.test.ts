@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SubscriptionRepository, type ConnectionRow } from './subscription-repository'
 import { SubscriptionService } from './subscription-service'
-import { readSubscriptionQuota } from '../packages/daemon/src/subscription-quota'
+import { readSubscriptionQuota } from '@mikka/protocol/quota-decode'
 import { failedUsage, parseSubscriptionUsage, USAGE_FORCE_MS, usageCache, type SubscriptionUsage } from './subscription-usage'
 
 const id = '00000000-0000-4000-8000-000000000001'

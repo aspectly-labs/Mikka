@@ -3,20 +3,11 @@
 // See packages/daemon/THIRD_PARTY_NOTICES.md.
 // Unlike codeburn, this reader does not refresh tokens and does not write
 // auth.json. A 401 only re-reads the file in case the user's own CLI rotated it.
-import type {
-  QuotaSnapshot,
-  QuotaWindow,
-  QuotaWindowKind,
-} from "@mikka/protocol"
+import type { QuotaSnapshot } from "@mikka/protocol"
+import { decodeCodexUsage } from "@mikka/protocol/quota-decode"
 
 import { sanitizeError } from "./files"
-import {
-  cleanText,
-  isoUnixSeconds,
-  parseJson,
-  percentPoints,
-  quotaGet,
-} from "./parse"
+import { parseJson, quotaGet } from "./parse"
 
 const ENDPOINT = "https://chatgpt.com/backend-api/wham/usage"
 const TOKEN_ENDPOINT = "https://auth.openai.com/oauth/token"
@@ -53,85 +44,6 @@ export function parseCodexAuth(raw: string): CodexAuth | null {
     accessToken: record.access_token,
     accountId: typeof record.account_id === "string" ? record.account_id : null,
   }
-}
-
-export function codexWindowKind(seconds: number): QuotaWindowKind {
-  if (seconds >= 18_000 && seconds < 19_000) return "five_hour"
-  if (seconds >= 604_800 && seconds < 605_000) return "weekly"
-  if (seconds >= 86_400 && seconds < 87_000) return "daily"
-  if (seconds > 0 && seconds < 7_200) return "hourly"
-  if (seconds >= 2_400_000 && seconds < 2_800_000) return "monthly"
-  return "other"
-}
-
-const CODEX_PLANS: Record<string, string> = {
-  plus: "Plus",
-  pro: "Pro",
-  pro_lite: "Pro Lite",
-  prolite: "Pro Lite",
-  team: "Team",
-  business: "Business",
-  enterprise: "Enterprise",
-  free: "Free",
-  go: "Go",
-}
-
-export function codexPlanLabel(value: unknown): string | null {
-  if (typeof value !== "string" || !value.trim()) return null
-  const key = value
-    .trim()
-    .toLowerCase()
-    .replace(/[_-]usage[_-]based$/, "")
-  return cleanText(CODEX_PLANS[key] ?? value.trim())
-}
-
-function windowFrom(value: unknown, model?: string): QuotaWindow | null {
-  if (!value || typeof value !== "object") return null
-  const row = value as Record<string, unknown>
-  const used = percentPoints(row.used_percent)
-  if (used === null) return null
-  const seconds =
-    typeof row.limit_window_seconds === "number" ? row.limit_window_seconds : 0
-  const name = model ? cleanText(model) : null
-  return {
-    kind: codexWindowKind(seconds),
-    used,
-    resetsAt: isoUnixSeconds(row.reset_at),
-    ...(name ? { model: name } : {}),
-  }
-}
-
-export function decodeCodexUsage(
-  body: unknown
-): { plan: string | null; windows: QuotaWindow[] } | null {
-  const data =
-    body && typeof body === "object" ? (body as Record<string, unknown>) : {}
-  const rateLimit =
-    data.rate_limit && typeof data.rate_limit === "object"
-      ? (data.rate_limit as Record<string, unknown>)
-      : {}
-  const windows: QuotaWindow[] = []
-  for (const key of ["primary_window", "secondary_window"]) {
-    const window = windowFrom(rateLimit[key])
-    if (window) windows.push(window)
-  }
-  if (Array.isArray(data.additional_rate_limits)) {
-    for (const additional of data.additional_rate_limits) {
-      if (!additional || typeof additional !== "object") continue
-      const row = additional as Record<string, unknown>
-      const name = typeof row.limit_name === "string" ? row.limit_name : ""
-      const limits =
-        row.rate_limit && typeof row.rate_limit === "object"
-          ? (row.rate_limit as Record<string, unknown>)
-          : {}
-      for (const key of ["primary_window", "secondary_window"]) {
-        const window = windowFrom(limits[key], name)
-        if (window) windows.push(window)
-      }
-    }
-  }
-  if (windows.length === 0) return null
-  return { plan: codexPlanLabel(data.plan_type), windows }
 }
 
 function safeAccountId(accountId: string | null): string | null {
