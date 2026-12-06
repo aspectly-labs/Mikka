@@ -10,7 +10,7 @@ node --experimental-test-module-mocks --import ./scripts/server-test.mjs --impor
   lib/abuse/model.test.ts lib/eve/runtime.test.ts lib/eve/streaming-model.test.ts \
   lib/eve/projection.test.ts packages/protocol/src/node-session-control-delivery.test.mjs \
   scripts/build-eve.test.mjs scripts/package-eve.test.mjs \
-  cloudflare/eve-runtime/test/package.test.mjs scripts/verify-eve-image.test.mjs
+  scripts/package-cf-eve-host.test.mjs scripts/verify-eve-image.test.mjs
 
 # These are this compiler's disposable outputs, never the agent's local state.
 rm -rf apps/eve/.output .output/eve .output/cf-eve
