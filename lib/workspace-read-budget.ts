@@ -20,6 +20,7 @@ export async function readBoundedPostgres<T>(
   budget: RequestBudget,
   read: (client: PoolClient) => Promise<T>,
   onUnconfirmedCleanup?: () => void,
+  options?: { isolation?: 'repeatable read' },
 ): Promise<T> {
   const signal = requestBudgetSignal(budget)
   let owned: PoolClient | undefined
@@ -53,7 +54,14 @@ export async function readBoundedPostgres<T>(
       try { return await waitForMailboxGuard(pending, signal) }
       finally { if (!signal.aborted) inFlight = undefined }
     }
-    await query(() => { began = true; return client.query('BEGIN READ ONLY') })
+    await query(() => {
+      began = true
+      return client.query(
+        options?.isolation === 'repeatable read'
+          ? 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
+          : 'BEGIN READ ONLY',
+      )
+    })
     const remaining = remainingRequestBudget(budget)
     await query(() => client.query(`SELECT set_config(settings.name,
       least(coalesce(nullif(settings.setting::int, 0), budget.ms), budget.ms)::text, true)
