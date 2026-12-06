@@ -1,3 +1,5 @@
+// Canonical portable task workspace archive format and fail-closed validator.
+// Node-only because it reads workspace files and executes git inside daemon or sandbox runtimes.
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { constants, createReadStream, createWriteStream } from 'node:fs'
