@@ -3,7 +3,7 @@
 import { headers } from '@/lib/server-runtime/headers'
 import { ActionFailureError } from '@/lib/action-error'
 import { auth } from '@/lib/auth'
-import { loadWorkspaceContext } from '@/lib/workspace-context'
+import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { reparentThread, type ReparentThreadResult } from '@/lib/thread-reparenting'
 
 /**
