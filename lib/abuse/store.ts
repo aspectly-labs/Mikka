@@ -105,7 +105,7 @@ export class HostedUsageStore {
     }
   }
   private async lock(tx: Query, ...workspaceIds: string[]) {
-    for (const workspaceId of [...new Set(workspaceIds)].sort()) {
+    for (const workspaceId of [...new Set(workspaceIds)].sort((a, b) => a.localeCompare(b, 'en'))) {
       await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
         `hosted:${workspaceId}`,
       ])

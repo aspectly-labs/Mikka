@@ -38,21 +38,79 @@ function hasDailyUnpaidScan(queries: RecordedQuery[]) {
   return queries.some(q => q.sql.includes('unpaidMicroUsd') && q.sql.includes("interval '24 hours'"))
 }
 
-test('paid reserve acquires only canonical per-workspace locks and skips hosted-free-budget and 24h unpaid scan', async () => {
-  const billingWs = 'bbbbbbbb-0000-4000-8000-000000000002'
-  const sourceWs = 'aaaaaaaa-0000-4000-8000-000000000001'
-  const { pool, queries } = createMockPool((sql) => {
-    if (sql.includes('WITH usage AS MATERIALIZED')) {
-      return { rows: [{ verified: true, free: 0, plan: 500_000, purchased: 0 }] }
+function createReservePool(balance: { verified: boolean; free: number; plan: number; purchased: number }, dailyUnpaid = '0') {
+  return createMockPool((sql) => {
+    if (sql.includes('WITH usage AS MATERIALIZED')) return { rows: [balance] }
+    if (sql.includes('AS held, count(*)')) return { rows: [{ held: 0, calls: 0 }] }
+    if (sql.includes("to_regclass('workspace_billing')")) return { rows: [{ available: false }] }
+    if (sql.includes('unpaidMicroUsd')) return { rows: [{ n: dailyUnpaid }] }
+    return { rows: [] }
+  })
+}
+
+function createSettlePool(options: {
+  id: string
+  workspaceId: string
+  state?: string
+  generationId?: string | null
+  balance: { verified: boolean; free: number; plan: number; purchased: number }
+  billing?: { overageEnabled: boolean; overageMonthlyCapPoints: number | null }
+}) {
+  const createdAt = new Date('2026-12-06T00:00:00Z')
+  const state = options.state ?? 'pending'
+  return createMockPool((sql) => {
+    if (sql.includes('SELECT "workspaceId", state FROM hosted_usage')) {
+      return { rows: [{ workspaceId: options.workspaceId, state }] }
     }
-    if (sql.includes('AS held, count(*)')) {
-      return { rows: [{ held: 0, calls: 0 }] }
+    if (sql.includes('UPDATE hosted_usage SET "machineCompute"')) {
+      return { rows: [{ id: options.id }], rowCount: 1 }
     }
-    if (sql.includes("to_regclass('workspace_billing')")) {
-      return { rows: [{ available: false }] }
+    if (sql.includes('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE')) {
+      return {
+        rows: [{
+          id: options.id,
+          workspaceId: options.workspaceId,
+          state,
+          createdAt,
+          generationId: options.generationId ?? null,
+          reservedFree: 0,
+          reservedPurchased: 0,
+          reservedUnpaid: 0,
+        }],
+      }
+    }
+    if (sql.includes('WITH usage AS MATERIALIZED')) return { rows: [options.balance] }
+    if (sql.includes("g.bucket='plan'")) return { rows: [{ id: 'grant-plan-1', remaining: options.balance.plan }] }
+    if (sql.includes("g.bucket='purchased'")) return { rows: [{ id: 'grant-purch-1', remaining: options.balance.purchased }] }
+    if (sql.includes('unpaidMicroUsd')) return { rows: [{ n: '0' }] }
+    if (sql.includes("to_regclass('workspace_billing')")) return { rows: [{ available: Boolean(options.billing) }] }
+    if (sql.includes('FROM workspace_billing') && options.billing) {
+      return {
+        rows: [{
+          billingModel: 'resource_v1',
+          billingExpiresAt: new Date(Date.now() + 86_400_000),
+          ...options.billing,
+        }],
+      }
     }
     return { rows: [] }
   })
+}
+
+function assertLockOrder(queries: RecordedQuery[], workspaceId: string, expectFreeBudget: boolean) {
+  const wsLockIndex = queries.findIndex(q => q.params[0] === `hosted:${workspaceId}`)
+  const forUpdateIndex = queries.findIndex(q => q.sql.includes('FOR UPDATE'))
+  assert.ok(wsLockIndex >= 0 && wsLockIndex < forUpdateIndex, 'workspace lock must precede FOR UPDATE')
+  if (expectFreeBudget) {
+    const freeLockIndex = queries.findIndex(q => q.sql.includes('hosted-free-budget'))
+    assert.ok(forUpdateIndex < freeLockIndex, 'FOR UPDATE must precede hosted-free-budget')
+  }
+}
+
+test('paid reserve acquires only canonical per-workspace locks and skips hosted-free-budget and 24h unpaid scan', async () => {
+  const billingWs = 'bbbbbbbb-0000-4000-8000-000000000002'
+  const sourceWs = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const { pool, queries } = createReservePool({ verified: true, free: 0, plan: 500_000, purchased: 0 })
   const store = new HostedUsageStore(pool)
   await hostedBillingScope.run(
     { workspaceId: sourceWs, billingAccountWorkspaceId: billingWs, attributionComplete: true },
@@ -64,21 +122,7 @@ test('paid reserve acquires only canonical per-workspace locks and skips hosted-
 
 test('free-only reserve acquires workspace lock before hosted-free-budget and enforces daily cap', async () => {
   const ws = 'cccccccc-0000-4000-8000-000000000003'
-  const { pool, queries } = createMockPool((sql) => {
-    if (sql.includes('WITH usage AS MATERIALIZED')) {
-      return { rows: [{ verified: true, free: 500_000, plan: 0, purchased: 0 }] }
-    }
-    if (sql.includes('AS held, count(*)')) {
-      return { rows: [{ held: 0, calls: 0 }] }
-    }
-    if (sql.includes("to_regclass('workspace_billing')")) {
-      return { rows: [{ available: false }] }
-    }
-    if (sql.includes('unpaidMicroUsd')) {
-      return { rows: [{ n: '999999999' }] }
-    }
-    return { rows: [] }
-  })
+  const { pool, queries } = createReservePool({ verified: true, free: 500_000, plan: 0, purchased: 0 }, '999999999')
   const store = new HostedUsageStore(pool)
   await assert.rejects(
     store.reserve(ws, 'fixture/model', 'call-free-1', { MIKKA_FREE_MODEL_DAILY_CENTS: '10' }),
@@ -89,127 +133,40 @@ test('free-only reserve acquires workspace lock before hosted-free-budget and en
 
 test('paid settle acquires workspace lock before FOR UPDATE and skips hosted-free-budget and 24h unpaid scan', async () => {
   const ws = 'dddddddd-0000-4000-8000-000000000004'
-  const createdAt = new Date('2026-12-06T00:00:00Z')
-  const { pool, queries } = createMockPool((sql) => {
-    if (sql.includes('SELECT "workspaceId", state FROM hosted_usage')) {
-      return { rows: [{ workspaceId: ws, state: 'pending' }] }
-    }
-    if (sql.includes('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE')) {
-      return {
-        rows: [{
-          id: 'call-settle-paid',
-          workspaceId: ws,
-          state: 'pending',
-          createdAt,
-          generationId: null,
-          reservedFree: 0,
-          reservedPurchased: 0,
-          reservedUnpaid: 0,
-        }],
-      }
-    }
-    if (sql.includes('WITH usage AS MATERIALIZED')) {
-      return { rows: [{ verified: true, free: 0, plan: 100_000, purchased: 200_000 }] }
-    }
-    if (sql.includes("g.bucket='plan'")) {
-      return { rows: [{ id: 'grant-plan-1', remaining: 100_000 }] }
-    }
-    if (sql.includes("g.bucket='purchased'")) {
-      return { rows: [{ id: 'grant-purch-1', remaining: 200_000 }] }
-    }
-    if (sql.includes("to_regclass('workspace_billing')")) {
-      return { rows: [{ available: false }] }
-    }
-    return { rows: [] }
+  const { pool, queries } = createSettlePool({
+    id: 'call-settle-paid',
+    workspaceId: ws,
+    balance: { verified: true, free: 0, plan: 100_000, purchased: 200_000 },
   })
   const store = new HostedUsageStore(pool)
   await store.settle('call-settle-paid', 150_000, 10, 5)
   assert.deepEqual(lockSequence(queries), [`hosted:${ws}`])
-  const lockIndex = queries.findIndex(q => q.sql.includes('pg_advisory_xact_lock'))
-  const forUpdateIndex = queries.findIndex(q => q.sql.includes('FOR UPDATE'))
-  assert.ok(lockIndex >= 0 && forUpdateIndex > lockIndex, 'workspace lock must precede FOR UPDATE')
+  assertLockOrder(queries, ws, false)
   assert.equal(hasDailyUnpaidScan(queries), false)
   assert.equal(queries.some(q => q.sql.includes('UPDATE hosted_allowances')), false)
 })
 
 test('overrun settle acquires workspace lock, then FOR UPDATE, then hosted-free-budget', async () => {
   const ws = 'eeeeeeee-0000-4000-8000-000000000005'
-  const createdAt = new Date('2026-12-06T00:00:00Z')
-  const { pool, queries } = createMockPool((sql) => {
-    if (sql.includes('SELECT "workspaceId", state FROM hosted_usage')) {
-      return { rows: [{ workspaceId: ws, state: 'pending' }] }
-    }
-    if (sql.includes('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE')) {
-      return {
-        rows: [{
-          id: 'call-settle-overrun',
-          workspaceId: ws,
-          state: 'pending',
-          createdAt,
-          generationId: null,
-          reservedFree: 0,
-          reservedPurchased: 0,
-          reservedUnpaid: 0,
-        }],
-      }
-    }
-    if (sql.includes('WITH usage AS MATERIALIZED')) {
-      return { rows: [{ verified: true, free: 0, plan: 0, purchased: 10_000 }] }
-    }
-    if (sql.includes('unpaidMicroUsd')) {
-      return { rows: [{ n: '0' }] }
-    }
-    if (sql.includes("g.bucket='purchased'")) {
-      return { rows: [{ id: 'grant-purch-1', remaining: 10_000 }] }
-    }
-    if (sql.includes("to_regclass('workspace_billing')")) {
-      return { rows: [{ available: false }] }
-    }
-    return { rows: [] }
+  const { pool, queries } = createSettlePool({
+    id: 'call-settle-overrun',
+    workspaceId: ws,
+    balance: { verified: true, free: 0, plan: 0, purchased: 10_000 },
   })
   const store = new HostedUsageStore(pool)
   await store.settle('call-settle-overrun', 25_000, 10, 5)
   assert.deepEqual(lockSequence(queries), [`hosted:${ws}`, 'hosted-free-budget'])
-  const wsLockIndex = queries.findIndex(q => q.params[0] === `hosted:${ws}`)
-  const forUpdateIndex = queries.findIndex(q => q.sql.includes('FOR UPDATE'))
-  const freeLockIndex = queries.findIndex(q => q.sql.includes('hosted-free-budget'))
-  assert.ok(wsLockIndex >= 0 && wsLockIndex < forUpdateIndex && forUpdateIndex < freeLockIndex)
+  assertLockOrder(queries, ws, true)
 })
 
 test('unknown receipt settle and settleMeasuredMachine skip hosted-free-budget', async () => {
   const ws = 'ffffffff-0000-4000-8000-000000000006'
-  const createdAt = new Date('2026-12-06T00:00:00Z')
-  const { pool, queries } = createMockPool((sql) => {
-    if (sql.includes('SELECT "workspaceId", state FROM hosted_usage')) {
-      return { rows: [{ workspaceId: ws, state: 'unknown' }] }
-    }
-    if (sql.includes('UPDATE hosted_usage SET "machineCompute"')) {
-      return { rows: [{ id: 'machine-1' }], rowCount: 1 }
-    }
-    if (sql.includes('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE')) {
-      return {
-        rows: [{
-          id: 'machine-1',
-          workspaceId: ws,
-          state: 'unknown',
-          createdAt,
-          generationId: 'cf-cgroup:machine-1',
-          reservedFree: 0,
-          reservedPurchased: 0,
-          reservedUnpaid: 0,
-        }],
-      }
-    }
-    if (sql.includes('WITH usage AS MATERIALIZED')) {
-      return { rows: [{ verified: true, free: 0, plan: 0, purchased: 100_000 }] }
-    }
-    if (sql.includes("g.bucket='purchased'")) {
-      return { rows: [{ id: 'grant-purch-1', remaining: 100_000 }] }
-    }
-    if (sql.includes("to_regclass('workspace_billing')")) {
-      return { rows: [{ available: false }] }
-    }
-    return { rows: [] }
+  const { pool, queries } = createSettlePool({
+    id: 'machine-1',
+    workspaceId: ws,
+    state: 'unknown',
+    generationId: 'cf-cgroup:machine-1',
+    balance: { verified: true, free: 0, plan: 0, purchased: 100_000 },
   })
   const store = new HostedUsageStore(pool)
   await store.settle('machine-1', null, 5, 2)
@@ -220,53 +177,16 @@ test('unknown receipt settle and settleMeasuredMachine skip hosted-free-budget',
 
 test('policy-denied overage debt acquires hosted-free-budget after workspace lock and FOR UPDATE', async () => {
   const ws = 'abababab-0000-4000-8000-000000000007'
-  const createdAt = new Date('2026-12-06T00:00:00Z')
-  const { pool, queries } = createMockPool((sql) => {
-    if (sql.includes('SELECT "workspaceId", state FROM hosted_usage')) {
-      return { rows: [{ workspaceId: ws, state: 'pending' }] }
-    }
-    if (sql.includes('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE')) {
-      return {
-        rows: [{
-          id: 'call-overage-denied',
-          workspaceId: ws,
-          state: 'pending',
-          createdAt,
-          generationId: null,
-          reservedFree: 0,
-          reservedPurchased: 0,
-          reservedUnpaid: 0,
-        }],
-      }
-    }
-    if (sql.includes('WITH usage AS MATERIALIZED')) {
-      return { rows: [{ verified: true, free: 0, plan: 100_000, purchased: 100_000 }] }
-    }
-    if (sql.includes("g.bucket='plan'")) {
-      return { rows: [{ id: 'grant-plan-1', remaining: 100_000 }] }
-    }
-    if (sql.includes("to_regclass('workspace_billing')")) {
-      return { rows: [{ available: true }] }
-    }
-    if (sql.includes('FROM workspace_billing')) {
-      return {
-        rows: [{
-          billingModel: 'resource_v1',
-          billingExpiresAt: new Date(Date.now() + 86_400_000),
-          overageEnabled: false,
-          overageMonthlyCapPoints: null,
-        }],
-      }
-    }
-    return { rows: [] }
+  const { pool, queries } = createSettlePool({
+    id: 'call-overage-denied',
+    workspaceId: ws,
+    balance: { verified: true, free: 0, plan: 100_000, purchased: 100_000 },
+    billing: { overageEnabled: false, overageMonthlyCapPoints: null },
   })
   const store = new HostedUsageStore(pool)
   await store.settle('call-overage-denied', 150_000, 10, 5)
   assert.deepEqual(lockSequence(queries), [`hosted:${ws}`, 'hosted-free-budget'])
-  const wsLockIndex = queries.findIndex(q => q.params[0] === `hosted:${ws}`)
-  const forUpdateIndex = queries.findIndex(q => q.sql.includes('FOR UPDATE'))
-  const freeLockIndex = queries.findIndex(q => q.sql.includes('hosted-free-budget'))
-  assert.ok(wsLockIndex >= 0 && wsLockIndex < forUpdateIndex && forUpdateIndex < freeLockIndex)
+  assertLockOrder(queries, ws, true)
 })
 
 test('budget-service locks per-workspace hosted key instead of global hosted-free-budget', () => {
