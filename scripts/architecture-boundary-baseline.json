@@ -391,14 +391,6 @@
       "file": "lib/coding-workspace/diff/store.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/agents/checkpoint",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/diff/store.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../../packages/daemon/src/coding-workspace/diff",
       "access": "relative",
       "count": 1
@@ -424,14 +416,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/git/operations.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/agents/checkpoint",
       "access": "relative",
       "count": 1
     },
@@ -471,14 +455,6 @@
       "file": "lib/coding-workspace/task-review/read.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/agents/checkpoint",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/read.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../../packages/daemon/src/coding-workspace/diff",
       "access": "relative",
       "count": 1
@@ -495,14 +471,6 @@
       "file": "lib/coding-workspace/task-review/send.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/agents/checkpoint",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/send.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../../packages/daemon/src/coding-workspace/diff",
       "access": "relative",
       "count": 1
@@ -512,14 +480,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/summaries.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/agents/checkpoint",
       "access": "relative",
       "count": 1
     },
@@ -872,22 +832,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/computer/broker.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/thread-lifecycle-archive.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/checkpoint",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/thread-lifecycle-archive.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/checkpoint",
       "access": "relative",
       "count": 1
     },
