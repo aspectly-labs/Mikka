@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
 import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
+import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
 
@@ -347,4 +348,56 @@ test('frozen output schemas prove wire values without normalization', () => {
   assert.ok(schemaNormalizationProblems(z.string().transform(value => value)).some(problem => problem.endsWith('pipe')))
   assert.ok(schemaNormalizationProblems(z.string().catch('x')).some(problem => problem.endsWith('catch')))
   assert.ok(schemaNormalizationProblems(z.strictObject({ nested: z.string().trim() })).some(problem => problem.includes('shape.nested')))
+})
+
+test('thread context usage output fixtures pass frozen schemas', () => {
+  const populated = contextUsage({
+    prompt: '# Fix parser\n\nHost guidance rules',
+    task: '# Fix parser',
+    messages: ['Please check tabs'],
+    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
+    model: 'gpt-5.4',
+    composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4-2026-01-01' },
+  })
+  const empty = contextUsage({ prompt: '', task: '', messages: [], chunks: [] })
+  const selectedOnly = { ...empty, composerModel: { selected: 'claude-sonnet-4-6', served: null } }
+  const servedOnly = { ...empty, composerModel: { selected: null, served: 'claude-sonnet-4-6' } }
+
+  for (const usage of [populated, empty, selectedOnly, servedOnly]) {
+    assert.equal(schema('agents.getIssueThreadContext').safeParse(usage).success, true)
+    assert.equal(schema('agents.getThreadContextStats').safeParse({ usage }).success, true)
+  }
+})
+
+test('thread context usage output schemas reject additive, unpartitioned, or malformed fields', () => {
+  const valid = contextUsage({
+    prompt: '# Fix parser\n\nHost guidance rules',
+    task: '# Fix parser',
+    messages: ['Please check tabs'],
+    chunks: [{ chunk: { type: 'text-delta', delta: 'Checked tabs.' } }],
+    model: 'gpt-5.4',
+    composerModel: { selected: 'gpt-5.4', served: 'gpt-5.4' },
+  })
+  const invalidPayloads = [
+    { ...valid, extra: true },
+    { ...valid, estimated: false },
+    { ...valid, used: valid.used + 1 },
+    { ...valid, promptBudget: PROMPT_BUDGET_TOKENS + 1 },
+    { ...valid, compactAtTokens: 1000 },
+    { ...valid, windowTokens: 128_000 },
+    { ...valid, composerModel: { selected: null, served: null } },
+    { ...valid, composerModel: { selected: 'gpt-5.4', served: null, extra: true } },
+    { ...valid, segments: [...valid.segments].reverse() },
+    { ...valid, segments: [{ key: 'conversation', tokens: 0 }], unmeasured: CONTEXT_SEGMENT_KEYS.filter(key => key !== 'conversation'), used: 0 },
+    { ...valid, unmeasured: [...valid.unmeasured, valid.segments[0]!.key] },
+    { ...valid, unmeasured: valid.unmeasured.slice(1) },
+    { ...valid, unmeasured: [...valid.unmeasured.slice(0, -1), 'unknown'] },
+    { ...valid, segments: [{ ...valid.segments[0]!, extra: true }, ...valid.segments.slice(1)] },
+  ]
+  for (const payload of invalidPayloads) {
+    assert.equal(schema('agents.getIssueThreadContext').safeParse(payload).success, false)
+    assert.equal(schema('agents.getThreadContextStats').safeParse({ usage: payload }).success, false)
+  }
+  assert.equal(schema('agents.getThreadContextStats').safeParse({ usage: valid, extra: true }).success, false)
+  assert.equal(schema('agents.getThreadContextStats').safeParse({}).success, false)
 })
