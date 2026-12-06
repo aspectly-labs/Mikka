@@ -91,7 +91,7 @@
     "./node-skill-artifact": "node-only",
     "./relay": "dependency-review",
     "./relay-client": "dependency-review",
-    "./repository": "test-or-dev-only",
+    "./repository": "desktop-or-server-only",
     "./run-transcript": "dependency-review",
     "./task-workspace-storage": "desktop-or-server-only",
     "./test-fixtures/subscription": "test-or-dev-only",

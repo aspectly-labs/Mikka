@@ -25,11 +25,11 @@ function createFixture(t, overrides = {}) {
       './live-channel': './src/live-channel.ts',
       './local-test-mode': './src/local-test-mode.ts',
       './test-fixtures/subscription': './src/test-fixtures/subscription.ts',
-      ...(overrides.exports ?? {}),
+      ...overrides.exports,
     },
     dependencies: {
       zod: '4.6.7',
-      ...(overrides.dependencies ?? {}),
+      ...overrides.dependencies,
     },
   }
   const manifest = {
@@ -44,7 +44,7 @@ function createFixture(t, overrides = {}) {
       './local-test-mode': 'test-or-dev-only',
       './test-fixtures/subscription': 'test-or-dev-only',
     },
-    ...(overrides.manifest ?? {}),
+    ...overrides.manifest,
   }
   write('packages/protocol/package.json', JSON.stringify(pkg, null, 2))
   write('packages/protocol/browser-safe-exports.json', JSON.stringify(manifest, null, 2))
@@ -75,20 +75,36 @@ test('rejects direct and transitive Node builtins in browser-safe exports', t =>
   assert.ok(result.violations.some(v => v.includes('imports Node builtin "node:fs"')))
 })
 
-test('rejects bare Node builtins, Node globals, server-only, and parent escapes', t => {
+test('rejects bare Node builtins, Node globals, server-only, URL-line evasion, and parent escapes', t => {
   const fixture = createFixture(t)
+  fixture.write('lib/desktop-rpc/output-schemas.ts', 'export const secret = "internal"\n')
   fixture.write('packages/protocol/src/live.ts', [
     "import crypto from 'crypto'",
     "import 'server-only'",
     "import { secret } from '../../../lib/desktop-rpc/output-schemas'",
-    'export const leak = () => Buffer.from(process.env.TOKEN ?? secret ?? crypto.randomUUID())',
+    'export const urlLeak = () => "https://example.com/" + process.cwd()',
+    'export const leak = () => Buffer.from(process.env.TOKEN ?? process.platform ?? secret ?? crypto.randomUUID())',
   ].join('\n'))
   const result = analyzeProtocolBrowserSafety(fixture.root)
   assert.ok(result.violations.some(v => v.includes('imports Node builtin "crypto"')))
   assert.ok(result.violations.some(v => v.includes('forbidden server/desktop runtime module "server-only"')))
-  assert.ok(result.violations.some(v => v.includes('escapes packages/protocol/src') || v.includes('unresolved local import')))
+  assert.ok(result.violations.some(v => v.includes('escapes packages/protocol/src via "../../../lib/desktop-rpc/output-schemas"')))
   assert.ok(result.violations.some(v => v.includes('Node runtime global Buffer')))
   assert.ok(result.violations.some(v => v.includes('Node runtime global process.env')))
+  assert.ok(result.violations.some(v => v.includes('Node runtime global process.platform')))
+  assert.ok(result.violations.some(v => v.includes('Node runtime global process.cwd')))
+})
+
+test('rejects runtime dynamic import() and require() in browser-safe closures', t => {
+  const fixture = createFixture(t)
+  fixture.write('packages/protocol/src/helper.ts', [
+    "export const loadLazy = (name: string) => [import('./other').then(m => m), import(name), require('node:fs')]",
+  ].join('\n'))
+  fixture.write('packages/protocol/src/live.ts', "import { loadLazy } from './helper'\nexport const run = loadLazy\n")
+  const result = analyzeProtocolBrowserSafety(fixture.root)
+  assert.ok(result.violations.some(v => v.includes('uses dynamic import("./other")')))
+  assert.ok(result.violations.some(v => v.includes('uses dynamic import("name")')))
+  assert.ok(result.violations.some(v => v.includes('uses require("node:fs")')))
 })
 
 test('rejects root, test-fixtures, local-test-mode, and node-* subpaths in browserSafeExports', t => {

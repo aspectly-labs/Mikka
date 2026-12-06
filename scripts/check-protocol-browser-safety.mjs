@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { builtinModules } from 'node:module'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const PACKAGE_PATH = 'packages/protocol/package.json'
@@ -41,6 +41,7 @@ const FORBIDDEN_CLOSURE_FILE_PATTERNS = [
 const NODE_GLOBAL_CHECKS = [
   { name: 'Buffer', pattern: /\bBuffer\b/ },
   { name: 'process.env', pattern: /\bprocess\.env\b/ },
+  { name: 'process.platform', pattern: /\bprocess\.platform\b/ },
   { name: 'process.cwd', pattern: /\bprocess\.cwd\b/ },
   { name: 'process.versions', pattern: /\bprocess\.versions\b/ },
   { name: 'process.nextTick', pattern: /\bprocess\.nextTick\b/ },
@@ -50,15 +51,62 @@ const NODE_GLOBAL_CHECKS = [
 
 const FROM_IMPORT_RE = /\b(?:import|export)\s+(?:type\s+)?[^;'"]+?\s+from\s+['"]([^'"]+)['"]/g
 const SIDE_EFFECT_IMPORT_RE = /\bimport\s+['"]([^'"]+)['"]/g
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)(?!\s*\.)/g
-const REQUIRE_RE = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g
+const ANY_DYNAMIC_IMPORT_RE = /\bimport\s*\(([^)]*)\)/g
+const TS_TYPE_IMPORT_SUFFIX_RE = /^\s*\.[A-Z_$][A-Za-z0-9_$]*/
+const REQUIRE_RE = /\brequire\s*\(\s*([^)]+)\s*\)/g
 
 function toPosix(filePath) {
   return filePath.replaceAll('\\', '/')
 }
 
+function isInsideDir(realDir, realFile) {
+  return realFile === realDir || realFile.startsWith(`${realDir}${sep}`)
+}
+
+/** Comment-aware stripper that preserves string and template literals so URLs
+ * like "https://..." are never mistaken for line comments. */
 function stripComments(source) {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  let out = ''
+  let i = 0
+  const len = source.length
+  while (i < len) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch
+      out += ch
+      i++
+      while (i < len) {
+        const c = source[i]
+        out += c
+        i++
+        if (c === '\\' && i < len) {
+          out += source[i]
+          i++
+          continue
+        }
+        if (c === quote) break
+      }
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      i += 2
+      while (i < len && source[i] !== '\n') i++
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') out += '\n'
+        i++
+      }
+      i += 2
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
 }
 
 function isSortedUnique(values) {
@@ -120,11 +168,18 @@ function collectSpecifiers(strippedSource) {
   for (const match of strippedSource.matchAll(SIDE_EFFECT_IMPORT_RE)) {
     if (match[1]) staticSpecs.push(match[1])
   }
-  for (const match of strippedSource.matchAll(DYNAMIC_IMPORT_RE)) {
-    if (match[1]) dynamicSpecs.push(match[1])
+  for (const match of strippedSource.matchAll(ANY_DYNAMIC_IMPORT_RE)) {
+    const arg = (match[1] ?? '').trim()
+    const after = strippedSource.slice(match.index + match[0].length)
+    // Allow TypeScript type-only `import('./foo').TypeName` references while
+    // rejecting runtime `import('./foo').then(...)`, `import(expr)`, etc.
+    const isQuoted = /^['"][^'"]+['"]$/.test(arg)
+    if (isQuoted && TS_TYPE_IMPORT_SUFFIX_RE.test(after)) continue
+    dynamicSpecs.push(arg.replace(/^['"]|['"]$/g, '') || '<dynamic>')
   }
   for (const match of strippedSource.matchAll(REQUIRE_RE)) {
-    if (match[1]) requireSpecs.push(match[1])
+    const arg = (match[1] ?? '').trim().replace(/^['"]|['"]$/g, '')
+    if (arg) requireSpecs.push(arg)
   }
   return { staticSpecs, dynamicSpecs, requireSpecs }
 }
@@ -133,6 +188,7 @@ export function analyzeProtocolBrowserSafety(root = fileURLToPath(new URL('..', 
   const resolvedRoot = resolve(root)
   const protocolRoot = join(resolvedRoot, 'packages/protocol')
   const protocolSrcRoot = join(protocolRoot, 'src')
+  const realProtocolSrcRoot = existsSync(protocolSrcRoot) ? realpathSync(protocolSrcRoot) : protocolSrcRoot
   const pkg = JSON.parse(readFileSync(join(resolvedRoot, PACKAGE_PATH), 'utf8'))
   const manifest = JSON.parse(readFileSync(join(resolvedRoot, MANIFEST_PATH), 'utf8'))
   const violations = []
@@ -195,7 +251,8 @@ export function analyzeProtocolBrowserSafety(root = fileURLToPath(new URL('..', 
       violations.push(`${subpath}: entry file ${relEntry} does not exist`)
       continue
     }
-    if (!entryFile.startsWith(`${protocolSrcRoot}/`) && !entryFile.startsWith(`${protocolSrcRoot}\\`)) {
+    const realEntryFile = realpathSync(entryFile)
+    if (!isInsideDir(realProtocolSrcRoot, realEntryFile)) {
       violations.push(`${subpath}: entry file ${relEntry} escapes packages/protocol/src`)
       continue
     }
@@ -258,7 +315,8 @@ export function analyzeProtocolBrowserSafety(root = fileURLToPath(new URL('..', 
             violations.push(`${subpath}: ${repoRel} has unresolved local import "${spec}"`)
             continue
           }
-          if (!resolvedTarget.startsWith(`${protocolSrcRoot}/`) && !resolvedTarget.startsWith(`${protocolSrcRoot}\\`)) {
+          const realTarget = realpathSync(resolvedTarget)
+          if (!isInsideDir(realProtocolSrcRoot, realTarget)) {
             violations.push(`${subpath}: ${repoRel} escapes packages/protocol/src via "${spec}"`)
             continue
           }
@@ -367,7 +425,10 @@ export async function verifyBrowserBundle(root = fileURLToPath(new URL('..', imp
     { name: 'server-only import', pattern: /['"]server-only['"]/ },
     { name: 'test-fixtures reference', pattern: /test-fixtures/ },
     { name: 'process.env access', pattern: /\bprocess\.env\b/ },
+    { name: 'process.platform access', pattern: /\bprocess\.platform\b/ },
+    { name: 'process.cwd access', pattern: /\bprocess\.cwd\b/ },
     { name: 'Buffer.from call', pattern: /\bBuffer\.from\b/ },
+    { name: 'runtime dynamic import()', pattern: /\bimport\s*\(/ },
   ]
   for (const check of forbiddenBundlePatterns) {
     if (check.pattern.test(bundledCode)) {
@@ -375,7 +436,8 @@ export async function verifyBrowserBundle(root = fileURLToPath(new URL('..', imp
     }
   }
 
-  // Negative bundle proof: a known leaf node-only export must fail under platform: 'browser'.
+  // Negative bundle proof: a known leaf node-only export must fail under
+  // platform: 'browser' specifically due to an unresolved Node builtin.
   let negativeProbeRejected = false
   const nodeOnlyProbe = Object.entries(manifest.excludedExports).find(([subpath, reason]) => subpath !== '.' && reason === 'node-only' && pkg.exports?.[subpath])?.[0]
   if (nodeOnlyProbe) {
@@ -398,8 +460,13 @@ export async function verifyBrowserBundle(root = fileURLToPath(new URL('..', imp
         logLevel: 'silent',
       })
       violations.push(`negative browser-bundle probe unexpectedly succeeded for node-only export ${nodeOnlyProbe}`)
-    } catch {
-      negativeProbeRejected = true
+    } catch (error) {
+      const messages = Array.isArray(error?.errors) ? error.errors.map(e => e.text).join('\n') : String(error?.message ?? error)
+      if (/Could not resolve ["']node:/.test(messages)) {
+        negativeProbeRejected = true
+      } else {
+        violations.push(`negative browser-bundle probe for ${nodeOnlyProbe} failed for an unexpected reason: ${messages}`)
+      }
     }
   }
 
