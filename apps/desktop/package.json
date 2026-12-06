@@ -23,6 +23,7 @@
   "devDependencies": {
     "@mikka/config": "workspace:*",
     "@mikka/daemon": "workspace:*",
+    "@mikka/frontend": "workspace:*",
     "@mikka/protocol": "workspace:*",
     "@types/node": "^25.1.0",
     "electron": "45.1.0",

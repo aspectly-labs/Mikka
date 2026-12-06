@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { browserModule } from '../../frontend/scripts/test-module.mjs'
+import { browserModule } from '@mikka/frontend/scripts/test-module'
 
 async function fixture(callback) {
   const saved = new Map(['window', 'fetch'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]))
