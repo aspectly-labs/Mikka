@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
  * helper asks the server with the desktop worker's existing device credential
  * (read from the worker's device file each time, so a rotation is followed) and
  * keeps the answer only in a 0600 cache for at most fifty minutes; that cache is
- * a snapshot credential path (packages/daemon/src/credential-globs.ts). No token
+ * a snapshot credential path (@mikka/protocol/credential-globs). No token
  * is in argv, the environment of git, or any file but that cache.
  */
 export const DESKTOP_GITHUB_DIR = '/home/user/.mikka/github'
