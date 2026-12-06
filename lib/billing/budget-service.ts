@@ -30,7 +30,7 @@ export async function setWorkspaceBudget(actorId: string, workspaceId: string, i
       if (!member) throw new WorkspaceError('workspaceAccessDenied')
     }
     await db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))`)
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`hosted:${workspaceId}`},0))`)
       if (value.scope === 'project' || value.scope === 'thread' || value.scope === 'run') {
         const id = z.uuid().parse(value.scopeId), kind = value.scope === 'project' ? 'project' : 'thread'
         const metadata = await tx.execute<{ available: boolean }>(sql`select to_regclass('resource_access_policies') is not null available`)
