@@ -5,14 +5,14 @@ import { link, writeFile, unlink } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
-import { openDeviceGateway, runDeviceGateway, type DeviceGatewaySocket } from '../../packages/daemon/src/device-gateway.ts'
-import type { ServerLink } from '../../packages/daemon/src/server-link.ts'
+import { openDeviceGateway, runDeviceGateway, type DeviceGatewaySocket } from '../src/device-gateway.ts'
+import type { ServerLink } from '../src/server-link.ts'
 import { anonymousClaudeHintSchema } from '@mikka/protocol/claude-startup'
 import { anonymousCodexHintSchema } from '@mikka/protocol/codex-startup'
 
 // Only the daemon workspace is installed in the exact template checkout.
 // Resolve its declared dependency instead of requiring root dev dependencies.
-const { z }: typeof import('zod') = createRequire(new URL('../../packages/daemon/package.json', import.meta.url))('zod')
+const { z }: typeof import('zod') = createRequire(new URL('../package.json', import.meta.url))('zod')
 const projection = z.object({
   version: z.literal(1), authority: z.literal('none'), deviceId: z.uuid(), workspaceId: z.uuid(),
   harness: z.enum(['claude_code', 'codex']), hint: z.unknown(),
