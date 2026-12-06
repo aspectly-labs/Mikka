@@ -16,7 +16,10 @@ All Stripe Billing Meter and Credit Grant calls go through [`lib/billing/stripe-
 ## What Stays in PostgreSQL vs. What Moves to Stripe
 
 ### Moves to Stripe (Platform-Native)
-- **Metered usage aggregation & invoice line-item rating:** Stripe Billing Meters aggregate settled usage events (`mikka_hosted_usage_micro_usd`) by customer and billing period.
+- **Category-separated metered usage aggregation & invoice line-item rating (`lib/billing/usage-categories.ts`):** Stripe Billing Meters aggregate settled, authorized Mikka-credits usage across 3 distinct meters rather than one black-box bucket (`#4074`):
+  - `model` → `mikka_model_usage_micro_usd` (model inference / token calls)
+  - `machine` → `mikka_machine_compute_micro_usd` (E2B / Cloudflare cloud machine compute)
+  - `review` → `mikka_review_service_micro_usd` (independent code/PR review services)
 - **Credit grant lifecycle, priority, and expiry:** Stripe Credit Grants own `paid` (plan allowance and 12-month top-ups) and `promotional` balances, FIFO expiry (`expires_at`), consumption ordering (`priority`), and refund voids (`void`).
 - **Customer credit balance summary:** Stripe computes `available_balance` and `ledger_balance` per currency without requiring repeated JSONB ledger scans.
 
