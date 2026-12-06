@@ -187,55 +187,55 @@ export interface FactoryCouplingPoint {
   readonly decoupledByPolicy: boolean
 }
 
+function defineCouplingPoint(
+  id: string,
+  modulePath: string,
+  currentBehavior: string,
+  targetOnDemandBehavior: string,
+): FactoryCouplingPoint {
+  return Object.freeze({
+    id,
+    modulePath,
+    currentBehavior,
+    targetOnDemandBehavior,
+    decoupledByPolicy: true,
+  })
+}
+
 /**
  * Audited inventory of Factory always-on coupling points across `lib/` (#4074 B01 / #11).
  * Tracks every surface where global `factoryRouting` / `factoryLifecycle` checks previously
  * assumed Factory was active for all work rather than gated on demand.
  */
 export const FACTORY_ALWAYS_ON_COUPLING_AUDIT: readonly FactoryCouplingPoint[] = Object.freeze([
-  Object.freeze({
-    id: 'coordinator_prompt_policy',
-    modulePath: 'lib/coordinator/product-instructions.ts',
-    currentBehavior:
-      'Injects FACTORY_QUESTION_INSTRUCTIONS and FACTORY_CHECK_RECOVERY_INSTRUCTIONS whenever deployment switches are on.',
-    targetOnDemandBehavior:
-      'Inject Factory prompt instructions only when shouldInjectFactoryPromptPolicy(...) evaluates true for the thread/task.',
-    decoupledByPolicy: true,
-  }),
-  Object.freeze({
-    id: 'device_session_claim_guard',
-    modulePath: 'lib/device-session.ts',
-    currentBehavior:
-      'Calls guardFactoryClaim on every device run claim whenever factoryLifecycleEnabled() is true.',
-    targetOnDemandBehavior:
-      'Bypass Factory SQL completely for eve_direct runs; invoke Factory claim only when the run belongs to a Factory task.',
-    decoupledByPolicy: true,
-  }),
-  Object.freeze({
-    id: 'run_recovery_due_sweeps',
-    modulePath: 'lib/run-recovery-due.ts',
-    currentBehavior:
-      'Schedules Factory reconciliation sweeps globally based solely on factoryLifecycleEnabled().',
-    targetOnDemandBehavior:
-      'Gate Factory recovery sweeps on active on-demand Factory tasks so ordinary Eve workloads incur zero Factory sweep overhead.',
-    decoupledByPolicy: true,
-  }),
-  Object.freeze({
-    id: 'handoff_briefing_injection',
-    modulePath: 'lib/factory/handoff.ts',
-    currentBehavior:
-      'Reads global deployment switches to decide whether to compose Factory handoff briefings.',
-    targetOnDemandBehavior:
-      'Compose Factory handoff briefings only when evaluateFactoryActivation(...).activateFactory is true.',
-    decoupledByPolicy: true,
-  }),
-  Object.freeze({
-    id: 'deployment_switch_defaults',
-    modulePath: 'lib/deployment-switches.ts',
-    currentBehavior:
-      'factoryRouting and factoryLifecycle default to true (kill switches), making Factory appear globally active by default.',
-    targetOnDemandBehavior:
-      'Keep kill switches for safe deployment gating while enforcing per-work on-demand activation via evaluateFactoryActivation(...).',
-    decoupledByPolicy: true,
-  }),
+  defineCouplingPoint(
+    'coordinator_prompt_policy',
+    'lib/coordinator/product-instructions.ts',
+    'Injects FACTORY_QUESTION_INSTRUCTIONS and FACTORY_CHECK_RECOVERY_INSTRUCTIONS whenever deployment switches are on.',
+    'Inject Factory prompt instructions only when shouldInjectFactoryPromptPolicy(...) evaluates true for the thread/task.',
+  ),
+  defineCouplingPoint(
+    'device_session_claim_guard',
+    'lib/device-session.ts',
+    'Calls guardFactoryClaim on every device run claim whenever factoryLifecycleEnabled() is true.',
+    'Bypass Factory SQL completely for eve_direct runs; invoke Factory claim only when the run belongs to a Factory task.',
+  ),
+  defineCouplingPoint(
+    'run_recovery_due_sweeps',
+    'lib/run-recovery-due.ts',
+    'Schedules Factory reconciliation sweeps globally based solely on factoryLifecycleEnabled().',
+    'Gate Factory recovery sweeps on active on-demand Factory tasks so ordinary Eve workloads incur zero Factory sweep overhead.',
+  ),
+  defineCouplingPoint(
+    'handoff_briefing_injection',
+    'lib/factory/handoff.ts',
+    'Reads global deployment switches to decide whether to compose Factory handoff briefings.',
+    'Compose Factory handoff briefings only when evaluateFactoryActivation(...).activateFactory is true.',
+  ),
+  defineCouplingPoint(
+    'deployment_switch_defaults',
+    'lib/deployment-switches.ts',
+    'factoryRouting and factoryLifecycle default to true (kill switches), making Factory appear globally active by default.',
+    'Keep kill switches for safe deployment gating while enforcing per-work on-demand activation via evaluateFactoryActivation(...).',
+  ),
 ])
