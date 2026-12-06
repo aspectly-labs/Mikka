@@ -28,7 +28,7 @@ export type UserWorkStatusTask = Pick<BlockIssue, 'status'> & {
   metadata?: BlockIssue['metadata'] | null
 }
 
-export type UserWorkStatusMachine = {
+type UserWorkStatusMachine = {
   state?: string | null
   status?: string | null
 }
