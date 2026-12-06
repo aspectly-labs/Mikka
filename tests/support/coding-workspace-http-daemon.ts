@@ -214,7 +214,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     const remote = `https://github.com/mikka-http-fixtures/${runId}.git`, repositoryKey = remoteKey(remote)
     const { daemonPaths } = await import('@mikka/daemon/paths')
     const { RepositoryCache } = await import('../../packages/daemon/src/repositories')
-    const { WorktreeManager } = await import('../../packages/daemon/src/worktrees')
+    const { WorktreeManager } = await import('@mikka/daemon/worktrees')
     const paths = daemonPaths(dataDir), repository = new RepositoryCache(paths.repos).pathFor(remote)
     const seed = join(root, 'seed')
     const source = 'export const answer = 42\nexport const transport = "real HTTP and daemon"\n'
