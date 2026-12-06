@@ -26,6 +26,6 @@ All Stripe Billing Meter and Credit Grant calls go through [`lib/billing/stripe-
 
 ## Rules for Future Billing Work
 
-1. **No new hand-rolled grant/ledger accounting:** New subscription allowances, top-ups, metered usage exports, and credit-grant voids must use `lib/billing/stripe-meters.ts` rather than adding new custom SQL allocation or expiry engines.
+1. **No new hand-rolled grant/ledger accounting:** New subscription allowances and top-ups must issue Stripe grants through `lib/billing/stripe-meters.ts` and keep PostgreSQL admission balances synchronized until `HostedUsageStore.balance()` reads Stripe directly; metered usage exports and credit-grant voids must also use the adapter. Do not add new custom SQL allocation or expiry engines.
 2. **Fail-closed & zero raw env:** Always pass `StripeConfig` from `stripeConfig()` (backed by `lib/env/server.ts`), validate inputs/responses strictly, and preserve `{ cause }` via `StripeBillingError`.
 3. **Never mutate live Stripe in tests:** All unit and CI tests inject a synthetic `fetch` into `lib/billing/stripe-meters.ts`; live Stripe credentials are never required or exercised in CI.

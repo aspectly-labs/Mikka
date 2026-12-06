@@ -50,7 +50,7 @@ test('idempotency keys are deterministic, bounded, and isolated by operation and
   assert.notEqual(g1, g2)
   assert.match(g1, /^mikka_grant_[a-f0-9]{32}$/)
 
-  const v1 = voidCreditGrantIdempotencyKey('credgr_abc123', 'refund:re_1')
+  const v1 = voidCreditGrantIdempotencyKey('credgr_test_abc123', 'refund:re_1')
   assert.match(v1, /^mikka_void_[a-f0-9]{32}$/)
 })
 
@@ -88,7 +88,7 @@ test('emitStripeMeterEvent sends deterministic identifier, Idempotency-Key, and 
 
 test('createStripeCreditGrant and voidStripeCreditGrant enforce metered scope, metadata, and idempotency', async () => {
   const grantResponse = {
-    id: 'credgr_TestGrant1',
+    id: 'credgr_test_Grant1',
     object: 'billing.credit_grant',
     customer: customerId,
     category: 'paid',
@@ -112,7 +112,7 @@ test('createStripeCreditGrant and voidStripeCreditGrant enforce metered scope, m
     priority: 10,
   }, createFetch)
 
-  assert.equal(grant.id, 'credgr_TestGrant1')
+  assert.equal(grant.id, 'credgr_test_Grant1')
   assert.equal(createCalls[0].url, 'https://api.stripe.com/v1/billing/credit_grants')
   assert.equal(createCalls[0].headers['idempotency-key'], creditGrantIdempotencyKey(workspaceId, 'plan', 'inv_1'))
   const form = new URLSearchParams(createCalls[0].body ?? '')
@@ -122,10 +122,10 @@ test('createStripeCreditGrant and voidStripeCreditGrant enforce metered scope, m
   assert.equal(form.get('metadata[mikka_workspace_id]'), workspaceId)
 
   const { fetchImpl: voidFetch, calls: voidCalls } = captureFetch({ ...grantResponse, voided_at: 1_796_600_000 })
-  const voided = await voidStripeCreditGrant(config, { grantId: 'credgr_TestGrant1', reason: 'refund:re_1' }, voidFetch)
+  const voided = await voidStripeCreditGrant(config, { grantId: 'credgr_test_Grant1', reason: 'refund:re_1' }, voidFetch)
   assert.equal(voided.voided_at, 1_796_600_000)
-  assert.equal(voidCalls[0].url, 'https://api.stripe.com/v1/billing/credit_grants/credgr_TestGrant1/void')
-  assert.equal(voidCalls[0].headers['idempotency-key'], voidCreditGrantIdempotencyKey('credgr_TestGrant1', 'refund:re_1'))
+  assert.equal(voidCalls[0].url, 'https://api.stripe.com/v1/billing/credit_grants/credgr_test_Grant1/void')
+  assert.equal(voidCalls[0].headers['idempotency-key'], voidCreditGrantIdempotencyKey('credgr_test_Grant1', 'refund:re_1'))
 })
 
 test('readStripeCreditBalanceMicroUsd filters metered scope and maps USD cents to micro-USD', async () => {
@@ -202,6 +202,11 @@ test('fail-closed validation and error-cause hygiene across config, inputs, HTTP
   await assert.rejects(
     readStripeCreditBalanceMicroUsd(config, customerId, transportFetch),
     (error: unknown) => error instanceof StripeBillingError && error.code === 'stripe_request_failed' && error.cause === transportErr,
+  )
+
+  assert.throws(
+    () => mapStripeCreditBalanceToMicroUsd({ object: 'billing.credit_balance_summary', customer: customerId, balances: [] }, 'eur' as 'usd'),
+    (error: unknown) => error instanceof StripeBillingError && error.code === 'invalid_input' && error.cause !== undefined,
   )
 
   assert.throws(

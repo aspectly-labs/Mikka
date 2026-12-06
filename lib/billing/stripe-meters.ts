@@ -23,10 +23,11 @@ export class StripeBillingError extends Error {
 }
 
 const stripeCustomerIdSchema = z.string().regex(/^cus_[A-Za-z0-9]+$/, 'invalid Stripe customer id')
-const stripeGrantIdSchema = z.string().regex(/^credgr_[A-Za-z0-9]+$/, 'invalid Stripe credit grant id')
+const stripeGrantIdSchema = z.string().regex(/^credgr_[A-Za-z0-9_]+$/, 'invalid Stripe credit grant id')
 const meterEventNameSchema = z.string().min(1).max(100).regex(/^[a-z0-9_.-]+$/, 'invalid meter event name')
 const nonEmptyIdSchema = z.string().trim().min(1).max(200)
 const currencySchema = z.string().regex(/^[a-z]{3}$/, 'invalid ISO currency code')
+const usdCurrencySchema = z.literal('usd')
 
 const emitMeterEventInputSchema = z.strictObject({
   usageId: nonEmptyIdSchema,
@@ -43,9 +44,9 @@ const createCreditGrantInputSchema = z.strictObject({
   bucket: z.enum(['plan', 'purchased', 'promotional']),
   externalId: nonEmptyIdSchema,
   name: z.string().trim().min(1).max(100),
-  /** Positive integer amount in minor currency units (USD cents = Mikka points). */
+  /** Positive integer amount in USD cents (= Mikka points). */
   amountCents: z.number().int().positive().max(100_000_000),
-  currency: currencySchema.default('usd'),
+  currency: usdCurrencySchema.default('usd'),
   effectiveAt: z.date().optional(),
   expiresAt: z.date().optional(),
   priority: z.number().int().min(0).max(100).optional(),
@@ -275,12 +276,12 @@ export async function voidStripeCreditGrant(
   return parseResponse(stripeCreditGrantResponseSchema, response, 'credit grant')
 }
 
-/** Maps a validated Stripe Credit Balance Summary into Mikka's micro-USD scale (fail-closed). */
+/** Maps a validated Stripe Credit Balance Summary into Mikka's micro-USD scale (fail-closed, USD only). */
 export function mapStripeCreditBalanceToMicroUsd(
   rawSummary: unknown,
-  currency = 'usd',
+  currency: 'usd' = 'usd',
 ): StripeCreditBalanceMicroUsd {
-  const targetCurrency = parseInput(currencySchema, currency, 'currency')
+  const targetCurrency = parseInput(usdCurrencySchema, currency, 'currency')
   const summary = parseResponse(stripeCreditBalanceSummaryResponseSchema, rawSummary, 'credit balance summary')
   let availableCents = 0
   let ledgerCents = 0
@@ -308,7 +309,7 @@ export async function readStripeCreditBalanceMicroUsd(
   config: StripeConfig | null | undefined,
   customerId: string,
   fetchImpl: typeof fetch = fetch,
-  currency = 'usd',
+  currency: 'usd' = 'usd',
 ): Promise<StripeCreditBalanceMicroUsd> {
   const activeConfig = requireConfig(config)
   const validCustomerId = parseInput(stripeCustomerIdSchema, customerId, 'customerId')
