@@ -205,6 +205,14 @@ The following gates run in CI (`source-checks` in `.github/workflows/ui-policy.y
 | **Anti-hardcoding & five-tier truth** | `pnpm test:anti-hardcoding`, `pnpm check:config-contracts`, `pnpm lint:semantic`, `scripts/oxlint-plugin-mikka.mjs`, `scripts/config-contract-sync.mjs`, `scripts/semantic-lint/index.mjs`, `mikka-hosted-ui/scripts/oxlint-plugin-mikka-ui.mjs` | Enforces the [Five-Tier Truth Model](../architecture/five-tier-truth.md) (T1–T5) at zero baselines: bans raw `process.env`, plan-name branching, hardcoded model IDs, hardcoded loopback/internal hosts, business literals in `messages/*.json` (`pnpm i18n:check`), full-repository semantic AST anti-patterns, and drift between runtime-config/capability schemas and [configuration contracts](../operations/config-contracts.md) |
 | **Handbook & ADR integrity** | `pnpm check:handbook` (`scripts/engineering-handbook.test.mjs`, `scripts/no-competitor-source.test.mjs`), `pnpm check:rule-as-code` (`scripts/rule-as-code-audit.mjs`) | Verifies every ADR in `docs/design/decisions/20*.md` carries a valid `Status:` header (a UI-only successor in `mikka-hosted-ui` is linked by its full URL), `docs/design/decisions.md` stays frozen, every local path, link, and `pnpm` script referenced by `HANDBOOK.md` and `primitives.md` exists, and no tracked file cites Capy or Codex source internals (unpacked app paths, bundle names with offsets; the evidence lives in `mikka-hosted-ui/docs/research/`) |
 
+### PR sizing, WIP limit, and CI auto-cancel discipline
+
+Keep pull requests cohesive, reviewable, and runner-efficient:
+
+- **Vertical-slice PR sizing (`200–600` effective lines, `size/M`):** Size each feature or refactor PR as a complete vertical slice carrying real production caller wiring and tests (size tiers `size/XS` `<50`, `size/S` `50–199`, `size/M` `200–600`, `size/L` `601–1200`, `size/XL` `>1200`, excluding lockfiles and generated artifacts; see `scripts/ci/pr-size-policy.mjs`). Do not open standalone 50–150 line unwired single-file contract or single-rule guard PRs; zero-reference orphan files are mechanically rejected by `knip`.
+- **Concurrent Ready PR WIP ceiling (`<= 10` per repository):** Keep at most **10** concurrent open Ready pull requests per repository so GitHub Actions runner slots and the Mergify merge queue stay unblocked. Additional in-flight work must open as `--draft` until Ready queue capacity frees up.
+- **Automatic CI stop-bleed on close or draft:** `.github/workflows/cancel-on-pr-close.yml` listens to `pull_request` `closed` and `converted_to_draft` events and cancels queued/in-progress PR workflow runs for that head branch (never touching `main` or fork branches).
+
 ### Review risk triage
 
 For every actionable review finding, estimate real-world `occurrence (1–10) × impact (1–10)` with a concrete failure path:
