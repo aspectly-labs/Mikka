@@ -67,6 +67,10 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
   authoritative domain/billing catalogs (T3), mutable runtime configuration (T4),
   and parameterized localized copy (T5), enforced by zero-baseline gates G1–G6
   and full-repository semantic AST linting.
+- [Stripe Billing Meters & Credit Grants migration boundary](architecture/stripe-billing-meters.md)
+  defines the canonical Stripe-native usage metering and credit-grant adapter
+  (`lib/billing/stripe-meters.ts`) versus local PostgreSQL admission and thread-cost
+  attribution boundaries.
 
 ## Connect and run Mikka
 

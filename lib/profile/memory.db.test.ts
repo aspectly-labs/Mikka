@@ -133,7 +133,7 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     await t.test('native Eve prompt usage follows its owned source turn and survives retries without a legacy lease', async () => {
       const { registerSession, scopeAuth } = await import('../eve/scope')
       const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
-      const { default: hook } = await import('../../apps/eve/agent/hooks/product')
+      const { default: hook } = await import('@mikka/eve/agent/hooks/product')
       const sourceId = randomUUID(), sessionId = 'wrun_memory_' + randomUUID(), turnId = 'turn_1'
       const nativeScope = { ownerId: owner, botId, workspaceId: wsA, surface: 'web' as const }
       await db.insert(schema.coordinatorEvents).values({ id: sourceId, userId: owner, botId, kind: 'user_message', dedupeKey: sourceId, payload: { text: 'Synthetic native memory request' } })
