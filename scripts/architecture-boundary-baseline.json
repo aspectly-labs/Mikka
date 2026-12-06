@@ -316,22 +316,6 @@
       "count": 1
     },
     {
-      "file": "lib/agent-tool-approval/http.db.test.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link-http",
-      "access": "relative",
-      "count": 2
-    },
-    {
-      "file": "lib/agent-tool-approval/policy-issuer.test.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link-http",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/builtin-gateway/scheduler.ts",
       "importer": "<root>",
       "target": "cloudflare/suggestions-cron",
@@ -823,39 +807,7 @@
       "file": "scripts/acceptance/device-closeout-child.mts",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cli",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/device-closeout-child.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../packages/daemon/src/login",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/device-closeout-child.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/main",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/device-closeout-child.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link-http",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/device-closeout.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/rpc/client.ts",
       "access": "relative",
       "count": 1
     },
@@ -972,14 +924,6 @@
       "count": 1
     },
     {
-      "file": "scripts/e2b/thread-lifecycle-acceptance.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/paths",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/e2b/thread-lifecycle-archive.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -1008,22 +952,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/codex-generation-telemetry.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/ops/production-mobile-daemon.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/paths.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/ops/production-mobile-daemon.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link-http.ts",
       "access": "relative",
       "count": 1
     },
@@ -1132,14 +1060,6 @@
       "count": 1
     },
     {
-      "file": "tests/daemon-outbox-sharding.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/server-link-http",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/desktop-native-resources.db.test.mjs",
       "importer": "<root>",
       "target": "apps/desktop",
@@ -1168,22 +1088,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../packages/daemon/src/login.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/device-active-thread-lifecycle.db.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/main.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/device-active-thread-lifecycle.db.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/server-link-http.ts",
       "access": "relative",
       "count": 1
     },
@@ -1244,14 +1148,6 @@
       "count": 1
     },
     {
-      "file": "tests/mvp/start-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cli",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/mvp/start-trace-daemon.mts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -1264,30 +1160,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/agents/sandbox",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/start-trace-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cli",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/start-trace-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/main",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/start-trace-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link-http",
       "access": "relative",
       "count": 1
     },
@@ -1324,14 +1196,6 @@
       "count": 1
     },
     {
-      "file": "tests/portable-compute-provider-flow.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/paths",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/ssh-install/e2e.test.ts",
       "importer": "<root>",
       "target": "apps/desktop",
@@ -1344,14 +1208,6 @@
       "importer": "<root>",
       "target": "apps/desktop",
       "spec": "../../apps/desktop/src/main/ssh-install",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/coding-workspace-http-daemon.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/paths",
       "access": "relative",
       "count": 1
     },
@@ -1440,22 +1296,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/cloud-bootstrap",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/portable-compute-register.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/main",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/portable-compute-register.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/server-link-http",
       "access": "relative",
       "count": 1
     },

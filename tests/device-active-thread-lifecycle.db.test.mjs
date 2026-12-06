@@ -131,8 +131,8 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
       return body.result
     }
     const {registrationLogin} = await import('../packages/daemon/src/login.ts')
-    const {HttpServerLink} = await import('../packages/daemon/src/server-link-http.ts')
-    const {startDaemon} = await import('../packages/daemon/src/main.ts')
+    const {HttpServerLink} = await import('@mikka/daemon/http-link')
+    const {startDaemon} = await import('@mikka/daemon')
     const {NoSandbox} = await import('../packages/daemon/src/agents/sandbox.ts')
     const grant = await owner.request('devices/enrollment','POST')
     assert.equal(grant.status,200)
