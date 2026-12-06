@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 422,
+  "unfrozenCount": 421,
   "frozenActions": [
     "agents.stopRun",
     "artifacts.getArtifact",
@@ -9,6 +9,7 @@
     "artifacts.listTaskArtifacts",
     "desktop.accounts",
     "desktop.bootstrap",
+    "desktop.readBatch",
     "desktop.session",
     "issues.getDispatchedTaskReceipt",
     "projects.listWorkspaceProjects",
@@ -183,7 +184,6 @@
     "coordinator.syncCoordinatorChat",
     "coordinator.welcomeCoordinator",
     "desktop-notifications.chooseDesktopNotifications",
-    "desktop.readBatch",
     "desktop.workspaceLink",
     "devices.deleteRepository",
     "devices.getPolicy",
