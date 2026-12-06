@@ -55,6 +55,7 @@ const entryPoints = {
   'harness-install': 'src/harness-install.ts',
   'subscription-preflight': 'src/subscription-preflight.ts',
   'cloud-bootstrap': 'src/cloud-bootstrap.ts',
+  'capture-video': 'src/agents/capture-video.mjs',
 }
 const result = await build({
   absWorkingDir: root, entryPoints, outdir: out, bundle: true,
