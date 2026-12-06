@@ -2,6 +2,12 @@
   "name": "@mikka/eve",
   "private": true,
   "type": "module",
+  "exports": {
+    "./agent/connections/personal": "./agent/connections/personal.ts",
+    "./agent/hooks/product": "./agent/hooks/product.ts",
+    "./agent/skills/assigned": "./agent/skills/assigned.ts",
+    "./agent/tools/product": "./agent/tools/product.ts"
+  },
   "scripts": {
     "build": "eve build",
     "start": "eve start --host 127.0.0.1 --port 3002",
