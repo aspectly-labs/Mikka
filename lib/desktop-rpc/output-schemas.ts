@@ -140,7 +140,7 @@ const sendIssueThreadReplyOutput = z.union([
   }),
 ])
 
-const alreadyTrimmed = (value: string) => value.trim() === value
+const alreadyTrimmed = (value: string) => !/^\s/.test(value) && !/\s$/.test(value)
 const availableCommandOutput = object({
   name: z.string().min(1).max(160).refine(alreadyTrimmed),
   description: z.string().max(500),
