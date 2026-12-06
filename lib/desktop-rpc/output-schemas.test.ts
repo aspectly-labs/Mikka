@@ -103,6 +103,7 @@ test('thread reply output schemas reject additive fields, malformed commands and
   }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'unknownFailure' }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: { reason: 'x' } }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
 })
 

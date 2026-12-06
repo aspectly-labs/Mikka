@@ -127,7 +127,7 @@ const sendIssueThreadReplyOutput = z.union([
   }),
   object({
     error: sendIssueThreadReplyError,
-    params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+    params: z.undefined().optional(),
   }),
 ])
 
