@@ -114,6 +114,7 @@ export function parseUnifiedDiff(text: string): ThreadChanges {
     else if (line.startsWith('deleted file mode')) file.status = 'deleted'
     else if (line.startsWith('rename from ')) { file.previousPath = unquote(line.slice(12)); file.status = 'renamed' }
     else if (line.startsWith('rename to ')) file.path = unquote(line.slice(10))
+    else if (line.startsWith('copy to ')) { file.path = unquote(line.slice(8)); file.status = 'added' }
     else if (line.startsWith('Binary files ') || line === 'GIT binary patch') file.binary = true
     else if (line.startsWith('+++ ')) { const path = stripPrefix(line.slice(4)); if (path) file.path = path }
   }

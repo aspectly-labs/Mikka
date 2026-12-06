@@ -140,3 +140,14 @@ Binary files "${escaped}" and "${escaped}" differ
 `).files
   assert.equal(file.path.length, 10000)
 })
+
+test('copy metadata owns the destination path even when the header is ambiguous', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/a b/source.bin b/a b/copy.bin
+similarity index 100%
+copy from a b/source.bin
+copy to a b/copy.bin
+`).files
+  assert.equal(file.path, 'a b/copy.bin')
+  assert.equal(file.status, 'added')
+  assert.equal(file.previousPath, null)
+})
