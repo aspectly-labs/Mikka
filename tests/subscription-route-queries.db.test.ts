@@ -56,7 +56,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
   const { queueCloudRun } = await import('../lib/computer/queue-run')
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const subscriptionRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/subscription/route')
-  const { SubscriptionWorkerClient } = await import('../packages/daemon/src/subscription-worker-client')
+  const { SubscriptionWorkerClient } = await import('../lib/subscription-worker-client')
   const harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true, models: ['fixture-opus'] }]
   const threadMachines = await fakeThreadMachines(pool, harnesses)
   const userId = await seedUser(pool, 'route-queries')

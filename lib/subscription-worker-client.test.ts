@@ -1,9 +1,20 @@
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
-import { SubscriptionWorkerClient } from '../src/subscription-worker-client'
-import { SubscriptionCallTiming, withSubscriptionTiming } from '../src/subscription-worker-timing'
-import { cleanupTempDirs, tempDir } from './helpers'
+import { SubscriptionWorkerClient } from './subscription-worker-client'
+import { SubscriptionCallTiming, withSubscriptionTiming } from './subscription-worker-timing'
+
+
+const temporaryDirs: string[] = []
+function tempDir(prefix: string) {
+  const directory = mkdtempSync(join(tmpdir(), prefix))
+  temporaryDirs.push(directory)
+  return directory
+}
+function cleanupTempDirs() {
+  for (const directory of temporaryDirs.splice(0)) rmSync(directory, { recursive: true, force: true })
+}
 
 afterEach(cleanupTempDirs)
 

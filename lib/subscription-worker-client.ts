@@ -1,3 +1,4 @@
+import 'server-only'
 // Private control-plane IPC. This module must never be bundled into a browser.
 import { accessSnapshotReady } from './subscription-access-ready'
 import { spawn } from "node:child_process"
@@ -5,6 +6,7 @@ import { createInterface } from "node:readline"
 import { randomUUID } from "node:crypto"
 import { currentSubscriptionTiming, withSubscriptionWorkerTiming } from './subscription-worker-timing'
 import { captureRunFailure, type RunFailure } from "@mikka/protocol/run-failure"
+import { readEnv } from './env/server'
 
 export interface CredentialScope {
   ownerId: string
@@ -96,7 +98,7 @@ export class SubscriptionWorkerClient {
     const timing = currentSubscriptionTiming()?.startWorker(request.method)
     const child = spawn(this.launch.binary, this.launch.args ?? [], {
       // No ambient platform keys or native account state in a worker child.
-      env: { PATH: process.env.PATH, LANG: "C.UTF-8", NODE_ENV: "production", ...this.launch.env },
+      env: { PATH: readEnv('PATH'), LANG: "C.UTF-8", NODE_ENV: "production", ...this.launch.env },
       stdio: ["pipe", "pipe", "pipe"]
     })
     // Never log raw CPA/provider errors or configuration: only the worker's fixed-shape line passes.
@@ -128,7 +130,8 @@ export class SubscriptionWorkerClient {
         clearTimeout(timer)
         signal?.removeEventListener("abort", abort)
         stop()
-        error ? reject(error) : resolve(value)
+        if (error) reject(error)
+        else resolve(value)
       }
       rejectPending = error => finish(error)
       const timer = setTimeout(() => finish(new WorkerRefusal("subscription_timeout")), chunk || binary ? 275_000 : 35_000)
