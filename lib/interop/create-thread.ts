@@ -1,0 +1,226 @@
+import 'server-only'
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { ActionFailureError } from '@/lib/action-error'
+import { db, pool } from '@/lib/db'
+import { workspacePool } from '@/lib/workspace-db'
+import { SubmissionConflictError } from '@/lib/coordinator/record-submission'
+import { recordPersonalSubmission } from '@/lib/coordinator-submission'
+import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
+import { taskRunSettingsSchema, type TaskRunSettings } from '@/lib/task-run-settings-schema'
+import { InteropError } from './errors'
+import { admitPrincipal, type InteropPrincipal } from './principal'
+
+const normalizedUuid = z.uuid().transform(value => value.toLowerCase())
+
+/**
+ * Direct Thread creation payload for `POST /api/v1/threads` (#4072 / #4066).
+ * Requires only a user message; no mandatory `taskId`/`issueId` is needed.
+ */
+export const createThreadInputSchema = z.strictObject({
+  message: z.string().trim().min(1).max(10_000),
+  requestId: normalizedUuid.optional(),
+  environmentId: normalizedUuid.optional(),
+  botId: normalizedUuid.optional(),
+  model: taskRunSettingsSchema.shape.model,
+  machine: taskDestinationSchema.optional(),
+})
+export type CreateThreadInput = z.infer<typeof createThreadInputSchema>
+
+export const createThreadResultSchema = z.strictObject({
+  eventId: z.uuid(),
+  botId: z.uuid(),
+  workspaceId: z.uuid(),
+  requestId: z.uuid(),
+  duplicate: z.boolean(),
+  status: z.literal('accepted'),
+  environmentId: z.uuid().nullable(),
+  model: taskRunSettingsSchema.shape.model.unwrap().nullable(),
+  machine: taskDestinationSchema.nullable(),
+})
+export type CreateThreadResult = z.infer<typeof createThreadResultSchema>
+
+/**
+ * Resolve `requestId` from the request body or the `Idempotency-Key` header.
+ * Rejects mismatched keys or malformed payloads fail-closed.
+ */
+export function extractCreateThreadInput(
+  body: Record<string, unknown>,
+  idempotencyHeader?: string | null,
+): CreateThreadInput {
+  const headerKey = typeof idempotencyHeader === 'string' && idempotencyHeader.trim().length > 0
+    ? idempotencyHeader.trim()
+    : undefined
+  if (headerKey !== undefined && body.requestId !== undefined) {
+    const parsedHeader = normalizedUuid.safeParse(headerKey)
+    const parsedBody = normalizedUuid.safeParse(body.requestId)
+    if (!parsedHeader.success || !parsedBody.success || parsedHeader.data !== parsedBody.data) {
+      throw new InteropError('interop_invalid_request')
+    }
+  }
+  const merged = body.requestId === undefined && headerKey !== undefined
+    ? { ...body, requestId: headerKey }
+    : body
+  const parsed = createThreadInputSchema.safeParse(merged)
+  if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
+  return parsed.data
+}
+
+type QueryExecutor = {
+  query: (text: string, values?: readonly unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>
+}
+
+export type CreateDirectThreadDeps = {
+  admit?: (principal: InteropPrincipal) => Promise<void>
+  pool?: QueryExecutor
+  workspacePool?: QueryExecutor
+  resolveOwnedBotId?: (principal: Extract<InteropPrincipal, { kind: 'account' }>, botId: string) => Promise<string>
+  resolveDefaultBotId?: (userId: string, workspaceId: string) => Promise<string>
+  assertCredentialSafe?: (ownerId: string, text: string) => Promise<void>
+  recordSubmission?: (
+    userId: string,
+    text: string,
+    options: {
+      botId: string
+      submissionId: string
+      filesValidated: true
+      taskDestination?: TaskDestination
+      threadRunSettings?: TaskRunSettings
+    },
+  ) => Promise<{ eventId: string; duplicate: boolean }>
+  wake?: (userId: string) => Promise<void>
+  generateRequestId?: () => string
+}
+
+/**
+ * Create and dispatch a direct Thread through the existing Eve personal
+ * submission + coordinator wake path (no second scheduler).
+ *
+ * - Authenticated account principal pinned to one workspace.
+ * - Strict idempotency on `requestId` via `recordPersonalSubmission`.
+ * - Fail-closed tenant/ownership verification for optional `botId`,
+ *   `environmentId`, and local `machine` device/agent targets.
+ */
+export async function createDirectThread(
+  principal: InteropPrincipal,
+  rawInput: unknown,
+  deps: CreateDirectThreadDeps = {},
+): Promise<CreateThreadResult> {
+  if (principal.kind !== 'account') throw new InteropError('interop_scope_required')
+  const parsed = createThreadInputSchema.safeParse(rawInput)
+  if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
+
+  const admit = deps.admit ?? admitPrincipal
+  await admit(principal)
+
+  const dbPool: QueryExecutor = deps.pool ?? pool
+  const envPool: QueryExecutor = deps.workspacePool ?? workspacePool
+  const { userId, workspaceId } = principal
+  const { message, environmentId, model, machine } = parsed.data
+  const requestId = parsed.data.requestId ?? (deps.generateRequestId ?? randomUUID)().toLowerCase()
+
+  // Resolve and authorize target Bot (explicit owned bot in workspace via canonical owner reader, else workspace Coordinator).
+  let botId: string
+  if (parsed.data.botId) {
+    const resolveOwned = deps.resolveOwnedBotId ?? (async (p, id) => {
+      const { listOwnerBots } = await import('@/lib/coordinator/coordinator-bot')
+      const owned = await listOwnerBots(p.userId, p.workspaceId)
+      const match = owned.find(row => row.id === id)
+      if (!match) throw new InteropError('interop_not_found')
+      return match.id
+    })
+    botId = await resolveOwned(principal, parsed.data.botId)
+  } else {
+    const resolveDefault = deps.resolveDefaultBotId ?? (async (uid: string, wid: string) => {
+      const { chatBotId } = await import('@/lib/coordinator/coordinator-bot')
+      return chatBotId(uid, null, wid)
+    })
+    botId = await resolveDefault(userId, workspaceId)
+  }
+
+  // Prevent cross-Bot replay of the same requestId: recordPersonalSubmission keys on (userId, botId, submissionId).
+  if (parsed.data.requestId) {
+    const crossBot = await dbPool.query(
+      'SELECT id FROM coordinator_events WHERE "userId"=$1 AND kind=\'user_message\' AND payload->>\'submissionId\'=$2 AND "botId" IS DISTINCT FROM $3::uuid LIMIT 1',
+      [userId, requestId, botId],
+    )
+    if (crossBot.rowCount || crossBot.rows.length > 0) throw new InteropError('interop_invalid_request')
+  }
+
+  // Authorize optional Environment within the principal's workspace (workspace-scoped or owned personal).
+  if (environmentId) {
+    const envCheck = await envPool.query(
+      'SELECT 1 FROM workspace_environments WHERE id=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL AND (scope=\'workspace\' OR "ownerId"=$3)',
+      [environmentId, workspaceId, userId],
+    )
+    if (!envCheck.rowCount && envCheck.rows.length === 0) throw new InteropError('interop_not_found')
+  }
+
+  // Authorize optional local device (and optional agent on that device).
+  if (machine?.kind === 'device') {
+    const devCheck = await dbPool.query(
+      'SELECT 1 FROM devices WHERE id=$1 AND "ownerId"=$2 AND kind=\'local\' AND enabled=true',
+      [machine.deviceId, userId],
+    )
+    if (!devCheck.rowCount && devCheck.rows.length === 0) throw new InteropError('interop_not_found')
+    if (machine.agentId) {
+      const agentCheck = await dbPool.query(
+        'SELECT 1 FROM agents WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3',
+        [machine.agentId, userId, machine.deviceId],
+      )
+      if (!agentCheck.rowCount && agentCheck.rows.length === 0) throw new InteropError('interop_not_found')
+    }
+  }
+
+  const assertCredentialSafe = deps.assertCredentialSafe ?? (async (uid: string, text: string) => {
+    const { assertCredentialSafeChat } = await import('@/lib/credentials/chat-guard')
+    await assertCredentialSafeChat(uid, text)
+  })
+  try {
+    await assertCredentialSafe(userId, message)
+  } catch (error) {
+    if (error instanceof ActionFailureError) throw new InteropError('interop_invalid_request', { cause: error })
+    throw error
+  }
+
+  const threadRunSettings: TaskRunSettings | undefined = environmentId || model
+    ? { ...(environmentId ? { environmentId } : {}), ...(model ? { model } : {}) }
+    : undefined
+
+  const record = deps.recordSubmission ?? ((uid, text, options) => recordPersonalSubmission(db, uid, text, options))
+  let recorded: { eventId: string; duplicate: boolean }
+  try {
+    recorded = await record(userId, message, {
+      botId,
+      submissionId: requestId,
+      filesValidated: true,
+      ...(machine ? { taskDestination: machine } : {}),
+      ...(threadRunSettings ? { threadRunSettings } : {}),
+    })
+  } catch (error) {
+    if (error instanceof SubmissionConflictError || error instanceof ActionFailureError) {
+      throw new InteropError('interop_invalid_request', { cause: error })
+    }
+    throw error
+  }
+
+  if (!recorded.duplicate) {
+    const wake = deps.wake ?? (async (uid: string) => {
+      const { wakeCoordinator } = await import('@/lib/coordinator/wake')
+      await wakeCoordinator(uid)
+    })
+    await wake(userId)
+  }
+
+  return createThreadResultSchema.parse({
+    eventId: recorded.eventId,
+    botId,
+    workspaceId,
+    requestId,
+    duplicate: recorded.duplicate,
+    status: 'accepted',
+    environmentId: environmentId ?? null,
+    model: model ?? null,
+    machine: machine ?? null,
+  })
+}
