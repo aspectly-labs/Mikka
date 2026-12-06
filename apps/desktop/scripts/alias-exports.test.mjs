@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
-import { desktopAliases } from '../../frontend/scripts/application-plugin.mjs'
+import { desktopAliases } from '@mikka/frontend/scripts/application-plugin'
 import { followLayerShim, officialCheckout } from '../../../scripts/official-ui-tree.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))

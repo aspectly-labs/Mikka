@@ -116,66 +116,10 @@
       "count": 1
     },
     {
-      "file": "apps/api/scripts/dev.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../../frontend/vite.config.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "apps/api/scripts/github-redelivery-http.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
       "spec": "../../../cloudflare/api/ingress/config.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/alias-exports.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/application-plugin.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/build-renderer.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/installed-startup.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/frontend-runtime.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/read-batch.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/test-module.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/renderer.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/application-test-build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/ssh-install-runner.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/vite.config.mjs",
       "access": "relative",
       "count": 1
     },
@@ -652,14 +596,6 @@
       "count": 1
     },
     {
-      "file": "lib/web-connection/auth.test.ts",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../../apps/frontend/src/web/auth-routing",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/web-connection/client.test.ts",
       "importer": "<root>",
       "target": "apps/desktop",
@@ -844,30 +780,6 @@
       "count": 1
     },
     {
-      "file": "scripts/ui-api-routes.test.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/scripts/application-plugin.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/analytics-policy.test.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/scripts/application-plugin.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/analytics-policy.test.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/scripts/application-test-build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/daemon-outbox-sharding.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -880,14 +792,6 @@
       "importer": "<root>",
       "target": "apps/desktop",
       "spec": "../apps/desktop/test/native-resources.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/desktop-oauth-sign-in.test.ts",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/src/web/auth-routing",
       "access": "relative",
       "count": 1
     },
