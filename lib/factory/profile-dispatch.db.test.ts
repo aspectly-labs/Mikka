@@ -1138,7 +1138,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(selected.selectionMode, 'picked')
     assert.deepEqual(target.entry.source, { kind: 'subscription', connectionId: f.connections.codex })
     const subscriptionBindingId = await bindAgentToConnection(pool, f.scope, f.agents.codex, 'codex', f.connections.codex, model.codex)
-    const { SubscriptionWorkerClient } = await import('../../packages/daemon/src/subscription-worker-client')
+    const { SubscriptionWorkerClient } = await import('../subscription-worker-client')
     const syntheticRuntime = {
       MIKKA_BYOS_INFISICAL_ORIGIN: 'http://127.0.0.1:1', MIKKA_BYOS_INFISICAL_PROJECT: 'synthetic-quota',
       MIKKA_BYOS_INFISICAL_ENVIRONMENT: 'test', MIKKA_BYOS_INFISICAL_PATH: '/synthetic-custody',

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { hostedBrokerDevice, leaseDevice } from './subscription-native-device'
 import { subscriptionNativeHTTP } from './subscription-native-http'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
-import { WorkerRefusal } from '../packages/daemon/src/subscription-worker-client'
+import { WorkerRefusal } from './subscription-worker-client'
 import { DeviceAuthorityRevoked, DeviceFenceUnavailable } from './db/device-scope'
 import { ModelAdmissionError } from './model-admission/contract'
 

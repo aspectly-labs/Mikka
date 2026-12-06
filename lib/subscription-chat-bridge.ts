@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { SubscriptionRefusal, type SubscriptionUse } from '@mikka/protocol/subscription'
-import { WorkerRefusal } from '../packages/daemon/src/subscription-worker-client'
+import { WorkerRefusal } from './subscription-worker-client'
 import { hostedCallId } from './model-gateway/hosted-call-id.mjs'
 import { stepIdentity } from './model-call-timing'
 import { db, pool } from './db'
