@@ -96,7 +96,7 @@
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run",
+    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs",
     "test:changed": "vitest run --changed origin/main --passWithNoTests"
   },
   "dependencies": {
