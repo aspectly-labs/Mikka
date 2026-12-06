@@ -18,7 +18,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 
-import { RUN_CREDENTIAL_PATHS } from "../credential-globs"
+import { RUN_CREDENTIAL_PATHS } from "@mikka/protocol/credential-globs"
 import type { Logger } from "../log"
 
 export interface CodexHome {
