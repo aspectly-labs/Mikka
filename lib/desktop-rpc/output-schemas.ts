@@ -140,14 +140,15 @@ const sendIssueThreadReplyOutput = z.union([
   }),
 ])
 
+const alreadyTrimmed = (value: string) => value.trim() === value
 const availableCommandOutput = object({
-  name: z.string().min(1).max(160),
+  name: z.string().min(1).max(160).refine(alreadyTrimmed),
   description: z.string().max(500),
   input: object({ hint: z.string().max(200) }).optional(),
   _meta: object({
     source: z.enum(AVAILABLE_COMMAND_SOURCES),
-    aliases: z.array(z.string().min(1).max(80)).max(10).optional(),
-    server: z.string().min(1).max(120).optional(),
+    aliases: z.array(z.string().min(1).max(80).refine(alreadyTrimmed)).max(10).optional(),
+    server: z.string().min(1).max(120).refine(alreadyTrimmed).optional(),
   }),
 })
 // Runtime catalogues are bounded at 500 before merge; the fixed coding host
