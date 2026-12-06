@@ -449,3 +449,44 @@ test('auditEngineeringHandbook rejects missing ADR Status headers, broken supers
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Architecture evolution policy (R1–R8), graded compatibility matrix, and 6-question exit plan stay intact', () => {
+  const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
+  const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
+  const prTemplate = readFileSync(resolve(REPO_ROOT, '.github/pull_request_template.md'), 'utf8')
+
+  assert.match(handbook, /^### Architecture evolution policy \(R1–R8\)$/m)
+  for (const rule of ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8']) {
+    assert.match(handbook, new RegExp(`\\*\\*${rule}\\b`), `HANDBOOK.md must define ${rule}`)
+  }
+  assert.match(handbook, /^#### Graded compatibility matrix$/m)
+  for (const tier of [
+    'Unreleased features & internal experiments',
+    'Internal modules & private helpers',
+    'Database schemas (`drizzle/`)',
+    'Web frontend',
+    'Installed clients (Desktop, CLI, Daemon; iOS paused)',
+    'Public APIs & versioned RPC contracts',
+    'User data & exports',
+    'Audit logs & billing / credit ledgers',
+  ]) {
+    assert.ok(handbook.includes(tier), `HANDBOOK.md graded compatibility matrix must cover ${tier}`)
+  }
+  assert.match(handbook, /^#### Replacement exit-plan checklist \(6 questions\)$/m)
+  for (const n of ['1.', '2.', '3.', '4.', '5.', '6.']) {
+    assert.ok(handbook.includes(`\n${n} **`), `HANDBOOK.md exit-plan checklist must include question ${n}`)
+  }
+
+  assert.ok(
+    agents.includes('docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8'),
+    'AGENTS.md must link to HANDBOOK.md#architecture-evolution-policy-r1r8',
+  )
+  for (const highlight of ['**R4**', '**R6**', '**R7**', '**R8**']) {
+    assert.ok(agents.includes(highlight), `AGENTS.md invariant must highlight ${highlight}`)
+  }
+
+  assert.ok(
+    prTemplate.includes('docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8'),
+    '.github/pull_request_template.md must reference HANDBOOK.md#architecture-evolution-policy-r1r8',
+  )
+})
