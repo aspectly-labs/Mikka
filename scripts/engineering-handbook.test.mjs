@@ -490,3 +490,23 @@ test('Architecture evolution policy (R1–R8), graded compatibility matrix, and 
     '.github/pull_request_template.md must reference HANDBOOK.md#architecture-evolution-policy-r1r8',
   )
 })
+
+test('PR sizing, WIP limit (<= 10 Ready PRs), and CI auto-cancel discipline stay documented and wired', () => {
+  const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
+  const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
+  const prTemplate = readFileSync(resolve(REPO_ROOT, '.github/pull_request_template.md'), 'utf8')
+
+  assert.match(handbook, /^### PR sizing, WIP limit, and CI auto-cancel discipline$/m)
+  assert.ok(handbook.includes('200–600'), 'HANDBOOK.md must specify the 200–600 line vertical-slice sweet spot')
+  assert.ok(handbook.includes('<= 10'), 'HANDBOOK.md must specify the <= 10 concurrent Ready PR WIP ceiling')
+  assert.ok(handbook.includes('.github/workflows/cancel-on-pr-close.yml'), 'HANDBOOK.md must reference cancel-on-pr-close.yml')
+  assert.ok(handbook.includes('scripts/ci/pr-size-policy.mjs'), 'HANDBOOK.md must reference pr-size-policy.mjs')
+  assert.ok(
+    agents.includes('docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline'),
+    'AGENTS.md must link to HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline',
+  )
+  assert.ok(
+    prTemplate.includes('docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline'),
+    '.github/pull_request_template.md must reference HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline',
+  )
+})
