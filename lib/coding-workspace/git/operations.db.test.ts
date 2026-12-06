@@ -13,7 +13,7 @@ import { CodingWorkspaceError, type WorkspaceReadCommand } from '@mikka/protocol
 import { WorkspaceGitError } from '@mikka/protocol/coding-workspace-git'
 import { handleWorkspaceGitRequest } from '../../../packages/daemon/src/coding-workspace/git'
 import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
-import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
+import { takeCheckpoint } from '@mikka/daemon/checkpoint'
 import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
 import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
