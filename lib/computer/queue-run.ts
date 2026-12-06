@@ -118,7 +118,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     if (!existing) await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
     if (digest) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-task:${digest}`])
-    const request = input.sourceEventId ? (await client.query(`SELECT payload->'taskDestination' AS destination,payload->'taskCommand'->'run' AS run FROM coordinator_events
+    const request = input.sourceEventId ? (await client.query(`SELECT payload->'taskDestination' AS destination,COALESCE(payload->'taskCommand'->'run',payload->'threadRunSettings') AS run FROM coordinator_events
       WHERE id=$1 AND "userId"=$2 AND kind='user_message' AND ("issueId"=$3 OR "issueId" IS NULL) FOR SHARE`, [input.sourceEventId, actor.userId, input.issueId])).rows[0] : undefined
     const sponsored = request?.destination?.kind === 'cloud' && request.destination.provider === 'cloudflare'
     // The request's run settings apply to the thread it starts, not to a continuation.
