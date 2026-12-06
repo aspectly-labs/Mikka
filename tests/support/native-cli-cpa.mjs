@@ -48,9 +48,9 @@ export async function runNativeCliThroughGateway({ provider, directory, service,
     const [{ createLocalSubscriptionRunner }, { ToolApprovalGate }, { NoSandbox }, { createLogger }, { buildChildEnv }] = await Promise.all([
       import('../../packages/daemon/src/subscription-local-runner.ts'),
       import('../../packages/daemon/src/agents/tool-approval.ts'),
-      import('../../packages/daemon/src/agents/sandbox.ts'),
-      import('../../packages/daemon/src/log.ts'),
-      import('../../packages/daemon/src/env.ts'),
+      import('@mikka/daemon/sandbox'),
+      import('@mikka/daemon/log'),
+      import('@mikka/daemon/env'),
     ])
     const stateDir = join(cwd, 'daemon')
     const runner = createLocalSubscriptionRunner({ stateDir,

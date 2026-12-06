@@ -30,7 +30,7 @@ test('daemon outbox shards a 1001-chunk offline backlog through real HTTP and Po
   const { hashDeviceToken } = await import('../lib/device-link')
   const { HttpServerLink } = await import('@mikka/daemon/http-link')
   const { Outbox } = await import('../packages/daemon/src/outbox')
-  const { createLogger } = await import('../packages/daemon/src/log')
+  const { createLogger } = await import('@mikka/daemon/log')
 
   const owner = await seedUser(pool, 'g07-outbox')
   const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
