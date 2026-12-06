@@ -52,7 +52,10 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     repositories: [{ key: repoA, clone: 'start', baseBranch: 'develop', primary: true }, { key: repoB, clone: 'start' }] })
     environmentId = environment.id
     assert.equal(environment.revision, 1)
-    const listed = (await resources.listProjectResources(owner, workspace.id)).environments.find(row => row.id === environmentId)!
+    const allResources = await resources.listProjectResources(owner, workspace.id)
+    const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
+    assert.equal(desktopActionOutputSchemas['project-resources.listProjectResources']?.safeParse(allResources).success, true, 'real project resources match the frozen output schema')
+    const listed = allResources.environments.find(row => row.id === environmentId)!
     assert.deepEqual(listed.configuration.repositoryKeys, [repoA, repoB], 'repositoryKeys stays the start rows for older readers')
     assert.deepEqual(listed.repositories, [{ key: repoA, clone: 'start', baseBranch: 'develop', primary: true }, { key: repoB, clone: 'start', baseBranch: null, primary: false }])
     assert.equal(listed.scope, 'workspace')
@@ -90,6 +93,8 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
   })
   await t.test('the retired Project default stays readable for one release, Organization-attached reads included', async () => {
     await connection.query('insert into workspace_project_environments("projectId","workspaceId","environmentId","isDefault") values($1,$2,$3,true)', [projectId, workspace.id, environmentId])
+    const boundResources = await resources.listProjectResources(owner, workspace.id, projectId)
+    assert.equal((await import('../lib/desktop-rpc/output-schemas')).desktopActionOutputSchemas['project-resources.listProjectResources']?.safeParse(boundResources).success, true, 'real project bindings match the frozen output schema')
     assert.deepEqual(await resources.readProjectEnvironmentVariable(owner, { workspaceId: workspace.id, projectId, name: 'FEATURE_MODE' }), { name: 'FEATURE_MODE', value: 'test' })
     assert.equal(await resources.readProjectEnvironmentVariable(owner, { workspaceId: workspace.id, projectId, name: 'UNCONFIGURED' }), null)
     const personal = await resources.saveEnvironment(member, { workspaceId: workspace.id, name: 'Member variables', scope: 'personal',
