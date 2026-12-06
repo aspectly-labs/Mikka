@@ -1,7 +1,8 @@
 {
-  "unfrozenCount": 415,
+  "unfrozenCount": 414,
   "frozenActions": [
     "agents.getThreadChanges",
+    "agents.getThreadCommands",
     "agents.getThreadTurnChanges",
     "agents.sendIssueThreadReply",
     "agents.stopRun",
@@ -47,7 +48,6 @@
     "agents.getIssueThreadContext",
     "agents.getOlderIssueThread",
     "agents.getReferencePreview",
-    "agents.getThreadCommands",
     "agents.getThreadContextStats",
     "agents.getThreadContinuationModels",
     "agents.getThreadGitHistory",

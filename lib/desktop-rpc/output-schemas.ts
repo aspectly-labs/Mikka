@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
+import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
 import { MACHINE_SIZES, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
@@ -138,6 +139,26 @@ const sendIssueThreadReplyOutput = z.union([
     params: z.undefined().optional(),
   }),
 ])
+
+const alreadyTrimmed = (value: string) => !/^\s/.test(value) && !/\s$/.test(value)
+const availableCommandOutput = object({
+  name: z.string().min(1).max(160).refine(alreadyTrimmed),
+  description: z.string().max(500),
+  input: object({ hint: z.string().max(200) }).optional(),
+  _meta: object({
+    source: z.enum(AVAILABLE_COMMAND_SOURCES),
+    aliases: z.array(z.string().min(1).max(80).refine(alreadyTrimmed)).max(10).optional(),
+    server: z.string().min(1).max(120).refine(alreadyTrimmed).optional(),
+  }),
+})
+// Runtime catalogues are bounded at 500 before merge; the fixed coding host
+// catalogue can add at most 9 commands in the current producer implementation.
+const threadCommandsOutput = object({
+  harness: z.enum(['claude_code', 'codex', 'mock']),
+  commands: z.array(availableCommandOutput).max(509),
+  discovering: z.boolean(),
+  terminalSlashCommands: z.array(z.string().max(160)).max(200),
+})
 
 const threadDiffLine = z.union([
   object({ kind: z.literal('context'), old: count, new: count, text: z.string() }),
@@ -376,6 +397,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
+  'agents.getThreadCommands': threadCommandsOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),

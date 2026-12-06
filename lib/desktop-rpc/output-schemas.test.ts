@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
+import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
 
@@ -112,6 +113,42 @@ test('thread reply output schemas reject additive fields, malformed commands and
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: { reason: 'x' } }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
+})
+
+test('thread commands output fixtures pass frozen catalog schema', () => {
+  const hostMax = Math.max(
+    mikkaHostCommands({ threadSurface: 'coding', canStop: false, hasTask: true }).length,
+    mikkaHostCommands({ threadSurface: 'coding', canStop: true, hasTask: true }).length,
+  )
+  assert.equal(hostMax, 9, 'the output cap remains the runtime 500 plus the current fixed coding host catalogue')
+  const command = { name: 'compact', description: 'Compact the thread', input: { hint: '[instructions]' }, _meta: { source: 'claude-code', aliases: ['compactify'], server: 'local' } }
+  const valid = { harness: 'claude_code', commands: [command], discovering: false, terminalSlashCommands: ['terminal'] }
+  assert.equal(schema('agents.getThreadCommands').safeParse(valid).success, true)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, harness: 'codex', commands: [], discovering: true, terminalSlashCommands: [] }).success, true)
+  const commands = Array.from({ length: 509 }, (_, index) => ({ name: `c${index}`, description: '', _meta: { source: 'mikka' } }))
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, commands }).success, true)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, commands: [...commands, { name: 'c509', description: '', _meta: { source: 'mikka' } }] }).success, false)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, terminalSlashCommands: Array.from({ length: 200 }, (_, index) => `t${index}`) }).success, true)
+  assert.equal(schema('agents.getThreadCommands').safeParse({ ...valid, terminalSlashCommands: Array.from({ length: 201 }, (_, index) => `t${index}`) }).success, false)
+})
+
+test('thread commands output schema rejects additive malformed or legacy catalog fields', () => {
+  const command = { name: 'compact', description: 'Compact the thread', _meta: { source: 'claude-code' } }
+  const valid = { harness: 'claude_code', commands: [command], discovering: false, terminalSlashCommands: [] }
+  for (const candidate of [
+    { ...valid, extra: true },
+    { ...valid, harness: 'eve' },
+    { ...valid, commands: [{ ...command, extra: true }] },
+    { ...valid, commands: [{ ...command, input: { hint: 'x', extra: true } }] },
+    { ...valid, commands: [{ ...command, name: '' }] },
+    { ...valid, commands: [{ ...command, name: ' compact' }] },
+    { ...valid, commands: [{ ...command, _meta: { ...command._meta, aliases: ['compact '] } }] },
+    { ...valid, commands: [{ ...command, _meta: { ...command._meta, server: ' local' } }] },
+    { ...valid, commands: [{ ...command, description: undefined }] },
+    { ...valid, commands: [{ ...command, _meta: { ...command._meta, source: 'unknown' } }] },
+    { ...valid, commands: [{ ...command, _meta: { ...command._meta, aliases: Array.from({ length: 11 }, (_, index) => `a${index}`) } }] },
+    { ...valid, terminalSlashCommands: ['x'.repeat(161)] },
+  ]) assert.equal(schema('agents.getThreadCommands').safeParse(candidate).success, false)
 })
 
 test('thread changes output fixtures pass frozen discriminated schemas', () => {
