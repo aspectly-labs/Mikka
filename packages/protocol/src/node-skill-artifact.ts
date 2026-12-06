@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
-import { skillMarkdown, type RunSkill, type SkillAssignmentReceipt } from '@mikka/protocol/skill'
-import type { RunAssignment } from '@mikka/protocol/device'
-import { skillAssignmentReceiptSchema, type SkillReceiptRevalidation } from '@mikka/protocol/skill'
+import { skillMarkdown, type RunSkill, type SkillAssignmentReceipt } from './skill'
+import type { RunAssignment } from './device'
+import { skillAssignmentReceiptSchema, type SkillReceiptRevalidation } from './skill'
 
 export function verifyAssignedSkills(skills: readonly RunSkill[] | undefined, receipt: SkillAssignmentReceipt | undefined) {
   if (!receipt) return // Legacy non-receipted skills remain explicitly unproven.
