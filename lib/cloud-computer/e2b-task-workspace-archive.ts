@@ -10,7 +10,7 @@ import { portableTaskWorkspaceReceiptSchema as receiptSchema } from '@mikka/prot
 import { artifactStorage } from '../artifacts/storage'
 import { quoteShell } from '../computer/registration-command'
 import type { Masker } from '../secrets/mask'
-import { verifyTaskArchive } from '../../packages/daemon/src/task-workspace-archive.mjs'
+import { verifyTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
 
 const directory = '/home/user/.mikka/worker'
 export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
@@ -58,7 +58,7 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
   const id = randomUUID(), path = '/tmp/mikka-task-workspace-' + id + '.tar.zst'
   const sealedDirectory = '/run/mikka-task-archives'
   const sealed = sealedDirectory + '/' + id + '.tar.zst'
-  const source = await readFile(join(process.cwd(), 'packages/daemon/src/task-workspace-archive.mjs'), 'utf8')
+  const source = await readFile(join(process.cwd(), 'packages/protocol/src/node-task-workspace-archive.mjs'), 'utf8')
   const dispose = () => sandbox.commands.run(`rm -f -- ${path} ${sealed}`,
     { user: 'root', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
   try {

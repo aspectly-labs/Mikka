@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { once } from 'node:events'
 import { Readable, Writable } from 'node:stream'
-import { writeTaskArchive } from '../../packages/daemon/src/task-workspace-archive.mjs'
+import { writeTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
 
 // Each loopback provider uses its own disk directory. Git, the daemon, and
 // the archive writer use real files. Guest absolute paths remain private to
