@@ -100,6 +100,7 @@ export const REQUIRED_SUITES = [
   { marker:'lib/execution-model-options.ts',file:'lib/execution-model-options.db.test.ts',script:'test:execution-settings-db' },
   { marker: 'lib/rule-dispatch.ts', file: 'tests/run-machine-fallback.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/thread-dispatch.ts', file: 'tests/one-thread-per-task.db.test.ts', script: 'test:bot-threads-db' },
+  { marker: 'lib/threads/store.ts', file: 'tests/thread-first-schema.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/factory/questions/queue-local-continuation.ts', file: 'tests/factory-local-question.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/coordinator/coordinator-bot.ts', file: 'tests/coordinator-bot.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/run-credential-source.ts', file: 'tests/api-key-runs.db.test.ts', script: 'test:bot-threads-db' },

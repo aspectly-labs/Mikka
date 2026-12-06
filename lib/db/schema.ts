@@ -517,6 +517,38 @@ export const agents = pgTable('agents', {
 export const RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing', 'succeeded', 'stopped', 'failed', 'cancelled'] as const
 export type RunStatus = (typeof RUN_STATUSES)[number]
 /** How an ended run came out (lib/run-outcome.ts). */
+export const THREAD_KINDS = ['work', 'bot_home'] as const
+export type ThreadKind = (typeof THREAD_KINDS)[number]
+
+/**
+ * First-class Thread entity (ADR 2026-12-06-1325-product-architecture-subtraction.md).
+ * Owns internal execution runs (`agent_runs.thread_id`). A standard Bot's threads share its
+ * immutable `environment_id`; standalone work threads have `bot_id = null` and an immutable
+ * `environment_id` (or `null` for non-repo work). `bot_home` is unique per Bot and non-reparentable.
+ */
+export const threads = pgTable('threads', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  ownerId: text('owner_id').references(() => users.id, { onDelete: 'set null' }),
+  kind: text('kind').$type<ThreadKind>().notNull().default('work'),
+  botId: uuid('bot_id').references(() => bots.id, { onDelete: 'set null' }),
+  /** Immutable once created. References workspace_environments.id in the workspace DB (no cross-DB FK). */
+  environmentId: uuid('environment_id'),
+  /** Optional linked Task (Thread-first: null for task-free threads). */
+  issueId: uuid('issue_id').references(() => issues.id, { onDelete: 'set null' }),
+  title: text('title'),
+  archivedAt: timestamp('archived_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  check('threads_kind_check', sql`${table.kind} IN ('work', 'bot_home')`),
+  check('threads_bot_home_requires_bot_check', sql`${table.kind} <> 'bot_home' OR ${table.botId} IS NOT NULL`),
+  uniqueIndex('threads_bot_home_unique_idx').on(table.botId).where(sql`${table.kind} = 'bot_home'`),
+  index('threads_workspace_updated_idx').on(table.workspaceId, table.archivedAt, table.updatedAt.desc(), table.id),
+  index('threads_workspace_bot_idx').on(table.workspaceId, table.botId).where(sql`${table.botId} IS NOT NULL`),
+  index('threads_workspace_issue_idx').on(table.workspaceId, table.issueId).where(sql`${table.issueId} IS NOT NULL`),
+])
+
 export const RUN_OUTCOMES = ['done', 'blocked', 'needs_input', 'failed', 'idle'] as const
 export type RunOutcome = (typeof RUN_OUTCOMES)[number]
 
@@ -527,6 +559,8 @@ export const agentRuns = pgTable('agent_runs', {
   id: uuid('id').primaryKey(), userId: text('userId').notNull(),
   /** Immutable thread tenant, retained if a Bot/provenance link is removed. */
   workspaceId: uuid('workspaceId'),
+  /** Owning first-class Thread (ADR 2026-12-06-1325); nullable while historical runs backfill. */
+  threadId: uuid('thread_id').references(() => threads.id, { onDelete: 'set null' }),
   issueId: uuid('issueId').references(() => issues.id, { onDelete: 'cascade' }),
   agentId: uuid('agentId').notNull().references(() => agents.id, { onDelete: 'cascade' }),
   /** The bot that started this thread, the Coordinator included; null for an MCP client's run. */
