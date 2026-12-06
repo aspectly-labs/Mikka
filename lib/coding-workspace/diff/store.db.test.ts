@@ -17,7 +17,7 @@ import { CodingWorkspaceError, workspaceReadReceipt, type WorkspaceReadCommand }
 import { CHECKPOINT_REVIEW_MAX_PROOF_BYTES, checkpointReviewEvidence, WorkspaceReviewError,
   type DiffFileMetadata, type DiffFilePatch, type DiffSnapshot, type DiffSourceAccess } from '@mikka/protocol/coding-workspace-review'
 import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
-import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
+import { takeCheckpoint } from '@mikka/daemon/checkpoint'
 import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
 import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
