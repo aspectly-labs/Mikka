@@ -86,3 +86,55 @@ test('vertical output schemas reject additive or missing fields before they beco
   assert.equal(schema('artifacts.listArtifacts').safeParse([{ id: artifact, extra: true }]).success, false)
   assert.equal(schema('artifacts.getArtifact').safeParse({ id: artifact, extra: true }).success, false)
 })
+
+test('project resource and environment output fixtures pass frozen schemas', () => {
+  const repositoryKey = 'v2/github.com/acme/mikka'
+  const configuration = {
+    baseImage: 'mikka-runtime-v1', runtime: 'cloud', harness: 'codex',
+    setup: { copyFiles: [], command: 'pnpm install', approved: true },
+    e2bMachineSize: null, startScript: 'pnpm dev', networkAccess: 'restricted',
+    variables: { FEATURE_MODE: 'test' }, secretIds: [capture], repositoryKeys: [repositoryKey],
+  }
+  const environmentRow = {
+    id: artifact, workspaceId: workspace, name: 'Mikka dev', revision: 2, configuration,
+    instructions: 'Use pnpm', archivedAt: null, defaultMachineSize: 'standard-3', scope: 'workspace', ownerId: null,
+    repositories: [{ key: repositoryKey, clone: 'start', baseBranch: 'main', primary: true }],
+  }
+  const resources = {
+    policy: { mode: 'restricted', repositoryKeys: [repositoryKey], revision: 3 },
+    environments: [environmentRow],
+    repositories: [{ repositoryKey, baseBranch: 'main', environmentId: artifact, isPrimary: true }],
+    environmentBindings: [{ environmentId: artifact, isDefault: true }],
+  }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(resources).success, true)
+
+  const { workspaceId: _workspaceId, archivedAt, defaultMachineSize: _storedSize, instructions: _rawInstructions, ...environmentBase } = environmentRow
+  const view = {
+    ...environmentBase,
+    instructions: 'Use pnpm', archived: false, defaultMachineSize: 'standard-3', canEdit: true, canShare: false, canUnshare: true,
+  }
+  const environments = {
+    environments: [view],
+    projects: [{ id: issue, name: 'Project', revision: 1, environmentId: artifact, canEditProperties: true }],
+    canManage: true,
+    canCreatePersonal: true,
+    availableRepositories: [{ key: repositoryKey, label: 'acme/mikka' }],
+    availableSecrets: [{ id: capture, name: 'NPM_TOKEN', scopeType: 'workspace', scopeRef: '', delivery: { mode: 'protected' } }],
+    e2bMachineOptions: [{ provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 4096, hourlyMicroUsd: 1000, kind: 'codex' }],
+  }
+  assert.equal(schema('environments.listEnvironments').safeParse(environments).success, true)
+})
+
+test('project resource and environment output schemas reject additive or malformed fields', () => {
+  const badResources = { policy: { mode: 'inherit', repositoryKeys: [], revision: 0, extra: true }, environments: [], repositories: [], environmentBindings: [] }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(badResources).success, false)
+  const badSetup = {
+    policy: { mode: 'inherit', repositoryKeys: [], revision: 0 }, repositories: [], environmentBindings: [],
+    environments: [{ id: artifact, workspaceId: workspace, name: 'Env', revision: 1, configuration: { setup: { copyFiles: [], approved: true, extra: true } }, archivedAt: null, defaultMachineSize: null, scope: 'workspace', ownerId: null, repositories: [] }],
+  }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(badSetup).success, false)
+  const badEnvironments = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [], availableSecrets: [], extra: true }
+  assert.equal(schema('environments.listEnvironments').safeParse(badEnvironments).success, false)
+  const badSecret = { environments: [], projects: [], canManage: false, canCreatePersonal: false, availableRepositories: [], availableSecrets: [{ id: capture, name: 'TOKEN', scopeType: 'workspace', scopeRef: '', delivery: { mode: 'protected', extra: true } }] }
+  assert.equal(schema('environments.listEnvironments').safeParse(badSecret).success, false)
+})

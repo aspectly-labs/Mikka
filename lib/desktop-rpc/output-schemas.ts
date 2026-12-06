@@ -1,5 +1,10 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
+import { environmentRepository, environmentScope, projectBranch, projectRepositoryKey } from '@/lib/project-resources/contracts'
+import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
+import { MACHINE_SIZES, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
+import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
+import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
 import type { DesktopActionName } from './schemas'
 
 const object = z.strictObject
@@ -122,6 +127,103 @@ const workspaceSwitchResult = z.union([
   object({ ok: z.literal(false), error: actionError, code: workspaceSwitchErrorCode }),
 ])
 
+const environmentVariableName = z.string().regex(SECRET_NAME).refine(name => !isReservedEnvName(name))
+const setupRecipeOutput = object({
+  copyFiles: z.array(z.string().max(1000)).max(200),
+  command: z.string().max(2000).optional(),
+  maintenance: z.string().max(2000).optional(),
+  approved: z.boolean(),
+})
+const environmentConfigurationOutput = object({
+  baseImage: z.literal('mikka-runtime-v1').optional(),
+  runtime: z.enum(['any', 'local', 'cloud']).optional(),
+  harness: z.enum(['any', 'claude_code', 'codex', 'cursor']).optional(),
+  setup: setupRecipeOutput.optional(),
+  e2bMachineSize: z.enum(E2B_MACHINE_SIZES).nullable().optional(),
+  startScript: z.string().max(2000).optional(),
+  networkAccess: z.enum(['inherit', 'full', 'restricted', 'none']).optional(),
+  variables: z.record(environmentVariableName, z.string().max(32_768)).optional(),
+  secretIds: z.array(uuid).max(100).optional(),
+  repositoryKeys: z.array(projectRepositoryKey).max(100).optional(),
+}).refine(value => !value.variables || Object.keys(value.variables).length <= 100)
+const machineSize = z.enum(Object.keys(MACHINE_SIZES) as [MachineSize, ...MachineSize[]])
+const environmentRow = object({
+  id: uuid,
+  workspaceId: uuid,
+  name: z.string().min(1).max(120),
+  revision: z.number().int().positive(),
+  configuration: environmentConfigurationOutput,
+  instructions: z.string().max(2000).nullable().optional(),
+  archivedAt: z.date().nullable(),
+  defaultMachineSize: z.string().nullable(),
+  scope: environmentScope,
+  ownerId: actorId.nullable(),
+  repositories: z.array(environmentRepository).max(100),
+})
+const projectRepositoryBinding = object({
+  repositoryKey: projectRepositoryKey,
+  baseBranch: projectBranch.nullable(),
+  environmentId: uuid.nullable(),
+  isPrimary: z.boolean(),
+})
+const projectResourcesOutput = object({
+  policy: object({
+    mode: z.enum(['inherit', 'restricted']),
+    repositoryKeys: z.array(projectRepositoryKey).max(500),
+    revision: z.number().int().nonnegative(),
+  }),
+  environments: z.array(environmentRow),
+  repositories: z.array(projectRepositoryBinding).max(100),
+  environmentBindings: z.array(object({ environmentId: uuid, isDefault: z.boolean() })).max(100),
+})
+const secretHttpRule = object({
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']),
+  path: z.string().min(1).max(2048),
+  match: z.enum(['exact', 'prefix']),
+})
+const secretHttpPolicyOutput = object({
+  origin: z.string().max(2048),
+  header: z.enum(['authorization', 'x-api-key', 'api-key', 'x-goog-api-key']),
+  prefix: z.string().max(64),
+  rules: z.array(secretHttpRule).min(1).max(32),
+})
+const secretDeliveryOutput = z.union([
+  object({ mode: z.literal('protected'), http: secretHttpPolicyOutput.optional() }),
+  object({ mode: z.literal('direct'), exposeToAgent: z.literal(true), approvedBy: z.string().min(1).max(256), approvedAt: isoDateTime }),
+])
+const environmentView = environmentRow.omit({ workspaceId: true, archivedAt: true, defaultMachineSize: true, instructions: true }).extend({
+  configuration: environmentConfigurationOutput,
+  instructions: z.string().max(2000),
+  archived: z.boolean(),
+  defaultMachineSize: machineSize.nullable(),
+  canEdit: z.boolean(),
+  canShare: z.boolean(),
+  canUnshare: z.boolean(),
+})
+const environmentsOutput = object({
+  environments: z.array(environmentView),
+  projects: z.array(object({ id: uuid, name: z.string().min(1).max(200), revision: z.number().int().positive(), environmentId: uuid.nullable(), canEditProperties: z.boolean() })),
+  canManage: z.boolean(),
+  canCreatePersonal: z.boolean(),
+  availableRepositories: z.array(object({ key: projectRepositoryKey, label: z.string().min(1).max(200) })),
+  availableSecrets: z.array(object({
+    id: uuid,
+    name: z.string().min(1).max(255),
+    scopeType: z.enum(['workspace', 'repository']),
+    scopeRef: z.string().max(255),
+    delivery: secretDeliveryOutput,
+  })).max(500),
+  e2bMachineOptions: z.array(object({
+    provider: z.literal('e2b'),
+    pricingVersion: z.string().min(1).max(100),
+    size: z.enum(E2B_MACHINE_SIZES),
+    cpuCount: z.number().int().positive(),
+    memoryMB: z.number().int().positive(),
+    hourlyMicroUsd: z.number().int().nonnegative(),
+    kind: cloudTemplateKindSchema,
+  })).max(9).optional(),
+})
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -137,6 +239,8 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'desktop.bootstrap': desktopBootstrap,
   'workspace.switchWorkspace': workspaceSwitchResult,
   'projects.listWorkspaceProjects': z.array(workspaceProject),
+  'project-resources.listProjectResources': projectResourcesOutput,
+  'environments.listEnvironments': environmentsOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),

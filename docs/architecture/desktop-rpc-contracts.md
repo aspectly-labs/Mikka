@@ -13,7 +13,7 @@
 
 A frozen list or nested collection must either have a producer-enforced bound in the implementation or expose cursor pagination. Schema-only `.max()` values without implementation enforcement are invalid contracts. Until that evidence exists, a broad unbounded output is not implementation authorization for a browser SDK consumer.
 
-Current known gaps are the unbounded Project list and Artifact version history. Do not treat their present shapes as final consumer contracts until pagination, bounds, or a compatibility migration is implemented and tested.
+Current known gaps are the unbounded Project list, Artifact version history, Environment lists, Project-resource Environment lists, and environment editor Project/available-repository collections. Do not treat their present shapes as final consumer contracts until pagination, bounds, or a compatibility migration is implemented and tested.
 
 ## Canonical discovery and batching
 
