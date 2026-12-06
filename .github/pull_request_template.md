@@ -22,6 +22,17 @@
 
 <!-- Delete if none. Idempotent? Tested on a real Postgres? -->
 
+## Replacement & retirement exit plan (R1–R8)
+
+<!-- Delete if this PR does not replace a legacy path or introduce a compatibility shim. See docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8.
+1. Retiring path -> canonical owner (R1):
+2. Compatibility tier & shim necessity (R3):
+3. Expand -> Migrate -> Contract sequence (R2):
+4. Shim owner, retirement condition & deletion target (R4):
+5. Mechanical guard blocking new legacy callers (R6):
+6. Retirement proof / deletions completed (R7):
+-->
+
 ## How it was checked
 
 <!-- Run `pnpm local:plan`; local red→green first, then `pnpm local:ready` and `pnpm local:mark-ready`. The ignored local record is not automatic remote proof. -->

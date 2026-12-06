@@ -130,6 +130,43 @@ Every recurring defect class maps to one executable primitive layer (full path m
   3. Remove the old shape and raise `HOSTED_API_FLOOR` in a later PR only after the retained clients' compatibility is accounted for. Preserve compatibility for already released iOS installations during the pause. Clients below the new floor receive HTTP `426` `update_required` while `/api/version` stays readable.
 - **Expand-backfill-contract migrations:** Generate timestamps with `pnpm migration:new MIGRATION_NAME` under `drizzle/` (`YYYYMMDDHHMMSS_<name>.sql`), add tables/columns and compatible code first, backfill, and contract in a separate later PR with a reviewed `-- migrate: contract #<issue> <evidence>` header (`scripts/check-migrations.mjs`). Executed SQL files are immutable forever.
 
+### Architecture evolution policy (R1–R8)
+
+Mikka evolves by replacing redundant layers cleanly rather than accumulating parallel implementations or permanent shims. Apply R1–R8 alongside [Three-tier documentation architecture](#three-tier-documentation-architecture) and [Breaking contracts and database migrations](#breaking-contracts-and-database-migrations):
+
+1. **R1 — One canonical owner per capability:** Never leave two active systems, routers, or surfaces solving the same job indefinitely. Name the single target owner and the retired path explicitly.
+2. **R2 — Expand–Migrate–Contract:** Execute breaking schema, wire, and runtime transitions in three bounded stages: additive **Expand**, verified backfill and consumer **Migrate**, and **Contract** deletion of the old path once retirement criteria hold.
+3. **R3 — Graded compatibility:** Match compatibility rigor to the real blast radius in the matrix below instead of applying either blanket freezes or reckless breakage.
+4. **R4 — Compatibility with expiry:** Every temporary compatibility shim, dual-read, or fallback must declare its owner, reason, concrete retirement condition, and deletion verification target; never treat a temporary shim as permanent policy.
+5. **R5 — Simplify layers without dropping approved product capabilities:** Architecture subtraction removes redundant wrappers, legacy routers, and dead concepts while preserving Alex-approved product paths (including connected model subscriptions, which remain a standard supported capability).
+6. **R6 — No new legacy dependencies:** Once a module, concept, or contract is marked retired or in contraction, zero new callers may import or build on it; enforce mechanically via static/lint gates.
+7. **R7 — Complete retirement:** A replacement is complete only after the retired code, flags, shims, unused exports, and stale baseline entries are deleted and CI is green.
+8. **R8 — Product decision protection:** Agents must never infer or expand unapproved product rules, nor add repo-wide checks or bans for unconfirmed inferences. Codify and gate only Alex's explicit approved decisions, Tier 1 standards, and Tier 3 gates.
+
+#### Graded compatibility matrix
+
+| Surface / Asset | Compatibility policy | Allowed transition |
+| --- | --- | --- |
+| **Unreleased features & internal experiments** | No backward compatibility required | Replace or delete directly in one PR |
+| **Internal modules & private helpers** | Single-owner refactor; no long-lived shims | Refactor callers in place or use bounded shrink-only ledger |
+| **Database schemas (`drizzle/`)** | Strictly zero-downtime Expand–Migrate–Contract | Additive migration → backfill + dual-safe readers → reviewed `-- migrate: contract` PR |
+| **Web frontend** | Atomic deploy with matching backend compatibility | Expand backend first → cut Web over → remove old Web path |
+| **Installed clients (Desktop, CLI, Daemon; iOS paused)** | Floor-gated compatibility across released builds | Ship compatible readers first → verify release floor → retire old wire shape (`HOSTED_API_FLOOR`) |
+| **Public APIs & versioned RPC contracts** | Frozen producer contracts (`HOSTED_API_VERSION` / `HOSTED_API_FLOOR`) | Additive fields/versions → deprecation window + old-caller tests → floor bump |
+| **User data & exports** | Zero silent loss or corruption | Read-compatible migration or deterministic backfill before contracting storage |
+| **Audit logs & billing / credit ledgers** | Append-only financial & compliance integrity | Never rewrite or backfill historical ledger semantics silently; evolve via explicit versioned fields |
+
+#### Replacement exit-plan checklist (6 questions)
+
+Before opening a PR that introduces a replacement path or temporary compatibility shim, answer these six questions in the design doc or PR description:
+
+1. **Single owner (R1):** What exact legacy module, concept, or contract is being replaced, and what is the single canonical target owner?
+2. **Compatibility tier (R3):** Which row(s) of the graded compatibility matrix apply, and why is any temporary shim necessary?
+3. **Transition sequence (R2):** What is the exact Expand → Migrate → Contract order across PRs?
+4. **Shim expiry (R4):** For each temporary shim, who owns it, what is its retirement condition, and when/how is deletion verified?
+5. **No new legacy callers (R6):** What mechanical gate blocks new imports or dependencies on the retiring path during migration?
+6. **Retirement proof (R7):** What concrete deletions (files, flags, baseline entries) and passing CI checks prove complete retirement?
+
 ### Stage 2 exit criteria
 
 - Non-trivial architecture, protocol, security, or schema changes carry a reviewed design doc (`templates/design-doc.md`).
