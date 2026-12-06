@@ -9,7 +9,7 @@ import { skillMarkdown, skillSlug, type SkillAssignmentReceipt } from '@mikka/pr
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN, BASELINE_SKILL } from './builtin-skill'
 import { verifyAssignedSkills, verifySkillAssignment, verifyMountedSkill, verifySkillResume } from '@mikka/protocol/node-skill-artifact'
 import { RunContext } from '@mikka/daemon/run-context'
-import { RunSupervisor, type SupervisorDeps } from '../../packages/daemon/src/runs/supervisor'
+import { RunSupervisor, type SupervisorDeps } from '@mikka/daemon/supervisor'
 import { RunJournal } from '@mikka/daemon/journal'
 
 export function fixtureReceipt():SkillAssignmentReceipt {

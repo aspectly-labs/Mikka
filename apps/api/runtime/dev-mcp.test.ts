@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { build, createDevServer, createNitro, prepare } from 'nitro/builder'
 import type { RunAssignment } from '@mikka/protocol'
-import { createRunMailbox } from '../../../packages/daemon/src/run-mailbox'
+import { createRunMailbox } from '@mikka/daemon/run-mailbox'
 import { apiProxyOptions } from '../scripts/dev-http.mjs'
 import { developmentWorkerReady } from '../scripts/dev.mjs'
 
