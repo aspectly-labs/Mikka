@@ -96,6 +96,7 @@
     "./task-workspace-storage": "desktop-or-server-only",
     "./test-fixtures/subscription": "test-or-dev-only",
     "./version": "dependency-review",
-    "./web-url-policy": "node-only"
+    "./web-url-policy": "node-only",
+    "./node-task-workspace-archive": "node-only"
   }
 }
