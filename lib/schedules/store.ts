@@ -523,7 +523,7 @@ export class ScheduleStore {
           scheduleDeviceUnavailable: () => task.destination ? (definition = { ...definition, task: { ...task, destination: undefined } }, 'machine') : null,
           scheduleProfileUnavailable: () => task.profileId ? (definition = { ...definition, task: { ...task, profileId: undefined } }, 'profile') : null,
           scheduleEnvironmentUnavailable: () => { const { environmentId: _id, ...rest } = definition; definition = rest; return 'environment' },
-          scheduleThreadUnavailable: () => { const { singleThreadId: _id, ...rest } = definition; definition = { ...rest, eachRun: 'new_task' }; return 'thread' },
+          scheduleThreadUnavailable: () => { const { singleThreadId: _id, ...rest } = definition; definition = { ...rest, eachRun: definition.eachRun === 'reuse_thread' ? 'new_thread' : 'new_task' }; return 'thread' },
           scheduleLinearUnavailable: () => (drop('linear'), 'linear'),
           scheduleSlackUnavailable: () => { drop('slack'); const { notify: _notify, ...rest } = definition; definition = rest; return 'slack' },
           // A Bot's repository, or a repository a GitHub trigger names.
@@ -709,8 +709,10 @@ export class ScheduleStore {
     const event=!o.trigger?undefined:'event' in o.trigger?(o.trigger.event.source==='linear'?describeLinearEvent(o.trigger.event):o.trigger.event.source==='slack'?describeSlackEvent(o.trigger.event):describeGitHubEvent(o.trigger.event)):describeWebhook(o.trigger.webhook.requests)
     if(o.trigger&&'event' in o.trigger&&event&&!await this.runWhenHolds(row,o,event))return this.skipQuietly(row,o,'runWhenNotMet')
     const run:DispatchRun={...(d.environmentId?{environmentId:d.environmentId}:{}),...(d.model?{model:d.model}:{}),...(d.machineSize?{machineSize:d.machineSize}:{}),...(d.runs?{runs:d.runs}:{})}
+    const reuseExistingThread = (d.eachRun === 'existing_thread' || d.eachRun === 'reuse_thread') && d.singleThreadId
+    const reuseStandingThread = d.eachRun === 'same_task' || (d.eachRun === 'reuse_thread' && !d.singleThreadId)
     const result=await this.automation.dispatch({ownerId:runner,workspaceId:row.workspace_id,scheduleId:row.id,occurrenceId:o.id,task,...(event&&source?{event,source}:{}),
-      ...(d.eachRun==='same_task'?{single:true as const}:{}),...(d.eachRun==='existing_thread'&&d.singleThreadId?{thread:d.singleThreadId}:{}),...(Object.keys(run).length?{run}:{})})
+      ...(reuseStandingThread?{single:true as const}:{}),...(reuseExistingThread?{thread:d.singleThreadId}:{}),...(Object.keys(run).length?{run}:{})})
     const recorded=await this.workspace(row.owner_id,row.workspace_id,()=>this.transaction(async tx=>{
       await tx.query('SELECT id FROM user_schedules WHERE id=$1 FOR UPDATE',[row.id])
       // A lost lease means another worker owns this occurrence; it repeats the same idempotent dispatch.
