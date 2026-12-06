@@ -115,6 +115,46 @@ test('thread reply output schemas reject additive fields, malformed commands and
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
 })
 
+
+test('thread machine read and option output fixtures pass frozen schemas', () => {
+  const compute = { provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 8192, hourlyMicroUsd: 230400 }
+  assert.equal(schema('agents.getThreadMachine').safeParse(null).success, true)
+  assert.equal(schema('agents.getThreadMachine').safeParse({ kind: 'laptop', state: 'online', name: 'Mac', platform: 'darwin', arch: 'arm64', hostname: null, lastSeenAt: stamp, cloud: null }).success, true)
+  assert.equal(schema('agents.getThreadMachine').safeParse({ kind: 'cloud', state: 'running', name: null, platform: null, arch: null, hostname: null, lastSeenAt: null, cloud: { sandboxId: 'sb_1', template: 'tpl', createdAt: stamp, endedAt: null, compute } }).success, true)
+  assert.equal(schema('agents.getThreadMachine').safeParse({ kind: 'cloud', state: 'ended', name: null, platform: null, arch: null, hostname: null, lastSeenAt: null, cloud: null }).success, true)
+  assert.equal(schema('agents.getThreadMachineOptions').safeParse({ current: 'standard-3', options: [
+    { id: 'standard-1', vcpu: 0.5, ramGib: 4, hourlyUsd: 0.1, isDefault: false },
+    { id: 'standard-3', vcpu: 2, ramGib: 8, hourlyUsd: 0.2, isDefault: true },
+  ] }).success, true)
+  assert.equal(schema('agents.getThreadMachineOptions').safeParse({ current: 'standard-3', options: [] }).success, true)
+  assert.equal(schema('agents.getThreadMachineOptions').safeParse({ current: 'standard-4-16', options: [] }).success, true,
+    'a stored quota-gated legacy preference remains representable even when it is not selectable')
+})
+
+test('thread machine output schemas reject additive malformed or non-contract values', () => {
+  const machine = { kind: 'server', state: 'online', name: 'builder', platform: 'linux', arch: 'x64', hostname: 'host', lastSeenAt: stamp, cloud: null }
+  for (const candidate of [
+    { ...machine, extra: true },
+    { ...machine, kind: 'desktop' },
+    { ...machine, state: 'unknown' },
+    { ...machine, lastSeenAt: 'not-a-date' },
+    { ...machine, cloud: {} },
+    { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, extra: true } },
+    { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, compute: { provider: 'cloudflare', pricingVersion: 'x', size: 'medium', cpuCount: 2, memoryMB: 8192, hourlyMicroUsd: 1 } } },
+    { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, compute: { provider: 'e2b', pricingVersion: 'x', size: 'medium', cpuCount: 1, memoryMB: 8192, hourlyMicroUsd: 230400 } } },
+    { ...machine, cloud: { sandboxId: 'sb', template: 'tpl', createdAt: stamp, endedAt: null, compute: { provider: 'e2b', pricingVersion: 'x', size: 'medium', cpuCount: 2, memoryMB: 4096, hourlyMicroUsd: 230400 } } },
+  ]) assert.equal(schema('agents.getThreadMachine').safeParse(candidate).success, false)
+  const valid = { current: 'standard-3', options: [{ id: 'standard-3', vcpu: 2, ramGib: 8, hourlyUsd: 0.2, isDefault: true }] }
+  for (const candidate of [
+    { ...valid, extra: true },
+    { ...valid, current: 'standard-5' },
+    { ...valid, options: [{ ...valid.options[0], extra: true }] },
+    { ...valid, options: [{ ...valid.options[0], id: 'standard-4-16' }] },
+    { ...valid, options: [{ ...valid.options[0], hourlyUsd: 0 }] },
+    { ...valid, options: Array.from({ length: 5 }, () => valid.options[0]) },
+  ]) assert.equal(schema('agents.getThreadMachineOptions').safeParse(candidate).success, false)
+})
+
 test('thread commands output fixtures pass frozen catalog schema', () => {
   const hostMax = Math.max(
     mikkaHostCommands({ threadSurface: 'coding', canStop: false, hasTask: true }).length,
@@ -284,7 +324,7 @@ test('project resource and environment output fixtures pass frozen schemas', () 
     canCreatePersonal: true,
     availableRepositories: [{ key: repositoryKey, label: 'acme/mikka' }],
     availableSecrets: [{ id: capture, name: 'NPM_TOKEN', scopeType: 'workspace', scopeRef: '', delivery: { mode: 'protected' } }],
-    e2bMachineOptions: [{ provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 4096, hourlyMicroUsd: 1000, kind: 'codex' }],
+    e2bMachineOptions: [{ provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 8192, hourlyMicroUsd: 230400, kind: 'codex' }],
   }
   assert.equal(schema('environments.listEnvironments').safeParse(environments).success, true)
   const unicodeEnvironmentView = { ...environments, environments: [{ ...view, instructions: `${'x'.repeat(1999)}😀` }] }
