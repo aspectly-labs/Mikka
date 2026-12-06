@@ -87,29 +87,17 @@ const CLAUDE_NATIVE_BROKER_PATHS = Object.freeze([
 ] as const)
 const EMPTY_BROKER_PATHS = Object.freeze([] as const)
 
-const PROVIDER_BINDING_META: Readonly<
-  Record<
-    SubscriptionUpstreamProvider,
-    {
-      readonly connectionProvider: SubscriptionConnectionProvider
-      readonly quotaVendor: SubscriptionQuotaVendor
-    }
-  >
-> = Object.freeze({
-  openai: Object.freeze({ connectionProvider: 'codex', quotaVendor: 'codex' }),
-  anthropic: Object.freeze({ connectionProvider: 'claude', quotaVendor: 'claude_code' }),
-})
-
 function defineRoute(
   route: SubscriptionRoute,
   provider: SubscriptionUpstreamProvider,
+  connectionProvider: SubscriptionConnectionProvider,
+  quotaVendor: SubscriptionQuotaVendor,
   execution: SubscriptionExecutionKind,
   transportKind: SubscriptionTransportKind,
   flagBucket: SubscriptionFlagBucket,
   nativeHarness: SubscriptionNativeHarness | null,
   allowedNativeBrokerPaths: readonly string[],
 ): SubscriptionRouteDescriptor {
-  const { connectionProvider, quotaVendor } = PROVIDER_BINDING_META[provider]
   return Object.freeze({
     route,
     provider,
@@ -130,11 +118,11 @@ function defineRoute(
 export const SUBSCRIPTION_ROUTE_REGISTRY: Readonly<
   Record<SubscriptionRoute, SubscriptionRouteDescriptor>
 > = Object.freeze({
-  codex_cli: defineRoute('codex_cli', 'openai', 'native', 'cli_native', 'native', 'codex', CODEX_NATIVE_BROKER_PATHS),
-  claude_code_cli: defineRoute('claude_code_cli', 'anthropic', 'native', 'cli_native', 'native', 'claude_code', CLAUDE_NATIVE_BROKER_PATHS),
-  codex_cpa: defineRoute('codex_cpa', 'openai', 'model', 'cpa_plain', 'chat', null, EMPTY_BROKER_PATHS),
-  claude_cpa: defineRoute('claude_cpa', 'anthropic', 'model', 'cpa_plain', 'chat', null, EMPTY_BROKER_PATHS),
-  openai_siwc: defineRoute('openai_siwc', 'openai', 'model', 'siwc_oauth', 'siwc', null, EMPTY_BROKER_PATHS),
+  codex_cli: defineRoute('codex_cli', 'openai', 'codex', 'codex', 'native', 'cli_native', 'native', 'codex', CODEX_NATIVE_BROKER_PATHS),
+  claude_code_cli: defineRoute('claude_code_cli', 'anthropic', 'claude', 'claude_code', 'native', 'cli_native', 'native', 'claude_code', CLAUDE_NATIVE_BROKER_PATHS),
+  codex_cpa: defineRoute('codex_cpa', 'openai', 'codex', 'codex', 'model', 'cpa_plain', 'chat', null, EMPTY_BROKER_PATHS),
+  claude_cpa: defineRoute('claude_cpa', 'anthropic', 'claude', 'claude_code', 'model', 'cpa_plain', 'chat', null, EMPTY_BROKER_PATHS),
+  openai_siwc: defineRoute('openai_siwc', 'openai', 'codex', 'codex', 'model', 'siwc_oauth', 'siwc', null, EMPTY_BROKER_PATHS),
 })
 
 const ROUTE_SET: ReadonlySet<string> = new Set(SUBSCRIPTION_ROUTE_LIST)
