@@ -5,7 +5,7 @@ import { afterDatabaseCommit, captureDatabaseQuery } from '../db/commit-effects'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '../due-timer'
 import { ReviewAuthorityError, type TaskReviewAuthority } from './review-authority'
 import { readIssueMetadata } from '../issue-metadata'
-import { taskThreadRunPredicate } from '../task-thread-run'
+import { primaryTaskThreadRunPredicate } from '../task-thread-run'
 
 export const REVIEW_SESSION_MS = 5 * 60_000
 export type ReviewSessionKind = 'terminal' | 'preview'
@@ -258,7 +258,7 @@ export async function reconcileReviewSessions(database: Database, target: Review
     LEFT JOIN devices d ON d.id=s."deviceId" LEFT JOIN thread_machines m ON m."runId"=s."runId"
     WHERE (${where}) AND (s."revokedAt" IS NOT NULL OR s."expiresAt"<=clock_timestamp()
       OR r.id IS NULL OR r."userId"<>s."ownerId" OR r."issueId" IS DISTINCT FROM s."taskId"
-      OR NOT (${taskThreadRunPredicate('r')})
+      OR NOT (${primaryTaskThreadRunPredicate('r')})
       OR r."workspaceId" IS DISTINCT FROM s."workspaceId"
       OR r."deviceId" IS DISTINCT FROM s."deviceId" OR r."deviceRepoId" IS DISTINCT FROM s."repoId"
       OR r."deviceTokenId" IS DISTINCT FROM s."deviceTokenId" OR r."stopRequestedAt" IS NOT NULL
@@ -273,7 +273,7 @@ export async function reconcileReviewSessions(database: Database, target: Review
       OR m."runId" IS NULL OR m.state='ended' OR m."ownerId"<>s."ownerId" OR m."workspaceId"<>s."workspaceId"
       OR m."issueId" IS DISTINCT FROM s."taskId" OR m."deviceId" IS DISTINCT FROM s."deviceId"
       OR m."sandboxId" IS DISTINCT FROM s."sandboxId" OR m.epoch<>s."machineEpoch" OR m."operationId"<>s."machineOperationId"
-      OR EXISTS(SELECT 1 FROM agent_runs newer WHERE newer."issueId"=s."taskId" AND ${taskThreadRunPredicate('newer')}
+      OR EXISTS(SELECT 1 FROM agent_runs newer WHERE newer."issueId"=s."taskId" AND ${primaryTaskThreadRunPredicate('newer')}
         AND (newer."createdAt",newer.id)>(r."createdAt",r.id))
       OR (s."credentialKind"='session' AND NOT EXISTS(SELECT 1 FROM "session" c WHERE c.id=s."credentialId" AND c."userId"=s."ownerId" AND c."expiresAt">clock_timestamp()))
       OR (s."credentialKind"='pat' AND NOT EXISTS(SELECT 1 FROM personal_access_tokens c WHERE c.id::text=s."credentialId" AND c."userId"=s."ownerId"

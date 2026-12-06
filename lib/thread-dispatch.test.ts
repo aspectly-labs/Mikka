@@ -135,9 +135,10 @@ test('an explicit replacement finishes the old stop even when an epoch already s
   assert.ok(scheduledAfter.length > 0, 'the autocommitted replacement registers live response work')
 })
 
-test('primary task thread predicate excludes fork and side sibling threads (#4073)', async () => {
-  const { currentTaskThreadRunSql, taskThreadRunPredicate } = await import('./task-thread-run')
-  assert.match(taskThreadRunPredicate('r'), /threadRelation" IS DISTINCT FROM 'fork'/)
+test('primary task thread predicate excludes fork and side sibling threads while taskThreadRunPredicate keeps forks for budget labels (#4073)', async () => {
+  const { currentTaskThreadRunSql, primaryTaskThreadRunPredicate, taskThreadRunPredicate } = await import('./task-thread-run')
+  assert.doesNotMatch(taskThreadRunPredicate('r'), /threadRelation" IS DISTINCT FROM 'fork'/)
+  assert.match(primaryTaskThreadRunPredicate('r'), /threadRelation" IS DISTINCT FROM 'fork'/)
   assert.match(currentTaskThreadRunSql, /threadRelation" IS DISTINCT FROM 'side'/)
   assert.match(currentTaskThreadRunSql, /threadRelation" IS DISTINCT FROM 'fork'/)
 })
