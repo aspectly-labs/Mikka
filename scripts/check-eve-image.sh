@@ -8,7 +8,7 @@ export MIKKA_DEPLOYMENT_ID="${MIKKA_DEPLOYMENT_ID:-$(node lib/deployment-id.mjs)
 # Fail on model selection, cancellation and packaging contracts before compiling.
 node --experimental-test-module-mocks --import ./scripts/server-test.mjs --import tsx --test \
   lib/abuse/model.test.ts lib/eve/runtime.test.ts lib/eve/streaming-model.test.ts \
-  lib/eve/projection.test.ts lib/eve/session-control-delivery.test.mjs \
+  lib/eve/projection.test.ts packages/protocol/src/node-session-control-delivery.test.mjs \
   scripts/build-eve.test.mjs scripts/package-eve.test.mjs \
   cloudflare/eve-runtime/test/package.test.mjs scripts/verify-eve-image.test.mjs
 

@@ -250,7 +250,7 @@
       "paths": [
         "packages/eve-cloudflare-world/**",
         "scripts/build-cloudflare-world.mjs",
-        "lib/eve/session-control-delivery.mjs",
+        "packages/protocol/src/node-session-control-delivery.mjs",
         "lib/deployment-id.mjs"
       ],
       "entrypoints": [

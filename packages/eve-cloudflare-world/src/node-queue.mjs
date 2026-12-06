@@ -1,6 +1,6 @@
 import { createCloudflareQueue } from '@fantasticfour/world-cloudflare'
 import { parseQueueName, WORKFLOW_FLOW_ROUTE } from '@workflow/world/queue.js'
-import { isSessionControlWake } from '../../../lib/eve/session-control-delivery.mjs'
+import { isSessionControlWake } from '@mikka/protocol/node-session-control-delivery'
 import { authenticateDelivery } from './queue-auth.mjs'
 import { validRelease } from './queue-transport.mjs'
 

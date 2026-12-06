@@ -4,7 +4,7 @@ import { ActionFailureError } from '../action-error'
 import { authenticateEveRequest, internalEveRequestScope } from './auth'
 import { eveGoalAuth } from './goal-auth'
 import { assertSessionScope, conversationAddress, scopeFromAuth } from './scope'
-import { deliverAuthorizedSessionControl } from './session-control-delivery.mjs'
+import { deliverAuthorizedSessionControl } from '@mikka/protocol/node-session-control-delivery'
 
 const path = '/eve/v1/mikka/goals'
 const controlPath = path + '/:sessionId'

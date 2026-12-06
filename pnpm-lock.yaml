@@ -693,6 +693,9 @@ importers:
       '@fantasticfour/world-cloudflare':
         specifier: 2.4.3
         version: 2.4.3(patch_hash=da4dc318dc16ce6d434ff2cd59756fea55dde9e99a8d2177978923af29dca3e6)
+      '@mikka/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       '@workflow/errors':
         specifier: 5.0.5
         version: 5.0.5

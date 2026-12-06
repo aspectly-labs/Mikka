@@ -18,6 +18,7 @@
     "./coding-workspace-git": "./src/coding-workspace-git.ts",
     "./task-secrets": "./src/task-secrets.ts",
     "./task-env": "./src/task-env.ts",
+    "./node-session-control-delivery": "./src/node-session-control-delivery.mjs",
     "./task-workspace-storage": "./src/task-workspace-storage.mjs",
     "./claude-startup": "./src/claude-startup.ts",
     "./chat-attachments": "./src/chat-attachments.ts",
@@ -95,7 +96,7 @@
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run",
+    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs",
     "test:changed": "vitest run --changed origin/main --passWithNoTests"
   },
   "dependencies": {

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-// Nitro and the World adapter may load separate bundles inside the same Node
+// Node consumers only. Nitro and the World adapter may load separate bundles inside the same Node
 // process. Both must see the authorized session during the native hook resume.
 const key = Symbol.for('mikka.eve.session-control-delivery')
 const scope = globalThis[key] ??= new AsyncLocalStorage()
