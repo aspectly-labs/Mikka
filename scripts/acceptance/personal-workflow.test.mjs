@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import pins from '../../packages/daemon/harness/pins.json' with { type: 'json' }
+import pins from '@mikka/daemon/harness/pins.json' with { type: 'json' }
 import { createSessionClient, parseOptions, personalAcceptanceAccount, runCloudStartup, runSubscriptionCase, selectAcceptanceTeam, subscriptionProof } from './cloud-startup.mjs'
 import { createWorkspaceProbe, runCodingWorkspaceAcceptance } from './coding-workspace.mjs'
 import { PERSONAL_MODELS, personalReadiness, selectAcceptancePersonal } from './personal-workspace.mjs'

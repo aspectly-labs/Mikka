@@ -110,7 +110,7 @@ for (const directory of [...bundledPackages].sort()) {
   for (const file of notices) notice += `\n### ${file}\n\n\`\`\`text\n${(await readFile(resolve(directory, file), 'utf8')).trimEnd()}\n\`\`\`\n`
   await appendFile(resolve(out, 'THIRD_PARTY_NOTICES.md'), notice)
 }
-const exports = Object.fromEntries(Object.entries(source.exports).map(([key]) => [key, `./${key === '.' ? 'main' : key.slice(2)}.js`]))
+const exports = Object.fromEntries(Object.entries(source.exports).map(([key, target]) => [key, typeof target === 'string' && target.endsWith('.json') ? target : `./${key === '.' ? 'main' : key.slice(2)}.js`]))
 await writeFile(resolve(out, 'package.json'), `${JSON.stringify({
   name: packageName, version: source.version, description: source.description,
   gitHead: source.gitHead,
