@@ -4618,6 +4618,13 @@
     "test": "lib/plugins/workspace-servers.db.test.ts",
     "suite": "test:plugins-db"
   },
+  "lib/plugins/skills-and-mcp-contract.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Canonical Skills catalog resolution and unified personal/workspace MCP & Plugin connection contract enforcing non-shareable personal MCP isolation (ADR 2026-11-27-1700) and zero second permission approvals.",
+    "test": "lib/plugins/skills-and-mcp-contract.test.ts",
+    "suite": "test:lib-units"
+  },
   "lib/plugins/mcp-oauth.ts": {
     "mode": "built-in",
     "environment": [],
