@@ -1,4 +1,4 @@
-import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
+import { isValidDeploymentId } from '../../../lib/deployment-id.mjs'
 import { bodyDigest, deliveryHeaders } from './queue-auth.mjs'
 import { WORKFLOW_FLOW_ROUTE } from '@workflow/world/queue.js'
 
