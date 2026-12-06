@@ -180,9 +180,9 @@ const eveRequire = createRequire(new URL('../../apps/eve/package.json', import.m
 mock.module(eveRequire.resolve('eve/hooks'), { namedExports: { defineHook: (value: unknown) => value } })
 mock.module(eveRequire.resolve('eve/connections'), { namedExports: { defineDynamic: (value: unknown) => value, defineMcpClientConnection: (value: unknown) => value } })
 mock.module(eveRequire.resolve('eve/skills'), { namedExports: { defineDynamic: (value: unknown) => value, defineSkill: (value: unknown) => value } })
-const { default: productHook } = await import('../../apps/eve/agent/hooks/product')
-const { default: connections } = await import('../../apps/eve/agent/connections/personal')
-const { default: skills } = await import('../../apps/eve/agent/skills/assigned')
+const { default: productHook } = await import('@mikka/eve/agent/hooks/product')
+const { default: connections } = await import('@mikka/eve/agent/connections/personal')
+const { default: skills } = await import('@mikka/eve/agent/skills/assigned')
 const started = (productHook as unknown as { events: { 'turn.started': (event: { data: { turnId: string } }, ctx: DynamicModelContext) => Promise<void> } }).events['turn.started']
 const readConnections = connections as unknown as (ctx: DynamicModelContext) => Promise<unknown>
 const readSkills = skills as unknown as (ctx: DynamicModelContext) => Promise<unknown>

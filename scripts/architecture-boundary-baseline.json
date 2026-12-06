@@ -388,46 +388,6 @@
       "count": 1
     },
     {
-      "file": "lib/eve/product-definitions.test.ts",
-      "importer": "<root>",
-      "target": "apps/eve",
-      "spec": "../../apps/eve/agent/tools/product",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/eve/runtime.test.ts",
-      "importer": "<root>",
-      "target": "apps/eve",
-      "spec": "../../apps/eve/agent/connections/personal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/eve/runtime.test.ts",
-      "importer": "<root>",
-      "target": "apps/eve",
-      "spec": "../../apps/eve/agent/hooks/product",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/eve/runtime.test.ts",
-      "importer": "<root>",
-      "target": "apps/eve",
-      "spec": "../../apps/eve/agent/skills/assigned",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/eve/scheduled-read.db.test.ts",
-      "importer": "<root>",
-      "target": "apps/eve",
-      "spec": "../../apps/eve/agent/hooks/product",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/github/run-token-exchange.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -440,14 +400,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/mcp-check",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/profile/memory.db.test.ts",
-      "importer": "<root>",
-      "target": "apps/eve",
-      "spec": "../../apps/eve/agent/hooks/product",
       "access": "relative",
       "count": 1
     },
