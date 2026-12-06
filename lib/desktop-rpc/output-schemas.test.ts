@@ -572,3 +572,82 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
+
+test('task count and automation read-only output fixtures pass frozen schemas', () => {
+  assert.equal(schema('issues.countAssignedWorkspaceTasks').safeParse({ count: 0 }).success, true)
+  assert.equal(schema('issues.countAssignedWorkspaceTasks').safeParse({ count: 14 }).success, true)
+
+  assert.equal(schema('automations.automationUsage').safeParse({
+    timezone: 'America/New_York',
+    maxRunsPerDay: 50,
+    days: [{ day: '2026-12-06', runs: 3, skipped: 1, tasks: 2, costMicroUsd: 12_500 }],
+  }).success, true)
+  assert.equal(schema('automations.automationUsage').safeParse({
+    timezone: 'UTC',
+    maxRunsPerDay: null,
+    days: [{ day: '2026-12-06', runs: 0, skipped: 0, tasks: 0, costMicroUsd: null }],
+  }).success, true)
+  assert.equal(schema('automations.automationUsage').safeParse({ error: 'scheduleNotFound' }).success, true)
+
+  assert.equal(schema('automations.automationRunAsChoices').safeParse({ members: [] }).success, true)
+  assert.equal(schema('automations.automationRunAsChoices').safeParse({ members: [{ id: owner, name: 'Alex' }] }).success, true)
+  assert.equal(schema('automations.automationRunAsChoices').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+
+  assert.equal(schema('automations.automationLinearTeams').safeParse({ connected: false, canConnect: true, teams: [] }).success, true)
+  assert.equal(schema('automations.automationLinearTeams').safeParse({ connected: true, teams: [{ id: 't1', key: 'ENG', name: 'Engineering' }] }).success, true)
+  assert.equal(schema('automations.automationLinearTeams').safeParse({ error: 'scheduleLinearUnreachable' }).success, true)
+
+  assert.equal(schema('automations.automationSlackChannels').safeParse({ installed: false, channels: [] }).success, true)
+  assert.equal(schema('automations.automationSlackChannels').safeParse({ installed: true, channels: [{ id: 'C123', name: 'eng', private: false }] }).success, true)
+  assert.equal(schema('automations.automationSlackChannels').safeParse({ error: 'scheduleSlackUnreachable' }).success, true)
+
+  assert.equal(schema('automations.automationSlackAuthors').safeParse({ users: [{ id: 'U1', name: 'Alex' }], nextCursor: 'cursor_2' }).success, true)
+  assert.equal(schema('automations.automationSlackAuthors').safeParse({ users: [], nextCursor: null }).success, true)
+  assert.equal(schema('automations.automationSlackAuthors').safeParse({ error: 'validationGeneric' }).success, true)
+})
+
+test('task count and automation read-only output schemas reject additive, unbounded, or malformed fields', () => {
+  assert.equal(schema('issues.countAssignedWorkspaceTasks').safeParse({ count: -1 }).success, false)
+  assert.equal(schema('issues.countAssignedWorkspaceTasks').safeParse({ count: 1, extra: true }).success, false)
+
+  assert.equal(schema('automations.automationUsage').safeParse({
+    timezone: 'UTC',
+    maxRunsPerDay: 501,
+    days: [],
+  }).success, false)
+  assert.equal(schema('automations.automationUsage').safeParse({
+    timezone: 'UTC',
+    maxRunsPerDay: null,
+    days: Array.from({ length: 91 }, () => ({ day: '2026-12-06', runs: 0, skipped: 0, tasks: 0, costMicroUsd: null })),
+  }).success, false)
+  assert.equal(schema('automations.automationUsage').safeParse({ error: 'unknownErrorCode' }).success, false)
+
+  assert.equal(schema('automations.automationRunAsChoices').safeParse({
+    members: [{ id: owner, name: 'A' }, { id: workspace, name: 'B' }],
+  }).success, false)
+
+  assert.equal(schema('automations.automationLinearTeams').safeParse({
+    connected: false,
+    canConnect: true,
+    teams: [{ id: 't1', key: 'ENG', name: 'Engineering' }],
+  }).success, false)
+  assert.equal(schema('automations.automationLinearTeams').safeParse({
+    connected: true,
+    canConnect: true,
+    teams: [],
+  }).success, false)
+
+  assert.equal(schema('automations.automationSlackChannels').safeParse({
+    installed: false,
+    channels: [{ id: 'C123', name: 'eng', private: false }],
+  }).success, false)
+
+  assert.equal(schema('automations.automationSlackAuthors').safeParse({
+    users: [],
+    nextCursor: '',
+  }).success, false)
+  assert.equal(schema('automations.automationSlackAuthors').safeParse({
+    users: [{ id: 'U1', name: 'Alex', extra: true }],
+    nextCursor: null,
+  }).success, false)
+})
