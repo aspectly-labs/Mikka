@@ -3,9 +3,11 @@
 // all Web/Desktop UI lives in the private mikka-hosted-ui checkout and standardizes on
 // approved primitives there — never duplicate third-party UI kits in Mikka manifests or source.
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+
+const GIT_BIN = ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'].find(existsSync) ?? '/usr/bin/git'
 
 /**
  * Third-party UI component library package patterns permanently banned from public Mikka.
@@ -111,7 +113,7 @@ const SELF_POLICY_TESTS = new Set([
 
 export function auditRepository({ cwd = process.cwd(), allowRetiring = true } = {}) {
   const overlay = process.env.MIKKA_UI_OVERLAY_DIR?.trim().replace(/^\.\//, '').replace(/\/$/, '')
-  const tracked = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
+  const tracked = execFileSync(GIT_BIN, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
