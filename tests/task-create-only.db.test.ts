@@ -32,7 +32,11 @@ test('a create-only command has one durable Task receipt and no dispatch or infe
     assert.equal(result.dispatch, null)
     for (const returned of concurrent) assert.deepEqual(returned, result)
     assert.deepEqual(await send(input), result)
-    assert.equal((await send({ ...input, title: 'Different request' })).error, 'submissionConflict')
+    const conflict = await send({ ...input, title: 'Different request' })
+    assert.equal(conflict.error, 'submissionConflict')
+    const outputSchema = (await import('../lib/desktop-rpc/output-schemas')).desktopActionOutputSchemas['issues.createTaskOnly']
+    assert.equal(outputSchema?.safeParse(result).success, true)
+    assert.equal(outputSchema?.safeParse(conflict).success, true)
     assert.equal((await send({ ...input, workspaceId: other.workspaceId })).error, 'workspaceAccessDenied')
     const invalid = { ...input, requestId: randomUUID(), content: { type: 'unknown' } }
     assert.equal((await send(invalid)).error, 'issueCreateFailed')

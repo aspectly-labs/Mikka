@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 419,
+  "unfrozenCount": 418,
   "frozenActions": [
     "agents.stopRun",
     "artifacts.getArtifact",
@@ -12,6 +12,7 @@
     "desktop.readBatch",
     "desktop.session",
     "environments.listEnvironments",
+    "issues.createTaskOnly",
     "issues.getDispatchedTaskReceipt",
     "project-resources.listProjectResources",
     "projects.listWorkspaceProjects",
@@ -227,7 +228,6 @@
     "issue-states.updateWorkspaceIssueState",
     "issues.changeIssuePriority",
     "issues.countAssignedWorkspaceTasks",
-    "issues.createTaskOnly",
     "issues.getIssue",
     "issues.listIssueVersions",
     "issues.listIssues",
