@@ -332,14 +332,6 @@
       "count": 1
     },
     {
-      "file": "lib/cloud-computer/snapshot-credentials.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/credential-globs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/cloud-computer/task-workspace-archive-park.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -360,14 +352,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/worktrees",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/cloud-computer/thread-machines.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/credential-globs",
       "access": "relative",
       "count": 1
     },
@@ -512,14 +496,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/cloud-bootstrap-broker.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/computer/desktop-github.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/credential-globs",
       "access": "relative",
       "count": 1
     },
