@@ -1,6 +1,13 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import {
+  gitCheckpointList,
+  gitFrozen,
+  gitHistory,
+  gitStatus,
+  gitTurnList,
+} from '@mikka/protocol/coding-workspace-git'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
@@ -511,6 +518,29 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const threadGitStatusOutput = z.union([
+  gitStatus,
+  gitFrozen.extend({ kind: z.literal('git_status') }),
+]).nullable()
+const threadGitHistoryOutput = z.union([
+  gitHistory,
+  gitFrozen.extend({ kind: z.literal('git_history') }),
+]).nullable()
+const threadGitTurnsOutput = gitTurnList.nullable()
+const threadGitCheckpointsOutput = gitCheckpointList.nullable()
+
+const threadReviewSessionOutput = object({
+  id: uuid,
+  kind: z.enum(['terminal', 'preview']),
+  name: z.string(),
+  expiresAt: isoDateTime,
+  createdAt: isoDateTime,
+})
+const threadReviewSessionsOutput = z.array(threadReviewSessionOutput).nullable()
+
+const pullPinKeyOutput = z.string().max(500).regex(/^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/pull\/[1-9]\d{0,9}$/)
+const pullPinsOutput = z.array(pullPinKeyOutput).max(200)
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -543,10 +573,16 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.getThreadSummary': threadSummaryOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
+  'agents.getThreadGitStatus': threadGitStatusOutput,
+  'agents.getThreadGitHistory': threadGitHistoryOutput,
+  'agents.getThreadGitTurns': threadGitTurnsOutput,
+  'agents.listThreadGitCheckpoints': threadGitCheckpointsOutput,
+  'agents.listThreadReviewSessions': threadReviewSessionsOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'list-views.listPullPins': pullPinsOutput,
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }
