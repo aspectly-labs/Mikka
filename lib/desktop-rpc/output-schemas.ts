@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { ACTION_ERROR_CODES } from '@/lib/action-result'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
@@ -516,6 +517,64 @@ const readBatchItem = z.union([
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
 ])
 
+const automationActionFailureOutput = object({
+  error: z.enum(ACTION_ERROR_CODES),
+  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+  requestId: uuid.optional(),
+  confirmable: z.literal(true).optional(),
+})
+const automationUsageDayOutput = object({
+  day: z.iso.date(),
+  runs: count,
+  skipped: count,
+  tasks: count,
+  costMicroUsd: count.nullable(),
+})
+const automationUsageOutput = z.union([
+  object({
+    timezone: z.string().min(1).max(100),
+    maxRunsPerDay: z.number().int().min(1).max(500).nullable(),
+    days: z.array(automationUsageDayOutput).max(90),
+  }),
+  automationActionFailureOutput,
+])
+const automationRunAsChoicesOutput = z.union([
+  object({
+    members: z.array(object({ id: actorId, name: z.string() })).max(1),
+  }),
+  automationActionFailureOutput,
+])
+const automationLinearTeamOutput = object({
+  id: z.string().min(1),
+  key: z.string().min(1),
+  name: z.string(),
+})
+const automationLinearTeamsOutput = z.union([
+  object({ connected: z.literal(false), canConnect: z.boolean(), teams: z.array(automationLinearTeamOutput).max(0) }),
+  object({ connected: z.literal(true), teams: z.array(automationLinearTeamOutput) }),
+  automationActionFailureOutput,
+])
+const automationSlackChannelOutput = object({
+  id: z.string().min(1),
+  name: z.string(),
+  private: z.boolean(),
+})
+const automationSlackChannelsOutput = z.union([
+  object({ installed: z.literal(false), channels: z.array(automationSlackChannelOutput).max(0) }),
+  object({ installed: z.literal(true), channels: z.array(automationSlackChannelOutput) }),
+  automationActionFailureOutput,
+])
+const automationSlackAuthorsOutput = z.union([
+  object({
+    users: z.array(object({ id: z.string().min(1), name: z.string() })),
+    nextCursor: z.string().min(1).nullable(),
+  }),
+  automationActionFailureOutput,
+])
+const countAssignedWorkspaceTasksOutput = object({
+  count,
+})
+
 /** Producer-owned output contracts for the vertical slices whose clients already
  * depend on a stable wire shape. Actions absent from this map are legacy unfrozen
  * outputs tracked by scripts/check-desktop-output-schemas.mjs; new RPC actions
@@ -528,8 +587,14 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,
   'environments.listEnvironments': environmentsOutput,
+  'issues.countAssignedWorkspaceTasks': countAssignedWorkspaceTasksOutput,
   'issues.createTaskOnly': createTaskOnlyOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
+  'automations.automationLinearTeams': automationLinearTeamsOutput,
+  'automations.automationRunAsChoices': automationRunAsChoicesOutput,
+  'automations.automationSlackAuthors': automationSlackAuthorsOutput,
+  'automations.automationSlackChannels': automationSlackChannelsOutput,
+  'automations.automationUsage': automationUsageOutput,
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.compactThread': compactThreadOutput,
