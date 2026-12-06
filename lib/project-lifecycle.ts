@@ -14,7 +14,7 @@ import { projectMapChanged } from '@/lib/live/project-map'
 type Project = typeof projects.$inferSelect
 type WorkspaceCounts = { issueIds: string[]; teams: number; members: number; repositories: number; environments: number; events: number; resourceEvents: number; incomingDependencies: number }
 type HistoryCounts = { runs: number; activeRuns: number; factoryTasks: number; decisions: number }
-export type ProjectLifecycleImpact = {
+type ProjectLifecycleImpact = {
   projectId: string; workspaceId: string; name: string; revision: number; archivedAt: string | null;
   counts: Omit<WorkspaceCounts, 'issueIds'> & HistoryCounts & { tasks: number; dependencies: number; milestones: number; legacyTaskReferences: number };
   canDelete: boolean; recovery: 'restore_archive';
