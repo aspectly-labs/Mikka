@@ -4,6 +4,7 @@ import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
+import { API_SCOPES } from '@/lib/tokens/format'
 import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
@@ -511,6 +512,101 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const workspaceReadError = z.enum(['authRequired', 'generic', 'validationGeneric', 'workspaceAccessDenied'])
+const preferencesOutput = object({
+  archiveIdleAfterDays: z.number().int().positive(),
+  proactive: z.boolean(),
+  pushDecide: z.boolean(),
+  pushReview: z.boolean(),
+  pushFinished: z.boolean(),
+  pushBriefing: z.boolean(),
+  organizationInvitationEmails: z.boolean(),
+  pushWhen: z.enum(['always', 'away']),
+  memoryEnabled: z.boolean(),
+  sendKey: z.enum(['enter', 'modEnter']),
+  personalInstructions: z.string().refine(value => [...value].length <= 2000),
+  dailySuggestions: z.boolean(),
+}).refine(value => value.memoryEnabled || !value.dailySuggestions)
+
+const passkeySummaryOutput = object({
+  id: z.string().min(1).max(200),
+  name: z.string().nullable(),
+  providerName: z.string().nullable(),
+  deviceType: z.string(),
+  backedUp: z.boolean(),
+  transports: z.array(z.string()),
+  createdAt: isoDateTime.nullable(),
+  aaguid: z.string().nullable(),
+})
+const listPasskeysOutput = z.union([
+  object({
+    passkeys: z.array(passkeySummaryOutput),
+  }),
+  object({
+    error: z.enum(['authRequired', 'passkeyNotFound', 'twoFactorRequired', 'validationGeneric']),
+  }),
+])
+
+const personalAccessTokenViewOutput = object({
+  id: uuid,
+  name: z.string().min(1),
+  hint: z.string(),
+  scopes: z.array(z.enum(API_SCOPES)).max(API_SCOPES.length),
+  legacy: z.boolean(),
+  createdAt: isoDateTime,
+  expiresAt: isoDateTime.nullable(),
+  lastUsedAt: isoDateTime.nullable(),
+  rotatedAt: isoDateTime.nullable(),
+  expired: z.boolean(),
+}).refine(value =>
+  (!value.legacy || value.scopes.length === 0)
+  && (!value.expired || value.expiresAt !== null))
+const listAccessTokensOutput = z.union([
+  z.array(personalAccessTokenViewOutput),
+  object({
+    error: workspaceReadError,
+    params: z.undefined().optional(),
+  }),
+])
+
+const sharePolicyOutput = z.union([
+  object({
+    allowed: z.boolean(),
+    canEdit: z.boolean(),
+  }),
+  object({
+    error: workspaceReadError,
+    params: z.undefined().optional(),
+  }),
+])
+
+const creditShareOutput = z.union([
+  object({
+    mine: z.boolean(),
+    canShare: z.boolean(),
+    sharers: z.array(z.string()),
+    admin: z.boolean(),
+  }).refine(value => value.admin || value.sharers.length === 0),
+  object({
+    error: workspaceReadError,
+    params: z.undefined().optional(),
+  }),
+])
+
+const paymentDesignationOutput = z.union([
+  object({
+    mine: z.boolean(),
+    payerName: z.string().nullable(),
+    graceUntil: isoDateTime.nullable(),
+    canDesignate: z.boolean(),
+    admin: z.boolean(),
+  }).refine(value => value.admin || value.payerName === null),
+  object({
+    error: workspaceReadError,
+    params: z.undefined().optional(),
+  }),
+])
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -548,5 +644,11 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'passkeys.listPasskeys': listPasskeysOutput,
+  'personal-policy.getCreditShare': creditShareOutput,
+  'personal-policy.getPaymentDesignation': paymentDesignationOutput,
+  'personal-policy.getSharePolicy': sharePolicyOutput,
+  'preferences.getPreferences': preferencesOutput,
+  'tokens.listAccessTokens': listAccessTokensOutput,
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }

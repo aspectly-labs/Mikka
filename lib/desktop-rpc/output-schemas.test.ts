@@ -5,6 +5,7 @@ import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
+import { desktopActionSchemas } from './schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
 const workspace = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0002'
@@ -571,4 +572,124 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: false, runId: run, continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
+})
+
+test('wave 11 preferences, passkeys, and access tokens fixtures pass frozen schemas and reject invariant violations', () => {
+  const validPrefs = {
+    archiveIdleAfterDays: 30,
+    proactive: true,
+    pushDecide: true,
+    pushReview: true,
+    pushFinished: true,
+    pushBriefing: false,
+    organizationInvitationEmails: true,
+    pushWhen: 'always',
+    memoryEnabled: true,
+    sendKey: 'enter',
+    personalInstructions: 'Be concise.',
+    dailySuggestions: true,
+  }
+  assert.equal(schema('preferences.getPreferences').safeParse(validPrefs).success, true)
+  assert.equal(schema('preferences.getPreferences').safeParse({
+    ...validPrefs,
+    memoryEnabled: false,
+    dailySuggestions: false,
+  }).success, true)
+  for (const invalid of [
+    { ...validPrefs, extra: true },
+    { ...validPrefs, memoryEnabled: false, dailySuggestions: true },
+    { ...validPrefs, archiveIdleAfterDays: 0 },
+    { ...validPrefs, pushWhen: 'never' },
+    { ...validPrefs, sendKey: 'shiftEnter' },
+    { ...validPrefs, personalInstructions: 'x'.repeat(2001) },
+  ]) {
+    assert.equal(schema('preferences.getPreferences').safeParse(invalid).success, false)
+  }
+
+  const validPasskey = {
+    id: 'pk_1',
+    name: 'MacBook Pro',
+    providerName: 'iCloud Keychain',
+    deviceType: 'multiDevice',
+    backedUp: true,
+    transports: ['internal', 'hybrid'],
+    createdAt: stamp,
+    aaguid: 'fbfc3007-154e-4ecc-8c0b-6e020557d7bd',
+  }
+  assert.equal(schema('passkeys.listPasskeys').safeParse({ passkeys: [validPasskey] }).success, true)
+  assert.equal(schema('passkeys.listPasskeys').safeParse({ passkeys: [] }).success, true)
+  assert.equal(schema('passkeys.listPasskeys').safeParse({ error: 'authRequired' }).success, true)
+  assert.equal(schema('passkeys.listPasskeys').safeParse({ error: 'twoFactorRequired' }).success, true)
+  for (const invalid of [
+    { passkeys: [{ ...validPasskey, publicKey: 'leak' }] },
+    { passkeys: [{ ...validPasskey, createdAt: '2026-12-06' }] },
+    { passkeys: [], extra: true },
+    { error: 'unknownFailure' },
+  ]) {
+    assert.equal(schema('passkeys.listPasskeys').safeParse(invalid).success, false)
+  }
+
+  const validToken = {
+    id: artifact,
+    name: 'CLI token',
+    hint: 'abcd',
+    scopes: ['tasks:read', 'threads:read'],
+    legacy: false,
+    createdAt: stamp,
+    expiresAt: stamp,
+    lastUsedAt: null,
+    rotatedAt: null,
+    expired: false,
+  }
+  assert.equal(schema('tokens.listAccessTokens').safeParse([validToken]).success, true)
+  assert.equal(schema('tokens.listAccessTokens').safeParse([
+    { ...validToken, scopes: [], legacy: true, expiresAt: null, expired: false },
+  ]).success, true)
+  assert.equal(schema('tokens.listAccessTokens').safeParse({ error: 'workspaceAccessDenied', params: undefined }).success, true)
+  for (const invalid of [
+    [{ ...validToken, token: 'mkp_secret' }],
+    [{ ...validToken, legacy: true }],
+    [{ ...validToken, expiresAt: null, expired: true }],
+    [{ ...validToken, scopes: ['invalid:scope'] }],
+    { error: 'tokenNotFound' },
+  ]) {
+    assert.equal(schema('tokens.listAccessTokens').safeParse(invalid).success, false)
+  }
+})
+
+test('wave 11 personal policy fixtures pass frozen schemas and reject invariant violations', () => {
+  assert.equal(schema('personal-policy.getSharePolicy').safeParse({ allowed: true, canEdit: true }).success, true)
+  assert.equal(schema('personal-policy.getSharePolicy').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+  assert.equal(schema('personal-policy.getSharePolicy').safeParse({ allowed: true, canEdit: false, extra: true }).success, false)
+  assert.equal(schema('personal-policy.getSharePolicy').safeParse({ error: 'unknownFailure' }).success, false)
+
+  assert.equal(schema('personal-policy.getCreditShare').safeParse({ mine: true, canShare: true, sharers: ['Alex'], admin: true }).success, true)
+  assert.equal(schema('personal-policy.getCreditShare').safeParse({ mine: false, canShare: true, sharers: [], admin: false }).success, true)
+  assert.equal(schema('personal-policy.getCreditShare').safeParse({ error: 'authRequired', params: undefined }).success, true)
+  assert.equal(schema('personal-policy.getCreditShare').safeParse({ mine: false, canShare: true, sharers: ['Alex'], admin: false }).success, false)
+  assert.equal(schema('personal-policy.getCreditShare').safeParse({ mine: false, canShare: true, sharers: [], admin: false, extra: true }).success, false)
+
+  assert.equal(schema('personal-policy.getPaymentDesignation').safeParse({ mine: true, payerName: 'Alex', graceUntil: stamp, canDesignate: true, admin: true }).success, true)
+  assert.equal(schema('personal-policy.getPaymentDesignation').safeParse({ mine: false, payerName: null, graceUntil: null, canDesignate: false, admin: false }).success, true)
+  assert.equal(schema('personal-policy.getPaymentDesignation').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+  assert.equal(schema('personal-policy.getPaymentDesignation').safeParse({ mine: false, payerName: 'Alex', graceUntil: null, canDesignate: false, admin: false }).success, false)
+  assert.equal(schema('personal-policy.getPaymentDesignation').safeParse({ mine: false, payerName: null, graceUntil: 'bad', canDesignate: false, admin: false }).success, false)
+})
+
+test('wave 11 Settings/Auth/Preferences RPC input schemas enforce strict arguments', () => {
+  assert.equal(desktopActionSchemas['preferences.getPreferences'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['preferences.getPreferences'].safeParse(['extra']).success, false)
+
+  assert.equal(desktopActionSchemas['passkeys.listPasskeys'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['passkeys.listPasskeys'].safeParse(['extra']).success, false)
+
+  assert.equal(desktopActionSchemas['tokens.listAccessTokens'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['tokens.listAccessTokens'].safeParse([workspace]).success, true)
+  assert.equal(desktopActionSchemas['tokens.listAccessTokens'].safeParse(['bad']).success, false)
+
+  for (const action of ['personal-policy.getSharePolicy', 'personal-policy.getCreditShare', 'personal-policy.getPaymentDesignation'] as const) {
+    assert.equal(desktopActionSchemas[action].safeParse([]).success, true)
+    assert.equal(desktopActionSchemas[action].safeParse([workspace]).success, true)
+    assert.equal(desktopActionSchemas[action].safeParse(['not-a-uuid']).success, false)
+  }
 })
