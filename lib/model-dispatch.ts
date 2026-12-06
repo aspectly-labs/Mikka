@@ -88,7 +88,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const excluded = new Set(dependencies.excludeEntryKeys)
   const allowedAgent = (entry: Pick<OrderEntry, 'harness'>) => (!dependencies.harness || entry.harness === dependencies.harness)
     && (!asked?.harness || entry.harness === asked.harness)
-  const targetHarness = asked?.harness ?? dependencies.harness ?? stored.preferredHarness
+  const targetHarness = asked?.harness ?? dependencies.harness ?? exact?.harness ?? stored.preferredHarness
   // Single-Agent dispatch only (decision 2026-11-17-1800): never include another Agent's entries as fallback.
   const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).
