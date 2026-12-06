@@ -59,6 +59,37 @@ const dispatchedTaskReceipt = object({
   dispatch: object({ sourceEventId: uuid, botId: uuid }),
 })
 
+const createTaskOnlyError = z.enum([
+  'accessChangeConfirmationRequired',
+  'agentNotFound',
+  'issueCreateFailed',
+  'issueMetadataInvalid',
+  'issueNotFound',
+  'issueOutdated',
+  'memberNotFound',
+  'memberNotJoined',
+  'projectMoveFailed',
+  'submissionConflict',
+  'teamIssueAccessDenied',
+  'teamIssueChanged',
+  'teamIssueInvalid',
+  'teamIssueOutcomeUnknown',
+  'teamIssueRequestConflict',
+  'teamIssueRetry',
+  'validationGeneric',
+  'workspaceAccessDenied',
+])
+const actionFailureOutput = object({
+  error: createTaskOnlyError,
+  params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+  requestId: uuid.optional(),
+  confirmable: z.literal(true).optional(),
+})
+const createTaskOnlyOutput = z.union([
+  object({ version: z.literal(1), taskId: uuid, identifier: z.string().min(1).max(100), dispatch: z.null() }),
+  actionFailureOutput,
+])
+
 const artifactKind = z.enum(['markdown', 'html'])
 const artifactSummary = object({
   id: uuid,
@@ -254,6 +285,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,
   'environments.listEnvironments': environmentsOutput,
+  'issues.createTaskOnly': createTaskOnlyOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),

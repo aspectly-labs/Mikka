@@ -63,6 +63,22 @@ test('initial frozen output schemas reject additive and malformed fields before 
   assert.equal(schema('agents.stopRun').safeParse({ stoppedRunIds: ['not-a-uuid'] }).success, false)
 })
 
+test('create task output fixtures pass frozen success and typed refusal schemas', () => {
+  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: issue, identifier: 'MIK-1', dispatch: null }).success, true)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'submissionConflict', params: { requestId: run } }).success, true)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'issueMetadataInvalid' }).success, true)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: run }).success, true)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'accessChangeConfirmationRequired', confirmable: true }).success, true)
+})
+
+test('create task output schemas reject additive fields and unknown error taxonomy', () => {
+  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: issue, identifier: 'MIK-1', dispatch: null, extra: true }).success, false)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ version: 1, taskId: 'not-a-uuid', identifier: 'MIK-1', dispatch: null }).success, false)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'unknownFailure' }).success, false)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'submissionConflict', extra: true }).success, false)
+  assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: 'not-a-uuid' }).success, false)
+})
+
 test('vertical bootstrap, workspace, project and artifact output fixtures pass frozen schemas', () => {
   const user = { id: 'user_1', name: 'User', email: 'user@example.com', image: null, emailVerified: true }
   const bootstrap = {
