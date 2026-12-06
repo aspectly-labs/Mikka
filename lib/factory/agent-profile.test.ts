@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { AgentProfileError, agentProfileDigest, agentProfileInstructions, contentOnlyAgentProfile, parseAgentProfile, profileFixedModel, profileHarness } from './agent-profile-definition'
+import { AgentProfileError, agentProfileDigest, agentProfileInstructions, agentProfilePresetToDefinition, contentOnlyAgentProfile, parseAgentProfile, parseAgentProfilePreset, profileFixedModel, profileHarness, toAgentProfilePreset } from './agent-profile-definition'
 import { agentProfileSkillsCatalog, resolveAgentProfileSkills } from './agent-profile-skills'
 import { createAgentProfileHandler } from './agent-profile-http'
 import { agentProfileReferenceSchema } from './agent-profile-reference'
@@ -58,6 +58,58 @@ test('saving keeps only the content: model, harness, effort and tags are dropped
   const saved = contentOnlyAgentProfile(parseAgentProfile({ name: 'Reviewer', roles: ['review'], harness: 'codex', effort: 'high', instructions: 'Read first.', skills: [] }))
   assert.deepEqual({ roles: saved.roles, harness: saved.harness, model: saved.model, effort: saved.effort }, { roles: [], harness: 'auto', model: { mode: 'inherit' }, effort: undefined })
   assert.equal(saved.instructions, 'Read first.')
+})
+
+test('canonical Agent Profile preset rejects legacy model/harness/effort fields and projects cleanly', () => {
+  const preset = parseAgentProfilePreset({
+    name: 'Reviewer',
+    description: 'Reviews pull requests carefully.',
+    roles: ['review'],
+    instructions: 'Check edge cases first.',
+    skills: ['systematic-debugging'],
+  })
+  assert.deepEqual(preset, {
+    name: 'Reviewer',
+    description: 'Reviews pull requests carefully.',
+    roles: ['review'],
+    enabled: true,
+    instructions: 'Check edge cases first.',
+    skills: ['systematic-debugging'],
+  })
+  assert.throws(() => parseAgentProfilePreset({ ...preset, harness: 'codex' }))
+  assert.throws(() => parseAgentProfilePreset({ ...preset, model: { mode: 'inherit' } }))
+  assert.throws(() => parseAgentProfilePreset({ ...preset, effort: 'high' }))
+  assert.throws(() => parseAgentProfilePreset({ ...preset, roles: ['review', 'review'] }))
+  assert.throws(() => parseAgentProfilePreset({ ...preset, instructions: 'x'.repeat(40_000) }), { code: 'agentProfileTooLarge' })
+
+  const legacy = parseAgentProfile({
+    name: 'Legacy Router',
+    description: 'Old row',
+    roles: ['backend'],
+    harness: 'codex',
+    model: { mode: 'fixed', harness: 'codex', model: 'gpt-x', source: { kind: 'api_key', keyId: randomUUID() } },
+    effort: 'high',
+    instructions: 'Legacy instructions.',
+    skills: ['systematic-debugging'],
+  })
+  const projected = toAgentProfilePreset(legacy)
+  assert.deepEqual(projected, {
+    name: 'Legacy Router',
+    description: 'Old row',
+    roles: ['backend'],
+    enabled: true,
+    instructions: 'Legacy instructions.',
+    skills: ['systematic-debugging'],
+  })
+  assert.equal('harness' in projected, false)
+  assert.equal('model' in projected, false)
+  assert.equal('effort' in projected, false)
+
+  const lifted = agentProfilePresetToDefinition(projected)
+  assert.equal(lifted.harness, 'auto')
+  assert.deepEqual(lifted.model, { mode: 'inherit' })
+  assert.equal(lifted.effort, undefined)
+  assert.deepEqual(toAgentProfilePreset(lifted), projected)
 })
 
 test('a content-only selection pins no model or harness, even from an older stored row', () => {
