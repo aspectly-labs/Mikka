@@ -804,38 +804,6 @@
       "count": 1
     },
     {
-      "file": "lib/subscription-service.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/subscription-quota",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/subscription-usage.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/subscription-quota",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/subscription-usage.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/quota/claude",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/subscription-usage.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/quota/codex",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/web-connection/auth.test.ts",
       "importer": "<root>",
       "target": "apps/frontend",
@@ -1208,14 +1176,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../packages/daemon/src/worktrees",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/byos-application.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/subscription-quota.ts",
       "access": "relative",
       "count": 1
     },

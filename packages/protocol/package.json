@@ -61,6 +61,7 @@
     "./coded-error": "./src/coded-error.ts",
     "./user-error-codes": "./src/user-error-codes.ts",
     "./quota": "./src/quota.ts",
+    "./quota-decode": "./src/quota-decode.ts",
     "./agent-policy": "./src/agent-policy.ts",
     "./policy-snapshot": "./src/policy-snapshot.ts",
     "./node-policy-snapshot": "./src/node-policy-snapshot.ts",
