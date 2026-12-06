@@ -10,7 +10,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { SshInstaller, runProcess } from '../../apps/desktop/src/main/ssh-install'
+import { SshInstaller, runProcess } from '@mikka/desktop/main/ssh-install'
 
 // The fixture speaks the device session protocol (decision 2026-11-17-2215):
 // a gateway ticket, one WebSocket that answers pings and pushes `work`, and
@@ -126,7 +126,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
       ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => handlers.set(channel, handler) },
       webContents: { getAllWebContents: () => [] },
     } })
-    const { registerBridge } = await import('../../apps/desktop/src/main/bridge')
+    const { registerBridge } = await import('@mikka/desktop/main/bridge')
     const appUrl = 'https://app.example.test/mikka'
     registerBridge({ appUrl, mintEnrollment: async () => '', openExternal: async () => {}, localDevice: async () => ({}), quota: async () => ({}), notifications: {}, consumePendingClick: () => null } as unknown as Parameters<typeof registerBridge>[0], installer)
     let bridge!: MikkaBridge

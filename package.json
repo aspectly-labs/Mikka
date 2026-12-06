@@ -429,6 +429,7 @@
   },
   "devDependencies": {
     "@mikka/daemon": "workspace:*",
+    "@mikka/desktop": "workspace:*",
     "@mikka/eve": "workspace:*",
     "@mikka/frontend": "workspace:*",
     "@playwright/test": "^1.64.1",

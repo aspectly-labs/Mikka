@@ -7,6 +7,20 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "dist/main.cjs",
+  "exports": {
+    "./main/bridge": "./src/main/bridge.ts",
+    "./main/bundled-auth": "./src/main/bundled-auth.ts",
+    "./main/bundled-protocol": "./src/main/bundled-protocol.ts",
+    "./main/local-install": "./src/main/local-install.ts",
+    "./main/session-vault": "./src/main/session-vault.ts",
+    "./main/ssh-install": "./src/main/ssh-install.ts",
+    "./renderer/client-configuration": "./src/renderer/client-configuration.ts",
+    "./renderer/rpc": "./src/renderer/rpc.ts",
+    "./scripts/renderer-requests": "./scripts/renderer-requests.mjs",
+    "./test/docker-environment": "./test/docker-environment.mjs",
+    "./test/native-resources": "./test/native-resources.mjs",
+    "./test/production-application": "./test/production-application.mjs"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",

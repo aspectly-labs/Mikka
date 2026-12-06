@@ -56,7 +56,7 @@ test('a remote PostHog flag reaches the desktop renderer through postHogFlag, as
   const previous = (globalThis as { window?: unknown }).window
   ;(globalThis as { window?: unknown }).window = { mikka: { bundled: {} }, location: { origin: 'mikka://app', pathname: '/mikka' } }
   try {
-    const { setClientConfiguration } = await import('@/apps/desktop/src/renderer/client-configuration')
+    const { setClientConfiguration } = await import('@mikka/desktop/renderer/client-configuration')
     const { onPostHogFlags, postHogFlag } = await import('@/lib/analytics/posthog')
     assert.equal(postHogFlag(killSwitches.computerTab), undefined, 'not loaded yet: the caller keeps its default')
     let notified = 0

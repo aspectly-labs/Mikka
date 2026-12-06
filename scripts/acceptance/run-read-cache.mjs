@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify, stripVTControlCharacters } from 'node:util'
 import { loadEnvironment, assertDeploymentIdentity, EnvironmentError } from '../test-accounts/environment.mjs'
 import { runReadCacheAcceptance, publicFailure, ReadCacheAcceptanceError } from './read-cache.mjs'
-import { productionApplication } from '../../apps/desktop/test/production-application.mjs'
+import { productionApplication } from '@mikka/desktop/test/production-application'
 import { WRITTEN_LOCALE_COOKIES } from '../../i18n/locale-cookie.mjs'
 
 const ownedFailures = new WeakMap()
