@@ -106,104 +106,30 @@ test('evaluateTurnConcurrencyRequest handles steer, queue, and interrupt while p
 })
 
 test('evaluateTurnConcurrencyRequest rejects environment mutation, archived/deleted threads, inactive states, duplicates, and overflow', () => {
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'steer',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ environmentId: 'env-1' }),
-      messageText: 'Change env mid-run',
-      requestedEnvironmentId: 'env-2',
-    }),
-    { ok: false, code: 'turn_environment_immutable' },
-  )
+  const fullQueue = Array.from({ length: MAX_QUEUED_TURNS }, (_, i) => `m-${i}`)
+  const cases: ReadonlyArray<readonly [Partial<Parameters<typeof evaluateTurnConcurrencyRequest>[0]>, string]> = [
+    [{ mode: 'steer', thread: makeThread({ environmentId: 'env-1' }), requestedEnvironmentId: 'env-2' }, 'turn_environment_immutable'],
+    [{ mode: 'steer', thread: makeThread({ activity: 'queued' }) }, 'turn_thread_not_steerable'],
+    [{ mode: 'queue', thread: makeThread({ activity: 'idle' }) }, 'turn_thread_not_active'],
+    [{ mode: 'interrupt', thread: makeThread({ activity: 'completed' }) }, 'turn_thread_not_active'],
+    [{ mode: 'queue', thread: makeThread({ pendingClientMessageIds: ['msg-dup'] }), clientMessageId: 'msg-dup' }, 'turn_duplicate_client_message'],
+    [{ mode: 'queue', thread: makeThread({ pendingClientMessageIds: fullQueue }) }, 'turn_queue_full'],
+    [{ mode: 'steer', thread: makeThread({ lifecycleState: 'archived' }) }, 'turn_thread_archived'],
+    [{ mode: 'interrupt', thread: makeThread({ workspaceId: 'ws-other' }) }, 'turn_cross_workspace_forbidden'],
+    [{ mode: 'steer', messageText: '   ' }, 'turn_message_empty'],
+  ]
 
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'steer',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ activity: 'queued' }),
-      messageText: 'Steer before run starts',
-    }),
-    { ok: false, code: 'turn_thread_not_steerable' },
-  )
-
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'queue',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ activity: 'idle' }),
-      messageText: 'Queue when idle',
-    }),
-    { ok: false, code: 'turn_thread_not_active' },
-  )
-
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'interrupt',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ activity: 'completed' }),
-      messageText: 'Interrupt finished turn',
-    }),
-    { ok: false, code: 'turn_thread_not_active' },
-  )
-
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'queue',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ pendingClientMessageIds: ['msg-dup'] }),
-      messageText: 'Duplicate follow-up',
-      clientMessageId: 'msg-dup',
-    }),
-    { ok: false, code: 'turn_duplicate_client_message' },
-  )
-
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'queue',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ pendingClientMessageIds: Array.from({ length: MAX_QUEUED_TURNS }, (_, i) => `m-${i}`) }),
-      messageText: 'Overflow follow-up',
-    }),
-    { ok: false, code: 'turn_queue_full' },
-  )
-
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'steer',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ lifecycleState: 'archived' }),
-      messageText: 'Write to archived',
-    }),
-    { ok: false, code: 'turn_thread_archived' },
-  )
-
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'interrupt',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread({ workspaceId: 'ws-other' }),
-      messageText: 'Cross-workspace interrupt',
-    }),
-    { ok: false, code: 'turn_cross_workspace_forbidden' },
-  )
-
-  assert.deepEqual(
-    evaluateTurnConcurrencyRequest({
-      mode: 'steer',
-      workspaceId: WORKSPACE_ID,
-      actorId: 'user-1',
-      thread: makeThread(),
-      messageText: '   ',
-    }),
-    { ok: false, code: 'turn_message_empty' },
-  )
+  for (const [overrides, code] of cases) {
+    assert.deepEqual(
+      evaluateTurnConcurrencyRequest({
+        mode: 'steer',
+        workspaceId: WORKSPACE_ID,
+        actorId: 'user-1',
+        thread: makeThread(),
+        messageText: 'Valid message',
+        ...overrides,
+      }),
+      { ok: false, code },
+    )
+  }
 })
