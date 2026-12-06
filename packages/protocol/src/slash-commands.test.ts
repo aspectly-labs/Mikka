@@ -286,6 +286,8 @@ describe('slash-commands protocol contract', () => {
     }
     expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: Array.from({ length: 500 }, (_, index) => `c${index}`) }).success).toBe(true)
     expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: Array.from({ length: 501 }, (_, index) => `c${index}`) }).success).toBe(false)
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: [''] }).success).toBe(false)
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, originalText: '', validCommands: ['compact'] }).success).toBe(false)
 
     expect(
       runCommandSchema.safeParse({
