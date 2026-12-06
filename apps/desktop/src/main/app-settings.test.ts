@@ -7,7 +7,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol'
 import { connectDaemonInDataDir } from '@mikka/daemon/client'
 import { daemonPaths } from '@mikka/daemon/paths'
 import { createLogger } from '@mikka/daemon/log'
-import { RpcServer, type RpcHandlers } from '../../../../packages/daemon/src/rpc/server'
+import { RpcServer, type RpcHandlers } from '@mikka/daemon/rpc-server'
 import { AppSettings } from './app-settings'
 import { watchDaemonRunActivity } from './daemon-run-activity'
 

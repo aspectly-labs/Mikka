@@ -5,7 +5,7 @@ import { context, propagation, trace } from '@opentelemetry/api'
 import { W3CTraceContextPropagator } from '@opentelemetry/core'
 import { AlwaysOnSampler, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
-import { createMikkaMcpBackend } from '../../../packages/daemon/src/agents/mikka-mcp-backend.mjs'
+import { createMikkaMcpBackend } from '@mikka/daemon/mikka-mcp-backend'
 import { beginRequestTrace } from './request-trace'
 
 const memory = new InMemorySpanExporter()
