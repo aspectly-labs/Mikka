@@ -9,10 +9,10 @@
 Mikka centers on **three core product objects** plus **four auxiliary features**:
 
 - **Core objects (3):**
-  1. **`Bot`** — the person-facing manager / Captain that chats with people and owns/manages work threads.
-  2. **`Thread` (`线程`)** — the first-class conversation and work container that a person opens, names, reads, and replies to. Owns its internal execution `Run`s.
+  1. **`Bot`** — the person-facing manager / Captain that chats with people and owns/manages work threads. A standard Bot is bound to exactly one `Environment` at creation; `Coordinator` is the workspace-level general assistant (`environment_id = null`).
+  2. **`Thread` (`线程`)** — the first-class, independent conversation and work container (**Thread-first**, not Task-first) that a person opens, names, reads, and replies to. Owns its internal execution `Run`s (`run.thread_id`).
   3. **`Environment` (`环境`, `workspace_environments`)** — the sole runtime resource configuration (repositories, setup script, environment variables, secrets, machine defaults), matching Capy's Project.
-- **Auxiliary features (4):** `Task` (`任务`, issue), `Automation` (`自动化`), `PR`, `Artifact`.
+- **Auxiliary features (4):** `Task` (`任务`, optional planning/board tool), `Automation` (`自动化`), `PR`, `Artifact`.
 - **Internal-only concept:** **`Run`** (`agent_runs`) is an internal execution, admission, and billing ledger record only — **never exposed to end users** in UI copy, tabs, errors, or product surfaces.
 
 ## Six workstreams
@@ -22,24 +22,33 @@ Mikka centers on **three core product objects** plus **four auxiliary features**
 - **Immediate freeze:** stop adding any new `Project` UI surfaces, API routes, RPC actions, MCP tools, or schema fields.
 - Existing persistence tables and `HOSTED_API_VERSION` compatibility shims follow the staged deprecation plan below before table drops.
 
-### 2. Establish `Bot -> Thread` management ownership
-- Every `Thread` has a managing `Bot` (`bot_id NOT NULL`, defaulting to the workspace's `Coordinator` when no specific Bot is chosen).
+### 2. Establish `Bot -> Thread` management ownership, reparenting matrix & Coordinator role
+- A `Thread` can belong to **at most one** managing `Bot` at a time (`thread.bot_id` is **nullable** so standalone Threads can exist without a managing Bot).
 - The prior copy/lint rule banning 「所属 Bot」 / 「Bot 的线程」 / "bot's threads" is **cancelled**. Management ownership belongs to the Bot; coding execution is still performed by the Agent (Claude Code, Codex, Cursor), so copy still never says an Agent *dispatched* a thread (`{agent} 派出`).
-- **Work Thread reparenting:** A work `Thread` can be reparented to another `Bot` in the same workspace without changing its Thread ID, message/execution history, bound `Environment`, or security credentials / secret delivery boundaries.
-- **Primary Bot Chat restriction:** `kind = 'bot_home'` primary chat threads are bound to their Bot and are **not** reparentable.
+- **Exact reparenting rules:**
+  - Reparent a work `Thread` between two Bots of the **same `Environment`**: **Allowed** (preserves Thread ID, message/execution history, Environment, machine, model, and PR; never leaks personal credentials or personal MCP servers).
+  - Reparent a work `Thread` across **different `Environment`s**: **Forbidden**.
+  - Add a standalone `Thread` to a Bot of the **same `Environment`**, or remove a `Thread` from a Bot (making it standalone): **Allowed**.
+  - `kind = 'bot_home'` primary chat threads are **never** reparentable.
+- **Coordinator (Default Workspace Bot):**
+  - `Coordinator` is the workspace-level general assistant (`environment_id = null`).
+  - It handles general Q&A in its own `bot_home` Thread without creating unnecessary Threads or Tasks, and coordinates across Environments by dispatching to Environment-bound Bots or creating standalone Environment-bound Threads (which can later be moved into any Bot of that same Environment).
 
-### 3. Elevate `Thread` to a first-class entity owning `Run`s
-- `Thread` becomes a first-class persisted entity with explicit `run.thread_id` ownership from `agent_runs` to `Thread`.
+### 3. Thread-first architecture & first-class `Thread` owning `Run`s
+- **Thread-first (not Task-first):** `Thread` exists independently and can start, execute, and open PRs without any `Task`.
+- `Task` is an optional planning/board tool: a `Task` may link to `Thread`(s) (defaulting to a single primary execution Thread to prevent duplicate dispatch), and a `Thread` may attach or detach a `Task` at any time.
+- `Run` always belongs directly to `Thread` (`run.thread_id`); automation, CI wakeups, and recovery operate on `Thread`, never requiring a `Task`.
 - Once backfilled and cut over, runtime recursive `Run Chain` inference (`rootRunId` traversal via `retryOf` / `continuesRunId` / `questionContinuation` in `lib/run-chain.ts`) is retired.
 - `Run` remains strictly internal for execution orchestration, retry/continuation accounting, and cost/usage ledgers.
 
-### 4. Unify `Environment` as sole runtime resource configuration
+### 4. Rigid `Environment` binding & per-Thread execution overrides
 - `Environment` (`workspace_environments`) is the single source of truth for repositories, setup script, environment variables, and secrets.
-- Strict **4-level resolution** when admitting a new Run:
-  1. **Explicit** (chosen directly on the Thread / request)
-  2. **Task** (the linked Task's configured Environment)
-  3. **Bot Default** (`bots.environment_id`)
-  4. **Default Environment** (workspace default)
+- **Standard Bot binding:** Bound to **exactly one** `Environment` at creation (`bots.environment_id`). All `Thread`s managed by that Bot **must** belong to that same `Environment`.
+- **Immutable Thread Environment:** A `Thread`'s `Environment` is **immutable** once created. A standalone Thread may pick an `Environment` or have `environment_id = null` for non-repo work, but cannot change its `Environment` later — cross-environment work creates a new Thread referencing the prior Thread or communicates across Bots.
+- **Per-Thread overridable execution options ONLY:**
+  1. `Model` (inherits Bot default, overridable per Thread)
+  2. `Machine` (cloud/local, inherits Bot default, overridable per Thread)
+  3. Thread-scoped environment variables
 - Each Run captures a frozen per-run configuration snapshot at admission so later Environment edits cause **zero drift on existing Threads**.
 - Preserves strict **personal vs. shared secret isolation** (`docs/design/decisions/2026-11-08-0240-credential-exposure-boundary.md`, `2026-11-27-1700-personal-mcp-not-shareable.md`, `2026-11-27-1740-model-keys-personal-or-workspace.md`).
 
@@ -57,8 +66,8 @@ Changes execute strictly in order; **no DB migrations or schema rewrites are mix
 
 1. **Stage 1 — ADR, Glossary, Rules & Inventory (this PR):** Lock this ADR, update Tier 1 glossary/rules (cancelling the `"所属 Bot"` ban), and open the Master Tracking Issue with the full consumer inventory.
 2. **Stage 2 — Frontend / Hosted UI & Copy Subtraction:** Remove user-facing `Project` and `Run` labels/surfaces in `MikkaUI` / `mikka-hosted-ui` and `messages/*.json`; add surface contract gates.
-3. **Stage 3 — `Environment` 4-Level Resolution & Legacy `Project` Write Freeze:** Enforce the 4-level Environment resolution contract, freeze remaining legacy `Project` write paths, and re-home `lib/project-map/*` decisions to Workspace/Environment scope.
-4. **Stage 4 — First-Class `Thread` Schema & `Bot -> Thread` Ownership (`bot_id NOT NULL`):** Introduce first-class `Thread` persistence, `run.thread_id`, `bot_id NOT NULL` (defaulting to `Coordinator`), and same-workspace work-thread reparenting (blocking `bot_home` reparenting).
+3. **Stage 3 — Rigid `Environment` Binding & Legacy `Project` Write Freeze:** Enforce single-Environment binding on standard Bots (`Coordinator` keeps `environment_id = null`), immutable Thread `Environment`, per-Thread overrides (`Model`, `Machine`, thread-scoped env vars), freeze remaining legacy `Project` write paths, and re-home `lib/project-map/*` decisions to Workspace/Environment scope.
+4. **Stage 4 — First-Class `Thread` Schema & `Bot -> Thread` Ownership (`thread.bot_id` nullable):** Introduce first-class Thread-first persistence, `run.thread_id`, nullable `thread.bot_id`, optional Task attach/detach (default single primary Thread), and exact same-Environment reparenting / standalone attach-detach rules (blocking cross-Environment and `bot_home` reparenting).
 5. **Stage 5 — Unify `Bot Chat` (`kind = 'bot_home'`) & Entrypoints:** Converge `coordinator_sessions` / `conversations` Bot Chat flows and all four work entrypoints onto the unified `Thread` model.
 6. **Stage 6 — Retire Runtime `Run Chain` Inference:** Cut over readers from recursive `lib/run-chain.ts` / `rootRunId` traversal to direct `run.thread_id` queries and remove dead chain-inference helpers.
 7. **Stage 7 — Drop Legacy `Project` & Retired Compatibility Surfaces:** After the 3-step `HOSTED_API_VERSION` window closes, remove retired `projects.*` / `project-resources.*` shims, HTTP routes, MCP tools, and drop legacy `mikka_projects*` tables via guarded migrations.
