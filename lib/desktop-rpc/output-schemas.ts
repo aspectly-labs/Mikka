@@ -511,6 +511,169 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const threadMachineDetailOutput = object({
+  state: z.enum(['starting', 'running', 'paused', 'ended', 'error']),
+  spec: object({
+    sandboxId: z.string().nullable(),
+    snapshotId: z.string(),
+    filesystemSnapshotId: z.string().nullable(),
+    deviceId: uuid.nullable(),
+    repoId: uuid.nullable(),
+    targetId: z.string().nullable(),
+  }),
+  metrics: object({
+    epoch: count,
+    lastActiveAt: isoDateTime,
+    createdAt: isoDateTime,
+    endedAt: isoDateTime.nullable(),
+    workerLeaseUntil: isoDateTime.nullable(),
+  }),
+  keepAwake: z.boolean(),
+  repo: object({
+    name: z.string(),
+    baseBranch: z.string().nullable(),
+    remoteUrl: z.string().nullable(),
+  }).nullable(),
+  worktreePath: z.string().nullable(),
+}).nullable()
+
+const threadUploadDownloadUrlOutput = object({
+  downloadUrl: z.string().nullable(),
+}).nullable()
+
+const deviceReadError = z.enum(['authRequired', 'deviceNotFound', 'generic', 'validationGeneric', 'workspaceAccessDenied'])
+const deviceMigrationPolicyCapabilityOutput = object({
+  available: z.literal(false),
+  reason: z.literal('machine_migration_not_supported'),
+  preserves: z.tuple([z.literal('repository_checkpoint')]),
+  excludes: z.tuple([
+    z.literal('process_memory'),
+    z.literal('native_session'),
+    z.literal('ignored_files'),
+    z.literal('credentials'),
+  ]),
+})
+const devicePolicyOutput = z.union([
+  object({
+    deviceId: uuid,
+    source: z.literal('device'),
+    schedulingEnabled: z.boolean(),
+    computerUseEnabled: z.boolean(),
+    scheduling: object({
+      enabled: z.boolean(),
+      maxConcurrentRuns: count,
+      activeRuns: count,
+      availableSlots: count,
+    }),
+    computerUse: object({
+      enabled: z.boolean(),
+      mode: z.enum(['allow', 'deny']),
+      installed: z.boolean(),
+      version: z.string().nullable(),
+    }),
+    migration: deviceMigrationPolicyCapabilityOutput,
+  }).refine(value =>
+    value.schedulingEnabled === value.scheduling.enabled
+    && value.computerUseEnabled === value.computerUse.enabled
+    && value.computerUse.mode === (value.computerUse.enabled ? 'allow' : 'deny')
+    && value.scheduling.availableSlots <= Math.max(0, value.scheduling.maxConcurrentRuns - value.scheduling.activeRuns)
+    && (value.scheduling.enabled || value.scheduling.availableSlots === 0)),
+  object({
+    error: deviceReadError,
+    params: z.undefined().optional(),
+  }),
+])
+
+const deviceRepositorySetupOutput = object({
+  command: z.string().nullable(),
+  copyFiles: z.array(z.string().max(1000)).max(200),
+  approved: z.boolean(),
+})
+const deviceRepositoryItemOutput = object({
+  id: uuid,
+  deviceId: uuid,
+  repoKey: z.string().min(1),
+  repoPath: z.string().min(1),
+  remoteUrl: z.string().nullable(),
+  localPath: z.string().nullable(),
+  baseBranch: z.string().nullable(),
+  verifyCommand: z.string().nullable(),
+  setup: deviceRepositorySetupOutput.nullable(),
+  createdAt: isoDateTime,
+})
+const deviceRepositoryListOutput = z.union([
+  object({
+    deviceId: uuid,
+    source: z.literal('device'),
+    repositories: z.array(deviceRepositoryItemOutput),
+  }),
+  object({
+    error: deviceReadError,
+    params: z.undefined().optional(),
+  }),
+])
+
+const threadWorkspaceOutput = z.union([
+  object({
+    threadId: uuid,
+    workspaceId: uuid,
+    liveRunId: uuid,
+    checkout: object({
+      runId: uuid,
+      repoId: uuid,
+      key: z.string().nullable(),
+      name: z.string().nullable(),
+    }).nullable(),
+    machine: object({
+      kind: z.enum(['cloud', 'laptop', 'server']),
+      state: z.enum(['online', 'offline', 'starting', 'running', 'paused', 'restore', 'ended', 'error']),
+      size: machineSize.nullable(),
+      name: z.string().max(200).nullable(),
+      startedAt: isoDateTime.nullable(),
+      endedAt: isoDateTime.nullable(),
+      e2bCompute: e2bComputeSpecOutput.optional(),
+    }).refine(value => value.e2bCompute === undefined || value.kind === 'cloud').nullable(),
+    environment: object({
+      id: z.string().min(1),
+      name: z.string(),
+      runtime: z.string(),
+      setup: object({
+        command: z.string().nullable(),
+        copyFiles: z.array(z.string()),
+        approved: z.boolean(),
+      }).nullable(),
+      repositories: z.array(z.string()),
+    }).nullable(),
+    uploads: z.array(object({
+      id: uuid,
+      name: z.string(),
+      mediaType: z.string(),
+      size: count,
+      createdAt: isoDateTime,
+    })).max(200),
+  }),
+  object({
+    error: z.literal('runNotFound'),
+  }),
+])
+
+const e2bKeyCapabilityOutput = z.union([
+  object({
+    canEdit: z.boolean(),
+    configured: z.boolean(),
+    byoEnabled: z.boolean(),
+    lastErrorCode: z.string().nullable(),
+    lastErrorAt: isoDateTime.nullable(),
+  }).refine(value =>
+    value.canEdit === value.byoEnabled
+    && (value.byoEnabled || (!value.configured && value.lastErrorCode === null && value.lastErrorAt === null))
+    && (value.configured || (value.lastErrorCode === null && value.lastErrorAt === null))),
+  object({
+    error: z.enum(['authRequired', 'generic', 'secretPermissionDenied', 'secretsUnavailable', 'validationGeneric', 'workspaceAccessDenied']),
+    params: z.undefined().optional(),
+  }),
+])
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -538,15 +701,21 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.getThreadCommands': threadCommandsOutput,
   'agents.getThreadInstructions': z.string(),
   'agents.getThreadMachine': threadMachineOutput,
+  'agents.getThreadMachineDetail': threadMachineDetailOutput,
   'agents.getThreadMachineOptions': threadMachineOptionsOutput,
   'agents.getThreadName': z.string().nullable(),
   'agents.getThreadSummary': threadSummaryOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
+  'agents.getThreadUploadDownloadUrl': threadUploadDownloadUrlOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'devices.getPolicy': devicePolicyOutput,
+  'devices.listRepositories': deviceRepositoryListOutput,
+  'task-runs.readThreadWorkspace': threadWorkspaceOutput,
+  'workspace-secrets.getE2BKeyCapability': e2bKeyCapabilityOutput,
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }

@@ -5,6 +5,7 @@ import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
+import { desktopActionSchemas } from './schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
 const workspace = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0002'
@@ -571,4 +572,238 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: false, runId: run, continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
+})
+
+test('wave 7 thread machine detail and upload download URL fixtures pass frozen schemas and reject malformed payloads', () => {
+  const validDetail = {
+    state: 'running',
+    spec: {
+      sandboxId: 'sbx_12345',
+      snapshotId: 'snap_1',
+      filesystemSnapshotId: 'fs_snap_1',
+      deviceId: owner,
+      repoId: artifact,
+      targetId: 'target-1',
+    },
+    metrics: {
+      epoch: 2,
+      lastActiveAt: stamp,
+      createdAt: stamp,
+      endedAt: null,
+      workerLeaseUntil: stamp,
+    },
+    keepAwake: true,
+    repo: {
+      name: 'aspectly-labs/mikka',
+      baseBranch: 'main',
+      remoteUrl: 'https://github.com/aspectly-labs/mikka.git',
+    },
+    worktreePath: '/workspace/worktree-1',
+  }
+  assert.equal(schema('agents.getThreadMachineDetail').safeParse(validDetail).success, true)
+  assert.equal(schema('agents.getThreadMachineDetail').safeParse(null).success, true)
+  for (const invalid of [
+    { ...validDetail, extra: true },
+    { ...validDetail, state: 'offline' },
+    { ...validDetail, spec: { ...validDetail.spec, deviceId: 'not-a-uuid' } },
+    { ...validDetail, metrics: { ...validDetail.metrics, epoch: -1 } },
+    { ...validDetail, metrics: { ...validDetail.metrics, lastActiveAt: '2026-12-06' } },
+  ]) {
+    assert.equal(schema('agents.getThreadMachineDetail').safeParse(invalid).success, false)
+  }
+
+  assert.equal(schema('agents.getThreadUploadDownloadUrl').safeParse({ downloadUrl: '/api/chat/attachments/1?download' }).success, true)
+  assert.equal(schema('agents.getThreadUploadDownloadUrl').safeParse({ downloadUrl: null }).success, true)
+  assert.equal(schema('agents.getThreadUploadDownloadUrl').safeParse(null).success, true)
+  assert.equal(schema('agents.getThreadUploadDownloadUrl').safeParse({ downloadUrl: null, extra: true }).success, false)
+  assert.equal(schema('agents.getThreadUploadDownloadUrl').safeParse({ downloadUrl: 123 }).success, false)
+})
+
+test('wave 7 device policy and repository list fixtures pass frozen schemas and reject invariant violations', () => {
+  const validPolicy = {
+    deviceId: owner,
+    source: 'device',
+    schedulingEnabled: true,
+    computerUseEnabled: true,
+    scheduling: {
+      enabled: true,
+      maxConcurrentRuns: 4,
+      activeRuns: 1,
+      availableSlots: 3,
+    },
+    computerUse: {
+      enabled: true,
+      mode: 'allow',
+      installed: true,
+      version: '1.2.3',
+    },
+    migration: {
+      available: false,
+      reason: 'machine_migration_not_supported',
+      preserves: ['repository_checkpoint'],
+      excludes: ['process_memory', 'native_session', 'ignored_files', 'credentials'],
+    },
+  }
+  assert.equal(schema('devices.getPolicy').safeParse(validPolicy).success, true)
+  assert.equal(schema('devices.getPolicy').safeParse({
+    ...validPolicy,
+    scheduling: { ...validPolicy.scheduling, availableSlots: 0 },
+  }).success, true)
+  assert.equal(schema('devices.getPolicy').safeParse({
+    ...validPolicy,
+    schedulingEnabled: false,
+    computerUseEnabled: false,
+    scheduling: { enabled: false, maxConcurrentRuns: 4, activeRuns: 0, availableSlots: 0 },
+    computerUse: { enabled: false, mode: 'deny', installed: false, version: null },
+  }).success, true)
+  assert.equal(schema('devices.getPolicy').safeParse({ error: 'deviceNotFound', params: undefined }).success, true)
+
+  for (const invalid of [
+    { ...validPolicy, extra: true },
+    { ...validPolicy, schedulingEnabled: false },
+    { ...validPolicy, computerUse: { ...validPolicy.computerUse, mode: 'deny' } },
+    { ...validPolicy, scheduling: { enabled: true, maxConcurrentRuns: 4, activeRuns: 2, availableSlots: 3 } },
+    { ...validPolicy, schedulingEnabled: false, scheduling: { enabled: false, maxConcurrentRuns: 4, activeRuns: 0, availableSlots: 1 } },
+    { ...validPolicy, migration: { ...validPolicy.migration, available: true } },
+    { error: 'unknownFailure' },
+  ]) {
+    assert.equal(schema('devices.getPolicy').safeParse(invalid).success, false)
+  }
+
+  const validRepoItem = {
+    id: artifact,
+    deviceId: owner,
+    repoKey: 'v2/github.com/aspectly-labs/mikka',
+    repoPath: 'v2/github.com/aspectly-labs/mikka',
+    remoteUrl: 'https://github.com/aspectly-labs/mikka.git',
+    localPath: '/Users/dev/mikka',
+    baseBranch: 'main',
+    verifyCommand: 'pnpm test',
+    setup: { command: 'pnpm install', copyFiles: ['.env.local'], approved: true },
+    createdAt: stamp,
+  }
+  assert.equal(schema('devices.listRepositories').safeParse({
+    deviceId: owner,
+    source: 'device',
+    repositories: [validRepoItem, { ...validRepoItem, id: run, remoteUrl: null, localPath: null, baseBranch: null, verifyCommand: null, setup: null }],
+  }).success, true)
+  assert.equal(schema('devices.listRepositories').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+
+  for (const invalid of [
+    { deviceId: owner, source: 'device', repositories: [validRepoItem], extra: true },
+    { deviceId: owner, source: 'workspace', repositories: [] },
+    { deviceId: owner, source: 'device', repositories: [{ ...validRepoItem, setup: { command: null, copyFiles: Array.from({ length: 201 }, (_, i) => `f${i}`), approved: true } }] },
+    { error: 'repoNotFound' },
+  ]) {
+    assert.equal(schema('devices.listRepositories').safeParse(invalid).success, false)
+  }
+})
+
+test('wave 7 thread workspace and E2B key capability fixtures pass frozen schemas and reject invariant violations', () => {
+  const validWorkspace = {
+    threadId: run,
+    workspaceId: workspace,
+    liveRunId: capture,
+    checkout: {
+      runId: capture,
+      repoId: artifact,
+      key: 'v2/github.com/aspectly-labs/mikka',
+      name: 'aspectly-labs/mikka',
+    },
+    machine: {
+      kind: 'cloud',
+      state: 'running',
+      size: 'standard-2',
+      name: null,
+      startedAt: stamp,
+      endedAt: null,
+      e2bCompute: {
+        provider: 'e2b',
+        pricingVersion: '2026-11-26',
+        size: 'medium',
+        cpuCount: 2,
+        memoryMB: 8192,
+        hourlyMicroUsd: 120_000,
+      },
+    },
+    environment: {
+      id: bot,
+      name: 'Production',
+      runtime: 'cloud',
+      setup: { command: 'pnpm install', copyFiles: ['.env'], approved: true },
+      repositories: ['v2/github.com/aspectly-labs/mikka'],
+    },
+    uploads: [
+      { id: issue, name: 'trace.log', mediaType: 'text/plain', size: 1024, createdAt: stamp },
+    ],
+  }
+  assert.equal(schema('task-runs.readThreadWorkspace').safeParse(validWorkspace).success, true)
+  assert.equal(schema('task-runs.readThreadWorkspace').safeParse({
+    threadId: run,
+    workspaceId: workspace,
+    liveRunId: capture,
+    checkout: null,
+    machine: null,
+    environment: null,
+    uploads: Array.from({ length: 200 }, () => ({ id: issue, name: 'trace.log', mediaType: 'text/plain', size: 1, createdAt: stamp })),
+  }).success, true)
+  assert.equal(schema('task-runs.readThreadWorkspace').safeParse({ error: 'runNotFound' }).success, true)
+
+  for (const invalid of [
+    { ...validWorkspace, extra: true },
+    { ...validWorkspace, machine: { ...validWorkspace.machine, kind: 'laptop' } },
+    { ...validWorkspace, uploads: Array.from({ length: 201 }, () => ({ id: issue, name: 'trace.log', mediaType: 'text/plain', size: 1, createdAt: stamp })) },
+    { error: 'workspaceAccessDenied' },
+  ]) {
+    assert.equal(schema('task-runs.readThreadWorkspace').safeParse(invalid).success, false)
+  }
+
+  assert.equal(schema('workspace-secrets.getE2BKeyCapability').safeParse({
+    canEdit: true,
+    configured: true,
+    byoEnabled: true,
+    lastErrorCode: 'e2b_rate_limited',
+    lastErrorAt: stamp,
+  }).success, true)
+  assert.equal(schema('workspace-secrets.getE2BKeyCapability').safeParse({
+    canEdit: false,
+    configured: false,
+    byoEnabled: false,
+    lastErrorCode: null,
+    lastErrorAt: null,
+  }).success, true)
+  assert.equal(schema('workspace-secrets.getE2BKeyCapability').safeParse({ error: 'secretPermissionDenied', params: undefined }).success, true)
+
+  for (const invalid of [
+    { canEdit: true, configured: false, byoEnabled: false, lastErrorCode: null, lastErrorAt: null },
+    { canEdit: false, configured: true, byoEnabled: false, lastErrorCode: null, lastErrorAt: null },
+    { canEdit: true, configured: false, byoEnabled: true, lastErrorCode: 'err', lastErrorAt: null },
+    { canEdit: true, configured: true, byoEnabled: true, lastErrorCode: null, lastErrorAt: null, extra: true },
+    { error: 'e2bKeyInvalid' },
+  ]) {
+    assert.equal(schema('workspace-secrets.getE2BKeyCapability').safeParse(invalid).success, false)
+  }
+})
+
+test('wave 7 Machine/Device/Sandbox RPC input schemas enforce strict arguments', () => {
+  assert.equal(desktopActionSchemas['agents.getThreadMachineDetail'].safeParse([null, run]).success, true)
+  assert.equal(desktopActionSchemas['agents.getThreadMachineDetail'].safeParse([issue, run]).success, true)
+  assert.equal(desktopActionSchemas['agents.getThreadMachineDetail'].safeParse([issue, 'not-a-uuid']).success, false)
+
+  assert.equal(desktopActionSchemas['agents.getThreadUploadDownloadUrl'].safeParse([null, run, artifact]).success, true)
+  assert.equal(desktopActionSchemas['agents.getThreadUploadDownloadUrl'].safeParse([issue, run, 'bad']).success, false)
+
+  assert.equal(desktopActionSchemas['devices.getPolicy'].safeParse([owner]).success, true)
+  assert.equal(desktopActionSchemas['devices.getPolicy'].safeParse([owner, workspace]).success, true)
+  assert.equal(desktopActionSchemas['devices.getPolicy'].safeParse([owner, 'not-a-uuid']).success, false)
+
+  assert.equal(desktopActionSchemas['devices.listRepositories'].safeParse([owner]).success, true)
+  assert.equal(desktopActionSchemas['devices.listRepositories'].safeParse([owner, workspace]).success, false)
+
+  assert.equal(desktopActionSchemas['task-runs.readThreadWorkspace'].safeParse([run]).success, true)
+  assert.equal(desktopActionSchemas['task-runs.readThreadWorkspace'].safeParse(['bad']).success, false)
+
+  assert.equal(desktopActionSchemas['workspace-secrets.getE2BKeyCapability'].safeParse([]).success, true)
+  assert.equal(desktopActionSchemas['workspace-secrets.getE2BKeyCapability'].safeParse([workspace]).success, true)
+  assert.equal(desktopActionSchemas['workspace-secrets.getE2BKeyCapability'].safeParse(['not-a-uuid']).success, false)
 })
