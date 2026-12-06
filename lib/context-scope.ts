@@ -38,7 +38,7 @@ export const CONTEXT_STORE_BOUNDARIES: Readonly<Record<ContextStoreKind, Context
     storesStandingInstructions: false,
     crossThreadReadable: true,
     mutableByTeammates: false,
-    canonicalBacking: Object.freeze(['user_facts', 'coordinator_sessions.memory']),
+    canonicalBacking: Object.freeze(['user_profile_memory', 'session_memory']),
   }),
   drive: Object.freeze({
     kind: 'drive',
@@ -48,7 +48,7 @@ export const CONTEXT_STORE_BOUNDARIES: Readonly<Record<ContextStoreKind, Context
     storesStandingInstructions: false,
     crossThreadReadable: true,
     mutableByTeammates: true,
-    canonicalBacking: Object.freeze(['drive_entries', 'artifacts']),
+    canonicalBacking: Object.freeze(['drive_storage', 'workspace_files']),
   }),
   thread_context: Object.freeze({
     kind: 'thread_context',
@@ -58,7 +58,7 @@ export const CONTEXT_STORE_BOUNDARIES: Readonly<Record<ContextStoreKind, Context
     storesStandingInstructions: true,
     crossThreadReadable: false,
     mutableByTeammates: true,
-    canonicalBacking: Object.freeze(['conversations', 'coordinator_events']),
+    canonicalBacking: Object.freeze(['thread_messages', 'thread_instructions']),
   }),
 })
 
