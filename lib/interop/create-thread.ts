@@ -135,6 +135,15 @@ export async function createDirectThread(
     botId = await resolveDefault(userId, workspaceId)
   }
 
+  // Prevent cross-Bot replay of the same requestId: recordPersonalSubmission keys on (userId, botId, submissionId).
+  if (parsed.data.requestId) {
+    const crossBot = await dbPool.query(
+      'SELECT id FROM coordinator_events WHERE "userId"=$1 AND kind=\'user_message\' AND payload->>\'submissionId\'=$2 AND "botId" IS DISTINCT FROM $3::uuid LIMIT 1',
+      [userId, requestId, botId],
+    )
+    if (crossBot.rowCount || crossBot.rows.length > 0) throw new InteropError('interop_invalid_request')
+  }
+
   // Authorize optional Environment within the principal's workspace (workspace-scoped or owned personal).
   if (environmentId) {
     const envCheck = await envPool.query(

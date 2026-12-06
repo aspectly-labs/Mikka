@@ -66,10 +66,10 @@ test('interop PAT scopes are selectable and the read-only set holds no write sco
 
 test('POST /api/v1/threads input validation is strict and supports Idempotency-Key fallback', async () => {
   const { createThreadInputSchema, extractCreateThreadInput } = await import('./create-thread')
-  const reqId = '11111111-1111-4111-8111-111111111111'
-  const envId = '22222222-2222-4222-8222-222222222222'
-  const botId = '33333333-3333-4333-8333-333333333333'
-  const devId = '44444444-4444-4444-8444-444444444444'
+  const reqId = 'a1111111-1111-4111-8111-11111111111a'
+  const envId = 'b2222222-2222-4222-8222-22222222222b'
+  const botId = 'c3333333-3333-4333-8333-33333333333c'
+  const devId = 'd4444444-4444-4444-8444-44444444444d'
 
   assert.equal(createThreadInputSchema.safeParse({ message: 'Fix flaky build' }).success, true)
   assert.equal(createThreadInputSchema.safeParse({
@@ -144,7 +144,41 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
   assert.equal(submissions[0]?.options.botId, coordBotId)
   assert.equal(submissions[0]?.options.submissionId, reqId)
 
-  // 2. Full payload with botId, environmentId, model, and device machine
+  // 2. Full payload with botId, environmentId, model, and device machine (asserting exact tenant/owner SQL predicates & params)
+  const queries: Array<{ sql: string; params: readonly unknown[] }> = []
+  const scopedPool = {
+    query: async (sqlText: string, params: readonly unknown[] = []) => {
+      queries.push({ sql: sqlText, params })
+      if (sqlText.includes('FROM bots')) {
+        assert.match(sqlText, /"ownerId"=\$2 AND "workspaceId"=\$3 AND "archivedAt" IS NULL/)
+        return params[0] === customBotId && params[1] === 'owner-1' && params[2] === wsId
+          ? { rows: [{ id: customBotId }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      }
+      if (sqlText.includes('FROM coordinator_events')) {
+        assert.match(sqlText, /"userId"=\$1 AND kind='user_message' AND payload->>'submissionId'=\$2 AND "botId" IS DISTINCT FROM \$3::uuid/)
+        return { rows: [], rowCount: 0 }
+      }
+      if (sqlText.includes('FROM devices')) {
+        assert.match(sqlText, /"ownerId"=\$2 AND kind='local' AND enabled=true/)
+        return params[0] === devId && params[1] === 'owner-1'
+          ? { rows: [{ '?column?': 1 }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      }
+      if (sqlText.includes('FROM agents')) {
+        assert.match(sqlText, /"userId"=\$2 AND "deviceId"=\$3/)
+        return params[0] === agentId && params[1] === 'owner-1' && params[2] === devId
+          ? { rows: [{ '?column?': 1 }], rowCount: 1 } : { rows: [], rowCount: 0 }
+      }
+      return { rows: [], rowCount: 0 }
+    },
+  }
+  const scopedWorkspacePool = {
+    query: async (sqlText: string, params: readonly unknown[] = []) => {
+      queries.push({ sql: sqlText, params })
+      assert.match(sqlText, /FROM workspace_environments WHERE id=\$1 AND "workspaceId"=\$2 AND "archivedAt" IS NULL AND \(scope='workspace' OR "ownerId"=\$3\)/)
+      return params[0] === envId && params[1] === wsId && params[2] === 'owner-1'
+        ? { rows: [{ '?column?': 1 }], rowCount: 1 } : { rows: [], rowCount: 0 }
+    },
+  }
   const full = await createDirectThread(principal, {
     message: 'Run migrations check',
     requestId: reqId,
@@ -154,15 +188,8 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
     machine: { kind: 'device', deviceId: devId, agentId },
   }, {
     admit: async () => {},
-    pool: {
-      query: async sqlText => {
-        if (sqlText.includes('FROM bots')) return { rows: [{ id: customBotId }], rowCount: 1 }
-        if (sqlText.includes('FROM devices')) return { rows: [{ '?column?': 1 }], rowCount: 1 }
-        if (sqlText.includes('FROM agents')) return { rows: [{ '?column?': 1 }], rowCount: 1 }
-        return { rows: [], rowCount: 0 }
-      },
-    },
-    workspacePool: { query: async () => ({ rows: [{ '?column?': 1 }], rowCount: 1 }) },
+    pool: scopedPool,
+    workspacePool: scopedWorkspacePool,
     assertCredentialSafe: async () => {},
     recordSubmission: async (userId, text, options) => {
       submissions.push({ userId, text, options })
@@ -176,11 +203,14 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
   assert.deepEqual(full.machine, { kind: 'device', deviceId: devId, agentId })
   assert.deepEqual(submissions[1]?.options.threadRunSettings, { environmentId: envId, model: { id: 'gpt-5.4', effort: 'medium' } })
   assert.deepEqual(submissions[1]?.options.taskDestination, { kind: 'device', deviceId: devId, agentId })
+  assert.ok(queries.some(q => q.sql.includes('FROM bots') && q.params[1] === 'owner-1' && q.params[2] === wsId))
+  assert.ok(queries.some(q => q.sql.includes('FROM workspace_environments') && q.params[1] === wsId && q.params[2] === 'owner-1'))
 
   // 3. Idempotent replay returns duplicate: true without waking Eve a second time
   const wakesBefore = wakes.length
   const replay = await createDirectThread(principal, { message: 'Investigate latency', requestId: reqId }, {
     admit: async () => {},
+    pool: { query: async () => ({ rows: [], rowCount: 0 }) },
     resolveDefaultBotId: async () => coordBotId,
     assertCredentialSafe: async () => {},
     recordSubmission: async () => ({ eventId, duplicate: true }),
@@ -189,10 +219,27 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
   assert.equal(replay.duplicate, true)
   assert.equal(wakes.length, wakesBefore, 'duplicate replay must not wake Eve again')
 
+  // 3b. Reusing requestId with a different owned botId fails closed with 400 interop_invalid_request
+  await assert.rejects(
+    createDirectThread(principal, { message: 'Investigate latency', requestId: reqId, botId: customBotId }, {
+      admit: async () => {},
+      pool: {
+        query: async sqlText => {
+          if (sqlText.includes('FROM bots')) return { rows: [{ id: customBotId }], rowCount: 1 }
+          if (sqlText.includes('FROM coordinator_events')) return { rows: [{ id: eventId }], rowCount: 1 }
+          return { rows: [], rowCount: 0 }
+        },
+      },
+      assertCredentialSafe: async () => {},
+    }),
+    (error: unknown) => error instanceof InteropError && error.code === 'interop_invalid_request',
+  )
+
   // 4. Conflicting requestId maps SubmissionConflictError -> 400 interop_invalid_request with cause
   await assert.rejects(
     createDirectThread(principal, { message: 'Different text', requestId: reqId }, {
       admit: async () => {},
+      pool: { query: async () => ({ rows: [], rowCount: 0 }) },
       resolveDefaultBotId: async () => coordBotId,
       assertCredentialSafe: async () => {},
       recordSubmission: async () => { throw new SubmissionConflictError() },
@@ -206,21 +253,21 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
     (error: unknown) => error instanceof InteropError && error.code === 'interop_scope_required' && error.status === 403,
   )
 
-  // 6. Cross-tenant / missing botId, environmentId, or deviceId fail closed with 404 interop_not_found
-  const emptyPool = { query: async () => ({ rows: [], rowCount: 0 }) }
+  // 6. Cross-tenant / foreign-owned botId, environmentId, or deviceId fail closed with 404 interop_not_found
+  const foreignPrincipal = { kind: 'account' as const, userId: 'other-user', workspaceId: wsId }
   await assert.rejects(
-    createDirectThread(principal, { message: 'hi', botId: customBotId }, { admit: async () => {}, pool: emptyPool }),
+    createDirectThread(foreignPrincipal, { message: 'hi', botId: customBotId }, { admit: async () => {}, pool: scopedPool }),
     (error: unknown) => error instanceof InteropError && error.code === 'interop_not_found',
   )
   await assert.rejects(
-    createDirectThread(principal, { message: 'hi', environmentId: envId }, {
-      admit: async () => {}, resolveDefaultBotId: async () => coordBotId, workspacePool: emptyPool,
+    createDirectThread(foreignPrincipal, { message: 'hi', environmentId: envId }, {
+      admit: async () => {}, resolveDefaultBotId: async () => coordBotId, workspacePool: scopedWorkspacePool,
     }),
     (error: unknown) => error instanceof InteropError && error.code === 'interop_not_found',
   )
   await assert.rejects(
-    createDirectThread(principal, { message: 'hi', machine: { kind: 'device', deviceId: devId } }, {
-      admit: async () => {}, resolveDefaultBotId: async () => coordBotId, pool: emptyPool,
+    createDirectThread(foreignPrincipal, { message: 'hi', machine: { kind: 'device', deviceId: devId } }, {
+      admit: async () => {}, resolveDefaultBotId: async () => coordBotId, pool: scopedPool,
     }),
     (error: unknown) => error instanceof InteropError && error.code === 'interop_not_found',
   )
