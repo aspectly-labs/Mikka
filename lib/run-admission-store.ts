@@ -55,16 +55,27 @@ export async function acceptLocalRun(input: {
         CASE WHEN source.id IS NULL OR ($5::boolean AND source."agentDefinition"#>>'{projectExecution,environment,chosen}' IS DISTINCT FROM 'true') THEN repo."baseBranch"
           WHEN source."agentDefinition"->'projectExecution' IS NOT NULL THEN source."agentDefinition"->'projectExecution'->>'baseBranch'
           ELSE source."baseBranch" END AS "baseBranch",
-        CASE WHEN source."agentDefinition"#>>'{projectExecution,environment,chosen}'='true' THEN source."agentDefinition"#>>'{projectExecution,environment,id}' END AS "chosenEnvironmentId"
+        source."agentDefinition"#>>'{projectExecution,environment,id}' AS "sourceEnvironmentId",
+        source."agentDefinition"->'projectExecution' IS NOT NULL AS "sourceHasExecution",
+        source."agentDefinition"#>>'{projectExecution,environment,chosen}'='true' AS "sourceEnvironmentChosen"
       FROM issues i JOIN device_repos repo ON repo.id=$2 AND repo."userId"=$3
       LEFT JOIN agent_runs source ON source.id=$4 AND source."userId"=$3 AND source."issueId"=i.id AND source."workspaceId"=i."workspaceId"
       WHERE i.id=$1 AND i."ownershipState"='bound' AND i."workspaceId" IS NOT NULL`, [input.issueId, input.deviceRepoId, input.userId, sourceId ?? null, input.refreshTaskEnvironment === true])
     if (!target) throw new ActionFailureError('runInvalid', { reason: 'issueUnavailable' })
-    const { withProjectExecution } = await import('./project-resources/store')
-    // An Environment the request chose for a new thread; a continuation keeps the one its thread was admitted with.
-    const environmentId = sourceId ? target.chosenEnvironmentId ?? undefined
+    const [{ withProjectExecution }, { resolveContinuationEnvironment }] = await Promise.all([
+      import('./project-resources/store'),
+      import('./project-resources/task-environment'),
+    ])
+    // An Environment the request chose for a new thread; a continuation stays pinned to its thread's immutable Environment.
+    const continuation = sourceId ? resolveContinuationEnvironment({
+      sourceEnvironmentId: target.sourceEnvironmentId ?? null,
+      sourceHasExecution: Boolean(target.sourceHasExecution),
+      sourceEnvironmentChosen: Boolean(target.sourceEnvironmentChosen),
+      refreshTaskEnvironment: input.refreshTaskEnvironment === true,
+    }) : null
+    const environmentId = sourceId ? continuation?.pinnedEnvironmentId
       : input.continuation ? undefined : (await requestedRunSettings(existing ?? pool, input.userId, input.requestEventId)).environmentId
-    return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'local', harness: input.definition.harness, ...(environmentId ? { environmentId } : {}) },
+    return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'local', harness: input.definition.harness, ...(environmentId ? { environmentId, ...(sourceId ? { preserveChosen: Boolean(target.sourceEnvironmentChosen) } : {}) } : {}) },
       snapshot => acceptLocalRun(input, existing, snapshot), Boolean(existing))
   }
   requireProjectResourceLease(input.userId, projectExecution.workspaceId)
@@ -129,7 +140,13 @@ export async function acceptLocalRun(input: {
     const [source] = sourceId ? await tx.select({ definition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch }).from(agentRuns)
       .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), eq(agentRuns.workspaceId, task.workspaceId!), isNull(agentRuns.deletedAt))).for('share') : []
     if (sourceId && !source) throw invalid('sourceRunMismatch')
-    const retainSource = source && (!input.refreshTaskEnvironment || source.definition?.projectExecution?.environment?.chosen)
+    const { resolveContinuationEnvironment } = await import('./project-resources/task-environment')
+    const retainSource = source ? resolveContinuationEnvironment({
+      sourceEnvironmentId: source.definition?.projectExecution?.environment?.id ?? null,
+      sourceHasExecution: Boolean(source.definition?.projectExecution),
+      sourceEnvironmentChosen: Boolean(source.definition?.projectExecution?.environment?.chosen),
+      refreshTaskEnvironment: input.refreshTaskEnvironment === true,
+    }).retainSourceSnapshot : false
     if (retainSource) {
       const { assertRunProjectExecution } = await import('./project-resources/run-lease')
       assertRunProjectExecution(source, source.definition?.projectExecution, projectExecution)

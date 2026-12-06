@@ -463,9 +463,9 @@ export async function threadAutomationSeed(runId: string): Promise<ActionResult<
 
 type ForkError = 'runNotFound' | 'messageRequired' | 'validationGeneric' | 'threadCannotContinue' | 'threadReplaced' | 'threadModelUnavailable' | 'agentRepoMissing' | 'runInvalid'
 /**
- * Fork from a message (#2936, ⋯ 分叉 and the message's More menu): a new thread of the same task that starts from this
- * thread up to the message, with the person's instruction (lib/thread-continue.ts forkThread). The source thread is
- * replaced by it (one thread per task). Owner only.
+ * Fork from a message (#2936, #4073, ⋯ 分叉 and the message's More menu): a new independent sibling thread that starts
+ * from this thread up to the message, with the person's instruction (lib/thread-continue.ts forkThread). The source
+ * thread is preserved running/active (`replacedThreadId: null`). Owner only.
  */
 export async function forkThreadFrom(input: { runId: string; itemId?: string | null; mode: 'full' | 'summary'; text: string; requestId: string }): Promise<ActionResult<{ runId: string; threadId: string; replacedThreadId: string | null }, ForkError | import('@/lib/action-result').ActionErrorCode>> {
   const { ownerId, workspaceId } = await conversationActor()

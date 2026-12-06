@@ -134,3 +134,29 @@ test('an explicit replacement finishes the old stop even when an epoch already s
   assert.deepEqual(stops, ['thread-1'])
   assert.ok(scheduledAfter.length > 0, 'the autocommitted replacement registers live response work')
 })
+
+test('primary task thread predicate excludes fork and side sibling threads (#4073)', async () => {
+  const { currentTaskThreadRunSql } = await import('./task-thread-run')
+  assert.match(currentTaskThreadRunSql, /threadRelation" IS DISTINCT FROM 'side'/)
+  assert.match(currentTaskThreadRunSql, /threadRelation" IS DISTINCT FROM 'fork'/)
+})
+
+test('resolveContinuationEnvironment pins existing threads to their immutable Environment (#4073)', async () => {
+  const { resolveContinuationEnvironment } = await import('./project-resources/task-environment')
+  // Thread admitted with env-a stays pinned to env-a even when refreshTaskEnvironment is true (in-place rev refresh only).
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
+  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: false })
+  // Explicitly chosen env-a retains its frozen snapshot and stays pinned.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: true, refreshTaskEnvironment: true,
+  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: true })
+  // Thread admitted without an Environment never adopts a Task Environment retroactively.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: null, sourceHasExecution: true, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
+  }), { pinnedEnvironmentId: undefined, retainSourceSnapshot: true })
+  // Legacy run with no projectExecution snapshot keeps prior refresh behavior.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: null, sourceHasExecution: false, sourceEnvironmentChosen: false, refreshTaskEnvironment: false,
+  }), { pinnedEnvironmentId: undefined, retainSourceSnapshot: true })
+})

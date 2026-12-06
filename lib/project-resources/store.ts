@@ -563,8 +563,8 @@ export async function rollbackProjectSetup(reader: Reader, raw: z.input<typeof r
   })
 }
 
-/** `environmentId`: an Environment the run's request chose, used instead of the task's 「环境」 (it must still fit). */
-export type ProjectExecutionInput = { userId: string; workspaceId: string; issueId: string; repositoryKey: string | null; baseBranch: string | null; runtime: 'local' | 'cloud'; harness: string; environmentId?: string; botId?: string | null }
+/** `environmentId`: an Environment the run's request chose (or an existing Thread's immutable Environment), used instead of the task's 「环境」. */
+export type ProjectExecutionInput = { userId: string; workspaceId: string; issueId: string; repositoryKey: string | null; baseBranch: string | null; runtime: 'local' | 'cloud'; harness: string; environmentId?: string; preserveChosen?: boolean; botId?: string | null }
 
 /** Hold current membership and policy through the caller's Run transaction. Existing
  * GitHub/device authorization remains mandatory at that caller; an environment grants none.
@@ -609,7 +609,7 @@ export async function withProjectExecution<T>(input: ProjectExecutionInput, oper
       const configured = input.repositoryKey ? repositories.find(item => item.key === input.repositoryKey) : undefined
       if (input.repositoryKey) repositoryClone = configured?.clone ?? 'demand'
       baseBranch = configured ? configured.baseBranch : input.baseBranch
-      environment = { id: row.id, revision: row.revision, name: row.name, ...config, scope: row.scope, repositories, ...(input.environmentId ? { chosen: true as const } : {}),
+      environment = { id: row.id, revision: row.revision, name: row.name, ...config, scope: row.scope, repositories, ...(input.environmentId && input.preserveChosen !== false ? { chosen: true as const } : {}),
         ...(isMachineSize(row.defaultMachineSize) ? { defaultMachineSize: row.defaultMachineSize } : {}) }
     }
     // Explicit task edits discard historical branches. Bot defaults and migrated task
