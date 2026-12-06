@@ -4,7 +4,7 @@ import { APICallError, InvalidResponseDataError } from 'ai'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { WorkerRefusal } from '../packages/daemon/src/subscription-worker-client'
 import { generationFailureCode, subscriptionGenerationError, SubscriptionService } from './subscription-service'
-import { subscriptionFixture } from '../tests/fixtures/subscription'
+import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
 import { fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
 test('a failed subscription turn logs only its fixed code, never the message', () => {

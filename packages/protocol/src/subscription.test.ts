@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   subscriptionFixture,
   SUBSCRIPTION_TEST_NOW as NOW,
-} from "../../../tests/fixtures/subscription"
+} from "./test-fixtures/subscription"
 import {
   authorizeSubscriptionUse,
   invalidateSubscriptionConnection,
