@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 28,
-  "schemaDigest": "fc1da2872f9587ea09a10294175e06b98450c94f87bced87a434738f55b5b15f",
+  "frozenActionCount": 34,
+  "schemaDigest": "342c67451e26a5c86f2b901d0c4307552a850bfd821bdbb048ce365873aeb4d3",
   "actions": {
     "agents.compactThread": {
       "schemaDigest": "ed31b0451bb084dbd3eb94c85d36bca9ac667cdd96ca0927c6848c1f9ccb00cb",
@@ -4079,6 +4079,394 @@
         ]
       }
     },
+    "passkeys.listPasskeys": {
+      "schemaDigest": "358cd9eed912d40420316bde07444623bc4acff8da180eb18f404cdb3553cbfd",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "passkeys": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "aaguid": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "backedUp": {
+                      "type": "boolean"
+                    },
+                    "createdAt": {
+                      "anyOf": [
+                        {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "deviceType": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "providerName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "transports": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "providerName",
+                    "deviceType",
+                    "backedUp",
+                    "transports",
+                    "createdAt",
+                    "aaguid"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "passkeys"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "passkeyNotFound",
+                  "twoFactorRequired",
+                  "validationGeneric"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "personal-policy.getCreditShare": {
+      "schemaDigest": "88bef7b8cdd1a99517bf1b4fe47d58747aec9fd8e82224e4469494804b2b17ac",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "admin": {
+                "type": "boolean"
+              },
+              "canShare": {
+                "type": "boolean"
+              },
+              "mine": {
+                "type": "boolean"
+              },
+              "sharers": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "mine",
+              "canShare",
+              "sharers",
+              "admin"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "65659d5142db0df583406dc7e9b73cf2ee5448d29ab32aa728d72e3ada4f6c51"
+              }
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "personal-policy.getPaymentDesignation": {
+      "schemaDigest": "08da4d5b4e69b92039f1db8febe6658a11eee61db1611e33f913dda77e850903",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "admin": {
+                "type": "boolean"
+              },
+              "canDesignate": {
+                "type": "boolean"
+              },
+              "graceUntil": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "mine": {
+                "type": "boolean"
+              },
+              "payerName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "mine",
+              "payerName",
+              "graceUntil",
+              "canDesignate",
+              "admin"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "9af994a0a1d2ddded699ce5c2e2514bbd947362416ca36470554bfe5e7bbb414"
+              }
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "personal-policy.getSharePolicy": {
+      "schemaDigest": "ee621cb2beeb6d03d846d1dc78ede5a95418d1f3fb7ed37cfeede236cafd59a3",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "allowed": {
+                "type": "boolean"
+              },
+              "canEdit": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "allowed",
+              "canEdit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "preferences.getPreferences": {
+      "schemaDigest": "e801460675facc8f8384a877b075e8c47c5c3e7999281119c398b70c4f6ca3c4",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "archiveIdleAfterDays": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          },
+          "dailySuggestions": {
+            "type": "boolean"
+          },
+          "memoryEnabled": {
+            "type": "boolean"
+          },
+          "organizationInvitationEmails": {
+            "type": "boolean"
+          },
+          "personalInstructions": {
+            "type": "string",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "a27bebeb7830fb1f0e7e3f650b678b09ecd715065802aa0731ca7f50382b9c4d"
+              }
+            ]
+          },
+          "proactive": {
+            "type": "boolean"
+          },
+          "pushBriefing": {
+            "type": "boolean"
+          },
+          "pushDecide": {
+            "type": "boolean"
+          },
+          "pushFinished": {
+            "type": "boolean"
+          },
+          "pushReview": {
+            "type": "boolean"
+          },
+          "pushWhen": {
+            "enum": [
+              "always",
+              "away"
+            ],
+            "type": "string"
+          },
+          "sendKey": {
+            "enum": [
+              "enter",
+              "modEnter"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "archiveIdleAfterDays",
+          "proactive",
+          "pushDecide",
+          "pushReview",
+          "pushFinished",
+          "pushBriefing",
+          "organizationInvitationEmails",
+          "pushWhen",
+          "memoryEnabled",
+          "sendKey",
+          "personalInstructions",
+          "dailySuggestions"
+        ],
+        "type": "object",
+        "x-mikka-producer-refinements": [
+          {
+            "digest": "e8464e54c537b7342eb0f9d03a7b7738f03eebd04b034ae3daa32ec35c9daff2"
+          }
+        ]
+      }
+    },
     "project-resources.listProjectResources": {
       "schemaDigest": "f3b8b8a461f70b5d5d6202f3091087fedae86550b2ccbad163b86b76c34ae572",
       "outputSchema": {
@@ -4845,6 +5233,151 @@
           "type": "object"
         },
         "type": "array"
+      }
+    },
+    "tokens.listAccessTokens": {
+      "schemaDigest": "41de1cb0ee1ab8914b9dc23e335ed048e86e28761874c50b23e370f095aa9c1b",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "createdAt": {
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                  "type": "string"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "expiresAt": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "lastUsedAt": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "legacy": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "rotatedAt": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scopes": {
+                  "items": {
+                    "enum": [
+                      "tasks:read",
+                      "tasks:write",
+                      "runs:read",
+                      "runs:write",
+                      "threads:read",
+                      "threads:write",
+                      "artifacts:read",
+                      "drive:read",
+                      "drive:write",
+                      "bots:read",
+                      "bots:write",
+                      "grants:read",
+                      "grants:write"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 13,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "hint",
+                "scopes",
+                "legacy",
+                "createdAt",
+                "expiresAt",
+                "lastUsedAt",
+                "rotatedAt",
+                "expired"
+              ],
+              "type": "object",
+              "x-mikka-producer-refinements": [
+                {
+                  "digest": "63bf3729cb94e717cbeadcf869e5793408aed1127d8de8fde3ba98c1592b8070"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
       }
     },
     "workspace.switchWorkspace": {
