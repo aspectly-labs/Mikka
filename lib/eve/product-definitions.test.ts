@@ -116,7 +116,7 @@ mock.module(new URL('./product-tool.ts', import.meta.url).href, { namedExports: 
 const { beginProductAction, productCatalogue, productContext, productTools, readProductCatalogue } = await import('./product-definitions')
 const { turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
-const { default: nativeProductTools } = await import('../../apps/eve/agent/tools/product')
+const { default: nativeProductTools } = await import('@mikka/eve/agent/tools/product')
 const context = { session: { id: binding.sessionId, auth: { current: scopeAuth(scope) } }, turn: { id: binding.turnId } } as unknown as DynamicModelContext
 
 beforeEach(t => {
