@@ -80,6 +80,40 @@ test('create task output schemas reject additive fields and unknown error taxono
   assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: 'not-a-uuid' }).success, false)
 })
 
+test('thread reply output fixtures pass frozen success and typed refusal schemas', () => {
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({
+    sent: true,
+    runId: run,
+    continued: false,
+    blocked: { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact', 'review'], reason: 'terminal_only' },
+  }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: undefined }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadSubmissionOutcomeUnconfirmed' }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'agentHarnessMissing' }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'agentNoDevice' }).success, true)
+})
+
+test('thread reply output schemas reject additive fields, malformed commands and unknown errors', () => {
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true, extra: true }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: 'not-a-uuid', continued: true }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({
+    sent: true,
+    runId: run,
+    continued: false,
+    blocked: { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact'], reason: 'terminal_only', extra: true },
+  }).success, false)
+  const blocked = { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact'], reason: 'terminal_only' }
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true, blocked }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 500 }, (_, index) => `c${index}`) } }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 501 }, (_, index) => `c${index}`) } }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'unknownFailure' }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: { reason: 'x' } }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
+})
+
 test('thread changes output fixtures pass frozen discriminated schemas', () => {
   assert.equal(schema('agents.getThreadChanges').safeParse({ state: 'none' }).success, true)
   assert.equal(schema('agents.getThreadChanges').safeParse({ state: 'tooLarge' }).success, true)

@@ -90,6 +90,55 @@ const createTaskOnlyOutput = z.union([
   actionFailureOutput,
 ])
 
+const sendIssueThreadReplyError = z.enum([
+  'agentHarnessMissing',
+  'agentNoDevice',
+  'agentRepoMissing',
+  'authRequired',
+  'executionAccountUnavailable',
+  'issueNotFound',
+  'messageRequired',
+  'planTaskRequired',
+  'referenceBroken',
+  'runInvalid',
+  'runNotActive',
+  'runNotFound',
+  'submissionConflict',
+  'threadCannotContinue',
+  'threadDeliveryUnavailable',
+  'threadModelUnavailable',
+  'threadPlanChanged',
+  'threadRecoveryUnavailable',
+  'threadReplaced',
+  'threadStopping',
+  'threadSubmissionOutcomeUnconfirmed',
+  'validationGeneric',
+  'workspaceAccessDenied',
+])
+const sendIssueThreadReplyBlocked = object({
+  command: z.string().min(1).max(160),
+  originalText: z.string().min(1).max(10_000),
+  validCommands: z.array(z.string().min(1).max(160)).max(500),
+  reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
+})
+const sendIssueThreadReplyOutput = z.union([
+  object({
+    sent: z.literal(true),
+    runId: uuid,
+    continued: z.boolean(),
+  }),
+  object({
+    sent: z.literal(true),
+    runId: uuid,
+    continued: z.literal(false),
+    blocked: sendIssueThreadReplyBlocked,
+  }),
+  object({
+    error: sendIssueThreadReplyError,
+    params: z.undefined().optional(),
+  }),
+])
+
 const threadDiffLine = z.union([
   object({ kind: z.literal('context'), old: count, new: count, text: z.string() }),
   object({ kind: z.literal('added'), old: z.null(), new: count, text: z.string() }),
@@ -325,6 +374,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'environments.listEnvironments': environmentsOutput,
   'issues.createTaskOnly': createTaskOnlyOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
+  'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,

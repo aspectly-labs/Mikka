@@ -1,8 +1,9 @@
 {
-  "unfrozenCount": 416,
+  "unfrozenCount": 415,
   "frozenActions": [
     "agents.getThreadChanges",
     "agents.getThreadTurnChanges",
+    "agents.sendIssueThreadReply",
     "agents.stopRun",
     "artifacts.getArtifact",
     "artifacts.getArtifactText",
@@ -89,7 +90,6 @@
     "agents.retryAllQuotaPausedRuns",
     "agents.retryQuotaPausedRun",
     "agents.sendDeviceCommand",
-    "agents.sendIssueThreadReply",
     "agents.setDeviceDescription",
     "agents.setDeviceEnabled",
     "agents.setThreadCodexPlan",
