@@ -38,6 +38,13 @@
     "mikka/no-raw-process-env": "error",
     "mikka/no-plan-name-branching": "error",
     "mikka/no-hardcoded-model-ids": "error",
-    "mikka/no-hardcoded-hosts": "error"
+    "mikka/no-hardcoded-hosts": "error",
+    "mikka/require-suppression-reason": "error",
+    "mikka/no-retired-module-import": [
+      "error",
+      {
+        "baselinePath": "scripts/retired-module-import-baseline.json"
+      }
+    ]
   }
 }
