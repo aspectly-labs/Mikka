@@ -19,7 +19,7 @@ Current known gaps are the unbounded Project list and Artifact version history. 
 
 Workspace discovery is currently the authenticated REST surface `GET /api/workspace/switcher`, not an RPC action. If it becomes part of the browser SDK or desktop RPC surface, its output schema must be frozen first.
 
-`desktop.readBatch` is client-visible transport infrastructure, not a domain read. Its outer item envelope is frozen. Each item result remains owned by the original action's output schema; consumers must not infer domain shape from the batch envelope itself.
+`desktop.readBatch` is client-visible transport infrastructure, not a domain read. Its outer item envelope is frozen. Output items are positional: exactly one output item is returned for each validated input call, in the same order, with no dropping or reordering. Each item result remains owned by the original action's output schema; consumers must not infer domain shape from the batch envelope itself.
 
 ## Browser artifact ownership
 
