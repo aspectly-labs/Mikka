@@ -45,6 +45,7 @@ test('vertical bootstrap, workspace, project and artifact output fixtures pass f
     onboarding: false, computer: 'none', cacheWorkspace: { workspaceId: workspace, role: 'admin' }, liveHomeWorkspaceId: workspace,
   }
   assert.equal(schema('desktop.bootstrap').safeParse(bootstrap).success, true)
+  assert.equal(schema('desktop.bootstrap').safeParse({ ...bootstrap, daemonPackageName: `@scope/${'x'.repeat(220)}` }).success, true)
   assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: true, data: { workspaceId: workspace } }).success, true)
   assert.equal(schema('workspace.switchWorkspace').safeParse({ ok: false, error: 'denied', code: 'workspaceAccessDenied' }).success, true)
   assert.equal(schema('desktop.readBatch').safeParse([{ ok: true, result: null }, { ok: false, status: 403, error: { code: 'workspaceAccessDenied' } }]).success, true)

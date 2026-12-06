@@ -26,7 +26,7 @@ const desktopBootstrap = desktopSession.extend({
   githubEnabled: z.boolean(),
   emailEnabled: z.boolean(),
   features: object({ flags: z.record(z.string(), z.boolean()), cloudComputer: z.boolean() }),
-  daemonPackageName: z.string().min(1).max(200),
+  daemonPackageName: z.string().min(1),
   onboarding: z.boolean(),
   computer: z.enum(['none', 'ask']),
   requestedWorkspaceSelected: z.boolean().optional(),
