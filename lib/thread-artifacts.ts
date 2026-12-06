@@ -156,8 +156,6 @@ export function resolveThreadArtifactOwnership(
     })
     pullRequestsForArtifacts.push({
       url: pub.url,
-      repo: pub.repo,
-      number: pub.number,
       title: pub.title ?? undefined,
       state: pub.state,
     })
