@@ -9,7 +9,7 @@ import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { startTaskSecretBridge, TASK_SECRET_DUMMY_KEY } from '../../packages/daemon/src/task-secret-bridge.ts'
+import { startTaskSecretBridge, TASK_SECRET_DUMMY_KEY } from '@mikka/daemon/task-secret-bridge'
 
 export const REPOSITORY = 'alexj11324/Mikka-handoff'
 export const RECEIPT = 'MIKKA_1712_NATIVE '

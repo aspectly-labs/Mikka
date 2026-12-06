@@ -27,6 +27,9 @@ const entryPoints = {
   'device-status': 'src/device-status.ts',
   sandbox: 'src/agents/sandbox.ts',
   checkpoint: 'src/agents/checkpoint.ts',
+  worktrees: 'src/worktrees.ts',
+  'run-context': 'src/agents/run-context.ts',
+  'task-secret-bridge': 'src/task-secret-bridge.ts',
 }
 const result = await build({
   absWorkingDir: root, entryPoints, outdir: out, bundle: true,

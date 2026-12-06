@@ -1455,7 +1455,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
           commands,
         }) as never;
         await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), /fixture reached worker handoff/);
-        const { WorktreeManager } = await import('../../packages/daemon/src/worktrees');
+        const { WorktreeManager } = await import('@mikka/daemon/worktrees');
         const worktree = await new WorktreeManager(join(root, 'worktrees'), true).create(runId, local, 'main');
         assert.match((await execute('git', ['-C', worktree, 'rev-parse', '--verify', 'HEAD'])).stdout.trim(), /^[a-f0-9]{40}$/);
         await writeFile(join(local, 'unsubmitted.txt'), 'retain uncommitted bytes\n');

@@ -348,22 +348,6 @@
       "count": 1
     },
     {
-      "file": "lib/cloud-computer/task-workspace-archive-park.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/worktrees",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/cloud-computer/thread-machine-task.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/worktrees",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/cloud-computer/thread-machines.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -548,14 +532,6 @@
       "count": 1
     },
     {
-      "file": "lib/coordinator/message-safety.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/run-context",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/daemon-release.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -660,22 +636,6 @@
       "count": 1
     },
     {
-      "file": "lib/run-prompt.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/agents/run-context",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/assignments.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/run-context",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/self-improvement/assignments.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -688,14 +648,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/runs/supervisor",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/skill-compilation-retained.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/run-context",
       "access": "relative",
       "count": 1
     },
@@ -776,22 +728,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/device-gateway.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/task-secrets-native.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/task-secret-bridge.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/task-secrets.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/task-secret-bridge.ts",
       "access": "relative",
       "count": 1
     },
@@ -932,14 +868,6 @@
       "count": 1
     },
     {
-      "file": "tests/api-key-runs.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/worktrees",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/daemon-outbox-sharding.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -960,14 +888,6 @@
       "importer": "<root>",
       "target": "apps/frontend",
       "spec": "../apps/frontend/src/web/auth-routing",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/e2e/self-improvement-api.spec.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/run-context",
       "access": "relative",
       "count": 1
     },
@@ -1084,14 +1004,6 @@
       "count": 1
     },
     {
-      "file": "tests/support/coding-workspace-http-daemon.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/worktrees",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/support/native-cli-cpa.mjs",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -1104,14 +1016,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/subscription-local-runner.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/portable-compute-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/worktrees",
       "access": "relative",
       "count": 1
     },
@@ -1144,22 +1048,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/subscription-local-runner.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/task-secret-local-claim.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/task-secret-bridge",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/task-secret-sdk.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/task-secret-bridge",
       "access": "relative",
       "count": 1
     }

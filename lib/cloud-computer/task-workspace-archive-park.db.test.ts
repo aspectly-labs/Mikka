@@ -204,7 +204,7 @@ test('production park preserves the prior portable archive on failed upload with
   // reader and daemon into a new Git checkout, without the previous VM.
   await Sandbox.kill(next.sandboxId, services.e2bOptions)
   const { loadTaskWorkspaceArchive } = await import('./task-workspace-archive-store')
-  const { WorktreeManager } = await import('../../packages/daemon/src/worktrees')
+  const { WorktreeManager } = await import('@mikka/daemon/worktrees')
   const saved = await loadTaskWorkspaceArchive(app, { ownerId: owner, workspaceId, issueId, repositoryKey: 'v2/github.com/acme/task' })
   assert.ok(saved)
   const { stageE2BTaskWorkspace } = await import('./e2b-task-workspace-archive')
