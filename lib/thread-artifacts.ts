@@ -80,3 +80,112 @@ export function threadArtifacts({ factory, runIds, pullRequests = [], runArtifac
 
 export const threadArtifactCount = (groups: Record<ThreadArtifactGroup, readonly ThreadArtifactItem[]>) =>
   THREAD_ARTIFACT_GROUPS.reduce((total, group) => total + groups[group].length, 0)
+
+export type ThreadOwnedPublicationInput = {
+  runId: string
+  issueId?: string | null
+  repo: string
+  number: number
+  url: string
+  title: string | null
+  state: 'open' | 'draft' | 'merged' | 'closed'
+  headSha: string | null
+  autoMerge: boolean
+  mergeIntentState: 'armed' | 'cancelled' | 'merged' | 'failed' | null
+}
+
+export type ThreadOwnedPublication = Omit<ThreadOwnedPublicationInput, 'issueId'> & {
+  threadId: string
+  issueId: string | null
+}
+
+export type ThreadArtifactOwnershipScope = {
+  threadId: string
+  runIds: readonly string[]
+  issueId: string | null
+  resolutionSource: 'thread_id' | 'run_chain_fallback'
+}
+
+export type ThreadArtifactOwnershipInput = {
+  factory?: readonly FactoryArtifactReceipt[] | null
+  runArtifacts?: readonly RunArtifactRef[]
+  captures?: readonly RunCaptureRef[]
+  publications?: readonly ThreadOwnedPublicationInput[]
+  /** Optional legacy Task-level pull requests (read-only backward compatibility). */
+  legacyTaskPullRequests?: readonly IssuePullRequest[]
+}
+
+export type ThreadArtifactOwnership = {
+  ownerKind: 'thread'
+  threadId: string
+  issueId: string | null
+  groups: Record<ThreadArtifactGroup, ThreadArtifactItem[]>
+  totalArtifacts: number
+  publications: readonly ThreadOwnedPublication[]
+  resolutionSource: 'thread_id' | 'run_chain_fallback'
+  taskDependent: false
+}
+
+/**
+ * Resolve Artifacts and PR Publications owned by a Thread, completely decoupled
+ * from mandatory Task (`issueId`) ownership (#4072 / #4066).
+ *
+ * Deduplicates PR publications by canonical GitHub PR key (GitHub remains the
+ * sole authority for PR state) and delegates artifact grouping to `threadArtifacts`.
+ */
+export function resolveThreadArtifactOwnership(
+  scope: ThreadArtifactOwnershipScope,
+  input: ThreadArtifactOwnershipInput,
+): ThreadArtifactOwnership {
+  const runSet = new Set(scope.runIds.map(id => id.toLowerCase()))
+  const seenPullKeys = new Set<string>()
+  const publications: ThreadOwnedPublication[] = []
+  const pullRequestsForArtifacts: IssuePullRequest[] = []
+
+  for (const pub of input.publications ?? []) {
+    const normalizedRunId = pub.runId.toLowerCase()
+    if (!runSet.has(normalizedRunId)) continue
+    const key = githubPullRequestKey(pub.url)
+    if (seenPullKeys.has(key)) continue
+    seenPullKeys.add(key)
+    publications.push({
+      ...pub,
+      runId: normalizedRunId,
+      threadId: scope.threadId,
+      issueId: pub.issueId ?? scope.issueId,
+    })
+    pullRequestsForArtifacts.push({
+      url: pub.url,
+      repo: pub.repo,
+      number: pub.number,
+      title: pub.title ?? undefined,
+      state: pub.state,
+    })
+  }
+
+  for (const legacyPr of input.legacyTaskPullRequests ?? []) {
+    const key = githubPullRequestKey(legacyPr.url)
+    if (seenPullKeys.has(key)) continue
+    seenPullKeys.add(key)
+    pullRequestsForArtifacts.push(legacyPr)
+  }
+
+  const groups = threadArtifacts({
+    factory: input.factory ?? null,
+    runIds: scope.runIds,
+    pullRequests: pullRequestsForArtifacts,
+    runArtifacts: input.runArtifacts ?? [],
+    captures: input.captures ?? [],
+  })
+
+  return {
+    ownerKind: 'thread',
+    threadId: scope.threadId,
+    issueId: scope.issueId,
+    groups,
+    totalArtifacts: threadArtifactCount(groups),
+    publications,
+    resolutionSource: scope.resolutionSource,
+    taskDependent: false,
+  }
+}

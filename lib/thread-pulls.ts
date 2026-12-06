@@ -7,7 +7,7 @@ import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge
  * plus whether the owner armed a "merge when ready" intent on it. */
 export type ThreadPullRef = {
   runId: string
-  issueId: string
+  issueId: string | null
   repo: string
   number: number
   url: string
@@ -46,7 +46,7 @@ function repoNumber(url: string): { repo: string; number: number } | null {
 export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: string, runIds: readonly string[]): Promise<ThreadPullRef[]> {
   if (!runIds.length) return []
   const { rows } = await database.query<{
-    runId: string; issueId: string; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
+    runId: string; issueId: string | null; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
     intentState: string | null
   }>(
     `SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState"
