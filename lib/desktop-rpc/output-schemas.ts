@@ -3,7 +3,7 @@ import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-arti
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
-import { MACHINE_SIZES, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
+import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
 import type { DesktopActionName } from './schemas'
@@ -404,7 +404,7 @@ const threadMachineOutput = object({
   lastSeenAt: isoDateTime.nullable(),
   cloud: object({
     sandboxId: z.string().min(1).max(255),
-    template: z.string().max(500),
+    template: z.string().min(1).max(500),
     createdAt: isoDateTime,
     endedAt: isoDateTime.nullable(),
     compute: e2bComputeSpecOutput.optional(),
@@ -418,6 +418,10 @@ const threadMachineOptionsOutput = object({
     ramGib: z.number().positive().max(1024),
     hourlyUsd: z.number().positive().max(1000),
     isDefault: z.boolean(),
+  }).superRefine((option, context) => {
+    const catalogue = MACHINE_SIZES[option.id]
+    if (option.vcpu !== catalogue.vcpu || option.ramGib !== catalogue.gib || option.hourlyUsd !== machineHourlyUsd(option.id))
+      context.addIssue({ code: 'custom', path: ['vcpu'], message: 'cloud machine option/catalogue mismatch' })
   })).max(4),
 })
 
