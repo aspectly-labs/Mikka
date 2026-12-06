@@ -11,6 +11,8 @@ import {
   buildDesktopRpcContract,
   formatContractArtifact,
   serializeOutputSchema,
+  sha256Json,
+  sourceFileDigests,
   verifyDesktopRpcContractArtifact,
 } from './generate-desktop-rpc-contract.mjs'
 
@@ -84,4 +86,26 @@ test('contract generator and verifier fail closed on drift, baseline mismatch, a
     () => serializeOutputSchema(z.strictObject({ map: z.map(z.string(), z.string()) }), 'fixture.map'),
     /unsupported Zod type "map"/,
   )
+})
+
+test('producer .refine() and .superRefine() checks are recorded as x-mikka-producer-refinements and affect schemaDigest', () => {
+  const schemaA = z.strictObject({ value: z.number().refine(v => v <= 10) })
+  const schemaB = z.strictObject({ value: z.number().refine(v => v <= 20) })
+  const jsonA = serializeOutputSchema(schemaA, 'fixture.refineA')
+  const jsonB = serializeOutputSchema(schemaB, 'fixture.refineB')
+
+  assert.equal(jsonA.properties.value['x-mikka-producer-refinements'].length, 1)
+  assert.match(jsonA.properties.value['x-mikka-producer-refinements'][0].digest, /^[0-9a-f]{64}$/)
+  assert.notEqual(sha256Json(jsonA), sha256Json(jsonB))
+
+  const generated = buildDesktopRpcContract({ baseline })
+  assert.ok(
+    generated.actions['agents.getIssueThreadContext'].outputSchema['x-mikka-producer-refinements']?.length >= 1,
+    'refined frozen schemas record x-mikka-producer-refinements',
+  )
+
+  const digests = sourceFileDigests(root, generated.source)
+  for (const key of ['baseline', 'outputSchemas', 'wireCodec']) {
+    assert.match(digests[key].sha256, /^[0-9a-f]{64}$/)
+  }
 })

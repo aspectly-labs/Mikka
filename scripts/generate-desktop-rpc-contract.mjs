@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,8 +37,12 @@ export function canonicalize(value) {
   return value
 }
 
+export function sha256Text(text) {
+  return createHash('sha256').update(text).digest('hex')
+}
+
 export function sha256Json(value) {
-  return createHash('sha256').update(JSON.stringify(canonicalize(value))).digest('hex')
+  return sha256Text(JSON.stringify(canonicalize(value)))
 }
 
 export function serializeOutputSchema(schema, actionName = '<unknown>') {
@@ -56,19 +59,24 @@ export function serializeOutputSchema(schema, actionName = '<unknown>') {
         }
         ctx.jsonSchema.required = ['$mikka', 'value']
         ctx.jsonSchema.additionalProperties = false
-        return
-      }
-      if (defType === 'undefined') {
+      } else if (defType === 'undefined') {
         ctx.jsonSchema.type = 'object'
         ctx.jsonSchema.properties = {
           $mikka: { const: 'undefined' },
         }
         ctx.jsonSchema.required = ['$mikka']
         ctx.jsonSchema.additionalProperties = false
-        return
-      }
-      if (UNSUPPORTED_ZOD_TYPES.has(defType)) {
+      } else if (UNSUPPORTED_ZOD_TYPES.has(defType)) {
         throw new Error(`${actionName}: unsupported Zod type "${defType}" in JSON Schema export`)
+      }
+
+      const customChecks = (ctx.zodSchema?._zod?.def?.checks ?? []).filter(
+        check => check?._zod?.def?.check === 'custom',
+      )
+      if (customChecks.length > 0) {
+        ctx.jsonSchema['x-mikka-producer-refinements'] = customChecks.map(check => ({
+          digest: sha256Text(String(check._zod.def.fn ?? '')),
+        }))
       }
     },
   })
@@ -145,12 +153,18 @@ function readBaseline(root) {
   return JSON.parse(readFileSync(join(root, BASELINE_PATH), 'utf8'))
 }
 
-function gitHeadSha(root) {
-  try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
-  } catch {
-    return null
-  }
+export function sourceFileDigests(root, sourcePaths) {
+  return Object.fromEntries(
+    Object.entries(sourcePaths)
+      .sort(([a], [b]) => compareCodePoints(a, b))
+      .map(([key, relativePath]) => [
+        key,
+        {
+          path: relativePath,
+          sha256: sha256Text(readFileSync(join(root, relativePath))),
+        },
+      ]),
+  )
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -163,10 +177,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (args.has('--print-provenance')) {
     console.log(JSON.stringify({
       artifactPath: CONTRACT_ARTIFACT_PATH,
-      sourceSha: gitHeadSha(root),
       wireProtocolVersion: contract.wireProtocolVersion,
       frozenActionCount: contract.frozenActionCount,
       schemaDigest: contract.schemaDigest,
+      sourceFiles: sourceFileDigests(root, contract.source),
     }, null, 2))
     process.exit(0)
   }

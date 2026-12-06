@@ -9,10 +9,10 @@
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
   "frozenActionCount": 24,
-  "schemaDigest": "f31dc8e962b05a87fde95a89115a303aaa442af2bbbfe2aca68d98a29d2d95de",
+  "schemaDigest": "9467fb7a8136840d2f261a0830ac97867e8e34e1679d8165815b29fead0faafd",
   "actions": {
     "agents.getIssueThreadContext": {
-      "schemaDigest": "b632b5ef9bb5c0471f21f687c5c27533d1a83c7447b1b999f11bd5d8248b47b5",
+      "schemaDigest": "dd55f033835f46c519c1c1a523584869212bd11764d65549c4ffb14490ef9366",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -40,7 +40,12 @@
               "selected",
               "served"
             ],
-            "type": "object"
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "ffb807bbb8b7326fcec0782d27d70f954e0f129f613babb3d982583d579c9448"
+              }
+            ]
           },
           "estimated": {
             "const": true,
@@ -128,11 +133,16 @@
           "compactAtTokens",
           "windowTokens"
         ],
-        "type": "object"
+        "type": "object",
+        "x-mikka-producer-refinements": [
+          {
+            "digest": "a1a52d1c41b4efcd23a4c8968525ba264a1bc13bffb247d867bb2e1b97c892e9"
+          }
+        ]
       }
     },
     "agents.getThreadChanges": {
-      "schemaDigest": "0cce69ca72fe51218fb00eba0c4ef6fe8d9dc2a922dec852ae3e8ffb90faa1c9",
+      "schemaDigest": "cabb94c6add121e47e2c0bb2f9f7b8f992bcd1cb475a3cf276a9aba6d251cfde",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -338,7 +348,12 @@
                             },
                             "url": {
                               "format": "uri",
-                              "type": "string"
+                              "type": "string",
+                              "x-mikka-producer-refinements": [
+                                {
+                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                }
+                              ]
                             }
                           },
                           "required": [
@@ -512,7 +527,12 @@
                             },
                             "url": {
                               "format": "uri",
-                              "type": "string"
+                              "type": "string",
+                              "x-mikka-producer-refinements": [
+                                {
+                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                }
+                              ]
                             }
                           },
                           "required": [
@@ -554,7 +574,7 @@
       }
     },
     "agents.getThreadCommands": {
-      "schemaDigest": "feaeb9ba412355f5b9957ce4417c4e1f22a646b55535514d6c40192fad32ccd9",
+      "schemaDigest": "aeb2096d84e4e740d4cb3efa456e2b1cf6d76e6bd26ed6bae0b3570db802ef56",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -570,7 +590,12 @@
                       "items": {
                         "maxLength": 80,
                         "minLength": 1,
-                        "type": "string"
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                          }
+                        ]
                       },
                       "maxItems": 10,
                       "type": "array"
@@ -578,7 +603,12 @@
                     "server": {
                       "maxLength": 120,
                       "minLength": 1,
-                      "type": "string"
+                      "type": "string",
+                      "x-mikka-producer-refinements": [
+                        {
+                          "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                        }
+                      ]
                     },
                     "source": {
                       "enum": [
@@ -617,7 +647,12 @@
                 "name": {
                   "maxLength": 160,
                   "minLength": 1,
-                  "type": "string"
+                  "type": "string",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -660,7 +695,7 @@
       }
     },
     "agents.getThreadContextStats": {
-      "schemaDigest": "30d1d977bedb3d5b85c867c64dacf2f012ffdcc7d297ee26eb9c239889657918",
+      "schemaDigest": "87633cfa4b01bca30aa6ce8a240795723dc11429c783b22841c8f8194c32cade",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -691,7 +726,12 @@
                   "selected",
                   "served"
                 ],
-                "type": "object"
+                "type": "object",
+                "x-mikka-producer-refinements": [
+                  {
+                    "digest": "ffb807bbb8b7326fcec0782d27d70f954e0f129f613babb3d982583d579c9448"
+                  }
+                ]
               },
               "estimated": {
                 "const": true,
@@ -779,7 +819,12 @@
               "compactAtTokens",
               "windowTokens"
             ],
-            "type": "object"
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "a1a52d1c41b4efcd23a4c8968525ba264a1bc13bffb247d867bb2e1b97c892e9"
+              }
+            ]
           }
         },
         "required": [
@@ -789,7 +834,7 @@
       }
     },
     "agents.getThreadMachine": {
-      "schemaDigest": "1407dab690bd07e2d52b182dcf17e38084f782117f8f4291ec17cb9ec514e6c5",
+      "schemaDigest": "929aa5352e2b1193593da359f02dd392661a13fe1902dd38bf41dbfa06e45033",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -857,7 +902,12 @@
                           "memoryMB",
                           "hourlyMicroUsd"
                         ],
-                        "type": "object"
+                        "type": "object",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                          }
+                        ]
                       },
                       "createdAt": {
                         "format": "date-time",
@@ -986,7 +1036,7 @@
       }
     },
     "agents.getThreadMachineOptions": {
-      "schemaDigest": "acc5d63b5a86020765067d9aafa918f0e158b6f6516d0562acaca3f9a2c0dcde",
+      "schemaDigest": "19b9dfdb555e08ca92feba24e6bd7509c12a1c3f17f78fd669d8223f92e7f37a",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -1040,7 +1090,12 @@
                 "hourlyUsd",
                 "isDefault"
               ],
-              "type": "object"
+              "type": "object",
+              "x-mikka-producer-refinements": [
+                {
+                  "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                }
+              ]
             },
             "maxItems": 4,
             "type": "array"
@@ -1054,7 +1109,7 @@
       }
     },
     "agents.getThreadTurnChanges": {
-      "schemaDigest": "0cce69ca72fe51218fb00eba0c4ef6fe8d9dc2a922dec852ae3e8ffb90faa1c9",
+      "schemaDigest": "cabb94c6add121e47e2c0bb2f9f7b8f992bcd1cb475a3cf276a9aba6d251cfde",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -1260,7 +1315,12 @@
                             },
                             "url": {
                               "format": "uri",
-                              "type": "string"
+                              "type": "string",
+                              "x-mikka-producer-refinements": [
+                                {
+                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                }
+                              ]
                             }
                           },
                           "required": [
@@ -1434,7 +1494,12 @@
                             },
                             "url": {
                               "format": "uri",
-                              "type": "string"
+                              "type": "string",
+                              "x-mikka-producer-refinements": [
+                                {
+                                  "digest": "68a8eba3f7da12a95f78e5b72d50942e516e94f27d51aa888434d60b0509fb96"
+                                }
+                              ]
                             }
                           },
                           "required": [
@@ -2812,7 +2877,7 @@
       }
     },
     "environments.listEnvironments": {
-      "schemaDigest": "7926f179d84ac509858018e86fca2f40e3af84d30b7d00edf139ba5a5b8b7fd3",
+      "schemaDigest": "4b6e82d1a14089003aa3781ca0b7abcf47f0d3cb2319a9ffd1782e5bd05bd56d",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -2823,7 +2888,12 @@
               "properties": {
                 "key": {
                   "pattern": "^v2\\/[a-z0-9.-]+\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$",
-                  "type": "string"
+                  "type": "string",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "c7fc7012ac99d40c726ef970438948a123c1be97d253e11fadec28bb91d2e6be"
+                    }
+                  ]
                 },
                 "label": {
                   "minLength": 1,
@@ -3117,7 +3187,12 @@
                     "repositoryKeys": {
                       "items": {
                         "pattern": "^v2\\/[a-z0-9.-]+\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$",
-                        "type": "string"
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "c7fc7012ac99d40c726ef970438948a123c1be97d253e11fadec28bb91d2e6be"
+                          }
+                        ]
                       },
                       "maxItems": 100,
                       "type": "array"
@@ -3179,12 +3254,22 @@
                       },
                       "propertyNames": {
                         "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                        "type": "string"
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "aeb73c0e58bf95b857d9205085fb37a17643ba83a63fbfc6496047913556d94c"
+                          }
+                        ]
                       },
                       "type": "object"
                     }
                   },
-                  "type": "object"
+                  "type": "object",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "fca6660288e29b49a69a462883bb5a0b94b3a43afaf098ec53bcd82576b911e2"
+                    }
+                  ]
                 },
                 "defaultMachineSize": {
                   "anyOf": [
@@ -3209,7 +3294,12 @@
                   "type": "string"
                 },
                 "instructions": {
-                  "type": "string"
+                  "type": "string",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "a27bebeb7830fb1f0e7e3f650b678b09ecd715065802aa0731ca7f50382b9c4d"
+                    }
+                  ]
                 },
                 "name": {
                   "maxLength": 120,
@@ -3237,7 +3327,12 @@
                           {
                             "maxLength": 250,
                             "minLength": 1,
-                            "type": "string"
+                            "type": "string",
+                            "x-mikka-producer-refinements": [
+                              {
+                                "digest": "797d0f6be2e4df01ac874777533f10fc568a3bc9297d7041a9a4dca19e90503b"
+                              }
+                            ]
                           },
                           {
                             "type": "null"
@@ -3253,7 +3348,12 @@
                       },
                       "key": {
                         "pattern": "^v2\\/[a-z0-9.-]+\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$",
-                        "type": "string"
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "c7fc7012ac99d40c726ef970438948a123c1be97d253e11fadec28bb91d2e6be"
+                          }
+                        ]
                       },
                       "primary": {
                         "type": "boolean"
@@ -3508,7 +3608,7 @@
       }
     },
     "project-resources.listProjectResources": {
-      "schemaDigest": "fe1c06e82adf8f870b9c2b9cac3752182d5de06bc49e9b88681a8cc942ed32e8",
+      "schemaDigest": "f3b8b8a461f70b5d5d6202f3091087fedae86550b2ccbad163b86b76c34ae572",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -3607,7 +3707,12 @@
                     "repositoryKeys": {
                       "items": {
                         "pattern": "^v2\\/[a-z0-9.-]+\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$",
-                        "type": "string"
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "c7fc7012ac99d40c726ef970438948a123c1be97d253e11fadec28bb91d2e6be"
+                          }
+                        ]
                       },
                       "maxItems": 100,
                       "type": "array"
@@ -3669,12 +3774,22 @@
                       },
                       "propertyNames": {
                         "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-                        "type": "string"
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "aeb73c0e58bf95b857d9205085fb37a17643ba83a63fbfc6496047913556d94c"
+                          }
+                        ]
                       },
                       "type": "object"
                     }
                   },
-                  "type": "object"
+                  "type": "object",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "fca6660288e29b49a69a462883bb5a0b94b3a43afaf098ec53bcd82576b911e2"
+                    }
+                  ]
                 },
                 "defaultMachineSize": {
                   "type": [
@@ -3688,9 +3803,18 @@
                   "type": "string"
                 },
                 "instructions": {
-                  "type": [
-                    "string",
-                    "null"
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "x-mikka-producer-refinements": [
+                        {
+                          "digest": "a27bebeb7830fb1f0e7e3f650b678b09ecd715065802aa0731ca7f50382b9c4d"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "name": {
@@ -3719,7 +3843,12 @@
                           {
                             "maxLength": 250,
                             "minLength": 1,
-                            "type": "string"
+                            "type": "string",
+                            "x-mikka-producer-refinements": [
+                              {
+                                "digest": "797d0f6be2e4df01ac874777533f10fc568a3bc9297d7041a9a4dca19e90503b"
+                              }
+                            ]
                           },
                           {
                             "type": "null"
@@ -3735,7 +3864,12 @@
                       },
                       "key": {
                         "pattern": "^v2\\/[a-z0-9.-]+\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$",
-                        "type": "string"
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "c7fc7012ac99d40c726ef970438948a123c1be97d253e11fadec28bb91d2e6be"
+                          }
+                        ]
                       },
                       "primary": {
                         "type": "boolean"
@@ -3799,7 +3933,12 @@
               "repositoryKeys": {
                 "items": {
                   "pattern": "^v2\\/[a-z0-9.-]+\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$",
-                  "type": "string"
+                  "type": "string",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "c7fc7012ac99d40c726ef970438948a123c1be97d253e11fadec28bb91d2e6be"
+                    }
+                  ]
                 },
                 "maxItems": 500,
                 "type": "array"
@@ -3826,7 +3965,12 @@
                     {
                       "maxLength": 250,
                       "minLength": 1,
-                      "type": "string"
+                      "type": "string",
+                      "x-mikka-producer-refinements": [
+                        {
+                          "digest": "797d0f6be2e4df01ac874777533f10fc568a3bc9297d7041a9a4dca19e90503b"
+                        }
+                      ]
                     },
                     {
                       "type": "null"
@@ -3850,7 +3994,12 @@
                 },
                 "repositoryKey": {
                   "pattern": "^v2\\/[a-z0-9.-]+\\/[a-z0-9_.-]+\\/[a-z0-9_.-]+$",
-                  "type": "string"
+                  "type": "string",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "c7fc7012ac99d40c726ef970438948a123c1be97d253e11fadec28bb91d2e6be"
+                    }
+                  ]
                 }
               },
               "required": [
