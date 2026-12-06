@@ -799,21 +799,21 @@
     "environment": [],
     "behavior": "Create the PostgreSQL human-review lease table, pending revocations and source-change triggers in the installation database.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "drizzle/20261109143101_coding_review_task_workspace.sql": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Fence a review when its Task changes workspace or loses its original stored ownership.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "drizzle/20261109143102_coding_review_task_thread.sql": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Invalidate existing leases for an actual replacement Task run after the Factory binding transaction finishes.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "drizzle/20261110160000_thread_machine_snapshot.sql": {
     "mode": "built-in",
@@ -906,7 +906,7 @@
     "environment": [],
     "behavior": "Existing PostgreSQL review leases retain their E2B placement. New sponsored leases record their immutable repository and independent human operation for cleanup.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "drizzle/20261112030512_slack_workspace_installations.sql": {
     "mode": "built-in",
@@ -1474,7 +1474,7 @@
     ],
     "behavior": "A Cloudflare task machine requires the private bridge token and is paid from Mikka credits before it opens; MIKKA_CLOUDFLARE_TASKS_DISABLED=1 turns it off.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "lib/cloud-computer/thread-lifecycle-provider.ts": {
     "mode": "operator-configured",
@@ -1547,7 +1547,7 @@
     "environment": [],
     "behavior": "Read the authenticated installation workspace, current Task, native run and checkout from PostgreSQL, and reject a changed owner or credential.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "lib/coding-workspace/review-machine.ts": {
     "mode": "operator-configured",
@@ -1556,14 +1556,14 @@
     ],
     "behavior": "An active lease can reconnect to its existing E2B sandbox using that owner’s stored provider key and optional HTTPS proxy; no device credential is reissued.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "lib/coding-workspace/review-sessions.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Persist and fence terminal and preview leases in PostgreSQL. Preserve pending remote closes for the existing recovery timer.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "lib/coding-workspace/terminal/http.ts": {
     "mode": "operator-configured",
@@ -2878,7 +2878,7 @@
     "environment": [],
     "behavior": "Select the Task run using the installation’s PostgreSQL relations, excluding group chat and late-bound Factory checker runs.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "suite": "test:coding-workspace-review-db"
   },
   "lib/task-work-pulls.ts": {
     "mode": "built-in",

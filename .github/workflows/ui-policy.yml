@@ -88,6 +88,9 @@ jobs:
     name: Core unit checks (${{ matrix.shard }})
     needs: changes
     if: needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
+    permissions:
+      contents: read
+      id-token: write
     # Fixed standard Linux image; host namespace/security policy stays unchanged.
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -125,10 +128,19 @@ jobs:
         env:
           CI_UNITS: ${{ needs.changes.outputs.units }}
           CI_UNIT_SHARD: ${{ matrix.shard }}
+          CI_UNIT_JUNIT_FILE: .cache/ci/mergify-core-junit.xml
       # A first full run can use the main registry from before governance enrollment.
       - name: Governance unit while trusted policy predates enrollment
         if: always() && startsWith(matrix.shard, '1/') && needs.changes.outputs.full == 'true' && !contains(fromJSON(needs.changes.outputs.units), 'ci-core-governance') && !contains(fromJSON(needs.changes.outputs.units), '*')
         run: pnpm test:governance
+      - name: Upload Core unit JUnit to Mergify CI Insights
+        if: always() && hashFiles('.cache/ci/mergify-core-junit.xml') != ''
+        continue-on-error: true
+        uses: Mergifyio/gha-mergify-ci@9ecacaa15f192c2ff89b105e4caeaf48f459858d # v38
+        with:
+          action: junit-process
+          job_name: Core unit checks (${{ matrix.shard }})
+          report_path: .cache/ci/mergify-core-junit.xml
 
   ui-policy-integrations:
     name: Integration unit checks
@@ -484,6 +496,9 @@ jobs:
     name: Database checks (${{ matrix.shard }})
     needs: changes
     if: needs.changes.result == 'success' && needs.changes.outputs.db == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     strategy:
@@ -498,11 +513,13 @@ jobs:
           POSTGRES_PASSWORD: e2e-local-only
           POSTGRES_DB: mikka_e2e
           # Parallel full-schema DROP CASCADE needs more than PG17's default
-          # cluster-wide lock table. This applies only to the disposable service.
-          POSTGRES_INITDB_ARGS: --set=max_locks_per_transaction=512
+          # cluster-wide lock table; disabling disk flush is safe on this
+          # disposable tmpfs test container and eliminates disk IO waits.
+          POSTGRES_INITDB_ARGS: --set=max_locks_per_transaction=512 --set=fsync=off --set=synchronous_commit=off --set=full_page_writes=off
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
           --health-cmd "pg_isready -U e2e -d mikka_e2e"
           --health-interval 5s
           --health-timeout 5s
@@ -590,7 +607,16 @@ jobs:
           RUN_DISPATCH_DB_TESTS: '1'
           FACTORY_MONITOR_TEST_URL: postgresql://e2e:e2e-local-only@127.0.0.1:5432/mikka_e2e
           CREDENTIAL_TEST_RETAIN_RESOURCES: '1'
-          DB_TEST_EXPECTED: test:abuse-db,test:account-db,test:active-agents,test:activity-actor-db,test:agent-kit-db,test:agent-tool-approval-db,test:approved-writes-db,test:artifact-migration-db,test:audit-db,test:bot-chats-db,test:bot-threads-db,test:captures-db,test:chat-attachments-db,test:cloud-backend-db,test:cloud-services-db,test:coding-workspace-db,test:computer-db,test:conversation-reads,test:coordinator-issue-create-db,test:coordinator-issue-tools-db,test:coordinator-native,test:coordinator-task-binding-db,test:credentials-db,test:desktop-auth,test:device-enrollment-db,test:device-revocation-db,test:domain-lifecycle-db,test:drive-db,test:enterprise-db,test:eve-db,test:eve-graphile-db,test:execution-settings-db,test:factory,test:factory-activity-db,test:factory-activity-http-db,test:factory-all-dispatch-db,test:factory-approval-db,test:factory-check-independence-db,test:factory-checks-db,test:factory-monitor-db,test:factory-routing-db,test:fixtures-db,test:github-connections-db,test:group-turns,test:groups,test:inbox-db,test:interop-db,test:issue-search-db,test:live-db,test:local-repository-migration-db,test:migration-steps-db,test:model-admission-db,test:onboarding-db,test:ops-db,test:organization-invitations-db,test:organization-join-domains-db,test:pat-api-db,test:pat-db,test:personal-mailbox-default-off-db,test:plugins-db,test:preview-driver,test:project-decisions-db,test:project-resources-db,test:project-v2-db,test:relation-cycle,test:run-dispatch,test:run-publication-db,test:run-recovery-db,test:schedules-db,test:schema-drift-db,test:scope-detachment-db,test:secrets-db,test:self-improvement-db,test:self-improvement-unit,test:session-mailbox-db,test:settings-activity-db,test:settings-prefs-db,test:skill-semantic-db,test:slack-installation-db,test:stop-before-turn-db,test:suggestion-artifact-db,test:task-attachments-db,test:task-identity-db,test:task-presentation-db,test:test-accounts-db,test:user-facts-db,test:visibility-db,test:web-auth-db,test:worker-authorization-db,test:workspace-admin-db,test:workspace-migration-db,test:workspace-permissions-migration-db
+          DB_TEST_JUNIT_FILE: .cache/ci/mergify-db-junit.xml
+          DB_TEST_EXPECTED: test:abuse-db,test:account-db,test:active-agents,test:activity-actor-db,test:agent-kit-db,test:agent-tool-approval-db,test:approved-writes-db,test:artifact-migration-db,test:audit-db,test:bot-chats-db,test:bot-threads-db,test:captures-db,test:chat-attachments-db,test:cloud-backend-db,test:cloud-services-db,test:coding-workspace-diff-db,test:coding-workspace-files-db,test:coding-workspace-review-db,test:computer-db,test:conversation-reads,test:coordinator-issue-create-db,test:coordinator-issue-tools-db,test:coordinator-native,test:coordinator-task-binding-db,test:credentials-db,test:desktop-auth,test:device-enrollment-db,test:device-revocation-db,test:domain-lifecycle-db,test:drive-db,test:enterprise-db,test:eve-db,test:eve-graphile-db,test:execution-settings-db,test:factory,test:factory-activity-db,test:factory-activity-http-db,test:factory-all-dispatch-db,test:factory-approval-db,test:factory-check-independence-db,test:factory-checks-db,test:factory-monitor-db,test:factory-routing-db,test:fixtures-db,test:github-connections-db,test:group-turns,test:groups,test:inbox-db,test:interop-db,test:issue-search-db,test:live-db,test:local-repository-migration-db,test:migration-steps-db,test:model-admission-db,test:onboarding-db,test:ops-db,test:organization-invitations-db,test:organization-join-domains-db,test:pat-api-db,test:pat-db,test:personal-mailbox-default-off-db,test:plugins-db,test:preview-driver,test:project-decisions-db,test:project-resources-db,test:project-v2-db,test:relation-cycle,test:run-dispatch,test:run-publication-db,test:run-recovery-db,test:schedules-db,test:schema-drift-db,test:scope-detachment-db,test:secrets-db,test:self-improvement-db,test:self-improvement-unit,test:session-mailbox-db,test:settings-activity-db,test:settings-prefs-db,test:skill-semantic-db,test:slack-installation-db,test:stop-before-turn-db,test:suggestion-artifact-db,test:task-attachments-db,test:task-identity-db,test:task-presentation-db,test:test-accounts-db,test:user-facts-db,test:visibility-db,test:web-auth-db,test:worker-authorization-db,test:workspace-admin-db,test:workspace-migration-db,test:workspace-permissions-migration-db
+      - name: Upload Database JUnit to Mergify CI Insights
+        if: always() && hashFiles('.cache/ci/mergify-db-junit.xml') != ''
+        continue-on-error: true
+        uses: Mergifyio/gha-mergify-ci@9ecacaa15f192c2ff89b105e4caeaf48f459858d # v38
+        with:
+          action: junit-process
+          job_name: Database checks (${{ matrix.shard }})
+          report_path: .cache/ci/mergify-db-junit.xml
       - name: Preserve synthetic CLI approval database evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
