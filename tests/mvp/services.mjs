@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { localShortTitleAnswer } from '../../scripts/dev-local/model.mjs'
 import { answerModel } from './model.mjs'
 import { createLiteLlmRoutes } from '../fakes/litellm.mjs'
 import { answerDecision } from './decisions.mjs'
@@ -57,6 +58,7 @@ export async function startMvpServices(port = 3191, { routes } = {}) {
         stream.started++
         return { content: [{ type: 'text', text: stream.first }], next: stream.held.then(() => ({ content: [{ type: 'text', text: stream.last }] })) }
       }
+      if (scenario?.destinationMode === 'structured' && prompt.model === 'mikka-title') return localShortTitleAnswer(prompt)
       return answerModel(prompt, scenario, observe)
     },
     decision: input => answerDecision(input, observe),
@@ -99,6 +101,11 @@ export async function startMvpServices(port = 3191, { routes } = {}) {
         assert.match(input.marker, /^mvp-[a-f0-9-]{36}$/)
         assert.equal(typeof input.title, 'string')
         assert.ok(input.title.length < 180)
+        // dev:local (scripts/dev-local.mjs) runs a real agent, not the mock harness.
+        const harness = input.harness ?? 'mock'
+        assert.ok(harness === 'mock' || harness === 'any' || harness === 'synthetic-codex')
+        const destinationMode = input.destinationMode
+        assert.ok(destinationMode === undefined || (destinationMode === 'structured' && harness === 'synthetic-codex'))
         const githubAccountId = Number(input.githubAccountId ?? '456')
         assert.ok(Number.isSafeInteger(githubAccountId) && githubAccountId > 0)
         observations = []; errors = []; pullRequests = []
@@ -111,10 +118,7 @@ export async function startMvpServices(port = 3191, { routes } = {}) {
         await git(source, ['add', 'README.md','package.json'])
         await git(source, ['-c', 'user.name=Mikka CI', '-c', 'user.email=mikka-ci@example.com', 'commit', '-m', 'test: seed isolated origin'])
         await git(source, ['clone', '--bare', '--no-hardlinks', '.', barePath])
-        // dev:local (scripts/dev-local.mjs) runs a real agent, not the mock harness.
-        const harness = input.harness ?? 'mock'
-        assert.ok(harness === 'mock' || harness === 'any' || harness === 'synthetic-codex')
-        scenario = { marker: input.marker, title: input.title, repo: REPOSITORY, deviceId: null, barePath, githubAccountId, harness }
+        scenario = { marker: input.marker, title: input.title, repo: REPOSITORY, deviceId: null, barePath, githubAccountId, harness, destinationMode }
         return reply({ barePath, repo: REPOSITORY, baseBranch: 'trunk' })
       }
       if (url.pathname === '/scenario/device' && request.method === 'POST') {
