@@ -107,10 +107,11 @@ export const automationSeams:AutomationSeams={
     const {rowCount}=await workspacePool.query(`SELECT 1 FROM workspace_environments WHERE id=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL AND (scope='workspace' OR "ownerId"=$3)`,[environmentId,workspaceId,ownerId])
     return Boolean(rowCount)
   },
-  /** The thread is the creator's own root run in this workspace, on a task they can still see. */
+  /** The thread is the creator's own non-deleted root run in this workspace (standalone or on a visible task). */
   async thread(ownerId,workspaceId,threadId){
-    const {rows:[run]}=await pool.query<{issueId:string|null}>(`SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`,[threadId,ownerId,workspaceId])
-    return Boolean(run?.issueId&&await issueForUser(ownerId,run.issueId,false,undefined,{withoutBody:true}))
+    const {rows:[run]}=await pool.query<{issueId:string|null}>(`SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL`,[threadId,ownerId,workspaceId])
+    if(!run)return false
+    return run.issueId===null?true:Boolean(await issueForUser(ownerId,run.issueId,false,undefined,{withoutBody:true}))
   },
   async chat(ownerId,workspaceId){
     const {chatBotId}=await import('@/lib/coordinator/coordinator-bot')
@@ -145,16 +146,16 @@ function runSettings(run:DispatchRun|undefined):TaskRunSettings|undefined{
   const value:TaskRunSettings={...(run.environmentId?{environmentId:run.environmentId}:{}),...(run.model?{model:run.model}:{}),...(run.machineSize?{machineSize:run.machineSize}:{}),...(run.runs?.pin?{pin:true as const}:{})}
   return Object.keys(value).length?value:undefined
 }
-/** One run sent to an existing thread: its latest run continues it. A thread that is gone stops the automation. */
+/** One run sent to an existing thread (standalone or task-linked): its latest run continues it. A thread that is gone stops the automation. */
 async function continueThread(ownerId:string,workspaceId:string,threadId:string,text:string,occurrenceId:string){
   const [{sendThreadMessage},{ActionFailureError}]=await Promise.all([import('@/lib/thread-continue'),import('@/lib/action-error')])
-  const {rows:[row]}=await pool.query<{issueId:string;title:string;status:string;identifier:string|null}>(`SELECT i.id "issueId",i.title,i.status,r.identifier FROM agent_runs a
-    JOIN issues i ON i.id=a."issueId" LEFT JOIN task_creation_receipts r ON r."taskId"=i.id AND r."userId"=$2
-    WHERE a.id=$1 AND a."userId"=$2 AND a."workspaceId"=$3`,[threadId,ownerId,workspaceId])
-  if(!row)throw new ScheduleError('scheduleThreadUnavailable',403)
+  const {rows:[row]}=await pool.query<{id:string;issueId:string|null;title:string|null;status:string|null;identifier:string|null;runTitle:string|null;runStatus:string}>(`SELECT a.id,a."issueId",i.title,i.status,r.identifier,a.title "runTitle",a.status "runStatus" FROM agent_runs a
+    LEFT JOIN issues i ON i.id=a."issueId" LEFT JOIN task_creation_receipts r ON r."taskId"=i.id AND r."userId"=$2
+    WHERE a.id=$1 AND a."userId"=$2 AND a."workspaceId"=$3 AND a."deletedAt" IS NULL`,[threadId,ownerId,workspaceId])
+  if(!row||(row.issueId!==null&&row.title===null))throw new ScheduleError('scheduleThreadUnavailable',403)
   try{
     const sent=await sendThreadMessage(ownerId,threadId,text,'user',occurrenceId)
-    return {id:row.issueId,title:row.title,status:row.status,identifier:row.identifier,runId:sent.runId,continued:true as const}
+    return {id:row.issueId??row.id,title:row.title??row.runTitle??'',status:row.status??row.runStatus,identifier:row.identifier,runId:sent.runId,continued:true as const}
   }catch(error){
     if(error instanceof ActionFailureError&&['workspaceAccessDenied','issueNotFound','runNotFound'].includes(error.code))throw new ScheduleError('scheduleThreadUnavailable',403,{cause:error})
     throw error
