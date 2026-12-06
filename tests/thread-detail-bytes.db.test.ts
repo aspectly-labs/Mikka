@@ -33,7 +33,8 @@ async function measured<T>(work: () => Promise<T>) {
 test('an open thread\'s later reads leave its prompt and report in the database and show the same thread', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pool } = await import('../lib/db')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
-  const { getIssueThread, getOlderIssueThread, getIssueThreadContext } = await import('../app/actions/agents')
+  const { getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats } = await import('../app/actions/agents')
+  const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const { mergeThreadChunks } = await import('../lib/issue-run-conversation')
   const owner = `thread-detail-${randomUUID()}`
   const agent = randomUUID(), issue = randomUUID(), run = randomUUID()
@@ -87,7 +88,12 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       assert.equal(initial.messages.at(-1)?.id, messageId)
       assert.equal(initial.context, undefined)
       assert.deepEqual(initial.composerModel, first.value.context?.composerModel)
-      assert.ok((await as(() => getIssueThreadContext(issue, run))).used > 0)
+      const threadContext = await as(() => getIssueThreadContext(issue, run))
+      assert.ok(threadContext.used > 0)
+      assert.equal(desktopActionOutputSchemas['agents.getIssueThreadContext']!.safeParse(threadContext).success, true)
+      const threadContextStats = await as(() => getThreadContextStats({ issueId: issue, runId: run }))
+      assert.deepEqual(threadContextStats.usage, threadContext)
+      assert.equal(desktopActionOutputSchemas['agents.getThreadContextStats']!.safeParse(threadContextStats).success, true)
       assert.ok(initial.historyPage?.before)
       assert.ok(initial.historyPage.latest)
       const history = [initial.chunks]
@@ -118,6 +124,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('insert into "user"(id,name,email,"emailVerified","createdAt","updatedAt") values($1,$1,$2,true,now(),now())', [outsider, `${outsider}@example.invalid`])
         await seedFixtureWorkspace(pool, outsider)
         await assert.rejects(withActivitySession(outsider, () => getOlderIssueThread(null, run, initial.historyPage!.before!)) as Promise<unknown>, { code: 'runNotFound' })
+        await assert.rejects(withActivitySession(outsider, () => getThreadContextStats({ issueId: null, runId: run })) as Promise<unknown>, { code: 'runNotFound' })
       } finally {
         await pool.query('delete from mikka_workspace_members where "userId"=$1', [outsider])
         await pool.query('delete from mikka_workspaces where "userId"=$1', [outsider])
