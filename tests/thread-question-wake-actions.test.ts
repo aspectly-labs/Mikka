@@ -20,6 +20,7 @@ import { threadQuestionView } from '../lib/issue-threads'
 const OWNER = 'fixture-owner', ISSUE = '41500000-0000-4000-8000-000000000001'
 const ORIGIN = '41500000-0000-4000-8000-000000000002', CHILD = '41500000-0000-4000-8000-000000000003'
 const GENERATION = '41500000-0000-4000-8000-000000000004'
+const FOREIGN = '41500000-0000-4000-8000-000000000007'
 const WORKSPACE = '41500000-0000-4000-8000-000000000005'
 const REPOSITORY = '41500000-0000-4000-8000-000000000006'
 const dialect = new PgDialect()
@@ -29,12 +30,13 @@ let currentStatus = 'queued', selectedRun = CHILD, hostError: Error | null = nul
 let memberIds: string[] = [], factoryEnabled = true
 let questionState: 'resuming' | 'waiting' | null = 'resuming', wakeFailure: typeof failure | null = failure
 let gitHistoryFailure: Error | null = null
+let gitTurnDiffEnabled = false
 let selectedWorkspace: string | null = null
-const wakes: unknown[][] = [], reads: unknown[][] = [], ordinary: unknown[][] = []
+const wakes: unknown[][] = [], reads: unknown[][] = [], ordinary: unknown[][] = [], gitTurnDiffCalls: unknown[][] = []
 const revisionFailures: unknown[] = []
 afterEach(() => assert.deepEqual(revisionFailures.splice(0), [], 'Live revision SQL cannot fail silently in the wake fixture'))
 const pool = { query: async (statement?: string, values?: unknown[]) => {
-  if (!gitHistoryFailure) return { rows: [], rowCount: 0 }
+  if (!gitHistoryFailure && !gitTurnDiffEnabled) return { rows: [], rowCount: 0 }
   assert.equal(statement, 'SELECT "deviceRepoId" FROM agent_runs WHERE id=$1')
   assert.deepEqual(values, [CHILD])
   return { rows: [{ deviceRepoId: REPOSITORY }], rowCount: 1 }
@@ -69,7 +71,7 @@ before(async () => {
         const { prompt, report: _report, error: _error, ...row } = fixtureRun()
         return selection([{ ...row, name: prompt, summary: null }])
       }
-      if (gitHistoryFailure && 'userId' in fields && 'workspaceId' in fields) return selection([fixtureRun()])
+      if ((gitHistoryFailure || gitTurnDiffEnabled) && 'userId' in fields && 'workspaceId' in fields) return selection([fixtureRun()])
       return selection('id' in fields ? memberIds.map(id => ({ id })) : [])
     },
   } })
@@ -95,12 +97,12 @@ before(async () => {
     } }
   } }) }, workspacePool: pool })
   stub('../lib/workspace-access.ts', { loadWorkspaceContext: () => {
-    assert.ok(gitHistoryFailure || selectedWorkspace, 'workspace selection outside a scoped thread fixture')
+    assert.ok(gitHistoryFailure || gitTurnDiffEnabled || selectedWorkspace, 'workspace selection outside a scoped thread fixture')
     return { workspace: { id: selectedWorkspace ?? WORKSPACE } }
   } })
   stub('../lib/api-auth.ts', {
     getApiSession: () => {
-      assert.ok(gitHistoryFailure, 'API session outside the Git history fixture')
+      assert.ok(gitHistoryFailure || gitTurnDiffEnabled, 'API session outside the Git history fixture')
       return { user: { id: OWNER }, session: { id: 'fixture-human-session' } }
     },
   })
@@ -110,6 +112,11 @@ before(async () => {
     assert.equal(repo, REPOSITORY)
     assert.ok(gitHistoryFailure)
     throw gitHistoryFailure
+  } })
+  stub('../lib/coding-workspace/diff/service.ts', { diffPage: async (...args: unknown[]) => {
+    assert.ok(gitTurnDiffEnabled)
+    gitTurnDiffCalls.push(args)
+    return { ok: true, fixture: 'turn-diff' }
   } })
   stub('../lib/deployment-switches.ts', { deploymentSwitch: () => factoryEnabled })
   stub('../lib/issue-access.ts', { requireIssueAccessWithoutBody: async () => ({ issue: { id: ISSUE, userId: OWNER, workspaceId: WORKSPACE }, user: { id: viewer } }) })
@@ -144,7 +151,7 @@ before(async () => {
 beforeEach(() => {
   viewer = OWNER; requestHeaders = new Headers({ cookie: 'fixture-session' }); currentStatus = 'queued'; selectedRun = CHILD; hostError = null
   memberIds = []; factoryEnabled = true; questionState = 'resuming'; wakeFailure = failure
-  gitHistoryFailure = null; selectedWorkspace = null
+  gitHistoryFailure = null; gitTurnDiffEnabled = false; selectedWorkspace = null; gitTurnDiffCalls.length = 0
   wakes.length = reads.length = ordinary.length = 0
 })
 const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadMessage({ issueId: ISSUE, runId: CHILD,
@@ -160,6 +167,17 @@ test('thread Git history exposes only an older cursor conflict as a typed action
   const unexpected = new Error('fixture transport failure')
   gitHistoryFailure = unexpected
   await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD, { cursor: 'fixture-old-head:20' }), error => error === unexpected)
+})
+
+test('thread Git turn diff admits only attempts of the same chain before reading diff content', async () => {
+  gitTurnDiffEnabled = true
+  assert.deepEqual(await actions.getThreadGitTurnDiff(ISSUE, CHILD, { turnRunId: ORIGIN }), { ok: true, fixture: 'turn-diff' })
+  assert.equal(gitTurnDiffCalls.length, 1)
+  assert.equal(gitTurnDiffCalls[0]?.[2], ORIGIN)
+  assert.deepEqual(gitTurnDiffCalls[0]?.[4], { selection: { source: 'checkpoint' }, limit: undefined })
+  gitTurnDiffCalls.length = 0
+  assert.equal(await actions.getThreadGitTurnDiff(ISSUE, CHILD, { turnRunId: FOREIGN }), null)
+  assert.deepEqual(gitTurnDiffCalls, [])
 })
 
 test('browser and desktop RPC answer the scoped Git history conflict with 409 and its public code', async () => {
