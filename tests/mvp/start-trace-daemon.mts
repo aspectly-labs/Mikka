@@ -2,9 +2,9 @@
 // Only the app-server process is a labelled synthetic protocol peer.
 // No real provider generation or E2B runtime is claimed by this fixture.
 import { delimiter, dirname, join } from 'node:path'
-import { runCli } from '../../packages/daemon/src/cli'
-import { startDaemon, DAEMON_VERSION } from '../../packages/daemon/src/main'
-import { HttpServerLink } from '../../packages/daemon/src/server-link-http'
+import { runCli } from '@mikka/daemon/cli'
+import { startDaemon, DAEMON_VERSION } from '@mikka/daemon'
+import { HttpServerLink } from '@mikka/daemon/http-link'
 import { NoSandbox } from '../../packages/daemon/src/agents/sandbox'
 import { daemonTracer } from '../../packages/daemon/src/tracing'
 import { localGitOrigin } from '../../packages/daemon/src/agents/local-git-origin'
