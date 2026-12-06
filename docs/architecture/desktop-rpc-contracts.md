@@ -1,0 +1,26 @@
+# Desktop RPC output contracts
+
+`lib/desktop-rpc/output-schemas.ts` is the producer-owned freeze for actions that may become client contracts. Validation runs before wire encoding; it is a fail-closed drift detector, not a compatibility layer.
+
+## Additive and breaking changes
+
+- Producer schemas use strict objects so accidental implementation fields cannot leak onto the wire.
+- An intentional additive output field is backward compatible only when consumers ignore unknown fields. Ship it as an optional schema field, update the schema digest/version evidence in the same change, and do not make browser consumers strict-reject unknown additive fields.
+- Removing or renaming a field, changing its type or meaning, tightening a string/number range, or changing error-code semantics is breaking. It requires a new action name or an explicitly versioned payload plus a version-floor decision before rollout.
+- `workspace.switchWorkspace` errors carry both localized `error` text and stable machine `code`. Consumers must branch only on `code`; text is display copy. The frozen taxonomy is access denied, account-switch denial, validation failure, governance denial, and generic workspace-operation failure.
+
+## Payload bounds
+
+A frozen list or nested collection must either have a producer-enforced bound in the implementation or expose cursor pagination. Schema-only `.max()` values without implementation enforcement are invalid contracts. Until that evidence exists, a broad unbounded output is not implementation authorization for a browser SDK consumer.
+
+Current known gaps are the unbounded Project list and Artifact version history. Do not treat their present shapes as final consumer contracts until pagination, bounds, or a compatibility migration is implemented and tested.
+
+## Canonical discovery and batching
+
+Workspace discovery is currently the authenticated REST surface `GET /api/workspace/switcher`, not an RPC action. If it becomes part of the browser SDK or desktop RPC surface, its output schema must be frozen first.
+
+`desktop.readBatch` is client-visible transport infrastructure, not a domain read. Its outer item envelope is frozen. Each item result remains owned by the original action's output schema; consumers must not infer domain shape from the batch envelope itself.
+
+## Browser artifact ownership
+
+Server source files are not browser artifacts. A browser-safe SDK artifact must be generated or extracted with immutable source SHA, schema digest, provenance, license/SBOM evidence, and negative browser-bundle tests before MikkaUI implementation may consume it.
