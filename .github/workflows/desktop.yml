@@ -49,6 +49,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
       # A literal install step keeps this job auditable under the credential
       # boundary in tests/mvp/pinned-pnpm.test.mjs, which requires exactly one
       # `pnpm install --frozen-lockfile` carrying the read-only token. setup-node's
@@ -102,16 +111,88 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm store
+        id: pnpm-store-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Install dependencies
         env:
           FFMPEG_GITHUB_TOKEN: ${{ github.token }}
         run: pnpm install --frozen-lockfile
-      - name: Install Chromium system dependencies
-        timeout-minutes: 15
+      - name: Save pnpm store (main or merge group only)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && steps.pnpm-store-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Name the Linux desktop system dependency package cache
+        id: native-debs-key
+        run: echo "key=native-debs-v2-$ImageOS-$ImageVersion-${{ runner.arch }}-desktop-smoke-${{ hashFiles('pnpm-lock.yaml') }}" >> "$GITHUB_OUTPUT"
+      - name: Restore Linux desktop system dependency packages
+        id: native-debs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/native-debs
+          key: ${{ steps.native-debs-key.outputs.key }}
+      - name: Install Chromium and desktop X11 system dependencies
+        timeout-minutes: 8
         run: |
+          packages=(xvfb xdotool x11-utils imagemagick tesseract-ocr dbus-x11 gnome-keyring libsecret-1-0)
+          if compgen -G "$HOME/native-debs/*.deb" > /dev/null \
+            && sudo dpkg -i "$HOME"/native-debs/*.deb \
+            && command -v Xvfb xdotool xprop import tesseract dbus-run-session gnome-keyring-daemon > /dev/null \
+            && dpkg -s libsecret-1-0 > /dev/null 2>&1; then
+            echo "Installed desktop smoke system dependencies from cached packages"
+            exit 0
+          fi
+          echo "No usable cached packages; installing desktop smoke system dependencies from Ubuntu mirror"
           sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-          pnpm exec playwright install --with-deps chromium
-      - run: sudo apt-get install -y xvfb xdotool x11-utils imagemagick tesseract-ocr dbus-x11 gnome-keyring libsecret-1-0
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get clean
+          pnpm exec playwright install-deps chromium
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends -f "${packages[@]}"
+          command -v Xvfb xdotool xprop import tesseract dbus-run-session gnome-keyring-daemon > /dev/null
+          dpkg -s libsecret-1-0 > /dev/null 2>&1
+          rm -rf "$HOME/native-debs" && mkdir -p "$HOME/native-debs"
+          if compgen -G "/var/cache/apt/archives/*.deb" > /dev/null; then cp /var/cache/apt/archives/*.deb "$HOME/native-debs/"; fi
+      - name: Save Linux desktop system dependency packages (main or merge group only)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && steps.native-debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/native-debs
+          key: ${{ steps.native-debs-key.outputs.key }}
+      - name: Restore Playwright Chromium headless shell
+        id: playwright-shell
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Playwright Chromium headless shell
+        timeout-minutes: 5
+        run: |
+          if [ "${{ steps.playwright-shell.outputs.cache-hit }}" = "true" ] && compgen -G "$HOME/.cache/ms-playwright/chromium_headless_shell-*" > /dev/null; then
+            echo "Using cached Playwright Chromium headless shell"
+            exit 0
+          fi
+          pnpm exec playwright install --only-shell chromium
+      - name: Save Playwright Chromium headless shell (main or merge group only)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && steps.playwright-shell.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Restore pinned Electron binary archive
+        id: electron-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/electron
+          key: electron-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install the pinned Electron runtime and its Linux sandbox helper
         working-directory: apps/desktop
         env:
@@ -122,6 +203,12 @@ jobs:
           sudo chown root:root "$electron_sandbox"
           sudo chmod 4755 "$electron_sandbox"
           stat -c '%U:%G %a %n' "$electron_sandbox"
+      - name: Save pinned Electron binary archive (main or merge group only)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && steps.electron-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/electron
+          key: electron-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Generate ephemeral test-only auth secret
         run: |
           node --input-type=commonjs - <<'NODE'
@@ -140,13 +227,6 @@ jobs:
         run: pnpm build:app
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-      - name: Archive the compiled Linux backend
-        run: tar -czf /tmp/desktop-api-build.tar.gz .output
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: desktop-api-build-${{ github.sha }}
-          path: /tmp/desktop-api-build.tar.gz
-          retention-days: 2
       - name: Build the dev Electron shell
         run: pnpm --filter @mikka/desktop build
         env:
