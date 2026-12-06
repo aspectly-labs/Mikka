@@ -17,19 +17,19 @@ import { skillDescription, skillName } from './skill-metadata'
  *   `permissionMode`, or `askBeforeUse` fields exist on connections or skills.
  */
 
-export const SKILL_SCOPES = ['builtin', 'personal', 'workspace', 'environment'] as const
+const SKILL_SCOPES = ['builtin', 'personal', 'workspace', 'environment'] as const
 export type SkillScope = (typeof SKILL_SCOPES)[number]
 
-export const CONNECTION_SCOPES = ['personal', 'workspace'] as const
-export type ConnectionScope = (typeof CONNECTION_SCOPES)[number]
+const CONNECTION_SCOPES = ['personal', 'workspace'] as const
+type ConnectionScope = (typeof CONNECTION_SCOPES)[number]
 
-export const WORKSPACE_CONNECTION_MODES = ['shared', 'member'] as const
-export type WorkspaceConnectionMode = (typeof WORKSPACE_CONNECTION_MODES)[number]
+const WORKSPACE_CONNECTION_MODES = ['shared', 'member'] as const
+type WorkspaceConnectionMode = (typeof WORKSPACE_CONNECTION_MODES)[number]
 
-export const CONNECTION_KINDS = ['mcp', 'plugin_app'] as const
-export type ConnectionKind = (typeof CONNECTION_KINDS)[number]
+const CONNECTION_KINDS = ['mcp', 'plugin_app'] as const
+type ConnectionKind = (typeof CONNECTION_KINDS)[number]
 
-export const CONNECTION_LIST_GROUPS = ['workspace_shared', 'workspace_member', 'personal'] as const
+const CONNECTION_LIST_GROUPS = ['workspace_shared', 'workspace_member', 'personal'] as const
 export type ConnectionListGroup = (typeof CONNECTION_LIST_GROUPS)[number]
 
 export type McpContractErrorCode =
@@ -47,7 +47,7 @@ export class McpContractError extends Error {
   }
 }
 
-export const canonicalSkillEntrySchema = z.object({
+const canonicalSkillEntrySchema = z.object({
   id: z.string().min(1).max(128),
   slug: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),
   name: z.string().trim().min(1).max(120),
@@ -62,7 +62,7 @@ export type CanonicalSkillEntry = z.infer<typeof canonicalSkillEntrySchema>
 
 const connectionStatusSchema = z.enum(['connected', 'needs_connect', 'check_failed', 'disabled']) satisfies z.ZodType<McpConnectionStatus>
 
-export const personalConnectionContractSchema = z.object({
+const personalConnectionContractSchema = z.object({
   id: z.uuid(),
   kind: z.enum(CONNECTION_KINDS),
   scope: z.literal('personal'),
@@ -80,7 +80,7 @@ export const personalConnectionContractSchema = z.object({
 }).strict()
 export type PersonalConnectionContract = z.infer<typeof personalConnectionContractSchema>
 
-export const workspaceConnectionContractSchema = z.object({
+const workspaceConnectionContractSchema = z.object({
   id: z.uuid(),
   kind: z.enum(CONNECTION_KINDS),
   scope: z.literal('workspace'),
@@ -101,7 +101,7 @@ export const unifiedConnectionContractSchema = z.discriminatedUnion('scope', [
   personalConnectionContractSchema,
   workspaceConnectionContractSchema,
 ])
-export type UnifiedConnectionContract = z.infer<typeof unifiedConnectionContractSchema>
+type UnifiedConnectionContract = z.infer<typeof unifiedConnectionContractSchema>
 
 export interface CanonicalConnectionView {
   id: string
