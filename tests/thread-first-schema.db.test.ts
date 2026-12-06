@@ -233,7 +233,7 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
 
   // Chain 1: root -> retryOf -> continuesRunId -> questionContinuation.originRunId
   const rootId = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId, issueId })
-  await pool.query('UPDATE agent_runs SET title = $1 WHERE id = $2', ['Historical Chain', rootId])
+  await pool.query('UPDATE agent_runs SET title = $1, "titleSource" = $2 WHERE id = $3', ['Historical Chain', 'manual', rootId])
 
   const retryId = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId, issueId })
   await pool.query('UPDATE agent_runs SET "retryOf" = $1 WHERE id = $2', [rootId, retryId])
