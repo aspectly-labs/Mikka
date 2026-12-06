@@ -37,6 +37,8 @@ Workspace discovery is currently the authenticated REST surface `GET /api/worksp
 
 Server source files are not browser artifacts. A browser-safe SDK artifact must be generated or extracted with immutable source SHA, schema digest, provenance, license/SBOM evidence, and negative browser-bundle tests before MikkaUI implementation may consume it.
 
+`docs/architecture/desktop-rpc-contract.generated.json` is the deterministic JSON Schema (Draft 2020-12) manifest generated directly from `lib/desktop-rpc/output-schemas.ts` via Zod v4 `z.toJSONSchema()` (`pnpm generate:desktop-rpc-contract`). It encodes `$mikka` wire tags (`date`, `undefined`) to match `lib/desktop-rpc/wire.ts`, records `x-mikka-producer-refinements` digests for every `.refine()`/`.superRefine()` invariant so semantic predicate changes cannot drift silently, records per-action and aggregate SHA-256 `schemaDigest` values, and is drift-checked fail-closed by `pnpm check:desktop-rpc-contract` (also run in `pnpm test:desktop-rpc`). Use `--print-provenance` during release packaging to emit exact on-disk SHA-256 `sourceFiles` digests alongside `schemaDigest`.
+
 ## Environment output semantics
 
 Environment output schemas are output-only: they validate canonical wire values and must not trim, lowercase, default, or otherwise transform the producer result. Repository keys are already normalized lowercase `v2/...` keys; padded or uppercase values are contract violations, not input to normalize. Environment repository rows require explicit `clone`, `baseBranch`, and `primary` fields on the wire.

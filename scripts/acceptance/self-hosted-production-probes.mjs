@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { liveInvalidation, liveReadiness } from '@mikka/protocol/live'
-import { openDeviceGateway, DEVICE_GATEWAY_PING } from '../../packages/daemon/src/device-gateway.ts'
+import { openDeviceGateway, DEVICE_GATEWAY_PING } from '@mikka/daemon/device-gateway'
 
 export const CORE_RPC_ACTIONS = Object.freeze(['desktop.bootstrap', 'billing.getBilling'])
 const gateways = new Set(['wss://mikka-gateway.aspectlylabs.com', 'wss://mikka-device-gateway.orvilo-preview.workers.dev'])

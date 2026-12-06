@@ -18,7 +18,7 @@ import { rebindExecutionDevice } from '../execution-identity'
 import { authorizedAccessName } from '../subscription-access-snapshot'
 import { ensureBotRuntime } from './bot-runtime'
 import { bindBotSubscription } from './bot-subscription'
-import { ComputerBroker } from '../../packages/daemon/src/computer/broker.mjs'
+import { ComputerBroker } from '@mikka/daemon/computer-broker'
 import type * as provider from './e2b-provider'
 
 const databaseURL = process.env.COMPUTER_TEST_DATABASE_URL ?? process.env.E2E_DATABASE_URL
