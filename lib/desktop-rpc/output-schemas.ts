@@ -115,17 +115,23 @@ const sendIssueThreadReplyError = z.enum([
   'validationGeneric',
   'workspaceAccessDenied',
 ])
+const sendIssueThreadReplyBlocked = object({
+  command: z.string().min(1).max(160),
+  originalText: z.string().min(1).max(10_000),
+  validCommands: z.array(z.string().min(1).max(160)).max(500),
+  reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
+})
 const sendIssueThreadReplyOutput = z.union([
   object({
     sent: z.literal(true),
     runId: uuid,
     continued: z.boolean(),
-    blocked: object({
-      command: z.string().min(1).max(160),
-      originalText: z.string().min(1).max(10_000),
-      validCommands: z.array(z.string().min(1).max(160)).max(500),
-      reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
-    }).optional(),
+  }),
+  object({
+    sent: z.literal(true),
+    runId: uuid,
+    continued: z.literal(false),
+    blocked: sendIssueThreadReplyBlocked,
   }),
   object({
     error: sendIssueThreadReplyError,

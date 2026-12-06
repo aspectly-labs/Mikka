@@ -85,7 +85,7 @@ export const systemEventDataSchema = z.discriminatedUnion('kind', [
     kind: z.literal('command_blocked'),
     command: z.string().min(1).max(160),
     originalText: z.string().max(10_000),
-    validCommands: z.array(z.string().max(160)).max(100),
+    validCommands: z.array(z.string().max(160)).max(500),
     reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
   }),
   z.object({

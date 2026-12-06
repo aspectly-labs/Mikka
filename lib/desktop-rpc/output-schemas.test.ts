@@ -103,6 +103,11 @@ test('thread reply output schemas reject additive fields, malformed commands and
     continued: false,
     blocked: { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact'], reason: 'terminal_only', extra: true },
   }).success, false)
+  const blocked = { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact'], reason: 'terminal_only' }
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true, blocked }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 500 }, (_, index) => `c${index}`) } }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: false, blocked: { ...blocked, validCommands: Array.from({ length: 501 }, (_, index) => `c${index}`) } }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'unknownFailure' }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: { reason: 'x' } }).success, false)

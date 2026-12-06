@@ -278,6 +278,14 @@ describe('slash-commands protocol contract', () => {
         reason: 'dangerous_passthrough',
       }).success,
     ).toBe(true)
+    const blockedEvent = {
+      kind: 'command_blocked' as const,
+      command: 'login',
+      originalText: '/login',
+      reason: 'dangerous_passthrough' as const,
+    }
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: Array.from({ length: 500 }, (_, index) => `c${index}`) }).success).toBe(true)
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: Array.from({ length: 501 }, (_, index) => `c${index}`) }).success).toBe(false)
 
     expect(
       runCommandSchema.safeParse({
