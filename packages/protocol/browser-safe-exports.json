@@ -23,6 +23,7 @@
     "./collab",
     "./computer",
     "./coordinator",
+    "./credential-globs",
     "./cycles",
     "./estimates",
     "./export",

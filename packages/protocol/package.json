@@ -16,6 +16,7 @@
     "./coding-workspace-common": "./src/coding-workspace-common.ts",
     "./coding-workspace-review": "./src/coding-workspace-review.ts",
     "./coding-workspace-git": "./src/coding-workspace-git.ts",
+    "./credential-globs": "./src/credential-globs.ts",
     "./task-secrets": "./src/task-secrets.ts",
     "./task-env": "./src/task-env.ts",
     "./node-session-control-delivery": "./src/node-session-control-delivery.mjs",
