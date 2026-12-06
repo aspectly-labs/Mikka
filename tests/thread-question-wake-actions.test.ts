@@ -9,6 +9,7 @@ import { ActionFailureError } from '../lib/action-error'
 import { RpcConflictError } from '../lib/desktop-rpc/conflict'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
 import { desktopActionSchemas } from '../lib/desktop-rpc/schemas'
+import { desktopActionOutputSchemas } from '../lib/desktop-rpc/output-schemas'
 import { withDesktopSession } from '../lib/desktop-rpc/session'
 import { createBrowserRpc } from '../lib/browser-rpc/handler'
 import { FactoryError } from '../lib/factory/contract'
@@ -199,6 +200,7 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
   const action = 'agents.sendIssueThreadReply'
   const registry = { [action]: {
     args: desktopActionSchemas[action],
+    result: desktopActionOutputSchemas[action],
     invoke: ([input]: never[]) => actions.sendIssueThreadReply(input),
   } }
   const origin = 'https://app.example'

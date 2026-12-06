@@ -90,6 +90,47 @@ const createTaskOnlyOutput = z.union([
   actionFailureOutput,
 ])
 
+const sendIssueThreadReplyError = z.enum([
+  'agentRepoMissing',
+  'authRequired',
+  'executionAccountUnavailable',
+  'issueNotFound',
+  'messageRequired',
+  'planTaskRequired',
+  'referenceBroken',
+  'runInvalid',
+  'runNotActive',
+  'runNotFound',
+  'submissionConflict',
+  'threadCannotContinue',
+  'threadDeliveryUnavailable',
+  'threadModelUnavailable',
+  'threadPlanChanged',
+  'threadRecoveryUnavailable',
+  'threadReplaced',
+  'threadStopping',
+  'threadSubmissionOutcomeUnconfirmed',
+  'validationGeneric',
+  'workspaceAccessDenied',
+])
+const sendIssueThreadReplyOutput = z.union([
+  object({
+    sent: z.literal(true),
+    runId: uuid,
+    continued: z.boolean(),
+    blocked: object({
+      command: z.string().min(1).max(160),
+      originalText: z.string().min(1).max(10_000),
+      validCommands: z.array(z.string().min(1).max(160)).max(500),
+      reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
+    }).optional(),
+  }),
+  object({
+    error: sendIssueThreadReplyError,
+    params: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+  }),
+])
+
 const artifactKind = z.enum(['markdown', 'html'])
 const artifactSummary = object({
   id: uuid,
@@ -287,6 +328,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'environments.listEnvironments': environmentsOutput,
   'issues.createTaskOnly': createTaskOnlyOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
+  'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
   'artifacts.listRunArtifacts': z.array(artifactListItem).max(200),

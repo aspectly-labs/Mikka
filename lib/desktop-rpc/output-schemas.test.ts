@@ -79,6 +79,32 @@ test('create task output schemas reject additive fields and unknown error taxono
   assert.equal(schema('issues.createTaskOnly').safeParse({ error: 'teamIssueRetry', requestId: 'not-a-uuid' }).success, false)
 })
 
+test('thread reply output fixtures pass frozen success and typed refusal schemas', () => {
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({
+    sent: true,
+    runId: run,
+    continued: false,
+    blocked: { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact', 'review'], reason: 'terminal_only' },
+  }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', params: undefined }).success, true)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadSubmissionOutcomeUnconfirmed' }).success, true)
+})
+
+test('thread reply output schemas reject additive fields, malformed commands and unknown errors', () => {
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: run, continued: true, extra: true }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ sent: true, runId: 'not-a-uuid', continued: true }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({
+    sent: true,
+    runId: run,
+    continued: false,
+    blocked: { command: 'terminal', originalText: '/terminal uptime', validCommands: ['compact'], reason: 'terminal_only', extra: true },
+  }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'unknownFailure' }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
+  assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
+})
+
 test('vertical bootstrap, workspace, project and artifact output fixtures pass frozen schemas', () => {
   const user = { id: 'user_1', name: 'User', email: 'user@example.com', image: null, emailVerified: true }
   const bootstrap = {

@@ -23,6 +23,8 @@ Workspace discovery is currently the authenticated REST surface `GET /api/worksp
 
 `desktop.readBatch` is client-visible transport infrastructure, not a domain read. Its outer item envelope is frozen. Output items are positional: exactly one output item is returned for each validated input call, in the same order, with no dropping or reordering. Each item result remains owned by the original action's output schema; consumers must not infer domain shape from the batch envelope itself.
 
+`agents.sendIssueThreadReply` is a human composer admission/control output, not proof that an agent read or completed the message. A success is exactly `{sent: true, runId, continued}` plus optional `blocked` slash-command refusal details; `blocked` means no ordinary message was sent. Failures are typed `ActionFailure` values with a frozen machine `error` taxonomy and no localized text contract. `runId` identifies the accepted current or continuation run; consumers must not infer durable execution, delivery, or task completion from `sent` alone. The separate workspace git/diff actions remain internal desktop surfaces until an explicit browser-SDK-vs-internal classification and generated artifact boundary are accepted.
+
 ## Browser artifact ownership
 
 Server source files are not browser artifacts. A browser-safe SDK artifact must be generated or extracted with immutable source SHA, schema digest, provenance, license/SBOM evidence, and negative browser-bundle tests before MikkaUI implementation may consume it.
