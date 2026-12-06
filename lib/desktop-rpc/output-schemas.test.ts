@@ -139,6 +139,7 @@ test('thread commands output schema rejects additive malformed or legacy catalog
     { ...valid, extra: true },
     { ...valid, harness: 'eve' },
     { ...valid, commands: [{ ...command, extra: true }] },
+    { ...valid, commands: [{ ...command, input: { hint: 'x', extra: true } }] },
     { ...valid, commands: [{ ...command, name: '' }] },
     { ...valid, commands: [{ ...command, description: undefined }] },
     { ...valid, commands: [{ ...command, _meta: { ...command._meta, source: 'unknown' } }] },
