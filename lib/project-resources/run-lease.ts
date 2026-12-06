@@ -30,7 +30,7 @@ export async function withRunProjectExecution<T>(input: ProjectExecutionInput, f
   // Run.baseBranch. The resource snapshot still names the Project checkout
   // target; current Project bindings may override and revoke that target.
   return withProjectExecution({ ...input, botId: frozen?.environment ? input.botId : undefined, baseBranch: frozen ? frozen.baseBranch : input.baseBranch,
-    ...(frozen?.environment?.id ? { environmentId: frozen.environment.id, preserveChosen: Boolean(frozen.environment.chosen) } : {}) }, async admitted => {
+    ...(frozen ? { environmentId: frozen.environment?.id ?? null, preserveChosen: Boolean(frozen.environment?.chosen) } : {}) }, async admitted => {
     assertRunProjectExecution(input, frozen, admitted)
     return operation()
   })

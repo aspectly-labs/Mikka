@@ -653,6 +653,8 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
   if (claudeGoal && (previous.cloud || !run.deviceId || runModel.subscriptionBindingId))
     throw new ActionFailureError('threadCannotContinue')
   const turnSettings = request && !systemEventId && !codexGoal && !claudeGoal && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
+  const forkEnvironment = fork && run.agentDefinition?.projectExecution
+    ? { pinnedEnvironmentId: run.agentDefinition.projectExecution.environment?.id ?? null } : {}
   if (previous.cloud) {
     if (previous.harness !== 'codex' && previous.harness !== 'claude_code') throw new ActionFailureError('threadCannotContinue')
     // The last run's repository belongs to its dedicated task machine. The
@@ -664,14 +666,21 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
       // A person's continuation in an open thread is an app entry.
       origin: 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
-      ...runModel, ...(fork ? {} : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
+      ...runModel, ...(fork ? forkEnvironment : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
+  // Non-destructive local Fork (#4073): admit directly via queueRun so any live
+  // Factory task on the same issueId is never cancelled or stopped.
+  if (fork) {
+    const { queueRun } = await import('@/lib/agent-runs')
+    return queueRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
+      requestKey: `fork:${run.id}:${fork}`, ...readOnly }, run.botId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+  }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
   return queueTaskRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...(control ? { followUpControl: control } : {}), ...runModel, ...turnSettings,
     ...(codexGoal ? { codexGoal } : {}),
     ...((codexGoal || claudeGoal) && run.deviceId ? { pinnedDeviceId: run.deviceId } : {}),
-    ...(fork ? { requestKey: `fork:${run.id}:${fork}` } : { threadRunId: run.id }), ...(eventId ? { requestKey: `thread:${run.id}:${eventId}` } : {}), ...readOnly }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+    threadRunId: run.id, ...(eventId ? { requestKey: `thread:${run.id}:${eventId}` } : {}), ...readOnly }, request ? request.botId : run.botId, undefined, request?.sourceEventId, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
 }
 
 /**
@@ -704,11 +713,12 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
     [queued.runId, userId, parsed.data.runId])
   // The instruction is already in the run's brief; this row shows it in the new thread as the person's message, as a
-  // continuation shows its words, and is never delivered again (skip duplicate on idempotent requestId replay).
-  const replayed = 'replayed' in queued && queued.replayed === true
-  if (!replayed) {
-    await db.insert(runMessages).values({ id: crypto.randomUUID(), runId: queued.runId, userId, text: parsed.data.text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() })
-  }
+  // continuation shows its words, and is never delivered again. Derive a deterministic ID from requestId so replays
+  // are idempotent and never insert duplicate instruction messages.
+  const { createHash } = await import('node:crypto')
+  const digest = createHash('sha256').update(`fork-message:${queued.runId}:${parsed.data.requestId}`).digest('hex')
+  const messageId = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
+  await db.insert(runMessages).values({ id: messageId, runId: queued.runId, userId, text: parsed.data.text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() }).onConflictDoNothing({ target: runMessages.id })
   await runChanged(db, queued.runId)
   await (await import('@/lib/live/lists')).runListChanged(db, queued.runId)
   return { runId: queued.runId, threadId: queued.runId, replacedThreadId: null }

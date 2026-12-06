@@ -55,6 +55,8 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
   threadRunId?: string
   /** Host provider recovery retains resource configuration without inheriting a native session or Profile. */
   refreshTaskEnvironment?: true
+  /** Explicit Environment pin inherited by a non-destructive Fork (`null` pins no Environment). */
+  pinnedEnvironmentId?: string | null
   frozenSourceRunId?: string
   idempotencyKey?: string; execution?: AgentExecution
   /** A quota continuation's key (lib/run-quota.ts): frozen as given instead of choosing the credential. */
@@ -97,29 +99,43 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
         CASE WHEN source.id IS NULL OR ($7::boolean AND source."agentDefinition"#>>'{projectExecution,environment,chosen}' IS DISTINCT FROM 'true') THEN repo."baseBranch"
           WHEN source."agentDefinition"->'projectExecution' IS NOT NULL THEN source."agentDefinition"->'projectExecution'->>'baseBranch'
           ELSE source."baseBranch" END AS "baseBranch",
-        source."agentDefinition"#>>'{projectExecution,environment,id}' AS "sourceEnvironmentId",
-        source."agentDefinition"->'projectExecution' IS NOT NULL AS "sourceHasExecution",
-        source."agentDefinition"#>>'{projectExecution,environment,chosen}'='true' AS "sourceEnvironmentChosen"
+        CASE WHEN source."agentDefinition"#>>'{projectExecution,environment,chosen}'='true' THEN source."agentDefinition"#>>'{projectExecution,environment,id}' END AS "chosenEnvironmentId"
       FROM device_repos repo JOIN agents a ON a.id=$2 AND a."userId"=$3
       JOIN issues i ON i.id=$4 AND i."workspaceId"=$5 AND i."ownershipState"='bound'
       LEFT JOIN agent_runs source ON source.id=$6 AND source."userId"=$3 AND source."issueId"=i.id AND source."workspaceId"=i."workspaceId"
       WHERE repo.id=$1 AND repo."userId"=$3`, [input.deviceRepoId, input.agentId, actor.userId, input.issueId, actor.workspaceId, input.frozenSourceRunId ?? input.threadRunId ?? null, input.refreshTaskEnvironment === true])
     if (!target) throw new ComputerError(409, 'Bot computer task is unavailable')
-    const [{ withProjectExecution }, { resolveContinuationEnvironment }] = await Promise.all([
-      import('@/lib/project-resources/store'),
-      import('@/lib/project-resources/task-environment'),
-    ])
+    const { withProjectExecution } = await import('@/lib/project-resources/store')
     const sourceRunId = input.frozenSourceRunId ?? input.threadRunId
-    // An Environment the request chose for a new thread; a continuation stays pinned to its thread's immutable Environment.
-    const continuation = sourceRunId ? resolveContinuationEnvironment({
-      sourceEnvironmentId: target.sourceEnvironmentId ?? null,
-      sourceHasExecution: Boolean(target.sourceHasExecution),
-      sourceEnvironmentChosen: Boolean(target.sourceEnvironmentChosen),
-      refreshTaskEnvironment: input.refreshTaskEnvironment === true,
-    }) : null
-    const environmentId = sourceRunId ? continuation?.pinnedEnvironmentId
-      : (await requestedRunSettings(existing ?? pool, actor.userId, input.sourceEventId)).environmentId
-    return withProjectExecution({ userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness, ...(environmentId ? { environmentId, ...(sourceRunId ? { preserveChosen: Boolean(target.sourceEnvironmentChosen) } : {}) } : {}) },
+    let environmentId: string | null | undefined
+    let preserveChosen: boolean | undefined
+    if (sourceRunId) {
+      const [{ resolveContinuationEnvironment }, { and, eq }, { db, withDatabaseClient }, { agentRuns }] = await Promise.all([
+        import('@/lib/project-resources/continuation-environment'),
+        import('drizzle-orm'),
+        import('@/lib/db'),
+        import('@/lib/db/schema'),
+      ])
+      const readSource = () => db.select({ definition: agentRuns.agentDefinition }).from(agentRuns)
+        .where(and(eq(agentRuns.id, sourceRunId), eq(agentRuns.userId, actor.userId), eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId)))
+        .limit(1)
+      const [sourceRow] = await (existing ? withDatabaseClient(existing, readSource) : readSource())
+      const sourceExec = sourceRow?.definition?.projectExecution
+      const resolved = resolveContinuationEnvironment({
+        sourceEnvironmentId: sourceExec?.environment?.id ?? null,
+        sourceHasExecution: Boolean(sourceExec),
+        sourceEnvironmentChosen: Boolean(sourceExec?.environment?.chosen),
+        refreshTaskEnvironment: input.refreshTaskEnvironment === true,
+      })
+      environmentId = resolved.pinnedEnvironmentId
+      preserveChosen = Boolean(sourceExec?.environment?.chosen)
+    } else if (input.pinnedEnvironmentId !== undefined) {
+      environmentId = input.pinnedEnvironmentId
+      preserveChosen = false
+    } else {
+      environmentId = (await requestedRunSettings(existing ?? pool, actor.userId, input.sourceEventId)).environmentId
+    }
+    return withProjectExecution({ userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
       snapshot => queueCloudRun(pool, actor, input, existing, factoryContext, snapshot), Boolean(existing))
   }
   requireProjectResourceLease(actor.userId, actor.workspaceId)
@@ -180,7 +196,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     const sourceId = input.frozenSourceRunId ?? input.threadRunId
     const prior = sourceId ? (await client.query('select "agentDefinition","baseBranch" from agent_runs where id=$1 and "userId"=$2 and "workspaceId"=$3 and "issueId"=$4 FOR SHARE', [sourceId, actor.userId, actor.workspaceId, input.issueId])).rows[0] : undefined
     if (sourceId && !prior) throw new ComputerError(409, 'Original task execution is unavailable')
-    const { resolveContinuationEnvironment } = await import('@/lib/project-resources/task-environment')
+    const { resolveContinuationEnvironment } = await import('@/lib/project-resources/continuation-environment')
     const retainSource = prior ? resolveContinuationEnvironment({
       sourceEnvironmentId: prior.agentDefinition?.projectExecution?.environment?.id ?? null,
       sourceHasExecution: Boolean(prior.agentDefinition?.projectExecution),

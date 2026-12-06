@@ -1485,6 +1485,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { rows: [sourceState] } = await pool.query('SELECT status,"stopRequestedAt","threadReplacedBy" FROM agent_runs WHERE id=$1', [source.runId])
     assert.deepEqual([sourceState.status, sourceState.stopRequestedAt, sourceState.threadReplacedBy], ['running', null, null], 'source thread remains running and unreplaced after fork')
     assert.equal((await readRunChain(pool, owner.id, fork.runId))?.rootRunId, fork.runId)
+    // Replaying the exact same requestId is idempotent and inserts only one owner instruction row.
+    const replayed = await forkThread(owner.id, owner.ws.id, input)
+    assert.equal(replayed.runId, fork.runId)
+    const { rows: afterReplay } = await pool.query('SELECT text,origin FROM run_messages WHERE "runId"=$1', [fork.runId])
+    assert.equal(afterReplay.length, 1, 'requestId replay must not duplicate the fork instruction message')
     // Source thread stays alive: sending to it or forking again with a new requestId succeeds.
     const sentToSource = await sendThreadMessage(owner.id, source.runId, 'Keep going on the original thread.')
     assert.equal(sentToSource.runId, source.runId)

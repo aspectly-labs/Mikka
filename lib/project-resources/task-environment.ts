@@ -22,31 +22,7 @@ export type TaskEnvironmentView = {
   environment: { id: string; name: string; scope: EnvironmentScope; mine: boolean } | null
 }
 
-/**
- * Resolves the Environment binding for a continuation run of an existing Thread
- * (ADR 2026-12-06-1325). Once a Thread is admitted, its Environment ID is
- * immutable: changing a Task's recommended Environment via `setTaskEnvironment`
- * never redirects or mutates an existing Thread. `refreshTaskEnvironment` may
- * only pick up newer in-place revisions of the Thread's already-bound
- * Environment.
- */
-export function resolveContinuationEnvironment(input: {
-  sourceEnvironmentId: string | null
-  sourceHasExecution: boolean
-  sourceEnvironmentChosen: boolean
-  refreshTaskEnvironment: boolean
-}): { pinnedEnvironmentId: string | undefined; retainSourceSnapshot: boolean } {
-  if (!input.sourceHasExecution) {
-    return { pinnedEnvironmentId: undefined, retainSourceSnapshot: !input.refreshTaskEnvironment }
-  }
-  if (input.sourceEnvironmentId === null) {
-    return { pinnedEnvironmentId: undefined, retainSourceSnapshot: true }
-  }
-  return {
-    pinnedEnvironmentId: input.sourceEnvironmentId,
-    retainSourceSnapshot: !input.refreshTaskEnvironment || input.sourceEnvironmentChosen,
-  }
-}
+export { resolveContinuationEnvironment } from './continuation-environment'
 
 /**
  * Set or clear a task's recommended 「环境」 (ADR 2026-12-06-1325). Steering the
