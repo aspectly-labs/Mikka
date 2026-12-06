@@ -229,7 +229,9 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
       (await readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal },
         client => client.query<T>(text, values),
         markMetadataCleanupUnconfirmed)).rows
-    const authorization = await startExportAuthorization(scope, database, options.assertCurrent, { read: readRows })
+    const readSnapshot = <T>(read: (client: Parameters<Parameters<typeof readBoundedPostgres>[2]>[0]) => Promise<T>): Promise<T> =>
+      readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal }, read, markMetadataCleanupUnconfirmed, { isolation: 'repeatable read' })
+    const authorization = await startExportAuthorization(scope, database, options.assertCurrent, { read: readRows, readSnapshot })
     const checkpoint = async () => { await authorization.checkpoint(); signal.throwIfAborted() }
     await checkpoint()
     const rows = (text: string, values: unknown[]) => readRows<Row>(text, values)

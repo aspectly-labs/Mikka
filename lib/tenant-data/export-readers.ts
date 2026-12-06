@@ -92,7 +92,10 @@ export async function startExportAuthorization(
   scope: TenantScope,
   database: Pool,
   assertCurrent: () => Promise<void>,
-  options?: { read?: ExportAuthorization['read'] },
+  options?: {
+    read?: ExportAuthorization['read']
+    readSnapshot?: <T>(read: (client: PoolClient) => Promise<T>) => Promise<T>
+  },
 ): Promise<ExportAuthorization> {
   const read = options?.read
   await assertCurrent()
@@ -101,21 +104,29 @@ export async function startExportAuthorization(
   // database facts that define the export-start boundary (epoch and grant
   // expiry) then come from one repeatable-read snapshot, so a revocation cannot
   // be observed between independent pool statements.
-  let epochs: Map<string, number>
-  let nextGrantExpiry: Date | null
-  const client = await database.connect()
-  try {
-    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+  const loadSnapshot = async (client: PoolClient) => {
     const { rows: [clock] } = await client.query<{ startedAt: Date }>('SELECT transaction_timestamp() AS "startedAt"')
     const startedAt = clock?.startedAt ?? new Date()
-    epochs = await readEpochs(client, tenants)
-    nextGrantExpiry = await readNextGrantExpiry(client, scope, tenants, startedAt)
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
+    const snapshotEpochs = await readEpochs(client, tenants)
+    const snapshotNextGrantExpiry = await readNextGrantExpiry(client, scope, tenants, startedAt)
+    return { epochs: snapshotEpochs, nextGrantExpiry: snapshotNextGrantExpiry }
+  }
+  let epochs: Map<string, number>
+  let nextGrantExpiry: Date | null
+  if (options?.readSnapshot) {
+    ;({ epochs, nextGrantExpiry } = await options.readSnapshot(loadSnapshot))
+  } else {
+    const client = await database.connect()
+    try {
+      await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      ;({ epochs, nextGrantExpiry } = await loadSnapshot(client))
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw error
+    } finally {
+      client.release()
+    }
   }
 
   async function checkpoint(): Promise<void> {

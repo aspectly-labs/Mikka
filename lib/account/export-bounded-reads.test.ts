@@ -14,11 +14,22 @@ const FILE_BODY = Buffer.from('# bounded export artifact\n', 'utf8')
 const FILE_SHA256 = createHash('sha256').update(FILE_BODY).digest('hex')
 
 const boundedSql: string[] = []
+const boundedIsolations: Array<string | undefined> = []
 const workspaceSql: string[] = []
+let epochReadCount = 0
 let onBoundedQuery: ((text: string, signal: AbortSignal, onUnconfirmed?: () => void) => Promise<void> | void) | undefined
 
 function fixtureRows(text: string): Row[] {
   const normalized = text.replace(/\s+/g, ' ').trim().toLowerCase()
+  if (normalized.includes('transaction_timestamp')) return [{ startedAt: new Date('2026-12-01T00:00:00.000Z') }]
+  if (normalized.includes('from resource_access_grants')) return [{ expiresAt: null }]
+  if (normalized.includes('from resource_access_workspace_epochs')) {
+    epochReadCount++
+    return [{ workspaceId: TENANT_ID, epoch: epochReadCount >= 2 ? '2' : '1' }]
+  }
+  if (normalized.includes('from resource_access_events')) {
+    return [{ action: 'update', detail: { previousVisibility: 'private', visibility: 'shared' } }]
+  }
   if (normalized.includes('from "user"')) {
     return [{ id: USER_ID, name: 'Ada', email: 'ada@example.invalid', emailVerified: true, image: null, createdAt: '2026-12-01T00:00:00.000Z' }]
   }
@@ -44,26 +55,14 @@ function fixtureRows(text: string): Row[] {
       version: 1, size: FILE_BODY.length, sha256: FILE_SHA256, tenant: TENANT_ID,
     }]
   }
-  if (normalized.includes('from resource_access_workspace_epochs')) {
-    return [{ workspaceId: TENANT_ID, epoch: '1' }]
-  }
   return []
 }
 
 function createFakeDatabase(): Pool {
-  const snapshotClient = {
-    async query(text: string) {
-      const normalized = text.replace(/\s+/g, ' ').trim().toLowerCase()
-      if (normalized.startsWith('begin') || normalized === 'commit' || normalized === 'rollback') return { rows: [], rowCount: 0 }
-      if (normalized.includes('transaction_timestamp')) return { rows: [{ startedAt: new Date('2026-12-01T00:00:00.000Z') }], rowCount: 1 }
-      if (normalized.includes('resource_access_workspace_epochs')) return { rows: [{ workspaceId: TENANT_ID, epoch: '1' }], rowCount: 1 }
-      if (normalized.includes('resource_access_grants')) return { rows: [{ expiresAt: null }], rowCount: 1 }
-      throw new Error(`Unexpected repeatable-read snapshot query: ${text}`)
-    },
-    release() {},
-  }
   return {
-    async connect() { return snapshotClient as unknown as PoolClient },
+    async connect() {
+      throw new Error('Unbounded database.connect() must not be called during streamAccountExport')
+    },
     async query(text: string) {
       throw new Error(`Unbounded database.query() must not be called during streamAccountExport: ${text}`)
     },
@@ -92,7 +91,9 @@ before(async () => {
         budget: { deadline: number; signal: AbortSignal },
         read: (client: PoolClient) => Promise<T>,
         onUnconfirmedCleanup?: () => void,
+        options?: { isolation?: 'repeatable read' },
       ): Promise<T> => {
+        boundedIsolations.push(options?.isolation)
         const client = {
           async query(text: string) {
             boundedSql.push(text)
@@ -127,13 +128,15 @@ before(async () => {
 
 beforeEach(() => {
   boundedSql.length = 0
+  boundedIsolations.length = 0
   workspaceSql.length = 0
+  epochReadCount = 0
   onBoundedQuery = undefined
 })
 
-const scope = { userId: USER_ID, purpose: 'account-export' } as Parameters<typeof streamAccountExport>[0]
+const scope = { userId: USER_ID, purpose: 'account-export' } as unknown as Parameters<typeof streamAccountExport>[0]
 
-test('streamAccountExport routes every APP metadata, tenant, checkpoint, and file-state read through readBoundedPostgres', async () => {
+test('streamAccountExport routes startup snapshot, APP metadata, tenant, checkpoint, and file-state reads through readBoundedPostgres', async () => {
   let released = 0
   const stream = streamAccountExport(scope, new Date('2026-12-01T12:00:00.000Z'), {
     database: createFakeDatabase(),
@@ -166,9 +169,14 @@ test('streamAccountExport routes every APP metadata, tenant, checkpoint, and fil
   assert.equal(payload.fileManifest.exported, 1)
   assert.equal(released, 1)
   assert.equal(workspaceSql.length, 1)
+  assert.equal(boundedIsolations[0], 'repeatable read')
 
   const allBounded = boundedSql.join('\n').toLowerCase()
   for (const table of [
+    'transaction_timestamp',
+    'from resource_access_grants',
+    'from resource_access_workspace_epochs',
+    'from resource_access_events',
     'from "user"',
     'from account',
     'from user_preferences',
@@ -192,7 +200,6 @@ test('streamAccountExport routes every APP metadata, tenant, checkpoint, and fil
     'from run_captures c',
     'from run_checkpoints c',
     'from chat_attachments f',
-    'from resource_access_workspace_epochs',
   ]) {
     assert.ok(allBounded.includes(table), `expected ${table} query to run through readBoundedPostgres`)
   }
