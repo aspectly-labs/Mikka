@@ -11,12 +11,15 @@ test('desktop.yml caches pnpm store, native debs, Playwright headless shell and 
   const workflow = parseWorkflow('desktop.yml')
 
   assert.ok(!source.includes('desktop-api-build'), 'orphaned desktop-api-build archive must stay removed')
-  assert.ok(!source.includes('cache: pnpm'), 'desktop.yml must not upload per-PR setup-node pnpm caches')
 
   const checksSteps = workflow.jobs.checks.steps
   assert.ok(checksSteps.some(s => s.uses?.startsWith('actions/cache/restore@') && s.with?.key?.startsWith('pnpm-store-v1-')))
 
   const smokeSteps = workflow.jobs.smoke.steps
+  assert.ok(
+    [...checksSteps, ...smokeSteps].every(s => s.with?.cache !== 'pnpm'),
+    'desktop.yml must not upload per-PR setup-node pnpm caches',
+  )
   for (const prefix of ['pnpm-store-v1-', 'playwright-shell-v1-', 'electron-v1-']) {
     assert.ok(
       smokeSteps.some(s => s.uses?.startsWith('actions/cache/restore@') && s.with?.key?.startsWith(prefix)),
@@ -83,8 +86,13 @@ test('candidate-checks pnpm sub-workflows reuse ./.github/actions/pnpm-install i
     'unattended-sandbox.yml',
   ]) {
     const source = readWorkflow(file)
+    const workflow = parseWorkflow(file)
     assert.ok(source.includes('uses: ./.github/actions/pnpm-install'), `${file} must reuse ./.github/actions/pnpm-install`)
-    assert.ok(!source.includes('cache: pnpm'), `${file} must not upload per-PR setup-node pnpm caches`)
+    const allSteps = Object.values(workflow.jobs ?? {}).flatMap(job => job.steps ?? [])
+    assert.ok(
+      allSteps.every(s => s.with?.cache !== 'pnpm'),
+      `${file} must not upload per-PR setup-node pnpm caches`,
+    )
   }
   const candidate = parseWorkflow('ci-merge-candidate.yml')
   assert.equal(candidate.env?.SEGMENT_DOWNLOAD_TIMEOUT_MINS, '2')
