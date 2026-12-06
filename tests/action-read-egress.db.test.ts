@@ -521,6 +521,9 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [first, second])
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [second, first])
       await assert.rejects(withActivitySession(owner, () => getThreadChanges(null, first), personalWorkspace), /runChainDepthExceeded/)
+      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [first, deviceRepo])
+      const cyclicGitTurn = await measured(() => assert.rejects(withActivitySession(owner, () => getThreadGitTurnDiff(null, first, { turnRunId: second }), personalWorkspace), /runChainDepthExceeded/))
+      assert.ok(cyclicGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a cyclic chain never reaches workspace diff or checkpoint content')
     })
     await t.test('suspension and removal are read afresh, including Bot threads without an issue', async () => {
       for (const status of ['suspended', 'removed']) {
