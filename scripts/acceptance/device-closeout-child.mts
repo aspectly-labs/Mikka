@@ -1,4 +1,4 @@
-import { registrationLogin } from '../../packages/daemon/src/login'
+import { registrationLogin } from '@mikka/daemon/login'
 import { runCli } from '@mikka/daemon/cli'
 import { startDaemon } from '@mikka/daemon'
 import { HttpServerLink } from '@mikka/daemon/http-link'
