@@ -3,7 +3,7 @@ import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-arti
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
-import { MACHINE_SIZES, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
+import { MACHINE_SIZES, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
 import type { DesktopActionName } from './schemas'
@@ -386,7 +386,13 @@ const e2bComputeSpecOutput = object({
   size: z.enum(E2B_MACHINE_SIZES),
   cpuCount: z.number().int().min(1).max(128),
   memoryMB: z.number().int().min(256).max(1_048_576),
+  // Historical lease facts: version/price may remain from an earlier rate card,
+  // but provider size and observed hardware geometry are one catalogue fact.
   hourlyMicroUsd: z.number().int().nonnegative().max(1_000_000_000),
+}).superRefine((compute, context) => {
+  const geometry = machineSkuGeometry({ provider: 'e2b', size: compute.size })
+  if (compute.cpuCount !== geometry.vcpu || compute.memoryMB !== geometry.ramGib * 1024)
+    context.addIssue({ code: 'custom', path: ['cpuCount'], message: 'e2b machine size/hardware mismatch' })
 })
 const threadMachineOutput = object({
   kind: z.enum(['cloud', 'laptop', 'server']),
