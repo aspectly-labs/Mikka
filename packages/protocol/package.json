@@ -17,6 +17,7 @@
     "./coding-workspace-review": "./src/coding-workspace-review.ts",
     "./coding-workspace-git": "./src/coding-workspace-git.ts",
     "./task-secrets": "./src/task-secrets.ts",
+    "./task-env": "./src/task-env.ts",
     "./task-workspace-storage": "./src/task-workspace-storage.mjs",
     "./claude-startup": "./src/claude-startup.ts",
     "./chat-attachments": "./src/chat-attachments.ts",

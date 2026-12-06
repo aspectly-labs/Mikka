@@ -1,4 +1,4 @@
-import { withTaskEnv } from './task-env'
+import { withTaskEnv } from '@mikka/protocol/task-env'
 // One `git worktree` per run under the daemon's data dir (R4, R11, R12).
 // Local callers pass daemon-owned clone caches, never user checkouts.
 import {

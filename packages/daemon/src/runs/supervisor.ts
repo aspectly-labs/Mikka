@@ -38,7 +38,7 @@ import { DAEMON_VERSION } from "../paths"
 import { quotaStopApplies } from "./quota-exhausted"
 import { runApps, runMcp } from '../agents/run-apps'
 import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bridge'
-import { taskExecutionEnv } from '../task-env'
+import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { fixedCheckSnapshot } from "./check"
