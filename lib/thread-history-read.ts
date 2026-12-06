@@ -2,10 +2,28 @@ import 'server-only'
 import { pool } from '@/lib/db'
 import { chainChunks } from './issue-run-conversation'
 import { THREAD_HISTORY_PAGE_SIZE, type ThreadHistoryInput, type ThreadHistoryPosition } from './thread-history'
+import {
+  canAppendHistoryWindow,
+  resolveThreadHistoryRunScope,
+  type ResolvedThreadHistoryScope,
+  type ThreadHistoryScopeInput,
+} from './thread-history-strategy'
+
+export type { ResolvedThreadHistoryScope, ThreadHistoryScopeInput } from './thread-history-strategy'
+export {
+  LEGACY_RUN_CHAIN_COMPAT_META,
+  planThreadHistoryRead,
+  resolveThreadHistoryRunScope,
+} from './thread-history-strategy'
 
 type Row = ThreadHistoryPosition & { createdAt: Date; chunk: Record<string, unknown> | null }
 
+function emptyHistoryPage() {
+  return { more: false, earliest: null, latest: null, chunks: [] as ReturnType<typeof chainChunks>, messageIds: [] as string[] }
+}
+
 export async function readThreadHistory(runIds: string[], direction: 'latest' | 'before' | 'after', cursor?: ThreadHistoryPosition) {
+  if (runIds.length === 0) return emptyHistoryPage()
   const order = direction === 'after' ? 'ASC' : 'DESC'
   const compare = direction === 'latest' ? '' : direction === 'before' ? '<' : '>'
   const boundary = compare ? `AND ("createdAt", lane, "runId", seq, id) ${compare} ($3::timestamptz,$4::integer,$5::uuid,$6::integer,$7::uuid)` : ''
@@ -37,6 +55,7 @@ export async function readThreadHistory(runIds: string[], direction: 'latest' | 
 }
 
 async function historyCount(runIds: string[]): Promise<number> {
+  if (runIds.length === 0) return 0
   const { rows: [row] } = await pool.query<{ count: number }>(`
     SELECT ((SELECT count(*) FROM run_chunks WHERE "runId" = ANY($1::uuid[]))
       + (SELECT count(*) FROM run_messages WHERE "runId" = ANY($1::uuid[])))::int AS count
@@ -46,7 +65,10 @@ async function historyCount(runIds: string[]): Promise<number> {
 
 export async function readLatestThreadHistory(runIds: string[], after: ThreadHistoryInput['after']) {
   const chain = runIds.join(',')
-  if (after?.chain === chain && runIds.includes(after.position.runId)) {
+  if (runIds.length === 0) {
+    return { ...emptyHistoryPage(), historyPage: { chain, count: 0, before: null, latest: null, append: false } }
+  }
+  if (after && canAppendHistoryWindow({ chain, runIds, afterChain: after.chain, afterRunId: after.position.runId })) {
     const [next, count] = await Promise.all([readThreadHistory(runIds, 'after', after.position), historyCount(runIds)])
     // An event inserted before the cursor or a replaced batch invalidates the held window.
     if (!next.more && count === after.count + next.chunks.length + next.messageIds.length) {
@@ -57,4 +79,32 @@ export async function readLatestThreadHistory(runIds: string[], after: ThreadHis
   const count = await historyCount(runIds)
   const newest = await readThreadHistory(runIds, 'latest')
   return { ...newest, historyPage: { chain, count, before: newest.more ? newest.earliest : null, latest: newest.latest, append: false } }
+}
+
+/**
+ * Thread-ID-first history read (ADR 2026-12-06-1325, #4072 A02).
+ * Uses `resolveRunIdsByThreadId` directly when `threadId` is present; falls
+ * back to `resolveLegacyRunChain` (R4-annotated) only when `threadId` is absent.
+ */
+export async function readThreadHistoryByTarget(
+  target: ThreadHistoryScopeInput,
+  direction: 'latest' | 'before' | 'after',
+  cursor?: ThreadHistoryPosition,
+) {
+  const scope: ResolvedThreadHistoryScope = await resolveThreadHistoryRunScope(target)
+  const page = await readThreadHistory([...scope.runIds], direction, cursor)
+  return { ...page, resolution: scope }
+}
+
+/**
+ * Thread-ID-first latest history read with incremental cursor support
+ * (ADR 2026-12-06-1325, #4072 A02).
+ */
+export async function readLatestThreadHistoryByTarget(
+  target: ThreadHistoryScopeInput,
+  after: ThreadHistoryInput['after'],
+) {
+  const scope: ResolvedThreadHistoryScope = await resolveThreadHistoryRunScope(target)
+  const result = await readLatestThreadHistory([...scope.runIds], after)
+  return { ...result, resolution: scope }
 }
