@@ -74,6 +74,7 @@ export type CreateDirectThreadDeps = {
   admit?: (principal: InteropPrincipal) => Promise<void>
   pool?: QueryExecutor
   workspacePool?: QueryExecutor
+  resolveOwnedBotId?: (principal: Extract<InteropPrincipal, { kind: 'account' }>, botId: string) => Promise<string>
   resolveDefaultBotId?: (userId: string, workspaceId: string) => Promise<string>
   assertCredentialSafe?: (ownerId: string, text: string) => Promise<void>
   recordSubmission?: (
@@ -118,15 +119,17 @@ export async function createDirectThread(
   const { message, environmentId, model, machine } = parsed.data
   const requestId = parsed.data.requestId ?? (deps.generateRequestId ?? randomUUID)().toLowerCase()
 
-  // Resolve and authorize target Bot (explicit owned bot in workspace, else the workspace's Coordinator bot).
+  // Resolve and authorize target Bot (explicit owned bot in workspace via canonical owner reader, else workspace Coordinator).
   let botId: string
   if (parsed.data.botId) {
-    const { rows: [bot] } = await dbPool.query(
-      'SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL',
-      [parsed.data.botId, userId, workspaceId],
-    )
-    if (!bot || typeof bot.id !== 'string') throw new InteropError('interop_not_found')
-    botId = bot.id
+    const resolveOwned = deps.resolveOwnedBotId ?? (async (p, id) => {
+      const { listOwnerBots } = await import('@/lib/coordinator/coordinator-bot')
+      const owned = await listOwnerBots(p.userId, p.workspaceId)
+      const match = owned.find(row => row.id === id)
+      if (!match) throw new InteropError('interop_not_found')
+      return match.id
+    })
+    botId = await resolveOwned(principal, parsed.data.botId)
   } else {
     const resolveDefault = deps.resolveDefaultBotId ?? (async (uid: string, wid: string) => {
       const { chatBotId } = await import('@/lib/coordinator/coordinator-bot')
