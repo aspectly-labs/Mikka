@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 28,
-  "schemaDigest": "fc1da2872f9587ea09a10294175e06b98450c94f87bced87a434738f55b5b15f",
+  "frozenActionCount": 34,
+  "schemaDigest": "c6ff6f4f1a5e0594c3bb09b606602d598b3c73408c5fdd78e4ef74facb39ebb6",
   "actions": {
     "agents.compactThread": {
       "schemaDigest": "ed31b0451bb084dbd3eb94c85d36bca9ac667cdd96ca0927c6848c1f9ccb00cb",
@@ -1069,6 +1069,194 @@
         ]
       }
     },
+    "agents.getThreadMachineDetail": {
+      "schemaDigest": "a137df6f234d6030dda408dc772d53125c5dbf1924bec520686311f550825e4a",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "keepAwake": {
+                "type": "boolean"
+              },
+              "metrics": {
+                "additionalProperties": false,
+                "properties": {
+                  "createdAt": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "endedAt": {
+                    "anyOf": [
+                      {
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "epoch": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "lastActiveAt": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "workerLeaseUntil": {
+                    "anyOf": [
+                      {
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "epoch",
+                  "lastActiveAt",
+                  "createdAt",
+                  "endedAt",
+                  "workerLeaseUntil"
+                ],
+                "type": "object"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baseBranch": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "remoteUrl": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "baseBranch",
+                      "remoteUrl"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "spec": {
+                "additionalProperties": false,
+                "properties": {
+                  "deviceId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "filesystemSnapshotId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "repoId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sandboxId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "snapshotId": {
+                    "type": "string"
+                  },
+                  "targetId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "sandboxId",
+                  "snapshotId",
+                  "filesystemSnapshotId",
+                  "deviceId",
+                  "repoId",
+                  "targetId"
+                ],
+                "type": "object"
+              },
+              "state": {
+                "enum": [
+                  "starting",
+                  "running",
+                  "paused",
+                  "ended",
+                  "error"
+                ],
+                "type": "string"
+              },
+              "worktreePath": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "spec",
+              "metrics",
+              "keepAwake",
+              "repo",
+              "worktreePath"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
     "agents.getThreadMachineOptions": {
       "schemaDigest": "19b9dfdb555e08ca92feba24e6bd7509c12a1c3f17f78fd669d8223f92e7f37a",
       "outputSchema": {
@@ -2008,6 +2196,32 @@
               "changes"
             ],
             "type": "object"
+          }
+        ]
+      }
+    },
+    "agents.getThreadUploadDownloadUrl": {
+      "schemaDigest": "6e4a6fb0b794c22481c5fc2f6b4821c56e192ca219639f0bc70566e7b028ef7f",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "downloadUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "downloadUrl"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
           }
         ]
       }
@@ -3344,6 +3558,359 @@
           },
           {
             "type": "null"
+          }
+        ]
+      }
+    },
+    "devices.getPolicy": {
+      "schemaDigest": "0b42e599c4851d1310e913525113ad74e6d8aaa4396026b52c14ca93e8982c21",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "computerUse": {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "installed": {
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "enum": [
+                      "allow",
+                      "deny"
+                    ],
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "mode",
+                  "installed",
+                  "version"
+                ],
+                "type": "object"
+              },
+              "computerUseEnabled": {
+                "type": "boolean"
+              },
+              "deviceId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "migration": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "const": false,
+                    "type": "boolean"
+                  },
+                  "excludes": {
+                    "items": false,
+                    "maxItems": 4,
+                    "minItems": 4,
+                    "prefixItems": [
+                      {
+                        "const": "process_memory",
+                        "type": "string"
+                      },
+                      {
+                        "const": "native_session",
+                        "type": "string"
+                      },
+                      {
+                        "const": "ignored_files",
+                        "type": "string"
+                      },
+                      {
+                        "const": "credentials",
+                        "type": "string"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "preserves": {
+                    "items": false,
+                    "maxItems": 1,
+                    "minItems": 1,
+                    "prefixItems": [
+                      {
+                        "const": "repository_checkpoint",
+                        "type": "string"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "reason": {
+                    "const": "machine_migration_not_supported",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason",
+                  "preserves",
+                  "excludes"
+                ],
+                "type": "object"
+              },
+              "scheduling": {
+                "additionalProperties": false,
+                "properties": {
+                  "activeRuns": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "availableSlots": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "maxConcurrentRuns": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "maxConcurrentRuns",
+                  "activeRuns",
+                  "availableSlots"
+                ],
+                "type": "object"
+              },
+              "schedulingEnabled": {
+                "type": "boolean"
+              },
+              "source": {
+                "const": "device",
+                "type": "string"
+              }
+            },
+            "required": [
+              "deviceId",
+              "source",
+              "schedulingEnabled",
+              "computerUseEnabled",
+              "scheduling",
+              "computerUse",
+              "migration"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "8ee4a304c64aa027ee0ee3f451e067eef9049c3f90263c9415db10847cb89cbc"
+              }
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "deviceNotFound",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "devices.listRepositories": {
+      "schemaDigest": "d5cc653b38c5b445b621a2b3ed15fe1086036172b47946082a9c1cfcd0837b62",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "deviceId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "repositories": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "baseBranch": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "createdAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    "deviceId": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "localPath": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "remoteUrl": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "repoKey": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "repoPath": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "setup": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "approved": {
+                              "type": "boolean"
+                            },
+                            "command": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "copyFiles": {
+                              "items": {
+                                "maxLength": 1000,
+                                "type": "string"
+                              },
+                              "maxItems": 200,
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "command",
+                            "copyFiles",
+                            "approved"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "verifyCommand": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "deviceId",
+                    "repoKey",
+                    "repoPath",
+                    "remoteUrl",
+                    "localPath",
+                    "baseBranch",
+                    "verifyCommand",
+                    "setup",
+                    "createdAt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "const": "device",
+                "type": "string"
+              }
+            },
+            "required": [
+              "deviceId",
+              "source",
+              "repositories"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "deviceNotFound",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
         ]
       }
@@ -4845,6 +5412,441 @@
           "type": "object"
         },
         "type": "array"
+      }
+    },
+    "task-runs.readThreadWorkspace": {
+      "schemaDigest": "8d19b9c9dc5076d7b52905e5b2515918ad2adae6c9c5ecf8916dfeb4f64c13ca",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "checkout": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "repoId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "runId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "runId",
+                      "repoId",
+                      "key",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "environment": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "repositories": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "runtime": {
+                        "type": "string"
+                      },
+                      "setup": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "approved": {
+                                "type": "boolean"
+                              },
+                              "command": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "copyFiles": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "command",
+                              "copyFiles",
+                              "approved"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "runtime",
+                      "setup",
+                      "repositories"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "liveRunId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "machine": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "e2bCompute": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "cpuCount": {
+                            "maximum": 128,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "hourlyMicroUsd": {
+                            "maximum": 1000000000,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "memoryMB": {
+                            "maximum": 1048576,
+                            "minimum": 256,
+                            "type": "integer"
+                          },
+                          "pricingVersion": {
+                            "maxLength": 100,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "provider": {
+                            "const": "e2b",
+                            "type": "string"
+                          },
+                          "size": {
+                            "enum": [
+                              "small",
+                              "medium",
+                              "large",
+                              "ultra"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "provider",
+                          "pricingVersion",
+                          "size",
+                          "cpuCount",
+                          "memoryMB",
+                          "hourlyMicroUsd"
+                        ],
+                        "type": "object",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                          }
+                        ]
+                      },
+                      "endedAt": {
+                        "anyOf": [
+                          {
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "cloud",
+                          "laptop",
+                          "server"
+                        ],
+                        "type": "string"
+                      },
+                      "name": {
+                        "anyOf": [
+                          {
+                            "maxLength": 200,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "size": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "standard-1",
+                              "standard-2",
+                              "standard-3",
+                              "standard-4",
+                              "standard-4-16"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "startedAt": {
+                        "anyOf": [
+                          {
+                            "format": "date-time",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "online",
+                          "offline",
+                          "starting",
+                          "running",
+                          "paused",
+                          "restore",
+                          "ended",
+                          "error"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "state",
+                      "size",
+                      "name",
+                      "startedAt",
+                      "endedAt"
+                    ],
+                    "type": "object",
+                    "x-mikka-producer-refinements": [
+                      {
+                        "digest": "26ccc7ad0b7e52b93dbffca7519fcea368960c22fe28c74f0fd963f6267f38c6"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "threadId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "uploads": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "createdAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "mediaType": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "mediaType",
+                    "size",
+                    "createdAt"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              "workspaceId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "threadId",
+              "workspaceId",
+              "liveRunId",
+              "checkout",
+              "machine",
+              "environment",
+              "uploads"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "runNotFound",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "workspace-secrets.getE2BKeyCapability": {
+      "schemaDigest": "2677f2c1adcf43a76980f5f7e4d5cc4017661061c1e91923a14c91e2236bafa5",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "byoEnabled": {
+                "type": "boolean"
+              },
+              "canEdit": {
+                "type": "boolean"
+              },
+              "configured": {
+                "type": "boolean"
+              },
+              "lastErrorAt": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lastErrorCode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "canEdit",
+              "configured",
+              "byoEnabled",
+              "lastErrorCode",
+              "lastErrorAt"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "8f546c00a2a6d9b8837ef75869be38606443233640171b59119776ca2704854c"
+              }
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "generic",
+                  "secretPermissionDenied",
+                  "secretsUnavailable",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
       }
     },
     "workspace.switchWorkspace": {
