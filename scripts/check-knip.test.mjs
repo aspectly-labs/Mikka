@@ -64,6 +64,6 @@ test('scripts/knip-baseline.json loads cleanly with sorted unique entries', () =
   const baseline = loadKnipBaseline(REPO_ROOT, KNIP_BASELINE_PATH)
   assert.equal(baseline.exists, true)
   assert.ok(baseline.entries.length > 0)
-  const uniqueSorted = [...new Set(baseline.entries)].sort()
+  const uniqueSorted = [...new Set(baseline.entries)].sort((a, b) => a.localeCompare(b, 'en'))
   assert.deepEqual(baseline.entries, uniqueSorted)
 })

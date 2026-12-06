@@ -22,7 +22,7 @@ export function extractKnipKeys(report) {
     for (const item of issue.exports ?? []) keys.add(`export::${file}::${item.name}`)
     for (const item of issue.types ?? []) keys.add(`type::${file}::${item.name}`)
   }
-  return [...keys].sort()
+  return [...keys].sort((a, b) => a.localeCompare(b, 'en'))
 }
 
 export function compareKnipFindings(actualKeys, baselineKeys) {
