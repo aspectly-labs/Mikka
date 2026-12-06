@@ -14,7 +14,7 @@ const UUID_RE = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
  * optionally scoped to one `workspaceId` for isolated tests) to their canonical
  * Run Chain root, creates missing `threads` rows, and sets `agent_runs.thread_id`.
  *
- * @param {{ query: Function, connect: Function }} application
+ * @param {{ query: (...args: any[]) => Promise<any>, connect: () => Promise<any> }} application
  * @param {{ workspaceId?: string | null }} [options]
  */
 export async function backfillRunThreads(application, { workspaceId = null } = {}) {
