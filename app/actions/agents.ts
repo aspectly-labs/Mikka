@@ -1728,6 +1728,8 @@ export async function getThreadGitTurnDiff(issueId: string | null, runId: string
     if (input.live || !input.turnRunId || input.turnRunId === scope.runId)
       return diffPage(deps, scope.actor, scope.runId, scope.repoId,
         { selection: { source: 'working' }, ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit })
+    const chain = await readRunChain(pool, scope.actor.userId, scope.runId)
+    if (!chain || !chain.attempts.some(attempt => attempt.runId === input.turnRunId)) return null
     return diffPage(deps, scope.actor, input.turnRunId, scope.repoId,
       { selection: { source: 'checkpoint' }, ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit })
   })
