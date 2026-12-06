@@ -6,8 +6,8 @@ import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
-import { credentialStates, creditsModelSpeedModes, dispatchOrder, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { credentialStates, creditsModelSpeedModes, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
+import { entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
@@ -88,8 +88,9 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const excluded = new Set(dependencies.excludeEntryKeys)
   const allowedAgent = (entry: Pick<OrderEntry, 'harness'>) => (!dependencies.harness || entry.harness === dependencies.harness)
     && (!asked?.harness || entry.harness === asked.harness)
-  // With no Agent named, the 优先使用的 Agent's own list first, then the other's (decision 2026-11-05-0400).
-  const order = { ...stored, entries: dispatchOrder(stored.entries, stored.preferredHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
+  const targetHarness = asked?.harness ?? dependencies.harness ?? exact?.harness ?? stored.preferredHarness
+  // Single-Agent dispatch only (decision 2026-11-17-1800): never include another Agent's entries as fallback.
+  const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).
   if (exact && (!allowedAgent(exact) || (explicit && (explicit.harness !== exact.harness || explicit.model !== exact.model)) || !candidates.some(candidate => entryKey(candidate) === entryKey(exact)))) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
   const picked = exact ?? (explicit ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
@@ -114,7 +115,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // later source. Keep the dispatch spending fence through that pending entry.
   const pendingAt = deferStaleQuota ? entries.findIndex(entry => states.get(entry.id)?.quotaCheckPending) : -1
   const plannedEntries = pendingAt < 0 ? entries : entries.slice(0, pendingAt + 1)
-  let plan = planDispatch({ entries: chosen ? [] : plannedEntries, explicit: chosen ?? null, location: order.location, devices, credential: entry => {
+  let plan = planDispatch({ entries: chosen ? [] : plannedEntries, harness: targetHarness, explicit: chosen ?? null, location: order.location, devices, credential: entry => {
     const state = states.get(entry.id)
     return deferStaleQuota && state?.quotaCheckPending ? { usable: true } : state?.credential ?? { usable: false, reason: 'missing' }
   }, cloudReady: ready, cloudModel: entry => cloudModelSupport(entry, dependencies.cloudPurpose) })
