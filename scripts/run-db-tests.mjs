@@ -11,7 +11,6 @@ import { dirname, join, posix, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isE2eTarget, E2E_DB_RULE } from '../tests/helpers/e2e-target.mjs'
-import { parseTapToSuite, renderJunitXml } from './ci/mergify-junit.mjs'
 
 export const REQUIRED_SUITES = [
   { marker: 'scripts/fixtures/seed.mjs', file: 'scripts/fixtures/seed.db.test.mjs', script: 'test:fixtures-db' },
@@ -786,6 +785,7 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
     let failed = false
     const timings = []
     const junitSuites = []
+    const junit = env.DB_TEST_JUNIT_FILE ? await import('./ci/mergify-junit.mjs') : null
     const execute = async ({ script, database }) => {
       const started = now()
       const [bin, args] = launch(script, scripts[script])
@@ -797,8 +797,8 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
       console.log('::endgroup::')
       const output = `${result.stdout}\n${result.stderr}`
       const error = checkSummary(script, result.status, parseSummary(output), { steps: result.steps ?? testSteps(scripts[script]).length, summaries: parseSummaries(output) })
-      if (env.DB_TEST_JUNIT_FILE) {
-        const parsed = parseTapToSuite(result.stdout ?? '', { suiteName: script, classname: script })
+      if (junit) {
+        const parsed = junit.parseTapToSuite(result.stdout ?? '', { suiteName: script, classname: script })
         if (parsed.tests > 0) {
           junitSuites.push(parsed)
         } else {
@@ -839,11 +839,11 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
       try { await cleanupClones() }
       catch (error) { console.error(`::error::safe clone cleanup failed: ${error.message}`); failed = true }
     }
-    if (env.DB_TEST_JUNIT_FILE) {
+    if (junit) {
       const junitPath = resolve(root, env.DB_TEST_JUNIT_FILE)
       mkdirSync(dirname(junitPath), { recursive: true })
       const sortedSuites = [...junitSuites].sort((a, b) => a.name.localeCompare(b.name))
-      writeFileSync(junitPath, renderJunitXml(sortedSuites, { name: `Database checks (${env.DB_TEST_SHARD ?? 'all'})` }), 'utf8')
+      writeFileSync(junitPath, junit.renderJunitXml(sortedSuites, { name: `Database checks (${env.DB_TEST_SHARD ?? 'all'})` }), 'utf8')
     }
     console.log(`Required DB timings: ${JSON.stringify({ shard: env.DB_TEST_SHARD ?? 'all', concurrency: limit, cpus: availableParallelism(), suites: timings.sort((a, b) => b.seconds - a.seconds) })}`)
     return failed ? 1 : 0
