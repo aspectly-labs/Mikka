@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { isAbsolute } from 'node:path'
-import { startDaemon, DAEMON_VERSION } from '../../packages/daemon/src/main'
-import { HttpServerLink } from '../../packages/daemon/src/server-link-http'
+import { startDaemon, DAEMON_VERSION } from '@mikka/daemon'
+import { HttpServerLink } from '@mikka/daemon/http-link'
 import { installCloudCredential } from '../../packages/daemon/src/cloud-bootstrap'
 
 const origin = new URL(process.env.MIKKA_TEST_REGISTER_URL ?? '')
