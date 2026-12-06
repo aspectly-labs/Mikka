@@ -6,7 +6,7 @@ let armed = 0
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../due-timer.ts', { armDueTimerSoon: (kind: string) => { assert.equal(kind, 'schedules'); armed++ } })
 stub('../coordinator/wake.ts', { coordinatorEnabled: () => true, wakeCoordinator: async () => {} })
-stub('../db/index.ts', { pool: { query: async () => ({ rows: [{ workspaceId: 'w' }] }) }, withDatabaseClient: async () => null })
+stub('../db/index.ts', { db: {}, pool: { query: async () => ({ rows: [{ workspaceId: 'w' }] }) }, withDatabaseClient: async () => null })
 stub('../workspace-db.ts', { workspacePool: {}, workspaceDb: {
   transaction: async () => assert.fail('The timer-arm fixture must not enter the mocked schedule store membership transaction'),
 } })
