@@ -153,7 +153,7 @@ const environmentRow = object({
   name: z.string().min(1).max(120),
   revision: z.number().int().positive(),
   configuration: environmentConfigurationOutput,
-  instructions: z.string().max(2000).nullable().optional(),
+  instructions: z.string().refine(value => [...value].length <= 2000).nullable().optional(),
   archivedAt: z.date().nullable(),
   defaultMachineSize: z.string().nullable(),
   scope: environmentScope,
@@ -193,7 +193,7 @@ const secretDeliveryOutput = z.union([
 ])
 const environmentView = environmentRow.omit({ workspaceId: true, archivedAt: true, defaultMachineSize: true, instructions: true }).extend({
   configuration: environmentConfigurationOutput,
-  instructions: z.string().max(2000),
+  instructions: z.string().refine(value => [...value].length <= 2000),
   archived: z.boolean(),
   defaultMachineSize: machineSize.nullable(),
   canEdit: z.boolean(),

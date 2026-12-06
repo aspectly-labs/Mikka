@@ -107,6 +107,8 @@ test('project resource and environment output fixtures pass frozen schemas', () 
     environmentBindings: [{ environmentId: artifact, isDefault: true }],
   }
   assert.equal(schema('project-resources.listProjectResources').safeParse(resources).success, true)
+  const unicodeInstructions = { ...resources, environments: [{ ...environmentRow, instructions: `${'x'.repeat(1999)}😀` }] }
+  assert.equal(schema('project-resources.listProjectResources').safeParse(unicodeInstructions).success, true, '2,000 Unicode code points remain valid even past 2,000 UTF-16 units')
 
   const { workspaceId: _workspaceId, archivedAt, defaultMachineSize: _storedSize, instructions: _rawInstructions, ...environmentBase } = environmentRow
   const view = {
@@ -123,6 +125,8 @@ test('project resource and environment output fixtures pass frozen schemas', () 
     e2bMachineOptions: [{ provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 4096, hourlyMicroUsd: 1000, kind: 'codex' }],
   }
   assert.equal(schema('environments.listEnvironments').safeParse(environments).success, true)
+  const unicodeEnvironmentView = { ...environments, environments: [{ ...view, instructions: `${'x'.repeat(1999)}😀` }] }
+  assert.equal(schema('environments.listEnvironments').safeParse(unicodeEnvironmentView).success, true, '2,000 Unicode code points remain valid even past 2,000 UTF-16 units')
 })
 
 test('project resource and environment output schemas reject additive or malformed fields', () => {
