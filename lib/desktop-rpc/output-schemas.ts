@@ -376,6 +376,43 @@ const environmentsOutput = object({
   })).max(9).optional(),
 })
 
+
+const selectableCloudMachineSize = z.enum(['standard-1', 'standard-2', 'standard-3', 'standard-4'])
+const e2bComputeSpecOutput = object({
+  provider: z.literal('e2b'),
+  pricingVersion: z.string().min(1).max(100),
+  size: z.enum(E2B_MACHINE_SIZES),
+  cpuCount: z.number().int().min(1).max(128),
+  memoryMB: z.number().int().min(256).max(1_048_576),
+  hourlyMicroUsd: z.number().int().nonnegative().max(1_000_000_000),
+})
+const threadMachineOutput = object({
+  kind: z.enum(['cloud', 'laptop', 'server']),
+  state: z.enum(['online', 'offline', 'starting', 'running', 'paused', 'restore', 'ended', 'error']),
+  name: z.string().max(200).nullable(),
+  platform: z.string().max(100).nullable(),
+  arch: z.string().max(100).nullable(),
+  hostname: z.string().max(255).nullable(),
+  lastSeenAt: isoDateTime.nullable(),
+  cloud: object({
+    sandboxId: z.string().min(1).max(255),
+    template: z.string().max(500),
+    createdAt: isoDateTime,
+    endedAt: isoDateTime.nullable(),
+    compute: e2bComputeSpecOutput.optional(),
+  }).nullable(),
+}).nullable()
+const threadMachineOptionsOutput = object({
+  current: selectableCloudMachineSize,
+  options: z.array(object({
+    id: selectableCloudMachineSize,
+    vcpu: z.number().positive().max(128),
+    ramGib: z.number().positive().max(1024),
+    hourlyUsd: z.number().positive().max(1000),
+    isDefault: z.boolean(),
+  })).max(4),
+})
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -398,6 +435,8 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.getThreadCommands': threadCommandsOutput,
+  'agents.getThreadMachine': threadMachineOutput,
+  'agents.getThreadMachineOptions': threadMachineOptionsOutput,
   'agents.getThreadChanges': threadChangesOutput,
   'agents.getThreadTurnChanges': threadChangesOutput,
   'artifacts.listArtifacts': z.array(artifactListItem).max(200),
