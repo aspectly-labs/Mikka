@@ -136,7 +136,7 @@ test('project resource and environment output fixtures pass frozen schemas', () 
   const unicodeInstructions = { ...resources, environments: [{ ...environmentRow, instructions: `${'x'.repeat(1999)}😀` }] }
   assert.equal(schema('project-resources.listProjectResources').safeParse(unicodeInstructions).success, true, '2,000 Unicode code points remain valid even past 2,000 UTF-16 units')
 
-  const { workspaceId: _workspaceId, archivedAt, defaultMachineSize: _storedSize, instructions: _rawInstructions, ...environmentBase } = environmentRow
+  const { workspaceId: _workspaceId, archivedAt: _archivedAt, defaultMachineSize: _storedSize, instructions: _rawInstructions, ...environmentBase } = environmentRow
   const view = {
     ...environmentBase,
     instructions: 'Use pnpm', archived: false, defaultMachineSize: 'standard-3', canEdit: true, canShare: false, canUnshare: true,
