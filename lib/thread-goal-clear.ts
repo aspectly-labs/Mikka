@@ -5,22 +5,23 @@ import { ActionFailureError } from '@/lib/action-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { pool } from '@/lib/db'
 import { agentRuns } from '@/lib/db/schema'
-import { withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { threadChanged } from '@/lib/live/panels'
 import { readRunChain } from '@/lib/run-chain'
 import { withTaskDispatchLock } from '@/lib/task-dispatch-lock'
+import { threadGoalIssueScope, withThreadGoalWorkspace } from '@/lib/thread-goal-scope'
 import { readThreadGoal } from '@/lib/thread-goal-view'
 
-export async function clearThreadGoal(reader: IssueReader, workspaceId: string, issueId: string, runId: string, goalId: string) {
+export async function clearThreadGoal(reader: IssueReader, workspaceId: string, issueId: string | null, runId: string, goalId: string) {
   const ownerId = typeof reader === 'string' ? reader : reader.id
-  await withTaskDispatchLock(ownerId, issueId, async () => {
-    const chain = await withIssueWorkspace(reader, workspaceId, { issueId, action: 'canSteer' }, async (_workspace, tx) => {
+  const lockScope = issueId ?? (await readRunChain(pool, ownerId, runId))?.rootRunId ?? runId
+  await withTaskDispatchLock(ownerId, lockScope, async () => {
+    const chain = await withThreadGoalWorkspace(reader, workspaceId, issueId, async (_workspace, tx) => {
       const chain = await readRunChain(pool, ownerId, runId)
       if (!chain || !chain.attempts.some(attempt => attempt.runId === runId)) throw new ActionFailureError('runNotFound')
       const current = await readThreadGoal(pool, ownerId, workspaceId, chain.attempts.map(attempt => attempt.runId))
       const target = and(eq(agentRuns.id, runId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId),
-        eq(agentRuns.issueId, issueId), isNull(agentRuns.deletedAt))
+        threadGoalIssueScope(issueId), isNull(agentRuns.deletedAt))
       const [run] = await tx.select({ definition: agentRuns.agentDefinition, status: agentRuns.status })
         .from(agentRuns).where(target).limit(1).for('update')
       const goal = codexGoalBindingSchema.safeParse(run?.definition?.codexGoal)

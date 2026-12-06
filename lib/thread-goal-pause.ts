@@ -7,17 +7,17 @@ import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { runChanged } from '@/lib/live/panels'
 import { readRunChain } from '@/lib/run-chain'
-import { withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import { threadGoalIssueScope, withThreadGoalWorkspace } from '@/lib/thread-goal-scope'
 import type { IssueReader } from '@/lib/issue-visibility'
 
-export async function requestThreadGoalPause(reader: IssueReader, workspaceId: string, issueId: string, runId: string, goalId: string) {
+export async function requestThreadGoalPause(reader: IssueReader, workspaceId: string, issueId: string | null, runId: string, goalId: string) {
   const ownerId = typeof reader === 'string' ? reader : reader.id
-  const deviceId = await withIssueWorkspace(reader, workspaceId, { issueId, action: 'canSteer' }, async (_workspace, tx) => {
+  const deviceId = await withThreadGoalWorkspace(reader, workspaceId, issueId, async (_workspace, tx) => {
     const chain = await readRunChain(pool, ownerId, runId)
     if (!chain || chain.latestRunId !== runId) throw new ActionFailureError('runNotFound')
     const [run] = await tx.select({ definition: agentRuns.agentDefinition, deviceId: agentRuns.deviceId, sessionId: agentRuns.sessionId,
       status: agentRuns.status, stopReason: agentRuns.stopReason, stopRequestedAt: agentRuns.stopRequestedAt })
-      .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.issueId, issueId),
+      .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, ownerId), eq(agentRuns.workspaceId, workspaceId), threadGoalIssueScope(issueId),
         isNull(agentRuns.deletedAt)))
       .limit(1).for('update')
     const goal = codexGoalBindingSchema.safeParse(run?.definition?.codexGoal)

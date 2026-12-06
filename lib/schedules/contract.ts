@@ -93,6 +93,23 @@ const machineSizeSchema = z.enum(Object.keys(MACHINE_SIZES) as [MachineSize, ...
 const runsOrganizeSchema = z.object({ pin: z.literal(true).optional() }).strict()
 const DISPATCH_ONLY = ['environmentId', 'singleThreadId', 'model', 'machineSize', 'runs'] as const
 export const MAX_AUTOMATION_EVENT_TRIGGERS = 20
+/**
+ * Canonical Thread-first Automation execution modes (#4073 / ADR 2026-12-06-1325):
+ * - `new_thread`: start a fresh Thread on each run (no mandatory Task).
+ * - `reuse_thread`: reuse one persistent Thread (`singleThreadId` when pinned,
+ *   otherwise the automation's standing Thread).
+ */
+export const AUTOMATION_THREAD_MODES = ['new_thread', 'reuse_thread'] as const
+export type AutomationThreadMode = typeof AUTOMATION_THREAD_MODES[number]
+/**
+ * R4 transitional legacy `eachRun` aliases retained for read/write compatibility
+ * with stored `user_schedules.definition` rows and existing callers.
+ * Owner: #4073 / #4066. Retire once all stored schedules and UI callers migrate
+ * exclusively to `AUTOMATION_THREAD_MODES`.
+ */
+export const LEGACY_AUTOMATION_EACH_RUN_MODES = ['new_task', 'same_task', 'existing_thread'] as const
+export const AUTOMATION_EACH_RUN_MODES = [...AUTOMATION_THREAD_MODES, ...LEGACY_AUTOMATION_EACH_RUN_MODES] as const
+
 export const definitionSchema = z.object({
   title: z.string().trim().min(1).max(200), timezone: z.string().min(1).max(100), timing: timingSchema, task: taskSchema,
   /** What the automation is for, shown under its name. */
@@ -110,9 +127,12 @@ export const definitionSchema = z.object({
   maxConcurrent: z.number().int().min(1).max(5).optional(),
   /** Runs started on one day in the automation's time zone; past it, timed and event runs are skipped and 立即运行 refused. */
   maxRunsPerDay: z.number().int().min(1).max(500).optional(),
-  /** dispatch_task: 'new_task' makes a task at every run; 'same_task' makes one and sends each later run to it as a
-   * follow-up; 'existing_thread' sends every run to `singleThreadId`. */
-  eachRun: z.enum(['new_task', 'same_task', 'existing_thread']).optional(),
+  /**
+   * Thread-first execution mode (`new_thread` | `reuse_thread`); legacy aliases
+   * (`new_task` | `same_task` | `existing_thread`) remain accepted under R4
+   * compatibility until stored rows and callers migrate (#4073).
+   */
+  eachRun: z.enum(AUTOMATION_EACH_RUN_MODES).optional(),
   /** 满足任一条件就运行: event triggers beside the timing. Only an automation that hands a Bot a task has them. */
   events: z.array(eventTriggerSchema).min(1).max(MAX_AUTOMATION_EVENT_TRIGGERS).optional(),
   /** Webhook: the automation's own URL starts a run; requests within `batchMinutes` of the first go to one run. */
@@ -127,7 +147,14 @@ export const definitionSchema = z.object({
   }).strict() }).strict().optional(),
 }).strict()
   .refine(value => value.task.kind === 'dispatch_task' || DISPATCH_ONLY.every(key => value[key] === undefined), { message: 'eventTriggersNeedDispatchTask', path: ['task'] })
-  .refine(value => (value.eachRun === 'existing_thread') === (value.singleThreadId !== undefined), { message: 'singleThreadRequired', path: ['singleThreadId'] })
+  .refine(
+    value => {
+      if (value.eachRun === 'existing_thread') return value.singleThreadId !== undefined
+      if (value.eachRun === 'reuse_thread') return true
+      return value.singleThreadId === undefined
+    },
+    { message: 'singleThreadRequired', path: ['singleThreadId'] },
+  )
   .refine(value => !value.events || value.task.kind === 'dispatch_task', { message: 'eventTriggersNeedDispatchTask', path: ['events'] })
   .refine(value => !value.webhook || value.task.kind === 'dispatch_task', { message: 'eventTriggersNeedDispatchTask', path: ['webhook'] })
   .refine(value => !value.notify || value.task.kind === 'dispatch_task', { message: 'eventTriggersNeedDispatchTask', path: ['notify'] })
@@ -185,6 +212,14 @@ export const commandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('usage'), scheduleId: z.uuid(), days: z.number().int().min(1).max(90).optional() }).strict(),
 ])
 export type Definition = z.infer<typeof definitionSchema>
+
+/** Projects both canonical Thread-first modes and R4 legacy `eachRun` values onto `new_thread` | `reuse_thread`. */
+export function automationThreadMode(definition: Pick<Definition, 'eachRun'>): AutomationThreadMode {
+  if (definition.eachRun === 'reuse_thread' || definition.eachRun === 'same_task' || definition.eachRun === 'existing_thread') {
+    return 'reuse_thread'
+  }
+  return 'new_thread'
+}
 export type Command = z.infer<typeof commandSchema>
 /** `direct`: a signed-in person acting on the 自动化 page (the server action checked the session); a chat command
  * instead names the person's message (`sourceEventId`). Tools never set `direct`. */

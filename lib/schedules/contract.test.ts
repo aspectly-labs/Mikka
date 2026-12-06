@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commandSchema, definitionSchema, MAX_AUTOMATION_EVENT_TRIGGERS, webhookBatchListInput, type EventTrigger } from './contract'
+import {
+  AUTOMATION_THREAD_MODES,
+  automationThreadMode,
+  commandSchema,
+  definitionSchema,
+  MAX_AUTOMATION_EVENT_TRIGGERS,
+  webhookBatchListInput,
+  type EventTrigger,
+} from './contract'
 import { parseRunSettings } from '../task-run-settings-schema'
 
 const base = {
@@ -98,4 +106,28 @@ test('run_as is a command of its own; an action the store has no branch for is r
   const id = '0f8a4a62-8f3f-4c2f-a1f8-5d6b2a0c9e11'
   assert.equal(commandSchema.safeParse({ action: 'run_as', scheduleId: id, version: 1, userId: null }).success, true)
   assert.equal(commandSchema.safeParse({ action: 'run_as_someone', scheduleId: id, version: 1, userId: null }).success, false)
+})
+
+test('Thread-first automation modes (new_thread | reuse_thread) work without mandatory Tasks while preserving R4 legacy aliases', () => {
+  const dispatch = { ...base, task: { kind: 'dispatch_task', botId: null, prompt: 'Check nightly builds' } } as const
+  const thread = '0f8a4a62-8f3f-4c2f-a1f8-5d6b2a0c9e11'
+
+  assert.deepEqual(AUTOMATION_THREAD_MODES, ['new_thread', 'reuse_thread'])
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'new_thread' }).success, true)
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'reuse_thread' }).success, true)
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'reuse_thread', singleThreadId: thread }).success, true)
+
+  // Negative cases: new_thread and legacy task modes must not carry singleThreadId; unknown modes rejected
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'new_thread', singleThreadId: thread }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'same_task', singleThreadId: thread }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'new_task', singleThreadId: thread }).success, false)
+  assert.equal(definitionSchema.safeParse({ ...dispatch, eachRun: 'per_project' }).success, false)
+
+  // Canonical projection maps both new Thread-first and legacy R4 modes onto the 2 canonical modes
+  assert.equal(automationThreadMode({ eachRun: undefined }), 'new_thread')
+  assert.equal(automationThreadMode({ eachRun: 'new_thread' }), 'new_thread')
+  assert.equal(automationThreadMode({ eachRun: 'new_task' }), 'new_thread')
+  assert.equal(automationThreadMode({ eachRun: 'reuse_thread' }), 'reuse_thread')
+  assert.equal(automationThreadMode({ eachRun: 'same_task' }), 'reuse_thread')
+  assert.equal(automationThreadMode({ eachRun: 'existing_thread' }), 'reuse_thread')
 })

@@ -1250,7 +1250,7 @@ async function requireHumanGoalTarget(input: GoalActionTarget) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId !== session.user.id) throw new ActionFailureError('authRequired')
-  if (row.userId !== user.id || !row.workspaceId || !row.issueId) throw new ActionFailureError('runNotFound')
+  if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
   if (row.workspaceId !== input.expectedWorkspaceId || (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId)
     throw new ActionFailureError('workspaceAccessDenied')
   await assertHumanWritableThread(user.id, row)
