@@ -33,7 +33,7 @@
     "projects.listWorkspaceProjects",
     "teams.getTeamLifecycleAudit",
     "teams.listTeamMembers",
-    "tokens.listAccessTokens",
+    "workspace-secrets.listSecrets",
     "workspace.switchWorkspace"
   ],
   "unfrozenActions": [
@@ -408,6 +408,7 @@
     "thread-title-settings.getThreadTitleSettings",
     "thread-title-settings.saveThreadTitleSettings",
     "tokens.createAccessToken",
+    "tokens.listAccessTokens",
     "tokens.revokeAccessToken",
     "usage.getUsage",
     "usage.readTurnUsage",
@@ -421,7 +422,6 @@
     "workspace-secrets.deleteSecret",
     "workspace-secrets.getE2BKeyCapability",
     "workspace-secrets.importSecrets",
-    "workspace-secrets.listSecrets",
     "workspace-secrets.replaceSecret",
     "workspace-secrets.saveE2BKey",
     "workspace-settings.deleteWorkspace",

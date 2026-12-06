@@ -7,7 +7,6 @@ import { AUDIT_PAGE_MAX } from '@/lib/audit/cursor'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
-import { API_SCOPES, PAT_NAME_MAX } from '@/lib/tokens/format'
 import { SETTINGS_ACTION_ERROR_CODES } from '@/lib/workspace-admin/settings-action'
 import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
@@ -621,19 +620,21 @@ const listTeamMembersOutput = object({
   taskCount: count.optional(),
 }).refine(value => value.canManage || value.workspaceMembers.length === 0)
 
-const personalAccessTokenOutput = object({
+const workspaceSecretViewOutput = object({
   id: uuid,
-  name: z.string().min(1).max(PAT_NAME_MAX),
-  hint: z.string().min(1).max(16),
-  scopes: z.array(z.enum(API_SCOPES)),
-  legacy: z.boolean(),
-  createdAt: isoDateTime,
-  expiresAt: isoDateTime.nullable(),
-  lastUsedAt: isoDateTime.nullable(),
-  rotatedAt: isoDateTime.nullable(),
-  expired: z.boolean(),
-}).refine(value => !value.legacy || value.scopes.length === 0)
-const listAccessTokensOutput = settingsActionResultOf(z.array(personalAccessTokenOutput))
+  name: z.string().min(1),
+  kind: z.enum(['secret', 'env']),
+  scopeType: z.enum(['workspace', 'repository', 'thread']),
+  scopeRef: z.string(),
+  note: z.string(),
+  delivery: secretDeliveryOutput.optional(),
+  updatedBy: z.string(),
+  updatedAt: isoDateTime,
+}).refine(value => value.kind === 'secret' || value.delivery === undefined)
+const listWorkspaceSecretsOutput = settingsActionResultOf(object({
+  secrets: z.array(workspaceSecretViewOutput),
+  role: z.enum(['admin', 'member']),
+}))
 
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
@@ -653,7 +654,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'collaboration.listMembers': collaborationListMembersOutput,
   'teams.getTeamLifecycleAudit': teamLifecycleAuditOutput,
   'teams.listTeamMembers': listTeamMembersOutput,
-  'tokens.listAccessTokens': listAccessTokensOutput,
+  'workspace-secrets.listSecrets': listWorkspaceSecretsOutput,
   'workspace.switchWorkspace': workspaceSwitchResult,
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,

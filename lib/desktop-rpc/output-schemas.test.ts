@@ -703,29 +703,42 @@ test('audit, bot access, member directory, and access token read outputs enforce
     taskCount: undefined,
   }).success, false)
 
-  assert.equal(schema('tokens.listAccessTokens').safeParse([{
-    id: tokenId,
-    name: 'CI Deploy',
-    hint: 'abcd',
-    scopes: ['tasks:read', 'threads:read'],
-    legacy: false,
-    createdAt: nowIso,
-    expiresAt: null,
-    lastUsedAt: nowIso,
-    rotatedAt: null,
-    expired: false,
-  }]).success, true)
-  assert.equal(schema('tokens.listAccessTokens').safeParse({ error: 'tokenNotFound' }).success, true)
-  assert.equal(schema('tokens.listAccessTokens').safeParse([{
-    id: tokenId,
-    name: 'Legacy',
-    hint: 'abcd',
-    scopes: ['tasks:read'],
-    legacy: true,
-    createdAt: nowIso,
-    expiresAt: null,
-    lastUsedAt: null,
-    rotatedAt: null,
-    expired: false,
-  }]).success, false)
+  assert.equal(schema('workspace-secrets.listSecrets').safeParse({
+    secrets: [{
+      id: tokenId,
+      name: 'STRIPE_KEY',
+      kind: 'secret',
+      scopeType: 'workspace',
+      scopeRef: '',
+      note: 'Production key',
+      delivery: { mode: 'protected' },
+      updatedBy: 'Alex',
+      updatedAt: nowIso,
+    }, {
+      id: taskId,
+      name: 'NODE_ENV',
+      kind: 'env',
+      scopeType: 'repository',
+      scopeRef: 'acme/app',
+      note: '',
+      updatedBy: '',
+      updatedAt: nowIso,
+    }],
+    role: 'admin',
+  }).success, true)
+  assert.equal(schema('workspace-secrets.listSecrets').safeParse({ error: 'secretPermissionDenied' }).success, true)
+  assert.equal(schema('workspace-secrets.listSecrets').safeParse({
+    secrets: [{
+      id: taskId,
+      name: 'NODE_ENV',
+      kind: 'env',
+      scopeType: 'workspace',
+      scopeRef: '',
+      note: '',
+      delivery: { mode: 'protected' },
+      updatedBy: 'Alex',
+      updatedAt: nowIso,
+    }],
+    role: 'admin',
+  }).success, false)
 })

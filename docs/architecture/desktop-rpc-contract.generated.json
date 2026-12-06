@@ -9,7 +9,7 @@
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
   "frozenActionCount": 34,
-  "schemaDigest": "42fdd122361c9877d3950f4d2a1994bbfcb32834053b2fe97f0a9684ae6b3c6b",
+  "schemaDigest": "719a22c787fb1e3d7f63302f675b1183a43cb02453586a8bd01c335403b5d7fc",
   "actions": {
     "agents.compactThread": {
       "schemaDigest": "ed31b0451bb084dbd3eb94c85d36bca9ac667cdd96ca0927c6848c1f9ccb00cb",
@@ -6473,119 +6473,204 @@
         ]
       }
     },
-    "tokens.listAccessTokens": {
-      "schemaDigest": "9092a3fa84128fc0d7b4de20910986bca68ced1c1447e9d9a8c5273cb615ad23",
+    "workspace-secrets.listSecrets": {
+      "schemaDigest": "797a706e1c3bfe7c6d24075dfe821642d1edc1278d59f0569fa6695ef5c3a18b",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
           {
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "createdAt": {
-                  "format": "date-time",
-                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
-                  "type": "string"
-                },
-                "expired": {
-                  "type": "boolean"
-                },
-                "expiresAt": {
-                  "anyOf": [
-                    {
-                      "format": "date-time",
-                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "hint": {
-                  "maxLength": 16,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "id": {
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                  "type": "string"
-                },
-                "lastUsedAt": {
-                  "anyOf": [
-                    {
-                      "format": "date-time",
-                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "legacy": {
-                  "type": "boolean"
-                },
-                "name": {
-                  "maxLength": 64,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "rotatedAt": {
-                  "anyOf": [
-                    {
-                      "format": "date-time",
-                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "scopes": {
-                  "items": {
-                    "enum": [
-                      "tasks:read",
-                      "tasks:write",
-                      "runs:read",
-                      "runs:write",
-                      "threads:read",
-                      "threads:write",
-                      "artifacts:read",
-                      "drive:read",
-                      "drive:write",
-                      "bots:read",
-                      "bots:write",
-                      "grants:read",
-                      "grants:write"
-                    ],
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
+            "additionalProperties": false,
+            "properties": {
+              "role": {
+                "enum": [
+                  "admin",
+                  "member"
+                ],
+                "type": "string"
               },
-              "required": [
-                "id",
-                "name",
-                "hint",
-                "scopes",
-                "legacy",
-                "createdAt",
-                "expiresAt",
-                "lastUsedAt",
-                "rotatedAt",
-                "expired"
-              ],
-              "type": "object",
-              "x-mikka-producer-refinements": [
-                {
-                  "digest": "af09195a09f4666f2f51f99eb5404a1c0986414117b15328ea60fb6248e64a54"
-                }
-              ]
+              "secrets": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "delivery": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "http": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "header": {
+                                  "enum": [
+                                    "authorization",
+                                    "x-api-key",
+                                    "api-key",
+                                    "x-goog-api-key"
+                                  ],
+                                  "type": "string"
+                                },
+                                "origin": {
+                                  "maxLength": 2048,
+                                  "type": "string"
+                                },
+                                "prefix": {
+                                  "maxLength": 64,
+                                  "type": "string"
+                                },
+                                "rules": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "match": {
+                                        "enum": [
+                                          "exact",
+                                          "prefix"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "method": {
+                                        "enum": [
+                                          "GET",
+                                          "POST",
+                                          "PUT",
+                                          "PATCH",
+                                          "DELETE",
+                                          "HEAD"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "maxLength": 2048,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "method",
+                                      "path",
+                                      "match"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "maxItems": 32,
+                                  "minItems": 1,
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "origin",
+                                "header",
+                                "prefix",
+                                "rules"
+                              ],
+                              "type": "object"
+                            },
+                            "mode": {
+                              "const": "protected",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "approvedAt": {
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                              "type": "string"
+                            },
+                            "approvedBy": {
+                              "maxLength": 256,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "exposeToAgent": {
+                              "const": true,
+                              "type": "boolean"
+                            },
+                            "mode": {
+                              "const": "direct",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "exposeToAgent",
+                            "approvedBy",
+                            "approvedAt"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "secret",
+                        "env"
+                      ],
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "scopeRef": {
+                      "type": "string"
+                    },
+                    "scopeType": {
+                      "enum": [
+                        "workspace",
+                        "repository",
+                        "thread"
+                      ],
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    "updatedBy": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "kind",
+                    "scopeType",
+                    "scopeRef",
+                    "note",
+                    "updatedBy",
+                    "updatedAt"
+                  ],
+                  "type": "object",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "a37e1dbb8b0601a6daf6f6c40910216c9930c2138e790642cf768c7b52dc77b9"
+                    }
+                  ]
+                },
+                "type": "array"
+              }
             },
-            "type": "array"
+            "required": [
+              "secrets",
+              "role"
+            ],
+            "type": "object"
           },
           {
             "additionalProperties": false,
