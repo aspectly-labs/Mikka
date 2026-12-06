@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 28,
-  "schemaDigest": "fc1da2872f9587ea09a10294175e06b98450c94f87bced87a434738f55b5b15f",
+  "frozenActionCount": 34,
+  "schemaDigest": "84a99a436065cec4a89d6b589e6d38de8b037c37f2083758d2f618b09e188674",
   "actions": {
     "agents.compactThread": {
       "schemaDigest": "ed31b0451bb084dbd3eb94c85d36bca9ac667cdd96ca0927c6848c1f9ccb00cb",
@@ -1150,6 +1150,87 @@
           "string",
           "null"
         ]
+      }
+    },
+    "agents.getThreadReplyVersions": {
+      "schemaDigest": "a8dd5067422d06d731c338f4fa4b38fbc8d4e7618bdcdbb724d109ab308e8565",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "anchorKey": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "anchorRunId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string"
+            },
+            "id": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string"
+            },
+            "originalOutput": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "originalPullRequest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "originalText": {
+              "type": "string"
+            },
+            "output": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pullRequest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resultRunId": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "anchorRunId",
+            "anchorKey",
+            "originalText",
+            "text",
+            "resultRunId",
+            "output",
+            "pullRequest",
+            "originalOutput",
+            "originalPullRequest"
+          ],
+          "type": "object"
+        },
+        "type": "array"
       }
     },
     "agents.getThreadSummary": {
@@ -3010,6 +3091,197 @@
         "type": "array"
       }
     },
+    "coordinator.coordinatorReasoning": {
+      "schemaDigest": "ea519940774bca5000e0641ee6afa5b038fdb8bb1848423b3ff3989f6b542005",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "coordinator.coordinatorToolCall": {
+      "schemaDigest": "59038f8fe67277b295c079e3ac5da9e14c118dad495cb1fae635e4c9a0b85644",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "input": {
+                "type": "string"
+              },
+              "inputCut": {
+                "const": true,
+                "type": "boolean"
+              },
+              "output": {
+                "type": "string"
+              },
+              "outputCut": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "dffebc668aa72bf2c2c913729cb84a689a286c29465f40ce268969de5464df2c"
+              }
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "coordinator.coordinatorTurnVersions": {
+      "schemaDigest": "d94641c0499dc04dd7ac45292b083c5d5331943d8dde63cc3a3f539cb758c62e",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                "type": "string"
+              },
+              "person": {
+                "type": "string"
+              },
+              "reply": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "person",
+              "reply",
+              "at"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "propertyNames": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": "object"
+      }
+    },
+    "coordinator.getBotCommands": {
+      "schemaDigest": "0cbe881787e382b602e49d2666ade137cad198c74e7eb79ee7f170d5070b2bc8",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "commands": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "_meta": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "aliases": {
+                      "items": {
+                        "maxLength": 80,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                          }
+                        ]
+                      },
+                      "maxItems": 10,
+                      "type": "array"
+                    },
+                    "server": {
+                      "maxLength": 120,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-mikka-producer-refinements": [
+                        {
+                          "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                        }
+                      ]
+                    },
+                    "source": {
+                      "enum": [
+                        "mikka",
+                        "eve",
+                        "claude-code",
+                        "codex",
+                        "skill",
+                        "mcp"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                "description": {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                "input": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "hint": {
+                      "maxLength": 200,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "hint"
+                  ],
+                  "type": "object"
+                },
+                "name": {
+                  "maxLength": 160,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "description",
+                "_meta"
+              ],
+              "type": "object"
+            },
+            "maxItems": 109,
+            "type": "array"
+          },
+          "discovering": {
+            "const": false,
+            "type": "boolean"
+          },
+          "harness": {
+            "const": "eve",
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness",
+          "commands",
+          "discovering"
+        ],
+        "type": "object"
+      }
+    },
     "desktop.accounts": {
       "schemaDigest": "bf7958b6885b5aebf1fb1f6f86cf951f12c9e6be524ee67cda581e43455fa6d9",
       "outputSchema": {
@@ -4844,6 +5116,56 @@
           ],
           "type": "object"
         },
+        "type": "array"
+      }
+    },
+    "task-runs.findThreadReferences": {
+      "schemaDigest": "effabf9b2d0ba3ceb86dfd621bca146f788258bcac18498d377db3fd1a6bd8d2",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "conversationKind": {
+              "const": "chat",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "task",
+                "thread",
+                "pr",
+                "bot",
+                "device",
+                "subagent",
+                "plugin"
+              ],
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "title"
+          ],
+          "type": "object",
+          "x-mikka-producer-refinements": [
+            {
+              "digest": "deee9a295b9f10df748bbc7e214a83d0e216f74dfc978b16aa9bf71ecbb8e147"
+            }
+          ]
+        },
+        "maxItems": 56,
         "type": "array"
       }
     },

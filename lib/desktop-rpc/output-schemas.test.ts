@@ -572,3 +572,149 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
+
+test('bot commands, coordinator history details, reply versions, and reference search output schemas accept canonical wire shapes', () => {
+  const versionId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0020'
+  const submissionId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0021'
+  const deviceId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0022'
+
+  assert.equal(schema('coordinator.getBotCommands').safeParse({
+    harness: 'eve',
+    commands: [
+      ...mikkaHostCommands({ threadSurface: 'bot', canStop: true, hasTask: false, botPlan: true }),
+      { name: 'review', description: 'Review diff', _meta: { source: 'skill' } },
+    ],
+    discovering: false,
+  }).success, true)
+
+  assert.equal(schema('coordinator.coordinatorReasoning').safeParse(null).success, true)
+  assert.equal(schema('coordinator.coordinatorReasoning').safeParse('First step\n\nSecond step').success, true)
+
+  for (const call of [
+    null,
+    {},
+    { input: '{"path":"README.md"}' },
+    { input: 'trimmed...', inputCut: true, output: 'ok' },
+    { output: 'trimmed...', outputCut: true },
+  ]) {
+    assert.equal(schema('coordinator.coordinatorToolCall').safeParse(call).success, true)
+  }
+
+  for (const turns of [
+    {},
+    {
+      [submissionId]: [
+        { person: 'Initial prompt', reply: 'Initial reply', at: stamp },
+      ],
+    },
+  ]) {
+    assert.equal(schema('coordinator.coordinatorTurnVersions').safeParse(turns).success, true)
+  }
+
+  for (const versions of [
+    [],
+    [
+      {
+        id: versionId,
+        anchorRunId: run,
+        anchorKey: submissionId,
+        originalText: 'Old prompt',
+        text: 'Edited prompt',
+        resultRunId: capture,
+        output: 'New reply',
+        pullRequest: 'https://github.com/acme/mikka/pull/4160',
+        originalOutput: 'Old reply',
+        originalPullRequest: null,
+      },
+    ],
+  ]) {
+    assert.equal(schema('agents.getThreadReplyVersions').safeParse(versions).success, true)
+  }
+
+  assert.equal(schema('task-runs.findThreadReferences').safeParse([
+    { kind: 'task', id: issue, title: 'MIK-1 Fix search' },
+    { kind: 'thread', id: run, title: 'Wave 14 thread', conversationKind: 'chat' },
+    { kind: 'pr', id: 'https://github.com/acme/mikka/pull/4160', title: 'Freeze Wave 9' },
+    { kind: 'bot', id: bot, title: 'Coordinator' },
+    { kind: 'device', id: deviceId, title: 'MacBook Pro', detail: 'laptop' },
+    { kind: 'subagent', id: capture, title: 'Verifier', detail: 'completed' },
+    { kind: 'plugin', id: artifact, title: 'Code Review', detail: 'code-review' },
+  ]).success, true)
+})
+
+test('bot commands, coordinator history details, reply versions, and reference search output schemas reject drift and invalid payloads', () => {
+  const versionId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0020'
+  const submissionId = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0021'
+
+  // Bot commands reject wrong harness, discovering: true, >109 commands, or extra fields
+  for (const invalid of [
+    { harness: 'claude_code', commands: [], discovering: false },
+    { harness: 'eve', commands: [], discovering: true },
+    { harness: 'eve', commands: [], discovering: false, extra: true },
+    {
+      harness: 'eve',
+      commands: Array.from({ length: 110 }, (_, index) => ({
+        name: `skill-${index}`,
+        description: '',
+        _meta: { source: 'skill' as const },
+      })),
+      discovering: false,
+    },
+  ]) {
+    assert.equal(schema('coordinator.getBotCommands').safeParse(invalid).success, false)
+  }
+
+  // Reasoning rejects non-string/non-null
+  assert.equal(schema('coordinator.coordinatorReasoning').safeParse(123).success, false)
+
+  // Tool call rejects cut flags without corresponding text, false cut flags, or extra fields
+  for (const invalid of [
+    { inputCut: true },
+    { outputCut: true },
+    { input: 'x', inputCut: false },
+    { input: 'x', extra: true },
+  ]) {
+    assert.equal(schema('coordinator.coordinatorToolCall').safeParse(invalid).success, false)
+  }
+
+  // Coordinator turn versions reject empty key, non-ISO timestamp, or extra fields
+  for (const invalid of [
+    { '': [{ person: 'a', reply: 'b', at: stamp }] },
+    { [submissionId]: [{ person: 'a', reply: 'b', at: '2026-12-05' }] },
+    { [submissionId]: [{ person: 'a', reply: 'b', at: stamp, extra: true }] },
+  ]) {
+    assert.equal(schema('coordinator.coordinatorTurnVersions').safeParse(invalid).success, false)
+  }
+
+  // Thread reply versions reject invalid UUIDs, empty anchorKey, or extra fields
+  const baseVersion = {
+    id: versionId,
+    anchorRunId: run,
+    anchorKey: submissionId,
+    originalText: 'Old',
+    text: 'New',
+    resultRunId: null,
+    output: null,
+    pullRequest: null,
+    originalOutput: null,
+    originalPullRequest: null,
+  }
+  for (const invalid of [
+    [{ ...baseVersion, id: 'not-a-uuid' }],
+    [{ ...baseVersion, anchorKey: '' }],
+    [{ ...baseVersion, extra: true }],
+  ]) {
+    assert.equal(schema('agents.getThreadReplyVersions').safeParse(invalid).success, false)
+  }
+
+  // Reference search rejects unsupported kind, mis-scoped optional fields, extra fields, or >56 items
+  for (const invalid of [
+    [{ kind: 'slack_channel', id: 'C123', title: '#eng' }],
+    [{ kind: 'task', id: issue, title: 'MIK-1', conversationKind: 'chat' }],
+    [{ kind: 'bot', id: bot, title: 'Bot', detail: 'extra' }],
+    [{ kind: 'task', id: issue, title: 'MIK-1', extra: true }],
+    Array.from({ length: 57 }, (_, index) => ({ kind: 'task', id: `${issue}-${index}`, title: `Task ${index}` })),
+  ]) {
+    assert.equal(schema('task-runs.findThreadReferences').safeParse(invalid).success, false)
+  }
+})
