@@ -193,7 +193,7 @@ export function discoverAutoLibUnitFiles(root = process.cwd(), scripts) {
       const abs = resolve(absDir, entry.name)
       if (entry.isDirectory()) {
         walk(abs, rel)
-      } else if (/\.test\.ts$/.test(entry.name)) {
+      } else if (entry.name.endsWith('.test.ts')) {
         if (DB_OR_SPEC_PATTERN.test(entry.name)) continue
         if (explicit.has(rel) || owned.has(rel) || EXCLUDED_PREEXISTING_UNOWNED.has(rel)) continue
         const source = readFileSync(abs, 'utf8')
