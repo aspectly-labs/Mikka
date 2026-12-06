@@ -11,6 +11,8 @@ import {
   globToRegExp,
   isAllowedPath,
   normalizeRepoPath,
+  resolveRetiredModuleTarget,
+  suppressionCommentViolation,
 } from './oxlint-plugin-mikka.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -31,6 +33,8 @@ function withFixtureRepo(files, fn) {
           'mikka/no-plan-name-branching': 'error',
           'mikka/no-hardcoded-model-ids': 'error',
           'mikka/no-hardcoded-hosts': 'error',
+          'mikka/require-suppression-reason': 'error',
+          'mikka/no-retired-module-import': 'error',
         },
       }),
     )
@@ -418,5 +422,73 @@ test('Repository maintains zero anti-hardcoding ratchet baselines', () => {
     fs.existsSync(baselinesDir),
     false,
     'scripts/baselines must stay deleted; all anti-hardcoding debt has been burned down to zero',
+  )
+})
+
+test('require-suppression-reason: rejects unreasoned oxlint-disable and @ts-* suppressions; allows explicit reasons', () => {
+  assert.ok(suppressionCommentViolation(' oxlint-disable-next-line no-control-regex'))
+  assert.ok(suppressionCommentViolation(' oxlint-disable-next-line no-control-regex -- x'))
+  assert.equal(suppressionCommentViolation(' oxlint-disable-next-line no-control-regex -- validate raw HTTP target'), null)
+  assert.ok(suppressionCommentViolation(' @ts-expect-error'))
+  assert.ok(suppressionCommentViolation(' @ts-ignore '))
+  assert.equal(suppressionCommentViolation(' @ts-expect-error negative contract test for union narrowing'), null)
+
+  withFixtureRepo(
+    {
+      'lib/bad-suppressions.ts': [
+        '// oxlint-disable-next-line no-control-regex',
+        'export const a = 1',
+        '// @ts-expect-error',
+        'export const b = 2',
+        '// @ts-ignore',
+        'export const c = 3',
+      ].join('\n'),
+      'lib/good-suppressions.ts': [
+        '// oxlint-disable-next-line no-control-regex -- validate raw HTTP target before URL parsing',
+        'export const a = 1',
+        '// @ts-expect-error intentional negative type test',
+        'export const b = 2',
+      ].join('\n'),
+    },
+    ({ runOxlint }) => {
+      const bad = runOxlint('lib/bad-suppressions.ts')
+      assert.equal(bad.status, 1)
+      assert.equal(bad.diagnostics.filter(d => d.code === 'mikka(require-suppression-reason)').length, 3)
+
+      const good = runOxlint('lib/good-suppressions.ts')
+      assert.equal(good.status, 0)
+      assert.equal(good.diagnostics.length, 0)
+    },
+  )
+})
+
+test('no-retired-module-import (R6): blocks new alias and relative imports of retired modules while allowing shrink-only baseline callers', () => {
+  assert.equal(resolveRetiredModuleTarget('@/lib/run-chain', 'lib/foo.ts'), 'lib/run-chain')
+  assert.equal(resolveRetiredModuleTarget('./run-chain', 'lib/foo.ts'), 'lib/run-chain')
+  assert.equal(resolveRetiredModuleTarget('../run-chain.ts', 'lib/sub/foo.ts'), 'lib/run-chain')
+  assert.equal(resolveRetiredModuleTarget('@/app/actions/projects', 'lib/foo.ts'), 'app/actions/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/environments', 'lib/foo.ts'), null)
+
+  withFixtureRepo(
+    {
+      'lib/new-caller.ts': [
+        "import { readRunChain } from '@/lib/run-chain'",
+        "import { listProjects } from '../app/actions/projects'",
+        'export const x = [readRunChain, listProjects]',
+      ].join('\n'),
+      'lib/run-chain.ts': "export function readRunChain() { return null }\n",
+      'lib/clean-caller.ts': "import { ok } from './other'\nexport const y = ok\n",
+    },
+    ({ runOxlint }) => {
+      const bad = runOxlint('lib/new-caller.ts')
+      assert.equal(bad.status, 1)
+      assert.equal(bad.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 2)
+
+      const selfFile = runOxlint('lib/run-chain.ts')
+      assert.equal(selfFile.status, 0)
+
+      const clean = runOxlint('lib/clean-caller.ts')
+      assert.equal(clean.status, 0)
+    },
   )
 })
