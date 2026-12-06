@@ -114,3 +114,12 @@ test('a change of thousands of lines round-trips whole', () => {
   assert.deepEqual([drawn.hunks[0].additionLines, drawn.hunks[0].deletionLines, drawn.hunks[0].additionCount, drawn.hunks[0].deletionCount], [1000, 1000, 2000, 2000])
   assert.equal(drawn.unifiedLineCount, 3000)
 })
+
+test('binary file paths with spaces survive the unquoted git header', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/a file.bin b/a file.bin
+index c1b0730..a08fd8b 100644
+Binary files a/a file.bin and b/a file.bin differ
+`).files
+  assert.equal(file.path, 'a file.bin')
+  assert.equal(file.binary, true)
+})

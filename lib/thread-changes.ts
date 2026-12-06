@@ -29,7 +29,7 @@ export interface ThreadChanges { files: ChangedFile[]; additions: number; deleti
 export type ThreadChangesResult = { state: 'none' } | { state: 'tooLarge' } | { state: 'ready'; changes: ThreadChanges }
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
-const GIT_HEADER = /^diff --git ("[^"]*"|\S+) ("[^"]*"|\S+)$/
+const GIT_HEADER = /^diff --git (.+)$/
 
 function unquote(path: string) {
   if (!path.startsWith('"')) return path
@@ -39,6 +39,17 @@ function unquote(path: string) {
 function stripPrefix(path: string) {
   const clean = unquote(path.trim())
   return clean === '/dev/null' ? null : clean.replace(/^[ab]\//, '')
+}
+
+function diffGitPaths(line: string): [string | null, string | null] | null {
+  const rest = GIT_HEADER.exec(line)?.[1]
+  if (!rest) return null
+  const quoted = /^("(?:\\.|[^"])*") ("(?:\\.|[^"])*")$/.exec(rest)
+  if (quoted) return [stripPrefix(quoted[1]), stripPrefix(quoted[2])]
+  const boundary = rest.startsWith('a/') ? rest.indexOf(' b/') : -1
+  if (boundary >= 0) return [stripPrefix(rest.slice(0, boundary)), stripPrefix(rest.slice(boundary + 1))]
+  const simple = /^(\S+) (\S+)$/.exec(rest)
+  return simple ? [stripPrefix(simple[1]), stripPrefix(simple[2])] : null
 }
 
 /** Parses `git diff` output into files, in the diff's order, with 「N 行未修改」 gaps between hunks. */
@@ -57,8 +68,8 @@ export function parseUnifiedDiff(text: string): ThreadChanges {
       oldLeft = newLeft = 0
     }
     if (line.startsWith('diff --git ')) {
-      const match = GIT_HEADER.exec(line)
-      file = { path: (match && stripPrefix(match[2])) ?? '', previousPath: null, status: 'modified', binary: false, additions: 0, deletions: 0, blocks: [] }
+      const paths = diffGitPaths(line)
+      file = { path: paths?.[1] ?? '', previousPath: null, status: 'modified', binary: false, additions: 0, deletions: 0, blocks: [] }
       files.push(file); oldEnd = 1
       continue
     }
