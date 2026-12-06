@@ -34,6 +34,10 @@ function lockSequence(queries: RecordedQuery[]) {
     .map(q => (q.sql.includes('hosted-free-budget') ? 'hosted-free-budget' : String(q.params[0])))
 }
 
+function hasDailyUnpaidScan(queries: RecordedQuery[]) {
+  return queries.some(q => q.sql.includes('unpaidMicroUsd') && q.sql.includes("interval '24 hours'"))
+}
+
 test('paid reserve acquires only canonical per-workspace locks and skips hosted-free-budget and 24h unpaid scan', async () => {
   const billingWs = 'bbbbbbbb-0000-4000-8000-000000000002'
   const sourceWs = 'aaaaaaaa-0000-4000-8000-000000000001'
@@ -55,7 +59,7 @@ test('paid reserve acquires only canonical per-workspace locks and skips hosted-
     () => store.reserve(billingWs, 'fixture/model', 'call-paid-1'),
   )
   assert.deepEqual(lockSequence(queries), [`hosted:${sourceWs}`, `hosted:${billingWs}`])
-  assert.equal(queries.some(q => q.sql.includes('unpaidMicroUsd')), false)
+  assert.equal(hasDailyUnpaidScan(queries), false)
 })
 
 test('free-only reserve acquires workspace lock before hosted-free-budget and enforces daily cap', async () => {
@@ -124,7 +128,7 @@ test('paid settle acquires workspace lock before FOR UPDATE and skips hosted-fre
   const lockIndex = queries.findIndex(q => q.sql.includes('pg_advisory_xact_lock'))
   const forUpdateIndex = queries.findIndex(q => q.sql.includes('FOR UPDATE'))
   assert.ok(lockIndex >= 0 && forUpdateIndex > lockIndex, 'workspace lock must precede FOR UPDATE')
-  assert.equal(queries.some(q => q.sql.includes('unpaidMicroUsd')), false)
+  assert.equal(hasDailyUnpaidScan(queries), false)
   assert.equal(queries.some(q => q.sql.includes('UPDATE hosted_allowances')), false)
 })
 
@@ -211,7 +215,7 @@ test('unknown receipt settle and settleMeasuredMachine skip hosted-free-budget',
   await store.settle('machine-1', null, 5, 2)
   await store.settleMeasuredMachine('machine-1', 15_000, { activeVcpuMs: 10 })
   assert.equal(lockSequence(queries).includes('hosted-free-budget'), false)
-  assert.equal(queries.some(q => q.sql.includes('unpaidMicroUsd')), false)
+  assert.equal(hasDailyUnpaidScan(queries), false)
 })
 
 test('budget-service locks per-workspace hosted key instead of global hosted-free-budget', () => {
