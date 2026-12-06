@@ -26,8 +26,11 @@ export const workspaceSwitcherAccount = object({
 export const workspaceSwitcherSuccess = object({
   workspace: workspaceSwitcherChoice,
   live: workspaceSwitcherLive,
+  /** Authenticated account represented by this request. It is always `accounts[0].id` for hosted-consumer compatibility. */
+  currentAccountId: z.string().min(1),
+  /** Positional compatibility contract: the authenticated account is first; additional device accounts follow in provider order. */
   accounts: z.array(workspaceSwitcherAccount).min(1),
-})
+}).refine(value => value.accounts[0]?.id === value.currentAccountId, { message: 'currentAccountId must identify accounts[0]', path: ['currentAccountId'] })
 
 export const workspaceSwitcherErrorCode = z.enum(['authRequired', 'workspaceAccessDenied', 'workspaceMembershipSuspended', 'workspaceReadFailed'])
 export const workspaceSwitcherError = object({

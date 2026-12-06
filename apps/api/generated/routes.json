@@ -3974,7 +3974,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "2751cf1851e69352f0500990516788a9f244ea91a341e458264759a50a8574c8"
+      "sourceHash": "c76ec4155b636a41f6549c65c45182b4435d387aa6ca0cb529917a7ee5f35c88"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/activity",

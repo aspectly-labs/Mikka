@@ -6,6 +6,7 @@ const team = { id: '22222222-2222-4222-8222-222222222222', name: 'Team', kind: '
 const success = {
   workspace,
   live: { ownerId: 'owner', workspaceId: workspace.id },
+  currentAccountId: 'owner',
   accounts: [
     { id: 'owner', email: 'owner@example.com', choices: [workspace, team] },
     { id: 'other', email: 'other@example.com', choices: [team] },
@@ -25,6 +26,10 @@ describe('workspace switcher wire contract', () => {
     ['choice', { ...success, accounts: [{ ...success.accounts[0], choices: [{ ...workspace, extra: true }] }] }],
   ])('rejects an additive %s field before it becomes wire drift', (_name, value) => {
     expect(workspaceSwitcherSuccess.safeParse(value).success).toBe(false)
+  })
+
+  it('rejects a currentAccountId that does not identify the first account', () => {
+    expect(workspaceSwitcherSuccess.safeParse({ ...success, currentAccountId: 'other' }).success).toBe(false)
   })
 
   it('rejects malformed workspace kind and missing account choices', () => {

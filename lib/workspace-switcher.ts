@@ -21,6 +21,7 @@ export async function loadWorkspaceSwitcher(apiSession?: ApiSession): Promise<Wo
   return {
     workspace: context.workspace,
     live: await ownerListRead(context.currentUserId),
+    currentAccountId: context.currentUserId,
     accounts: [{ id: context.currentUserId, email: context.currentUser.email, choices: context.choices }, ...accounts],
   }
 }

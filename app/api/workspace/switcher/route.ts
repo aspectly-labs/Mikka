@@ -5,7 +5,7 @@ import { getApiSession } from '@/lib/api-auth'
 import { loadWorkspaceSwitcher } from '@/lib/workspace-switcher'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { workspaceSwitcherSuccess } from '@mikka/protocol/workspace-switcher'
+import { workspaceSwitcherError, workspaceSwitcherSuccess } from '@mikka/protocol/workspace-switcher'
 
 class WorkspaceSwitcherOutputError extends Error {
   constructor() { super('Workspace switcher output drifted from its frozen contract'); this.name = 'WorkspaceSwitcherOutputError' }
@@ -13,7 +13,7 @@ class WorkspaceSwitcherOutputError extends Error {
 
 const headers = { 'Cache-Control': 'private, no-store' }
 const failure = (status: number, error: string, code: 'authRequired' | 'workspaceAccessDenied' | 'workspaceMembershipSuspended' | 'workspaceReadFailed') =>
-  RouteResponse.json({ error, code }, { status, headers })
+  RouteResponse.json(workspaceSwitcherError.parse({ error, code }), { status, headers })
 
 async function handleGET(request: Request) {
   const i18nText = await getTranslations();

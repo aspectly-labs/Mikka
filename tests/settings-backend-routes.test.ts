@@ -22,7 +22,7 @@ let auditRoute: typeof import('../app/api/workspaces/[workspaceId]/audit-log/rou
 let stripeRoute: typeof import('../app/api/billing/stripe/route')
 let settingsRoute: typeof import('../app/api/settings/[read]/route')
 let switcherRoute: typeof import('../app/api/workspace/switcher/route')
-let switcherResult: unknown = { workspace: { id: workspaceId, name: 'Personal', kind: 'personal' }, live: { ownerId: 'admin', workspaceId }, accounts: [{ id: 'admin', email: 'admin@example.com', choices: [{ id: workspaceId, name: 'Personal', kind: 'personal' }] }] }
+let switcherResult: unknown = { workspace: { id: workspaceId, name: 'Personal', kind: 'personal' }, live: { ownerId: 'admin', workspaceId }, currentAccountId: 'admin', accounts: [{ id: 'admin', email: 'admin@example.com', choices: [{ id: workspaceId, name: 'Personal', kind: 'personal' }] }] }
 const switcherCalls: unknown[][] = []
 let switcherFailure: Error | null = null
 const workspaceBotCalls: unknown[][] = []
