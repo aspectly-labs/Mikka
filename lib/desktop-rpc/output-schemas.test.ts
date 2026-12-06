@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
+import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
 
@@ -115,6 +116,11 @@ test('thread reply output schemas reject additive fields, malformed commands and
 })
 
 test('thread commands output fixtures pass frozen catalog schema', () => {
+  const hostMax = Math.max(
+    mikkaHostCommands({ threadSurface: 'coding', canStop: false, hasTask: true }).length,
+    mikkaHostCommands({ threadSurface: 'coding', canStop: true, hasTask: true }).length,
+  )
+  assert.equal(hostMax, 9, 'the output cap remains the runtime 500 plus the current fixed coding host catalogue')
   const command = { name: 'compact', description: 'Compact the thread', input: { hint: '[instructions]' }, _meta: { source: 'claude-code', aliases: ['compactify'], server: 'local' } }
   const valid = { harness: 'claude_code', commands: [command], discovering: false, terminalSlashCommands: ['terminal'] }
   assert.equal(schema('agents.getThreadCommands').safeParse(valid).success, true)
