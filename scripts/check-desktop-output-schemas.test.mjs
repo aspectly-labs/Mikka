@@ -27,3 +27,10 @@ test('a frozen schema must be moved out of the legacy unfrozen ledger', () => {
   assert.ok(violations.some(v => v.includes('missing from the freeze ledger')))
   assert.ok(violations.some(v => v.includes('both frozen and legacy-unfrozen')))
 })
+
+test('output schemas cannot normalize producer values during validation', () => {
+  for (const method of ['transform', 'default', 'trim', 'toLowerCase', 'toUpperCase']) {
+    const output = outputs.replace('schema,', `z.string().${method}(),`)
+    assert.ok(outputSchemaViolations(registry, output, baseline).some(v => v.includes(`.${method}()`)), method)
+  }
+})
