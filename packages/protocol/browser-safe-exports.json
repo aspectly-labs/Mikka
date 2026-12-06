@@ -88,6 +88,7 @@
     "./local-test-mode": "test-or-dev-only",
     "./node-policy-snapshot": "node-only",
     "./node-session-control-delivery": "node-only",
+    "./node-skill-artifact": "node-only",
     "./relay": "dependency-review",
     "./relay-client": "dependency-review",
     "./repository": "test-or-dev-only",
