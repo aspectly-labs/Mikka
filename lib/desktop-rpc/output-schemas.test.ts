@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { z } from 'zod'
+import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
@@ -103,6 +104,54 @@ test('thread reply output schemas reject additive fields, malformed commands and
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'unknownFailure' }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', requestId: run }).success, false)
   assert.equal(schema('agents.sendIssueThreadReply').safeParse({ error: 'threadCannotContinue', extra: true }).success, false)
+})
+
+test('thread changes output fixtures pass frozen discriminated schemas', () => {
+  assert.equal(schema('agents.getThreadChanges').safeParse({ state: 'none' }).success, true)
+  assert.equal(schema('agents.getThreadChanges').safeParse({ state: 'tooLarge' }).success, true)
+  const parsed = parseUnifiedDiff(`diff --git a/src/app.ts b/src/app.ts
+index 1111111..2222222 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1,3 +1,4 @@
+ context
+-removed
++added
++another
+ context
+diff --git a/old.ts b/new.ts
+similarity index 90%
+rename from old.ts
+rename to new.ts
+diff --git a/image.png b/image.png
+index 1111111..2222222 100644
+Binary files a/image.png and b/image.png differ
+`)
+  const output = { state: 'ready', changes: { ...parsed, files: parsed.files.map((file, index) => index === 0 ? { ...file, url: 'https://github.com/acme/mikka/pull/1/files#diff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } : file) } }
+  assert.equal(schema('agents.getThreadChanges').safeParse(output).success, true)
+  assert.equal(schema('agents.getThreadTurnChanges').safeParse(output).success, true)
+})
+
+test('thread changes output schemas reject additive malformed or ambiguous fields', () => {
+  const line = { kind: 'context', old: 1, new: 1, text: 'context' }
+  const file = { path: 'src/app.ts', previousPath: null, status: 'modified', binary: false, additions: 0, deletions: 0, blocks: [{ kind: 'line', line }] }
+  const valid = { state: 'ready', changes: { files: [file], additions: 0, deletions: 0 } }
+  for (const candidate of [
+    { state: 'none', extra: true },
+    { state: 'ready', changes: { ...valid.changes, extra: true } },
+    { state: 'ready', changes: { files: [{ ...file, extra: true }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, previousPath: undefined }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, url: 'not-a-url' }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, url: 'http://github.com/acme/mikka/pull/1/files#diff-'+'a'.repeat(64) }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, status: 'renamed' }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, previousPath: 'old.ts' }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, blocks: [{ kind: 'line', line: { ...line, old: null } }] }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, blocks: [{ kind: 'line', line: { ...line, kind: 'unknown' } }] }], additions: 0, deletions: 0 } },
+    { state: 'ready', changes: { files: [{ ...file, blocks: [{ kind: 'unchanged', count: 0 }] }], additions: 0, deletions: 0 } },
+  ]) assert.equal(schema('agents.getThreadChanges').safeParse(candidate).success, false)
+  const emptyReady = { state: 'ready', changes: { files: [], additions: 0, deletions: 0 } }
+  assert.equal(schema('agents.getThreadChanges').safeParse(emptyReady).success, false)
+  assert.equal(schema('agents.getThreadTurnChanges').safeParse(emptyReady).success, false)
 })
 
 test('vertical bootstrap, workspace, project and artifact output fixtures pass frozen schemas', () => {

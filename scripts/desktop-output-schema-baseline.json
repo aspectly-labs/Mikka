@@ -1,6 +1,8 @@
 {
-  "unfrozenCount": 417,
+  "unfrozenCount": 415,
   "frozenActions": [
+    "agents.getThreadChanges",
+    "agents.getThreadTurnChanges",
     "agents.sendIssueThreadReply",
     "agents.stopRun",
     "artifacts.getArtifact",
@@ -45,7 +47,6 @@
     "agents.getIssueThreadContext",
     "agents.getOlderIssueThread",
     "agents.getReferencePreview",
-    "agents.getThreadChanges",
     "agents.getThreadCommands",
     "agents.getThreadContextStats",
     "agents.getThreadContinuationModels",
@@ -60,7 +61,6 @@
     "agents.getThreadName",
     "agents.getThreadReplyVersions",
     "agents.getThreadSummary",
-    "agents.getThreadTurnChanges",
     "agents.getThreadUploadDownloadUrl",
     "agents.listAgents",
     "agents.listDevices",

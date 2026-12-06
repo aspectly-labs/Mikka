@@ -114,3 +114,67 @@ test('a change of thousands of lines round-trips whole', () => {
   assert.deepEqual([drawn.hunks[0].additionLines, drawn.hunks[0].deletionLines, drawn.hunks[0].additionCount, drawn.hunks[0].deletionCount], [1000, 1000, 2000, 2000])
   assert.equal(drawn.unifiedLineCount, 3000)
 })
+
+test('binary file paths with spaces survive the unquoted git header', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/a file.bin b/a file.bin
+index c1b0730..a08fd8b 100644
+Binary files a/a file.bin and b/a file.bin differ
+`).files
+  assert.equal(file.path, 'a file.bin')
+  assert.equal(file.binary, true)
+})
+
+test('binary paths containing the header separator keep the unchanged real path', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/a b/file.bin b/a b/file.bin
+index c1b0730..a08fd8b 100644
+Binary files a/a b/file.bin and b/a b/file.bin differ
+`).files
+  assert.equal(file.path, 'a b/file.bin')
+})
+
+test('quoted paths with many escapes parse in linear time', () => {
+  const escaped = 'x'.repeat(10000).replace(/x/g, '\u4e2d')
+  const [file] = parseUnifiedDiff(`diff --git "${escaped}" "${escaped}"
+index c1b0730..a08fd8b 100644
+Binary files "${escaped}" and "${escaped}" differ
+`).files
+  assert.equal(file.path.length, 10000)
+})
+
+test('copy metadata owns the destination path even when the header is ambiguous', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/a b/source.bin b/a b/copy.bin
+similarity index 100%
+copy from a b/source.bin
+copy to a b/copy.bin
+`).files
+  assert.equal(file.path, 'a b/copy.bin')
+  assert.equal(file.status, 'added')
+  assert.equal(file.previousPath, null)
+})
+
+test('prefix-free deletions with spaces keep the old metadata path', () => {
+  const [file] = parseUnifiedDiff(`diff --git old file.txt old file.txt
+deleted file mode 100644
+index 1111111..0000000 100644
+--- old file.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-before
+`).files
+  assert.equal(file.path, 'old file.txt')
+  assert.equal(file.status, 'deleted')
+  assert.equal(file.deletions, 1)
+})
+
+test('custom source prefixes do not corrupt deleted file destinations', () => {
+  const [file] = parseUnifiedDiff(`diff --git old/foo b/foo
+deleted file mode 100644
+index 1111111..0000000 100644
+--- old/foo
++++ /dev/null
+@@ -1 +0,0 @@
+-before
+`).files
+  assert.equal(file.path, 'foo')
+  assert.equal(file.status, 'deleted')
+})
