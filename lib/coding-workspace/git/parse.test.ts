@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { gitLogArgs, gitLogFormat, gitText, historyCursor, parseGitLog, parseHistoryCursor, parsePorcelainV2 } from '../../../packages/daemon/src/coding-workspace/git-parse'
+import { gitLogArgs, gitLogFormat, gitText, historyCursor, parseGitLog, parseHistoryCursor, parsePorcelainV2 } from '@mikka/daemon/coding-workspace-git-parse'
 
 const sha = (letter: string) => letter.repeat(40)
 const head = sha('a'), base = sha('b')

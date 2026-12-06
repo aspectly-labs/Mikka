@@ -37,6 +37,13 @@ export function buildGraph(root = process.cwd(), tasks = defaultTasks) {
     else {
       const pkg = packages.find(p => spec === p.name || spec.startsWith(`${p.name}/`))
       if (!pkg) return [] // External modules are covered by global lockfile inputs.
+      const subpath = spec === pkg.name ? '.' : `./${spec.slice(pkg.name.length + 1)}`
+      const exported = pkg.exports?.[subpath]
+      const target = typeof exported === 'string' ? exported : exported?.import ?? exported?.default
+      if (typeof target === 'string' && !target.includes('*')) {
+        const resolved = posix.normalize(posix.join(pkg.root, target))
+        if (present.has(resolved)) return [resolved]
+      }
       return files.filter(f => f.startsWith(`${pkg.root}/`) && !testFile.test(f))
     }
     const bases = [base, base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx')]

@@ -116,66 +116,10 @@
       "count": 1
     },
     {
-      "file": "apps/api/scripts/dev.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../../frontend/vite.config.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "apps/api/scripts/github-redelivery-http.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
       "spec": "../../../cloudflare/api/ingress/config.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/alias-exports.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/application-plugin.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/build-renderer.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/installed-startup.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/frontend-runtime.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/read-batch.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/test-module.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/renderer.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/scripts/application-test-build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/scripts/ssh-install-runner.test.mjs",
-      "importer": "apps/desktop",
-      "target": "apps/frontend",
-      "spec": "../../frontend/vite.config.mjs",
       "access": "relative",
       "count": 1
     },
@@ -356,134 +300,6 @@
       "count": 1
     },
     {
-      "file": "lib/coding-workspace/diff/agent-delivery.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/diff",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/diff/agent-delivery.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/diff/store.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/diff",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/diff/store.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/files.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/coding-workspace/files",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/files.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/git/operations.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/diff",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/git/operations.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/git",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/git/operations.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/git/parse.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/git-parse",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/read.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/diff",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/read.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/send.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/diff",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/send.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/summaries.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/coding-workspace/diff",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/coding-workspace/task-review/summaries.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/computer/bootstrap-broker.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -639,23 +455,7 @@
       "file": "lib/self-improvement/assignments.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/assignments.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
       "spec": "../../packages/daemon/src/runs/supervisor",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/web-connection/auth.test.ts",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../../apps/frontend/src/web/auth-routing",
       "access": "relative",
       "count": 1
     },
@@ -844,30 +644,6 @@
       "count": 1
     },
     {
-      "file": "scripts/ui-api-routes.test.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/scripts/application-plugin.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/analytics-policy.test.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/scripts/application-plugin.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/analytics-policy.test.mjs",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/scripts/application-test-build.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/daemon-outbox-sharding.db.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -880,14 +656,6 @@
       "importer": "<root>",
       "target": "apps/desktop",
       "spec": "../apps/desktop/test/native-resources.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/desktop-oauth-sign-in.test.ts",
-      "importer": "<root>",
-      "target": "apps/frontend",
-      "spec": "../apps/frontend/src/web/auth-routing",
       "access": "relative",
       "count": 1
     },
@@ -920,14 +688,6 @@
       "importer": "<root>",
       "target": "cloudflare/litellm",
       "spec": "../cloudflare/litellm/request.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/core-loop.spec.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/repositories",
       "access": "relative",
       "count": 1
     },
@@ -988,38 +748,6 @@
       "count": 1
     },
     {
-      "file": "tests/support/coding-workspace-http-daemon.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/repositories",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/coding-workspace-http-daemon.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/runs/journal",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/native-cli-cpa.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/tool-approval.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/native-cli-cpa.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/subscription-local-runner.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/support/portable-compute-guest.mjs",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -1032,22 +760,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/cloud-bootstrap",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/subscription-native-model.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/tool-approval.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/subscription-native-model.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/subscription-local-runner.ts",
       "access": "relative",
       "count": 1
     }
@@ -1106,14 +818,6 @@
       "importer": "cloudflare/eve-runtime",
       "target": "<root>",
       "spec": "../../../lib/env/hosts-constants.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/eve-runtime/test/package.test.mjs",
-      "importer": "cloudflare/eve-runtime",
-      "target": "<root>",
-      "spec": "../../../scripts/package-cf-eve-host.mjs",
       "access": "relative",
       "count": 1
     },
