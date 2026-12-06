@@ -8,7 +8,7 @@ import test from 'node:test'
 import { skillMarkdown, skillSlug, type SkillAssignmentReceipt } from '@mikka/protocol/skill'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN, BASELINE_SKILL } from './builtin-skill'
 import { verifyAssignedSkills, verifySkillAssignment, verifyMountedSkill, verifySkillResume } from '@mikka/protocol/node-skill-artifact'
-import { RunContext } from '../../packages/daemon/src/agents/run-context'
+import { RunContext } from '@mikka/daemon/run-context'
 import { RunSupervisor, type SupervisorDeps } from '../../packages/daemon/src/runs/supervisor'
 import { RunJournal } from '../../packages/daemon/src/runs/journal'
 

@@ -26,6 +26,9 @@ const entryPoints = {
   'http-link': 'src/server-link-http.ts', login: 'src/login.ts', log: 'src/log.ts',
   'device-status': 'src/device-status.ts',
   sandbox: 'src/agents/sandbox.ts',
+  worktrees: 'src/worktrees.ts',
+  'run-context': 'src/agents/run-context.ts',
+  'task-secret-bridge': 'src/task-secret-bridge.ts',
 }
 const result = await build({
   absWorkingDir: root, entryPoints, outdir: out, bundle: true,
