@@ -14,6 +14,8 @@ const stub = (path: string, namedExports: Record<string, unknown>) => mock.modul
 stub('../lib/api-auth.ts', { getApiSession: async () => authorized })
 
 let POST: typeof import('../app/api/v1/bots/[botId]/messages/route').POST
+let POST_THREADS: typeof import('../app/api/v1/threads/route').POST
+const threadCreates: Array<{ input: Record<string, unknown> }> = []
 before(async () => {
   // Module mocks replace a module wholesale: keep every other export of the
   // business module intact and count only the write path the route invokes.
@@ -23,7 +25,26 @@ before(async () => {
     readBotChat: async () => { business.push({ kind: 'read' }); return { messages: [] } },
     sendToBot: async (_principal: unknown, input: { text: string }) => { business.push({ kind: 'send', text: input.text.slice(0, 12) }); return { delivered: true } },
   })
+  const realCreateThread = await import('../lib/interop/create-thread.ts')
+  stub('../lib/interop/create-thread.ts', {
+    ...realCreateThread,
+    createDirectThread: async (principal: { workspaceId: string }, input: Record<string, unknown>) => {
+      threadCreates.push({ input })
+      return {
+        eventId: '7f8fad5b-d9cb-469f-a165-70867728950e',
+        botId: BOT,
+        workspaceId: principal.workspaceId,
+        requestId: (input.requestId as string) ?? '6f8fad5b-d9cb-469f-a165-70867728950e',
+        duplicate: false,
+        status: 'accepted',
+        environmentId: (input.environmentId as string) ?? null,
+        model: (input.model as Record<string, unknown>) ?? null,
+        machine: (input.machine as Record<string, unknown>) ?? null,
+      }
+    },
+  })
   POST = (await import('../app/api/v1/bots/[botId]/messages/route')).POST
+  POST_THREADS = (await import('../app/api/v1/threads/route')).POST
 })
 const params = { params: Promise.resolve({ botId: BOT }) }
 
@@ -93,4 +114,43 @@ test('a missing or wrong credential is still refused before the body is read', a
     assert.equal(response.status, 401)
     assert.equal(business.length, 0)
   } finally { authorized = { user: { id: 'pat-owner' }, tokenWorkspaceId: WORKSPACE, tokenScopes: ['bots:write'] } }
+})
+
+test('POST /api/v1/threads enforces threads:write scope, validates body/Idempotency-Key, and returns 202', async () => {
+  const postThreads = (body: string, headers: Record<string, string> = {}) => {
+    threadCreates.length = 0
+    return POST_THREADS(new Request('https://interop.example.invalid/api/v1/threads', {
+      method: 'POST', body, headers: { authorization: 'Bearer mkp_fixture', ...headers },
+    }))
+  }
+
+  // Missing threads:write scope -> 403
+  const forbidden = await postThreads(JSON.stringify({ message: 'hello' }))
+  assert.equal(forbidden.status, 403)
+  assert.deepEqual(await forbidden.json(), { error: 'interop_scope_required' })
+  assert.equal(threadCreates.length, 0)
+
+  authorized = { user: { id: 'pat-owner' }, tokenWorkspaceId: WORKSPACE, tokenScopes: ['threads:write'] }
+  try {
+    // Unknown field -> 400
+    const bad = await postThreads(JSON.stringify({ message: 'hello', projectId: WORKSPACE }))
+    assert.equal(bad.status, 400)
+    assert.deepEqual(await bad.json(), { error: 'interop_invalid_request' })
+    assert.equal(threadCreates.length, 0)
+
+    // Valid direct message + Idempotency-Key header -> 202
+    const key = '8f8fad5b-d9cb-469f-a165-70867728950e'
+    const ok = await postThreads(JSON.stringify({ message: 'Start direct thread' }), { 'idempotency-key': key })
+    assert.equal(ok.status, 202)
+    assert.equal(ok.headers.get('cache-control'), 'private, no-store')
+    const payload = await ok.json() as { status: string; requestId: string; duplicate: boolean }
+    assert.equal(payload.status, 'accepted')
+    assert.equal(payload.requestId, key)
+    assert.equal(payload.duplicate, false)
+    assert.equal(threadCreates.length, 1)
+    assert.equal(threadCreates[0]?.input.message, 'Start direct thread')
+    assert.equal(threadCreates[0]?.input.requestId, key)
+  } finally {
+    authorized = { user: { id: 'pat-owner' }, tokenWorkspaceId: WORKSPACE, tokenScopes: ['bots:write'] }
+  }
 })

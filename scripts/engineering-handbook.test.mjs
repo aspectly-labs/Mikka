@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { validateCompatLifecycleLedger } from './compat-lifecycle-ledger.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const HANDBOOK_PATH = 'docs/engineering/HANDBOOK.md'
@@ -445,6 +446,63 @@ test('auditEngineeringHandbook rejects missing ADR Status headers, broken supers
     assert.ok(errors.some(e => e.includes('2026-11-01-0000-no-status.md: missing canonical Status header')))
     assert.ok(errors.some(e => e.includes("2026-11-02-0000-bad-target.md: Status supersession target '2026-11-03-0000-missing.md' does not exist")))
     assert.ok(errors.some(e => e.includes("2026-11-05-0000-older-target.md: Status supersession target '2026-11-01-0000-no-status.md' predates this ADR")))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('R4 compatibility-shim lifecycle ledger passes on repository and rejects invalid/missing fields', () => {
+  const live = validateCompatLifecycleLedger(REPO_ROOT)
+  assert.deepEqual(live.errors, [], `compat-lifecycle-ledger.json errors:\n${live.errors.join('\n')}`)
+  assert.ok(live.count >= 1, 'compat-lifecycle-ledger.json must track active transitional shims')
+
+  const dir = mkdtempSync(join(tmpdir(), 'mikka-compat-ledger-'))
+  try {
+    mkdirSync(join(dir, 'lib'), { recursive: true })
+    writeFileSync(join(dir, 'lib/shim.ts'), 'export const shim = true\n')
+    writeFileSync(
+      join(dir, 'ledger.json'),
+      JSON.stringify({
+        version: 1,
+        shims: [
+          {
+            id: 'Bad_ID',
+            path: 'lib/missing.ts',
+            owner: '',
+            reason: 'x',
+            retireCondition: '',
+            verifyDeleteBy: '2026-02-30',
+            canonicalReplacement: '',
+          },
+          {
+            id: 'dup-id',
+            path: 'lib/shim.ts',
+            owner: '#4066',
+            reason: 'Valid reason for first entry',
+            retireCondition: 'All callers migrated',
+            verifyDeleteBy: '2027-03-01',
+            canonicalReplacement: 'Canonical module',
+          },
+          {
+            id: 'dup-id',
+            path: 'lib/shim.ts',
+            owner: '#4066',
+            reason: 'Duplicate entry',
+            retireCondition: 'All callers migrated',
+            verifyDeleteBy: '2027-03-01',
+            canonicalReplacement: 'Canonical module',
+          },
+        ],
+      }),
+    )
+    const bad = validateCompatLifecycleLedger(dir, 'ledger.json')
+    assert.ok(bad.errors.some(e => e.includes('"id" must be a non-empty kebab-case string')))
+    assert.ok(bad.errors.some(e => e.includes('does not exist on disk')))
+    assert.ok(bad.errors.some(e => e.includes('"owner" must be a non-empty string')))
+    assert.ok(bad.errors.some(e => e.includes('"retireCondition" must be a non-empty string')))
+    assert.ok(bad.errors.some(e => e.includes('"verifyDeleteBy" must be a valid YYYY-MM-DD ISO date')))
+    assert.ok(bad.errors.some(e => e.includes('duplicate shim id "dup-id"')))
+    assert.ok(bad.errors.some(e => e.includes('duplicate shim path "lib/shim.ts"')))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

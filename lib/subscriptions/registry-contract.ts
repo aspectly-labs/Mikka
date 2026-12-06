@@ -87,6 +87,19 @@ const CLAUDE_NATIVE_BROKER_PATHS = Object.freeze([
 ] as const)
 const EMPTY_BROKER_PATHS = Object.freeze([] as const)
 
+const PROVIDER_BINDING_META: Readonly<
+  Record<
+    SubscriptionUpstreamProvider,
+    {
+      readonly connectionProvider: SubscriptionConnectionProvider
+      readonly quotaVendor: SubscriptionQuotaVendor
+    }
+  >
+> = Object.freeze({
+  openai: Object.freeze({ connectionProvider: 'codex', quotaVendor: 'codex' }),
+  anthropic: Object.freeze({ connectionProvider: 'claude', quotaVendor: 'claude_code' }),
+})
+
 function defineRoute(
   route: SubscriptionRoute,
   provider: SubscriptionUpstreamProvider,
@@ -96,12 +109,12 @@ function defineRoute(
   nativeHarness: SubscriptionNativeHarness | null,
   allowedNativeBrokerPaths: readonly string[],
 ): SubscriptionRouteDescriptor {
-  const isOpenAi = provider === 'openai'
+  const { connectionProvider, quotaVendor } = PROVIDER_BINDING_META[provider]
   return Object.freeze({
     route,
     provider,
-    connectionProvider: isOpenAi ? 'codex' : 'claude',
-    quotaVendor: isOpenAi ? 'codex' : 'claude_code',
+    connectionProvider,
+    quotaVendor,
     execution,
     transportKind,
     nativeHarness,
@@ -154,18 +167,30 @@ export function getSubscriptionRouteDescriptor(
   return SUBSCRIPTION_ROUTE_REGISTRY[route]
 }
 
+const NATIVE_ROUTE_BY_HARNESS: Readonly<Record<string, NativeSubscriptionRoute>> = Object.freeze({
+  codex: 'codex_cli',
+  claude_code: 'claude_code_cli',
+})
+
+const CHAT_ROUTE_BY_CONNECTION_PROVIDER: Readonly<
+  Record<SubscriptionConnectionProvider, ChatSubscriptionRoute>
+> = Object.freeze({
+  codex: 'codex_cpa',
+  claude: 'claude_cpa',
+})
+
 /** Maps a native CLI harness (`codex` | `claude_code`) to its canonical subscription route, or null. */
 export function nativeRouteForHarness(harness: string): NativeSubscriptionRoute | null {
-  if (harness === 'codex') return 'codex_cli'
-  if (harness === 'claude_code') return 'claude_code_cli'
-  return null
+  return Object.hasOwn(NATIVE_ROUTE_BY_HARNESS, harness)
+    ? NATIVE_ROUTE_BY_HARNESS[harness]
+    : null
 }
 
 /** Maps a `byos_connections.provider` (`codex` | `claude`) to its canonical hosted chat route. */
 export function chatRouteForConnectionProvider(
   provider: SubscriptionConnectionProvider,
 ): ChatSubscriptionRoute {
-  return provider === 'codex' ? 'codex_cpa' : 'claude_cpa'
+  return CHAT_ROUTE_BY_CONNECTION_PROVIDER[provider]
 }
 
 /** Maps any subscription route to its `byos_connections.provider` (`codex` | `claude`). */
