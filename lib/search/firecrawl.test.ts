@@ -153,3 +153,12 @@ test('Authorization is rechecked before serving cached results', async () => {
   assert.equal((await web.search('public query', ctx)).ok, false)
   assert.equal(calls, 1)
 })
+
+test('Firecrawl provider preserves the underlying cause on SearchProviderError', async () => {
+  const transportFailure = new TypeError('synthetic-network-reset')
+  const provider = createFirecrawlProvider(async () => { throw transportFailure })
+  await assert.rejects(
+    provider.search('public query'),
+    (error: unknown) => error instanceof SearchProviderError && error.outcome === 'error' && error.cause === transportFailure,
+  )
+})
