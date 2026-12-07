@@ -61,7 +61,7 @@ const { resolveEveRequestBot } = await import('./auth-bot')
 const { mikkaEvaluationChannel } = await import('./evaluation-channel')
 
 const evaluationCreate = mikkaEvaluationChannel().routes.find(
-  route => route.transport !== 'websocket' && route.method === 'POST' && route.path === '/mikka/evaluations/eve/v1/session',
+  route => route.method === 'POST' && route.path === '/mikka/evaluations/eve/v1/session',
 ) as HttpRouteDefinition
 
 const session = {
