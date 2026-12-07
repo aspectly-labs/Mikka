@@ -759,7 +759,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await device(scope.ownerId, [{ harness: 'codex', installed: true }], true, { name: 'codex-only' })
     await order.changeOrder(pool, scope, { kind: 'reorder', ids: [codexA.id, codexB.id] })
     const blocked = await resolveModelDispatch(pool, { ...scope, botId: null })
-    assert.deepEqual([blocked.kind, blocked.kind === 'none' && blocked.reason], ['none', 'noDevice'])
+    assert.deepEqual([blocked.kind, blocked.kind === 'none' && blocked.reason], ['none', 'cloudTemporarilyUnavailable'])
     const run = await resolveModelDispatch(pool, { ...scope, botId: null }, undefined, undefined, undefined, { harness: 'codex' })
     assert.deepEqual(run.kind === 'device' && [run.entry.model, run.entry.harness, run.entry.source], ['ds-a', 'codex', key])
   })
