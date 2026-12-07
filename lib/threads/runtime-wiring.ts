@@ -1,4 +1,3 @@
-import 'server-only'
 import { and, eq, inArray } from 'drizzle-orm'
 import { agentRuns, threads } from '@/lib/db/schema'
 import { InteropError } from '@/lib/interop/errors'
