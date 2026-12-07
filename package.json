@@ -289,6 +289,7 @@
     "docs:check": "node scripts/docs-check.mjs",
     "check:waiting-issues": "node scripts/check-waiting-issues.mjs",
     "check:architecture-boundaries": "node scripts/architecture-boundaries.mjs && node --test scripts/architecture-boundaries.test.mjs && node --test scripts/architecture-graph.test.mjs && pnpm check:build-boundaries && node scripts/check-desktop-output-schemas.mjs && node --test scripts/check-desktop-output-schemas.test.mjs && node scripts/check-protocol-browser-safety.mjs --bundle && node --test scripts/check-protocol-browser-safety.test.mjs && pnpm test:output-contract-audit",
+    "test:knip": "node scripts/check-knip.mjs && node --test scripts/check-knip.test.mjs",
     "check:protocol-browser-safety": "node scripts/check-protocol-browser-safety.mjs --bundle && node --test scripts/check-protocol-browser-safety.test.mjs",
     "architecture:graph": "node scripts/architecture-graph.mjs",
     "check:build-boundaries": "node scripts/build-task-boundaries.mjs && node --test scripts/build-task-boundaries.test.mjs",
@@ -365,8 +366,8 @@
     "aws4fetch": "1.0.20",
     "beautiful-mermaid": "^1.1.3",
     "better-auth": "^1.7.12",
-    "chat": "^4.43.0",
     "capnweb": "0.12.0",
+    "chat": "^4.43.0",
     "class-variance-authority": "0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -441,6 +442,7 @@
     "fontkit": "3.0.0",
     "happy-dom": "15.11.7",
     "js-yaml": "4.3.2",
+    "knip": "6.53.0",
     "nitro": "3.0.261103-rc",
     "nx": "24.0.5",
     "oxlint": "^1.89.0",
@@ -452,7 +454,7 @@
     "tsx": "4.23.15",
     "typescript": "^5.9.3",
     "vitest": "5.0.5",
-    "ws": "8.22.0",
-    "wrangler": "^4.151.3"
+    "wrangler": "^4.151.3",
+    "ws": "8.22.0"
   }
 }
