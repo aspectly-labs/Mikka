@@ -1,4 +1,4 @@
--- migrate: reviewed-data #3531 Track durable per-seat billing sync convergence on the existing member outbox without adding a second queue.
+-- migrate: reviewed-data #4251 Track durable per-seat billing sync convergence on the existing member outbox without adding a second queue (fixes #3531).
 -- target: DATABASE_URL
 SET LOCAL lock_timeout = '5s';
 
