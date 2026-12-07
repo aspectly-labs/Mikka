@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import type { HostedQuotaLease } from '@/lib/abuse/store'
+import { applyExecutionDeadline } from '@/lib/db/execution-deadline'
 import { getRuntimeConfig } from '@/lib/runtime-config'
 import { deploymentMode } from './edition'
 import { resolveEntitlements, resolvePlanFromGrants, type DeploymentMode, type Plan, type PlanGrant } from './policy'
@@ -26,7 +27,7 @@ export async function acquireHostedQuota(workspaceId: string, database?: Pick<Po
   try {
     if (client) {
       await client.query('BEGIN')
-      await client.query("set local lock_timeout='5s'; set local statement_timeout='5s'; set local idle_in_transaction_session_timeout='30s'")
+      await applyExecutionDeadline(client, 'governanceQuota')
     }
     const { rows: [workspace] } = await query.query<{ kind: 'personal' | 'team' }>('select kind from mikka_workspaces where id=$1 for share', [workspaceId])
     if (!workspace) throw new GovernanceError('not_found')
