@@ -144,18 +144,26 @@ export async function applyPlanRefundEvent(tx: Transaction, event: { id: string;
 
 /**
  * Runs after commit so a refund racing its invoice cannot be lost under READ
- * COMMITTED. No polling worker. Every pending receipt is attempted; when the
- * caller names its own event, only that event's failure fails its webhook.
+ * COMMITTED. No polling worker. Each bounded sweep prioritizes the caller's
+ * event so failing foreign refund receipts cannot head-of-line block another
+ * tenant's webhook; when the caller names its own event, only that event's
+ * failure fails its webhook.
  */
-export async function drainPlanRefundReceipts(callerEventId?: string) {
-  const { db } = await import('@/lib/db')
-  const pending = await db.execute<{ id: string; paymentIntentId: string; sourceEventId: string }>(sql`select r.id,r."paymentIntentId",r."sourceEventId"
+export async function drainPlanRefundReceipts(
+  callerEventId?: string,
+  options?: { db?: Pick<typeof db, 'execute' | 'transaction'> },
+) {
+  const targetDb = options?.db ?? (await import('@/lib/db')).db
+  const orderBy = callerEventId === undefined
+    ? sql`order by r."createdAt",r.id`
+    : sql`order by case when r."sourceEventId"=${callerEventId} then 0 else 1 end,r."createdAt",r.id`
+  const pending = await targetDb.execute<{ id: string; paymentIntentId: string; sourceEventId: string }>(sql`select r.id,r."paymentIntentId",r."sourceEventId"
     from billing_refund_receipts r where r."reconciledAt" is null and exists(select 1 from workspace_credit_grants g
-      where g.bucket='plan' and g.reason='subscription' and g."paymentAllocations" ? r."paymentIntentId") order by r."createdAt",r.id limit 100`)
+      where g.bucket='plan' and g.reason='subscription' and g."paymentAllocations" ? r."paymentIntentId") ${orderBy} limit 100`)
   let failure: unknown
   for (const receipt of pending.rows) {
     try {
-      await db.transaction(async tx => {
+      await targetDb.transaction(async tx => {
         const grants = await tx.select().from(workspaceCreditGrants).where(and(eq(workspaceCreditGrants.bucket, 'plan'),
           eq(workspaceCreditGrants.reason, 'subscription'), sql`${workspaceCreditGrants.paymentAllocations} ? ${receipt.paymentIntentId}`))
         if (new Set(grants.map(grant => grant.workspaceId)).size > 1) throw new Error('billing_payment_scope_ambiguous')
@@ -176,10 +184,11 @@ export async function drainPlanRefundReceipts(callerEventId?: string) {
   // caller-less sweep) asks Stripe to retry; foreign pending rows never do.
   if (pending.rows.length === 100) {
     if (callerEventId === undefined) throw new Error('billing_refund_delivery_backlog')
-    const { rows: [callerPending] } = await db.execute<{ pending: boolean }>(sql`select exists(
+    const { rows: [callerPending] } = await targetDb.execute<{ pending: boolean }>(sql`select exists(
       select 1 from billing_refund_receipts r where r."sourceEventId"=${callerEventId} and r."reconciledAt" is null
         and exists(select 1 from workspace_credit_grants g where g.bucket='plan' and g.reason='subscription'
           and g."paymentAllocations" ? r."paymentIntentId")) as pending`)
     if (callerPending?.pending) throw new Error('billing_refund_delivery_backlog')
+    console.warn('[billing] refund delivery backlog', { pending: pending.rows.length })
   }
 }
