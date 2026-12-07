@@ -2,7 +2,15 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { CORE_TASK_WEIGHTS, FFMPEG_REQUIRED_UNITS, main, needsFfmpeg, shardUnitNames } from './run-units.mjs'
-const env = { ...process.env, CI_UNITS:'["ci-core-6"]', FORCE_COLOR:'true' }
+const SHARD_ENV_KEYS = ['CI_UNIT_SHARD', 'CI_CORE_SHARD_INDEX', 'CI_CORE_SHARD_TOTAL']
+const isolatedEnv = (base = process.env, overrides = {}) => {
+  const next = { ...base, ...overrides }
+  for (const key of SHARD_ENV_KEYS) {
+    if (!Object.hasOwn(overrides, key)) delete next[key]
+  }
+  return next
+}
+const env = isolatedEnv(process.env, { CI_UNITS: '["ci-core-6"]', FORCE_COLOR: 'true' })
 test('task children retain plain numeric process output despite inherited Nx color settings', () => {
   const status = main('core',env,(_command,_args,options) => {
     const child = spawnSync(process.execPath,['-e','console.log(4321)'],{env:options.env,encoding:'utf8'})
@@ -85,4 +93,13 @@ test('core unit sharding is disjoint, exhaustive, weight-balanced, and gates FFm
   for (const bad of ['0/3', '4/3', '1/0', 'abc', '1/3/2']) {
     assert.throws(() => shardUnitNames(allCore, bad, CORE_TASK_WEIGHTS), /invalidUnitShard/)
   }
+})
+
+test('isolatedEnv strips inherited CI shard variables so unit tests stay deterministic on non-1/N shards', () => {
+  const shardedParent = { ...process.env, CI_UNIT_SHARD: '3/3', CI_CORE_SHARD_INDEX: '3', CI_CORE_SHARD_TOTAL: '3' }
+  const clean = isolatedEnv(shardedParent, { CI_UNITS: '["ci-core-6"]', FORCE_COLOR: 'true' })
+  assert.equal(clean.CI_UNIT_SHARD, undefined)
+  assert.equal(clean.CI_CORE_SHARD_INDEX, undefined)
+  assert.equal(clean.CI_CORE_SHARD_TOTAL, undefined)
+  assert.equal(main('core', clean, () => ({ status: 1 })), 1)
 })
