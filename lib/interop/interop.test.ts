@@ -115,8 +115,9 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
   const eventId = '7f8fad5b-d9cb-469f-a165-70867728950e'
   const principal = { kind: 'account' as const, userId: 'owner-1', workspaceId: wsId }
 
-  // 1. Minimal message without taskId/botId resolves Coordinator bot and wakes Eve once
+  // 1. Minimal message without taskId/botId resolves Coordinator bot, ensures bot_home thread, and wakes Eve once
   const wakes: string[] = []
+  const ensuredHomes: Array<{ workspaceId: string; ownerId: string; botId: string }> = []
   const submissions: Array<{ userId: string; text: string; options: Record<string, unknown> }> = []
   const minimal = await createDirectThread(principal, { message: 'Investigate latency' }, {
     admit: async () => {},
@@ -126,6 +127,10 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
     recordSubmission: async (userId, text, options) => {
       submissions.push({ userId, text, options })
       return { eventId, duplicate: false }
+    },
+    ensureBotHomeThread: async input => {
+      ensuredHomes.push(input)
+      return { id: reqId }
     },
     wake: async uid => { wakes.push(uid) },
   })
@@ -140,6 +145,7 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
     model: null,
     machine: null,
   })
+  assert.deepEqual(ensuredHomes, [{ workspaceId: wsId, ownerId: 'owner-1', botId: coordBotId }])
   assert.deepEqual(wakes, ['owner-1'])
   assert.equal(submissions[0]?.options.botId, coordBotId)
   assert.equal(submissions[0]?.options.submissionId, reqId)
@@ -195,8 +201,14 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
       submissions.push({ userId, text, options })
       return { eventId, duplicate: false }
     },
+    ensureBotHomeThread: async input => {
+      ensuredHomes.push(input)
+      return { id: reqId }
+    },
     wake: async uid => { wakes.push(uid) },
   })
+  assert.equal(ensuredHomes.length, 2)
+  assert.deepEqual(ensuredHomes[1], { workspaceId: wsId, ownerId: 'owner-1', botId: customBotId })
   assert.equal(full.botId, customBotId)
   assert.equal(full.environmentId, envId)
   assert.deepEqual(full.model, { id: 'gpt-5.4', effort: 'medium' })

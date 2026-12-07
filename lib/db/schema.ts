@@ -561,7 +561,7 @@ export const agentRuns = pgTable('agent_runs', {
   workspaceId: uuid('workspaceId'),
   /** Owning first-class Thread (ADR 2026-12-06-1325); nullable while historical runs backfill. */
   threadId: uuid('thread_id').references(() => threads.id, { onDelete: 'set null' }),
-  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'cascade' }),
+  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'set null' }),
   agentId: uuid('agentId').notNull().references(() => agents.id, { onDelete: 'cascade' }),
   /** The bot that started this thread, the Coordinator included; null for an MCP client's run. */
   botId: uuid('botId').references(() => bots.id, { onDelete: 'set null' }),
