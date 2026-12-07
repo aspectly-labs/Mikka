@@ -1,6 +1,7 @@
 import { resolveDefaultHostedModel } from './abuse/resolve'
 import type { LanguageModel } from 'ai'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
+import { upstreamProviderForRoute } from './subscriptions/registry-contract'
 import { agentModelSourceSchema } from './agent-model'
 import { resolveAgentExecutionModel } from './agent-execution-model'
 import type { SubscriptionService } from './subscription-service'
@@ -89,5 +90,5 @@ export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime:
       return async (...args: unknown[]) => { await verify(); return Reflect.apply(member, target, args) }
     }
     return member
-  } }), { modelId: frozen.modelId, userId: scope.ownerId, route: 'subscription', provider: frozen.route === 'claude_cpa' ? 'anthropic' : 'openai', operation: frozen.coordinator ? 'coordinator' : 'bot' })
+  } }), { modelId: frozen.modelId, userId: scope.ownerId, route: 'subscription', provider: upstreamProviderForRoute(frozen.route), operation: frozen.coordinator ? 'coordinator' : 'bot' })
 }

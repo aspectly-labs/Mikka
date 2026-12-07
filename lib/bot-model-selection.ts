@@ -7,6 +7,7 @@ import { ExecutionSettings, executionWorkspace } from "./execution-settings";
 import { botApiKeyChoice, usableApiKeys } from "./model-api-keys";
 import { apiKeyServesBotModel, resolveBotModelChoice } from "./bot-model-choice";
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort, type ModelServiceTier } from "./model-routing";
+import { connectionProviderForRoute } from "./subscriptions/registry-contract";
 import {
   freezeHostedModelSelection,
   hostedApiKeySnapshotSchema,
@@ -82,7 +83,7 @@ async function frozenCapabilities(snapshot: HostedRuntimeSnapshot) {
   if (!selection) return (await modelCapabilityReader(pool, []))({ source: "credits", modelId: snapshot.model! });
   if (selection.type === "subscription") {
     return (await modelCapabilityReader(pool, [selection.connectionId]))({ source: "subscription", connectionId: selection.connectionId,
-      provider: selection.route === "claude_cpa" ? "claude" : "codex", modelId: selection.modelId });
+      provider: connectionProviderForRoute(selection.route), modelId: selection.modelId });
   }
   const { rows: [key] } = await pool.query<{ provider: string; responsesApi: boolean; daybreak: unknown }>(
     'SELECT provider,"responsesApi",to_jsonb(model_api_keys)->\'daybreak\' AS daybreak FROM model_api_keys WHERE id=$1',
