@@ -22,8 +22,6 @@ export type TaskEnvironmentView = {
   environment: { id: string; name: string; scope: EnvironmentScope; mine: boolean } | null
 }
 
-export { resolveContinuationEnvironment } from './continuation-environment'
-
 /**
  * Set or clear a task's recommended 「环境」 (ADR 2026-12-06-1325). Steering the
  * task is the right to change it, and the reader must be able to use the
