@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { ActionFailureError } from '../action-error'
 import { PersonalSubmissionBodyError, readPersonalSubmissionBody } from '../coordinator/submission-body'
 import { SubmissionConflictError } from '../coordinator/record-submission'
-import { authenticateEveRequest, internalEveRequestScope } from './auth'
+import { authenticateEveRequest, internalEveRequestScope, isRevokedEveScopeError, verifyActiveEveScope } from './auth'
 import { assertSessionScope, conversationAddress, eveEventAuth, registerSession, scopeFromAuth, scopeAuth, type EveScope } from './scope'
 import { priorHistory } from './history'
 import { withSessionControlDelivery } from '@mikka/protocol/node-session-control-delivery'
@@ -118,7 +118,12 @@ export function mikkaEveChannel() {
         const scope = scopeFromAuth(auth)
         if (isCreate) {
           const session = await sessionFor(args,scope)
-          await registerSession(scope,session.id)
+          try {
+            await registerSession(scope,session.id)
+          } catch (error) {
+            if (isRevokedEveScopeError(error)) return Response.json({ ok:false,error:'authRequired' }, { status:401 })
+            throw error
+          }
           if (input.message === undefined) return Response.json({ ok:true, sessionId:session.id })
           const { operationId: _operation, ...payload } = input
           const submission = request.headers.get('x-mikka-submission-id')
@@ -183,7 +188,8 @@ export function mikkaEveChannel() {
     }),
     ...eveGoalRoutes,
     POST('/eve/v1/mikka/events', async (request,args) => {
-      const scope = internalEveRequestScope(request)
+      const internal = internalEveRequestScope(request)
+      const scope = internal ? await verifyActiveEveScope(internal) : null
       if (!scope) return Response.json({ok:false,error:'authRequired'},{status:401})
       const input = z.object({eventId:z.uuid()}).strict().parse(await request.json())
       const { deliverEveEvent } = await import('./submission')
@@ -206,7 +212,12 @@ export function mikkaEveChannel() {
       const session = originalSession ?? (event.scheduled
         ? (await args.from(conversationAddress(scope)+':schedule:'+input.eventId).create({auth:scopeAuth(scope)})).session
         : await sessionFor(args,scope))
-      await registerSession(scope,session.id)
+      try {
+        await registerSession(scope,session.id)
+      } catch (error) {
+        if (isRevokedEveScopeError(error)) return Response.json({ok:false,error:'authRequired'},{status:401})
+        throw error
+      }
       const delivery = await deliverEveEvent(scope,session,input.eventId,goal)
       return Response.json({ok:true,...delivery})
     }),

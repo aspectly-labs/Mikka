@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { agentProfileReferenceSchema } from './factory/agent-profile-reference'
 import { ActionFailureError } from './action-error'
@@ -59,7 +59,7 @@ export async function insertRunOnce(database: Pick<typeof db, 'transaction'>, us
     // A prompt is advice; this transaction is the actual duplicate-run gate.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['dispatch-issue', userId, input.issueId])}, 0))`)
     const [active] = await tx.select({ id: agentRuns.id }).from(agentRuns)
-      .where(and(eq(agentRuns.userId, userId), eq(agentRuns.issueId, input.issueId), inArray(agentRuns.status, LIVE_STATUSES), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued')))).limit(1)
+      .where(and(eq(agentRuns.userId, userId), eq(agentRuns.issueId, input.issueId), inArray(agentRuns.status, LIVE_STATUSES), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued')), or(isNull(agentRuns.threadRelation), notInArray(agentRuns.threadRelation, ['fork', 'side'])))).limit(1)
     if (active) throw new ActionFailureError('runAlreadyActive', { runId: active.id })
     const runId = crypto.randomUUID()
     // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
