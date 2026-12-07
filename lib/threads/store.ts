@@ -10,9 +10,9 @@ import {
   type ThreadKind,
 } from './invariants'
 
-export type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'insert' | 'update'>
+type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'insert' | 'update'>
 
-export type ThreadRecord = typeof threads.$inferSelect
+type ThreadRecord = typeof threads.$inferSelect
 
 async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBindingTarget | null> {
   const [row] = await db

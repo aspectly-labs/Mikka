@@ -6,10 +6,10 @@
  * `drizzle/20261206190808_thread_first_additive_schema.sql`.
  */
 
-export const THREAD_KINDS = ['work', 'bot_home'] as const
+const THREAD_KINDS = ['work', 'bot_home'] as const
 export type ThreadKind = (typeof THREAD_KINDS)[number]
 
-export type ThreadInvariantCode =
+type ThreadInvariantCode =
   | 'bot_home_requires_bot'
   | 'bot_home_not_reparentable'
   | 'thread_environment_immutable'
@@ -28,14 +28,14 @@ export class ThreadInvariantError extends Error {
   }
 }
 
-export interface BotBindingTarget {
+interface BotBindingTarget {
   id: string
   workspaceId: string
   environmentId: string | null
   isCoordinator: boolean
 }
 
-export interface ThreadInvariantSubject {
+interface ThreadInvariantSubject {
   workspaceId: string
   kind: ThreadKind
   botId: string | null
