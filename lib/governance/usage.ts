@@ -14,6 +14,7 @@ import { writeTransaction } from '@/lib/operations/write-transaction'
 import { enterprisePrincipal, type EnterpriseReader } from '@/lib/enterprise/principal'
 import { threadCostsPending } from '@/lib/settings/device-activity-contract'
 import { BYOK_WEB_SEARCH_USAGE_LABEL } from '@/lib/search/types'
+import { readGovernanceUsageCategories } from '@/lib/billing/usage-categories-query'
 
 /**
  * Every dimension this report can answer by. `day` and `model` are always
@@ -130,11 +131,12 @@ export async function readWorkspaceUsage(workspaceId: string, reader: string | E
       rows = rawRows.map(row => ({ ...row, environmentName: row.environmentId ? names.get(row.environmentId) ?? null : null }))
     }
     const { rows: runs } = await tx.query<{ status: string; count: number }>('select status,count(*)::int as count from agent_runs where "workspaceId"=$1 and "createdAt">=$2 and "createdAt"<$3 group by status order by status', [workspaceId, from, to])
+    const categories = await readGovernanceUsageCategories(tx, { workspaceId, from, to })
     // availableGroupBy tells a new client what this report can be asked for without
     // reading the source, so the dimensions added here are discoverable rather than
     // sitting unused because nobody knew to pass a parameter.
     return { from: from.toISOString(), toExclusive: to.toISOString(), currency: 'USD', costUnit: 'microUSD',
-      groupBy: subdivision, availableGroupBy: [...USAGE_GROUP_BY], hosted: rows, runs, threadCosts: threadCostsPending }
+      groupBy: subdivision, availableGroupBy: [...USAGE_GROUP_BY], hosted: rows, categories, runs, threadCosts: threadCostsPending }
   }))
 }
 
