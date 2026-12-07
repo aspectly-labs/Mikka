@@ -219,6 +219,8 @@ test('HostedUsageStore.settle invokes onSettled strictly after COMMIT and isolat
           }
           return { rows: [], rowCount: 1 }
         },
+        on() {},
+        off() {},
         release() {},
       }
     },

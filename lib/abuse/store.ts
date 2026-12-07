@@ -5,7 +5,7 @@ import { hostedBillingScope } from './context'
 import { queryMonthlyOverageMicroUsd } from '../billing/overage-window'
 import { resourceBudgetAdmission } from '../billing/resource-budgets'
 import type { SettledUsageReceipt } from '../billing/stripe-meter-settlement'
-import { connectForCommitEffects } from '../db/commit-effects'
+import { withExecutionDeadlineTransaction } from '../db/execution-deadline'
 import { jsonbSafeBigIntExprSql } from '../primitives/jsonb-predicates'
 import {
   abuseLimits,
@@ -87,39 +87,12 @@ export class HostedUsageStore {
       console.warn(`[hosted-usage] post-commit onSettled hook threw name=${name}`)
     }
   }
-  private async transaction<T>(work: (tx: PoolClient) => Promise<T>, scope?: 'admission') {
-    const tx = await connectForCommitEffects(this.pool)
-    const admission = scope === 'admission'
-    let releaseError: Error | true | undefined
-    const onConnectionError = (error: Error) => { releaseError ??= error }
-    if (admission) tx.on('error', onConnectionError)
-    try {
-      await tx.query('BEGIN')
-      if (admission) {
-        // Apply the limit before provider dispatch and keep tighter inherited
-        // settings. Both pg_settings values use milliseconds.
-        await tx.query(`SELECT set_config(settings.name,
-          least(coalesce(nullif(settings.setting::int, 0), budget.ms), budget.ms)::text, true)
-          FROM pg_catalog.pg_settings settings
-          JOIN (VALUES ('lock_timeout', 5000), ('statement_timeout', 10000)) budget(name, ms)
-          ON settings.name = budget.name`)
-      }
-      const result = await work(tx)
-      await tx.query('COMMIT')
-      return result
-    } catch (error) {
-      if (!admission) await tx.query('ROLLBACK')
-      else if (!releaseError) {
-        try { await tx.query('ROLLBACK') }
-        catch (rollbackError) { releaseError ??= rollbackError instanceof Error ? rollbackError : true }
-      }
-      throw error
-    } finally {
-      if (!admission) tx.release()
-      else {
-        try { tx.release(releaseError) } finally { tx.off('error', onConnectionError) }
-      }
-    }
+  private transaction<T>(work: (tx: PoolClient) => Promise<T>, scope?: 'admission') {
+    return withExecutionDeadlineTransaction(
+      this.pool,
+      scope === 'admission' ? 'billingAdmission' : 'billingWrite',
+      work,
+    )
   }
   private async lock(tx: Query, ...workspaceIds: string[]) {
     for (const workspaceId of [...new Set(workspaceIds)].sort((a, b) => a.localeCompare(b, 'en'))) {

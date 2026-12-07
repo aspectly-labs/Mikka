@@ -117,7 +117,65 @@ export const RULE_ALLOWLISTS = Object.freeze({
     'app/actions/projects.ts',
     'app/actions/projects.test.ts',
   ]),
+  'no-direct-low-level-client': Object.freeze([
+    'lib/db/**', 'scripts/**', 'tests/**', '**/test/**', '**/tests/**', '**/fixtures/**',
+    '**/*.test.*', '**/*.db.test.*', '**/*.spec.*', '**/*.fixture.*', '**/*.bench.*', '**/testing/**',
+    'apps/api/scripts/**', 'apps/desktop/scripts/**',
+  ]),
+  'no-handrolled-primitive-or-shim': Object.freeze([
+    'lib/primitives/**', 'scripts/**', 'tests/**', '**/test/**', '**/tests/**', '**/fixtures/**',
+    '**/*.test.*', '**/*.db.test.*', '**/*.spec.*', '**/*.fixture.*', '**/*.bench.*', '**/testing/**',
+  ]),
+  'no-test-timeout-or-unreasoned-skip': Object.freeze([]),
+  'no-raw-mcp-registration': Object.freeze([
+    'app/api/mcp/route.ts',
+    'app/api/runs/mcp/[toolkit]/route.ts',
+    'lib/plugins/run-mcp-handler.ts',
+    'lib/mcp/tool-lifetime.ts',
+    'scripts/**',
+    'tests/**',
+    '**/test/**',
+    '**/tests/**',
+    '**/fixtures/**',
+    '**/*.test.*',
+    '**/*.db.test.*',
+    '**/*.spec.*',
+    '**/*.fixture.*',
+  ]),
 })
+
+export const DIRECT_LOW_LEVEL_CLIENT_PACKAGES = Object.freeze([
+  'ioredis', 'redis', '@upstash/redis', 'bullmq', 'bull', 'pg-boss', 'graphile-worker', 'unstorage',
+])
+
+export const CANONICAL_PRIMITIVE_SYMBOLS = Object.freeze(new Set([
+  'defineRoute', 'createRouteGuard', 'resolveApiAuthSession', 'workspaceErrorResponse', 'checkMobileWriteOrigin',
+  'toMikkaErrorContract', 'isMikkaErrorContract', 'attachErrorContract',
+  'parseConversationId', 'formatConversationId', 'assertConversationId', 'normalizeConversationShell', 'normalizeHistoryPage',
+  'jsonbFlagIsTrue', 'jsonbFlagIsNotTrue', 'jsonbFlagIsNotFalse', 'jsonbSafeBool', 'jsonbUnsetOrFalse',
+  'jsonbText', 'jsonbSafeInt', 'jsonbSafeBigInt', 'jsonbSafeNumeric', 'jsonbSafeDouble', 'jsonbSafeUuid',
+]))
+
+export const UNREGISTERED_SHIM_EXPORT_RE =
+  /^(?:(?:legacy|compat|backcompat)[A-Z][A-Za-z0-9_]*|[A-Za-z0-9_]+(?:CompatShim|LegacyShim|Backcompat))$/
+
+export const DEFAULT_COMPAT_LEDGER_PATH = 'scripts/compat-lifecycle-ledger.json'
+
+export function isDirectLowLevelClientPackage(specifier) {
+  if (typeof specifier !== 'string' || !specifier) return null
+  for (const pkg of DIRECT_LOW_LEVEL_CLIENT_PACKAGES) {
+    if (specifier === pkg || specifier.startsWith(`${pkg}/`)) return pkg
+  }
+  return null
+}
+
+export function isCanonicalPrimitiveSymbol(name) {
+  return typeof name === 'string' && CANONICAL_PRIMITIVE_SYMBOLS.has(name)
+}
+
+export function isUnregisteredShimExportName(name) {
+  return typeof name === 'string' && UNREGISTERED_SHIM_EXPORT_RE.test(name)
+}
 
 export const RETIRED_MODULE_TARGETS = Object.freeze({
   'lib/run-chain': 'ADR 2026-12-06-1325 (R6): recursive Run Chain inference is retiring in favor of direct Thread ownership (run.thread_id). Do not add new callers.',
@@ -185,6 +243,7 @@ const RULE_OPTIONS_SCHEMA = [
     properties: {
       baselinePath: { type: 'string' },
       rootDir: { type: 'string' },
+      compatLedgerPath: { type: 'string' },
     },
     additionalProperties: false,
   },
@@ -192,6 +251,7 @@ const RULE_OPTIONS_SCHEMA = [
 
 const globRegexCache = new Map()
 const baselineCache = new Map()
+const compatLedgerCache = new Map()
 
 /**
  * Convert a posix glob pattern into a RegExp matching normalized repo-relative paths.
@@ -260,6 +320,38 @@ export function isAllowedPath(relPath, patterns) {
 
 export function clearBaselineCache() {
   baselineCache.clear()
+  compatLedgerCache.clear()
+}
+
+export function loadCompatLedgerPaths(ledgerPath) {
+  let stat
+  try { stat = fs.statSync(ledgerPath) } catch (error) {
+    if (error?.code === 'ENOENT') { compatLedgerCache.delete(ledgerPath); return { paths: new Set(), error: null } }
+    return { paths: new Set(), error: `Failed to stat compat ledger ${ledgerPath}: ${error.message}` }
+  }
+  const cached = compatLedgerCache.get(ledgerPath)
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.result
+
+  let parsed
+  try { parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) } catch (error) {
+    const result = { paths: new Set(), error: `Invalid compat ledger JSON at ${ledgerPath}: ${error.message}` }
+    compatLedgerCache.set(ledgerPath, { mtimeMs: stat.mtimeMs, size: stat.size, result })
+    return result
+  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.shims)) {
+    const result = { paths: new Set(), error: `Compat ledger at ${ledgerPath} must contain a "shims" array` }
+    compatLedgerCache.set(ledgerPath, { mtimeMs: stat.mtimeMs, size: stat.size, result })
+    return result
+  }
+  const paths = new Set()
+  for (const shim of parsed.shims) {
+    if (typeof shim?.path === 'string' && shim.path.trim()) {
+      paths.add(shim.path.split(path.sep).join('/').replace(/^\.\//, ''))
+    }
+  }
+  const result = { paths, error: null }
+  compatLedgerCache.set(ledgerPath, { mtimeMs: stat.mtimeMs, size: stat.size, result })
+  return result
 }
 
 /**
@@ -523,7 +615,7 @@ function createModuleSpecifierTracker() {
   }
 }
 
-function createRatchetedRule({ ruleName, allowlist, meta, createVisitors }) {
+function createRatchetedRule({ ruleName, allowlist, meta, defaultBaselinePath, createVisitors }) {
   return {
     meta: {
       type: 'problem',
@@ -543,7 +635,7 @@ function createRatchetedRule({ ruleName, allowlist, meta, createVisitors }) {
 
       const baseline = getBaselineLimit(ruleName, relPath, {
         rootDir,
-        baselinePath: option.baselinePath,
+        baselinePath: option.baselinePath ?? defaultBaselinePath,
       })
 
       const violations = []
@@ -931,6 +1023,223 @@ const noHardcodedHostsRule = createRatchetedRule({
   },
 })
 
+const TEST_RUNNER_IDENTIFIERS = new Set(['test', 'it', 'describe', 'suite'])
+const TEST_FILE_PATTERNS = Object.freeze([
+  '**/*.test.*',
+  '**/*.db.test.*',
+  '**/*.spec.*',
+  'tests/**',
+])
+export const MAX_UNREASONED_TEST_TIMEOUT_MS = 60_000
+
+function isFunctionExpr(node) {
+  const expr = unwrapExpr(node)
+  return expr?.type === 'ArrowFunctionExpression' || expr?.type === 'FunctionExpression'
+}
+
+function getStaticNumberValue(node) {
+  const expr = unwrapExpr(node)
+  if (!expr) return null
+  if (expr.type === 'Literal' && typeof expr.value === 'number' && Number.isFinite(expr.value)) {
+    return expr.value
+  }
+  if (expr.type === 'BinaryExpression') {
+    const left = getStaticNumberValue(expr.left)
+    const right = getStaticNumberValue(expr.right)
+    if (left === null || right === null) return null
+    if (expr.operator === '*') return left * right
+    if (expr.operator === '+') return left + right
+    if (expr.operator === '-') return left - right
+    if (expr.operator === '/' && right !== 0) return left / right
+  }
+  return null
+}
+
+function hasJustificationComment(context, node) {
+  const text = context.sourceCode?.text
+  const line = node?.loc?.start?.line
+  if (typeof text !== 'string' || typeof line !== 'number' || line < 1) return false
+  const lines = text.split(/\r?\n/)
+  const current = lines[line - 1] ?? ''
+  if (/\/\/\s*\S{2,}|\/\*\s*\S{2,}/.test(current)) return true
+  if (line >= 2) {
+    const prev = (lines[line - 2] ?? '').trim()
+    if (/^(?:\/\/|\/\*|\*)\s*\S{2,}/.test(prev)) return true
+  }
+  return false
+}
+
+function isTestRunnerCallee(node) {
+  const expr = unwrapExpr(node)
+  if (!expr) return false
+  if (expr.type === 'Identifier') return TEST_RUNNER_IDENTIFIERS.has(expr.name)
+  if (expr.type === 'MemberExpression') {
+    const prop = getStaticPropertyName(expr)
+    if (prop === 'describe' || prop === 'concurrent' || prop === 'serial') {
+      return isTestRunnerCallee(expr.object)
+    }
+  }
+  return false
+}
+
+const noTestTimeoutOrUnreasonedSkipRule = createRatchetedRule({
+  ruleName: 'no-test-timeout-or-unreasoned-skip',
+  allowlist: RULE_ALLOWLISTS['no-test-timeout-or-unreasoned-skip'],
+  defaultBaselinePath: 'scripts/test-timeout-baseline.json',
+  meta: {
+    docs: {
+      description: 'Disallow .only, unreasoned .skip, and unreasoned oversized test timeouts (> 60s) in test files.',
+    },
+  },
+  createVisitors(record, context) {
+    const relPath = normalizeRepoPath(context.filename ?? context.getFilename?.() ?? '')
+    if (relPath && !isAllowedPath(relPath, TEST_FILE_PATTERNS)) {
+      return {}
+    }
+
+    return {
+      CallExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (!callee) return
+
+        // 1. Disallow test.only / it.only / describe.only / suite.only (zero baseline)
+        if (callee.type === 'MemberExpression') {
+          const prop = getStaticPropertyName(callee)
+          if (prop === 'only' && isTestRunnerCallee(callee.object)) {
+            context.report({
+              node,
+              message: 'Focused tests (.only) must not be committed; remove .only before merging.',
+            })
+            return
+          }
+
+          // 2. Disallow unreasoned .skip (zero baseline)
+          if (prop === 'skip') {
+            const obj = unwrapExpr(callee.object)
+            const isContextSkip = obj?.type === 'Identifier' && obj.name === 't'
+            const isRunnerSkip = isTestRunnerCallee(obj)
+            if (isContextSkip || isRunnerSkip) {
+              const args = node.arguments ?? []
+              if (args.length === 0) {
+                context.report({
+                  node,
+                  message: 'Unreasoned .skip() is disallowed; pass a non-empty reason explaining why this test is skipped.',
+                })
+                return
+              }
+              if (args.length === 1) {
+                const str = getStaticStringValue(args[0])
+                if (str !== null && str.trim().length === 0) {
+                  context.report({
+                    node,
+                    message: 'Unreasoned .skip("") is disallowed; pass a non-empty reason explaining why this test is skipped.',
+                  })
+                }
+                return
+              }
+              if (isRunnerSkip && isFunctionExpr(args[args.length - 1])) {
+                if (!hasJustificationComment(context, node)) {
+                  context.report({
+                    node,
+                    message: 'Unconditional skipped test (.skip) requires a justification comment on the same or preceding line.',
+                  })
+                }
+                return
+              }
+              if (args.length === 2) {
+                const reason = getStaticStringValue(args[1])
+                if (reason !== null && reason.trim().length === 0) {
+                  context.report({
+                    node,
+                    message: 'Conditional .skip(condition, "") requires a non-empty reason string.',
+                  })
+                }
+                return
+              }
+            }
+          }
+
+          // 3. Disallow unreasoned oversized test.setTimeout(N) / jest.setTimeout(N)
+          if (prop === 'setTimeout') {
+            const obj = unwrapExpr(callee.object)
+            if (obj?.type === 'Identifier' && (obj.name === 'test' || obj.name === 'jest')) {
+              const timeoutMs = getStaticNumberValue(node.arguments?.[0])
+              if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+                record(
+                  node,
+                  `Test timeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+                )
+              }
+              return
+            }
+          }
+
+          // 4. Disallow unreasoned vi.setConfig({ testTimeout: N })
+          if (prop === 'setConfig') {
+            const obj = unwrapExpr(callee.object)
+            if (obj?.type === 'Identifier' && obj.name === 'vi') {
+              const firstArg = unwrapExpr(node.arguments?.[0])
+              if (firstArg?.type === 'ObjectExpression') {
+                for (const p of firstArg.properties ?? []) {
+                  if (getObjectPropertyKeyName(p) === 'testTimeout') {
+                    const timeoutMs = getStaticNumberValue(p.value)
+                    if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+                      record(
+                        p,
+                        `Vitest testTimeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+                      )
+                    }
+                  }
+                }
+              }
+              return
+            }
+          }
+        }
+
+        // 5. Inspect test('name', options, fn) or it('name', fn, timeout)
+        if (isTestRunnerCallee(callee)) {
+          const args = node.arguments ?? []
+          if (args.length >= 2) {
+            const secondArg = unwrapExpr(args[1])
+            if (secondArg?.type === 'ObjectExpression') {
+              for (const p of secondArg.properties ?? []) {
+                const key = getObjectPropertyKeyName(p)
+                if (key === 'skip') {
+                  const val = unwrapExpr(p.value)
+                  if (val?.type === 'Literal' && val.value === true && !hasJustificationComment(context, node)) {
+                    context.report({
+                      node: p,
+                      message: 'Boolean { skip: true } is disallowed without a reason; pass a descriptive string or add a justification comment.',
+                    })
+                  }
+                } else if (key === 'timeout') {
+                  const timeoutMs = getStaticNumberValue(p.value)
+                  if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+                    record(
+                      p,
+                      `Test timeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+                    )
+                  }
+                }
+              }
+            }
+          }
+          if (args.length >= 3 && isFunctionExpr(args[1])) {
+            const timeoutMs = getStaticNumberValue(args[2])
+            if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+              record(
+                args[2],
+                `Test timeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+              )
+            }
+          }
+        }
+      },
+    }
+  },
+})
+
 const requireSuppressionReasonRule = createRatchetedRule({
   ruleName: 'require-suppression-reason',
   allowlist: RULE_ALLOWLISTS['require-suppression-reason'],
@@ -947,6 +1256,62 @@ const requireSuppressionReasonRule = createRatchetedRule({
         for (const comment of comments) {
           const message = suppressionCommentViolation(comment.value ?? '')
           if (message) record(node, message, comment.loc ?? null)
+        }
+      },
+    }
+  },
+})
+
+const noRawMcpRegistrationRule = createRatchetedRule({
+  ruleName: 'no-raw-mcp-registration',
+  allowlist: RULE_ALLOWLISTS['no-raw-mcp-registration'],
+  meta: {
+    docs: {
+      description: 'Disallow bypassing unified MCP registration entrypoints with raw McpServer, createMcpHandler, or registerTool calls.',
+    },
+  },
+  createVisitors(record) {
+    const mcpServerAliases = new Set(['McpServer'])
+    return {
+      ImportDeclaration(node) {
+        if (node.importKind === 'type') return
+        const source = getStaticStringValue(node.source)
+        if (!source || !source.startsWith('@modelcontextprotocol/')) return
+        for (const spec of node.specifiers ?? []) {
+          if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
+            const importedName = spec.imported?.type === 'Identifier'
+              ? spec.imported.name
+              : getStaticStringValue(spec.imported)
+            if (importedName === 'McpServer' || importedName === 'Server') {
+              if (spec.local?.name) mcpServerAliases.add(spec.local.name)
+            }
+          }
+        }
+      },
+      NewExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (callee?.type === 'Identifier' && mcpServerAliases.has(callee.name)) {
+          record(
+            node,
+            `Raw \`new ${callee.name}(...)\` is disallowed outside canonical MCP entrypoints (app/api/mcp/route.ts, app/api/runs/mcp/[toolkit]/route.ts, lib/plugins/run-mcp-handler.ts); route MCP servers through the unified registration entrypoint instead.`,
+          )
+        }
+      },
+      CallExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (!callee) return
+        if (callee.type === 'Identifier' && callee.name === 'createMcpHandler') {
+          record(
+            node,
+            'Raw createMcpHandler(...) is disallowed outside canonical MCP entrypoints (app/api/mcp/route.ts, app/api/runs/mcp/[toolkit]/route.ts, lib/plugins/run-mcp-handler.ts).',
+          )
+          return
+        }
+        if (callee.type === 'MemberExpression' && getStaticPropertyName(callee) === 'registerTool') {
+          record(
+            node,
+            'Raw server.registerTool(...) is disallowed outside canonical MCP entrypoints (app/api/mcp/route.ts, app/api/runs/mcp/[toolkit]/route.ts, lib/plugins/run-mcp-handler.ts, lib/mcp/tool-lifetime.ts).',
+          )
         }
       },
     }
@@ -983,6 +1348,190 @@ const noRetiredModuleImportRule = createRatchetedRule({
   },
 })
 
+const PG_CLIENT_CTORS = new Set(['Pool', 'Client'])
+
+function isRequireOf(node, targetPkg) {
+  const expr = unwrapExpr(node)
+  if (!expr || expr.type !== 'CallExpression') return false
+  const callee = unwrapExpr(expr.callee)
+  if (callee?.type !== 'Identifier' || callee.name !== 'require') return false
+  return getStaticStringValue(expr.arguments?.[0]) === targetPkg
+}
+
+const noDirectLowLevelClientRule = createRatchetedRule({
+  ruleName: 'no-direct-low-level-client',
+  allowlist: RULE_ALLOWLISTS['no-direct-low-level-client'],
+  meta: {
+    docs: {
+      description: 'Disallow direct low-level DB (pg Pool/Client) or Redis/queue/storage client instantiation outside canonical domain adapters (L5 shrink-only ratchet).',
+    },
+  },
+  createVisitors(record) {
+    const pgDirectCtors = new Set()
+    const pgNamespaces = new Set()
+
+    const checkLowLevelPkg = (sourceNode, isTypeOnly = false) => {
+      if (isTypeOnly) return
+      const spec = getStaticStringValue(sourceNode)
+      if (!spec) return
+      const pkg = isDirectLowLevelClientPackage(spec)
+      if (!pkg) return
+      record(
+        sourceNode,
+        `Direct low-level client import "${pkg}" is disallowed outside canonical adapters; route cache/queue/storage access through a canonical Mikka adapter.`,
+      )
+    }
+
+    return {
+      ImportDeclaration(node) {
+        if (node.importKind === 'type') return
+        const spec = getStaticStringValue(node.source)
+        if (!spec) return
+        checkLowLevelPkg(node.source, false)
+        if (spec !== 'pg') return
+        for (const specifier of node.specifiers ?? []) {
+          if (specifier.type === 'ImportSpecifier') {
+            if (specifier.importKind === 'type') continue
+            const importedName = specifier.imported?.type === 'Identifier'
+              ? specifier.imported.name
+              : getStaticStringValue(specifier.imported)
+            if (importedName && PG_CLIENT_CTORS.has(importedName) && specifier.local?.name) {
+              pgDirectCtors.add(specifier.local.name)
+            }
+          } else if (
+            (specifier.type === 'ImportDefaultSpecifier' || specifier.type === 'ImportNamespaceSpecifier')
+            && specifier.local?.name
+          ) {
+            pgNamespaces.add(specifier.local.name)
+          }
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (node.source) checkLowLevelPkg(node.source, node.exportKind === 'type')
+      },
+      ExportAllDeclaration(node) {
+        if (node.source) checkLowLevelPkg(node.source, node.exportKind === 'type')
+      },
+      ImportExpression(node) {
+        checkLowLevelPkg(node.source, false)
+      },
+      VariableDeclarator(node) {
+        if (!node.init || !isRequireOf(node.init, 'pg')) return
+        if (node.id?.type === 'Identifier') {
+          pgNamespaces.add(node.id.name)
+        } else if (node.id?.type === 'ObjectPattern') {
+          for (const prop of node.id.properties ?? []) {
+            const key = getObjectPropertyKeyName(prop)
+            if (key && PG_CLIENT_CTORS.has(key) && prop.value?.type === 'Identifier') {
+              pgDirectCtors.add(prop.value.name)
+            }
+          }
+        }
+      },
+      CallExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (callee?.type === 'Identifier' && callee.name === 'require' && node.arguments?.[0]) {
+          checkLowLevelPkg(node.arguments[0], false)
+        }
+      },
+      NewExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (!callee) return
+        if (callee.type === 'Identifier' && pgDirectCtors.has(callee.name)) {
+          record(
+            node,
+            `Direct Postgres client instantiation (new ${callee.name}() from "pg") is disallowed outside lib/db/**; route database access through lib/db/** adapters.`,
+          )
+          return
+        }
+        if (callee.type === 'MemberExpression') {
+          const prop = getStaticPropertyName(callee)
+          if (!prop || !PG_CLIENT_CTORS.has(prop)) return
+          const obj = unwrapExpr(callee.object)
+          if ((obj?.type === 'Identifier' && pgNamespaces.has(obj.name)) || isRequireOf(obj, 'pg')) {
+            record(
+              node,
+              `Direct Postgres client instantiation (new pg.${prop}()) is disallowed outside lib/db/**; route database access through lib/db/** adapters.`,
+            )
+          }
+        }
+      },
+    }
+  },
+})
+
+const noHandrolledPrimitiveOrShimRule = createRatchetedRule({
+  ruleName: 'no-handrolled-primitive-or-shim',
+  allowlist: RULE_ALLOWLISTS['no-handrolled-primitive-or-shim'],
+  meta: {
+    docs: {
+      description: 'Disallow hand-rolling canonical Mikka primitives outside lib/primitives/** or exporting compatibility shims unregistered in scripts/compat-lifecycle-ledger.json (L5 shrink-only ratchet).',
+    },
+  },
+  createVisitors(record, context, relPath) {
+    const option = context.options?.[0] ?? {}
+    const baseCwd = context.cwd ?? process.cwd()
+    const rootDir = option.rootDir ? path.resolve(baseCwd, option.rootDir) : baseCwd
+    const ledgerPath = path.resolve(rootDir, option.compatLedgerPath ?? DEFAULT_COMPAT_LEDGER_PATH)
+    const ledger = loadCompatLedgerPaths(ledgerPath)
+    const isRegisteredShimFile = !ledger.error && ledger.paths.has(relPath)
+
+    const checkPrimitiveDecl = (idNode) => {
+      if (!idNode || idNode.type !== 'Identifier') return
+      if (isCanonicalPrimitiveSymbol(idNode.name)) {
+        record(
+          idNode,
+          `Hand-rolling canonical primitive "${idNode.name}" is disallowed outside lib/primitives/**; import the single source of truth from lib/primitives/** instead.`,
+        )
+      }
+    }
+
+    const checkExportedShim = (idNode) => {
+      if (isRegisteredShimFile || !idNode || idNode.type !== 'Identifier') return
+      if (isUnregisteredShimExportName(idNode.name)) {
+        record(
+          idNode,
+          `Exported compatibility shim "${idNode.name}" is not registered in ${DEFAULT_COMPAT_LEDGER_PATH} (R4). Register owner, retireCondition, verifyDeleteBy, and canonicalReplacement, or remove the shim.`,
+        )
+      }
+    }
+
+    const inspectDeclaration = (decl, { exported }) => {
+      if (!decl) return
+      if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') {
+        checkPrimitiveDecl(decl.id)
+        if (exported) checkExportedShim(decl.id)
+      } else if (decl.type === 'VariableDeclaration') {
+        for (const d of decl.declarations ?? []) {
+          checkPrimitiveDecl(d.id)
+          if (exported) checkExportedShim(d.id)
+        }
+      }
+    }
+
+    return {
+      Program(node) {
+        if (ledger.error) {
+          record(node, ledger.error)
+          return
+        }
+        for (const stmt of node.body ?? []) {
+          if (stmt.type === 'ExportNamedDeclaration') {
+            if (stmt.exportKind === 'type') continue
+            inspectDeclaration(stmt.declaration, { exported: true })
+          } else if (
+            stmt.type === 'FunctionDeclaration'
+            || stmt.type === 'ClassDeclaration'
+            || stmt.type === 'VariableDeclaration'
+          ) {
+            inspectDeclaration(stmt, { exported: false })
+          }
+        }
+      },
+    }
+  },
+})
+
 export const rules = {
   'no-raw-process-env': noRawProcessEnvRule,
   'no-plan-name-branching': noPlanNameBranchingRule,
@@ -990,6 +1539,10 @@ export const rules = {
   'no-hardcoded-hosts': noHardcodedHostsRule,
   'require-suppression-reason': requireSuppressionReasonRule,
   'no-retired-module-import': noRetiredModuleImportRule,
+  'no-direct-low-level-client': noDirectLowLevelClientRule,
+  'no-handrolled-primitive-or-shim': noHandrolledPrimitiveOrShimRule,
+  'no-test-timeout-or-unreasoned-skip': noTestTimeoutOrUnreasonedSkipRule,
+  'no-raw-mcp-registration': noRawMcpRegistrationRule,
 }
 
 const plugin = {
