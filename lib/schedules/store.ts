@@ -17,6 +17,7 @@ import { botChatChanged } from '../live/chats'
 import { observePoolCommits } from '../db/commit-effects'
 import { coordinatorSessionChanged } from '../live/coordinator-session'
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit'
+import { scheduleDueDedupeKey, scheduleResultDedupeKey } from '../coordinator/event-dedupe'
 import { scheduleChatMessage } from './chat-result'
 import { ACTION_ERROR_CODES } from '../action-result'
 
@@ -643,7 +644,7 @@ export class ScheduleStore {
     if (inserted.rowCount) await coordinatorSessionChanged(tx, row.owner_id, row.bot_id)
     // A result is already in the chat. Whether it also needs the person (a failure, a skipped or cancelled run, a result they would want flagged)
     // is triage's call on the Decisions API, not a fixed background tier: the event is left untriaged and undelivered.
-    await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$3,'run_report',$4,$5) ON CONFLICT("dedupeKey") DO NOTHING`,[o.id,row.owner_id,row.bot_id,`schedule_result:${o.id}`,{source:'schedule_result',scheduleId:row.id,title:o.definition.title,occurrenceId:o.id,operationId:o.operation_id,status,error}])
+    await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$3,'run_report',$4,$5) ON CONFLICT("dedupeKey") DO NOTHING`,[o.id,row.owner_id,row.bot_id,scheduleResultDedupeKey(o.id),{source:'schedule_result',scheduleId:row.id,title:o.definition.title,occurrenceId:o.id,operationId:o.operation_id,status,error}])
     wakeCoordinatorAfterCommit(tx,row.owner_id)
     await tx.query('UPDATE schedule_occurrences SET reported_at=$2,report_attempts=report_attempts+1 WHERE id=$1',[o.id,this.clock()])
     await this.listChanged(tx,row.workspace_id)
@@ -688,9 +689,11 @@ export class ScheduleStore {
       if(!skipReason&&task.kind==='dispatch_task')return {dispatch:o,runner}
       if(!skipReason&&task.kind==='agent_read'){
         const eventId=randomUUID()
-        await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$4,$5,'attention')`,[eventId,row.owner_id,row.bot_id,`schedule_due:${o.id}:${o.attempts}`,{source:'schedule_due',scheduleId:row.id,title:o.definition.title,occurrenceId:o.id,text:task.prompt}])
-        await botChatChanged(tx, row.owner_id, row.bot_id)
-        await tx.query('UPDATE schedule_occurrences SET event_id=$2 WHERE id=$1',[o.id,eventId])
+        const dedupeKey=scheduleDueDedupeKey(o.id,o.attempts)
+        const inserted=(await tx.query<{id:string}>(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$4,$5,'attention') ON CONFLICT("dedupeKey") DO NOTHING RETURNING id`,[eventId,row.owner_id,row.bot_id,dedupeKey,{source:'schedule_due',scheduleId:row.id,title:o.definition.title,occurrenceId:o.id,text:task.prompt}])).rows[0]
+        const recordedEventId=inserted?.id??(await tx.query<{id:string}>('SELECT id FROM coordinator_events WHERE "dedupeKey"=$1 LIMIT 1',[dedupeKey])).rows[0]?.id??eventId
+        if(inserted) await botChatChanged(tx, row.owner_id, row.bot_id)
+        await tx.query('UPDATE schedule_occurrences SET event_id=$2 WHERE id=$1',[o.id,recordedEventId])
         return row.owner_id
       }
       const result=skipReason?null:task.kind==='reminder'?{text:task.text}:issue
