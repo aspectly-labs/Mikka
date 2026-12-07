@@ -57,7 +57,21 @@ const CATEGORY_BUCKETS_SELECT_SQL = `SELECT
   ), 0)::float8 AS "activeSeconds"
 FROM hosted_usage`
 
-const CATEGORY_BUCKETS_GROUP_BY_SQL = 'GROUP BY 1, 2, 3, 4, 5'
+const CATEGORY_BUCKETS_GROUP_BY_SQL = ' GROUP BY 1, 2, 3, 4, 5'
+
+const BILLING_MANAGEMENT_CATEGORIES_SQL =
+  CATEGORY_BUCKETS_SELECT_SQL +
+  ' WHERE "createdAt" >= $1 AND "createdAt" < $2 AND state <> \'failed\'' +
+  ' AND COALESCE("billingSource", \'credits\') = \'credits\'' +
+  ' AND ($3::boolean AND "workspaceId" = $4::uuid OR NOT $3::boolean AND coalesce("usageWorkspaceId", "workspaceId") = any($5::uuid[]))' +
+  CATEGORY_BUCKETS_GROUP_BY_SQL
+
+const GOVERNANCE_USAGE_CATEGORIES_SQL =
+  CATEGORY_BUCKETS_SELECT_SQL +
+  ' WHERE "workspaceId" = $1 AND "createdAt" >= $2 AND "createdAt" < $3' +
+  ' AND state = \'settled\'' +
+  ' AND COALESCE("billingSource", \'credits\') = \'credits\'' +
+  CATEGORY_BUCKETS_GROUP_BY_SQL
 
 function summarizeRows(rows: readonly UsageCategoryBucketRow[]): CategorizedUsageSummary {
   return aggregateUsageCategoryBuckets(
@@ -84,11 +98,7 @@ export async function readBillingManagementUsageCategories(
   },
 ): Promise<CategorizedUsageSummary> {
   const { rows } = await queryable.query<UsageCategoryBucketRow>(
-    `${CATEGORY_BUCKETS_SELECT_SQL}
-    WHERE "createdAt" >= $1 AND "createdAt" < $2 AND state <> 'failed'
-      AND COALESCE("billingSource", 'credits') = 'credits'
-      AND ($3::boolean AND "workspaceId" = $4::uuid OR NOT $3::boolean AND coalesce("usageWorkspaceId", "workspaceId") = any($5::uuid[]))
-    ${CATEGORY_BUCKETS_GROUP_BY_SQL}`,
+    BILLING_MANAGEMENT_CATEGORIES_SQL,
     [input.start, input.end, input.isOrganization, input.accountId, [...input.usageIds]],
   )
   return summarizeRows(rows)
@@ -107,11 +117,7 @@ export async function readGovernanceUsageCategories(
   },
 ): Promise<CategorizedUsageSummary> {
   const { rows } = await queryable.query<UsageCategoryBucketRow>(
-    `${CATEGORY_BUCKETS_SELECT_SQL}
-    WHERE "workspaceId" = $1 AND "createdAt" >= $2 AND "createdAt" < $3
-      AND state = 'settled'
-      AND COALESCE("billingSource", 'credits') = 'credits'
-    ${CATEGORY_BUCKETS_GROUP_BY_SQL}`,
+    GOVERNANCE_USAGE_CATEGORIES_SQL,
     [input.workspaceId, input.from, input.to],
   )
   return summarizeRows(rows)
