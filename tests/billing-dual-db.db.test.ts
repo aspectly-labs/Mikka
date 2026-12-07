@@ -15,6 +15,7 @@ const execFileAsync = promisify(execFile)
 const child = process.env.BILLING_DUAL_DB_CHILD === '1'
 
 if (!child) {
+  // Creates and migrates two disposable APP/WS PostgreSQL databases and spawns an isolated child process.
   test('signed billing handler and due job recover across isolated APP/WS databases', { skip: !process.env.E2E_DATABASE_URL, timeout: 120_000 }, async t => {
     const fixture = await createBillingDualDatabase()
     t.after(async () => {
