@@ -477,5 +477,32 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.equal(removed.removed, true)
     await assert.doesNotReject(() => syncPerSeatSubscriptionForWorkspace(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl }))
     assert.equal((await activeSeatCountForBillingAccount(ws.id)).seats, 1)
+
+    // Outbox lifecycle delivery is complete while seat sync remains pending after the 503 outage.
+    const { rows: [pendingBefore] } = await fixture.query<{ delivered: string; pendingSeat: string }>(
+      `select count(*) filter (where "deliveredAt" is not null) as delivered,
+              count(*) filter (where "seatSyncedAt" is null) as "pendingSeat"
+       from mikka_governance_member_outbox where "workspaceId"=$1`,
+      [ws.id],
+    )
+    assert.equal(Number(pendingBefore.delivered), 1)
+    assert.equal(Number(pendingBefore.pendingSeat), 1)
+
+    // Once Stripe recovers, enterprise maintenance converges both provider and local workspace_billing.seats to 1.
+    const { maintainEnterpriseGovernance } = await import('@/lib/enterprise/maintenance')
+    const recoveredStripe = makeMockStripe({ subscriptions: stripe.subscriptions, failItemUpdate: false })
+    await maintainEnterpriseGovernance({ env: TEST_ENV, fetchImpl: recoveredStripe.fetchImpl })
+
+    assert.equal(stripe.subscriptions.get(outageSubId)?.quantity, 1)
+    const { rows: [billingAfter] } = await fixture.query<{ seats: number }>(
+      'select seats from workspace_billing where "workspaceId"=$1',
+      [ws.id],
+    )
+    assert.equal(billingAfter?.seats, 1)
+    const { rows: [pendingAfter] } = await fixture.query<{ pendingSeat: string }>(
+      'select count(*) filter (where "seatSyncedAt" is null) as "pendingSeat" from mikka_governance_member_outbox where "workspaceId"=$1',
+      [ws.id],
+    )
+    assert.equal(Number(pendingAfter.pendingSeat), 0)
   })
 })
