@@ -6,7 +6,7 @@ import type { WorkspaceTransaction } from '@/lib/workspace-access'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { assertActiveHumanAdmission, lockWorkspaceEntitlements } from './entitlements'
 import type { DeploymentMode } from './policy'
-import { enqueueMemberLifecycle } from './member-outbox'
+import { enqueueMemberLifecycle, enqueueSeatSync } from './member-outbox'
 
 /** Called only with a server-authenticated user, inside the caller's audited transaction. */
 export async function acceptHumanInvitation(tx: WorkspaceTransaction, user: { id: string; name: string; email: string }, tokenHash: string, mode?: DeploymentMode) {
@@ -26,6 +26,7 @@ export async function acceptHumanInvitation(tx: WorkspaceTransaction, user: { id
     const admission = await assertActiveHumanAdmission(tx, candidate.workspaceId, user.id, mode)
     await tx.insert(workspaceMembers).values({ workspaceId: candidate.workspaceId, userId: user.id, name: user.name, email: user.email.toLowerCase(), role: invitation.role })
     if (admission.organizationId) await tx.insert(organizationMembers).values({ organizationId: admission.organizationId, userId: user.id, name: user.name, email: user.email.toLowerCase(), role: 'member' }).onConflictDoNothing()
+    await enqueueSeatSync(tx, candidate.workspaceId, user.id)
   }
   await tx.update(workspaceInvitations).set({ status: 'accepted' }).where(and(eq(workspaceInvitations.id, invitation.id), eq(workspaceInvitations.workspaceId, candidate.workspaceId)))
   return { workspaceId: candidate.workspaceId, role: invitation.role, joined: !existing }
