@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { HOSTED_MODEL_SUBSCRIPTION_ROUTES } from './subscriptions/registry-contract'
 
 /** Pure non-secret model descriptors shared with durable serialization.
  * Provider resolution and credential access stay in subscription-model-snapshot. */
@@ -9,7 +10,7 @@ export const hostedSubscriptionSnapshotSchema = z.strictObject({
   /** Retired (decision 2026-11-17: a subscription serves its owner only). Parsed for old snapshots, which are refused. */
   runOwnerId: z.string().min(1).optional(),
   connectionRevision: z.number().int().positive(), modelId: z.string().min(1).max(128),
-  route: z.enum(['codex_cpa', 'claude_cpa', 'openai_siwc']),
+  route: z.enum(HOSTED_MODEL_SUBSCRIPTION_ROUTES),
   afterPoints: z.literal(true).optional(),
 })
 export type HostedSubscriptionSnapshot = z.infer<typeof hostedSubscriptionSnapshotSchema>
