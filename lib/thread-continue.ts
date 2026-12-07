@@ -18,6 +18,7 @@ import { runChanged } from '@/lib/live/panels'
 import { isClaudeGoalControl, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
+import { normalizeThreadDelivery } from '@/lib/thread-delivery'
 
 type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
 const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERROR_CODES as readonly string[]).includes(code)
@@ -61,17 +62,18 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     try { await validateChatFiles(userId, { kind: 'thread', id: parsed.data.runId }, parsed.data.text) }
     catch (error) { if (error instanceof ChatFileError) throw new ActionFailureError('messageRequired', undefined, undefined, { cause: error }); throw error }
   }
-  if (systemEvent && (delivery !== 'afterRun' || source === 'user' || !requestId)) throw new ActionFailureError('threadDeliveryUnavailable')
+  const effectiveDelivery = normalizeThreadDelivery(delivery, control)
+  if (systemEvent && (effectiveDelivery !== 'afterRun' || source === 'user' || !requestId)) throw new ActionFailureError('threadDeliveryUnavailable')
   const active = UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.at(-1)?.status)
   const claudeGoal = isClaudeGoalControl('claude_code', control)
-  if (!claudeGoal && delivery === 'queue' && requestId && !parsed.data.modelChoice && control?.kind !== 'plan') {
+  if (!claudeGoal && effectiveDelivery === 'queue' && requestId && !parsed.data.modelChoice && control?.kind !== 'plan') {
     const { queueThreadReply, readQueuedReplyReceipt } = await import('./thread-delivery-queue')
     const receipt = await readQueuedReplyReceipt(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
     if (receipt) return receipt
     assertPlanSelection(planSelection)
     if (active && !planSelection?.enabled) return queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
   }
-  if (delivery && !requestId) throw new ActionFailureError('validationGeneric')
+  if (effectiveDelivery && !requestId) throw new ActionFailureError('validationGeneric')
   if (parsed.data.requestId) {
     // The client anchors its first attempt, even when a lost response has
     // already moved this chain. Resolve that receipt before choosing work.
@@ -82,26 +84,26 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     if (!scope) throw new ActionFailureError('runNotFound')
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
-      requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan, systemEvent, codexGoal,
+      requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery: effectiveDelivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan, systemEvent, codexGoal,
       mode: !systemEvent && active ? 'message' : 'continuation', orchestrated },
     sourceEventId => {
       // Resolve an exact prior receipt first; only new work checks the current turn.
       if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
       if ((codexGoal || claudeGoal) && (active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('threadCannotContinue')
-      if ((delivery === 'afterRun' || delivery === 'version') && (active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('threadReplaced')
+      if ((effectiveDelivery === 'afterRun' || effectiveDelivery === 'version') && (active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('threadReplaced')
       // A queue intent that arrived after completion may continue its own
       // successful anchor only. A stopped or replaced turn cannot restart it.
-      if (delivery === 'queue' && (chain.latestRunId !== parsed.data.runId || chain.attempts.at(-1)?.status !== 'succeeded')) throw new ActionFailureError('threadDeliveryUnavailable')
-      if (delivery === 'afterRun' && !systemEvent && chain.attempts.at(-1)?.status !== 'succeeded') throw new ActionFailureError('threadDeliveryUnavailable')
-      if ((delivery === 'steer' || delivery === 'interrupt') && (!active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('runNotActive')
-      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, delivery, parsed.data.modelChoice, control, undefined, planSelection, systemEvent, codexGoal)
+      if (effectiveDelivery === 'queue' && (chain.latestRunId !== parsed.data.runId || chain.attempts.at(-1)?.status !== 'succeeded')) throw new ActionFailureError('threadDeliveryUnavailable')
+      if (effectiveDelivery === 'afterRun' && !systemEvent && chain.attempts.at(-1)?.status !== 'succeeded') throw new ActionFailureError('threadDeliveryUnavailable')
+      if ((effectiveDelivery === 'steer' || effectiveDelivery === 'interrupt') && (!active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('runNotActive')
+      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, effectiveDelivery, parsed.data.modelChoice, control, undefined, planSelection, systemEvent, codexGoal)
     },
     !codexGoal && !parsed.data.modelChoice && (!control || control.kind === 'client_composed') && typeof source === 'object' && source.source === 'human'
       ? (sourceEventId, previousRunId, receiptOnly) => recoverThreadQuestionAnswer(userId, previousRunId, parsed.data.text, source.sessionId, sourceEventId, scope, receiptOnly)
       : undefined)
   }
   if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
-  return continueThread(userId, parsed.data.text, source, chain, undefined, delivery, parsed.data.modelChoice, control, undefined, planSelection)
+  return continueThread(userId, parsed.data.text, source, chain, undefined, effectiveDelivery, parsed.data.modelChoice, control, undefined, planSelection)
 }
 
 /**

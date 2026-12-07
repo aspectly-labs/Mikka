@@ -343,27 +343,20 @@ async function runEveSessionControl(botId: string | null, control: 'compact' | '
   const { assertEveScope } = await import('@/lib/eve/scope')
   const { eveInternalOrigin } = await import('@/lib/eve/server-client')
   const { eveRetryHeaders } = await import('@/lib/eve/retry')
+  const { executeEveSessionControl } = await import('@/lib/eve/session-control')
   const { Client } = await import('eve/client')
-  const { emptySessionView, foldEvents, idle, session: readSession } = await import('eve/events')
   const scope = await assertEveScope({ ownerId: user.id, botId: bot.id, workspaceId: bot.workspaceId, surface: 'web' })
   const base = new URL(eveInternalOrigin())
   base.searchParams.set('botId', scope.botId)
   const client = new Client({ baseUrl: base.toString(), headers: eveRetryHeaders(await headers()), redirect: 'manual' })
+  let session: Awaited<ReturnType<typeof client.sessions.create>>['session']
   try {
-    const { session } = await client.sessions.create()
-    const snapshot = await session.snapshot({ signal: AbortSignal.timeout(10_000) })
-    const view = foldEvents(emptySessionView(), snapshot.events)
-    // Eve buffers compact/clear deliveries on unstarted (`new`) prewarmed sessions until the first turn runs,
-    // so awaiting delivery.result() there would hang until timeout. An empty session is already compact/clear.
-    if (readSession(view).status === 'new') return true
-    if (!idle(view)) throw new ActionFailureError('threadWorking')
-    const delivery = control === 'compact' ? await session.compact() : await session.clear()
-    const settled = await delivery.result({ signal: AbortSignal.timeout(30_000) })
-    return settled.status !== 'failed'
+    ({ session } = await client.sessions.create())
   } catch (error) {
     if (error instanceof ActionFailureError) throw error
     throw new ActionFailureError('coordinatorUnavailable', undefined, undefined, { cause: error })
   }
+  return executeEveSessionControl(session, control)
 }
 
 /**
