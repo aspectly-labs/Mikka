@@ -514,12 +514,11 @@ jobs:
           POSTGRES_DB: mikka_e2e
           # Parallel full-schema DROP CASCADE needs more than PG17's default
           # cluster-wide lock table; disabling disk flush is safe on this
-          # disposable tmpfs test container and eliminates disk IO waits.
+          # disposable test container and avoids fsync stalls without tmpfs RAM pressure.
           POSTGRES_INITDB_ARGS: --set=max_locks_per_transaction=512 --set=fsync=off --set=synchronous_commit=off --set=full_page_writes=off
         ports:
           - 5432:5432
         options: >-
-          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
           --health-cmd "pg_isready -U e2e -d mikka_e2e"
           --health-interval 5s
           --health-timeout 5s
