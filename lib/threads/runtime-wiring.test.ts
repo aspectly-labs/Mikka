@@ -17,7 +17,7 @@ test('Stage 3 anti-cascade-delete contract: agent_runs.issueId uses ON DELETE SE
     new URL('drizzle/20261207000058_agent_runs_issue_on_delete_set_null.sql', ROOT),
     'utf8',
   )
-  assert.match(migration, /--\s*migrate:\s*reviewed-data\s+#4072\b/)
+  assert.match(migration, /--\s*migrate:\s*reviewed-data\s+#4224\b/)
   assert.match(migration, /DROP CONSTRAINT IF EXISTS "agent_runs_issueId_fkey"/)
   assert.match(migration, /FOREIGN KEY \("issueId"\) REFERENCES issues\(id\) ON DELETE SET NULL NOT VALID;/)
   assert.match(migration, /ALTER TABLE agent_runs VALIDATE CONSTRAINT "agent_runs_issueId_fkey";/)
