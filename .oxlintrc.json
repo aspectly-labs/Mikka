@@ -45,6 +45,8 @@
       {
         "baselinePath": "scripts/retired-module-import-baseline.json"
       }
-    ]
+    ],
+    "mikka/no-test-timeout-or-unreasoned-skip": "error",
+    "mikka/no-raw-mcp-registration": "error"
   }
 }
