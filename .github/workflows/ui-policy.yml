@@ -222,6 +222,13 @@ jobs:
         if: always()
       - run: pnpm docs:check
         if: always()
+      - name: Verify L4 architecture approval gate
+        if: always() && github.event_name == 'pull_request'
+        run: node scripts/ci/architecture-approval-gate.mjs --base "origin/${GITHUB_BASE_REF}"
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
       - name: Check waiting issues
         run: node scripts/check-waiting-issues.mjs
         env:
