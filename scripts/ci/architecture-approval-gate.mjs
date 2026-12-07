@@ -4,9 +4,12 @@
 // verifies that the PR or commits carry an ADR, Spec, or Issue authority reference.
 // Zero false positives on ordinary bug fixes and approved-architecture slices.
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+
+const GIT_BIN =
+  ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'].find(p => existsSync(p)) ?? '/usr/bin/git'
 
 export const REQUIRED_CODEOWNERS_PATHS = Object.freeze([
   '/AGENTS.md',
@@ -180,7 +183,7 @@ export function validateCodeownersCoverage(codeownersText, expectedOwner = '@ale
 }
 
 function collectGitAddedLines(baseRef, headRef, filePath) {
-  const diff = execFileSync('git', ['diff', '-U0', `${baseRef}...${headRef}`, '--', filePath], {
+  const diff = execFileSync(GIT_BIN, ['diff', '-U0', `${baseRef}...${headRef}`, '--', filePath], {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   })
@@ -192,7 +195,7 @@ function collectGitAddedLines(baseRef, headRef, filePath) {
 }
 
 function collectGitChangeSet(baseRef, headRef) {
-  const rawStatus = execFileSync('git', ['diff', '--name-status', `${baseRef}...${headRef}`], {
+  const rawStatus = execFileSync(GIT_BIN, ['diff', '--name-status', `${baseRef}...${headRef}`], {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   })
@@ -217,7 +220,7 @@ function collectGitChangeSet(baseRef, headRef) {
     }
   }
 
-  const rawCommits = execFileSync('git', ['log', '--format=%s%n%b', `${baseRef}..${headRef}`], {
+  const rawCommits = execFileSync(GIT_BIN, ['log', '--format=%s%n%b', `${baseRef}..${headRef}`], {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   })
