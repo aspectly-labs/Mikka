@@ -105,6 +105,7 @@ export const MODULE_MOCK_TEST_FILES = [
   'lib/mcp/run-delegation.test.ts',
   'lib/mcp/run-pr-status.test.ts',
   'tests/p0-security-routes.test.ts',
+  'lib/eve/revoked-scope-siblings.test.ts',
   'lib/legacy-p0-perf.test.ts',
 ]
 
