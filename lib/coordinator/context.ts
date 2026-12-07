@@ -336,7 +336,6 @@ export {
   instructionsWithBot,
   instructionsWithEnvironment,
   instructionsWithMemory,
-  instructionsWithThread,
   promptWithCachedContext,
   sanitizeStandingInstructions,
 } from './prompt-parts'
