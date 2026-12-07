@@ -171,7 +171,7 @@ export async function select(plan, changes, { force = false, event, desktopInput
   if (!docs && areas.includes('database/migrations')) {
     suites = plan.db.scripts; reasons.push('migration: all DB suites')
   }
-  const shardCount = Math.min(6, Math.ceil(suites.length / 8))
+  const shardCount = Math.min(8, Math.ceil(suites.length / 8))
   const flags = {
     source: !docs, daemon: !docs && (full || selected.has('@mikka/daemon') || areas.includes('daemon')),
     // Merge groups, main pushes and full runs keep the broad rule; a pull request takes the routed one.
