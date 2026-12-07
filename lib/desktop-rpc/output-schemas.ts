@@ -7,6 +7,11 @@ import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
 import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
+import { TOOLKIT_SLUG } from '@/lib/composio-accounts'
+import { archiveIdleDays } from '@/lib/conversation-directory-input'
+import { SEND_KEYS } from '@/lib/send-key'
+import { THREAD_TITLE_TRIGGERS, type ThreadTitleTriggers } from '@/lib/thread-title'
+import { API_SCOPES, PAT_NAME_MAX } from '@/lib/tokens/format'
 import type { DesktopActionName } from './schemas'
 
 const object = z.strictObject
@@ -516,6 +521,261 @@ const readBatchItem = z.union([
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
 ])
 
+const authOnlyFailureOutput = object({
+  error: z.literal('authRequired'),
+  params: z.undefined().optional(),
+})
+const workspaceReadFailureOutput = object({
+  error: z.enum(['authRequired', 'workspaceAccessDenied', 'validationGeneric', 'generic']),
+  params: z.undefined().optional(),
+})
+const secretsReadFailureOutput = object({
+  error: z.enum(['authRequired', 'workspaceAccessDenied', 'validationGeneric', 'generic', 'secretPermissionDenied', 'secretsUnavailable']),
+  params: z.undefined().optional(),
+})
+
+const passwordStatusOutput = z.union([
+  object({ hasPassword: z.boolean() }),
+  authOnlyFailureOutput,
+])
+const signedInDeviceOutput = object({
+  id: z.string().min(1).max(200),
+  label: z.string().max(200).nullable(),
+  client: z.string().max(100).nullable(),
+  os: z.string().max(100).nullable(),
+  app: z.boolean(),
+  current: z.boolean(),
+  createdAt: isoDateTime,
+  lastActiveAt: isoDateTime,
+})
+const listSessionsOutput = z.union([
+  object({ sessions: z.array(signedInDeviceOutput) }),
+  authOnlyFailureOutput,
+])
+const passkeySummaryOutput = object({
+  id: z.string().min(1).max(200),
+  name: z.string().max(200).nullable(),
+  providerName: z.string().max(200).nullable(),
+  deviceType: z.string().max(100),
+  backedUp: z.boolean(),
+  transports: z.array(z.string().max(100)),
+  createdAt: isoDateTime.nullable(),
+  aaguid: z.string().max(100).nullable(),
+})
+const listPasskeysOutput = z.union([
+  object({ passkeys: z.array(passkeySummaryOutput) }),
+  object({ error: z.enum(['authRequired', 'twoFactorRequired', 'passkeyNotFound', 'validationGeneric']) }),
+])
+const personalAccessTokenOutput = object({
+  id: uuid,
+  name: z.string().min(1).max(PAT_NAME_MAX),
+  hint: z.string().min(1).max(16),
+  scopes: z.array(z.enum(API_SCOPES)).max(API_SCOPES.length),
+  legacy: z.boolean(),
+  createdAt: isoDateTime,
+  expiresAt: isoDateTime.nullable(),
+  lastUsedAt: isoDateTime.nullable(),
+  rotatedAt: isoDateTime.nullable(),
+  expired: z.boolean(),
+})
+const listAccessTokensOutput = z.union([
+  z.array(personalAccessTokenOutput),
+  workspaceReadFailureOutput,
+])
+const preferencesOutput = object({
+  archiveIdleAfterDays: z.literal([...archiveIdleDays]),
+  proactive: z.boolean(),
+  pushDecide: z.boolean(),
+  pushReview: z.boolean(),
+  pushFinished: z.boolean(),
+  pushBriefing: z.boolean(),
+  organizationInvitationEmails: z.boolean(),
+  pushWhen: z.enum(['always', 'away']),
+  memoryEnabled: z.boolean(),
+  sendKey: z.enum(SEND_KEYS),
+  personalInstructions: z.string().refine(value => [...value].length <= 2000),
+  dailySuggestions: z.boolean(),
+}).refine(value => !value.dailySuggestions || value.memoryEnabled)
+
+const sharePolicyOutput = z.union([
+  object({ allowed: z.boolean(), canEdit: z.boolean() }),
+  workspaceReadFailureOutput,
+])
+const creditShareOutput = z.union([
+  object({ mine: z.boolean(), canShare: z.boolean(), sharers: z.array(z.string()), admin: z.boolean() }),
+  workspaceReadFailureOutput,
+])
+const paymentDesignationOutput = z.union([
+  object({
+    mine: z.boolean(),
+    payerName: z.string().nullable(),
+    graceUntil: isoDateTime.nullable(),
+    canDesignate: z.boolean(),
+    admin: z.boolean(),
+  }),
+  workspaceReadFailureOutput,
+])
+const cardVerificationStatusOutput = z.union([
+  object({
+    status: z.enum(['unavailable', 'unverified', 'pending', 'verified']),
+    last4: z.string().regex(/^\d{4}$/).nullable(),
+    allowance: z.enum(['granted', 'claimed_elsewhere']).nullable(),
+    remainingAllowanceMicroUsd: z.number().nonnegative(),
+    remainingAllowancePoints: z.number().nonnegative(),
+  }),
+  workspaceReadFailureOutput,
+])
+const appPolicyOutput = z.union([
+  object({
+    apps: z.array(object({
+      app: z.string().regex(TOOLKIT_SLUG),
+      access: z.enum(['allow', 'deny']),
+    })),
+    canEdit: z.boolean(),
+    connectedUnavailable: z.literal(true).optional(),
+  }),
+  workspaceReadFailureOutput,
+])
+const threadTitleTriggersOutput = z.enum(THREAD_TITLE_TRIGGERS as [ThreadTitleTriggers, ...ThreadTitleTriggers[]])
+const threadTitleSettingsOutput = z.union([
+  object({
+    workspace: object({ instructions: z.string(), triggers: threadTitleTriggersOutput }),
+    mine: object({ instructions: z.string(), triggers: threadTitleTriggersOutput.nullable() }),
+    admin: z.boolean(),
+  }),
+  workspaceReadFailureOutput,
+])
+const issuePrefixStateOutput = object({
+  prefix: z.string().min(1).max(20),
+  saved: z.string().min(1).max(20).nullable(),
+  suggested: z.string().min(1).max(20),
+  teamKeys: z.array(z.string().min(1).max(20)),
+})
+
+const e2bKeyCapabilityOutput = z.union([
+  object({
+    canEdit: z.boolean(),
+    configured: z.boolean(),
+    byoEnabled: z.boolean(),
+    lastErrorCode: z.enum(['invalid', 'rate_limited', 'template_unavailable', 'unavailable']).nullable(),
+    lastErrorAt: isoDateTime.nullable(),
+  }),
+  secretsReadFailureOutput,
+])
+const workspaceSecretViewOutput = object({
+  id: uuid,
+  name: z.string().min(1).max(255),
+  kind: z.enum(['secret', 'env']),
+  scopeType: z.enum(['workspace', 'repository', 'thread']),
+  scopeRef: z.string().max(255),
+  note: z.string(),
+  delivery: secretDeliveryOutput.optional(),
+  updatedBy: z.string(),
+  updatedAt: isoDateTime,
+})
+const listWorkspaceSecretsOutput = z.union([
+  object({ secrets: z.array(workspaceSecretViewOutput), role: z.enum(['admin', 'member']) }),
+  secretsReadFailureOutput,
+])
+const userSecretViewOutput = object({
+  id: uuid,
+  name: z.string().min(1).max(255),
+  kind: z.enum(['secret', 'env']),
+  note: z.string(),
+  updatedAt: isoDateTime,
+  delivery: secretDeliveryOutput.optional(),
+})
+const listUserSecretsOutput = z.union([
+  object({ secrets: z.array(userSecretViewOutput) }),
+  secretsReadFailureOutput,
+])
+const codeReviewRepositoriesOutput = z.union([
+  object({
+    workspaceId: uuid,
+    repositories: z.array(object({
+      repository: z.string().min(1),
+      enabled: z.boolean(),
+      updatedAt: isoDateTime,
+    })),
+    availableRepositories: z.array(z.string().min(1)),
+  }),
+  workspaceReadFailureOutput,
+])
+const telegramIntegrationStatusOutput = object({
+  configured: z.boolean(),
+  botUsername: z.string().min(1).nullable(),
+  connected: z.boolean(),
+  telegramUserName: z.string().nullable(),
+  linkedAt: isoDateTime.nullable(),
+})
+const workspaceGeneralOutput = z.union([
+  object({
+    id: uuid,
+    name: z.string().min(1).max(200),
+    slug: z.string().min(1).max(100).nullable(),
+    icon: z.string().max(2048).nullable(),
+    taskPrefix: z.string().min(1).max(20).nullable(),
+    canEdit: z.boolean(),
+    canTransfer: z.boolean(),
+    personal: z.boolean(),
+  }),
+  workspaceReadFailureOutput,
+])
+
+const taskListViewCountsOutput = object({
+  forYou: count,
+  assigned: count,
+  created: count,
+  mentioned: count,
+  all: count,
+})
+const machineListPriceTermOutput = object({
+  version: z.string().min(1).max(100),
+  effectiveFrom: isoDateTime,
+  effectiveUntil: isoDateTime.nullable(),
+  minimumPrepaidSeconds: z.number().int().positive(),
+})
+const machineListPriceOutput = z.union([
+  machineListPriceTermOutput.extend({ basis: z.literal('provisioned_hour'), hourlyMicroUsd: count }),
+  machineListPriceTermOutput.extend({ basis: z.literal('active_cpu'), fixedHourlyMicroUsd: count, activeVcpuHourlyMicroUsd: count }),
+])
+const threadModelCostOutput = object({
+  model: z.string().min(1),
+  calls: count,
+  inputTokens: count,
+  outputTokens: count,
+  bySource: object({
+    credits: threadCostAmountOutput,
+    subscription: threadCostAmountOutput,
+    api_key: threadCostAmountOutput,
+  }),
+  covered: threadFundingAmountOutput,
+  fundingUnknown: threadFundingAmountOutput,
+})
+const threadMachineCostOutput = object({
+  provider: z.enum(['cloudflare', 'e2b']).nullable(),
+  size: z.union([knownCloudMachineSize, z.enum(E2B_MACHINE_SIZES)]).nullable(),
+  vcpu: z.number().positive().nullable(),
+  ramGib: z.number().positive().nullable(),
+  pricingSource: z.enum(['cloudflare_legacy_memory', 'cloudflare_cgroup_list', 'e2b_provisioned_list']).nullable(),
+  pricingVersion: z.string().min(1).max(100).nullable(),
+  catalogueListPrice: machineListPriceOutput.nullable(),
+  billing: z.enum(['metered', 'unknown_size', 'unbilled']),
+  seconds: z.number().nonnegative(),
+  activeVcpuMs: z.number().nonnegative().optional(),
+  meteredMicroUsd: count.nullable(),
+  chargedMicroUsd: count,
+  coveredMicroUsd: count,
+  fundingUnknownMicroUsd: count,
+  unpricedReceipts: count,
+})
+const readThreadCostOutput = z.union([
+  object({ threadId: uuid, groupBy: z.literal('thread'), totals: threadCostTotalsOutput }),
+  object({ threadId: uuid, groupBy: z.literal('model'), totals: threadCostTotalsOutput, models: z.array(threadModelCostOutput) }),
+  object({ threadId: uuid, groupBy: z.literal('machine'), totals: threadCostTotalsOutput, machines: z.array(threadMachineCostOutput) }),
+  object({ error: z.literal('runNotFound') }),
+])
+
 /** Producer-owned output contracts for the vertical slices whose clients already
  * depend on a stable wire shape. Actions absent from this map are legacy unfrozen
  * outputs tracked by scripts/check-desktop-output-schemas.mjs; new RPC actions
@@ -524,12 +784,36 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'desktop.session': desktopSession.nullable(),
   'desktop.accounts': z.array(object({ id: z.string().min(1).max(200), providerId: z.string().min(1).max(200) })).max(100),
   'desktop.bootstrap': desktopBootstrap,
+  'account.getPasswordStatus': passwordStatusOutput,
+  'account.listSessions': listSessionsOutput,
+  'passkeys.listPasskeys': listPasskeysOutput,
+  'tokens.listAccessTokens': listAccessTokensOutput,
+  'preferences.getPreferences': preferencesOutput,
+  'personal-policy.getSharePolicy': sharePolicyOutput,
+  'personal-policy.getCreditShare': creditShareOutput,
+  'personal-policy.getPaymentDesignation': paymentDesignationOutput,
+  'billing.cardVerificationStatus': cardVerificationStatusOutput,
+  'app-policy.getAppPolicy': appPolicyOutput,
+  'thread-title-settings.getThreadTitleSettings': threadTitleSettingsOutput,
+  'issue-prefix.getIssuePrefixState': issuePrefixStateOutput,
+  'workspace-secrets.getE2BKeyCapability': e2bKeyCapabilityOutput,
+  'workspace-secrets.listSecrets': listWorkspaceSecretsOutput,
+  'user-secrets.listMySecrets': listUserSecretsOutput,
+  'review-settings.getCodeReviewRepositories': codeReviewRepositoriesOutput,
+  'telegram.getTelegramIntegrationStatus': telegramIntegrationStatusOutput,
+  'workspace-settings.getWorkspaceGeneral': workspaceGeneralOutput,
   'workspace.switchWorkspace': workspaceSwitchResult,
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,
   'environments.listEnvironments': environmentsOutput,
+  'issues.countAssignedWorkspaceTasks': object({ count }),
   'issues.createTaskOnly': createTaskOnlyOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
+  'task-list.countTaskListViews': taskListViewCountsOutput,
+  'task-list.listUnreadTaskIds': z.array(uuid),
+  'list-views.listPullPins': z.array(z.string().min(1).max(500)).max(200),
+  'task-runs.readThreadCost': readThreadCostOutput,
+  'team-relations.getIssueTeam': uuid.nullable(),
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
   'agents.compactThread': compactThreadOutput,

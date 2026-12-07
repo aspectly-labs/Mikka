@@ -572,3 +572,126 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: 'not-a-uuid', continued: false }).success, false)
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
+
+test('mega-wave account, auth, policy, and preference read schemas accept valid fixtures and refusals', () => {
+  assert.equal(schema('account.getPasswordStatus').safeParse({ hasPassword: true }).success, true)
+  assert.equal(schema('account.getPasswordStatus').safeParse({ error: 'authRequired', params: undefined }).success, true)
+  assert.equal(schema('account.listSessions').safeParse({
+    sessions: [{ id: 'sess_1', label: 'Chrome · macOS', client: 'Chrome', os: 'macOS', app: false, current: true, createdAt: stamp, lastActiveAt: stamp }],
+  }).success, true)
+  assert.equal(schema('passkeys.listPasskeys').safeParse({
+    passkeys: [{ id: 'pk_1', name: 'MacBook', providerName: 'iCloud', deviceType: 'multiDevice', backedUp: true, transports: ['internal'], createdAt: stamp, aaguid: null }],
+  }).success, true)
+  assert.equal(schema('passkeys.listPasskeys').safeParse({ error: 'twoFactorRequired' }).success, true)
+  assert.equal(schema('tokens.listAccessTokens').safeParse([{
+    id: owner, name: 'CLI', hint: 'abcd', scopes: ['tasks:read', 'runs:read'], legacy: false,
+    createdAt: stamp, expiresAt: null, lastUsedAt: stamp, rotatedAt: null, expired: false,
+  }]).success, true)
+  assert.equal(schema('preferences.getPreferences').safeParse({
+    archiveIdleAfterDays: 30, proactive: true, pushDecide: true, pushReview: true, pushFinished: true, pushBriefing: true,
+    organizationInvitationEmails: true, pushWhen: 'always', memoryEnabled: true, sendKey: 'enter', personalInstructions: '', dailySuggestions: true,
+  }).success, true)
+  assert.equal(schema('personal-policy.getSharePolicy').safeParse({ allowed: true, canEdit: false }).success, true)
+  assert.equal(schema('personal-policy.getCreditShare').safeParse({ mine: false, canShare: true, sharers: ['Alex'], admin: true }).success, true)
+  assert.equal(schema('personal-policy.getPaymentDesignation').safeParse({ mine: false, payerName: null, graceUntil: null, canDesignate: true, admin: true }).success, true)
+  assert.equal(schema('billing.cardVerificationStatus').safeParse({
+    status: 'verified', last4: '4242', allowance: 'granted', remainingAllowanceMicroUsd: 500_000, remainingAllowancePoints: 50,
+  }).success, true)
+  assert.equal(schema('app-policy.getAppPolicy').safeParse({
+    apps: [{ app: 'gmail', access: 'allow' }], canEdit: true, connectedUnavailable: true,
+  }).success, true)
+  assert.equal(schema('thread-title-settings.getThreadTitleSettings').safeParse({
+    workspace: { instructions: '', triggers: 'either' }, mine: { instructions: 'Short', triggers: null }, admin: true,
+  }).success, true)
+  assert.equal(schema('issue-prefix.getIssuePrefixState').safeParse({
+    prefix: 'MIK', saved: 'MIK', suggested: 'ALE', teamKeys: ['ENG'],
+  }).success, true)
+})
+
+test('mega-wave secrets, workspace, task, and thread-cost read schemas accept valid fixtures and refusals', () => {
+  assert.equal(schema('workspace-secrets.getE2BKeyCapability').safeParse({
+    canEdit: true, configured: true, byoEnabled: true, lastErrorCode: null, lastErrorAt: null,
+  }).success, true)
+  assert.equal(schema('workspace-secrets.listSecrets').safeParse({
+    secrets: [{
+      id: owner, name: 'OPENAI_API_KEY', kind: 'secret', scopeType: 'workspace', scopeRef: '', note: '',
+      delivery: { mode: 'protected' }, updatedBy: 'Alex', updatedAt: stamp,
+    }],
+    role: 'admin',
+  }).success, true)
+  assert.equal(schema('workspace-secrets.listSecrets').safeParse({ error: 'secretPermissionDenied' }).success, true)
+  assert.equal(schema('user-secrets.listMySecrets').safeParse({
+    secrets: [{ id: owner, name: 'PERSONAL_KEY', kind: 'env', note: 'local', updatedAt: stamp }],
+  }).success, true)
+  assert.equal(schema('review-settings.getCodeReviewRepositories').safeParse({
+    workspaceId: workspace,
+    repositories: [{ repository: 'v2/github.com/acme/mikka', enabled: true, updatedAt: stamp }],
+    availableRepositories: ['v2/github.com/acme/mikka'],
+  }).success, true)
+  assert.equal(schema('telegram.getTelegramIntegrationStatus').safeParse({
+    configured: true, botUsername: 'mikkabot', connected: false, telegramUserName: null, linkedAt: null,
+  }).success, true)
+  assert.equal(schema('workspace-settings.getWorkspaceGeneral').safeParse({
+    id: workspace, name: 'Acme', slug: 'acme', icon: null, taskPrefix: 'ACM', canEdit: true, canTransfer: true, personal: false,
+  }).success, true)
+  assert.equal(schema('issues.countAssignedWorkspaceTasks').safeParse({ count: 3 }).success, true)
+  assert.equal(schema('task-list.countTaskListViews').safeParse({ forYou: 1, assigned: 2, created: 3, mentioned: 0, all: 5 }).success, true)
+  assert.equal(schema('task-list.listUnreadTaskIds').safeParse([issue]).success, true)
+  assert.equal(schema('list-views.listPullPins').safeParse(['github.com/acme/mikka/pull/42']).success, true)
+  assert.equal(schema('team-relations.getIssueTeam').safeParse(workspace).success, true)
+  assert.equal(schema('team-relations.getIssueTeam').safeParse(null).success, true)
+  const totals = {
+    credits: { microUsd: 100, unpricedReceipts: 0 },
+    included: { microUsd: 0, unpricedReceipts: 0, bySource: { subscription: { microUsd: 0, unpricedReceipts: 0 }, api_key: { microUsd: 0, unpricedReceipts: 0 } } },
+    covered: { microUsd: 0, receipts: 0 },
+    fundingUnknown: { microUsd: 0, receipts: 0 },
+  }
+  assert.equal(schema('task-runs.readThreadCost').safeParse({ threadId: run, groupBy: 'thread', totals }).success, true)
+  assert.equal(schema('task-runs.readThreadCost').safeParse({
+    threadId: run, groupBy: 'model', totals,
+    models: [{ model: 'gpt-5', calls: 1, inputTokens: 100, outputTokens: 50, bySource: { credits: { microUsd: 100, unpricedReceipts: 0 }, subscription: { microUsd: 0, unpricedReceipts: 0 }, api_key: { microUsd: 0, unpricedReceipts: 0 } }, covered: { microUsd: 0, receipts: 0 }, fundingUnknown: { microUsd: 0, receipts: 0 } }],
+  }).success, true)
+  assert.equal(schema('task-runs.readThreadCost').safeParse({
+    threadId: run, groupBy: 'machine', totals,
+    machines: [{
+      provider: 'e2b', size: 'medium', vcpu: 2, ramGib: 8, pricingSource: 'e2b_provisioned_list', pricingVersion: '2026-11-26',
+      catalogueListPrice: { version: '2026-11-26', effectiveFrom: stamp, effectiveUntil: null, minimumPrepaidSeconds: 300, basis: 'provisioned_hour', hourlyMicroUsd: 120_000 },
+      billing: 'metered', seconds: 60.5, meteredMicroUsd: 2000, chargedMicroUsd: 2000, coveredMicroUsd: 0, fundingUnknownMicroUsd: 0, unpricedReceipts: 0,
+    }],
+  }).success, true)
+  assert.equal(schema('task-runs.readThreadCost').safeParse({ error: 'runNotFound' }).success, true)
+})
+
+test('mega-wave frozen output schemas reject additive fields, bad bounds, and invalid invariants', () => {
+  assert.equal(schema('account.getPasswordStatus').safeParse({ hasPassword: true, extra: 1 }).success, false)
+  assert.equal(schema('account.listSessions').safeParse({ sessions: [], extra: true }).success, false)
+  assert.equal(schema('passkeys.listPasskeys').safeParse({ error: 'unknownError' }).success, false)
+  assert.equal(schema('tokens.listAccessTokens').safeParse([{ id: 'not-uuid', name: 'CLI', hint: 'abcd', scopes: [], legacy: false, createdAt: stamp, expiresAt: null, lastUsedAt: null, rotatedAt: null, expired: false }]).success, false)
+  assert.equal(schema('preferences.getPreferences').safeParse({
+    archiveIdleAfterDays: 30, proactive: true, pushDecide: true, pushReview: true, pushFinished: true, pushBriefing: true,
+    organizationInvitationEmails: true, pushWhen: 'always', memoryEnabled: false, sendKey: 'enter', personalInstructions: '', dailySuggestions: true,
+  }).success, false)
+  assert.equal(schema('billing.cardVerificationStatus').safeParse({
+    status: 'verified', last4: '42', allowance: 'granted', remainingAllowanceMicroUsd: 0, remainingAllowancePoints: 0,
+  }).success, false)
+  assert.equal(schema('app-policy.getAppPolicy').safeParse({
+    apps: [{ app: 'INVALID-SLUG', access: 'allow' }], canEdit: true,
+  }).success, false)
+  assert.equal(schema('workspace-secrets.getE2BKeyCapability').safeParse({
+    canEdit: true, configured: false, byoEnabled: false, lastErrorCode: 'made_up', lastErrorAt: null,
+  }).success, false)
+  assert.equal(schema('workspace-secrets.listSecrets').safeParse({ secrets: [], role: 'owner' }).success, false)
+  assert.equal(schema('user-secrets.listMySecrets').safeParse({ secrets: [], extra: true }).success, false)
+  assert.equal(schema('workspace-settings.getWorkspaceGeneral').safeParse({
+    id: workspace, name: 'Acme', slug: 'acme', icon: null, taskPrefix: 'ACM', canEdit: true, canTransfer: true, personal: false, extra: true,
+  }).success, false)
+  assert.equal(schema('issues.countAssignedWorkspaceTasks').safeParse({ count: -1 }).success, false)
+  assert.equal(schema('task-list.countTaskListViews').safeParse({ forYou: 1, assigned: 2, created: 3, mentioned: 0 }).success, false)
+  assert.equal(schema('task-list.listUnreadTaskIds').safeParse(['not-a-uuid']).success, false)
+  assert.equal(schema('list-views.listPullPins').safeParse(Array.from({ length: 201 }, (_, i) => `github.com/a/b/pull/${i + 1}`)).success, false)
+  assert.equal(schema('team-relations.getIssueTeam').safeParse('not-a-uuid').success, false)
+  assert.equal(schema('task-runs.readThreadCost').safeParse({
+    threadId: run, groupBy: 'thread', models: [],
+    totals: { credits: { microUsd: 0, unpricedReceipts: 0 }, included: { microUsd: 0, unpricedReceipts: 0, bySource: { subscription: { microUsd: 0, unpricedReceipts: 0 }, api_key: { microUsd: 0, unpricedReceipts: 0 } } }, covered: { microUsd: 0, receipts: 0 }, fundingUnknown: { microUsd: 0, receipts: 0 } },
+  }).success, false)
+})
