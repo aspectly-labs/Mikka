@@ -4,6 +4,7 @@ import { isUsageTurnRef } from '../usage-turn-ref'
 import { hostedBillingScope } from './context'
 import { queryMonthlyOverageMicroUsd } from '../billing/overage-window'
 import { resourceBudgetAdmission } from '../billing/resource-budgets'
+import type { SettledUsageReceipt } from '../billing/stripe-meter-settlement'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { jsonbSafeBigIntExprSql } from '../primitives/jsonb-predicates'
 import {
@@ -60,15 +61,31 @@ export class HostedUsageStore {
   readonly metered: boolean
   private readonly quota?: (workspaceId: string) => Promise<HostedQuotaLease>
   private readonly workspaceDatabase: Pick<Pool, 'query'>
+  private readonly onSettled?: (receipt: SettledUsageReceipt) => void | Promise<void>
   constructor(readonly pool: Pool, options: {
     metered?: boolean
     quota?: (workspaceId: string) => Promise<HostedQuotaLease>
     /** Workspace identity lives in WS DB; APP-only deployments must supply it. */
     workspaceDatabase?: Pick<Pool, 'query'>
+    /** Non-blocking post-COMMIT hook invoked only after a paid settlement commits. */
+    onSettled?: (receipt: SettledUsageReceipt) => void | Promise<void>
   } = {}) {
     this.metered = options.metered ?? true
     this.quota = options.quota
     this.workspaceDatabase = options.workspaceDatabase ?? pool
+    this.onSettled = options.onSettled
+  }
+  private emitSettledPostCommit(receipt: SettledUsageReceipt | null) {
+    if (!receipt || !this.onSettled) return
+    try {
+      void Promise.resolve(this.onSettled(receipt)).catch((error: unknown) => {
+        const name = error instanceof Error ? error.name : 'UnknownError'
+        console.warn(`[hosted-usage] post-commit onSettled hook failed name=${name}`)
+      })
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'UnknownError'
+      console.warn(`[hosted-usage] post-commit onSettled hook threw name=${name}`)
+    }
   }
   private async transaction<T>(work: (tx: PoolClient) => Promise<T>, scope?: 'admission') {
     const tx = await connectForCommitEffects(this.pool)
@@ -403,11 +420,16 @@ export class HostedUsageStore {
           isUsageTurnRef(attribution.turnRef) ? attribution.turnRef : null],
       )
       if (attribution.byokWebSearchId === id) await tx.query('UPDATE hosted_usage SET "byokWebSearch"=true WHERE id=$1', [id])
-      if (prepaid === true) await this.settleLocked(tx, id, estimate, 0, 0, undefined, undefined, undefined, true)
+      let settledReceipt: SettledUsageReceipt | null = null
+      if (prepaid === true) settledReceipt = await this.settleLocked(tx, id, estimate, 0, 0, undefined, undefined, undefined, true)
       else if (prepaid) await tx.query(`UPDATE hosted_usage SET state='unknown',"generationId"=$2,"machineCompute"=$3::jsonb,"machineComputeReviewAt"=now()+interval '5 minutes' WHERE id=$1`,
         [id, 'cf-cgroup:' + id, JSON.stringify(prepaid.machineMeter)])
-      return { id, workspaceId }
-    }, 'admission') } finally { await quota?.close() }
+      return { id, workspaceId, settledReceipt }
+    }, 'admission')
+      .then(({ id: reservedId, workspaceId: reservedWorkspaceId, settledReceipt }) => {
+        this.emitSettledPostCommit(settledReceipt)
+        return { id: reservedId, workspaceId: reservedWorkspaceId }
+      }) } finally { await quota?.close() }
   }
   /** Persist the upstream lookup identity before exposing its first content. */
   async recordGeneration(id: string, generationId: string) {
@@ -438,27 +460,30 @@ export class HostedUsageStore {
     messageId?: string | null,
   ) {
     if (!this.metered) return
-    return this.transaction(async (tx) => {
-      await this.settleLocked(tx, id, cost, inputTokens, outputTokens, generationId, cache, messageId)
+    const receipt = await this.transaction(async (tx) => {
+      return this.settleLocked(tx, id, cost, inputTokens, outputTokens, generationId, cache, messageId)
     })
+    this.emitSettledPostCommit(receipt)
   }
 
   async settleMeasuredMachine(id: string, cost: number, usage: Record<string, unknown>) {
     if (!this.metered) return
-    return this.transaction(async tx => {
+    const receipt = await this.transaction(async tx => {
       const probe = (
         await tx.query<{ workspaceId: string; state: string }>(
           'SELECT "workspaceId", state FROM hosted_usage WHERE id=$1',
           [id],
         )
       ).rows[0]
-      if (!probe || probe.state !== 'unknown') return
+      if (!probe || probe.state !== 'unknown') return null
       await this.lock(tx, probe.workspaceId)
       const held = await tx.query(`UPDATE hosted_usage SET "machineCompute"="machineCompute"||$2::jsonb,"machineComputeReviewAt"=NULL
         WHERE id=$1 AND state='unknown' AND "generationId"=$3 AND "holdMicroUsd">=$4 RETURNING id`,
       [id, JSON.stringify(usage), 'cf-cgroup:' + id, cost])
-      if (held.rowCount) await this.settleLocked(tx, id, cost, 0, 0, undefined, undefined, undefined, true)
+      if (held.rowCount) return this.settleLocked(tx, id, cost, 0, 0, undefined, undefined, undefined, true)
+      return null
     })
+    this.emitSettledPostCommit(receipt)
   }
 
   /** A lost provider receipt cannot authorize an estimate or retain credits indefinitely. */
@@ -516,21 +541,21 @@ export class HostedUsageStore {
     cache?: { read: number | null; write: number | null } | null,
     messageId?: string | null,
     prepaid = false,
-  ) {
+  ): Promise<SettledUsageReceipt | null> {
     const probe = (
       await tx.query<{ workspaceId: string; state: string }>(
         'SELECT "workspaceId", state FROM hosted_usage WHERE id=$1',
         [id],
       )
     ).rows[0]
-    if (!probe || probe.state === 'settled' || probe.state === 'failed') return
+    if (!probe || probe.state === 'settled' || probe.state === 'failed') return null
     await this.lock(tx, probe.workspaceId)
     const row = (
       await tx.query('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE', [
         id,
       ])
     ).rows[0]
-    if (!row || row.state === 'settled' || row.state === 'failed') return
+    if (!row || row.state === 'settled' || row.state === 'failed') return null
     if (generationId && row.generationId && generationId !== row.generationId)
       throw new Error('usage_generation_mismatch')
     if (messageId) {
@@ -548,7 +573,7 @@ export class HostedUsageStore {
          "cacheReadTokens"=COALESCE($5,"cacheReadTokens"),"cacheWriteTokens"=COALESCE($6,"cacheWriteTokens") WHERE id=$1`,
         [id, generationId ?? null, inputTokens, outputTokens, ...cacheColumns],
       )
-      return
+      return null
     }
     if (!Number.isSafeInteger(cost) || cost < 0)
       throw new Error('invalid_usage_cost')
@@ -570,7 +595,7 @@ export class HostedUsageStore {
         `UPDATE hosted_usage SET state='settled',"costMicroUsd"=$2,"freeMicroUsd"=0,"purchasedMicroUsd"=0,"inputTokens"=$3,"outputTokens"=$4,"generationId"=COALESCE($5,"generationId"),"unpaidMicroUsd"=$2,"platformMicroUsd"=$2,"cacheReadTokens"=$6,"cacheWriteTokens"=$7,"settledAt"=now() WHERE id=$1`,
         [id, cost, inputTokens, outputTokens, generationId ?? null, ...cacheColumns],
       )
-      return
+      return null
     }
     // Old rows may already have debited free credit or frozen purchased points.
     // Settle those exact rows without charging their prepaid money twice.
@@ -654,6 +679,18 @@ export class HostedUsageStore {
         platformFunded,
       ],
     )
+    const authorizedChargedMicroUsd = plan + purchased
+    if (authorizedChargedMicroUsd <= 0) return null
+    return {
+      usageId: id,
+      workspaceId: row.workspaceId,
+      model: typeof row.model === 'string' ? row.model : '',
+      billingSource: typeof row.billingSource === 'string' ? row.billingSource : null,
+      costMicroUsd: cost,
+      authorizedChargedMicroUsd,
+      platformMicroUsd: platformFunded,
+      settledAt: new Date(),
+    }
   }
   async status(
     workspaceId: string,
