@@ -6,6 +6,8 @@ import { bots, coordinatorSessions, userFacts } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { readBotInstructions } from '@/lib/bot-instructions-store'
 import { sanitizeStandingInstructions } from '@/lib/coordinator/prompt-parts'
+import { formatInstructionLayerSection, mergeInstructionLayers } from '@/lib/instructions/merge'
+import { assertContextScopeBoundary } from '@/lib/instructions/context-scope'
 import { readCoordinatorPromptPreferences } from '@/lib/preferences'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
@@ -83,11 +85,9 @@ async function readPreviewMemory(userId: string, workspaceId: string, ownedBotId
 function formatPreviewSection(level: InstructionPreviewLevel, content: string): string {
   switch (level) {
     case 'workspace':
-      return `## Workspace instructions\n<workspace_instructions>\n${content}\n</workspace_instructions>`
     case 'environment':
-      return `## Environment instructions\n<environment_instructions>\n${content}\n</environment_instructions>`
     case 'bot':
-      return `## Bot instructions\n<bot_instructions>\n${content}\n</bot_instructions>`
+      return formatInstructionLayerSection(level, content)
     case 'personal':
       return `## The person's own instructions\n<personal_instructions>\n${content}\n</personal_instructions>`
     case 'memory':
@@ -177,24 +177,45 @@ export async function readInstructionContextPreview(
       ? await readPreviewMemory(userId, effectiveWorkspaceId, ownedBotId)
       : ''
 
-    const candidates: { level: InstructionPreviewLevel; sourceId: string | null; raw: string; sanitize: boolean }[] = [
-      { level: 'workspace', sourceId: effectiveWorkspaceId, raw: workspaceRaw, sanitize: true },
-      { level: 'environment', sourceId: resolvedEnvironmentId, raw: environmentInstructions, sanitize: true },
-      { level: 'bot', sourceId: botId ?? null, raw: botInstructions, sanitize: true },
-      { level: 'personal', sourceId: userId, raw: preferences.personalInstructions, sanitize: true },
-      { level: 'memory', sourceId: ownedBotId ?? userId, raw: memoryContent, sanitize: false },
-    ]
+    const standing = mergeInstructionLayers([
+      { layer: 'workspace', sourceId: effectiveWorkspaceId, content: workspaceRaw },
+      { layer: 'environment', sourceId: resolvedEnvironmentId, content: environmentInstructions },
+      { layer: 'bot', sourceId: botId ?? null, content: botInstructions },
+    ])
 
-    const layers: InstructionPreviewLayer[] = []
-    for (const candidate of candidates) {
-      const content = candidate.sanitize ? sanitizeStandingInstructions(candidate.raw) : candidate.raw.trim()
-      if (!content) continue
+    const layers: InstructionPreviewLayer[] = standing.layers.map(layer => ({
+      level: layer.layer as InstructionPreviewLevel,
+      source: layer.layer as InstructionPreviewLevel,
+      sourceId: layer.sourceId,
+      content: layer.content,
+      charCount: layer.charCount,
+    }))
+
+    const personalContent = sanitizeStandingInstructions(preferences.personalInstructions)
+    if (personalContent) {
       layers.push({
-        level: candidate.level,
-        source: candidate.level,
-        sourceId: candidate.sourceId,
-        content,
-        charCount: [...content].length,
+        level: 'personal',
+        source: 'personal',
+        sourceId: userId,
+        content: personalContent,
+        charCount: [...personalContent].length,
+      })
+    }
+
+    const trimmedMemory = memoryContent.trim()
+    if (trimmedMemory) {
+      assertContextScopeBoundary({
+        store: 'memory',
+        category: 'user_fact',
+        actorId: userId,
+        ownerId: userId,
+      })
+      layers.push({
+        level: 'memory',
+        source: 'memory',
+        sourceId: ownedBotId ?? userId,
+        content: trimmedMemory,
+        charCount: [...trimmedMemory].length,
       })
     }
 
