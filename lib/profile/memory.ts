@@ -381,6 +381,7 @@ export async function previewApprovedPromptFacts(
   ownedBotId: string | null,
 ): Promise<string> {
   const { userId } = taskReaderScope(reader)
+  assertContextScopeBoundary({ store: 'memory', category: 'user_fact', actorId: userId, ownerId: userId })
   return withTaskWorkspace(reader, workspaceId, async () => {
     let scopedBotId: string | null = null
     if (ownedBotId) {
