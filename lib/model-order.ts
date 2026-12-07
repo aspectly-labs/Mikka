@@ -16,7 +16,7 @@ import { hasStaleOfficialAllowance, shownSubscriptionAvailability, subscriptionA
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import { providerHealthStates, providerSourceKey } from './model-provider-health'
 import {
-  agentsByOffer, defaultOrderByAgent, deviceModel, dispatchOrder, entryKey, latestDefaultCandidates, offerKey, placeStage, planDispatch, sourceId as entrySourceId, whyNoDevice,
+  agentsByOffer, defaultOrderByAgent, deviceModel, effectiveAgentHarness, entriesForAgent, entryKey, latestDefaultCandidates, offerKey, placeStage, planDispatch, sourceId as entrySourceId, whyNoDevice,
   type CredentialState, type StoredEntry, type DeviceStage, type NoDeviceWhy, type OrderCandidate, type OrderEntry, type OrderHarness, type PoolDevice, type RunLocation,
 } from './model-order-plan'
 
@@ -491,13 +491,14 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
     const subscriptions = new Set([...connected.map(row => row.id), ...candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : [])])
     credentials = subscriptions.size + (await usableApiKeys(query, scope.ownerId, scope.workspaceId)).length
   }
-  // 会先用 and the ready devices follow dispatch: the 优先使用的 Agent's list first.
-  const runnable = dispatchOrder(order.entries, order.preferredHarness)
-  const ready = order.location === 'cloud' && await (await import('./rule-dispatch')).cloudReady(query, { ...scope, botId: null, harness: runnable[0]?.harness ?? 'claude_code' })
+  // 会先用 and the ready devices follow single-Agent dispatch for the selected Agent (decision 2026-11-17-1800).
+  const viewHarness = effectiveAgentHarness(order.entries, order.preferredHarness)
+  const runnable = entriesForAgent(order.entries, viewHarness)
+  const ready = order.location === 'cloud' && await (await import('./rule-dispatch')).cloudReady(query, { ...scope, botId: null, harness: runnable[0]?.harness ?? viewHarness })
   const credential = (entry: OrderEntry) => states.get(entry.id)?.credential ?? { usable: false, reason: 'missing' } as const
   // 会先用: what dispatch would pick for a new run now, from the same plan.
   const cloudModels = Object.fromEntries(order.entries.map(entry => [entry.id, cloudModelSupport(entry)]))
-  const plan = planDispatch({ entries: runnable, location: order.location, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] })
+  const plan = planDispatch({ entries: runnable, harness: viewHarness, location: order.location, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] })
   const firstDevice = plan.kind === 'device' ? devices.find(device => device.id === plan.deviceId) : undefined
   const menuCandidates = candidates.map(candidate => ({ ...candidate, added: added.has(entryKey(candidate)) }))
   const context: OrderContextView = {
