@@ -51,6 +51,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     await pool.query(protocolsAndHeadersSql);
     // Resource policy still runs against real non-Org rows in this isolated schema.
     await pool.query(await readFile(new URL("../drizzle/20261109035020_organization_governance.sql", import.meta.url), "utf8"));
+    await pool.query(await readFile(new URL("../drizzle/20261206210000_member_outbox_seat_sync_recovery.sql", import.meta.url), "utf8"));
 
     mock.module(new URL("./db/index.ts", import.meta.url).href, { namedExports: { pool } });
     mock.module(new URL("./workspace-db.ts", import.meta.url).href, { namedExports: { workspaceDb: drizzle(pool), workspacePool: pool } });
