@@ -2894,6 +2894,20 @@
     "test": "lib/thread-child-entries.test.ts",
     "suite": "test:lib-units"
   },
+  "lib/threads/invariants.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Enforces rigid Bot Environment binding, immutable Thread Environment, and same-Environment work-thread reparenting rules (blocking bot_home and cross-Environment reparenting).",
+    "test": "lib/threads/invariants.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/threads/store.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Persists first-class threads, unique bot_home threads, reparenting mutations, and direct agent_runs.thread_id links in the installation PostgreSQL database.",
+    "test": "tests/thread-first-schema.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
   "lib/task-work-read.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4736,5 +4750,19 @@
     "behavior": "A signed-in person syncs a changed file's Viewed/Unviewed state on GitHub for an admitted repository pull request using their own GitHub token.",
     "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
     "suite": "test:github-pulls"
+  },
+  "drizzle/20261207000058_agent_runs_issue_on_delete_set_null.sql": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Replaces ON DELETE CASCADE with ON DELETE SET NULL on agent_runs.\"issueId\" so deleting a Task preserves Thread runs and history.",
+    "test": "lib/interop/interop.test.ts",
+    "suite": "test:interop"
+  },
+  "lib/threads/runtime-wiring.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Wires first-class threads persistence, run attachment, reparenting, and metadata reads into production interop and run-dispatch paths.",
+    "test": "lib/interop/interop.test.ts",
+    "suite": "test:interop"
   }
 }

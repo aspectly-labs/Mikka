@@ -134,3 +134,38 @@ test('an explicit replacement finishes the old stop even when an epoch already s
   assert.deepEqual(stops, ['thread-1'])
   assert.ok(scheduledAfter.length > 0, 'the autocommitted replacement registers live response work')
 })
+
+test('primary task thread predicate excludes fork and side sibling threads while taskThreadRunPredicate keeps forks for budget labels (#4073)', async () => {
+  const { currentTaskThreadRunSql, primaryTaskThreadRunPredicate, taskThreadRunPredicate } = await import('./task-thread-run')
+  assert.doesNotMatch(taskThreadRunPredicate('r'), /threadRelation" IS DISTINCT FROM 'fork'/)
+  assert.match(primaryTaskThreadRunPredicate('r'), /threadRelation" IS DISTINCT FROM 'fork'/)
+  assert.match(currentTaskThreadRunSql, /threadRelation" IS DISTINCT FROM 'side'/)
+  assert.match(currentTaskThreadRunSql, /threadRelation" IS DISTINCT FROM 'fork'/)
+})
+
+test('resolveContinuationEnvironment pins existing threads to their immutable Environment (#4073)', async () => {
+  const { resolveContinuationEnvironment } = await import('./project-resources/continuation-environment')
+  // Thread admitted with env-a stays pinned to env-a and refreshes in-place revisions when refreshTaskEnvironment is true.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
+  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: false })
+  // Explicitly chosen env-a also refreshes in-place revisions when refreshTaskEnvironment is true while staying pinned.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: true, refreshTaskEnvironment: true,
+  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: false })
+  // Without refreshTaskEnvironment, bound env-a retains its frozen snapshot.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: true, refreshTaskEnvironment: false,
+  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: true })
+  // Thread admitted without an Environment explicitly pins null so a later Task Environment never breaks continuation.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: null, sourceHasExecution: true, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
+  }), { pinnedEnvironmentId: null, retainSourceSnapshot: true })
+  // Legacy run with no projectExecution snapshot keeps prior refresh behavior for both flags.
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: null, sourceHasExecution: false, sourceEnvironmentChosen: false, refreshTaskEnvironment: false,
+  }), { pinnedEnvironmentId: undefined, retainSourceSnapshot: true })
+  assert.deepEqual(resolveContinuationEnvironment({
+    sourceEnvironmentId: null, sourceHasExecution: false, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
+  }), { pinnedEnvironmentId: undefined, retainSourceSnapshot: false })
+})

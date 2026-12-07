@@ -1,15 +1,17 @@
 import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { db } from '@/lib/db'
+import { db, pool } from '@/lib/db'
 import { workspaceBilling } from '@/lib/db/schema'
 import { organizationBillingAccounts, organizationMembers, organizations, organizationWorkspaces } from '@/lib/db/governance-schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
-import { workspaceDb, workspaceTransactionKey } from '@/lib/workspace-db'
+import { workspaceDb, workspacePool, workspaceTransactionKey } from '@/lib/workspace-db'
 import { recordAudit } from '@/lib/audit/write'
+import { armDueTimerSoon } from '@/lib/due-timer'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 import { resolvePlatformBillingAccount } from './organization-account'
 import { resourcePrice, RESOURCE_BILLING_VERSION } from './resource-plan'
+import { buildSeatSyncIdempotencyKey, drainSeatSyncBatch } from './seat-sync-recovery'
 import { configuredResourcePriceIds, stripeConfig, stripeGet, stripePost, StripeRequestError } from './stripe'
 
 const stripeId = z.string().regex(/^[a-z]+_[A-Za-z0-9_]+$/)
@@ -81,11 +83,29 @@ export async function activeSeatCountForBillingAccount(accountWorkspaceId: strin
 
 export type SeatSyncResult =
   | { readonly synced: true; readonly previousSeats: number; readonly seats: number; readonly prorationBehavior: 'always_invoice' | 'create_prorations' }
-  | { readonly synced: false; readonly reason: 'unconfigured' | 'not_resource_subscription' | 'inactive_subscription' | 'unconfigured_price' | 'not_per_seat' | 'unchanged' | 'invalid_subscription'; readonly seats?: number }
+  | {
+    readonly synced: false
+    readonly reason:
+      | 'unconfigured'
+      | 'not_resource_subscription'
+      | 'inactive_subscription'
+      | 'unconfigured_price'
+      | 'not_per_seat'
+      | 'unchanged'
+      | 'invalid_subscription'
+      | 'busy'
+      | 'revision_conflict'
+      | 'concurrent_change'
+    readonly seats?: number
+  }
 
 export interface SyncSeatsOptions {
   env?: EnvMap
   fetchImpl?: typeof fetch
+}
+
+interface RunSeatSyncOptions extends SyncSeatsOptions {
+  idempotencyAnchor?: string
 }
 
 export interface SyncOrganizationSeatsOptions extends SyncSeatsOptions {
@@ -145,9 +165,58 @@ async function persistSeatsFenced(input: {
   })
 }
 
+/** Cross-process session advisory lock on APP DB so concurrent processes never race Stripe updates for the same billing account. */
+async function withCrossProcessSeatSyncLock<T>(
+  accountWorkspaceId: string,
+  work: () => Promise<T>,
+): Promise<{ acquired: true; value: T } | { acquired: false }> {
+  const [{ Pool }, { directPoolOptions }] = await Promise.all([
+    import('pg'),
+    import('../../scripts/postgres-connection.mjs'),
+  ])
+  const sessions = new Pool({
+    ...directPoolOptions(pool.options),
+    max: 1,
+    connectionTimeoutMillis: 5_000,
+    application_name: 'mikka-seat-sync',
+  })
+  let client: import('pg').PoolClient | undefined
+  try {
+    client = await sessions.connect()
+    client.on('error', () => {})
+    sessions.on('error', () => {})
+    const locked = await client.query<{ locked: boolean }>(
+      'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked',
+      [`billing-seat-sync:${accountWorkspaceId}`],
+    )
+    if (!locked.rows[0]?.locked) return { acquired: false }
+    return { acquired: true, value: await work() }
+  } finally {
+    if (client) {
+      try { await client.end() } finally { client.release(true) }
+    }
+    await sessions.end().catch(() => {})
+  }
+}
+
+async function workspaceIdsForBillingAccount(accountWorkspaceId: string): Promise<string[]> {
+  const [designation] = await workspaceDb
+    .select({ organizationId: organizationBillingAccounts.organizationId })
+    .from(organizationBillingAccounts)
+    .innerJoin(organizations, eq(organizations.id, organizationBillingAccounts.organizationId))
+    .where(and(eq(organizationBillingAccounts.workspaceId, accountWorkspaceId), isNull(organizations.archivedAt)))
+    .limit(1)
+  if (!designation) return [accountWorkspaceId]
+  const attached = await workspaceDb
+    .select({ workspaceId: organizationWorkspaces.workspaceId })
+    .from(organizationWorkspaces)
+    .where(eq(organizationWorkspaces.organizationId, designation.organizationId))
+  return [...new Set([accountWorkspaceId, ...attached.map(row => row.workspaceId)])]
+}
+
 async function runSeatSync(
   billingAccountWorkspaceId: string,
-  options: SyncSeatsOptions,
+  options: RunSeatSyncOptions,
 ): Promise<SeatSyncResult> {
   const config = stripeConfig(options.env ?? runtimeEnv())
   if (!config) return { synced: false, reason: 'unconfigured' }
@@ -208,7 +277,7 @@ async function runSeatSync(
     const currentSeats = item.quantity ?? 1
     if (currentSeats === desired.seats) {
       if (billing.seats !== desired.seats) {
-        await persistSeatsFenced({
+        const persisted = await persistSeatsFenced({
           billingAccountWorkspaceId,
           subscriptionId: sub.id,
           priceId: item.price.id,
@@ -217,19 +286,34 @@ async function runSeatSync(
           seats: desired.seats,
           prorationBehavior: null,
         })
+        if (!persisted) {
+          lastResult = { synced: false, reason: 'revision_conflict', seats: desired.seats }
+          continue
+        }
       }
       return lastResult ?? { synced: false, reason: 'unchanged', seats: desired.seats }
     }
 
     const prorationBehavior = desired.seats > currentSeats ? 'always_invoice' : 'create_prorations'
+    const idempotencyKey = options.idempotencyAnchor
+      ? buildSeatSyncIdempotencyKey({
+        anchorId: options.idempotencyAnchor,
+        subscriptionId: sub.id,
+        billingRevision: billing.billingRevision,
+        currentSeats,
+        desiredSeats: desired.seats,
+        prorationBehavior,
+      })
+      : undefined
     await stripePost<unknown>(
       config,
       `subscription_items/${encodeURIComponent(item.id)}`,
       { quantity: desired.seats, proration_behavior: prorationBehavior },
       fetchImpl,
+      idempotencyKey,
     )
 
-    await persistSeatsFenced({
+    const persisted = await persistSeatsFenced({
       billingAccountWorkspaceId,
       subscriptionId: sub.id,
       priceId: item.price.id,
@@ -238,6 +322,10 @@ async function runSeatSync(
       seats: desired.seats,
       prorationBehavior,
     })
+    if (!persisted) {
+      lastResult = { synced: false, reason: 'revision_conflict', seats: desired.seats }
+      continue
+    }
 
     lastResult = { synced: true, previousSeats: currentSeats, seats: desired.seats, prorationBehavior }
     // Re-read canonical seat count after Stripe I/O so concurrent membership commits converge immediately.
@@ -245,6 +333,8 @@ async function runSeatSync(
     if (latest.seats === desired.seats) return lastResult
   }
 
+  if (lastResult?.synced === false && lastResult.reason === 'revision_conflict') return lastResult
+  if (lastResult?.synced) return { synced: false, reason: 'concurrent_change', seats: lastResult.seats }
   return lastResult ?? { synced: false, reason: 'unchanged' }
 }
 
@@ -268,7 +358,62 @@ export async function syncPerSeatSubscriptionQuantity(
   if (workspaceTransactionKey() !== null) {
     throw new Error('billing_seat_sync_inside_transaction')
   }
-  return serializeAccountSync(billingAccountWorkspaceId, () => runSeatSync(billingAccountWorkspaceId, options))
+  return serializeAccountSync(billingAccountWorkspaceId, async () => {
+    const locked = await withCrossProcessSeatSyncLock(
+      billingAccountWorkspaceId,
+      () => runSeatSync(billingAccountWorkspaceId, options),
+    )
+    return locked.acquired ? locked.value : { synced: false, reason: 'busy' }
+  })
+}
+
+/**
+ * Drains pending per-seat outbox rows for a billing account under a cross-process
+ * advisory lock, ACK'ing only the snapshot batch once Stripe and local billing converge.
+ */
+export async function drainSeatSyncOutboxForAccount(
+  billingAccountWorkspaceId: string,
+  options: SyncSeatsOptions = {},
+): Promise<SeatSyncResult> {
+  if (workspaceTransactionKey() !== null) {
+    throw new Error('billing_seat_sync_inside_transaction')
+  }
+  if (!stripeConfig(options.env ?? runtimeEnv())) {
+    return { synced: false, reason: 'unconfigured' }
+  }
+  return serializeAccountSync(billingAccountWorkspaceId, () =>
+    drainSeatSyncBatch({
+      withLock: work => withCrossProcessSeatSyncLock(billingAccountWorkspaceId, work),
+      readPendingBatchIds: async limit => {
+        const scopeWorkspaceIds = await workspaceIdsForBillingAccount(billingAccountWorkspaceId)
+        const { rows } = await workspacePool.query<{ id: string }>(
+          `select id from mikka_governance_member_outbox
+           where "workspaceId" = any($1::uuid[]) and "seatSyncedAt" is null
+           order by "createdAt", id limit $2`,
+          [scopeWorkspaceIds, limit],
+        )
+        return rows.map(row => row.id)
+      },
+      markAttempted: async batchIds => {
+        await workspacePool.query(
+          `update mikka_governance_member_outbox
+           set "seatSyncAttemptAt" = now()
+           where id = any($1::uuid[]) and "seatSyncedAt" is null`,
+          [batchIds],
+        )
+      },
+      runSync: idempotencyAnchor => runSeatSync(billingAccountWorkspaceId, { ...options, idempotencyAnchor }),
+      ackBatch: async batchIds => {
+        await workspacePool.query(
+          `update mikka_governance_member_outbox
+           set "seatSyncedAt" = now()
+           where id = any($1::uuid[]) and "seatSyncedAt" is null`,
+          [batchIds],
+        )
+      },
+      armDueTimer: () => armDueTimerSoon('audit-retention'),
+    }),
+  )
 }
 
 /**
@@ -287,7 +432,7 @@ export async function syncPerSeatSubscriptionForWorkspace(
   }
   try {
     const account = await resolvePlatformBillingAccount(workspaceId)
-    await syncPerSeatSubscriptionQuantity(account.accountWorkspaceId, options)
+    await drainSeatSyncOutboxForAccount(account.accountWorkspaceId, options)
   } catch (error) {
     console.error('[billing] per-seat subscription sync failed', {
       name: error instanceof Error ? error.name : 'UnknownError',
@@ -319,13 +464,13 @@ export async function syncPerSeatSubscriptionForOrganization(
       .where(and(eq(organizationBillingAccounts.organizationId, organizationId), isNull(organizations.archivedAt)))
       .limit(1)
     if (account) {
-      await syncPerSeatSubscriptionQuantity(account.workspaceId, options)
+      await drainSeatSyncOutboxForAccount(account.workspaceId, options)
       return
     }
     const workspaceIds = [...new Set(options.affectedWorkspaceIds ?? [])]
     for (const workspaceId of workspaceIds) {
       try {
-        await syncPerSeatSubscriptionQuantity(workspaceId, options)
+        await drainSeatSyncOutboxForAccount(workspaceId, options)
       } catch (error) {
         console.error('[billing] workspace per-seat subscription sync failed', {
           name: error instanceof Error ? error.name : 'UnknownError',

@@ -23,6 +23,7 @@ Every session and every agent follows these across this repository and `mikka-ho
 ## Core engineering invariants
 
 - **Docs and decision gates**: `pnpm docs:check` keeps generated facts, banned claims, `docs/decisions/pending.yaml`, and feature-flag waiter metadata synchronized; use `pnpm docs:generate` after editing sources.
+- **Spec Kit & Adopt/Reuse Over Hand-Rolling ([constitution](.specify/memory/constitution.md)):** Use official Spec Kit (`/speckit-*` in `.claude/skills/` and `.agents/skills/`) in **constitution-only** mode (`/specs/` gitignored; enduring decisions promoted to Tier 1–3 docs/ADRs/gates). Before writing any code, audit existing repo primitives (`packages/`, `lib/`, `shared/`) and mature libraries; **never hand-roll capabilities already covered by existing primitives or mature libraries** (enforced via the mandatory **Reuse & Existing Library Audit** table in [`.specify/templates/overrides/plan-template.md`](.specify/templates/overrides/plan-template.md)).
 - **Escalation & skill hygiene ([Handbook](docs/engineering/HANDBOOK.md#escalation-ladder-and-living-log-freshness)):** Escalate recurring defects up `structure > lint > rule > style` on their second recurrence instead of adding prose reminders, and audit skill bloat or stale living logs with [skills-audit](.claude/skills/skills-audit/SKILL.md).
 - **Architecture evolution (R1–R8, [Handbook](docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8)):** Evolve systems via Expand–Migrate–Contract with graded compatibility: every temporary shim requires an explicit owner and retirement condition (**R4**), zero new callers may depend on retired paths (**R6**), replacements are incomplete until old code/flags/baselines are deleted (**R7**), and agents must never infer unapproved product rules or add repo-wide checks for unconfirmed inferences (**R8**).
 
@@ -42,6 +43,30 @@ Every session and every agent follows these across this repository and `mikka-ho
 - **PR sizing, WIP ceiling & CI stop-bleed ([Handbook](docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline)):** Ship cohesive vertical slices (`200–600` effective lines, `size/M`, wired to real production callers + tests; no standalone unwired single-file PRs, enforced by `knip` and `scripts/ci/pr-size-policy.mjs`), cap concurrent Ready PRs at `<= 10` per repository (overflow opens as `--draft`), and rely on `.github/workflows/cancel-on-pr-close.yml` to cancel stale runs on close/draft.
 - **Ownership & merging ([dev-workflow §5](docs/dev-workflow.md#5-ownership-and-merging)):** Each issue has one owner who merges its own PRs once CI is green on the latest head and mergeable, using **normal merge commits only** (no squash, rebase, force push, or direct push to `main`). **Merge only through the Mergify queue** ([ADR 2026-11-29-1700](docs/design/decisions/2026-11-29-1700-merge-only-via-mergify-queue.md)): the owner comments `@Mergifyio queue` on the PR; never merge with the merge button, the merge API, `gh pr merge`, GitHub auto-merge or an agent's merge tool. This binds people, Claude, Codex, GPT, Antigravity and Devin agents and bots alike; a break-glass merge needs Alex's direct approval recorded in the PR, and `merge-via-queue.yml` fails every `main` push whose PR `mergify[bot]` did not merge. While review findings are open, keep the PR a draft (nothing auto-enqueues a Ready PR). **No batch or integration PRs** ([ADR 2026-11-27-1930](docs/design/decisions/2026-11-27-1930-no-batch-prs.md)): every PR targets `main` and holds one change; dependent changes land in order. The coordinator merges only its own PRs. If production breaks, fix forward or revert via PR; never delete deployments, revoke shared tokens, edit prod Neon, or create paid resources without Alex.
 
+## Agent architecture governance (L1/L2/L4)
+
+Always-resident reuse index, decision boundaries, and stage isolation ([Handbook](docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4)). **Adopt / Reuse Over Hand-Rolling:** never hand-write what an existing repository primitive or mature library already covers.
+
+### Canonical Reuse & Stack Index (always-resident)
+
+| Domain | Canonical library / primitive (reuse first, never hand-roll) |
+| --- | --- |
+| **HTTP routes & auth** | `hono`, `better-auth`, `lib/primitives/define-route.ts` (`defineRoute`), `lib/primitives/error-contract.ts` (`MikkaErrorContract`) |
+| **DB, SQL & validation** | `drizzle-orm` + `drizzle/` migrations, `lib/primitives/jsonb-predicates.ts`, `zod` v4 |
+| **Domain protocol & live push** | `lib/primitives/conversation-protocol.ts`, `@mikka/protocol`, `lib/live/*` (zero new polling) |
+| **AI, workflows & runtime config** | `ai` SDK + LiteLLM egress, `workflow` / `eve`, `lib/env/index.ts`, `lib/runtime-config/index.ts`, `lib/governance/capabilities.ts`, `lib/billing/catalog.ts`, `lib/tracing/sanitize.ts` |
+| **Specs, quality & merge gates** | `.specify/` (Spec Kit: `specify integration status` / `specify integration upgrade codex\|claude`), `oxlint` + `scripts/semantic-lint/`, `knip`, `.github/CODEOWNERS`, `scripts/ci/architecture-approval-gate.mjs`, Mergify (`@Mergifyio queue`) |
+| **Hosted UI (`mikka-hosted-ui` / `MikkaUI`)** | TanStack 7-piece (Router/Query/Form/Table/Virtual/Hotkeys/Pacer), Zod v4, Base UI, Hugeicons, `@mikkaui/ui`, `CapyListPage`, `ChatStatusStrip`, `TakeoverCard` |
+
+### Decision authority & 4-stage permission isolation
+
+| Tier | Scope | Required gate |
+| --- | --- | --- |
+| **Agent autonomous** | Local bug fixes, unit/integration tests, doc/copy polish, reusing existing primitives, vertical slices inside an approved ADR/Spec | Standard CI + independent review (`Clarify` / `Checklist` / `Analyze` optional) |
+| **Architecture Approval Gate** | New DB tables or core entities (`lib/db/schema.ts`, `drizzle/`), entity-relation or state-machine changes, custom infra duplicating a mature library/primitive, public protocol/API changes (`packages/protocol/`), new temporary compat shims (`scripts/compat-lifecycle-ledger.json`), new subsystems, CI/governance gate edits (`AGENTS.md`, `HANDBOOK.md`, `.specify/`, `.github/workflows/`, `scripts/ci/`) | External approval (`.github/CODEOWNERS` / independent reviewer / orchestrator; **implementing agent never self-approves**) + mandatory `Clarify` / `Checklist` / `Analyze`, 8-item research evidence, and ADR/Spec/Issue reference (`scripts/ci/architecture-approval-gate.mjs`) |
+
+- **4-stage permission isolation (11-step flow):** **Research** (read-only: `Specify → Clarify → Plan → Checklist → Tasks → Analyze`) → **Architecture Gate** (external approval & evidence check) → **Implement** (isolated git worktree write, vertical slice `200–600` lines, four-layer constraints: strict TS/discriminated unions + Zod runtime validation + PG constraints/FK/CHECK + invalid-state rejection tests) → **Independent Review** (read-only) → **CI → Merge → Retire** (constitution-only aging: keep permanent contracts/ADRs/tests; archive working `spec.md`/`plan.md`/`tasks.md`/`research.md`; never codify transitional legacy shims as permanent policy).
+
 ## Load by branch (progressive disclosure)
 
 Vendored checklists in `.claude/skills/` never override this file, `docs/design/` or the hosted UI rules ([skills README](.claude/skills/README.md)). Load the matching target before acting:
@@ -49,6 +74,7 @@ Vendored checklists in `.claude/skills/` never override this file, `docs/design/
 | Branch | Load first |
 | --- | --- |
 | **SDLC**, templates (RFC, UI, COE), or Three-Tier docs | [Handbook](docs/engineering/HANDBOOK.md) |
+| **Spec Kit** (SDD constitution, plan reuse audit, `/speckit-*` skills) | [constitution.md](.specify/memory/constitution.md), [plan-template override](.specify/templates/overrides/plan-template.md) |
 | **Primitives** (UI, error, route-guard, protocol, SQL/JSONB, ops, rule-as-code) | [primitives.md](docs/architecture/primitives.md) |
 | **Five-tier truth**, env, billing/model catalogs, runtime config, or G1–G6 / semantic lint | [five-tier-truth](docs/architecture/five-tier-truth.md), [config-contracts](docs/operations/config-contracts.md) |
 | **Product framing, UI/Figma loop, or PR review** | [product-design](.claude/skills/product-design/SKILL.md), [deep-review](.claude/skills/deep-review/SKILL.md); UI, Figma, prototype & UX-audit tasks route to private `.hosted-ui/.agents/design-loop/` and `.hosted-ui/.agents/skills/` (`mikka-ux`, `mikka-design-prototype`, `figma-prototype-review`, `mikka-ux-audit`, `impeccable-audit`) |
