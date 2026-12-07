@@ -117,6 +117,22 @@ export const RULE_ALLOWLISTS = Object.freeze({
     'app/actions/projects.ts',
     'app/actions/projects.test.ts',
   ]),
+  'no-test-timeout-or-unreasoned-skip': Object.freeze([]),
+  'no-raw-mcp-registration': Object.freeze([
+    'app/api/mcp/route.ts',
+    'app/api/runs/mcp/[toolkit]/route.ts',
+    'lib/plugins/run-mcp-handler.ts',
+    'lib/mcp/tool-lifetime.ts',
+    'scripts/**',
+    'tests/**',
+    '**/test/**',
+    '**/tests/**',
+    '**/fixtures/**',
+    '**/*.test.*',
+    '**/*.db.test.*',
+    '**/*.spec.*',
+    '**/*.fixture.*',
+  ]),
 })
 
 export const RETIRED_MODULE_TARGETS = Object.freeze({
@@ -523,7 +539,7 @@ function createModuleSpecifierTracker() {
   }
 }
 
-function createRatchetedRule({ ruleName, allowlist, meta, createVisitors }) {
+function createRatchetedRule({ ruleName, allowlist, meta, defaultBaselinePath, createVisitors }) {
   return {
     meta: {
       type: 'problem',
@@ -543,7 +559,7 @@ function createRatchetedRule({ ruleName, allowlist, meta, createVisitors }) {
 
       const baseline = getBaselineLimit(ruleName, relPath, {
         rootDir,
-        baselinePath: option.baselinePath,
+        baselinePath: option.baselinePath ?? defaultBaselinePath,
       })
 
       const violations = []
@@ -931,6 +947,223 @@ const noHardcodedHostsRule = createRatchetedRule({
   },
 })
 
+const TEST_RUNNER_IDENTIFIERS = new Set(['test', 'it', 'describe', 'suite'])
+const TEST_FILE_PATTERNS = Object.freeze([
+  '**/*.test.*',
+  '**/*.db.test.*',
+  '**/*.spec.*',
+  'tests/**',
+])
+export const MAX_UNREASONED_TEST_TIMEOUT_MS = 60_000
+
+function isFunctionExpr(node) {
+  const expr = unwrapExpr(node)
+  return expr?.type === 'ArrowFunctionExpression' || expr?.type === 'FunctionExpression'
+}
+
+function getStaticNumberValue(node) {
+  const expr = unwrapExpr(node)
+  if (!expr) return null
+  if (expr.type === 'Literal' && typeof expr.value === 'number' && Number.isFinite(expr.value)) {
+    return expr.value
+  }
+  if (expr.type === 'BinaryExpression') {
+    const left = getStaticNumberValue(expr.left)
+    const right = getStaticNumberValue(expr.right)
+    if (left === null || right === null) return null
+    if (expr.operator === '*') return left * right
+    if (expr.operator === '+') return left + right
+    if (expr.operator === '-') return left - right
+    if (expr.operator === '/' && right !== 0) return left / right
+  }
+  return null
+}
+
+function hasJustificationComment(context, node) {
+  const text = context.sourceCode?.text
+  const line = node?.loc?.start?.line
+  if (typeof text !== 'string' || typeof line !== 'number' || line < 1) return false
+  const lines = text.split(/\r?\n/)
+  const current = lines[line - 1] ?? ''
+  if (/\/\/\s*\S{2,}|\/\*\s*\S{2,}/.test(current)) return true
+  if (line >= 2) {
+    const prev = (lines[line - 2] ?? '').trim()
+    if (/^(?:\/\/|\/\*|\*)\s*\S{2,}/.test(prev)) return true
+  }
+  return false
+}
+
+function isTestRunnerCallee(node) {
+  const expr = unwrapExpr(node)
+  if (!expr) return false
+  if (expr.type === 'Identifier') return TEST_RUNNER_IDENTIFIERS.has(expr.name)
+  if (expr.type === 'MemberExpression') {
+    const prop = getStaticPropertyName(expr)
+    if (prop === 'describe' || prop === 'concurrent' || prop === 'serial') {
+      return isTestRunnerCallee(expr.object)
+    }
+  }
+  return false
+}
+
+const noTestTimeoutOrUnreasonedSkipRule = createRatchetedRule({
+  ruleName: 'no-test-timeout-or-unreasoned-skip',
+  allowlist: RULE_ALLOWLISTS['no-test-timeout-or-unreasoned-skip'],
+  defaultBaselinePath: 'scripts/test-timeout-baseline.json',
+  meta: {
+    docs: {
+      description: 'Disallow .only, unreasoned .skip, and unreasoned oversized test timeouts (> 60s) in test files.',
+    },
+  },
+  createVisitors(record, context) {
+    const relPath = normalizeRepoPath(context.filename ?? context.getFilename?.() ?? '')
+    if (relPath && !isAllowedPath(relPath, TEST_FILE_PATTERNS)) {
+      return {}
+    }
+
+    return {
+      CallExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (!callee) return
+
+        // 1. Disallow test.only / it.only / describe.only / suite.only (zero baseline)
+        if (callee.type === 'MemberExpression') {
+          const prop = getStaticPropertyName(callee)
+          if (prop === 'only' && isTestRunnerCallee(callee.object)) {
+            context.report({
+              node,
+              message: 'Focused tests (.only) must not be committed; remove .only before merging.',
+            })
+            return
+          }
+
+          // 2. Disallow unreasoned .skip (zero baseline)
+          if (prop === 'skip') {
+            const obj = unwrapExpr(callee.object)
+            const isContextSkip = obj?.type === 'Identifier' && obj.name === 't'
+            const isRunnerSkip = isTestRunnerCallee(obj)
+            if (isContextSkip || isRunnerSkip) {
+              const args = node.arguments ?? []
+              if (args.length === 0) {
+                context.report({
+                  node,
+                  message: 'Unreasoned .skip() is disallowed; pass a non-empty reason explaining why this test is skipped.',
+                })
+                return
+              }
+              if (args.length === 1) {
+                const str = getStaticStringValue(args[0])
+                if (str !== null && str.trim().length === 0) {
+                  context.report({
+                    node,
+                    message: 'Unreasoned .skip("") is disallowed; pass a non-empty reason explaining why this test is skipped.',
+                  })
+                }
+                return
+              }
+              if (isRunnerSkip && isFunctionExpr(args[args.length - 1])) {
+                if (!hasJustificationComment(context, node)) {
+                  context.report({
+                    node,
+                    message: 'Unconditional skipped test (.skip) requires a justification comment on the same or preceding line.',
+                  })
+                }
+                return
+              }
+              if (args.length === 2) {
+                const reason = getStaticStringValue(args[1])
+                if (reason !== null && reason.trim().length === 0) {
+                  context.report({
+                    node,
+                    message: 'Conditional .skip(condition, "") requires a non-empty reason string.',
+                  })
+                }
+                return
+              }
+            }
+          }
+
+          // 3. Disallow unreasoned oversized test.setTimeout(N) / jest.setTimeout(N)
+          if (prop === 'setTimeout') {
+            const obj = unwrapExpr(callee.object)
+            if (obj?.type === 'Identifier' && (obj.name === 'test' || obj.name === 'jest')) {
+              const timeoutMs = getStaticNumberValue(node.arguments?.[0])
+              if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+                record(
+                  node,
+                  `Test timeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+                )
+              }
+              return
+            }
+          }
+
+          // 4. Disallow unreasoned vi.setConfig({ testTimeout: N })
+          if (prop === 'setConfig') {
+            const obj = unwrapExpr(callee.object)
+            if (obj?.type === 'Identifier' && obj.name === 'vi') {
+              const firstArg = unwrapExpr(node.arguments?.[0])
+              if (firstArg?.type === 'ObjectExpression') {
+                for (const p of firstArg.properties ?? []) {
+                  if (getObjectPropertyKeyName(p) === 'testTimeout') {
+                    const timeoutMs = getStaticNumberValue(p.value)
+                    if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+                      record(
+                        p,
+                        `Vitest testTimeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+                      )
+                    }
+                  }
+                }
+              }
+              return
+            }
+          }
+        }
+
+        // 5. Inspect test('name', options, fn) or it('name', fn, timeout)
+        if (isTestRunnerCallee(callee)) {
+          const args = node.arguments ?? []
+          if (args.length >= 2) {
+            const secondArg = unwrapExpr(args[1])
+            if (secondArg?.type === 'ObjectExpression') {
+              for (const p of secondArg.properties ?? []) {
+                const key = getObjectPropertyKeyName(p)
+                if (key === 'skip') {
+                  const val = unwrapExpr(p.value)
+                  if (val?.type === 'Literal' && val.value === true && !hasJustificationComment(context, node)) {
+                    context.report({
+                      node: p,
+                      message: 'Boolean { skip: true } is disallowed without a reason; pass a descriptive string or add a justification comment.',
+                    })
+                  }
+                } else if (key === 'timeout') {
+                  const timeoutMs = getStaticNumberValue(p.value)
+                  if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+                    record(
+                      p,
+                      `Test timeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+                    )
+                  }
+                }
+              }
+            }
+          }
+          if (args.length >= 3 && isFunctionExpr(args[1])) {
+            const timeoutMs = getStaticNumberValue(args[2])
+            if (timeoutMs !== null && timeoutMs > MAX_UNREASONED_TEST_TIMEOUT_MS && !hasJustificationComment(context, node)) {
+              record(
+                args[2],
+                `Test timeout ${timeoutMs}ms exceeds ${MAX_UNREASONED_TEST_TIMEOUT_MS}ms without a justification comment on the same or preceding line.`,
+              )
+            }
+          }
+        }
+      },
+    }
+  },
+})
+
 const requireSuppressionReasonRule = createRatchetedRule({
   ruleName: 'require-suppression-reason',
   allowlist: RULE_ALLOWLISTS['require-suppression-reason'],
@@ -947,6 +1180,62 @@ const requireSuppressionReasonRule = createRatchetedRule({
         for (const comment of comments) {
           const message = suppressionCommentViolation(comment.value ?? '')
           if (message) record(node, message, comment.loc ?? null)
+        }
+      },
+    }
+  },
+})
+
+const noRawMcpRegistrationRule = createRatchetedRule({
+  ruleName: 'no-raw-mcp-registration',
+  allowlist: RULE_ALLOWLISTS['no-raw-mcp-registration'],
+  meta: {
+    docs: {
+      description: 'Disallow bypassing unified MCP registration entrypoints with raw McpServer, createMcpHandler, or registerTool calls.',
+    },
+  },
+  createVisitors(record) {
+    const mcpServerAliases = new Set(['McpServer'])
+    return {
+      ImportDeclaration(node) {
+        if (node.importKind === 'type') return
+        const source = getStaticStringValue(node.source)
+        if (!source || !source.startsWith('@modelcontextprotocol/')) return
+        for (const spec of node.specifiers ?? []) {
+          if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
+            const importedName = spec.imported?.type === 'Identifier'
+              ? spec.imported.name
+              : getStaticStringValue(spec.imported)
+            if (importedName === 'McpServer' || importedName === 'Server') {
+              if (spec.local?.name) mcpServerAliases.add(spec.local.name)
+            }
+          }
+        }
+      },
+      NewExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (callee?.type === 'Identifier' && mcpServerAliases.has(callee.name)) {
+          record(
+            node,
+            `Raw \`new ${callee.name}(...)\` is disallowed outside canonical MCP entrypoints (app/api/mcp/route.ts, app/api/runs/mcp/[toolkit]/route.ts, lib/plugins/run-mcp-handler.ts); route MCP servers through the unified registration entrypoint instead.`,
+          )
+        }
+      },
+      CallExpression(node) {
+        const callee = unwrapExpr(node.callee)
+        if (!callee) return
+        if (callee.type === 'Identifier' && callee.name === 'createMcpHandler') {
+          record(
+            node,
+            'Raw createMcpHandler(...) is disallowed outside canonical MCP entrypoints (app/api/mcp/route.ts, app/api/runs/mcp/[toolkit]/route.ts, lib/plugins/run-mcp-handler.ts).',
+          )
+          return
+        }
+        if (callee.type === 'MemberExpression' && getStaticPropertyName(callee) === 'registerTool') {
+          record(
+            node,
+            'Raw server.registerTool(...) is disallowed outside canonical MCP entrypoints (app/api/mcp/route.ts, app/api/runs/mcp/[toolkit]/route.ts, lib/plugins/run-mcp-handler.ts, lib/mcp/tool-lifetime.ts).',
+          )
         }
       },
     }
@@ -990,6 +1279,8 @@ export const rules = {
   'no-hardcoded-hosts': noHardcodedHostsRule,
   'require-suppression-reason': requireSuppressionReasonRule,
   'no-retired-module-import': noRetiredModuleImportRule,
+  'no-test-timeout-or-unreasoned-skip': noTestTimeoutOrUnreasonedSkipRule,
+  'no-raw-mcp-registration': noRawMcpRegistrationRule,
 }
 
 const plugin = {
