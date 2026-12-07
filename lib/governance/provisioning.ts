@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { looksLikeSecretValue, toAuditRow } from '@/lib/audit/events'
+import { withExecutionDeadlineTransaction } from '@/lib/db/execution-deadline'
 import { deploymentMode } from './edition'
 import { GovernanceError } from './errors'
 import { resolveEntitlements, type DeploymentMode, type PlanGrant } from './policy'
@@ -22,10 +23,7 @@ export async function provisionWorkspacePlan(database: Pick<Pool, 'connect'>, in
   const mode = options.mode ?? deploymentMode()
   if (value.source !== (mode === 'cloud' ? 'cloud' : 'license')) throw new GovernanceError('invalid_request')
   if (value.expiresAt && new Date(value.expiresAt).getTime() <= Date.now()) throw new GovernanceError('invalid_request')
-  const client = await database.connect()
-  try {
-    await client.query('begin')
-    await client.query("set local lock_timeout='5s'; set local statement_timeout='10s'")
+  return withExecutionDeadlineTransaction(database, 'governanceWrite', async client => {
     const { rows: [workspace] } = await client.query<{ kind: 'personal' | 'team' }>('select kind from mikka_workspaces where id=$1 for update', [value.workspaceId])
     if (!workspace) throw new GovernanceError('not_found')
     if (workspace.kind !== 'team') throw new GovernanceError('personal_workspace')
@@ -50,11 +48,7 @@ export async function provisionWorkspacePlan(database: Pick<Pool, 'connect'>, in
       [value.workspaceId, grant.plan, grant.source, grant.seatLimit, grant.expiresAt])
       await client.query('insert into workspace_audit_outbox(id,"workspaceId",payload,"createdAt") values($1,$2,$3,now())', [randomUUID(), value.workspaceId, payload])
     }
-    await client.query('commit')
     return { workspaceId: value.workspaceId, applied: !!options.apply, changed, before, after, activeHumans,
       overLimit: after.activeHumanLimit !== null && activeHumans > after.activeHumanLimit }
-  } catch (error) {
-    await client.query('rollback')
-    throw error
-  } finally { client.release() }
+  })
 }
