@@ -16,7 +16,7 @@ Before writing any code, contributors and agents MUST audit two sources in order
 - Any plan or PR that omits the audit table or hand-rolls a capability already covered by a repository primitive or mature library MUST be rejected in review.
 - Custom implementation is permitted only when the audit table explicitly documents the concrete gap in existing primitives/libraries and why adopting or extending them is infeasible.
 
-### II. Three-Tier Authority & Repository Boundaries
+### II. Three-Tier Authority, Anti-Ossification & Repository Boundaries
 
 When sources conflict, the higher tier wins ([`docs/engineering/HANDBOOK.md`](../../docs/engineering/HANDBOOK.md#three-tier-documentation-architecture)):
 1. Alex's latest explicit approved decision.
@@ -24,6 +24,11 @@ When sources conflict, the higher tier wins ([`docs/engineering/HANDBOOK.md`](..
 3. Tier 1 Living Standards (`AGENTS.md`, `docs/engineering/HANDBOOK.md`, `docs/design/glossary.md`, `docs/architecture/primitives.md`, `docs/architecture/five-tier-truth.md`, `docs/operations/build-source-of-truth.md`).
 4. Verified current `main` implementation.
 5. Tier 2 dated ADRs (`docs/design/decisions/` — immutable historical provenance; edit only a superseded ADR's top `Status:` header; never touch frozen `docs/design/decisions.md`).
+
+**Anti-Historical-Error Ossification (NON-NEGOTIABLE):** Never codify legacy defects as permanent policy. Every architectural statement MUST distinguish three categories:
+- **Approved Principles**: enduring invariants ratified into `.specify/memory/constitution.md` and Tier 1 Living Standards.
+- **Confirmed Target Architecture**: approved designs referenced by formal ADR (e.g., [`2026-12-06-1325`](../../docs/design/decisions/2026-12-06-1325-product-architecture-subtraction.md) 3-core-object model).
+- **Legacy Architecture & Compatibility Shims Under Remediation**: transitional code or R4 shims being retired — **strictly forbidden** from being treated or maintained as permanent standards; zero new callers may depend on them (R6) and they must be deleted upon migration completion (R7).
 
 Strict repository ownership boundaries MUST be preserved:
 - **`aspectly-labs/Mikka` (public)**: product engine, Node API (`apps/api`), Eve, Task runtime, `drizzle/` migrations, `@mikka/protocol`, CLI, `packages/daemon`, and public build/CI orchestration. **Zero UI** (`scripts/no-public-ui.test.mjs`), **zero private cloud credentials/issuers** (`scripts/cloud-boundary-policy.mjs`), and **zero competitor file names, bundle names, offsets, or source quotes** (`scripts/no-competitor-source.test.mjs`).
@@ -79,30 +84,38 @@ Every change MUST be classified before planning or coding:
 | **Agent Autonomous** | Local bug fixes, reusing existing primitives/components, implementing features strictly within an already-approved architecture, adding/tightening tests and static guards | Agent may design, implement, and submit PR directly | Passing `/speckit-plan` Reuse Audit + CI gates |
 | **Architecture Review / ADR Required** | Creating a new core entity, changing entity relationships, adding/modifying state-machine semantics, custom-building a capability covered by a mature library/primitive, changing public API/protocol contracts, adding a compatibility shim (R4), or creating a new subsystem | Requires explicit Architecture Gate approval / dated ADR (`docs/design/decisions/`) and owner sign-off (`@alexj11324`) | Approved ADR/spec + Reuse Audit + Four-Fold Contract checklist + passing `/speckit-analyze` gate before `/speckit-implement` |
 
-### Four-Phase Permission Isolation
+### Four-Phase Permission Isolation & Delivery Workflow
 
-Execute every non-trivial change across four isolated phases:
+Execute every non-trivial change across four isolated permission phases:
 1. **Research (Read-Only)**: Inspect codebase primitives, dependencies, ADRs, and runtime evidence without modifying tracked files.
-2. **Architecture Gate (Spec & Plan Approval)**: Author `/speckit-specify` + `/speckit-plan` (including the Reuse & Existing Library Audit and Four-Fold Contract Checklist) and pass `/speckit-analyze` before any code is written.
+2. **Architecture Gate (Spec & External Approval)**: Author spec/plan/checklist/tasks, pass `/speckit-analyze`, and obtain **external independent approval** (via `CODEOWNERS` / independent reviewer / orchestrator — the implementing agent MUST NEVER self-approve).
 3. **Implement (Isolated Worktree Write)**: Implement in a dedicated git worktree/branch (`chore/*`, `feat/*`, `fix/*`, `refactor/*`), wired to real callers and tests.
 4. **Independent Review (Read-Only Verification)**: A separate reviewer agent (never the author) verifies Spec + Standards + Reuse compliance and CI checks before `@Mergifyio queue`.
 
-## Spec Aging & Persistence Policy (Constitution-Only Mode)
+**Full Spec Kit Delivery Flow (11 Steps + Merge & Retire):**
+`Specify` → `Clarify` → `Plan` → `Checklist` → `Tasks` → `Analyze` → **Architecture Approval Gate (external control; no self-approval)** → `Implement` → `Converge` → `Review` → `CI` → `Merge` → `Retire`
 
-`aspectly-labs/Mikka` operates under Spec Kit's **constitution-only** persistence model:
+- **Optional vs. Mandatory Gates**: `/speckit-clarify`, `/speckit-checklist`, and `/speckit-analyze` are optional for routine local bug fixes or minor scoped adjustments, and **mandatory** for any change touching a major architectural decision (new core entity, entity relationship change, new framework/infrastructure, public API/protocol contract change, new subsystem, or new long-lived compatibility shim).
 
-1. **Constitution stays tracked**: `.specify/memory/constitution.md` and `.specify/templates/overrides/` are version-controlled and govern all future specs, plans, and reviews.
-2. **Ephemeral feature artifacts are retired after merge**: feature delivery directories under `specs/` (`spec.md`, `plan.md`, `tasks.md`, `research.md`, `data-model.md`, `contracts/`) are working delivery artifacts. `/specs/` is gitignored so temporary process files do not accumulate stale drift on `main`.
-3. **Distill enduring knowledge before retirement**: before closing or merging a feature, promote lasting decisions and contracts to their permanent repository homes:
-   - Cross-cutting engineering invariants → `.specify/memory/constitution.md`, `AGENTS.md`, and `docs/engineering/HANDBOOK.md`
-   - Architectural and product rationale ("why") → immutable dated ADR in `docs/design/decisions/`
-   - Executable contracts and regression prevention → TypeScript primitives, tests, and Tier 3 CI policy scripts (`scripts/`)
+## Spec Aging & Retention Matrix (Constitution-Only Mode)
 
-## Governance
+`aspectly-labs/Mikka` operates under Spec Kit's **constitution-only** persistence model (`/specs/` is gitignored in `.gitignore`):
+
+| Artifact Class | Examples | Lifecycle Policy |
+|----------------|----------|------------------|
+| **Permanently Retained** | `.specify/memory/constitution.md`, `.specify/templates/overrides/`, dated ADRs (`docs/design/decisions/`), API/protocol contracts, core entity relationships, state-machine & business invariants, automated architecture tests & Tier 3 CI guards (`scripts/`) | Version-controlled on `main`; updated in lockstep with code changes |
+| **Archived / Retired After Contract Migration** | `specs/*/spec.md`, `specs/*/plan.md`, `specs/*/tasks.md`, `specs/*/research.md` | Working delivery artifacts only; once valuable findings and permanent contracts are promoted into Tier 1–3 docs, ADRs, or automated tests, archive/retire from working tree (never retained on `main`) |
+
+## Governance & Routine Upgrades
 
 - This constitution is subordinate to Alex's explicit decisions and Tier 3 CI gates, and stays synchronized with `AGENTS.md` and `docs/engineering/HANDBOOK.md`.
 - Amendments require a reviewed PR updating this file (and any affected Tier 1 document) with `pnpm docs:check` and all relevant static guards passing.
 - All `/speckit-plan` and code reviews MUST verify compliance with Core Principles I–VII, especially Principle I (**Adopt & Reuse Over Hand-Rolling**).
+- **Routine Spec Kit Upgrades**: use official manifest-driven commands — never edit generated skills manually and never run ad-hoc `specify upgrade`:
+  - `specify integration status` (verify clean manifests)
+  - `specify integration upgrade claude` and `specify integration upgrade codex` (refresh integration skills while preserving `.specify/templates/overrides/` and `.specify/memory/constitution.md`)
+  - `specify self upgrade` (upgrade the CLI binary itself)
+  - Reserve `specify init --here --force` strictly for initial setup or necessary recovery, and review the full `git diff` afterward.
 - For day-to-day agent routing, progressive disclosure, and branch-specific standards, follow [`AGENTS.md`](../../AGENTS.md).
 
 **Version**: 1.0.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-07

@@ -47,11 +47,11 @@
 - [ ] **Principle V — Autonomous Execution & Security**: Zero permission/consent prompts; personal MCP non-shareable; personal vs. workspace model keys isolated.
 - [ ] **Principle VI & VII — Verification & Delivery**: Scripted model acceptance (`2026-11-20-1855`), Mac boundary respected, vertical slice (`200-600` LOC) wired to callers + tests, constitution-only spec retirement planned.
 
-## Reuse & Existing Library Audit (MANDATORY)
+## Reuse & Existing Library Audit & 8-Point Technical Research Evidence (MANDATORY)
 
 > **HARD GATE (Constitution Principle I — Adopt / Reuse Over Hand-Rolling):**
 > Before writing any code, list every capability required by this feature and audit BOTH (1) existing repository primitives (`packages/`, `lib/`, `shared/`, `lib/primitives/*`) AND (2) mature industry libraries/frameworks.
-> **Plans missing this table or proposing hand-rolled replacements for covered capabilities MUST be rejected in review.**
+> **Plans missing this table, the 8-point research evidence below, or proposing hand-rolled replacements for covered capabilities MUST be rejected in review.**
 
 | Capability / Problem | Existing Repo Primitive (`packages/` / `lib/` / `shared/`) | Mature External Library / Framework | Decision (`Reuse` / `Adopt` / `Extend` / `Custom`) | Justification (Required if `Custom`: concrete gap why reuse/adoption is infeasible) |
 |----------------------|------------------------------------------------------------|-------------------------------------|----------------------------------------------------|-----------------------------------------------------------------------------------|
@@ -59,10 +59,22 @@
 | [e.g., Schema validation] | `packages/protocol` | `zod` | `Adopt` | Standard workspace schema validator |
 | [Capability 3] | [Searched paths or `None`] | [Evaluated packages or `None`] | [`Reuse` / `Adopt` / `Extend` / `Custom`] | [Why this choice; if `Custom`, prove no existing primitive/library fits] |
 
-## Four-Fold Contract & `/speckit-analyze` Pre-Implementation Gate (MANDATORY)
+### Mandatory 8-Point Technical Research Evidence
+
+1. **Internal Reuse Survey**: [Existing modules, primitives, services, and shared packages inspected in `packages/`, `lib/`, `shared/`]
+2. **External Mature Solutions Survey**: [Evaluated open-source libraries, frameworks, or managed services]
+3. **Industry Reference**: [Behavioral conclusions from leading products — *public `aspectly-labs/Mikka` strictly obeys `scripts/no-competitor-source.test.mjs`: state conclusions only; never cite competitor filenames, bundle names, offsets, or source excerpts*]
+4. **Build vs. Buy vs. Adopt Comparison**: [Tradeoff matrix proving why `Reuse` / `Adopt` / `Extend` / `Custom` was chosen]
+5. **Architectural Soundness**: [Entity relationships (`Bot` / `Thread` / `Environment` + auxiliary objects), module boundaries, and single data ownership]
+6. **Deviation from Industry Conventions**: [Explicit justification for any intentional deviation, or `None`]
+7. **Executable Anti-Regression Constraints**: [Tier 3 automated tests, lint rules, schema constraints, or static guards preventing architectural drift]
+8. **Legacy Migration & Compatibility Shim Exit Conditions**: [Expand–Migrate–Contract plan, R4 shim owner & retirement condition, and R7 deletion checklist — or `N/A — no legacy shim`]
+
+## Four-Fold Contract & External Architecture Approval Gate (MANDATORY)
 
 > **HARD GATE (Decision Authority & Phase 2 Architecture Gate):**
-> Classify the change (`Agent Autonomous` vs. `Architecture Review / ADR Required`), verify all four contract layers below, and **pass `/speckit-analyze` before entering `/speckit-implement`**.
+> Full flow: `Specify → Clarify → Plan → Checklist → Tasks → Analyze → Architecture Approval Gate (external control: CODEOWNERS / independent reviewer / orchestrator; NO self-approval) → Implement → Converge → Review → CI → Merge → Retire`.
+> `Clarify`, `Checklist`, and `Analyze` are optional for routine local bug fixes, and **mandatory** for any major architectural change.
 
 **Decision Tier**: [`Agent Autonomous` | `Architecture Review / ADR Required` — link ADR/Issue if required]
 
@@ -70,8 +82,9 @@
 - [ ] **2. Zod Runtime Validation**: Every external boundary (API request/response, webhook, IPC, env/config) validates payloads with canonical Zod schemas.
 - [ ] **3. PostgreSQL Schema Constraints (if DB-touched)**: Enforced in Drizzle/PostgreSQL via `NOT NULL`, foreign keys, unique indexes, and `CHECK` constraints (or explicitly `N/A — no DB schema impact`).
 - [ ] **4. Illegal-State Rejection Tests**: Automated unit/integration/DB tests explicitly prove invalid inputs, unauthorized actors, and forbidden state transitions fail closed.
-- [ ] **5. `/speckit-analyze` Gate Passed**: Cross-artifact consistency check (`spec.md` ↔ `plan.md` ↔ `tasks.md` ↔ `.specify/memory/constitution.md`) reports zero unresolved Constitution/Architecture blockers before `/speckit-implement` starts.
-- [ ] **6. Four-Phase Isolation Confirmed**: Research (read-only) → Architecture Gate → Implement (isolated worktree) → Independent Review (read-only separate reviewer).
+- [ ] **5. `/speckit-checklist` & `/speckit-analyze` Gate Passed**: Cross-artifact consistency (`spec.md` ↔ `plan.md` ↔ `tasks.md` ↔ `.specify/memory/constitution.md`) reports zero unresolved Constitution/Architecture blockers (mandatory for major architectural changes).
+- [ ] **6. External Independent Approval Gate**: Approved via external control (`CODEOWNERS` / independent reviewer / orchestrator — implementing agent MUST NOT self-approve) before entering `/speckit-implement`.
+- [ ] **7. Four-Phase Isolation Confirmed**: Research (read-only) → Architecture Gate → Implement (isolated worktree) → Independent Review (read-only separate reviewer).
 
 ## Project Structure
 
