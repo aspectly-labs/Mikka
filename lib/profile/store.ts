@@ -1,5 +1,6 @@
 import 'server-only'
 import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { db } from '@/lib/db'
@@ -308,7 +309,7 @@ export async function consolidateDueFacts({ entitled, now = new Date(), limit = 
         result.written++
       } catch (error) {
         result.failed++
-        console.error('Fact consolidation failed', error instanceof Error ? error.message : error)
+        console.error('Fact consolidation failed', { causes: causeFields(error) })
       }
     }))
   }
