@@ -1,6 +1,7 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
 import { pool } from '../db'
+import { withExecutionDeadlineTransaction } from '../db/execution-deadline'
 import { workspaceDb } from '../workspace-db'
 import { enqueueOrganizationAudit, organizationAuditRow, type OrganizationAuditInput } from '../governance/audit'
 import { armDueTimerSoon } from '../due-timer'
@@ -13,15 +14,11 @@ export async function enqueueIdentityAudit(tx: Pick<PoolClient, 'query'>, input:
 
 /** Authentication configuration and its audit intent commit together in the auth database. */
 export async function commitIdentityChange<T>(input: OrganizationAuditInput, work: (tx: PoolClient) => Promise<T>, options: { deferDelivery?: boolean } = {}) {
-  const tx = await pool.connect()
-  let value: T
-  try {
-    await tx.query('begin')
-    await tx.query("set local lock_timeout='5s'; set local statement_timeout='10s'")
-    value = await work(tx)
+  const value = await withExecutionDeadlineTransaction(pool, 'governanceWrite', async tx => {
+    const next = await work(tx)
     await enqueueIdentityAudit(tx, input)
-    await tx.query('commit')
-  } catch (error) { await tx.query('rollback'); throw error } finally { tx.release() }
+    return next
+  })
   armDueTimerSoon('audit-retention')
   if (!options.deferDelivery) await deliverIdentityAudits(input.organizationId)
   return value

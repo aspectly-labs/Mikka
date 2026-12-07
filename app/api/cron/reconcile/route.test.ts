@@ -3,7 +3,7 @@ import { before, beforeEach, mock, test } from 'node:test'
 
 // The single safety-net sweep (#1371): it runs only the jobs the one check says have work due.
 const secret = 'isolated-reconcile-cron-fixture'
-const idle = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+const idle = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false }
 let due = idle
 const ran: string[] = []
 let wakesThrow = false
@@ -27,6 +27,7 @@ stub('../../../../lib/audit/delivery.ts', { deliverWorkspaceAudits: async () => 
 stub('../../../../lib/audit/retention.ts', { sweepAuditRetention: async () => { ran.push('retention'); return { scanned: 1, deleted: 0, pending: 0 } } })
 stub('../../../../lib/mobile-push-delivery.ts', { recoverPhonePushReceipts: async () => { ran.push('pushReceipts'); return { scanned: 1, pending: 0, failed: 0 } } })
 stub('../../../../lib/coding-workspace/retention.ts', { cleanupWorkspaceEphemera: async () => { ran.push('workspaceEphemera'); return { requests: 1, mentions: 1 } } })
+stub('../../../../lib/billing/entitlement-outbox.ts', { drainBillingEntitlements: async () => { ran.push('billingEntitlements') } })
 stub('../../../../lib/operations/write-receipt-sweep.ts', { sweepWriteReceipts: async () => { ran.push('writeReceipts'); return { retired: 1, readBack: 0, outcomes: {} } } })
 stub('../../../../lib/due-timer.ts', { armDueTimer: async (kind: string) => { ran.push(`arm:${kind}`) }, replaceStaleDueTimers: async () => {} })
 mock.module('@/lib/server-runtime/server', { namedExports: { after: () => {} } })
@@ -82,6 +83,10 @@ test('each job with lost work runs, and its due timer is re-armed', async () => 
   due = { ...idle, writeReceipts: true }
   await call()
   assert.deepEqual(ran, ['check', 'writeReceipts'])
+  ran.length = 0
+  due = { ...idle, billingEntitlements: true }
+  await call()
+  assert.deepEqual(ran, ['check', 'billingEntitlements', 'arm:billing-entitlements'])
 })
 
 test('due wakes share one decision batch, so their admission and payer reads are not repeated per event', async () => {
