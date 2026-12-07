@@ -1,9 +1,12 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { BOT_DEFAULT_AGENTS, BOT_INSTRUCTIONS_MAX, botRunsOnSchema } from '@/lib/bot-settings'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
+import { MODEL_ROUTING_EFFORTS } from '@/lib/model-routing'
 import { ENVIRONMENT_REPOSITORY_CLONES, ENVIRONMENT_SCOPES } from '@/lib/project-resources/contracts'
 import { isReservedEnvName, SECRET_NAME } from '@/lib/secrets/format'
+import { taskDestinationSchema } from '@/lib/task-destination'
 import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
@@ -516,6 +519,119 @@ const compactThreadOutput = object({
   continued: z.boolean(),
 })
 
+const botReadError = z.enum(['authRequired', 'botNotFound', 'generic', 'validationGeneric', 'workspaceAccessDenied'])
+const botAliasOutput = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
+const botInstructionsOutput = z.union([
+  object({
+    botId: uuid,
+    workspaceId: uuid,
+    name: z.string(),
+    instructions: z.string().refine(value => [...value].length <= BOT_INSTRUCTIONS_MAX),
+    charCount: count,
+    maxChars: z.literal(BOT_INSTRUCTIONS_MAX),
+    archived: z.boolean(),
+    canEdit: z.boolean(),
+    source: z.enum(['bot', 'default']),
+  }).refine(value =>
+    value.charCount === [...value.instructions].length
+    && value.source === (value.instructions ? 'bot' : 'default')
+    && value.canEdit === !value.archived),
+  object({
+    error: botReadError,
+    params: z.undefined().optional(),
+  }),
+])
+const botSettingsOutput = z.union([
+  object({
+    alias: botAliasOutput.nullable(),
+    environmentId: uuid.nullable(),
+    crewTarget: taskDestinationSchema.nullable(),
+    defaultAgent: z.enum(BOT_DEFAULT_AGENTS).nullable(),
+    defaultProfileId: uuid.nullable(),
+    runsOn: botRunsOnSchema.nullable(),
+    instructions: z.string().refine(value => [...value].length <= BOT_INSTRUCTIONS_MAX).optional(),
+    effort: z.enum(MODEL_ROUTING_EFFORTS).nullable(),
+  }),
+  object({
+    error: botReadError,
+    params: z.undefined().optional(),
+  }),
+])
+
+const taskEnvironmentViewOutput = object({
+  issueId: uuid,
+  environmentId: uuid.nullable(),
+  environment: object({
+    id: uuid,
+    name: z.string().min(1).max(120),
+    scope: z.enum(ENVIRONMENT_SCOPES),
+    mine: z.boolean(),
+  }).nullable(),
+}).refine(value => value.environment === null || value.environment.id === value.environmentId)
+const listTaskEnvironmentsOutput = z.union([
+  object({
+    tasks: z.array(taskEnvironmentViewOutput).max(200),
+  }),
+  object({
+    error: z.enum(['authRequired', 'validationGeneric', 'workspaceAccessDenied']),
+    params: z.undefined().optional(),
+  }),
+])
+
+const environmentSnapshotViewOutput = object({
+  id: uuid,
+  revision: z.number().int().positive(),
+  templateKind: z.enum(['claude', 'codex']),
+  state: z.enum(['building', 'failed', 'ready', 'outdated']),
+  logTail: z.string(),
+  expiresAt: isoDateTime,
+})
+const environmentSnapshotOutput = z.union([
+  object({
+    enabled: z.boolean(),
+    snapshot: environmentSnapshotViewOutput.nullable(),
+  }).refine(value => value.enabled || value.snapshot === null),
+  object({
+    error: z.enum(['authRequired', 'projectEnvironmentUnavailable', 'validationGeneric', 'workspaceAccessDenied']),
+    params: z.undefined().optional(),
+  }),
+])
+
+const threadReadSummaryOutput = z.union([
+  object({
+    threadId: uuid,
+    cost: threadCostTotalsOutput,
+    machine: object({
+      kind: z.enum(['cloud', 'laptop', 'server']),
+      size: machineSize.nullable(),
+      state: z.enum(['online', 'offline', 'starting', 'running', 'paused', 'restore', 'ended', 'error']),
+    }).nullable(),
+    repo: object({
+      key: z.string().min(1),
+      name: z.string(),
+    }).nullable(),
+    branch: z.string().nullable(),
+    context: object({
+      estimated: z.literal(true),
+      used: count,
+      max: z.number().int().positive().nullable(),
+      model: z.string().nullable(),
+    }),
+  }),
+  object({
+    error: z.literal('runNotFound'),
+  }),
+])
+const threadMachineMetricsOutput = object({
+  at: isoDateTime,
+  cpuCount: z.number().nonnegative(),
+  cpuUsedPct: z.number().nonnegative(),
+  memUsed: z.number().nonnegative(),
+  memTotal: z.number().nonnegative(),
+  diskUsed: z.number().nonnegative(),
+  diskTotal: z.number().nonnegative(),
+}).nullable()
+
 const readBatchItem = z.union([
   object({ ok: z.literal(true), result: z.unknown() }),
   object({ ok: z.literal(false), status: z.number().int().min(400).max(599), error: object({ code: z.string().min(1).max(200) }) }),
@@ -805,7 +921,11 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'workspace.switchWorkspace': workspaceSwitchResult,
   'projects.listWorkspaceProjects': z.array(workspaceProject),
   'project-resources.listProjectResources': projectResourcesOutput,
+  'environments.getSnapshot': environmentSnapshotOutput,
   'environments.listEnvironments': environmentsOutput,
+  'environments.listTaskEnvironments': listTaskEnvironmentsOutput,
+  'bots.getBotInstructions': botInstructionsOutput,
+  'bots.getBotSettings': botSettingsOutput,
   'issues.countAssignedWorkspaceTasks': object({ count }),
   'issues.createTaskOnly': createTaskOnlyOutput,
   'issues.getDispatchedTaskReceipt': dispatchedTaskReceipt.nullable(),
@@ -832,5 +952,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'artifacts.listTaskArtifacts': z.array(artifactListItem).max(200),
   'artifacts.getArtifact': artifactDetail.extend({ live: object({ ownerId: z.string().min(1).max(200), workspaceId: uuid }) }).nullable(),
   'artifacts.getArtifactText': z.string().nullable(),
+  'task-runs.readThreadMachineMetrics': threadMachineMetricsOutput,
+  'task-runs.readThreadSummary': threadReadSummaryOutput,
   'desktop.readBatch': z.array(readBatchItem).min(1).max(16),
 }

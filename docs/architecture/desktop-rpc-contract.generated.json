@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 52,
-  "schemaDigest": "4f171e2ed722fc2f2083d9ddf527d659549ab59a475ba56fda51e542208b00c8",
+  "frozenActionCount": 58,
+  "schemaDigest": "607a8be4caf95ed1e2aac96e22041ff22c177f1dea5ca3da1457e88a658b0d0f",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -3342,6 +3342,345 @@
         ]
       }
     },
+    "bots.getBotInstructions": {
+      "schemaDigest": "106cbf1cd0e3521d5d4027e849978279bcfdb388f4d14323aeeab49f6aef9b90",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "archived": {
+                "type": "boolean"
+              },
+              "botId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "canEdit": {
+                "type": "boolean"
+              },
+              "charCount": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instructions": {
+                "type": "string",
+                "x-mikka-producer-refinements": [
+                  {
+                    "digest": "6ad99b62a63715b5a7a7d8a0b40db911c879c596aa21bbe632b19a7757f3fda2"
+                  }
+                ]
+              },
+              "maxChars": {
+                "const": 2000,
+                "type": "number"
+              },
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "bot",
+                  "default"
+                ],
+                "type": "string"
+              },
+              "workspaceId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "botId",
+              "workspaceId",
+              "name",
+              "instructions",
+              "charCount",
+              "maxChars",
+              "archived",
+              "canEdit",
+              "source"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "aa22849373e37caf87edc0c4418ae5fe1da83d697465ddc4bdc51b3236792abe"
+              }
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "botNotFound",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "bots.getBotSettings": {
+      "schemaDigest": "c2c568f72f6c62b007e99f54b6b81edde254e9f47e64c3d4dd5a1c5c0fc5b87d",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "alias": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "crewTarget": {
+                "anyOf": [
+                  {
+                    "oneOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "const": "cloud",
+                            "type": "string"
+                          },
+                          "provider": {
+                            "const": "cloudflare",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "agentId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "deviceId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "const": "device",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "deviceId"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "defaultAgent": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "claude_code",
+                      "codex"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "defaultProfileId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "effort": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "environmentId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "instructions": {
+                "type": "string",
+                "x-mikka-producer-refinements": [
+                  {
+                    "digest": "6ad99b62a63715b5a7a7d8a0b40db911c879c596aa21bbe632b19a7757f3fda2"
+                  }
+                ]
+              },
+              "runsOn": {
+                "anyOf": [
+                  {
+                    "oneOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "const": "cloud",
+                            "type": "string"
+                          },
+                          "provider": {
+                            "const": "cloudflare",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "checkout": {
+                            "enum": [
+                              "worktree",
+                              "linked"
+                            ],
+                            "type": "string"
+                          },
+                          "deviceId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "const": "device",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "deviceId",
+                          "checkout"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "alias",
+              "environmentId",
+              "crewTarget",
+              "defaultAgent",
+              "defaultProfileId",
+              "runsOn",
+              "effort"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "botNotFound",
+                  "generic",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
     "desktop.accounts": {
       "schemaDigest": "bf7958b6885b5aebf1fb1f6f86cf951f12c9e6be524ee67cda581e43455fa6d9",
       "outputSchema": {
@@ -3676,6 +4015,117 @@
           },
           {
             "type": "null"
+          }
+        ]
+      }
+    },
+    "environments.getSnapshot": {
+      "schemaDigest": "6ca06d27370ff37a879d95ab616832702606cbc08bb4fd206cf8c7ba58d0e89a",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "snapshot": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "expiresAt": {
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                        "type": "string"
+                      },
+                      "id": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "logTail": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991,
+                        "type": "integer"
+                      },
+                      "state": {
+                        "enum": [
+                          "building",
+                          "failed",
+                          "ready",
+                          "outdated"
+                        ],
+                        "type": "string"
+                      },
+                      "templateKind": {
+                        "enum": [
+                          "claude",
+                          "codex"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "revision",
+                      "templateKind",
+                      "state",
+                      "logTail",
+                      "expiresAt"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "enabled",
+              "snapshot"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "1363599d3401736e24f10ae3a01552d7fae5d3618036f1da16eb8c049910b787"
+              }
+            ]
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "projectEnvironmentUnavailable",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
         ]
       }
@@ -4262,6 +4712,128 @@
           "availableSecrets"
         ],
         "type": "object"
+      }
+    },
+    "environments.listTaskEnvironments": {
+      "schemaDigest": "1edebb7a5afd4717f87fb8c4f6fb9fb4eeae98f9f168f7d32844bb5eb65b679e",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "tasks": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
+                            },
+                            "mine": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "maxLength": 120,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "scope": {
+                              "enum": [
+                                "personal",
+                                "workspace"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name",
+                            "scope",
+                            "mine"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "environmentId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "issueId": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "issueId",
+                    "environmentId",
+                    "environment"
+                  ],
+                  "type": "object",
+                  "x-mikka-producer-refinements": [
+                    {
+                      "digest": "309716aa39da7626330d55e426d79492c632f955ce1fdcaa513acbf7fa2597b2"
+                    }
+                  ]
+                },
+                "maxItems": 200,
+                "type": "array"
+              }
+            },
+            "required": [
+              "tasks"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
       }
     },
     "issue-prefix.getIssuePrefixState": {
@@ -6737,6 +7309,374 @@
               "groupBy",
               "totals",
               "machines"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "runNotFound",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "task-runs.readThreadMachineMetrics": {
+      "schemaDigest": "31dac6c1d7b36dffddc25ae7c5a15e58b836374d2710a20aeb2c37dc1e4374d1",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                "type": "string"
+              },
+              "cpuCount": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "cpuUsedPct": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "diskTotal": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "diskUsed": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "memTotal": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "memUsed": {
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "at",
+              "cpuCount",
+              "cpuUsedPct",
+              "memUsed",
+              "memTotal",
+              "diskUsed",
+              "diskTotal"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "task-runs.readThreadSummary": {
+      "schemaDigest": "0a5b746e6fbad0ba31401f5837a26ec7e7e88ed8dadc33da208d026ed53469e3",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "context": {
+                "additionalProperties": false,
+                "properties": {
+                  "estimated": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "max": {
+                    "anyOf": [
+                      {
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "used": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "estimated",
+                  "used",
+                  "max",
+                  "model"
+                ],
+                "type": "object"
+              },
+              "cost": {
+                "additionalProperties": false,
+                "properties": {
+                  "covered": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "microUsd": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "receipts": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "microUsd",
+                      "receipts"
+                    ],
+                    "type": "object"
+                  },
+                  "credits": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "microUsd": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "unpricedReceipts": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "microUsd",
+                      "unpricedReceipts"
+                    ],
+                    "type": "object"
+                  },
+                  "fundingUnknown": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "microUsd": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "receipts": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "microUsd",
+                      "receipts"
+                    ],
+                    "type": "object"
+                  },
+                  "included": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "bySource": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "api_key": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "microUsd": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "unpricedReceipts": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "microUsd",
+                              "unpricedReceipts"
+                            ],
+                            "type": "object"
+                          },
+                          "subscription": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "microUsd": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "unpricedReceipts": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "microUsd",
+                              "unpricedReceipts"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "subscription",
+                          "api_key"
+                        ],
+                        "type": "object"
+                      },
+                      "microUsd": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "unpricedReceipts": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "microUsd",
+                      "unpricedReceipts",
+                      "bySource"
+                    ],
+                    "type": "object",
+                    "x-mikka-producer-refinements": [
+                      {
+                        "digest": "33600a690134ec98873bf20524aa50b3ea574b4fcb73c7582767f9dfee75abe6"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credits",
+                  "included",
+                  "covered",
+                  "fundingUnknown"
+                ],
+                "type": "object"
+              },
+              "machine": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "cloud",
+                          "laptop",
+                          "server"
+                        ],
+                        "type": "string"
+                      },
+                      "size": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "standard-1",
+                              "standard-2",
+                              "standard-3",
+                              "standard-4",
+                              "standard-4-16"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "online",
+                          "offline",
+                          "starting",
+                          "running",
+                          "paused",
+                          "restore",
+                          "ended",
+                          "error"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "size",
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "threadId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "threadId",
+              "cost",
+              "machine",
+              "repo",
+              "branch",
+              "context"
             ],
             "type": "object"
           },

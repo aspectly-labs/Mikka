@@ -5,6 +5,7 @@ import { mikkaHostCommands } from '@mikka/protocol/slash-commands'
 import { CONTEXT_SEGMENT_KEYS, contextUsage, PROMPT_BUDGET_TOKENS } from '../context-usage'
 import { parseUnifiedDiff } from '../thread-changes'
 import { desktopActionOutputSchemas } from './output-schemas'
+import { desktopActionSchemas } from './schemas'
 
 const owner = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0001'
 const workspace = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0002'
@@ -694,4 +695,226 @@ test('mega-wave frozen output schemas reject additive fields, bad bounds, and in
     threadId: run, groupBy: 'thread', models: [],
     totals: { credits: { microUsd: 0, unpricedReceipts: 0 }, included: { microUsd: 0, unpricedReceipts: 0, bySource: { subscription: { microUsd: 0, unpricedReceipts: 0 }, api_key: { microUsd: 0, unpricedReceipts: 0 } } }, covered: { microUsd: 0, receipts: 0 }, fundingUnknown: { microUsd: 0, receipts: 0 } },
   }).success, false)
+})
+
+test('wave 4 Bot read-only output fixtures pass frozen schemas and reject invariant or strictness violations', () => {
+  const validBotInstructions = {
+    botId: bot,
+    workspaceId: workspace,
+    name: 'Release Captain',
+    instructions: 'Keep PRs small and focused.',
+    charCount: 27,
+    maxChars: 2000,
+    archived: false,
+    canEdit: true,
+    source: 'bot',
+  }
+  assert.equal(schema('bots.getBotInstructions').safeParse(validBotInstructions).success, true)
+  assert.equal(schema('bots.getBotInstructions').safeParse({
+    ...validBotInstructions,
+    instructions: '',
+    charCount: 0,
+    archived: true,
+    canEdit: false,
+    source: 'default',
+  }).success, true)
+  assert.equal(schema('bots.getBotInstructions').safeParse({ error: 'botNotFound', params: undefined }).success, true)
+  assert.equal(schema('bots.getBotInstructions').safeParse({ error: 'workspaceAccessDenied' }).success, true)
+
+  for (const invalid of [
+    { ...validBotInstructions, extra: true },
+    { ...validBotInstructions, charCount: 26 },
+    { ...validBotInstructions, source: 'default' },
+    { ...validBotInstructions, instructions: '', charCount: 0, source: 'bot' },
+    { ...validBotInstructions, archived: true, canEdit: true },
+    { ...validBotInstructions, instructions: 'a'.repeat(2001), charCount: 2001 },
+    { error: 'unknownFailure' },
+    { error: 'botNotFound', extra: true },
+  ]) {
+    assert.equal(schema('bots.getBotInstructions').safeParse(invalid).success, false)
+  }
+
+  const validBotSettings = {
+    alias: 'release_bot-1',
+    environmentId: capture,
+    crewTarget: { kind: 'device', deviceId: owner, agentId: artifact },
+    defaultAgent: 'codex',
+    defaultProfileId: issue,
+    runsOn: { kind: 'cloud', provider: 'cloudflare' },
+    instructions: 'Always run contract checks.',
+    effort: 'high',
+  }
+  assert.equal(schema('bots.getBotSettings').safeParse(validBotSettings).success, true)
+  assert.equal(schema('bots.getBotSettings').safeParse({
+    alias: null,
+    environmentId: null,
+    crewTarget: null,
+    defaultAgent: null,
+    defaultProfileId: null,
+    runsOn: null,
+    effort: null,
+  }).success, true)
+  assert.equal(schema('bots.getBotSettings').safeParse({ error: 'botNotFound', params: undefined }).success, true)
+
+  for (const invalid of [
+    { ...validBotSettings, extra: true },
+    { ...validBotSettings, alias: 'ReleaseBot' },
+    { ...validBotSettings, alias: ' release_bot ' },
+    { ...validBotSettings, defaultAgent: 'cursor' },
+    { ...validBotSettings, effort: 'ultra' },
+    { ...validBotSettings, instructions: 'x'.repeat(2001) },
+    { ...validBotSettings, runsOn: { kind: 'device', deviceId: owner, checkout: 'worktree', extra: true } },
+    { error: 'unknownFailure' },
+  ]) {
+    assert.equal(schema('bots.getBotSettings').safeParse(invalid).success, false)
+  }
+})
+
+test('wave 4 Environment read-only output fixtures pass frozen schemas and reject bounds or invariant violations', () => {
+  const validTaskEnv = {
+    issueId: issue,
+    environmentId: capture,
+    environment: { id: capture, name: 'Production', scope: 'workspace', mine: false },
+  }
+  assert.equal(schema('environments.listTaskEnvironments').safeParse({
+    tasks: [
+      validTaskEnv,
+      { issueId: run, environmentId: null, environment: null },
+      { issueId: bot, environmentId: capture, environment: null },
+    ],
+  }).success, true)
+  assert.equal(schema('environments.listTaskEnvironments').safeParse({
+    tasks: Array.from({ length: 200 }, () => validTaskEnv),
+  }).success, true)
+  assert.equal(schema('environments.listTaskEnvironments').safeParse({ error: 'workspaceAccessDenied', params: undefined }).success, true)
+
+  for (const invalid of [
+    { tasks: [validTaskEnv], extra: true },
+    { tasks: Array.from({ length: 201 }, () => validTaskEnv) },
+    { tasks: [{ ...validTaskEnv, environment: { id: artifact, name: 'Mismatch', scope: 'personal', mine: true } }] },
+    { tasks: [{ ...validTaskEnv, environment: { ...validTaskEnv.environment, scope: 'team' } }] },
+    { error: 'projectEnvironmentUnavailable' },
+  ]) {
+    assert.equal(schema('environments.listTaskEnvironments').safeParse(invalid).success, false)
+  }
+
+  const validSnapshot = {
+    enabled: true,
+    snapshot: {
+      id: capture,
+      revision: 3,
+      templateKind: 'codex',
+      state: 'ready',
+      logTail: 'build ok',
+      expiresAt: stamp,
+    },
+  }
+  assert.equal(schema('environments.getSnapshot').safeParse(validSnapshot).success, true)
+  assert.equal(schema('environments.getSnapshot').safeParse({ enabled: false, snapshot: null }).success, true)
+  assert.equal(schema('environments.getSnapshot').safeParse({ enabled: true, snapshot: null }).success, true)
+  assert.equal(schema('environments.getSnapshot').safeParse({ error: 'projectEnvironmentUnavailable', params: undefined }).success, true)
+
+  for (const invalid of [
+    { ...validSnapshot, extra: true },
+    { enabled: false, snapshot: validSnapshot.snapshot },
+    { enabled: true, snapshot: { ...validSnapshot.snapshot, revision: 0 } },
+    { enabled: true, snapshot: { ...validSnapshot.snapshot, templateKind: 'cursor' } },
+    { enabled: true, snapshot: { ...validSnapshot.snapshot, state: 'pending' } },
+    { enabled: true, snapshot: { ...validSnapshot.snapshot, expiresAt: 'not-a-timestamp' } },
+    { error: 'botNotFound' },
+  ]) {
+    assert.equal(schema('environments.getSnapshot').safeParse(invalid).success, false)
+  }
+})
+
+test('wave 4 Thread read-only output fixtures pass frozen schemas and reject malformed payloads', () => {
+  const validSummary = {
+    threadId: run,
+    cost: {
+      credits: { microUsd: 250_000, unpricedReceipts: 0 },
+      included: {
+        microUsd: 150_000,
+        unpricedReceipts: 1,
+        bySource: {
+          subscription: { microUsd: 100_000, unpricedReceipts: 1 },
+          api_key: { microUsd: 50_000, unpricedReceipts: 0 },
+        },
+      },
+      covered: { microUsd: 0, receipts: 0 },
+      fundingUnknown: { microUsd: 0, receipts: 0 },
+    },
+    machine: { kind: 'cloud', size: 'standard-2', state: 'running' },
+    repo: { key: 'v2/github.com/aspectly-labs/mikka', name: 'aspectly-labs/mikka' },
+    branch: 'feat/rpc-freeze-wave4',
+    context: { estimated: true, used: 12_345, max: 200_000, model: 'claude-sonnet-4-6' },
+  }
+  assert.equal(schema('task-runs.readThreadSummary').safeParse(validSummary).success, true)
+  assert.equal(schema('task-runs.readThreadSummary').safeParse({
+    ...validSummary,
+    machine: null,
+    repo: null,
+    branch: null,
+    context: { estimated: true, used: 0, max: null, model: null },
+  }).success, true)
+  assert.equal(schema('task-runs.readThreadSummary').safeParse({ error: 'runNotFound' }).success, true)
+
+  for (const invalid of [
+    { ...validSummary, extra: true },
+    { ...validSummary, cost: { ...validSummary.cost, included: { ...validSummary.cost.included, microUsd: 999 } } },
+    { ...validSummary, machine: { kind: 'cloud', size: 'xlarge', state: 'running' } },
+    { ...validSummary, context: { ...validSummary.context, estimated: false } },
+    { ...validSummary, context: { ...validSummary.context, max: 0 } },
+    { error: 'workspaceAccessDenied' },
+  ]) {
+    assert.equal(schema('task-runs.readThreadSummary').safeParse(invalid).success, false)
+  }
+
+  const validMetrics = {
+    at: stamp,
+    cpuCount: 4,
+    cpuUsedPct: 37.5,
+    memUsed: 512_000_000,
+    memTotal: 4_096_000_000,
+    diskUsed: 1_024_000_000,
+    diskTotal: 20_480_000_000,
+  }
+  assert.equal(schema('task-runs.readThreadMachineMetrics').safeParse(validMetrics).success, true)
+  assert.equal(schema('task-runs.readThreadMachineMetrics').safeParse(null).success, true)
+
+  for (const invalid of [
+    { ...validMetrics, extra: true },
+    { ...validMetrics, cpuUsedPct: -1 },
+    { ...validMetrics, memUsed: Number.NaN },
+    { ...validMetrics, at: '2026-12-06' },
+    { error: 'runNotFound' },
+  ]) {
+    assert.equal(schema('task-runs.readThreadMachineMetrics').safeParse(invalid).success, false)
+  }
+})
+
+test('wave 4 read-only RPC input schemas enforce strict arguments and bounds', () => {
+  assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse([bot]).success, true)
+  assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse([bot, workspace]).success, true)
+  assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse(['not-a-uuid']).success, false)
+  assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse([bot, workspace, 'extra']).success, false)
+
+  assert.equal(desktopActionSchemas['bots.getBotSettings'].safeParse([bot]).success, true)
+  assert.equal(desktopActionSchemas['bots.getBotSettings'].safeParse([bot, workspace]).success, true)
+  assert.equal(desktopActionSchemas['bots.getBotSettings'].safeParse([bot, 'not-a-uuid']).success, false)
+
+  assert.equal(desktopActionSchemas['environments.listTaskEnvironments'].safeParse([{ workspaceId: workspace, issueIds: [issue] }]).success, true)
+  assert.equal(desktopActionSchemas['environments.listTaskEnvironments'].safeParse([{ workspaceId: workspace, issueIds: [] }]).success, false)
+  assert.equal(desktopActionSchemas['environments.listTaskEnvironments'].safeParse([{ workspaceId: workspace, issueIds: Array.from({ length: 201 }, () => issue) }]).success, false)
+  assert.equal(desktopActionSchemas['environments.listTaskEnvironments'].safeParse([{ workspaceId: workspace, issueIds: [issue], extra: true }]).success, false)
+
+  assert.equal(desktopActionSchemas['environments.getSnapshot'].safeParse([{ workspaceId: workspace, environmentId: capture, templateKind: 'claude' }]).success, true)
+  assert.equal(desktopActionSchemas['environments.getSnapshot'].safeParse([{ workspaceId: workspace, environmentId: capture, templateKind: 'codex', provider: 'cloudflare' }]).success, true)
+  assert.equal(desktopActionSchemas['environments.getSnapshot'].safeParse([{ workspaceId: workspace, environmentId: capture, templateKind: 'cursor' }]).success, false)
+  assert.equal(desktopActionSchemas['environments.getSnapshot'].safeParse([{ workspaceId: workspace, environmentId: capture, templateKind: 'claude', extra: true }]).success, false)
+
+  assert.equal(desktopActionSchemas['task-runs.readThreadSummary'].safeParse([run]).success, true)
+  assert.equal(desktopActionSchemas['task-runs.readThreadSummary'].safeParse([run, 'extra']).success, false)
+
+  assert.equal(desktopActionSchemas['task-runs.readThreadMachineMetrics'].safeParse([run]).success, true)
+  assert.equal(desktopActionSchemas['task-runs.readThreadMachineMetrics'].safeParse(['not-a-uuid']).success, false)
 })
