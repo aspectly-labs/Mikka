@@ -23,6 +23,7 @@ Every session and every agent follows these across this repository and `mikka-ho
 ## Core engineering invariants
 
 - **Docs and decision gates**: `pnpm docs:check` keeps generated facts, banned claims, `docs/decisions/pending.yaml`, and feature-flag waiter metadata synchronized; use `pnpm docs:generate` after editing sources.
+- **Spec Kit & Adopt/Reuse Over Hand-Rolling ([constitution](.specify/memory/constitution.md)):** Use official Spec Kit (`/speckit-*` in `.claude/skills/` and `.agents/skills/`) in **constitution-only** mode (`/specs/` gitignored; enduring decisions promoted to Tier 1–3 docs/ADRs/gates). Before writing any code, audit existing repo primitives (`packages/`, `lib/`, `shared/`) and mature libraries; **never hand-roll capabilities already covered by existing primitives or mature libraries** (enforced via the mandatory **Reuse & Existing Library Audit** table in [`.specify/templates/overrides/plan-template.md`](.specify/templates/overrides/plan-template.md)).
 - **Escalation & skill hygiene ([Handbook](docs/engineering/HANDBOOK.md#escalation-ladder-and-living-log-freshness)):** Escalate recurring defects up `structure > lint > rule > style` on their second recurrence instead of adding prose reminders, and audit skill bloat or stale living logs with [skills-audit](.claude/skills/skills-audit/SKILL.md).
 - **Architecture evolution (R1–R8, [Handbook](docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8)):** Evolve systems via Expand–Migrate–Contract with graded compatibility: every temporary shim requires an explicit owner and retirement condition (**R4**), zero new callers may depend on retired paths (**R6**), replacements are incomplete until old code/flags/baselines are deleted (**R7**), and agents must never infer unapproved product rules or add repo-wide checks for unconfirmed inferences (**R8**).
 
@@ -73,6 +74,7 @@ Vendored checklists in `.claude/skills/` never override this file, `docs/design/
 | Branch | Load first |
 | --- | --- |
 | **SDLC**, templates (RFC, UI, COE), or Three-Tier docs | [Handbook](docs/engineering/HANDBOOK.md) |
+| **Spec Kit** (SDD constitution, plan reuse audit, `/speckit-*` skills) | [constitution.md](.specify/memory/constitution.md), [plan-template override](.specify/templates/overrides/plan-template.md) |
 | **Primitives** (UI, error, route-guard, protocol, SQL/JSONB, ops, rule-as-code) | [primitives.md](docs/architecture/primitives.md) |
 | **Five-tier truth**, env, billing/model catalogs, runtime config, or G1–G6 / semantic lint | [five-tier-truth](docs/architecture/five-tier-truth.md), [config-contracts](docs/operations/config-contracts.md) |
 | **Product framing, UI/Figma loop, or PR review** | [product-design](.claude/skills/product-design/SKILL.md), [deep-review](.claude/skills/deep-review/SKILL.md); UI, Figma, prototype & UX-audit tasks route to private `.hosted-ui/.agents/design-loop/` and `.hosted-ui/.agents/skills/` (`mikka-ux`, `mikka-design-prototype`, `figma-prototype-review`, `mikka-ux-audit`, `impeccable-audit`) |
