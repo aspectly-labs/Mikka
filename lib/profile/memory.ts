@@ -13,6 +13,7 @@ import { activeTaskWorkspaces, requireTaskWorkspace, taskReaderScope, withTaskWo
 import { WorkspaceError } from '@/lib/workspace-error'
 import { issueForUser } from '@/lib/issue-access'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
+import { assertContextScopeBoundary } from '@/lib/instructions/context-scope'
 import { clampSubject, subjectKey } from './facts'
 import type { UserFactKind, MemoryScopeKind } from './kinds'
 import { memoryTargetUrl, notificationMemorySource, suggestionSourceId, type MemorySource } from './provenance'
@@ -196,6 +197,7 @@ async function accessibleFact(reader: MemoryReader, workspaceId: string, id: str
 /** User-authored facts are approved immediately. requestId is a persistent idempotency key. */
 export async function addMemoryFact(reader: MemoryReader, workspaceId: string, input: { requestId: string; kind: UserFactKind; subject: string; scope: MemoryScope }) {
   const { userId } = taskReaderScope(reader)
+  assertContextScopeBoundary({ store: 'memory', category: 'user_fact', actorId: userId, ownerId: userId })
   return withTaskWorkspace(reader, workspaceId, async () => {
     const scope = await validatedScope(reader, input.scope)
     const subject = clampSubject(input.subject)
@@ -371,6 +373,7 @@ export async function purgeExpiredMemoryUndo() {
  */
 export async function memoryForBotPrompt(reader: MemoryReader, botId: string, enabled?: boolean, nativeTurn?: { sessionId: string; turnId: string }): Promise<string> {
   const { userId } = taskReaderScope(reader)
+  assertContextScopeBoundary({ store: 'memory', category: 'user_fact', actorId: userId, ownerId: userId })
   // Hosted preparation already read this owner's switch with the conversation.
   // Reuse that snapshot rather than issuing a second preference query in a turn.
   if (!(enabled ?? await memoryEnabled(userId))) return ''
