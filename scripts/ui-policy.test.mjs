@@ -200,6 +200,11 @@ test('CSS cannot bypass typography restrictions', () => {
   // R-32's document body token passes only at its pinned value.
   assert.deepEqual(auditCss('app/a.css', '@theme inline { --text-md: 0.9375rem; --text-md--line-height: 1.5rem }', policy), [])
   assert.ok(auditCss('app/a.css', '@theme inline { --text-md: 16px }', policy).some(d => d.rule === 'typography/no-css-values'))
+  // Retired @heroui/styles imports are no longer allowlisted; approved Tailwind/shadcn imports remain valid.
+  assert.deepEqual(auditCss('app/a.css', '@import "tailwindcss";\n@import "tw-animate-css";\n@import "shadcn/tailwind.css";', policy), [])
+  for (const css of ['@import "@heroui/styles/components/calendar.css";', '@import "@heroui/styles/utilities";']) {
+    assert.ok(auditCss('app/a.css', css, policy).some(d => d.rule === 'style/no-custom-css'), css)
+  }
 })
 
 test('no source file is treated as a document shell: apps/frontend/index.html owns <html>/<body>', () => {

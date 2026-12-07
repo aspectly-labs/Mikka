@@ -47,7 +47,8 @@
     "./tracing": "./src/tracing.ts",
     "./harness-install": "./src/harness-install.ts",
     "./subscription-preflight": "./src/subscription-preflight.ts",
-    "./cloud-bootstrap": "./src/cloud-bootstrap.ts"
+    "./cloud-bootstrap": "./src/cloud-bootstrap.ts",
+    "./capture-video": "./src/agents/capture-video.mjs"
   },
   "scripts": {
     "daemon": "tsx bin/mikka.ts daemon",

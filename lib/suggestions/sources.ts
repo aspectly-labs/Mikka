@@ -1,4 +1,5 @@
 import 'server-only'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { lt } from 'drizzle-orm'
 import { db, pool } from '@/lib/db'
 import { suggestionTriggerChecks } from '@/lib/db/schema'
@@ -109,13 +110,13 @@ export async function bootstrapSuggestions(userId: string, app: 'composio' | 'li
   if (app === 'linear') return
   const read = async <T,>(label: string, load: () => Promise<T[]>): Promise<T[]> => {
     try { return await load() } catch (error) {
-      console.error(`First briefing could not read ${label}`, error instanceof Error ? error.message : error)
+      console.error(`First briefing could not read ${label}`, { causes: causeFields(error) })
       return []
     }
   }
   try {
     // The callbacks only know the IP-derived zone; it fills a gap until the browser reports one.
-    await recordTimeZone(userId, timeZone, { replace: false }).catch((error: unknown) => console.error('Time zone could not be saved', error instanceof Error ? error.message : error))
+    await recordTimeZone(userId, timeZone, { replace: false }).catch((error: unknown) => console.error('Time zone could not be saved', { causes: causeFields(error) }))
     // A source the person turned off in Settings is not read (lib/suggestions/source-settings.ts).
     const gmailOn = async () => !(await disabledSuggestionSources(userId)).has('gmail')
     const notifications = (await read('Composio', () => ensureComposioTriggers(userId, { force: true }))).includes('gmail') && await gmailOn() ? await read('Gmail', () => currentGmail(userId)) : []
@@ -123,6 +124,6 @@ export async function bootstrapSuggestions(userId: string, app: 'composio' | 'li
     await ingestNotifications(notifications, { route: false })
     await writeFirstBriefing(userId, await manualTimeZone(userId) ?? timeZone)
   } catch (error) {
-    console.error('First briefing failed', error instanceof Error ? error.message : error)
+    console.error('First briefing failed', { causes: causeFields(error) })
   }
 }

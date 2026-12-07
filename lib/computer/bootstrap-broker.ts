@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Sandbox, CommandHandle, CommandInputHandle, CommandResult } from 'e2b'
-import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '../../packages/daemon/src/cloud-bootstrap-broker.mjs'
+import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '@mikka/protocol/node-cloud-bootstrap-broker'
 import { quoteShell } from './registration-command'
 
 export const WORKER_BROKER_ATTESTATION = 'mikka-worker-broker-attestation '

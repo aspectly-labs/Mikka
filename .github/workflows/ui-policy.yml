@@ -85,12 +85,16 @@ jobs:
           JS
 
   ui-policy-full:
-    name: Core unit checks
+    name: Core unit checks (${{ matrix.shard }})
     needs: changes
     if: needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
     # Fixed standard Linux image; host namespace/security policy stays unchanged.
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/3', '2/3', '3/3']
     env:
       BETTER_AUTH_SECRET: ci-build-secret-0123456789abcdef0123456789abcdef
       BETTER_AUTH_URL: http://localhost:3000
@@ -103,19 +107,27 @@ jobs:
           ffmpeg-github-token: ${{ github.token }}
       - name: Ensure FFmpeg for Factory evidence acceptance regressions
         timeout-minutes: 5
+        env:
+          CI_UNITS: ${{ needs.changes.outputs.units }}
+          CI_UNIT_SHARD: ${{ matrix.shard }}
         run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y ffmpeg
+          if node scripts/ci/run-units.mjs core --needs-ffmpeg; then
+            if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+              sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y ffmpeg
+            fi
+          else
+            echo "FFmpeg not required for core shard ${{ matrix.shard }}"
           fi
       - name: Run selected core tasks through Nx Core
         run: node scripts/ci/run-units.mjs core
         env:
           CI_UNITS: ${{ needs.changes.outputs.units }}
+          CI_UNIT_SHARD: ${{ matrix.shard }}
       # A first full run can use the main registry from before governance enrollment.
       - name: Governance unit while trusted policy predates enrollment
-        if: always() && needs.changes.outputs.full == 'true' && !contains(fromJSON(needs.changes.outputs.units), 'ci-core-governance') && !contains(fromJSON(needs.changes.outputs.units), '*')
+        if: always() && startsWith(matrix.shard, '1/') && needs.changes.outputs.full == 'true' && !contains(fromJSON(needs.changes.outputs.units), 'ci-core-governance') && !contains(fromJSON(needs.changes.outputs.units), '*')
         run: pnpm test:governance
 
   ui-policy-integrations:
