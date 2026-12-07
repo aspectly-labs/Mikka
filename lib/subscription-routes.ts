@@ -1,6 +1,7 @@
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import type { FlagKey } from '@/lib/feature-flags'
+import { isChatSubscriptionRoute, isNativeSubscriptionRoute } from './subscriptions/registry-contract'
 
 /**
  * Which subscription routes run for a subscription's owner, decided per person
@@ -16,17 +17,14 @@ import type { FlagKey } from '@/lib/feature-flags'
  */
 export const SUBSCRIPTION_ROUTE_FLAGS = { chat: 'mikka-byos-subscription-chat', native: 'mikka-byos-subscription-native' } as const
 
-const CHAT_ROUTES = ['claude_cpa', 'codex_cpa']
-const NATIVE_ROUTES = ['claude_code_cli', 'codex_cli']
-
 export async function subscriptionRouteReady(
   route: string,
   ownerId: string,
   env: Record<string, string | undefined> = runtimeEnv(),
   flag: (key: FlagKey, userId: string) => Promise<boolean> = async (key, userId) => (await import('./posthog-server')).serverFlagEnabled(key, userId),
 ): Promise<boolean> {
-  const chat = CHAT_ROUTES.includes(route)
-  if (!chat && !NATIVE_ROUTES.includes(route)) return false
+  const chat = isChatSubscriptionRoute(route)
+  if (!chat && !isNativeSubscriptionRoute(route)) return false
   const listed = (env[chat ? 'MIKKA_BYOS_VALIDATED_MODEL_ROUTES' : 'MIKKA_BYOS_VALIDATED_NATIVE_ROUTES'] ?? '').split(',')
   if (listed.includes(route)) return true
   return flag(chat ? SUBSCRIPTION_ROUTE_FLAGS.chat : SUBSCRIPTION_ROUTE_FLAGS.native, ownerId)
