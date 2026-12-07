@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process'
-import { resolve } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { renderJunitXml } from './mergify-junit.mjs'
 import tasks from './tasks.json' with { type: 'json' }
 
 // Older trusted selectors (origin/main before Wave 2 UI pruning and OpenUI
@@ -88,14 +90,53 @@ export function needsFfmpeg(kind, env = process.env) {
 export const unitEnvironment = env => ({ ...env, FORCE_COLOR: '0', NX_CACHE_PROJECT_GRAPH: 'false', NX_DAEMON: 'false', NX_ISOLATE_PLUGINS: 'false', NX_NO_CLOUD: 'true' })
 export function main(kind, env = process.env, run = spawnSync) {
   const { names, allCount } = resolveSelectedUnits(kind, env)
+  const shardLabel = env.CI_UNIT_SHARD ? `${kind} (${env.CI_UNIT_SHARD})` : kind
   if (!names.length) {
     if (env.CI_UNIT_SHARD && allCount > 0) {
       console.log(`Shard ${env.CI_UNIT_SHARD}: no ${kind} tasks assigned (${allCount} selected)`)
     }
+    if (env.CI_UNIT_JUNIT_FILE) {
+      const junitPath = resolve(env.CI_UNIT_JUNIT_FILE)
+      mkdirSync(dirname(junitPath), { recursive: true })
+      writeFileSync(junitPath, renderJunitXml([{
+        name: shardLabel,
+        tests: 0,
+        failures: 0,
+        errors: 0,
+        skipped: 0,
+        timeSeconds: 0,
+        testcases: [],
+      }], { name: `Core unit checks (${env.CI_UNIT_SHARD ?? 'all'})` }), 'utf8')
+    }
     return 0
   }
+  const started = Date.now()
   const result = run('pnpm', ['exec', 'nx', 'run-many', '-t', names.map(n => n.slice(3)).join(','), '--projects', 'ci-tasks', '--parallel=2', '--outputStyle=stream', '--skip-nx-cache'], { stdio: 'inherit', env: unitEnvironment(env) })
-  return result.status === 0 && !result.signal && !result.error ? 0 : 1
+  const ok = result.status === 0 && !result.signal && !result.error
+  if (env.CI_UNIT_JUNIT_FILE) {
+    const elapsedSeconds = Math.max(0, (Date.now() - started) / 1000)
+    const junitPath = resolve(env.CI_UNIT_JUNIT_FILE)
+    mkdirSync(dirname(junitPath), { recursive: true })
+    const suiteName = `Core unit checks (${env.CI_UNIT_SHARD ?? 'all'})`
+    const failureBody = result.error?.message || (result.signal ? `Terminated by signal ${result.signal}` : `Exited with code ${result.status}`)
+    writeFileSync(junitPath, renderJunitXml([{
+      name: shardLabel,
+      tests: 1,
+      failures: ok ? 0 : 1,
+      errors: 0,
+      skipped: 0,
+      timeSeconds: elapsedSeconds,
+      testcases: [{
+        name: `${shardLabel}: ${names.join(', ')}`,
+        classname: `ci-units.${kind}`,
+        timeSeconds: elapsedSeconds,
+        status: ok ? 'passed' : 'failed',
+        skipReason: '',
+        failure: ok ? null : { message: failureBody, type: 'CoreUnitShardFailure', body: failureBody },
+      }],
+    }], { name: suiteName }), 'utf8')
+  }
+  return ok ? 0 : 1
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   if (process.argv.includes('--needs-ffmpeg')) {
