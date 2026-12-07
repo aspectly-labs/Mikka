@@ -1,9 +1,10 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { pool } from '@/lib/db'
+import { db, pool } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { readRunChain, readRunChainCheckpoint, type RunChain } from '@/lib/run-chain'
+import { readThreadMetadataByRunIds, reparentAuthorizedWorkThread } from '@/lib/threads/runtime-wiring'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
@@ -42,7 +43,18 @@ export async function authorizedThread(principal: InteropPrincipal, runId: strin
   return { ownerId: run.userId, workspaceId: run.workspaceId, chain }
 }
 
-export interface ThreadSummary { runId: string; rootRunId: string; issueId: string | null; status: string; title: string | null; ownedByOwner: boolean; updatedAt: string }
+export interface ThreadSummary {
+  runId: string
+  rootRunId: string
+  issueId: string | null
+  status: string
+  title: string | null
+  ownedByOwner: boolean
+  updatedAt: string
+  threadId?: string
+  botId?: string | null
+  environmentId?: string | null
+}
 
 /** Threads in the principal's tenant it may read: newest first, one row per thread (its latest run). */
 export async function listThreads(principal: InteropPrincipal, input: { issueId?: string; limit?: number } = {}): Promise<ThreadSummary[]> {
@@ -70,8 +82,20 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
          OR ($4::text IS NOT NULL AND mikka_resource_acl_allowed($5,$4,$1,'thread',root.id,'canReadContent')))
      ORDER BY latest."createdAt" DESC, root.id DESC LIMIT $6`,
     [principal.workspaceId, input.issueId ?? null, owner, subject?.id ?? null, subject?.kind ?? 'account', limit])
-  return rows.map(row => ({ runId: row.runId, rootRunId: row.rootRunId, issueId: row.issueId, status: row.status, title: row.title,
-    ownedByOwner: row.ownerId === owner, updatedAt: row.updatedAt.toISOString() }))
+  const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.map(row => row.rootRunId))
+  return rows.map(row => {
+    const meta = metadataByRun.get(row.rootRunId)
+    return {
+      runId: row.runId,
+      rootRunId: row.rootRunId,
+      issueId: row.issueId,
+      status: row.status,
+      title: meta?.title ?? row.title,
+      ownedByOwner: row.ownerId === owner,
+      updatedAt: row.updatedAt.toISOString(),
+      ...(meta ? { threadId: meta.threadId, botId: meta.botId, environmentId: meta.environmentId } : {}),
+    }
+  })
 }
 
 export interface ThreadAttemptView { runId: string; attempt: number; status: string; summary: string | null; agentText: string; messages: { text: string; createdAt: string }[] }
@@ -187,4 +211,31 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
   }
   await pool.query(`UPDATE interop_thread_sends SET result=$5 WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4`, [...receipt, JSON.stringify(result)])
   return result
+}
+
+/**
+ * Reparent a first-class work Thread to a same-Environment Bot or detach it to
+ * standalone (`targetBotId: null`) after verifying steer authorization on the thread.
+ */
+export async function reparentThread(
+  principal: InteropPrincipal,
+  input: { runId: string; targetBotId: string | null },
+): Promise<{ threadId: string; botId: string | null; environmentId: string | null }> {
+  const parsed = z.strictObject({
+    runId: z.uuid(),
+    targetBotId: z.uuid().nullable(),
+  }).safeParse(input)
+  if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
+  const { workspaceId, chain } = await authorizedThread(principal, parsed.data.runId, 'canSteer')
+  const metadataByRun = await readThreadMetadataByRunIds(db, workspaceId, [chain.rootRunId])
+  const meta = metadataByRun.get(chain.rootRunId)
+  if (!meta) throw new InteropError('interop_not_found')
+  const updated = await reparentAuthorizedWorkThread(db, {
+    threadId: meta.threadId,
+    workspaceId,
+    targetBotId: parsed.data.targetBotId,
+    currentEnvironmentId: meta.environmentId,
+    expectedEnvironmentId: meta.environmentId,
+  })
+  return { threadId: updated.id, botId: updated.botId, environmentId: updated.environmentId }
 }

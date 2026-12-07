@@ -527,7 +527,7 @@ export const agentRuns = pgTable('agent_runs', {
   id: uuid('id').primaryKey(), userId: text('userId').notNull(),
   /** Immutable thread tenant, retained if a Bot/provenance link is removed. */
   workspaceId: uuid('workspaceId'),
-  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'cascade' }),
+  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'set null' }),
   agentId: uuid('agentId').notNull().references(() => agents.id, { onDelete: 'cascade' }),
   /** The bot that started this thread, the Coordinator included; null for an MCP client's run. */
   botId: uuid('botId').references(() => bots.id, { onDelete: 'set null' }),
