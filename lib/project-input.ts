@@ -4,7 +4,7 @@ import { WORKSPACE_NAME } from './workspace-defaults'
 export const DEFAULT_PROJECT_PROPERTIES = { color: 'green' as const, members: [] as string[], labels: [] as string[], dependencyIds: [] as string[], milestones: [] as { id: string; name: string; targetDate: string; completed: boolean }[] }
 const date = z.union([z.literal(''), z.iso.date()])
 const userId = z.string().trim().min(1).max(255)
-export const projectProperties = z.object({
+const projectProperties = z.object({
   color: z.enum(['green', 'purple', 'yellow', 'gray']),
   health: z.enum(['none', 'onTrack', 'atRisk', 'offTrack']).optional(),
   members: z.array(userId),
@@ -15,7 +15,7 @@ export const projectProperties = z.object({
   for (const key of ['members', 'labels', 'dependencyIds'] as const) if (new Set(value[key]).size !== value[key].length) context.addIssue({ code: 'custom', message: 'validationProjectDuplicate', path: [key] })
   if (new Set(value.milestones.map(item => item.id)).size !== value.milestones.length) context.addIssue({ code: 'custom', message: 'validationProjectMilestoneDuplicate', path: ['milestones'] })
 })
-export const projectFields = z.object({
+const projectFields = z.object({
   name: z.string().trim().min(1, 'validationProjectNameRequired').max(200),
   summary: z.string().trim().max(500), description: z.string().max(50000),
   status: z.enum(['backlog', 'planned', 'started', 'paused', 'completed', 'canceled']),
@@ -31,12 +31,6 @@ export const projectVisibilityDefault = z.strictObject({
 })
 export type ProjectVisibilityDefault = z.infer<typeof projectVisibilityDefault>
 
-export const personalProjectSelection = z.object({
-  organizationId: z.uuid().nullable(),
-  projectId: z.uuid().nullable(),
-  revision: z.number().int().nonnegative(),
-  projects: z.array(z.object({ id: z.uuid(), name: z.string() })),
-})
 export const changePersonalProject = z.strictObject({
   readerId: z.string().min(1).max(255), organizationId: z.uuid(), projectId: z.uuid().nullable(),
   expectedRevision: z.number().int().nonnegative(),
