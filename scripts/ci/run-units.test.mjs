@@ -95,6 +95,26 @@ test('core unit sharding is disjoint, exhaustive, weight-balanced, and gates FFm
   }
 })
 
+test('CI_UNIT_JUNIT_FILE emits valid JUnit XML for passing, failing, and empty shards', async t => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'mikka-unit-junit-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const passPath = join(dir, 'pass.xml')
+  assert.equal(main('core', { CI_UNITS: '["ci-core-7"]', CI_UNIT_SHARD: '1/3', CI_UNIT_JUNIT_FILE: passPath }, () => ({ status: 0 })), 0)
+  assert.match(readFileSync(passPath, 'utf8'), /<testsuites name="Core unit checks \(1\/3\)" tests="1" failures="0"/)
+
+  const failPath = join(dir, 'fail.xml')
+  assert.equal(main('core', { CI_UNITS: '["ci-core-7"]', CI_UNIT_SHARD: '1/3', CI_UNIT_JUNIT_FILE: failPath }, () => ({ status: 2 })), 1)
+  assert.match(readFileSync(failPath, 'utf8'), /<failure message="Exited with code 2"/)
+
+  const emptyPath = join(dir, 'empty.xml')
+  assert.equal(main('core', { CI_UNITS: '["ci-core-7"]', CI_UNIT_SHARD: '2/3', CI_UNIT_JUNIT_FILE: emptyPath }, () => ({ status: 0 })), 0)
+  assert.match(readFileSync(emptyPath, 'utf8'), /<testsuites name="Core unit checks \(2\/3\)" tests="0" failures="0"/)
+})
+
 test('isolatedEnv strips inherited CI shard variables so unit tests stay deterministic on non-1/N shards', () => {
   const shardedParent = { ...process.env, CI_UNIT_SHARD: '3/3', CI_CORE_SHARD_INDEX: '3', CI_CORE_SHARD_TOTAL: '3' }
   const clean = isolatedEnv(shardedParent, { CI_UNITS: '["ci-core-6"]', FORCE_COLOR: 'true' })
