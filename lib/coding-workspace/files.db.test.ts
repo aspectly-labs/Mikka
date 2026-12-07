@@ -308,9 +308,14 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       // policy; the frozen machine and current membership still authorize it.
       assert.equal((await resolve(f)).identity.workspaceId, workspaceId)
       await pool.query('DELETE FROM coding_workspace_requests WHERE id=$1', [command.id])
-      // Hard deletion cascades the Run too; an old id never resolves to a
-      // historical checkpoint presented as a live checkout.
+      // Under ADR 2026-12-06-1325 (Thread-first), hard-deleting an optional
+      // Task detaches agent_runs."issueId" (ON DELETE SET NULL) and preserves
+      // the Run with its frozen workspace authority; hard-deleting the Run
+      // itself still rejects so an old id never resolves as a live checkout.
       await pool.query('DELETE FROM issues WHERE id=$1', [issueId])
+      assert.equal((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [f.runId])).rows[0]?.issueId, null)
+      assert.equal((await resolve(f)).identity.workspaceId, workspaceId)
+      await pool.query('DELETE FROM agent_runs WHERE id=$1', [f.runId])
       await assert.rejects(() => resolve(f), errorCode('workspace_not_found'))
     })
 

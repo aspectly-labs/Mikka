@@ -1,4 +1,3 @@
-import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
@@ -10,9 +9,9 @@ import {
   type ThreadKind,
 } from './invariants'
 
-type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'insert' | 'update'>
+export type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'insert' | 'update'>
 
-type ThreadRecord = typeof threads.$inferSelect
+export type ThreadRecord = typeof threads.$inferSelect
 
 async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBindingTarget | null> {
   const [row] = await db
