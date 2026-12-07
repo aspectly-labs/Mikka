@@ -24,14 +24,14 @@ export interface SettledUsageReceipt {
   readonly settledAt: Date
 }
 
-export type StripeMeterSettlementStatus =
+type StripeMeterSettlementStatus =
   | 'emitted'
   | 'skipped_not_configured'
   | 'skipped_non_billable'
   | 'skipped_no_customer'
   | 'failed_isolated'
 
-export interface StripeMeterSettlementResult {
+interface StripeMeterSettlementResult {
   readonly status: StripeMeterSettlementStatus
   readonly usageId: string
   readonly identifier?: string
@@ -182,7 +182,7 @@ export function createStripeMeterSettler(deps: StripeMeterSettlerDeps): StripeMe
 }
 
 /** Read-only lookup of a workspace's bound Stripe customer ID without mutating Stripe. */
-export async function lookupWorkspaceStripeCustomerId(
+async function lookupWorkspaceStripeCustomerId(
   pool: Pick<Pool, 'query'>,
   workspaceId: string,
 ): Promise<string | null> {
