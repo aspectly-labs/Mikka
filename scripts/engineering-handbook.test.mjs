@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { validateCompatLifecycleLedger } from './compat-lifecycle-ledger.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const HANDBOOK_PATH = 'docs/engineering/HANDBOOK.md'
@@ -448,4 +449,122 @@ test('auditEngineeringHandbook rejects missing ADR Status headers, broken supers
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('R4 compatibility-shim lifecycle ledger passes on repository and rejects invalid/missing fields', () => {
+  const live = validateCompatLifecycleLedger(REPO_ROOT)
+  assert.deepEqual(live.errors, [], `compat-lifecycle-ledger.json errors:\n${live.errors.join('\n')}`)
+  assert.ok(live.count >= 1, 'compat-lifecycle-ledger.json must track active transitional shims')
+
+  const dir = mkdtempSync(join(tmpdir(), 'mikka-compat-ledger-'))
+  try {
+    mkdirSync(join(dir, 'lib'), { recursive: true })
+    writeFileSync(join(dir, 'lib/shim.ts'), 'export const shim = true\n')
+    writeFileSync(
+      join(dir, 'ledger.json'),
+      JSON.stringify({
+        version: 1,
+        shims: [
+          {
+            id: 'Bad_ID',
+            path: 'lib/missing.ts',
+            owner: '',
+            reason: 'x',
+            retireCondition: '',
+            verifyDeleteBy: '2026-02-30',
+            canonicalReplacement: '',
+          },
+          {
+            id: 'dup-id',
+            path: 'lib/shim.ts',
+            owner: '#4066',
+            reason: 'Valid reason for first entry',
+            retireCondition: 'All callers migrated',
+            verifyDeleteBy: '2027-03-01',
+            canonicalReplacement: 'Canonical module',
+          },
+          {
+            id: 'dup-id',
+            path: 'lib/shim.ts',
+            owner: '#4066',
+            reason: 'Duplicate entry',
+            retireCondition: 'All callers migrated',
+            verifyDeleteBy: '2027-03-01',
+            canonicalReplacement: 'Canonical module',
+          },
+        ],
+      }),
+    )
+    const bad = validateCompatLifecycleLedger(dir, 'ledger.json')
+    assert.ok(bad.errors.some(e => e.includes('"id" must be a non-empty kebab-case string')))
+    assert.ok(bad.errors.some(e => e.includes('does not exist on disk')))
+    assert.ok(bad.errors.some(e => e.includes('"owner" must be a non-empty string')))
+    assert.ok(bad.errors.some(e => e.includes('"retireCondition" must be a non-empty string')))
+    assert.ok(bad.errors.some(e => e.includes('"verifyDeleteBy" must be a valid YYYY-MM-DD ISO date')))
+    assert.ok(bad.errors.some(e => e.includes('duplicate shim id "dup-id"')))
+    assert.ok(bad.errors.some(e => e.includes('duplicate shim path "lib/shim.ts"')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Architecture evolution policy (R1–R8), graded compatibility matrix, and 6-question exit plan stay intact', () => {
+  const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
+  const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
+  const prTemplate = readFileSync(resolve(REPO_ROOT, '.github/pull_request_template.md'), 'utf8')
+
+  assert.match(handbook, /^### Architecture evolution policy \(R1–R8\)$/m)
+  for (const rule of ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8']) {
+    assert.match(handbook, new RegExp(`\\*\\*${rule}\\b`), `HANDBOOK.md must define ${rule}`)
+  }
+  assert.match(handbook, /^#### Graded compatibility matrix$/m)
+  for (const tier of [
+    'Unreleased features & internal experiments',
+    'Internal modules & private helpers',
+    'Database schemas (`drizzle/`)',
+    'Web frontend',
+    'Installed clients (Desktop, CLI, Daemon; iOS paused)',
+    'Public APIs & versioned RPC contracts',
+    'User data & exports',
+    'Audit logs & billing / credit ledgers',
+  ]) {
+    assert.ok(handbook.includes(tier), `HANDBOOK.md graded compatibility matrix must cover ${tier}`)
+  }
+  assert.match(handbook, /^#### Replacement exit-plan checklist \(6 questions\)$/m)
+  for (const n of ['1.', '2.', '3.', '4.', '5.', '6.']) {
+    assert.ok(handbook.includes(`\n${n} **`), `HANDBOOK.md exit-plan checklist must include question ${n}`)
+  }
+
+  assert.ok(
+    agents.includes('docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8'),
+    'AGENTS.md must link to HANDBOOK.md#architecture-evolution-policy-r1r8',
+  )
+  for (const highlight of ['**R4**', '**R6**', '**R7**', '**R8**']) {
+    assert.ok(agents.includes(highlight), `AGENTS.md invariant must highlight ${highlight}`)
+  }
+
+  assert.ok(
+    prTemplate.includes('docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8'),
+    '.github/pull_request_template.md must reference HANDBOOK.md#architecture-evolution-policy-r1r8',
+  )
+})
+
+test('PR sizing, WIP limit (<= 10 Ready PRs), and CI auto-cancel discipline stay documented and wired', () => {
+  const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
+  const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
+  const prTemplate = readFileSync(resolve(REPO_ROOT, '.github/pull_request_template.md'), 'utf8')
+
+  assert.match(handbook, /^### PR sizing, WIP limit, and CI auto-cancel discipline$/m)
+  assert.ok(handbook.includes('200–600'), 'HANDBOOK.md must specify the 200–600 line vertical-slice sweet spot')
+  assert.ok(handbook.includes('<= 10'), 'HANDBOOK.md must specify the <= 10 concurrent Ready PR WIP ceiling')
+  assert.ok(handbook.includes('.github/workflows/cancel-on-pr-close.yml'), 'HANDBOOK.md must reference cancel-on-pr-close.yml')
+  assert.ok(handbook.includes('scripts/ci/pr-size-policy.mjs'), 'HANDBOOK.md must reference pr-size-policy.mjs')
+  assert.ok(
+    agents.includes('docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline'),
+    'AGENTS.md must link to HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline',
+  )
+  assert.ok(
+    prTemplate.includes('docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline'),
+    '.github/pull_request_template.md must reference HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline',
+  )
 })

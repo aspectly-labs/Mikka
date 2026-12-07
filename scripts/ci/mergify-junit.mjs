@@ -193,7 +193,7 @@ export function parseTapToSuite(tapText, { suiteName = 'node-test', classname = 
   }
 }
 
-export function renderTestSuiteXml(suite) {
+function renderTestSuiteXml(suite) {
   const attrs = [
     `name="${escapeXml(suite.name)}"`,
     `tests="${suite.tests}"`,
@@ -414,7 +414,7 @@ function writeUtf8(filePath, content) {
   }
 }
 
-export function runCli(argv) {
+function runCli(argv) {
   const [command, ...rest] = argv
   const options = {
     suite: 'node-test',

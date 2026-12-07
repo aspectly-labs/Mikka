@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { windowProof, readWindow, productionWindowGuard, selectAcceptance, previousCaseProof, CASE_STEPS, executionProof, submitProof, linuxProof,
   negativeProof, positiveProof, repositoryPositiveProof, publicationProof, activityProof, mediaPath, readActivityEvidence, retainedEvidenceProof,
   fixture, initialRequest, ownCreditShare, repositorySnapshot, HANDOFF_REPOSITORY, visualCommand, nativeVisualProof, safeFailure } from './factory-visual-evidence.mjs'
-import { processCaptureVideo } from '../../packages/daemon/src/agents/capture-video.mjs'
+import { processCaptureVideo } from '@mikka/daemon/capture-video'
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const source = 'a'.repeat(40), head = 'b'.repeat(40), digest = 'c'.repeat(64)
