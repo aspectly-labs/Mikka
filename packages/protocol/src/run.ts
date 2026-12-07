@@ -10,6 +10,64 @@ import { z } from "zod"
 import { profileSkillRunReportSchema } from "./skill"
 import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
+import { isClaudeGoalControl } from "./slash-commands"
+
+export type ThreadGoalDefinition = {
+  harness?: string
+  followUpControl?: { kind: string; name?: string }
+  codexGoal?: unknown
+}
+
+export function hasNativeThreadGoal(definition: ThreadGoalDefinition | null | undefined) {
+  return Boolean(definition?.codexGoal || isClaudeGoalControl(definition?.harness, definition?.followUpControl))
+}
+
+export const goalObjectiveSchema = z.string().trim().min(1).max(10_000)
+
+export const codexGoalSchema = z.strictObject({
+  id: z.uuid(),
+  objective: goalObjectiveSchema,
+  tokenBudget: z.number().int().min(1).nullable(),
+})
+export type CodexGoal = z.infer<typeof codexGoalSchema>
+export const codexGoalRequestSchema = codexGoalSchema.pick({ tokenBudget: true })
+export const codexGoalIntentSchema = codexGoalSchema.extend({ resume: z.literal(true).optional() })
+export type CodexGoalIntent = z.infer<typeof codexGoalIntentSchema>
+
+export const botGoalControlSchema = z.strictObject({
+  kind: z.enum(['pause', 'resume', 'clear']),
+  goalId: z.uuid(),
+  operationId: z.uuid(),
+  generation: z.number().int().positive(),
+})
+export const botGoalReadSchema = z.strictObject({
+  goal: z.strictObject({
+    id: z.uuid(),
+    objective: goalObjectiveSchema,
+    generation: z.number().int().positive(),
+    status: z.enum(['starting', 'active', 'pausing', 'paused', 'blocked', 'complete']),
+  }).nullable(),
+  sessionId: z.string().min(1).nullable(),
+  retryControl: botGoalControlSchema.extend({ kind: z.enum(['pause', 'resume']) }).optional(),
+})
+export type BotGoalRead = z.infer<typeof botGoalReadSchema>
+
+const codexGoalUsage = z.strictObject({
+  tokensUsed: z.number().int().nonnegative(),
+  timeUsedSeconds: z.number().int().nonnegative(),
+})
+export const codexGoalExecutionSchema = codexGoalSchema.extend({ priorUsage: codexGoalUsage.optional() })
+export type CodexGoalExecution = z.infer<typeof codexGoalExecutionSchema>
+
+/** A retry cannot inherit the authority to activate a Goal from another run. */
+export const codexGoalBindingSchema = codexGoalExecutionSchema.extend({ runId: z.string().min(1).max(64) })
+export type CodexGoalBinding = z.infer<typeof codexGoalBindingSchema>
+export const codexGoalProgressSchema = codexGoalUsage.extend({
+  goalId: z.uuid(),
+  sessionId: z.string().min(1).max(500),
+  status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
+})
+export type CodexGoalProgress = z.infer<typeof codexGoalProgressSchema>
 
 /** What an agent's question is about. There is no `permission` kind: agents
  * never ask a human for permission (ADR 2026-11-27-1615). */
@@ -40,6 +98,9 @@ import { planHandoff } from "./plan"
 /** Why a run stopped. Must match `agent_run.stop_reason` in packages/db. */
 export const RUN_STOP_REASONS = [
   "submitted",
+  "goal_finished",
+  "goal_stopped",
+  "plan_finished",
   "turn_ended",
   "asked_human",
   "blocked",
@@ -190,6 +251,8 @@ export const runSafePoint = z.object({
 export const runVisualEvidence = z.array(z.object({ captureId: z.uuid(), publicSafe: z.literal(true) }).strict()).max(40)
 
 export const runReport = z.object({
+  /** Receipt of the live PR subscription for work handed in while awaiting CI. */
+  awaitingCi: z.uuid().optional(),
   repositorySelection: runRepositorySelection.optional(),
   /** Worktree base journaled before the adapter started; never agent-supplied. */
   sourceCommit: z.string().regex(/^[a-f0-9]{40}$/).optional(),

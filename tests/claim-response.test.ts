@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, type RunCheckpoint } from '@mikka/protocol/device'
+import { REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, INITIAL_REPOSITORY_HEADER, ENVIRONMENT_REPOSITORIES_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, RECOVERY_WORKTREE_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, runAssignmentSchema, type RunCheckpoint } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { SKILL_ARTIFACT_HEADER } from '@mikka/protocol/skill'
@@ -36,7 +36,7 @@ function fixture() {
     workspace: { id: workspaceId, kind: 'team', ownerId: 'owner' },
     run: { id:'run',userId:'member',workspaceId,issueId:'issue',agentId:'agent',deviceId:'device',deviceRepoId:'repo',botId:null,attempt:1,baseBranch:null as string|null,status:'queued',prompt:'private claim instructions',kind:'implement',retryOf:null as string|null,stopReason:null as string|null,stopRequestedAt:null as Date|null,leaseExpiresAt:null as Date|null },
     issue: {id:'issue',userId:'owner',workspaceId,ownershipState:'bound',scope:'workspace',linearSyncPolicy:'explicit',linearSyncBlocked:false,content:{type:'doc'}},
-    device: {id:'device',ownerId:'member',enabled:true,sessionOpenedAt:new Date() as Date|null,sessionClosedAt:null as Date|null,kind:'local',protocolVersion:DAEMON_PROTOCOL_VERSION,harnesses:[{harness:'codex',installed:true,toolApproval:true}]},
+    device: {id:'device',ownerId:'member',enabled:true,sessionOpenedAt:new Date() as Date|null,sessionClosedAt:null as Date|null,kind:'local',protocolVersion:DAEMON_PROTOCOL_VERSION,harnesses:[{harness:'codex',installed:true,toolApproval:true}] as {harness:string;installed:boolean;toolApproval:boolean;claudeGoal?:true}[]},
     agent: {id:'agent',userId:'member',deviceId:'device',harness:'codex'},
     repo: {id:'repo',userId:'member',deviceId:'device',baseBranch:'main',repoPath:repository.key,remoteUrl:repository.remoteUrl},
     // The CLI layer as resolveTrustedRunPolicy builds it: an unset git_push does not restrict the App grant.
@@ -45,7 +45,7 @@ function fixture() {
     publication: {pushBranch:'synthetic-claim-branch',policy:defaultRunPolicy()},
     checkpoint: null as RunCheckpoint | null,
     strictRecovery: false,
-    lost: undefined as {deviceId:string;sessionId:string;agentId:string;baseBranch?:string|null;agentDefinition?:{harness?:'codex'|'claude_code'}|null}|undefined,
+    lost: undefined as {deviceId:string;sessionId:string;agentId:string;baseBranch?:string|null;agentDefinition?:{harness?:'codex'|'claude_code';model?:string;apiKey?:{keyId:string;model:string};followUpControl?:{kind:'slash';name:string;args?:string}}|null}|undefined,
     historicalReplyVersion:false,
     preparation:[] as string[],
     modelAdmissionCalls:[] as {scope:{workspaceId:string;ownerId:string};model:string}[],
@@ -55,6 +55,9 @@ function fixture() {
     issueAccessError: undefined as Error | undefined,
     credentialCapability: false,
     modelCredentialCapability: false,
+    goalCapability: false,
+    goalResumeCapability: false,
+    claudeGoalCapability: false,
     customBranchCapability: false,
     subscriptionGatewayCapability: true,
     withoutSubscriptionCredentialCapability: false,
@@ -113,6 +116,9 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = ['skill-pr
     [SKILL_ARTIFACT_HEADER]: '1',
     [ENVIRONMENT_REPOSITORIES_HEADER]: '1',
     ...(probe.customBranchCapability && { [CUSTOM_TASK_BRANCH_HEADER]: '1' }),
+    ...(probe.goalCapability && { [CODEX_GOAL_HEADER]: '1' }),
+    ...(probe.goalResumeCapability && { [CODEX_GOAL_RESUME_HEADER]: '1' }),
+    ...(probe.claudeGoalCapability && { [CLAUDE_GOAL_HEADER]: '1' }),
     ...(probe.strictRecovery && { [RECOVERY_WORKTREE_HEADER]: '1' }),
     ...(probe.policyCapability && { [POLICY_SNAPSHOT_HEADER]: probe.policyCapability }),
     ...((probe.credentialCapability || (subscription && !probe.withoutSubscriptionCredentialCapability)) && { [RUN_CREDENTIALS_HEADER]: '1' }),
@@ -185,6 +191,124 @@ test('a claim leases the run for its device session, not for a heartbeat interva
   assert.equal(response.status, 200)
   const lease = new Date(probe.run.leaseExpiresAt as unknown as string).getTime()
   assert.ok(lease >= started + SESSION_LEASE_MS && lease <= Date.now() + SESSION_LEASE_MS, 'the lease is the session lease bound; a disconnect ends it')
+})
+
+test('a claim hands the Codex Goal only to a capable daemon and only on its admitted run', async () => {
+  const goal = {
+    id: '53100000-0000-4000-8000-000000000008', runId: 'run', objective: 'Verify the fixture', tokenBudget: 1_000,
+  }
+  const admitted = fixture()
+  admitted.goalCapability = true
+  Object.assign(admitted.run, { agentDefinition: { harness: 'codex', codexGoal: goal } })
+  const response = await claim(admitted)
+  assert.equal(response.status, 200)
+  const assignment = await response.json()
+  assert.deepEqual(runAssignmentSchema.parse(assignment).codexGoal, goal)
+  assert.equal(runAssignmentSchema.safeParse({ ...assignment, runId: 'different-run' }).success, false)
+  assert.equal(runAssignmentSchema.safeParse({ ...assignment, harness: 'claude_code' }).success, false)
+
+  const older = fixture()
+  Object.assign(older.run, { agentDefinition: { harness: 'codex', codexGoal: goal } })
+  const before = claimHistory(older)
+  const upgrade = await claim(older, [], false)
+  assert.equal(upgrade.status, 409)
+  assert.equal((await upgrade.json()).code, 'daemonUpgradeRequired')
+  assert.deepEqual(claimHistory(older), before)
+
+  const copied = fixture()
+  copied.goalCapability = true
+  Object.assign(copied.run, { agentDefinition: { harness: 'codex', codexGoal: { ...goal, runId: 'earlier-run' } } })
+  const refusal = await claim(copied, [], false)
+  assert.equal(refusal.status, 409)
+  assert.equal((await refusal.json()).code, 'runInvalid')
+})
+
+test('a Goal continuation requires its original native session across device and Environment changes', async () => {
+  for (const relocation of ['none', 'device', 'environment'] as const) {
+    const probe = fixture()
+    probe.goalCapability = true
+    const goal = { id: '53100000-0000-4000-8000-000000000008', runId: 'run', objective: 'Verify the fixture', tokenBudget: 1_000 }
+    const environment = relocation === 'environment' ? selectEnvironment(probe).snapshot : undefined
+    if (environment) {
+      probe.environmentCapability = '1'
+      environment.environment = { ...environment.environment!, harness: 'codex' }
+      probe.device.harnesses = [{ harness: 'codex', installed: true, toolApproval: true }]
+    }
+    Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { harness: 'codex', codexGoal: goal, projectExecution: environment } })
+    probe.lost = { deviceId: relocation === 'device' ? 'old-device' : 'device', sessionId: 'native-original',
+      agentId: 'agent', baseBranch: probe.run.baseBranch, agentDefinition: { harness: 'codex' } }
+    const before = claimHistory(probe)
+    const response = relocation === 'none' ? await claim(probe) : await claim(probe, [])
+    if (relocation === 'none') {
+      assert.equal(response.status, 200)
+      assert.equal((await response.json()).resumeSessionId, 'native-original')
+      assert.equal((probe.run as typeof probe.run & { sessionId?: string }).sessionId, 'native-original')
+    } else {
+      assert.equal(response.status, 409)
+      assert.equal((await response.json()).code, 'runInvalid')
+      assert.deepEqual(claimHistory(probe), before)
+    }
+  }
+})
+
+test('Claude Goal claims only against its original device and frozen session', async () => {
+  const control = { kind: 'slash', name: 'goal', args: 'Verify the fixture' } as const
+  for (const scenario of ['continue', 'old-report', 'old-client', 'changed-base', 'changed-key', 'changed-model', 'moved', 'lost-control'] as const) {
+    const probe = fixture()
+    probe.claudeGoalCapability = scenario !== 'old-client'
+    probe.device.harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true,
+      ...(scenario !== 'old-report' ? { claudeGoal: true } : {}) }]
+    probe.agent.harness = 'claude_code'
+    Object.assign(probe.run, { continuesRunId: 'parent',
+      agentDefinition: { harness: 'claude_code', pinnedDeviceId: 'device', model: 'fixture-model',
+        ...(scenario === 'changed-key' ? { apiKey: { keyId: 'new-key', model: 'fixture-model' } } : {}),
+        ...(scenario !== 'lost-control' ? { followUpControl: control } : {}) } })
+    probe.lost = {
+      deviceId: scenario === 'moved' ? 'old-device' : 'device', sessionId: 'claude-native-original',
+      agentId: 'agent', baseBranch: scenario === 'changed-base' ? 'older-base' : probe.run.baseBranch,
+      agentDefinition: { harness: 'claude_code', model: scenario === 'changed-model' ? 'old-model' : 'fixture-model',
+        ...(scenario === 'changed-key' ? { apiKey: { keyId: 'original-key', model: 'fixture-model' } } : {}),
+        ...(scenario === 'lost-control' ? { followUpControl: control } : {}) },
+    }
+    if (scenario === 'lost-control') probe.run.retryOf = 'parent'
+    const upgrade = scenario === 'old-client' || scenario === 'old-report'
+    const response = scenario === 'continue' ? await claim(probe) : await claim(probe, upgrade ? ['daemon-upgrade'] : scenario === 'lost-control' ? ['question-retry'] : [], !upgrade)
+    const payload = await response.json()
+    if (scenario === 'continue') {
+      assert.equal(response.status, 200)
+      const assignment = runAssignmentSchema.parse(payload)
+      assert.equal(assignment.resumeSessionId, 'claude-native-original')
+      assert.equal(assignment.continuesRunId, 'parent')
+      assert.deepEqual(assignment.followUpControl, control)
+    } else {
+      assert.equal(response.status, 409, scenario)
+      assert.equal(payload.code, upgrade ? 'daemonUpgradeRequired' : 'runInvalid', scenario)
+      assert.equal(payload.prompt, undefined, scenario)
+      assert.equal(probe.run.status, 'failed', scenario)
+    }
+  }
+})
+
+test('an earlier Goal-capable daemon cannot claim a Goal with prior usage', async () => {
+  const probe = fixture()
+  probe.goalCapability = true
+  const goal = { id: '53100000-0000-4000-8000-000000000008', runId: 'run', objective: 'Verify the fixture', tokenBudget: 1_000,
+    priorUsage: { tokensUsed: 400, timeUsedSeconds: 10 } }
+  Object.assign(probe.run, { continuesRunId: 'parent', agentDefinition: { harness: 'codex', codexGoal: goal } })
+  probe.lost = { deviceId: 'device', sessionId: 'native-original', agentId: 'agent', baseBranch: probe.run.baseBranch,
+    agentDefinition: { harness: 'codex' } }
+  const before = claimHistory(probe)
+  const refused = await claim(probe, [], false)
+  assert.equal(refused.status, 409)
+  assert.equal((await refused.json()).code, 'daemonUpgradeRequired')
+  assert.deepEqual(claimHistory(probe), before)
+
+  probe.goalResumeCapability = true
+  const admitted = await claim(probe)
+  assert.equal(admitted.status, 200)
+  const assignment = runAssignmentSchema.parse(await admitted.json())
+  assert.equal(assignment.resumeSessionId, 'native-original')
+  assert.deepEqual(assignment.codexGoal, goal)
 })
 
 test('resource refusal leaves the queued run and history unchanged without reading secrets or claiming', async () => {

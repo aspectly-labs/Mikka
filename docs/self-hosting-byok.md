@@ -27,6 +27,8 @@ S3 配置优先于 R2。配置其中一部分却缺少必要字段时会拒绝�
 
 原有 `R2_ACCOUNT_ID`（或 `CLOUDFLARE_ACCOUNT_ID`）、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_ARTIFACTS_BUCKET` 保持有效。R2 的默认 bucket 是 `mikka-artifacts`。
 
+浏览器直传 R2 聊天附件前，为 bucket 配置 CORS，允许应用的 Origin 发出 `PUT` 请求并发送 `Content-Type`。仅对 `chat-uploads/` 前缀配置一天后的对象过期规则，以回收签名过期时仍在传输的暂存对象。附件发布后使用独立的 `chat-files/` 前缀。私有 S3 端点继续通过应用接收分片，保留原有 25 MiB 上限。
+
 社区版未配置 bucket 时，即使 `NODE_ENV=production`，文件仍存储在自己的 PostgreSQL 中。云版的生产部署仍要求对象存储。数据库备份需包含内联文件；使用 bucket 时需同时备份 bucket。
 
 ## 密码箱

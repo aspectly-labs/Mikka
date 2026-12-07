@@ -319,7 +319,7 @@ function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown
    }
    // The person's own keys and the workspace's own keys, in one read (decision 2026-11-27-1740).
    const keyColumns='id,"ownerId","workspaceId"::text AS "workspaceId",provider,name,"baseUrl",protocol,last4,models,"modelsError","responsesApi",features'
-   if(sql===`SELECT ${keyColumns},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",to_jsonb(model_api_keys)->'daybreak' AS daybreak FROM model_api_keys WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid) ORDER BY ("ownerId" IS NULL),"createdAt",id`){
+   if(sql===`SELECT ${keyColumns},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",to_jsonb(model_api_keys)->'daybreak' AS daybreak,to_jsonb(model_api_keys)->'customHeaders' AS "customHeaders" FROM model_api_keys WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid) ORDER BY ("ownerId" IS NULL),"createdAt",id`){
     assert.equal(args[0],owner);return fixtureRows([])
    }
    const identity=identityFixtureQuery(sql,args);if(identity)return identity

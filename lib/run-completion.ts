@@ -16,6 +16,7 @@ import { runFinishedEvent } from '@/lib/coordinator-events'
 import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged, threadChanged } from './live/panels'
 import { issueRelationsChanged } from './live/issue-detail'
+import { hasGoalCompletionReceipt } from './thread-goal-completion'
 
 const LIVE_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
 type Issue = typeof issues.$inferSelect
@@ -49,7 +50,7 @@ export async function completeRunForDevice(userId: string, hint: { id: string; i
     try {
       const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
         .innerJoin(devices, eq(devices.id, agentRuns.deviceId))
-        .where(and(eq(agentRuns.id, hint.id), eq(agentRuns.userId, userId), eq(devices.ownerId, userId))).limit(1)
+        .where(and(eq(agentRuns.id, hint.id), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt))).limit(1)
       if (!stored?.workspaceId) return null
       return await withRunWorkspace(userId, stored.workspaceId, () => completeRunTransaction(userId, hint, input, stored.workspaceId!))
     }
@@ -68,15 +69,16 @@ async function completeRunTransaction(userId: string, hint: { id: string; issueI
       const [issue] = hint.issueId ? await tx.select().from(issues).where(eq(issues.id, hint.issueId)).for('update') : []
       const [run] = await tx.select({ run: agentRuns }).from(agentRuns)
         .innerJoin(devices, eq(devices.id, agentRuns.deviceId))
-        .where(and(eq(agentRuns.id, hint.id), eq(agentRuns.userId, userId), eq(devices.ownerId, userId))).for('update', { of: agentRuns })
+        .where(and(eq(agentRuns.id, hint.id), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt))).for('update', { of: agentRuns })
       if (!run || run.run.workspaceId !== workspaceId || run.run.issueId !== hint.issueId || !(LIVE_STATUSES as readonly string[]).includes(run.run.status)) return null
       if (run.run.issueId && (!issue || !await mayCompleteIssue(issue, run.run.userId, workspaceId))) return null
       const { stopReason, report } = input
+      if (!await hasGoalCompletionReceipt(tx, run.run, stopReason)) return null
       let status: RunStatus = runStateForStop(stopReason)
       if (stopReason === 'submitted' && report?.verify.status !== 'passed' && run.run.kind !== 'plan') status = report?.verify.status === 'failed' ? 'failed' : 'stopped'
       const [ended] = await tx.update(agentRuns).set({ status, pauseReason: null, resumeStatus: null, stopReason, report: report ?? null,
         failureDetails: completionFailureDetails(input, hint.id, { status, stopRequested: Boolean(run.run.stopRequestedAt), sensitiveText: [run.run.prompt, run.run.agentDefinition?.instructions ?? ''] }), finishedAt: new Date(), updatedAt: new Date() })
-        .where(and(eq(agentRuns.id, hint.id), inArray(agentRuns.status, [...LIVE_STATUSES]))).returning({ id: agentRuns.id })
+        .where(and(eq(agentRuns.id, hint.id), inArray(agentRuns.status, [...LIVE_STATUSES]), isNull(agentRuns.deletedAt))).returning({ id: agentRuns.id })
       if (!ended) return null
       // Its real content is known now: the first run's end names the conversation again while its title is a generated one.
       scheduleThreadTitle(tx, ended.id, run.run.userId, 'first_run_ended')

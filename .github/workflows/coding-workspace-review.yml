@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
 jobs:
   data-plane:
     runs-on: ubuntu-latest
@@ -44,12 +46,38 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - name: Name the netfilter native dependency package cache
+        id: native-debs-key
+        run: echo "key=native-debs-v2-$ImageOS-$ImageVersion-${{ runner.arch }}-iproute2-nftables" >> "$GITHUB_OUTPUT"
+      - name: Restore netfilter native dependency packages
+        id: native-debs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/native-debs
+          key: ${{ steps.native-debs-key.outputs.key }}
       - name: Install namespace and netfilter tools
+        timeout-minutes: 5
         run: |
+          packages=(iproute2 nftables)
+          if command -v ip nft > /dev/null \
+            || (compgen -G "$HOME/native-debs/*.deb" > /dev/null && sudo -n dpkg -i "$HOME"/native-debs/*.deb && command -v ip nft > /dev/null); then
+            nft --version
+            exit 0
+          fi
           sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-          sudo -n apt-get update -qq
-          sudo -n apt-get install -y --no-install-recommends iproute2 nftables
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo -n apt-get "${apt_options[@]}" update -qq
+          sudo -n apt-get clean
+          sudo -n apt-get "${apt_options[@]}" install -y --no-install-recommends -f "${packages[@]}"
           nft --version
+          rm -rf "$HOME/native-debs" && mkdir -p "$HOME/native-debs"
+          if compgen -G "/var/cache/apt/archives/*.deb" > /dev/null; then cp /var/cache/apt/archives/*.deb "$HOME/native-debs/"; fi
+      - name: Save netfilter native dependency packages (main or merge group only)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && steps.native-debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/native-debs
+          key: ${{ steps.native-debs-key.outputs.key }}
       - name: Verify all IPv4 and IPv6 ingress cases on the real kernel
         shell: bash
         run: |

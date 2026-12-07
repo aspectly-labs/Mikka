@@ -38,11 +38,11 @@ import { DAEMON_VERSION } from "../paths"
 import { quotaStopApplies } from "./quota-exhausted"
 import { runApps, runMcp } from '../agents/run-apps'
 import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bridge'
-import { taskExecutionEnv } from '../task-env'
-import { materializeChatFiles } from '../agents/chat-files'
-import { splitChatFiles, type ChatFileDownload } from '@mikka/protocol/chat-attachments'
+import { taskExecutionEnv } from '@mikka/protocol/task-env'
+import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
+import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { fixedCheckSnapshot } from "./check"
-import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '../agents/skill-artifact'
+import { verifySkillAssignment, verifySkillResume, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
 import { runPaths } from "../agents/run-context"
 import { removeRunCredentials } from "../run-scratch"
@@ -53,6 +53,7 @@ import { runSkillMount, runExecution, runRuntime } from "@mikka/protocol/run"
 import { ProviderFailureError, providerFailureSchema, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { CodedError } from "@mikka/protocol/coded-error"
 import { runPolicyDigestInput } from "@mikka/protocol/agent-policy"
+import { isClaudeGoalControl } from "@mikka/protocol/slash-commands"
 import { createHash, randomUUID } from "node:crypto"
 import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
@@ -122,7 +123,7 @@ export interface SupervisorDeps extends PublicationDeps {
   acquireWorkspaceControl?(assignment: RunAssignment, signal: AbortSignal, onLost: () => void): Promise<WorkspaceControl>
   /** Trusted candidate launcher opt-in, shared with the official CLI collector. */
   collectCliTiming?: boolean
-  downloadChatFile?(assignment: RunAssignment, id: string, signal: AbortSignal): Promise<ChatFileDownload>
+  downloadChatFile?(assignment: RunAssignment, id: string, signal: AbortSignal): Promise<DownloadedChatFile>
   /** Existing authenticated checkpoint route, before terminal completion releases the lease. */
   saveCheckpoint?(runId: string, checkpoint: RunCheckpoint): Promise<RunCheckpointReceipt | void>
   journal: RunJournal
@@ -477,6 +478,7 @@ export class RunSupervisor {
       : [entry]
     const discardable = group.every((e) => {
       if (!isTerminalRunState(e.state)) return false
+      if (e.sessionId && isClaudeGoalControl(e.assignment.harness, e.assignment.followUpControl)) return false
       if (e.assignment.runId === cancelledRunId) return true
       if (e.waitingQuestionId) return false
       // A verified hand-in is under review; its work is published.
@@ -632,6 +634,12 @@ export class RunSupervisor {
       const outboxSeq = this.deps.outbox.lastChunkSeq(entry.assignment.runId)
       if (outboxSeq > entry.lastSeq)
         this.deps.journal.update(entry.assignment.runId, { lastSeq: outboxSeq })
+      if (entry.assignment.codexGoal) {
+        // The native activation may have run before its session ID was
+        // recorded. Only explicit Goal recovery can reconcile that window.
+        this.finish(entry.assignment.runId, 'blocked', 'The Goal stopped when the daemon restarted.')
+        continue
+      }
       let repo: DeviceRepo
       try { repo = this.deps.repository(entry.assignment) } catch {
         this.finish(entry.assignment.runId, 'error', 'Repository unavailable; dispatch a new thread with a repository URL.')
@@ -736,6 +744,12 @@ export class RunSupervisor {
     }
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
     await run.session.compact(instructions)
+  }
+
+  async pauseGoal(runId: string, goalId: string) {
+    const run = this.active.get(runId)
+    if (!run?.session?.pauseGoal || run.cancelRequested) throw new RunNotFoundError(runId)
+    await run.session.pauseGoal(goalId)
   }
 
   async cancel(runId: string): Promise<RunSummary> {
@@ -1195,6 +1209,15 @@ export class RunSupervisor {
     } })
     let entry = this.deps.journal.get(runId) as JournalEntry
     const { assignment } = entry
+    const planTask = assignment.followUpControl?.kind === 'plan' ? assignment.followUpControl.task : undefined
+    if (planTask && assignment.harness !== 'codex' && assignment.harness !== 'claude_code') {
+      throw new Error('This harness does not support Plan mode')
+    }
+    const canAskPlanQuestion = Boolean(planTask && assignment.factoryExecuteKind && (
+      this.deps.startCredential
+        ? assignment.subscriptionBinding && assignment.subscriptionContext
+        : !assignment.subscriptionBinding
+    ))
     if (this.deps.acquireWorkspaceControl) {
       const signal = AbortSignal.any([this.stopController.signal, run.abort.signal])
       run.workspaceControl = await this.deps.acquireWorkspaceControl(assignment, signal, () => {
@@ -1237,6 +1260,17 @@ export class RunSupervisor {
       this.leases.set(runId,Date.parse(verifySkillResume(assignment,current)))
     }
     const adapter = this.adapterFor(runId)
+    const goal = assignment.codexGoal
+    const control = assignment.followUpControl
+    const claudeGoal = isClaudeGoalControl(adapter.harness, control)
+    if (claudeGoal && (!assignment.resumeSessionId || !assignment.continuesRunId || !adapter.capabilities.supportsResume ||
+      entry.sessionId || assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential))) {
+      throw new Error('Original Claude session is unavailable for Goal')
+    }
+    if (goal && (entry.sessionId || goal.priorUsage && !assignment.resumeSessionId || assignment.resumeSessionId && (!assignment.continuesRunId ||
+      assignment.subscriptionBinding || (assignment.modelCredential && this.deps.startCredential)))) {
+      throw new Error('The original Codex Goal session is unavailable')
+    }
     if (
       assignment.requireSessionResume &&
       entry.questionResumeState === "starting"
@@ -1322,8 +1356,11 @@ export class RunSupervisor {
       apps: runApps(assignment.mcp),
       mcp: runMcp(assignment.mcp, traceContext),
       runId,
+      ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
+      planTask,
+      canAskPlanQuestion,
       factoryCheck: assignment.factoryCheck,
       verifyCommand: assignment.verifyCommand,
       env: taskExecutionEnv(buildChildEnv({
@@ -1358,7 +1395,8 @@ export class RunSupervisor {
       // In memory only: the adapter hands it to the run's CLI environment.
       credential: assignment.modelCredential,
     }
-    const prewarm = !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
+    const prewarm = !goal && !(planTask && assignment.harness === 'claude_code') &&
+      !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom
@@ -1418,6 +1456,8 @@ export class RunSupervisor {
       throw new Error(
         "Original question worktree is unavailable; a fresh task cannot replace it",
       )
+    if (claudeGoal && !entry.worktree && !continued)
+      throw new Error('Original Claude session is unavailable for Goal')
     if (assignment.requireWorktreeContinuation && !entry.worktree && !continued)
       throw new CheckpointRecoveryError('Original worktree is unavailable and there is no usable recovery snapshot.')
     let usedEnvironmentSnapshot = false
@@ -1568,6 +1608,11 @@ export class RunSupervisor {
           !adapter.capabilities.supportsResume || (!resuming && !continueSession) ||
           (resuming && entry.sessionId !== assignment.resumeSessionId)))
       throw new Error("factory_question_session_resume_required")
+    if (goal && assignment.resumeSessionId && !continueSession) {
+      throw new Error('The original Codex Goal session is unavailable')
+    }
+    if (claudeGoal && !continueSession)
+      throw new Error('Original Claude session is unavailable for Goal')
     if (assignment.followUpControl?.kind === "compact" && !resuming &&
         (!continueSession || preparedSession || assignment.subscriptionBinding ||
           (assignment.modelCredential && this.deps.startCredential))) {
@@ -1829,7 +1874,7 @@ function abortPromise(signal: AbortSignal): Promise<typeof ABORTED> {
  * other ended run, except a verified hand-in, is cleaned up when it left no
  * commit and no change.
  */
-const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "asked_human", "quota_exhausted", "provider_failure"]
+const KEEP_WORKTREE: readonly StopReason[] = ["turn_ended", "plan_finished", "goal_finished", "goal_stopped", "asked_human", "quota_exhausted", "provider_failure"]
 
 /** Only an adapter's explicit wrapper is trusted, including hosted startup wrappers. */
 function startupProviderFailure(error: unknown): ProviderFailure | undefined {

@@ -120,9 +120,72 @@ function mailbox(c) {
   return c.has('submit') ? null : reply('Mailbox handling completed from actual inbox and ACK receipts.')
 }
 
+function botPlan(c) {
+  const start = c.prompt.findLastIndex(message => message.role === 'user' && /Bot plan acceptance [a-f0-9-]+:\w+/.test(textOf(message)))
+  if (start < 0) return null
+  const [, marker, scenario] = /Bot plan acceptance ([a-f0-9-]+):(\w+)/.exec(textOf(c.prompt[start]))
+  const planning = scenario !== 'ordinary' && scenario !== 'write'
+  const result = scriptContext({ prompt: c.prompt.slice(start) })
+  const fail = code => ({ status: 422, code })
+  if (planning) {
+    const planInstructions = c.prompt.some(message => message.role === 'system' && textOf(message).includes('Plan Mode is active for this request.'))
+    if (!planInstructions || !c.has('list_issues') || c.has('create_issue') || c.has('dispatch_run') || c.has('agent'))
+      return fail('fixture_plan_tool_boundary')
+    if (scenario === 'failure' && !c.all.includes('The person explicitly retried this failed request.'))
+      return fail('fixture_plan_model_failure')
+    const issues = result.results('list_issues', true).at(-1)
+    if (issues === undefined) return c.call('list_issues', {})
+    if (!Array.isArray(issues)) return fail('fixture_plan_read_failed')
+    if (scenario === 'question' || scenario === 'stop') {
+      const answer = result.results('ask_question', true).at(-1)
+      if (!answer) return c.call('ask_question', { question: `Plan question ${marker}:${scenario}` })
+      if (answer.answer !== `Structured answer ${marker}`) return fail('fixture_plan_question_answer')
+    }
+    return reply(`Plan verified ${marker}:${scenario}`)
+  }
+  if (!c.has('create_issue')) return fail('fixture_ordinary_write_missing')
+  if (scenario === 'ordinary') {
+    const answer = result.results('ask_question', true).at(-1)
+    if (!answer) return c.call('ask_question', { question: `Ordinary question ${marker}` })
+    if (answer.answer !== `Ordinary answer ${marker}`) return fail('fixture_ordinary_question_answer')
+    return reply(`Ordinary answer verified ${marker}`)
+  }
+  const created = result.results('create_issue', true).at(-1)
+  return created
+    ? (created.id ? reply(`Ordinary write verified ${marker}`) : fail('fixture_ordinary_write_missing'))
+    : c.call('create_issue', { title: `Plan acceptance write ${marker}`, body: 'Owned local acceptance fixture' })
+}
+
+function botGoal(c) {
+  const goal = c.prompt.filter(message => message.role === 'system').map(textOf).join('\n')
+  const marker = /Bot Goal acceptance ([a-f0-9-]+):(default|named|answer|no-tool)/.exec(goal)
+  if (!marker || !goal.includes('Goal mode is active.')) return null
+  const [, runId, name] = marker
+  const evidence = `Goal evidence ${runId}:${name}`
+  if (!c.has('report_goal_result') || c.has('agent')) return { status: 422, code: 'fixture_goal_tool_boundary' }
+  if (c.results('report_goal_result').at(-1)?.recorded) return reply(evidence)
+  if (name === 'named' && !c.user.includes('Resume work on the active Goal.')) {
+    return c.call('ask_question', { question: `Goal question ${runId}:named` })
+  }
+  if (name === 'answer') {
+    const answer = c.results('ask_question').at(-1)
+    if (!answer) return c.call('ask_question', {
+      question: `Goal question ${runId}:answer`,
+      options: [
+        { label: 'Use the original thread', description: 'Continue the active Goal' },
+        { label: 'Stop here', description: 'Leave the Goal unfinished' },
+      ],
+    })
+    if (answer.answer !== 'Use the original thread') return { status: 422, code: 'fixture_goal_question_answer' }
+  }
+  if (name === 'default' && !c.all.includes(`Goal progress ${runId}`)) return reply(`Goal progress ${runId}`)
+  if (name === 'no-tool' && !c.user.includes('Resume work on the active Goal.')) return reply(`No tool needed ${runId}`)
+  return c.call('report_goal_result', { result: 'complete', evidence })
+}
+
 export function localLoopModelAnswer(request) {
   const c = scriptContext(request)
-  return structuredGroup(c) ?? coordinator(c) ?? mailbox(c)
+  return botGoal(c) ?? botPlan(c) ?? structuredGroup(c) ?? coordinator(c) ?? mailbox(c)
 }
 
 export function localGroupDecision(input) {

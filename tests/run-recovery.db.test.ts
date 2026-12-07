@@ -20,7 +20,7 @@ if (process.env.REQUIRE_DB === '1' && !connection) throw new Error('Recovery DB 
 
 test('independent run recovery: concurrency, STOP, renewed leases and attempt fencing', { skip: !connection, timeout: 120_000 }, async t => {
   const pool = new Pool({ connectionString: connection, max: 14 })
-  const { reclaimLostRuns, sweepExpiredRunLeases, latestCheckpoint, failQueuedSubscriptionRuntime } = await import('../lib/run-leases')
+  const { reclaimLostRuns, sweepExpiredRunLeases, latestCheckpoint, failQueuedSubscriptionRuntime, failRunForDaemonUpgrade } = await import('../lib/run-leases')
   const { checkpointRecoveryError } = await import('../lib/run-retry')
   const { issueRunToken, verifyRunToken } = await import('../lib/mcp/worker')
   t.after(async () => {
@@ -97,7 +97,7 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
   })
 
   await t.test('runtime refusal cannot end another owner/device, claimed work, STOP, a live lease or a different assignment', async () => {
-    for (const condition of ['owner', 'device', 'started', 'session', 'lease', 'stop', 'claimed', 'binding', 'api-key'] as const) {
+    for (const condition of ['owner', 'device', 'started', 'session', 'lease', 'stop', 'claimed', 'binding', 'api-key', 'deleted'] as const) {
       const expected = { harness: 'codex' as const, bindingId: randomUUID() }
       const run = await fixture(1, { harness: 'codex', subscription: { bindingId: expected.bindingId, modelId: 'fixture-model', route: 'codex_cli' } })
       await pool.query(`UPDATE agent_runs SET status='queued',"leaseExpiresAt"=NULL WHERE id=$1`, [run.id])
@@ -107,6 +107,7 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
       if (condition === 'stop') await pool.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [run.id])
       if (condition === 'claimed') await pool.query(`UPDATE agent_runs SET status='preparing' WHERE id=$1`, [run.id])
       if (condition === 'api-key') await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [run.id, JSON.stringify({ harness: 'codex', apiKey: { keyId: randomUUID() } })])
+      if (condition === 'deleted') await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [run.id])
       const changed = await failQueuedSubscriptionRuntime(run.id, condition === 'device' ? run.otherDeviceId : run.deviceId,
         condition === 'owner' ? 'another-owner' : run.userId, condition === 'binding' ? { ...expected, bindingId: randomUUID() } : expected, now)
       assert.equal(changed, false, condition)
@@ -145,6 +146,22 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
       const { rows } = await pool.query('SELECT "deviceId" FROM agent_runs WHERE "retryOf"=$1', [run.id])
       assert.deepEqual(rows, failedHarness === 'codex' ? [] : [{ deviceId: run.otherDeviceId }], failedHarness)
     }
+  })
+
+  await t.test('an expired Goal lease preserves its last usage and never queues another device', async () => {
+    const run = await fixture()
+    const codexGoal = { id: randomUUID(), runId: run.id, objective: 'Verify the recovery fixture', tokenBudget: 1_000 }
+    const progress = { type: 'data-codex-goal', data: { goalId: codexGoal.id, status: 'active', tokensUsed: 150, timeUsedSeconds: 20 } }
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [run.id, JSON.stringify({ harness: 'codex', codexGoal })])
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [randomUUID(), run.id, JSON.stringify(progress)])
+    await Promise.all([reclaimLostRuns(run.userId, now), reclaimLostRuns(run.userId, now)])
+
+    const { rows: [settled] } = await pool.query('SELECT status,"stopReason","agentDefinition" FROM agent_runs WHERE id=$1', [run.id])
+    assert.equal(settled.status, 'failed')
+    assert.equal(settled.stopReason, 'device_lost')
+    assert.deepEqual(settled.agentDefinition.codexGoal, codexGoal)
+    assert.deepEqual((await pool.query('SELECT chunk FROM run_chunks WHERE "runId"=$1', [run.id])).rows, [{ chunk: progress }])
+    assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "retryOf"=$1', [run.id])).rowCount, 0)
   })
 
   await t.test('ten independent cron scans create one retry and fence the old attempt', async () => {
@@ -238,6 +255,44 @@ test('independent run recovery: concurrency, STOP, renewed leases and attempt fe
     const event = (await pool.query('SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind=\'run_finished\'', [retryId])).rows[0]
     // 没有可用的电脑 is the same two rows whatever devices there are (Alex): 连接电脑 and 填入 E2B Key.
     assert.deepEqual(event.payload.noMachine.options.map((option: { action: string }) => option.action), ['connectServer', 'e2bKey'])
+  })
+
+  await t.test('a soft-deleted expired lease is not retried, moved or terminalized', async () => {
+    const run = await fixture()
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [run.id])
+    await Promise.all([reclaimLostRuns(run.userId, now), sweepExpiredRunLeases(now)])
+    const { rows: retries } = await pool.query('SELECT id FROM agent_runs WHERE "retryOf"=$1', [run.id])
+    assert.equal(retries.length, 0)
+    const { rows: [row] } = await pool.query('SELECT status,"deletedAt","stopReason","deviceId" FROM agent_runs WHERE id=$1', [run.id])
+    assert.equal(row.status, 'running')
+    assert.ok(row.deletedAt)
+    assert.equal(row.stopReason, null)
+    assert.equal(row.deviceId, run.deviceId)
+  })
+
+  await t.test('a soft-deleted queued retry waiting on an offline device is not moved or failed', async () => {
+    const run = await fixture(1, null, false)
+    await pool.query('UPDATE agent_runs SET status=\'failed\' WHERE id=$1', [run.id])
+    const retryId = randomUUID()
+    await pool.query('INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,attempt,"retryOf","createdAt","agentDefinition") SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId",\'queued\',prompt,2,id,$3,$4 FROM agent_runs WHERE id=$1',
+      [run.id, retryId, now, JSON.stringify({ pinnedDeviceId: run.deviceId })])
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [retryId])
+    await reclaimLostRuns(run.userId, now)
+    const { rows: [row] } = await pool.query('SELECT status,"deviceId","deletedAt" FROM agent_runs WHERE id=$1', [retryId])
+    assert.equal(row.status, 'queued')
+    assert.equal(row.deviceId, run.deviceId)
+    assert.ok(row.deletedAt)
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM coordinator_events WHERE "runId"=$1 AND kind='run_finished'`, [retryId])).rows[0].n, 0)
+  })
+
+  await t.test('a soft-deleted queued run is not failed for a daemon upgrade', async () => {
+    const run = await fixture()
+    await pool.query(`UPDATE agent_runs SET status='queued',"deletedAt"=now() WHERE id=$1`, [run.id])
+    assert.equal(await failRunForDaemonUpgrade(run.id, run.deviceId, run.userId, now), false)
+    const { rows: [row] } = await pool.query('SELECT status,"deletedAt","stopReason" FROM agent_runs WHERE id=$1', [run.id])
+    assert.equal(row.status, 'queued')
+    assert.ok(row.deletedAt)
+    assert.equal(row.stopReason, null)
   })
 
   await t.test('a lost run with no cloud and no other computer that takes part ends with the card instead of a retry', async () => {

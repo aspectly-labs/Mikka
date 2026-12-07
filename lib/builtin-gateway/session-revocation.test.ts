@@ -5,7 +5,7 @@ import { GatewayHub, type GatewayBus, type GatewayMessage, type GatewayPeer, typ
 import { builtinGatewayConfig } from './config'
 import { gatewayUpgrade } from './request'
 import { gatewayMessage } from './postgres'
-import { deviceGatewayTicket } from '../device-gateway-ticket'
+import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'
 import { sessionLiveTicket } from '../live/session-ticket'
 
 const channel = 'a'.repeat(64)

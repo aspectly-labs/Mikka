@@ -133,7 +133,7 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     await t.test('native Eve prompt usage follows its owned source turn and survives retries without a legacy lease', async () => {
       const { registerSession, scopeAuth } = await import('../eve/scope')
       const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
-      const { default: hook } = await import('../../apps/eve/agent/hooks/product')
+      const { default: hook } = await import('@mikka/eve/agent/hooks/product')
       const sourceId = randomUUID(), sessionId = 'wrun_memory_' + randomUUID(), turnId = 'turn_1'
       const nativeScope = { ownerId: owner, botId, workspaceId: wsA, surface: 'web' as const }
       await db.insert(schema.coordinatorEvents).values({ id: sourceId, userId: owner, botId, kind: 'user_message', dedupeKey: sourceId, payload: { text: 'Synthetic native memory request' } })
@@ -162,6 +162,26 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
       await db.delete(schema.coordinatorEvents).where(eq(schema.coordinatorEvents.id, sourceId))
       await assert.rejects(memory.memoryForBotPrompt(owner, botId, true, nativeTurn), /workspaceAccessDenied/)
       assert.equal((await memory.readMemoryView(owner, wsA)).facts.find(item => item.id === manual)?.usedCount, 5, 'revoked membership or source never adds a use')
+
+      const { recordEveGoalStart, admitEveGoalTurn, settleEveGoalTurn, stopEveBotGoals } = await import('../eve/goal-store')
+      const goalSource = randomUUID()
+      await db.insert(schema.coordinatorEvents).values({
+        id: goalSource, userId: owner, botId, kind: 'user_message', dedupeKey: goalSource, payload: { text: '/goal Verify fixture' },
+      })
+      const authority = await db.transaction(tx => recordEveGoalStart(tx, nativeScope, {
+        sessionId, sourceEventId: goalSource, operationId: randomUUID(), objective: 'Verify fixture',
+      }))
+      await admitEveGoalTurn(nativeScope, { sessionId, turnId: 'turn_3', deliveryId: 'goal-start', authority })
+      const continuation = await settleEveGoalTurn(nativeScope, { sessionId, turnId: 'turn_3', outcome: 'completed' })
+      assert.ok(continuation)
+      await admitEveGoalTurn(nativeScope, { sessionId, turnId: 'turn_4', deliveryId: 'goal-continuation', authority: continuation })
+      const goalTurn = { sessionId, turnId: 'turn_4' }
+      const goalMemory = await memory.memoryForBotPrompt(owner, botId, true, goalTurn)
+      assert.match(goalMemory, /Own fact/)
+      assert.equal(await memory.memoryForBotPrompt(owner, botId, true, goalTurn), goalMemory)
+      assert.equal((await memory.readMemoryView(owner, wsA)).facts.find(item => item.id === manual)?.usedCount, 6)
+      await stopEveBotGoals(nativeScope, sessionId)
+      await assert.rejects(memory.memoryForBotPrompt(owner, botId, true, goalTurn), /workspaceAccessDenied/)
     })
 
     // New, model-extracted facts require approval. Provenance is a trusted reference

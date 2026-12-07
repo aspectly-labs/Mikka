@@ -321,9 +321,8 @@ Only real results supply counts. Rejected branches omit the response's fallback
 values, and absent GitHub results or source counts stay absent. The exporter
 accepts only these fixed keys, enums, booleans and nonnegative safe integers.
 Response bodies, arbitrary source names, identifiers and error content are not
-recorded. This observation preserves the job's span status, HTTP response,
-budgets and sampling; the route's existing HTTP status remains the failure
-signal. No additional span, metric or request is created.
+recorded. An HTTP 502 marks the cron span as `ERROR` and emits a correlated
+`mikka.stage.failed` log with the same outcome attributes.
 
 `requireParentSpan` stays on, so a statement outside every span is still not
 traced. Turning it off would make each such statement its own single-span

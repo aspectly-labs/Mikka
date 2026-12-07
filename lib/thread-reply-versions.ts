@@ -1,6 +1,9 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
+import { agentRuns } from '@/lib/db/schema'
 import { ActionFailureError } from './action-error'
 import { readRunChain } from './run-chain'
 import { factoryEventId } from './factory/event-id'
@@ -8,14 +11,31 @@ import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { withFactoryBackgroundWorkspace } from './factory/background-workspace'
 
 export const versionInput = z.discriminatedUnion('operation', [
-  z.object({ operation: z.literal('edit'), anchorRunId: z.uuid(), anchorKey: z.uuid(), requestId: z.uuid(), text: z.string().trim().min(1).max(10_000) }).strict(),
-  z.object({ operation: z.literal('rerun'), anchorRunId: z.uuid(), anchorKey: z.string().min(1).max(320), requestId: z.uuid() }).strict(),
+  z.object({ operation: z.literal('edit'), anchorRunId: z.uuid(), anchorKey: z.uuid(), requestId: z.uuid(), text: z.string().trim().min(1).max(10_000), expectedCodexPlan: z.boolean().optional() }).strict(),
+  z.object({ operation: z.literal('rerun'), anchorRunId: z.uuid(), anchorKey: z.string().min(1).max(320), requestId: z.uuid(), expectedCodexPlan: z.boolean().optional() }).strict(),
 ])
 export type ReplyVersionInput = z.infer<typeof versionInput>
 
 type Anchor = { originalText: string; ownerInput: string; time: Date }
-type Receipt = { id: string; userId: string; workspaceId: string; rootRunId: string; anchorRunId: string; anchorKey: string;
-  operation: 'edit' | 'rerun'; originalText: string; admissionRunId: string; text: string; executionNote: string; resultRunId: string | null }
+type Receipt = { workspaceId: string; rootRunId: string; anchorRunId: string; anchorKey: string; operation: 'edit' | 'rerun';
+  admissionRunId: string; text: string; resultRunId: string | null; submitted: boolean; expectedCodexPlan: boolean | null }
+
+/** Link the version before its queued run can be claimed by a worker. */
+export async function linkReplyVersionResult(tx: PoolClient, input: {
+  sourceEventId: string; admissionRunId: string; userId: string; resultRunId: string; issueId: string;
+}) {
+  const values = [input.sourceEventId, input.admissionRunId, input.userId]
+  const { rowCount } = await tx.query(`SELECT 1 FROM thread_reply_versions
+    WHERE "sourceEventId"=$1 AND "admissionRunId"=$2 AND "userId"=$3 AND "resultRunId" IS NULL`, values)
+  if (!rowCount) return
+  const [result] = await drizzle(tx).select({ workspaceId: agentRuns.workspaceId }).from(agentRuns).where(and(
+    eq(agentRuns.id, input.resultRunId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, input.issueId),
+  )).for('share').limit(1)
+  if (!result?.workspaceId) return
+  await tx.query(`UPDATE thread_reply_versions SET "resultRunId"=$4
+    WHERE "sourceEventId"=$1 AND "admissionRunId"=$2 AND "userId"=$3 AND "workspaceId"=$5 AND "resultRunId" IS NULL`,
+  [...values, input.resultRunId, result.workspaceId])
+}
 
 async function versionAnchor(pool: Pool, userId: string, input: ReplyVersionInput): Promise<Anchor> {
   if (input.operation === 'edit') {
@@ -41,13 +61,19 @@ export async function createReplyVersion(pool: Pool, userId: string, runId: stri
   const input = versionInput.parse(raw)
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
     const chain = await readRunChain(pool, userId, runId)
-    if (!chain?.attempts.some(attempt => attempt.runId === input.anchorRunId)) throw new ActionFailureError('runNotFound')
+    const attempt = chain?.attempts.find(attempt => attempt.runId === input.anchorRunId)
+    if (!chain || !attempt) throw new ActionFailureError('runNotFound')
+    if (attempt.nativeGoal) throw new ActionFailureError('threadCannotContinue')
     const { rows: [scope] } = await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2',[runId,userId])
     if (!scope) throw new ActionFailureError('runNotFound')
     const id = factoryEventId('thread-version', JSON.stringify([userId,input.requestId.toLowerCase()]))
-    const read = async () => (await pool.query<Receipt>('SELECT * FROM thread_reply_versions WHERE id=$1 AND "userId"=$2', [id,userId])).rows[0]
+    const read = async () => (await pool.query<Receipt>(`SELECT v.*, e.id IS NOT NULL AS submitted,
+      e.payload#>'{threadSubmission,expectedCodexPlan}' AS "expectedCodexPlan"
+      FROM thread_reply_versions v LEFT JOIN coordinator_events e ON e.id=v."sourceEventId" AND e."userId"=v."userId"
+      WHERE v.id=$1 AND v."userId"=$2`, [id,userId])).rows[0]
     let receipt = await read()
     if (!receipt) {
+      if (input.expectedCodexPlan !== undefined && input.expectedCodexPlan !== (chain.codexPlanEnabled === true)) throw new ActionFailureError('threadPlanChanged')
       if (!chain.attempts.at(-1) || UNFINISHED_RUN_STATUSES.some(status => status === chain.attempts.at(-1)?.status)) throw new ActionFailureError('threadStopping')
       const anchor = await versionAnchor(pool, userId, input)
       const text = input.operation === 'edit' ? input.text : anchor.ownerInput.trim()
@@ -81,10 +107,11 @@ export async function createReplyVersion(pool: Pool, userId: string, runId: stri
       receipt = await read()
     }
     if (!receipt || receipt.rootRunId !== chain.rootRunId || receipt.workspaceId !== scope.workspaceId || receipt.operation !== input.operation ||
-      receipt.anchorRunId !== input.anchorRunId || receipt.anchorKey !== input.anchorKey || (input.operation === 'edit' && receipt.text !== input.text)) throw new ActionFailureError('submissionConflict')
+      receipt.anchorRunId !== input.anchorRunId || receipt.anchorKey !== input.anchorKey || (input.operation === 'edit' && receipt.text !== input.text) ||
+      (receipt.submitted && (receipt.expectedCodexPlan ?? undefined) !== input.expectedCodexPlan)) throw new ActionFailureError('submissionConflict')
     if (receipt.resultRunId) return { runId:receipt.resultRunId, versionId:id }
     const { sendThreadMessage } = await import('./thread-continue')
-    const sent = await sendThreadMessage(userId, receipt.admissionRunId, receipt.text, 'user', id, 'version')
+    const sent = await sendThreadMessage(userId, receipt.admissionRunId, receipt.text, 'user', id, 'version', undefined, undefined, input.expectedCodexPlan)
     if (!sent.continued) throw new ActionFailureError('threadCannotContinue')
     return { runId:sent.runId, versionId:id }
   })

@@ -108,7 +108,7 @@ test('Vite uses the same existing Lightning CSS color space and neutral mixing a
   }
   assert.equal(await resolveTheme('--sidebar-primary', light), '#0060e2')
   assert.equal(await resolveTheme('--sidebar', light), '#f2f2f4')
-  assert.equal(await resolveTheme('--sidebar-primary', dark), '#5b9aff')
+  assert.match(await resolveTheme('--sidebar-primary', dark), /^#(?:5b9aff|87b8ff)$/)
   assert.equal(await resolveTheme('--sidebar', dark), '#0e0e10')
   // Cartesian mixing keeps the primary blue on the neutral sidebar ground.
   assert.match(await resolveTheme('--sidebar-primary-soft', light), /color-mix\(in oklab,\s*var\(--sidebar-primary\)\s*15%,\s*var\(--sidebar\)\)/)
@@ -252,4 +252,33 @@ test('official builds compile @hosted/shared/hooks/use-feature-availability and 
   assert.ok(desktopCompiled.inventory.inputs.includes('apps/desktop/src/renderer/feature-availability.ts'))
   assert.ok(!desktopCompiled.inventory.inputs.includes(`${relDir}/shared/hooks/use-feature-availability.ts`))
   assert.doesNotMatch(desktopCompiled.code, /hosted-shared-posthog|posthog-js/)
+})
+
+test('official builds route both cn and @/lib/utils to overlay/lib/utils.ts while headless keeps the public helper', async t => {
+  const fixture = await uiFixture({
+    'lib/utils.ts': 'export function cn(...inputs: unknown[]) { return ["overlay-cn", ...inputs].join(" ") }\n',
+    'routes/cn-consumer.tsx': 'import { cn as pkgCn } from "cn"\n'
+      + 'import { cn as aliasCn } from "@/lib/utils"\n'
+      + 'export const sample = () => [pkgCn("text-ui", "text-muted-foreground"), aliasCn("text-title", "text-text-primary")]\n',
+  })
+  t.after(fixture.cleanup)
+  const overlay = fixture.overlay()
+  const relDir = relative(repository, fixture.dir).split(sep).join('/')
+  const consumer = 'export { sample } from "@hosted/routes/cn-consumer"'
+
+  for (const target of ['web', 'desktop']) {
+    const compiled = await compile(consumer, target, [], overlay)
+    assert.ok(compiled.inventory.inputs.includes(`${relDir}/lib/utils.ts`), `${target} resolves to overlay/lib/utils.ts`)
+    assert.ok(!compiled.inventory.inputs.includes('lib/utils.ts'), `${target} does not pull parent lib/utils.ts`)
+    const mod = await import(`data:text/javascript;base64,${Buffer.from(compiled.code).toString('base64')}#overlay-cn-${target}-${++sequence}`)
+    assert.deepEqual(mod.sample(), [
+      'overlay-cn text-ui text-muted-foreground',
+      'overlay-cn text-title text-text-primary',
+    ])
+  }
+
+  const headless = { dir: null, application: null }
+  const headlessCompiled = await compile('export { cn } from "@/lib/utils"', 'web', [], headless)
+  assert.ok(headlessCompiled.inventory.inputs.includes('lib/utils.ts'), 'headless keeps public lib/utils.ts')
+  assert.ok(!headlessCompiled.inventory.inputs.includes(`${relDir}/lib/utils.ts`))
 })

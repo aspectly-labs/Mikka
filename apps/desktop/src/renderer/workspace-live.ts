@@ -1,5 +1,5 @@
 import type { LiveRuntime } from '@/lib/live/channel'
-import { LIVE_ID } from '@/lib/live/events'
+import { LIVE_ID } from '@mikka/protocol/live'
 import { PreparedLiveChannels } from '@/lib/live/preparation'
 import type { DesktopBootstrap } from './bootstrap'
 

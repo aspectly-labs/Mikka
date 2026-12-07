@@ -391,3 +391,48 @@ test('retired model favorite RPCs are removed while model menu, route and option
   assert.equal(desktopActionSchemas['model-api-keys.refreshApiKeyDaybreak'].safeParse(['not-a-uuid']).success, false)
 })
 
+test('artifacts.saveArtifactVersion RPC is registered and rejects forged authority or malformed inputs', () => {
+  const registry = readFileSync(new URL('./registry.ts', import.meta.url), 'utf8')
+  const action = 'artifacts.saveArtifactVersion'
+  assert.equal(Object.hasOwn(desktopActionSchemas, action), true)
+  assert.equal(registry.includes(`'${action}':`), true)
+  const schema = desktopActionSchemas[action]
+  assert.equal(schema.safeParse([owner, { content: '# Edited' }]).success, true)
+  assert.equal(schema.safeParse([owner, { title: 'Spec v2', content: '# Edited', expectedVersion: 2 }]).success, true)
+  for (const args of [
+    [],
+    [owner],
+    ['not-a-uuid', { content: '# Edited' }],
+    [owner, { content: '# Edited', expectedVersion: 0 }],
+    [owner, { content: '# Edited', expectedVersion: 1.5 }],
+    [owner, { content: '# Edited', userId: peer }],
+    [owner, { content: '# Edited', workspaceId: peer }],
+    [owner, { content: '# Edited', authorName: 'Forged' }],
+    [owner, { content: '# Edited', kind: 'html' }],
+    [owner, { content: '# Edited' }, 'extra'],
+  ]) {
+    assert.equal(schema.safeParse(args).success, false, JSON.stringify(args))
+  }
+})
+
+
+test('producer outputs are schema-checked before encoding without leaking internals', async () => {
+  const canary = 'PRIVATE_OUTPUT_SHAPE_CANARY'
+  const handle = createDesktopRpc({
+    authenticate: async () => ({ user: { id: owner }, session: { id: 'session' } }),
+    scope: withDesktopSession,
+    actions: {
+      'fixture.read': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => { throw new Error('unreachable') } },
+      'fixture.badOutput': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => ({ id: canary }) },
+      'fixture.goodOutput': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => ({ id: owner }) },
+    } as never,
+  })
+  const bad = await handle(request('fixture.badOutput'))
+  assert.equal(bad.status, 500)
+  const raw = await bad.text()
+  assert.equal(raw.includes(canary), false)
+  assert.deepEqual(JSON.parse(raw), { version: 1, ok: false, error: { code: 'desktop_rpc_failed' } })
+  const good = await handle(request('fixture.goodOutput'))
+  assert.equal(good.status, 200)
+  assert.deepEqual(decode((await good.json()).result), { id: owner })
+})

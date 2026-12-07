@@ -225,10 +225,16 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
 
   async function* generate() {
     await options.assertCurrent()
-    const authorization = await startExportAuthorization(scope, database, options.assertCurrent)
+    const readRows = async <T extends Row = Row>(text: string, values: unknown[]): Promise<T[]> =>
+      (await readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal },
+        client => client.query<T>(text, values),
+        markMetadataCleanupUnconfirmed)).rows
+    const readSnapshot = <T>(read: (client: Parameters<Parameters<typeof readBoundedPostgres>[2]>[0]) => Promise<T>): Promise<T> =>
+      readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal }, read, markMetadataCleanupUnconfirmed, { isolation: 'repeatable read' })
+    const authorization = await startExportAuthorization(scope, database, options.assertCurrent, { read: readRows, readSnapshot })
     const checkpoint = async () => { await authorization.checkpoint(); signal.throwIfAborted() }
     await checkpoint()
-    const rows = async (text: string, values: unknown[]) => (await database.query<Row>(text, values)).rows
+    const rows = (text: string, values: unknown[]) => readRows<Row>(text, values)
 
     // Serialize one array section: rows one at a time, never the whole history.
     async function* section(name: string, source: AsyncGenerator<Row>, omit: string[] = []) {
@@ -245,7 +251,7 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
     const owned = (spec: { select: string; from: string; where: string; order: [string, string] | [string] }, cursorOf: (row: Row) => Cursor) =>
       pages<Row>(async cursor => {
         const query = keysetText(spec, cursor, 2)
-        return (await database.query<Row>(query.text, [userId, ...query.cursorValues])).rows
+        return rows(query.text, [userId, ...query.cursorValues])
       }, cursorOf, signal, checkpoint)
 
     yield encode('{"format":"mikka-account-export","version":1,"exportedAt":')
@@ -260,9 +266,7 @@ export function streamAccountExport(scope: TenantScope, now: Date, options: {
 
     const [preferences] = await rows('select "pushDecide", "pushReview", "pushFinished", "pushBriefing", "organizationInvitationEmails", "pushWhen", "memoryEnabled", "updatedAt" from user_preferences where "userId" = $1', [userId])
     yield encode(`,"preferences":${JSON.stringify(preferences ?? null)}`)
-    const [timeZone] = (await readBoundedPostgres(database, { deadline: Date.now() + 10_000, signal },
-      client => client.query<Row>('select "timeZone", "updatedAt" from user_time_zones where "userId" = $1', [userId]),
-      markMetadataCleanupUnconfirmed)).rows
+    const [timeZone] = await rows('select "timeZone", "updatedAt" from user_time_zones where "userId" = $1', [userId])
     yield encode(`,"timeZone":${JSON.stringify(timeZone ?? null)}`)
 
     yield* section('workspaces', (async function* () {

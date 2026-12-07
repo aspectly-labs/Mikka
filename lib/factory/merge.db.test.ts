@@ -12,7 +12,7 @@ import { createFactoryMerges, FactoryMergeRefused, type FactoryMergeBoundary, ty
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { threadGroup } from '../thread-groups'
 import { observePoolCommits } from '../db/commit-effects'
-import type { LiveInvalidation } from '../live/events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import type { LiveScope } from '../live/scope'
 
 // #528: acceptance is the person's own merge of the candidate PR. Real
@@ -662,18 +662,18 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.equal((await x.merges.pullRequestMerged({ url: x.pr, headSha: x.candidate.sha, mergeCommitSha: null })).completed, 0, "a redelivered webhook changes nothing");
     });
 
-    await t.test("a merge made on GitHub completes the task the same way", async () => {
+    await t.test("a merge made on GitHub is recorded without accepting the task", async () => {
       const x = await prepared("https://github.com/alexj11324/Mikka/pull/900");
       const done = await x.merges.pullRequestMerged({ url: "https://github.com/ALEXJ11324/mikka/pull/900", headSha: "d".repeat(40), mergeCommitSha: "e".repeat(40) });
       assert.equal(done.completed, 1);
-      assert.deepEqual(await x.taskState(), { stage: "publish", status: "passed" });
+      assert.deepEqual(await x.taskState(), { stage: "approval", status: "pending" });
       assert.deepEqual(await x.rows(), [{ status: "merged", source: "github", code: null, sha: x.candidate.sha, headSha: "d".repeat(40), mergeCommitSha: "e".repeat(40) }]);
       const { rows: [publication] } = await pool.query('SELECT "pullRequest"->>\'state\' AS state FROM run_publications WHERE "pullRequest"->>\'url\'=$1', [x.pr]);
       assert.equal(publication.state, "merged");
       assert.equal(x.github.calls.length, 0);
     });
 
-    await t.test('a pending PR parks its terminal producer; merged delivery completes and refreshes it without waking compute', async () => {
+    await t.test('a pending PR parks its terminal producer; merged delivery refreshes it without deciding acceptance', async () => {
       // Real PG, lifecycle/park and merge writers; only provider I/O and live
       // transport are fixtures. Signature admission has its own route tests.
       await pool.query(`
@@ -799,7 +799,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
         assert.ok(sent.some(value => value.events.some(event => event.kind === 'project_map' && event.id === projectId)), 'the committed publication refreshes its canonical Project');
         sent.length = 0;
         assert.deepEqual(await x.merges.pullRequestMerged(event), { completed: 1 });
-        assert.deepEqual(await x.taskState(), { stage: 'publish', status: 'passed' });
+        assert.deepEqual(await x.taskState(), { stage: 'approval', status: 'pending' });
         assert.equal(sent.length, 0, 'the committed result precedes deferred live transport');
         await drain();
         assert.ok(sent.some(value => value.events.some(event => event.kind === 'factory_task' && event.id === x.task.id)));

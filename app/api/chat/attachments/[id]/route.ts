@@ -1,10 +1,12 @@
 import { z } from 'zod'
+import { chatFileContentDisposition } from '@mikka/protocol/chat-attachments'
 import { apiWorkspaceAllowed } from '@/lib/api-auth'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import {
   authorizeFileScope,
-  chatFileBytes,
-  chatFileDownloadUrl,
+  chatFileBrowserDownloadUrl,
+  chatFileDownloadBody,
+  chatFileExpired,
   fileScope,
   readChatFile,
   removeChatFile,
@@ -27,18 +29,19 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
       const file = await readChatFile(user.id, parsed.data)
       if (!apiWorkspaceAllowed(session, await authorizeFileScope(user.id, fileScope(file)))) throw new ChatFileError('notFound')
       if (new URL(request.url).searchParams.has('info'))
-        return Response.json({ id: file.id, name: file.name, mediaType: file.mediaType, size: file.size }, { headers })
+        return Response.json({ id: file.id, name: file.name, mediaType: file.mediaType, size: file.size, ...(chatFileExpired(file) ? { expired: true } : {}) }, { headers })
       const query = new URL(request.url).searchParams
-      const downloadUrl = await chatFileDownloadUrl(file, query.has('download') || query.has('download-url'))
+      if (chatFileExpired(file)) return Response.json({ error: 'expired' }, { status: 410, headers })
+      const download = query.has('download') || query.has('download-url')
+      const downloadUrl = await chatFileBrowserDownloadUrl(file, download)
       if (query.has('download-url'))
         return Response.json({ downloadUrl: downloadUrl ?? `${new URL(request.url).origin}${new URL(request.url).pathname}?download` }, { headers })
       if (downloadUrl) return new Response(null, { status: 307, headers: { ...headers, Location: downloadUrl } })
-      const inline = /^(image\/(png|jpeg|webp|gif)|application\/pdf|audio\/)/.test(file.mediaType) && !new URL(request.url).searchParams.has('download')
-      return new Response(new Uint8Array(await chatFileBytes(file)), {
+      return new Response(await chatFileDownloadBody(file, request.signal), {
         headers: {
           ...headers,
           'Content-Type': file.mediaType,
-          'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          'Content-Disposition': chatFileContentDisposition(file.name, file.mediaType, download),
           'Content-Security-Policy': "default-src 'none'; sandbox",
         },
       })

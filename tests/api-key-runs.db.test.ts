@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, REPO_ORIGIN_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
+import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { apiKeyHarnesses } from '../lib/model-api-key-providers'
 import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
@@ -108,8 +108,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     return { id, workspaceId: ws.id, botId, issueId, remote, deviceId, agents, token }
   }
   const definition = async (runId: string) => (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])).rows[0].agentDefinition
-  const claim = (deviceId: string, runId: string, token: string, credentialHeader = true, environmentHeader = false, origin = 'https://mikka.test', loopbackCapability = true) => claimRoute.POST(new Request(`${origin}/v1/devices/${deviceId}/runs/${runId}/claim`, {
-    method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${token}`, [REPO_ORIGIN_HEADER]: '1', ...(credentialHeader ? { [MODEL_CREDENTIAL_HEADER]: '1' } : {}), ...(loopbackCapability ? { [MODEL_GATEWAY_LOOPBACK_HEADER]: '1' } : {}), ...(environmentHeader ? { [PROJECT_ENVIRONMENT_HEADER]: '1' } : {}) },
+  const claim = (deviceId: string, runId: string, token: string, credentialHeader = true, environmentHeader = false, origin = 'https://mikka.test', loopbackCapability = true, extraHeaders: Record<string, string> = {}) => claimRoute.POST(new Request(`${origin}/v1/devices/${deviceId}/runs/${runId}/claim`, {
+    method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${token}`, [REPO_ORIGIN_HEADER]: '1', ...(credentialHeader ? { [MODEL_CREDENTIAL_HEADER]: '1' } : {}), ...(loopbackCapability ? { [MODEL_GATEWAY_LOOPBACK_HEADER]: '1' } : {}), ...(environmentHeader ? { [PROJECT_ENVIRONMENT_HEADER]: '1' } : {}), ...extraHeaders },
   }), { params: Promise.resolve({ deviceId, runId }) })
   const assertGatewayCredential = async (assignment: Pick<RunAssignment, 'runId' | 'model' | 'modelCredential'>, protocol: 'anthropic' | 'openai', secret: string, origin = 'https://mikka.test') => {
     const credential = assignment.modelCredential
@@ -150,6 +150,24 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     await pool.query('INSERT INTO bot_cloud_runtimes ("botId","ownerId","workspaceId",harness,"agentId","repoId") VALUES ($1,$2,$3,\'claude_code\',$4,$5)', [p.botId,p.id,p.workspaceId,agentId,repoId])
     return { cloudDevice, agentId, repoId }
   }
+
+  await t.test('a retry-only claim preserves the original Plan intent and task', async () => {
+    const p = await person('plan-retry')
+    const key = await addKey(p.id, 'openai', 'sk-plan-retry-' + randomBytes(16).toString('hex'), ['key-model-a'])
+    const params = { issueId: p.issueId, agentId: p.agents.codex, repo: p.remote, model: 'key-model-a', apiKeyId: key.id }
+    const first = await queueRun(p.id, params, p.botId)
+    const control = { kind: 'plan', task: 'Sketch the check' }
+    await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='device_lost',"finishedAt"=now(),
+      "agentDefinition"=jsonb_set("agentDefinition",'{followUpControl}',$2::jsonb) WHERE id=$1`, [first.runId, JSON.stringify(control)])
+    const retry = await queueRun(p.id, params, p.botId)
+    await pool.query(`UPDATE agent_runs SET "retryOf"=$2,"continuesRunId"=NULL WHERE id=$1`, [retry.runId, first.runId])
+    const response = await claim(p.deviceId, retry.runId, p.token, true, false, undefined, true, { [RECOVERY_WORKTREE_HEADER]: '1' })
+    assert.equal(response.status, 200, await response.clone().text())
+    const assignment = runAssignmentSchema.parse(await response.json())
+    assert.deepEqual(assignment.followUpControl, control)
+    assert.equal(assignment.followUp, control.task)
+    assert.equal(assignment.continuesRunId, first.runId)
+  })
 
   await t.test('native-v2 accepted feedback reaches the real device claim as a complete native-session follow-up', async () => {
     const p = await person('native-feedback-reader'), secret = 'sk-ant-native-reader-' + randomBytes(16).toString('hex')
@@ -286,7 +304,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { createWorkspaceSecret } = await import('../lib/secrets/store')
     // The same execution helper exercised by packages/daemon/test/project-environment.test.ts.
     // Here its only inputs are the assignment returned by the actual claim handler.
-    const { WorktreeManager, runBranch } = await import('../packages/daemon/src/worktrees')
+    const { WorktreeManager, runBranch } = await import('@mikka/daemon/worktrees')
     const projectId = randomUUID(), repositoryKey = normalizeRepository(p.remote).key
     const changedIssue = await task(p.id, p.workspaceId), revokedIssue = await task(p.id, p.workspaceId)
     const selectedValue = `environment-selected-${randomBytes(24).toString('hex')}`

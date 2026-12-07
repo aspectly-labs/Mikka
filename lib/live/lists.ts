@@ -4,7 +4,7 @@ import type { workspaceDb } from '../workspace-db'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit } from '../db/commit-effects'
 import { liveGatewayConfig, type LiveScope } from './scope'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { ownerLiveScope } from './owner-scope'
 
 type Database = Pick<PoolClient, 'query'>

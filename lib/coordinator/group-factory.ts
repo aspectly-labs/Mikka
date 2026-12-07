@@ -50,7 +50,7 @@ export async function groupTaskReferences(client: Query, scope: { userId: string
 
 export function groupTaskReport(task:TaskState, prefix?:string, locale:GroupLocale='zh-CN'):GroupReply {
   const copy=groupCopy(locale)
-  const href=(place:Parameters<typeof workspaceLink>[0])=>withBasePath(`${locale==='en'?'/en':''}${workspaceLink(place)}`)
+  const href=(place:Parameters<typeof workspaceLink>[0])=>withBasePath(workspaceLink(place))
   const link=href({issue:task.issueId})
   const thread=task.runId ? href({issue:task.issueId,thread:task.runId}) : null
   const stage:Record<string,string>=copy.stage

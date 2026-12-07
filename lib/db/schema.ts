@@ -593,6 +593,8 @@ export const agentRuns = pgTable('agent_runs', {
   conversationArchivedAt: timestamp('conversationArchivedAt', { withTimezone: true }),
   conversationRestoredAt: timestamp('conversationRestoredAt', { withTimezone: true }),
   conversationPinnedAt: timestamp('conversationPinnedAt', { withTimezone: true }),
+  /** The owner's native Codex Plan selection on this thread's canonical root. */
+  codexPlanEnabled: boolean('codexPlanEnabled').notNull().default(false),
   /** On a thread's root run: the root of the thread that replaced it, when the person explicitly asked for a new one. */
   threadReplacedBy: uuid('threadReplacedBy').references((): AnyPgColumn => agentRuns.id, { onDelete: 'set null' }),
   /** The thread this one descends from (#2936); `threadRelation` names the link: fork, side or subagent. Shared with F. */
@@ -689,6 +691,14 @@ export const runChunks = pgTable('run_chunks', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex('run_chunks_run_seq_key').on(table.runId, table.seq)])
 
+/** Latest native Goal receipt, read only through an authorized run and session. */
+export const runGoalProgress = pgTable('run_goal_progress', {
+  runId: uuid('run_id').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
+  seq: integer('seq').notNull(),
+  data: jsonb('data').$type<import('@mikka/protocol/run').CodexGoalProgress>().notNull(),
+  pauseRequestedAt: timestamp('pause_requested_at', { withTimezone: true }),
+})
+
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' })
 
 /**
@@ -738,7 +748,7 @@ export const runTokens = pgTable('run_tokens', {
  * whose task got a comment or that was @-mentioned (as Capy wakes a Captain on task activity);
  * the Bot decides whether to start work on it.
  */
-export const COORDINATOR_EVENT_KINDS = ['user_message', 'run_finished', 'issue_done', 'issue_status_changed', 'run_report', 'run_question', 'run_blocked', 'run_retried', 'action_decided', 'artifact_submitted', 'daily_briefing', 'matter_handoff', 'run_dispatch_failed', 'run_redispatched', 'run_credential_switched', 'run_quota_paused', 'issue_assigned', 'issue_activity'] as const
+export const COORDINATOR_EVENT_KINDS = ['user_message', 'run_finished', 'issue_done', 'issue_status_changed', 'run_report', 'run_question', 'run_blocked', 'run_retried', 'action_decided', 'artifact_submitted', 'daily_briefing', 'matter_handoff', 'run_dispatch_failed', 'run_redispatched', 'run_credential_switched', 'run_quota_paused', 'issue_assigned', 'issue_activity', 'thread_system_event'] as const
 export type CoordinatorEventKind = (typeof COORDINATOR_EVENT_KINDS)[number]
 /**
  * How much an event matters: `attention` needs the person, `result` is worth

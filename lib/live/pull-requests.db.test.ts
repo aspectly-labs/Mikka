@@ -9,7 +9,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits } from '../db/commit-effects'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 
 const url = process.env.E2E_DATABASE_URL

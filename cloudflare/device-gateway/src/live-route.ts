@@ -1,6 +1,6 @@
-import { bearerMatches, deviceGatewayTicketValid } from '../../../lib/device-gateway-ticket'
-import { LIVE_CHANNEL, liveInvalidations } from '../../../lib/live/events'
-import { liveRevocation } from '../../../lib/live/revocation'
+import { bearerMatches, deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
+import { LIVE_CHANNEL, liveInvalidations } from '@mikka/protocol/live'
+import { liveRevocation } from '@mikka/protocol/live-revocation'
 import type { GatewayEnv } from './route'
 
 async function readInvalidations(request: Request) {

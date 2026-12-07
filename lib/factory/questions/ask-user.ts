@@ -44,29 +44,33 @@ export function toAskUserQuestion(q: QuestionView) {
 }
 
 const query = z.union([
-  z.object({ taskId: z.uuid(), runId: z.undefined() }),
-  z.object({ runId: z.uuid(), taskId: z.undefined() }),
-  z.object({ taskId: z.undefined(), runId: z.undefined() }),
+  z.object({ taskId: z.uuid(), runId: z.undefined(), botId: z.undefined() }),
+  z.object({ runId: z.uuid(), taskId: z.undefined(), botId: z.undefined() }),
+  z.object({ botId: z.uuid(), taskId: z.undefined(), runId: z.undefined() }),
+  z.object({ taskId: z.undefined(), runId: z.undefined(), botId: z.undefined() }),
 ]);
 
 export async function handleFactoryQuestionList(
-  service: { pending(userId: string, runId?: string, readScope?: "bot" | "user"): Promise<unknown[]>; list(userId: string, taskId: string, readScope?: "bot" | "user", view?: "history" | "pending"): Promise<unknown[]> },
+  service: { pending(userId: string, runId?: string, readScope?: "bot" | "user", botId?: string): Promise<unknown[]>; list(userId: string, taskId: string, readScope?: "bot" | "user", view?: "history" | "pending"): Promise<unknown[]> },
   request: { actor: { userId: string } | null; authorization: string | null; method: string; url: string },
 ) {
   if (!request.actor || request.authorization) return { status: 401, body: { error: "authRequired" } };
   if (request.method !== "GET") return { status: 405, body: { error: "methodNotAllowed" } };
   const params = new URL(request.url).searchParams;
-  const parsed = query.safeParse({ taskId: params.get("taskId") ?? undefined, runId: params.get("runId") ?? undefined });
+  const parsed = query.safeParse({ taskId: params.get("taskId") ?? undefined, runId: params.get("runId") ?? undefined, botId: params.get("botId") ?? undefined });
   if (!parsed.success) return { status: 422, body: { error: "factoryInvalid" } };
   const { taskId, runId } = parsed.data;
+  const botId = parsed.data.botId?.toLowerCase();
   try {
-    // This authenticated collection is user-wide; model/runtime readers keep their default Bot scope.
-    const rows = (taskId ? await service.list(request.actor.userId, taskId.toLowerCase(), "user", "pending") : await service.pending(request.actor.userId, runId?.toLowerCase(), "user")) as QuestionView[];
-    // runId (origin or continuation) is filtered in SQL by `pending`, before its 50-row cap.
+    const rows = (taskId
+      ? await service.list(request.actor.userId, taskId.toLowerCase(), "user", "pending")
+      : await service.pending(request.actor.userId, runId?.toLowerCase(), "user", botId)) as QuestionView[];
+    // Pending queries apply the optional origin/continuation run or Bot scope before the 50-row cap.
     const questions = rows
       .filter((q) => (PENDING_QUESTION_STATUSES as readonly string[]).includes(q.status))
       .map(toAskUserQuestion);
-    return { status: 200, body: { questions } };
+    // Scoped clients need a receipt so an older server cannot pass off its workspace-wide list as Bot-scoped.
+    return { status: 200, body: botId ? { questions, botId } : { questions } };
   } catch (error) {
     if (!(error instanceof FactoryError)) throw error;
     return { status: error.code === "factoryNotFound" ? 404 : error.code === "factoryInvalid" ? 422 : 409, body: { error: error.code } };

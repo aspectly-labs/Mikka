@@ -426,7 +426,7 @@ test('browser handoff creates/exchanges PKCE only in main and publishes only pub
   t.after(() => auth.dispose())
   await auth.signIn({ provider: 'github', locale: 'en', next: '/en?issue=42' })
   assert.ok(registration)
-  assert.equal(opened?.pathname, '/mikka/en/sign-in')
+  assert.equal(opened?.pathname, '/mikka/sign-in')
   assert.equal(opened?.searchParams.get('continue'), 'github')
   assert.equal(opened?.searchParams.has('verifier'), false)
   assert.equal(opened?.searchParams.has('code'), false)

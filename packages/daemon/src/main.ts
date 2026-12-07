@@ -100,6 +100,7 @@ import { RunSupervisor, type SupervisorDeps } from "./runs/supervisor"
 import { DEVICE_GATEWAY_UPDATE_REQUIRED_CODE, DeviceGatewayClosedError, DeviceSession, type DeviceSessionVerdict } from "./device-gateway"
 import { deviceRepoSchema } from "@mikka/protocol"
 import type { DeviceRepo, MemoryServer, ServerLink } from "./server-link"
+import { loadDeviceFile, writeDeviceStatusSnapshot, type DeviceFile } from "./device-file"
 import { SessionRejectedError } from "./server-link-http"
 import { WorktreeManager } from "./worktrees"
 import { readWorkspaceReceipt } from './coding-workspace/files'
@@ -187,41 +188,6 @@ export interface DaemonOptions {
    * dir lock; the process should exit (the CLI exits 1).
    */
   onLockLost?: (error: Error) => void
-}
-
-/** Persisted in `device.json` (mode 0600). */
-interface DeviceFile {
-  completedDeviceCommands?: string[]
-  failedDeviceCommands?: { id: string; error: string }[]
-  credential?: string
-  /**
-   * This machine's one device id, the same in every workspace it joins
-   * (ADR ORV-284). Kept across sign-outs and workspace switches.
-   */
-  deviceId?: string
-  /** Set by `mikka daemon login --workspace` for multi-workspace users. */
-  workspaceId?: string
-  /** Last repository settings from the server; paths are logical keys locally. */
-  repos?: DeviceRepo[]
-}
-
-/**
- * Reads `device.json`. Files from before ADR ORV-284 also hold `deviceIds`,
- * one id per workspace; the current id wins, else the first saved one, and
- * the map is dropped on the next save.
- */
-export function loadDeviceFile(raw: unknown): DeviceFile {
-  if (!raw || typeof raw !== "object") return {}
-  const { deviceIds, ...file } = raw as DeviceFile & {
-    deviceIds?: Record<string, unknown>
-  }
-  if (!file.deviceId && deviceIds && typeof deviceIds === "object") {
-    const first = Object.values(deviceIds).find(
-      (id): id is string => typeof id === "string"
-    )
-    if (first) file.deviceId = first
-  }
-  return file
 }
 
 const HARNESS_RESCAN_MS = 5 * 60_000
@@ -325,6 +291,7 @@ export class Daemon {
   private refusedSteers = new Set<string>()
   /** Runs this daemon already started cancelling for a stop request. */
   private stopping = new Set<string>()
+  private pausingGoals = new Set<string>()
   /** Runs this daemon has ended, whose end the server may not have yet. */
   private ended = new Set<string>()
   /** The server work in flight (a pass, a registration, a report); the next one starts after it. */
@@ -365,6 +332,8 @@ export class Daemon {
     if (this.stopped) throw new Error("daemon stopped during startup")
     const secret = this.ensureSecret()
     this.device = loadDeviceFile(readJson(paths.device))
+    const startupSnapshotError = writeDeviceStatusSnapshot(paths.deviceStatus, this.device)
+    if (startupSnapshotError) this.log.warn({ err: startupSnapshotError }, "device status snapshot write failed")
     if (this.options.credential)
       this.saveDevice({ credential: this.options.credential })
 
@@ -611,6 +580,7 @@ export class Daemon {
           assignment.github?.branch && (assignment.github.token || assignment.mcp || githubEnvironment) ? agentPublishedReceipt({
             runId, repoPath: repo.path, worktree, tree,
             github: { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId },
+            awaitingCi: Boolean(assignment.github.subscribePr && report.awaitingCi),
             privateDir: join(paths.adapterState, 'pids'),
             ...(hosted ? { hosted: true } : {}),
             env: hosted ? process.env : githubReceiptEnvironment(),
@@ -671,6 +641,7 @@ export class Daemon {
       ...this.modelReports.get(info.harness),
       // The run's live gate stops a revoked run; Codex also verifies its
       // pinned interface at initialize.
+      ...(info.harness === "claude_code" && info.installed ? { claudeGoal: true as const } : {}),
       ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const } : {}),
       toolApproval: this.supportsToolApproval(info),
       coordinator: false,
@@ -1200,6 +1171,15 @@ export class Daemon {
           .finally(() => this.stopping.delete(command.runId))
         continue
       }
+      if (command.kind === 'pause_goal') {
+        if (this.stopping.has(command.runId) || this.pausingGoals.has(command.runId)) continue
+        this.pausingGoals.add(command.runId)
+        acted = true
+        void this.supervisor.pauseGoal(command.runId, command.goalId)
+          .catch((error: unknown) => this.log.warn({ run_id: command.runId, error: error instanceof Error ? error.name : 'unknown' }, 'Could not pause the Goal'))
+          .finally(() => this.pausingGoals.delete(command.runId))
+        continue
+      }
       if (command.kind === 'mailbox_notice') {
         if (this.stopping.has(command.runId)) continue
         const ids = command.messageIds.filter(id => !this.unacked.has(id))
@@ -1278,7 +1258,7 @@ export class Daemon {
   /** Advertise only a checked local runner, replacing any old readiness or failure. */
   private async localHarnessReport(info: HarnessInfo): Promise<HarnessInfo> {
     const report: HarnessInfo = { ...info, ...this.modelReports.get(info.harness),
-      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const } : {}),
+      ...(info.harness === "codex" && info.installed ? { activeTurnSteer: true as const, codexGoal: true as const, codexGoalResume: true as const } : {}),
       toolApproval: this.supportsToolApproval(info), coordinator: false }
     delete report.subscriptionBroker
     delete report.subscriptionModelCatalogue
@@ -1503,6 +1483,8 @@ export class Daemon {
   private saveDevice(patch: Partial<DeviceFile>) {
     this.device = { ...this.device, ...patch }
     writeJsonAtomic(this.paths.device, this.device)
+    const snapshotError = writeDeviceStatusSnapshot(this.paths.deviceStatus, this.device)
+    if (snapshotError) this.log.warn({ err: snapshotError }, "device status snapshot write failed")
   }
 
   private async register(credential: string) {

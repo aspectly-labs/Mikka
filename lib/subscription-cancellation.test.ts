@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { WorkerRefusal } from '../packages/daemon/src/subscription-worker-client'
+import { WorkerRefusal } from './subscription-worker-client'
 import { SubscriptionService } from './subscription-service'
-import { subscriptionFixture } from '../tests/fixtures/subscription'
+import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
 import { fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
 function controlledSubscription() {

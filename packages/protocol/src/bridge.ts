@@ -233,16 +233,123 @@ export const pickRepoResult = z.discriminatedUnion("status", [
 ])
 export type PickRepoResult = z.infer<typeof pickRepoResult>
 
+/** A local repository action never accepts an executable, command line or arguments from the renderer. */
+export const repoEditor = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,40}$/),
+  name: z.string().min(1).max(100),
+})
+export type RepoEditor = z.infer<typeof repoEditor>
+
+export const repoActionResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok") }),
+  z.object({ status: z.literal("invalid_input") }),
+  z.object({ status: z.literal("invalid_path") }),
+  z.object({ status: z.literal("not_a_repo") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("failed") }),
+])
+export type RepoActionResult = z.infer<typeof repoActionResult>
+
 /**
  * What this computer's official CLIs are signed in with (as other desktop
- * agent apps read it): `claude auth status --json` and `codex login status`. Only the
- * login kind and plan name, never a credential.
+ * agent apps read it): `claude auth status --json`, `codex login status`, and
+ * read-only `--version` presence checks for other official local CLIs. Only
+ * status, transport kind, short binary name, and optional plan label leave
+ * main — never a credential, token, file path, or account id.
  */
 export const agentLoginKind = z.enum(["missing", "signed-out", "api-key", "subscription", "unknown"])
 export const agentLogin = z.object({ login: agentLoginKind, plan: z.string().max(60).nullable() })
-export const agentLogins = z.object({ claudeCode: agentLogin, codex: agentLogin })
+export const LOCAL_AGENT_IDS = [
+  "claude_code",
+  "codex",
+  "antigravity",
+  "grok",
+  "grok_build",
+  "opencode",
+  "github_copilot",
+  "qwen_code",
+  "devin",
+  "cline",
+  "kiro_cli",
+  "auggie",
+  "hermes",
+  "openclaw",
+  "fx",
+  "dsh",
+  "amp",
+  "qoder_cli",
+  "zcode",
+  "droid",
+  "omp",
+  "muse_code",
+] as const
+export type LocalAgentId = (typeof LOCAL_AGENT_IDS)[number]
+export const localAgentTransport = z.enum(["sdk", "rpc", "acp", "stream-json"])
+export type LocalAgentTransport = z.infer<typeof localAgentTransport>
+export const localAgentStatusKind = z.enum(["ready", "installed", "signed-out", "missing", "unknown"])
+export type LocalAgentStatusKind = z.infer<typeof localAgentStatusKind>
+export const localAgentProbe = z.object({
+  id: z.enum(LOCAL_AGENT_IDS),
+  status: localAgentStatusKind,
+  transport: localAgentTransport,
+  command: z.string().max(64).nullable(),
+  plan: z.string().max(60).nullable(),
+})
+export type LocalAgentProbe = z.infer<typeof localAgentProbe>
+export const agentLogins = z.object({
+  claudeCode: agentLogin,
+  codex: agentLogin,
+  localAgents: z.array(localAgentProbe).optional(),
+})
 export type AgentLogin = z.infer<typeof agentLogin>
 export type AgentLogins = z.infer<typeof agentLogins>
+
+/**
+ * Metadata for a local Claude Code or Codex session file discovered in the
+ * official CLI's own history directory. `sourceId` is an opaque hash of the
+ * canonical file path; the raw path never crosses IPC. Read/import is offline
+ * only: Mikka never writes to the other agent's directory.
+ */
+export const agentHistoryProvider = z.enum(["claude_code", "codex"])
+export type AgentHistoryProvider = z.infer<typeof agentHistoryProvider>
+export const agentHistoryEntry = z.object({
+  sourceId: z.string().regex(/^[a-f0-9]{64}$/),
+  provider: agentHistoryProvider,
+  sessionId: z.string().min(1).max(200),
+  title: z.string().max(200).nullable(),
+  projectPath: z.string().max(1000).nullable(),
+  createdAt: z.iso.datetime().nullable(),
+  updatedAt: z.iso.datetime().nullable(),
+  messageCount: z.number().int().min(0).max(10000),
+})
+export type AgentHistoryEntry = z.infer<typeof agentHistoryEntry>
+export const agentHistoryMessage = z.object({
+  role: z.enum(["user", "assistant", "tool"]),
+  text: z.string().max(20000),
+  at: z.iso.datetime().nullable(),
+  toolName: z.string().max(120).nullable().optional(),
+  toolCallId: z.string().max(200).optional(),
+  toolOutput: z.boolean().optional(),
+  toolError: z.boolean().optional(),
+})
+export type AgentHistoryMessage = z.infer<typeof agentHistoryMessage>
+export const agentHistoryTranscript = agentHistoryEntry.extend({
+  messages: z.array(agentHistoryMessage).max(1000),
+  truncated: z.boolean(),
+})
+export type AgentHistoryTranscript = z.infer<typeof agentHistoryTranscript>
+export const agentHistoryReadResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), transcript: agentHistoryTranscript }),
+  z.object({ status: z.literal("invalid_input") }),
+  z.object({ status: z.literal("not_found") }),
+  z.object({ status: z.literal("unreadable") }),
+])
+export type AgentHistoryReadResult = z.infer<typeof agentHistoryReadResult>
+export const agentHistoryImportResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), runId: z.string().min(1).max(100), issueId: z.string().min(1).max(100).nullable(), reused: z.boolean() }),
+  z.object({ status: z.enum(["invalid_input", "not_found", "unreadable", "unavailable", "cancelled", "failed"]) }),
+])
+export type AgentHistoryImportResult = z.infer<typeof agentHistoryImportResult>
 
 /** The `target` of an install on this computer (添加这台电脑) rather than over SSH. */
 export const LOCAL_TARGET = "this-computer"
@@ -413,8 +520,20 @@ export interface MikkaBridge {
     link(workspaceId: string): Promise<LocalDevice>
     /** Native folder picker; main checks the folder is in a git repo. */
     pickRepo(): Promise<PickRepoResult>
+    /** GUI editors main can open with a fixed launcher. Optional on older shells. */
+    repoEditors?(): Promise<RepoEditor[]>
+    /** Opens the repository in one editor returned by `repoEditors`. Optional on older shells. */
+    openRepoEditor?(path: string, editorId: string): Promise<RepoActionResult>
+    /** Opens the repository in the system file browser. Optional on older shells. */
+    revealRepo?(path: string): Promise<RepoActionResult>
+    /** Opens a terminal whose working directory is the repository. Optional on older shells. */
+    openRepoTerminal?(path: string): Promise<RepoActionResult>
     /** Claude Code / Codex sign-in on this computer and the plan, for 已检测到. Optional on older shells. */
     agentLogins?(): Promise<AgentLogins>
+    /** Read-only local Claude Code/Codex history discovery. Optional on older shells. */
+    agentHistory?(): Promise<AgentHistoryEntry[]>
+    /** Imports one discovered local history by its opaque source id directly from main; transcript content never crosses IPC. Optional on older shells. */
+    importAgentHistory?(sourceId: string): Promise<AgentHistoryImportResult>
   }
   /** Subscription numbers from the local daemon. Never a vendor credential. */
   quota: {

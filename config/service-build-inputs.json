@@ -70,7 +70,7 @@
       "app/**",
       "apps/frontend/**",
       "apps/desktop/src/renderer/**",
-      "apps/desktop/scripts/renderer-transforms.mjs",
+      "packages/renderer-build/**",
       "apps/desktop/scripts/renderer-*.mjs",
       "public/**",
       "i18n/**",
@@ -100,6 +100,12 @@
       ],
       "paths": [
         "cloudflare/web/**"
+      ],
+      "serverOnlyInputs": [
+        "lib/chat-attachments/upload.ts",
+        "lib/workspace-storage/quota.ts",
+        "lib/drive/blobs.ts",
+        "lib/drive/store.ts"
       ],
       "entrypoints": [
         "apps/frontend/scripts/build.mjs",
@@ -161,7 +167,12 @@
         "application",
         "runtimeResources"
       ],
+      "reachableGroups": [
+        "application"
+      ],
       "paths": [
+        ".dockerignore",
+        ".npmrc",
         "apps/eve/**",
         "packages/eve-cloudflare-world/**",
         "cloudflare/eve-runtime/**",
@@ -181,12 +192,19 @@
         "scripts/build-eve.mjs",
         "scripts/package-eve.mjs",
         "scripts/package-cf-eve-host.mjs",
+        "scripts/build-subscription-worker.mjs",
+        "scripts/build-cloudflare-world.mjs",
+        "scripts/release/runtime-resources.mjs",
+        "packages/daemon/src/task-workspace-archive.mjs",
+        "packages/eve-cloudflare-world/src/**",
         "cloudflare/eve-runtime/src/**",
         "cloudflare/eve-runtime/runtime/**"
       ],
       "dockerfile": "cloudflare/eve-runtime/Dockerfile",
       "repository": "mikka-eve",
       "requiredInputs": [
+        "lib/server-only.ts",
+        "packages/daemon/src/task-workspace-archive.mjs",
         "scripts/e2b/*.py",
         "scripts/e2b/*.mjs",
         "scripts/e2b/*.sh"
@@ -232,7 +250,7 @@
       "paths": [
         "packages/eve-cloudflare-world/**",
         "scripts/build-cloudflare-world.mjs",
-        "lib/eve/session-control-delivery.mjs",
+        "packages/protocol/src/node-session-control-delivery.mjs",
         "lib/deployment-id.mjs"
       ],
       "entrypoints": [

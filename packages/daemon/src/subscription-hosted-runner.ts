@@ -119,7 +119,8 @@ export async function createHostedBotRunner(host: {
     // The bootstrap spare fixes OAuth at initialization. A gateway run starts
     // its own spare with the capability delivered by the authorized claim.
     const anonymous = !assignment.modelCredential && offered && offered.state !== 'closed' && offered.matchesFresh(fresh) &&
-      !options.serviceTier && !assignment.serviceTier &&
+      !options.serviceTier && !assignment.serviceTier && !assignment.codexGoal &&
+      !(assignment.harness === 'claude_code' && options.planTask) &&
       !assignment.requireSessionResume && !assignment.continuesRunId && !assignment.resumeSessionId && !options.continueSession &&
       Object.entries(assignment.taskEnv ?? {}).every(([key, value]) => key === 'CLOUD_STARTUP_TIMING' && value === '1') &&
       !options.apps?.apps.length && !assignment.computer && !options.factoryCheck ? offered : undefined
@@ -339,7 +340,8 @@ export async function createHostedBotRunner(host: {
     prepare(assignment: RunAssignment, options: StartOptions, signal: AbortSignal) {
       if (!['claude_code', 'codex'].includes(assignment.harness) || !assignment.subscriptionBinding || !assignment.subscriptionContext ||
         !assignment.modelCredential || assignment.requireSessionResume || assignment.continuesRunId || assignment.resumeFrom ||
-        assignment.resumeSessionId || options.continueSession || (assignment.github && !assignment.github.token))
+        assignment.resumeSessionId || options.continueSession || (assignment.harness === 'claude_code' && options.planTask) ||
+        (assignment.github && !assignment.github.token))
         throw unavailable('assignment_invalid')
       const { anonymous } = anonymousFor(assignment, options)
       if (assignment.harness === 'codex') {

@@ -30,7 +30,7 @@ const anchorUrl = 'https://cloudflare-dns.com/dns-query?name=' + anchorName + '&
 const receiptFields = ['schema', 'approvalComment', 'approvalSha256', 'product', 'overlay', 'releasePin',
   'gatewayVersionSha256', 'inventorySha256', 'verifiedAt', 'outcome']
 const desktopPathPrefixes = ['apps/desktop/', 'apps/frontend/', 'app/[locale]/', 'app/actions/', 'lib/', 'messages/',
-  'i18n/', 'public/', 'packages/config/', 'packages/daemon/', 'packages/protocol/', 'patches/', 'scripts/release/']
+  'i18n/', 'public/', 'packages/config/', 'packages/daemon/', 'packages/protocol/', 'packages/renderer-build/', 'patches/', 'scripts/release/']
 const desktopExactPaths = new Set(['instrumentation-client.ts', 'postcss.config.mjs', 'tsconfig.json',
   'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'config/release-security.json',
   '.github/workflows/desktop-release.yml'])
@@ -220,7 +220,7 @@ export async function readProductionVersion(fetchImpl = fetch, { wait = sleep, a
 async function liveServingRelease(record, fetchImpl, { wait = sleep } = {}) {
   const [version, shell] = await Promise.all([
     readProductionVersion(fetchImpl, { wait }),
-    publicRead(new URL('/mikka/en/sign-in', PRODUCTION_VERSION_URL).href, 'text/html', fetchImpl),
+    publicRead(new URL('/mikka/sign-in', PRODUCTION_VERSION_URL).href, 'text/html', fetchImpl),
   ])
   const gateway = version.headers.get('x-mikka-gateway-version-sha256')
   requireProof(!version.headers.has('x-vercel-id') && version.headers.has('cf-ray')

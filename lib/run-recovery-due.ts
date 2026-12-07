@@ -4,6 +4,7 @@ import { ENDED_RUN_STATUSES } from './run-outcome'
 import { LEASED_RUN_STATUSES } from './run-retry'
 import { pendingTaskReportsSql } from './coordinator/group-factory'
 import { THREAD_MACHINE_DUE_AT_SQL } from './cloud-computer/thread-lifecycle-due'
+import { eveEventSubscriptionsEnabled } from './eve/subscription-release'
 
 /** Mirrors OUTCOME_WINDOW_DAYS in lib/run-outcome-judge.ts (kept import-free for this query). */
 const OUTCOME_WINDOW_DAYS = 7
@@ -23,16 +24,17 @@ const MACHINE_RECHECK = '10 minutes'
 export const OUTCOME_RETRY_AT_SQL = `("outcomeAt" + greatest(interval '1 hour', "outcomeAt" - coalesce("finishedAt", "updatedAt")))`
 
 /** The run-recovery sweeps (lib/run-recovery.ts), as RUN_RECOVERY_DUE_SQL labels each due time. */
-export const RUN_RECOVERY_SWEEPS = ['leases', 'machines', 'outcomes', 'reviewSessions', 'taskMachines', 'sandboxKills', 'groupTurns', 'tasks'] as const
+export const RUN_RECOVERY_SWEEPS = ['leases', 'machines', 'outcomes', 'reviewSessions', 'taskMachines', 'sandboxKills', 'groupTurns', 'tasks', 'threadEvents'] as const
 export type RunRecoverySweep = typeof RUN_RECOVERY_SWEEPS[number]
 
-/** Each run-recovery due time, as rows of `at` and the `sweep` that does it; parameters $1-$3 come from runRecoveryDueParams. */
+/** Each run-recovery due time, as rows of `at` and the `sweep` that does it; parameters come from runRecoveryDueParams. */
 export const RUN_RECOVERY_DUE_SQL = `
     -- sweepExpiredRunLeases: a lease is lost once leaseExpiresAt < now (a closed device session ends it at once).
-    SELECT min("leaseExpiresAt") + interval '1 millisecond' AS at, 'leases' AS sweep FROM agent_runs WHERE status = ANY($1::text[]) AND "leaseExpiresAt" IS NOT NULL
+    -- Tombstones stay unrestored until the person restores them; recovery must not arm or retry them.
+    SELECT min("leaseExpiresAt") + interval '1 millisecond' AS at, 'leases' AS sweep FROM agent_runs WHERE status = ANY($1::text[]) AND "leaseExpiresAt" IS NOT NULL AND "deletedAt" IS NULL
     -- ... and a queued retry whose device has no open session: due at once (reclaimLostRuns moves or ends it).
     UNION ALL SELECT min(now()), 'leases'
-      FROM agent_runs r LEFT JOIN devices d ON d.id = r."deviceId" WHERE r.status = 'queued' AND r."retryOf" IS NOT NULL
+      FROM agent_runs r LEFT JOIN devices d ON d.id = r."deviceId" WHERE r.status = 'queued' AND r."retryOf" IS NOT NULL AND r."deletedAt" IS NULL
         AND NOT coalesce(${deviceSessionOpenSql('d')}, false)
     -- reconcileCloudMachines: a running machine is checked with E2B once idle for an hour, then every MACHINE_RECHECK.
     UNION ALL SELECT min(CASE WHEN greatest("lastActiveAt" + interval '1 hour', "provisionLeaseUntil") > now()
@@ -56,6 +58,13 @@ export const RUN_RECOVERY_DUE_SQL = `
     -- judgePendingOutcomes: an ended run is judged at once, and again OUTCOME_RETRY_AT_SQL after an unanswered try.
     UNION ALL SELECT min(coalesce(${OUTCOME_RETRY_AT_SQL} + interval '1 millisecond', now())), 'outcomes' FROM agent_runs
       WHERE outcome IS NULL AND status = ANY($2::text[]) AND coalesce("finishedAt", "updatedAt") > now() - make_interval(days => ${OUTCOME_WINDOW_DAYS})
+    UNION ALL SELECT min(CASE WHEN q."nextSystemAttemptAt"='infinity' THEN now()
+      ELSE coalesce(q."nextSystemAttemptAt",greatest(q."createdAt",coalesce(r."finishedAt",q."createdAt")) + interval '60 seconds') END), 'threadEvents'
+      FROM thread_queued_messages q JOIN agent_runs r ON r.id=q."runId"
+      JOIN agent_runs root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
+      WHERE $4::boolean AND q."systemEvent" IS NOT NULL AND q.status IN ('queued','delivering')
+        AND (root."codexPlanEnabled" IS NOT TRUE OR (q.status='delivering' AND q."nextSystemAttemptAt" IS DISTINCT FROM 'infinity'::timestamptz))
+        AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
     -- Human review expiry and unacknowledged close retries share this timer.
     UNION ALL SELECT min(coalesce("retryAt","expiresAt")), 'reviewSessions' FROM coding_review_sessions
     -- Every task machine has a persisted lifecycle deadline independent of a per-run Workflow.
@@ -77,9 +86,10 @@ export const RUN_RECOVERY_DUE_SQL = `
         WHERE e."taskId" = t.id AND e.request->>'kind' = 'task_watchdog' AND e.request->>'attemptId' = t."attemptId"::text) w ON true
       WHERE $3 AND (t.status IN ('pending','running') OR (t.status = 'blocked' AND a.output->'watchdog'->>'reasonCode' = 'task_stalled'))
         AND t.stage IN ('spec','execute','review','verify','monitor') AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
+        AND live.report->>'awaitingCi' IS NULL
 `
 
-export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle]
+export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle, eveEventSubscriptionsEnabled()]
 
 /**
  * The earliest time any run-recovery work is due (epoch ms, rounded up from

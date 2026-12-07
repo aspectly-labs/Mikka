@@ -111,7 +111,7 @@ test('English Preview returns to the same configured deployment and billing sect
   await createCardSetup('actor', workspaceId, fake, 'en', { ...env, BETTER_AUTH_URL: undefined, VERCEL_ENV: 'preview', VERCEL_URL: 'preview.example' })
   const back = new URL(requests[0].body.get('success_url')!)
   assert.equal(back.origin, 'https://preview.example')
-  assert.equal(back.pathname, `${BASE_PATH}/en/settings`)
+  assert.equal(back.pathname, `${BASE_PATH}/settings`)
 })
 
 test('provider failure or a non-Stripe Checkout URL cannot return a redirect or create a session binding', async () => {

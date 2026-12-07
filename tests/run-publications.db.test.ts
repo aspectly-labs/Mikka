@@ -858,6 +858,23 @@ test('run result publication commits one owner-scoped result through retries and
       assert.equal((await pool.query('select "revokedAt" from run_tokens where "runId"=$1', [owner.runId])).rows[0].revokedAt, null)
     })
 
+    await t.test('a soft-deleted unfinished run stays unfinished so restore can bring the original attempt back', async () => {
+      const { completeRunForDevice } = await import('../lib/run-completion')
+      const f = await fixture({ approved: true })
+      await prepareRunPublication(assignment(f), f.remoteUrl)
+      await pool.query('UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL WHERE id=$1', [f.runId, f.userId])
+      assert.equal(await persistRunCompletion(f.userId, f.runId, completion(f)), null)
+      assert.equal(await completeRunForDevice(f.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'timeout' }), null)
+      const row = (await pool.query('SELECT status,report,"finishedAt","deletedAt" FROM agent_runs WHERE id=$1', [f.runId])).rows[0]
+      assert.equal(row.status, 'running')
+      assert.equal(row.report, null)
+      assert.equal(row.finishedAt, null)
+      assert.ok(row.deletedAt)
+      assert.equal((await receipt(f)).status, 'assigned')
+      assert.deepEqual(await counts(f), { versions: 0, events: 0 })
+      assert.equal((await pool.query('SELECT "revokedAt" FROM run_tokens WHERE "runId"=$1', [f.runId])).rows[0].revokedAt, null)
+    })
+
     await t.test('different owners with the same task identifier cannot reserve one repository branch concurrently', async () => {
       const remoteKey = `v2/github.com/mikka-ci/shared-${randomUUID()}`
       const a = await fixture({ approved: true, prefix: 'SAME', number: 7, remoteKey })

@@ -1,3 +1,4 @@
+import { eveEventSubscriptionsEnabled } from '@/lib/eve/subscription-release'
 import { TASK_MCP_HEADER, TASK_MCP_TOOL_FILTER_HEADER, TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from '@mikka/protocol'
 import { withFactoryQuestionDeliveryContext } from '@/lib/factory/questions/continuation-delivery-context'
 import { deploymentSwitch } from '@/lib/deployment-switches'
@@ -15,7 +16,10 @@ import { readRepositorySettings } from '@/lib/device-repositories'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { runTestFixture } from '@/lib/run-test-fixture'
-import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { codexGoalBindingSchema } from '@mikka/protocol/run'
+import { isClaudeGoalControl } from '@mikka/protocol/slash-commands'
+import { acceptsClaudeGoal, matchesClaudeGoalModel } from '@/lib/thread-goal-device'
 import { SUBSCRIPTION_GATEWAY_HEADER, type NativeBrokerContext } from '@mikka/protocol/subscription'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import { issuePolicySnapshot, policyDistributionContext } from '@/lib/agent-tool-approval/policy-distribution'
@@ -119,6 +123,23 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
     .limit(1)
   if (!run) return RouteResponse.json({ error: 'Run is not queued for this device.' }, { status: 409 })
+  const definition = run.agentDefinition
+  const goal = definition?.codexGoal === undefined ? undefined : codexGoalBindingSchema.safeParse(definition.codexGoal)
+  if (goal && (!goal.success || goal.data.runId !== runId || run.retryOf || definition?.harness !== 'codex'
+    || definition.followUpControl || run.questionContinuation || (run.kind !== 'implement' && run.kind !== 'fix')
+    || goal.data.priorUsage && (!run.continuesRunId || (goal.data.tokenBudget !== null && goal.data.priorUsage.tokensUsed >= goal.data.tokenBudget)))) {
+    return RouteResponse.json({ error: 'Goal admission does not match this run.', code: 'runInvalid' }, { status: 409 })
+  }
+  if (goal && (request.headers.get(CODEX_GOAL_HEADER) !== '1' ||
+    (goal.success && goal.data.priorUsage && request.headers.get(CODEX_GOAL_RESUME_HEADER) !== '1'))) {
+    return RouteResponse.json({ error: 'Upgrade the Mikka daemon before running a Goal.', code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION, minVersion: MIN_DAEMON_VERSION, daemonVersions: await daemonVersions() }, { status: 409 })
+  }
+  const frozenControl = definition?.followUpControl
+  const claudeGoal = isClaudeGoalControl(definition?.harness, frozenControl)
+  if (claudeGoal && (device.kind !== 'local' || !acceptsClaudeGoal(device) || request.headers.get(CLAUDE_GOAL_HEADER) !== '1')) {
+    await failRunForDaemonUpgrade(runId, deviceId, caller.userId)
+    return RouteResponse.json({ error: 'Upgrade the Mikka daemon before running a Goal.', code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION, minVersion: MIN_DAEMON_VERSION, daemonVersions: await daemonVersions() }, { status: 409 })
+  }
   const taskMcpVersion = request.headers.get(TASK_MCP_HEADER)
   const previewToolFilters = taskMcpVersion === '2'
   const mcpToolFilters = previewToolFilters || request.headers.get(TASK_MCP_TOOL_FILTER_HEADER) === '1'
@@ -145,6 +166,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   if (device.kind === 'local' && !repositoryBindingMatches(repo.repoPath, repo.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) })) return RouteResponse.json({ error: 'Repository identity must be confirmed before scheduling a new thread.' }, { status: 409 })
   if (repo.remoteUrl && request.headers.get(REPO_ORIGIN_HEADER) !== '1') return RouteResponse.json({ error: 'Device update required for repository verification.' }, { status: 409 })
   const issueId = run.issueId
+  const harness = run.agentDefinition?.harness ?? agent.harness
   const claimAuthorizedProject = async () => {
   const projectEnvironment = run.agentDefinition?.projectExecution?.environment
   if (projectEnvironment && request.headers.get(PROJECT_ENVIRONMENT_HEADER) !== '1') return RouteResponse.json({ error: 'Device update required for the selected environment.', code: 'projectEnvironmentUnavailable' }, { status: 409 })
@@ -160,6 +182,24 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   const freshEnvironmentCheckout = Boolean(source && (source.baseBranch !== run.baseBranch ||
     previousEnvironment?.id !== projectEnvironment?.id || previousEnvironment?.revision !== projectEnvironment?.revision))
   const earlier = freshEnvironmentCheckout ? undefined : source
+  const earlierHarness = earlier?.agentDefinition?.harness ?? (earlier?.agentDefinition == null && earlier?.agentId === run.agentId ? agent.harness : undefined)
+  const resumeSessionId = earlier?.sessionId && earlier.deviceId === deviceId && earlierHarness === harness &&
+    profileNativeSessionMatches(earlier.agentDefinition, run.agentDefinition) ? earlier.sessionId : undefined
+  if (goal && run.continuesRunId && !resumeSessionId) {
+    return RouteResponse.json({ error: 'The original Codex Goal session is unavailable.', code: 'runInvalid' }, { status: 409 })
+  }
+  const rejectClaudeGoal = async () => {
+    const error = 'The original Claude Code Goal session is unavailable.'
+    const now = new Date()
+    const failed = await db.update(agentRuns)
+      .set({ status: 'failed', stopReason: 'error', failureDetails: serverRunFailure(runId, now), error, finishedAt: now, updatedAt: now })
+      .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, caller.userId), eq(agentRuns.deviceId, deviceId),
+        eq(agentRuns.status, 'queued'), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt))).returning({ id: agentRuns.id })
+    if (failed.length) { await runListChanged(db, runId); await runChanged(db, runId); await afterRunEnded(caller.userId, runId) }
+    return RouteResponse.json({ error, code: 'runInvalid' }, { status: 409 })
+  }
+  if (claudeGoal && (!resumeSessionId || definition?.pinnedDeviceId !== deviceId || !matchesClaudeGoalModel(earlier?.agentDefinition, definition) ||
+    run.questionContinuation || run.retryOf || definition.readOnly || (run.kind !== 'implement' && run.kind !== 'fix'))) return rejectClaudeGoal()
   const startup = startupRepositories(projectEnvironment, repo.repoPath)
   if ((startup.length || freshEnvironmentCheckout) && request.headers.get(ENVIRONMENT_REPOSITORIES_HEADER) !== '1')
     return RouteResponse.json({ error: 'Device update required for environment repositories.', code: 'projectEnvironmentUnavailable' }, { status: 409 })
@@ -199,6 +239,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ? await db.select({ sessionId: agentRuns.sessionId, deviceId: agentRuns.deviceId, agentId: agentRuns.agentId, stopReason: agentRuns.stopReason, agentDefinition: agentRuns.agentDefinition, report: agentRuns.report }).from(agentRuns)
       .where(and(eq(agentRuns.id, run.retryOf), eq(agentRuns.userId, caller.userId), issueId === null ? isNull(agentRuns.issueId) : eq(agentRuns.issueId, issueId))).limit(1)
     : []
+  const lostControl = lost?.agentDefinition?.followUpControl
+  if (isClaudeGoalControl(lost?.agentDefinition?.harness, lostControl)) return rejectClaudeGoal()
   const providerCheckpointUnavailable = lost?.stopReason === 'provider_failure' && lost.report?.providerCheckpoint === 'unavailable'
   // A failed final upload supersedes any older patch. Only the original
   // worktree may continue; another device must never replay an older tree.
@@ -221,7 +263,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     if (!(error instanceof ImprovementError)) throw error
     return RouteResponse.json({ error: error.code }, { status: error.code === 'notFound' ? 404 : 409 })
   }
-  const harness = run.agentDefinition?.harness ?? agent.harness
   const pinned = run.agentDefinition?.subscription
   let subscription: Awaited<ReturnType<ReturnType<typeof subscriptionRuntime>['repository']['nativeBinding']>>
   try { subscription = deploymentSwitch('byos')
@@ -557,10 +598,11 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // proves their harness; an unknown source on another Agent cannot resume.
   const retryHarness = lost?.agentDefinition?.harness
     ?? (lost?.agentDefinition == null && lost?.agentId === run.agentId ? agent.harness : undefined)
+  const planControl = frozenControl?.kind === 'plan' ? frozenControl : lostControl?.kind === 'plan' ? lostControl : undefined
   const retry = run.retryOf
     ? {
       // A continuation after a used-up quota (lib/run-quota.ts) is told that, not a lost machine.
-      continuesRunId: run.retryOf, followUp: lost?.stopReason === 'provider_failure' ? providerContinuationNote() : lost?.stopReason === 'quota_exhausted' ? quotaContinuationNote() : retryNote(run.attempt),
+      continuesRunId: run.retryOf, followUp: planControl?.task ?? (lost?.stopReason === 'provider_failure' ? providerContinuationNote() : lost?.stopReason === 'quota_exhausted' ? quotaContinuationNote() : retryNote(run.attempt)),
       // A fallback keeps the worktree across harnesses, but native session
       // identifiers belong only to the harness that created them.
       ...(lost?.sessionId && lost.deviceId === deviceId && retryHarness === harness && profileNativeSessionMatches(lost.agentDefinition, run.agentDefinition) ? { resumeSessionId: lost.sessionId } : {}),
@@ -573,7 +615,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // A historical version keeps its conversation lineage but starts a fresh
   // native session and worktree. Resuming the latest session would leak later
   // turns back into the historical prefix or overwrite its working files.
-  const earlierHarness = earlier?.agentDefinition?.harness ?? (earlier?.agentDefinition == null && earlier?.agentId === run.agentId ? agent.harness : undefined)
   const followUp = earlier ? run.agentDefinition?.workspaceReview
     ? await (await import('@/lib/coding-workspace/diff/feedback-brief')).reviewBatchFollowUp(pool, run)
     : continuationFollowUp(run.prompt) : null
@@ -582,7 +623,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       continuesRunId: run.continuesRunId,
       ...(followUp ? { followUp } : {}),
       ...(run.agentDefinition?.followUpControl ? { followUpControl: run.agentDefinition.followUpControl } : {}),
-      ...(earlier.sessionId && earlier.deviceId === deviceId && earlierHarness === harness && profileNativeSessionMatches(earlier.agentDefinition, run.agentDefinition) ? { resumeSessionId: earlier.sessionId } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     }
     : {}
   const settings = repo.remoteUrl ? await readRepositorySettings(caller.userId, repo.remoteUrl) : null
@@ -668,6 +709,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         name: repo.repoPath.split('/').filter(Boolean).pop() ?? repo.repoPath, remoteUrl: repo.remoteUrl,
         ...(settings?.setup ? { setup: runnableSetup(settings.setup) } : {}),
         ...(settings?.networkAllow ? { networkAllow: settings.networkAllow } : {}) }).data : undefined
+    const subscribesToPr = Boolean(!goal && mcp && current.botId && eveEventSubscriptionsEnabled() &&
+      request.headers.get(NATIVE_PR_SUBSCRIPTIONS_HEADER) === '1' && ['claude_code', 'codex'].includes(harness))
     return RouteResponse.json({
     ...(publication?.pushBranch ? { pushBranch: publication.pushBranch } : {}),
     acceptsModelObservations: true,
@@ -693,9 +736,9 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         // Released daemons only accept mikka/* in this optional field. They
         // still push a configured branch through the unchanged pushBranch
         // assignment and native publishRun, followed by server PR publication.
-        ...(publication?.pushBranch && !publication.defaultDraft && ['implement', 'fix'].includes(current.kind) && !assignmentPolicy.readOnly &&
+        ...(publication?.pushBranch && (!publication.defaultDraft || subscribesToPr) && ['implement', 'fix'].includes(current.kind) && !assignmentPolicy.readOnly &&
           (request.headers.get(CUSTOM_TASK_BRANCH_HEADER) === '1' || /^mikka\/[a-z0-9-]+-[1-9][0-9]*$/.test(publication.pushBranch))
-          ? { branch: publication.pushBranch } : {}) } } : {}),
+          ? { branch: publication.pushBranch, ...(subscribesToPr ? { subscribePr: true, draft: publication.defaultDraft } : {}) } : {}) } } : {}),
     ...(run.agentDefinition?.model ? {model:run.agentDefinition.model} : {}),
     ...(!run.agentDefinition?.modelDispatch?.pro && (run.agentDefinition?.modelDispatch?.effort ?? run.agentDefinition?.agentProfile?.effort ?? run.agentDefinition?.modelDispatch?.routing?.effort)
       ? { effort: run.agentDefinition?.modelDispatch?.effort ?? run.agentDefinition?.agentProfile?.effort ?? run.agentDefinition?.modelDispatch?.routing?.effort } : {}),
@@ -713,6 +756,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ...(freshEnvironmentCheckout ? { freshEnvironmentCheckout: true as const } : {}),
     ...threadContinuation,
     ...retry,
+    ...(goal?.success ? { codexGoal: goal.data } : {}),
+    ...(claudeGoal ? { followUpControl: frozenControl } : planControl ? { followUpControl: planControl } : {}),
     ...withFactoryQuestionDeliveryContext(factoryClaim, {
       issueId: run.issueId, kind: current.kind, readOnly: assignmentPolicy.readOnly,
       gitPush: assignmentPolicy.permissions.git_push,
@@ -726,6 +771,22 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     }, { headers: { 'cache-control': 'private, no-store' } })
   }, async (current, tx) => {
     refusal = undefined
+    const currentGoal = current.agentDefinition?.codexGoal
+    if (goal?.success ? !currentGoal || currentGoal.id !== goal.data.id || currentGoal.runId !== runId
+      || currentGoal.objective !== goal.data.objective || currentGoal.tokenBudget !== goal.data.tokenBudget
+      || currentGoal.priorUsage?.tokensUsed !== goal.data.priorUsage?.tokensUsed
+      || currentGoal.priorUsage?.timeUsedSeconds !== goal.data.priorUsage?.timeUsedSeconds
+      || current.agentDefinition?.harness !== 'codex' || current.agentDefinition.followUpControl || current.questionContinuation
+      || current.retryOf || current.kind !== run.kind || current.continuesRunId !== run.continuesRunId
+      || current.sessionId && current.sessionId !== resumeSessionId
+      : currentGoal !== undefined) return refuse('requeue')
+    const currentControl = current.agentDefinition?.followUpControl
+    const currentClaudeGoal = isClaudeGoalControl(current.agentDefinition?.harness, currentControl)
+    if (currentClaudeGoal !== claudeGoal || (claudeGoal && (!currentClaudeGoal || currentControl.name !== frozenControl.name ||
+      currentControl.args !== frozenControl.args || current.continuesRunId !== run.continuesRunId ||
+      current.retryOf || current.questionContinuation || !matchesClaudeGoalModel(earlier?.agentDefinition, current.agentDefinition) ||
+      current.agentDefinition?.pinnedDeviceId !== deviceId || current.agentDefinition?.readOnly || current.kind !== run.kind ||
+      current.sessionId && current.sessionId !== resumeSessionId))) return refuse('requeue')
     const currentEnvironment = current.agentDefinition?.projectExecution?.environment
     const workspaceId = current.workspaceId
     if (!workspaceId || workspaceId !== taskWorkspaceId || current.deviceTokenId !== caller.tokenId || current.attempt !== run.attempt
@@ -747,19 +808,24 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         throw error
       }
     }
-    if (taskInjection.snapshot === undefined) return true
-    if (workspaceId && !current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
-    const [currentRepo] = await tx.select({ remoteUrl: deviceRepos.remoteUrl }).from(deviceRepos).where(eq(deviceRepos.id, repo.id)).limit(1)
-    if (!currentRepo || remoteRepositoryRef(currentRepo.remoteUrl) !== taskRepository) return refuse('requeue')
-    try {
-      const snapshot = currentEnvironment && workspaceId
-        ? await environmentSecretSnapshot(workspaceId, taskRepository, currentEnvironment, current.userId, tx, threadScopeRunId)
-        : await taskSecretSnapshot(workspaceId, taskRepository, current.userId, tx, undefined, undefined, threadScopeRunId)
-      return snapshot === taskInjection.snapshot || refuse('requeue')
-    } catch (error) {
-      if (error instanceof CodedError && error.code === 'task_secret_unavailable') return refuse('requeue')
-      throw error
+    if (taskInjection.snapshot !== undefined) {
+      if (workspaceId && !current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
+      const [currentRepo] = await tx.select({ remoteUrl: deviceRepos.remoteUrl }).from(deviceRepos).where(eq(deviceRepos.id, repo.id)).limit(1)
+      if (!currentRepo || remoteRepositoryRef(currentRepo.remoteUrl) !== taskRepository) return refuse('requeue')
+      try {
+        const snapshot = currentEnvironment && workspaceId
+          ? await environmentSecretSnapshot(workspaceId, taskRepository, currentEnvironment, current.userId, tx, threadScopeRunId)
+          : await taskSecretSnapshot(workspaceId, taskRepository, current.userId, tx, undefined, undefined, threadScopeRunId)
+        if (snapshot !== taskInjection.snapshot) return refuse('requeue')
+      } catch (error) {
+        if (error instanceof CodedError && error.code === 'task_secret_unavailable') return refuse('requeue')
+        throw error
+      }
     }
+    if (goal?.success && resumeSessionId && !current.sessionId) {
+      await tx.update(agentRuns).set({ sessionId: resumeSessionId }).where(eq(agentRuns.id, runId))
+    }
+    return true
   }, kind => { refusal = kind }).catch((error: unknown) => {
     if (error instanceof McpValidationError || error instanceof ExecutionMcpAuthorityError || error instanceof PluginError && error.code === 'mcpUnavailable') {
       const failure = new CodedError('mcpUnavailable', { cause: error })

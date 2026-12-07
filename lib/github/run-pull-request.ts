@@ -121,6 +121,7 @@ export async function openRunPullRequest(options: Options & {
   issueId: string; identifier: string; title: string; summary: string
   branch: string; commit: string; baseBranch: string | null
   allowCreate?: boolean
+  existingOnly?: boolean
   draft?: boolean
   titlePrefix?: string
   autoMerge?: boolean
@@ -302,6 +303,7 @@ export async function openRunPullRequest(options: Options & {
   }
   const existing = await find()
   if (existing) return existing
+  if (options.existingOnly) throw new PublicationError('pull_request_missing')
   if (options.allowCreate === false) throw new PublicationError('pull_request_limit')
   let created: z.infer<typeof prSchema>
   try {

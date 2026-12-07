@@ -1,6 +1,6 @@
 import { seedFixtureWorkspace } from './helpers/task-workspace'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { Client, type QueryResult } from 'pg'
@@ -349,10 +349,24 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const { and, eq, isNull, sql } = await import('drizzle-orm')
   const { agentRuns, agents, users } = await import('../lib/db/schema')
   const { runBotName, runBotId } = await import('../lib/run-bot-name')
-  const { findThreadIssue, getThreadChanges } = await import('../app/actions/agents')
+  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff, getThreadMachine, getThreadMachineOptions } = await import('../app/actions/agents')
+  const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
+  const threadChangesOutput = desktopActionOutputSchemas['agents.getThreadChanges']
+  const threadTurnChangesOutput = desktopActionOutputSchemas['agents.getThreadTurnChanges']
+  const threadMachineOutput = desktopActionOutputSchemas['agents.getThreadMachine']
+  const threadMachineOptionsOutput = desktopActionOutputSchemas['agents.getThreadMachineOptions']
+  assert.ok(threadChangesOutput)
+  assert.ok(threadTurnChangesOutput)
+  assert.ok(threadMachineOutput)
+  assert.ok(threadMachineOptionsOutput)
+  const validThreadChangesOutput = (value: unknown) => {
+    assert.equal(threadChangesOutput.safeParse(value).success, true)
+    assert.equal(threadTurnChangesOutput.safeParse(value).success, true)
+  }
   const owner = 'thread-identity-' + randomUUID(), peer = 'thread-peer-' + randomUUID(), outsider = 'thread-outsider-' + randomUUID()
   const workspace = randomUUID(), personalWorkspace = randomUUID(), team = randomUUID(), issue = randomUUID(), bot = randomUUID()
   const agent = randomUUID(), peerAgent = randomUUID()
+  const device = randomUUID(), deviceRepo = randomUUID(), machineOperation = randomUUID()
   const linked = randomUUID(), peerRun = randomUUID(), solo = randomUUID(), botRun = randomUUID()
   const runIds = [linked, peerRun, solo, botRun]
   const filler = 'private payload '.repeat(600)
@@ -381,6 +395,8 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
     await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issue, team, workspace, owner])
     await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'Thread identity\')', [bot, owner, workspace])
     await pool.query('INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,\'Read fixture\',\'codex\'),($3,$4,\'Peer fixture\',\'claude_code\')', [agent, owner, peerAgent, peer])
+    await pool.query('INSERT INTO devices(id,"ownerId",name) VALUES($1,$2,\'Thread identity device\')', [device, owner])
+    await pool.query('INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES($1,$2,$3,\'/fixture\',\'https://github.com/mikka-fixture/thread-identity.git\',\'main\')', [deviceRepo, owner, device])
     await seedFixtureWorkspace(pool, owner, 'personal', personalWorkspace)
     for (const [id, userId, issueId, agentId, botId] of [[linked, owner, issue, agent, null], [peerRun, peer, issue, peerAgent, null], [solo, owner, null, agent, null], [botRun, owner, null, agent, bot]]) {
       await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","botId",status,prompt,report,error,"workspaceId") VALUES($1,$2,$3,$4,$5,\'failed\',$6,$7,$8,$9)', [id, userId, issueId, agentId, botId, 'Read identity\n' + filler, JSON.stringify({ summary: 'Read fixture', files: filler }), 'subscriptionQuotaReached\n' + filler, id === solo ? personalWorkspace : workspace])
@@ -395,6 +411,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         assert.deepEqual(located.value, { issueId })
         const changed = await measured(() => changes(owner, issueId, runId))
         assert.deepEqual(changed.value, { state: 'none' })
+        validThreadChangesOutput(changed.value)
         for (const [action, result] of [['find-issue', located], ['changes', changed]] as const) {
           const selected = result.reads.findLast(read => read.text.includes('from "agent_runs" inner join "agents"'))
           assert.ok(selected)
@@ -439,17 +456,73 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await assert.rejects(changes(owner, null, 'not-a-uuid'), { code: 'runNotFound' })
       await assert.rejects(changes(owner, null, randomUUID()), { code: 'runNotFound' })
     })
+    await t.test('thread machine reads validate real owner output and owner-only boundaries', async () => {
+      await pool.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [linked, device])
+      const machine = await withActivitySession(owner, () => getThreadMachine(issue, linked), workspace)
+      await pool.query('UPDATE agent_runs SET "deviceId"=NULL WHERE id=$1', [linked])
+      assert.deepEqual(machine, { kind: 'laptop', state: 'offline', name: 'Thread identity device', platform: null, arch: null, hostname: null, lastSeenAt: null, cloud: null })
+      assert.equal(threadMachineOutput.safeParse(machine).success, true)
+      const previousMachinePlanLimits = process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS
+      const machinePlanLimits = (value: null | { vcpu: number; ramGib: number }) => JSON.stringify({ free: value, pro: value, enterprise: value })
+      try {
+        process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS = machinePlanLimits({ vcpu: 4, ramGib: 16 })
+        const options = await withActivitySession(owner, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace)
+        assert.equal(threadMachineOptionsOutput.safeParse(options).success, true)
+        assert.equal(options.current, 'standard-3')
+        assert.ok(options.options.length > 0)
+        await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set(coalesce("agentDefinition", '{}'::jsonb), '{preferredMachineSize}', to_jsonb('standard-4-16'::text), true) WHERE id=$1`, [linked])
+        const quotaGated = await withActivitySession(owner, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace)
+        assert.equal(threadMachineOptionsOutput.safeParse(quotaGated).success, true)
+        assert.equal(quotaGated.current, 'standard-4', 'a capped workspace falls back to the highest selectable tier when the stored preference is quota-gated')
+        process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS = machinePlanLimits(null)
+        const disallowed = await withActivitySession(owner, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace)
+        assert.equal(threadMachineOptionsOutput.safeParse(disallowed).success, true)
+        assert.deepEqual(disallowed, { current: 'standard-4-16', options: [] }, 'a stored quota-gated preference remains representable when the plan disallows every selectable machine')
+      } finally {
+        if (previousMachinePlanLimits === undefined) delete process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS
+        else process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS = previousMachinePlanLimits
+      }
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'preferredMachineSize' WHERE id=$1`, [linked])
+      await pool.query('INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","operationId",state,"deviceId") VALUES($1,$2,$3,$4,$5,$6,\'running\',$7)', [linked, workspace, owner, 'sb-contract', 'template-contract', machineOperation, device])
+      await pool.query('INSERT INTO e2b_compute_leases("operationId","ownerId","workspaceId","providerScope","templateId","size","cpuCount","memoryMB","hourlyMicroUsd","pricingVersion","sandboxId") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [machineOperation, owner, workspace, 'fixture', 'template-contract', 'medium', 2, 8192, 230400, '2026-11-26', 'sb-contract'])
+      const cloudMachine = await withActivitySession(owner, () => getThreadMachine(issue, linked), workspace)
+      assert.equal(threadMachineOutput.safeParse(cloudMachine).success, true)
+      assert.equal(cloudMachine?.kind, 'cloud')
+      assert.equal(cloudMachine?.state, 'running')
+      assert.equal(cloudMachine?.cloud?.sandboxId, 'sb-contract')
+      assert.deepEqual(cloudMachine?.cloud?.compute, { provider: 'e2b', pricingVersion: '2026-11-26', size: 'medium', cpuCount: 2, memoryMB: 8192, hourlyMicroUsd: 230400 })
+      await assert.rejects(withActivitySession(peer, () => getThreadMachine(issue, linked), workspace), { code: 'runNotFound' })
+      await assert.rejects(withActivitySession(peer, () => getThreadMachineOptions({ issueId: issue, runId: linked }), workspace), { code: 'runNotFound' })
+    })
+
     await t.test('the changes result still returns valid checkpoints and rejects unreadable gzip', async () => {
       const patch = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-before\n+after\n'
       await pool.query('INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt") VALUES($1,$2,$3,$4,1,now())', [linked, owner, 'a'.repeat(40), gzipSync(patch)])
       const result = await changes(owner, issue, linked)
       assert.equal(result.state, 'ready')
+      validThreadChangesOutput(result)
       if (result.state !== 'ready') assert.fail('the valid checkpoint is readable')
       assert.equal(result.changes.files[0].path, 'README.md')
+      assert.equal(result.changes.files[0].url, undefined)
+      const pullRequestUrl = 'https://github.com/acme/mikka/pull/1'
+      await pool.query('INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest") VALUES($1,$2,$3,$4,$5,\'published\',$6::jsonb)', [
+        linked, owner, issue, 'https://github.com/acme/mikka', 'github.com/acme/mikka', JSON.stringify({ url: pullRequestUrl, state: 'open' }),
+      ])
+      const published = await changes(owner, issue, linked)
+      validThreadChangesOutput(published)
+      if (published.state !== 'ready') assert.fail('the published checkpoint is readable')
+      assert.equal(published.changes.files[0].url, `${pullRequestUrl}/files#diff-${createHash('sha256').update('README.md').digest('hex')}`)
+      const turn = await withActivitySession(owner, () => getThreadTurnChanges(issue, linked, linked), workspace)
+      validThreadChangesOutput(turn)
+      assert.deepEqual(turn, published)
       await pool.query('UPDATE run_checkpoints SET "unavailableReason"=\'too_large\' WHERE "runId"=$1', [linked])
-      assert.deepEqual(await changes(owner, issue, linked), { state: 'tooLarge' })
+      const unavailable = await changes(owner, issue, linked)
+      assert.deepEqual(unavailable, { state: 'tooLarge' })
+      validThreadChangesOutput(unavailable)
       await pool.query('UPDATE run_checkpoints SET "unavailableReason"=NULL,patch=$2 WHERE "runId"=$1', [linked, Buffer.from('not gzip')])
-      assert.deepEqual(await changes(owner, issue, linked), { state: 'tooLarge' })
+      const unreadable = await changes(owner, issue, linked)
+      assert.deepEqual(unreadable, { state: 'tooLarge' })
+      validThreadChangesOutput(unreadable)
     })
     await t.test('the newest checkpoint follows only the same owner and workspace chain', async () => {
       const continued = randomUUID()
@@ -465,6 +538,23 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         if (result.state !== 'ready') assert.fail('the continuation checkpoint is readable')
         assert.deepEqual(result.changes.files.map(file => file.path), ['continued.md'])
       }
+      const chainTurn = await measured(() => withActivitySession(owner, () => getThreadTurnChanges(issue, linked, continued), workspace))
+      assert.equal(chainTurn.value.state, 'ready')
+      validThreadChangesOutput(chainTurn.value)
+      if (chainTurn.value.state !== 'ready') assert.fail('the selected continuation checkpoint is readable')
+      assert.deepEqual(chainTurn.value.changes.files.map(file => file.path), ['continued.md'])
+      for (const turnRunId of [peerRun, solo]) {
+        const wrongChain = await measured(() => withActivitySession(owner, () => getThreadTurnChanges(issue, linked, turnRunId), workspace))
+        assert.deepEqual(wrongChain.value, { state: 'none' })
+        validThreadChangesOutput(wrongChain.value)
+        assert.ok(wrongChain.reads.every(read => !/\bfrom\s+run_checkpoints\b/i.test(read.text)), 'a foreign or wrong-chain turn never reaches checkpoint content')
+      }
+      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [linked, deviceRepo])
+      for (const turnRunId of [peerRun, solo]) {
+        const wrongGitTurn = await measured(() => withActivitySession(owner, () => getThreadGitTurnDiff(issue, linked, { turnRunId }), workspace))
+        assert.equal(wrongGitTurn.value, null)
+        assert.ok(wrongGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a foreign or wrong-chain git turn never reaches workspace diff or checkpoint content')
+      }
       await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])
     })
     await t.test('a cyclic chain fails before returning checkpoint content', async () => {
@@ -474,6 +564,9 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [first, second])
       await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [second, first])
       await assert.rejects(withActivitySession(owner, () => getThreadChanges(null, first), personalWorkspace), /runChainDepthExceeded/)
+      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [first, deviceRepo])
+      const cyclicGitTurn = await measured(() => assert.rejects(withActivitySession(owner, () => getThreadGitTurnDiff(null, first, { turnRunId: second }), personalWorkspace), /runChainDepthExceeded/))
+      assert.ok(cyclicGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a cyclic chain never reaches workspace diff or checkpoint content')
     })
     await t.test('suspension and removal are read afresh, including Bot threads without an issue', async () => {
       for (const status of ['suspended', 'removed']) {
@@ -491,7 +584,11 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       assert.deepEqual(await changes(owner, null, botRun), { state: 'none' })
     })
   } finally {
+    await pool.query('DELETE FROM e2b_compute_leases WHERE "operationId"=$1', [machineOperation])
+    await pool.query('DELETE FROM thread_machines WHERE "runId"=$1', [linked])
     await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=ANY($2::text[])', [runIds, [owner, peer]])
+    await pool.query('DELETE FROM device_repos WHERE id=$1', [deviceRepo])
+    await pool.query('DELETE FROM devices WHERE id=$1', [device])
     await pool.query('DELETE FROM agents WHERE id=ANY($1::uuid[])', [[agent, peerAgent]])
     await pool.query('DELETE FROM bots WHERE id=$1 AND "ownerId"=$2', [bot, owner])
     await pool.query('DELETE FROM mikka_team_issues WHERE "issueId"=$1', [issue])

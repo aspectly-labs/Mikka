@@ -1,6 +1,7 @@
 import { chmodSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { runStateForStop } from "@mikka/protocol/daemon"
 
 import { ClaudeAdapter, claudeChunks } from "../src/adapters/claude"
 import { CodexAdapter, codexItemChunks, rewriteCodexSkillSlash } from "../src/adapters/codex"
@@ -217,7 +218,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const cmdChunks = collected.filter(e => e.type === "chunk" && e.chunk.type === "data-available-commands")
     const latest = cmdChunks.at(-1)!
     if (latest.type === "chunk" && latest.chunk.type === "data-available-commands") {
-      expect(latest.chunk.data.commands.map(c => c.name)).toEqual(["review", "compact", "init", "deploy-check"])
+      expect(latest.chunk.data.commands.map(c => c.name)).toEqual(["review", "compact", "init", "plan", "deploy-check"])
     }
 
     // Real Codex /review -> review/start
@@ -382,6 +383,127 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     expect(reviewEvents.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
   })
 
+  it('starts a read-only planning turn, surfaces the plan, then restores normal execution on continuation', async () => {
+    const binary = resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs')
+    chmodSync(binary, 0o755)
+    const stateDir = tempDir('mikka-plan-mode-')
+    const logFile = join(stateDir, 'codex-rpc.jsonl')
+    const cwd = await makeRepo()
+    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const options = {
+      cwd,
+      env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
+      log: createLogger({ level: 'silent' }),
+    }
+    const planning = await adapter.start({
+      ...options,
+      runId: 'planning',
+      prompt: 'Fix the workspace tests',
+      planTask: 'Fix the workspace tests',
+      toolApproval: new ToolApprovalGate('planning', { isLive: () => true }),
+    })
+    const events: AgentEvent[] = []
+    for await (const event of planning.events()) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+    expect(events).toContainEqual({ type: 'chunk', chunk: { type: 'text-delta', id: 'plan-1', delta: '1. Inspect the repository' } })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'chunk', chunk: expect.objectContaining({
+      type: 'data-available-commands', data: expect.objectContaining({ commands: expect.arrayContaining([
+        expect.objectContaining({ name: 'plan', input: { hint: '<task>' } }),
+      ]) }),
+    }) }))
+    const revisedPrompt = 'Revise the plan to cover deployment too'
+    const revision = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_RESUME_PLAN: '1' },
+      runId: 'plan-revision',
+      prompt: revisedPrompt,
+      continueSession: { sessionId: planning.sessionId!, runId: 'planning', message: revisedPrompt,
+        followUpControl: { kind: 'plan', task: revisedPrompt } },
+      toolApproval: new ToolApprovalGate('plan-revision', { isLive: () => true }),
+    })
+    const revisedEvents: AgentEvent[] = []
+    for await (const event of revision.events()) revisedEvents.push(event)
+    expect(revisedEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+
+    const implementation = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_RESUME_PLAN: '1' },
+      runId: 'implementation',
+      prompt: 'Implement the plan',
+      continueSession: { sessionId: revision.sessionId!, runId: 'plan-revision', message: 'Implement the plan' },
+      toolApproval: new ToolApprovalGate('implementation', { isLive: () => true }),
+    })
+    for await (const event of implementation.events()) expect(event.type).toBeTruthy()
+    const turns = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(call => call.method === 'turn/start').map(call => call.params)
+    expect(turns).toEqual([
+      expect.objectContaining({
+        input: [{ type: 'text', text: 'Fix the workspace tests', text_elements: [] }],
+        collaborationMode: { mode: 'plan', settings: { model: 'gpt-5.3-codex', reasoning_effort: null, developer_instructions: null } },
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      }),
+      expect.objectContaining({
+        input: [{ type: 'text', text: revisedPrompt, text_elements: [] }],
+        collaborationMode: expect.objectContaining({ mode: 'plan' }),
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      }),
+      expect.objectContaining({
+        input: [{ type: 'text', text: 'Implement the plan', text_elements: [] }],
+        collaborationMode: expect.objectContaining({ mode: 'default' }),
+      }),
+    ])
+    expect(turns[2]).not.toHaveProperty('sandboxPolicy')
+
+    const clarification = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: '1' },
+      runId: 'clarification',
+      prompt: 'Check which workflow to plan',
+      planTask: 'Check which workflow to plan',
+      toolApproval: new ToolApprovalGate('clarification', { isLive: () => true }),
+    })
+    const clarificationEvents: AgentEvent[] = []
+    for await (const event of clarification.events()) clarificationEvents.push(event)
+    expect(clarificationEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+    expect(clarificationEvents).toContainEqual({ type: 'chunk', chunk: { type: 'text-delta', id: 'msg-1', delta: 'Codex received: Check which workflow to plan' } })
+
+    const pending = await adapter.start({
+      ...options,
+      env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: 'native' },
+      runId: 'native-question',
+      prompt: 'Check which workflow to plan',
+      planTask: 'Check which workflow to plan',
+      canAskPlanQuestion: true,
+      toolApproval: new ToolApprovalGate('native-question', { isLive: () => true }),
+    })
+    const questionEvents: AgentEvent[] = []
+    for await (const event of pending.events()) questionEvents.push(event)
+    expect(questionEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'asked_human', report: {
+      question: { kind: 'decision', question: 'Which workflow should the plan cover?', options: ['Build', 'Release'] },
+    } })
+    for (const clarification of ['native', 'foreign', 'secret']) {
+      const runId = `blocked-${clarification}`
+      const ordinary = await adapter.start({
+        ...options,
+        env: { ...options.env, FAKE_CODEX_PLAN_CLARIFICATION: clarification },
+        runId,
+        prompt: 'Check which workflow to plan',
+        planTask: 'Check which workflow to plan',
+        canAskPlanQuestion: clarification !== 'native',
+        toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
+      })
+      const ended: AgentEvent[] = []
+      for await (const event of ordinary.events()) ended.push(event)
+      expect(ended.at(-1)).toEqual({ type: 'exit', outcome: 'succeeded', stopReason: 'plan_finished' })
+      const clarificationReply = ended.find(event => event.type === 'chunk' && event.chunk.type === 'text-delta')
+      if (clarification === 'native') {
+        expect(clarificationReply).toMatchObject({ chunk: { delta: expect.stringContaining('`/plan …`') } })
+      } else {
+        expect(clarificationReply).toBeUndefined()
+      }
+    }
+  })
+
   it("CodexAdapter rewrites discovered skills/list /<skill> invocations to $<skill> on active send and resumed continuation (#3333)", async () => {
     const known = new Set(["deploy-check"])
     expect(rewriteCodexSkillSlash("/deploy-check staging", { name: "deploy-check", args: "staging" }, known)).toBe("$deploy-check staging")
@@ -494,4 +616,172 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     expect(steeredTexts.some(t => t?.startsWith("/DEPLOY-CHECK") || t?.startsWith("$DEPLOY-CHECK"))).toBe(false)
     expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded" })
   })
+})
+
+it.each(['new', 'existing'] as const)("keeps an admitted Codex goal alive across its native turns on a %s thread", async kind => {
+  const binary = resolve(import.meta.dirname, "fakes/fake-codex-commands.mjs")
+  const stateDir = tempDir("mikka-codex-goal-")
+  const logFile = join(stateDir, "received.jsonl")
+  const cwd = await makeRepo()
+  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const goal = { id: "f1e7993a-41b9-4d0f-90db-8644272aefd9", objective: "Verify the scripted fixture", tokenBudget: 500 }
+  const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
+  const log = createLogger({ level: "silent" })
+  let continueSession: { sessionId: string; runId: string; message: string } | undefined
+  if (kind === 'existing') {
+    const seed = await adapter.start({ runId: 'earlier-goal-context', cwd, env, log, prompt: 'Earlier owner turn',
+      toolApproval: new ToolApprovalGate('earlier-goal-context', { isLive: () => true }) })
+    for await (const event of seed.events()) if (event.type === 'exit') expect(event.outcome).toBe('succeeded')
+    continueSession = { sessionId: seed.sessionId, runId: 'earlier-goal-context', message: 'Continue the same thread' }
+  }
+  const session = await adapter.start({
+    runId: "goal-1",
+    cwd,
+    prompt: "Ordinary brief",
+    codexGoal: goal,
+    continueSession,
+    env: { ...env, FAKE_CODEX_LOG_FILE: logFile },
+    log,
+    toolApproval: new ToolApprovalGate("goal-1", { isLive: () => true }),
+  })
+
+  const events: AgentEvent[] = []
+  for await (const event of session.events()) events.push(event)
+  const chunks = events.flatMap(event => event.type === "chunk" ? [event.chunk] : [])
+  const progress = [
+    { goalId: goal.id, status: "active", tokensUsed: 0, timeUsedSeconds: 0 },
+    { goalId: goal.id, status: "active", tokensUsed: 12, timeUsedSeconds: 1 },
+    { goalId: goal.id, status: "complete", tokensUsed: 23, timeUsedSeconds: 2 },
+    { goalId: goal.id, status: "complete", tokensUsed: 24, timeUsedSeconds: 2 },
+  ]
+  expect(chunks.flatMap(chunk => chunk.type === "data-codex-goal" ? [chunk.data] : [])).toEqual(
+    progress.map(data => ({ ...data, sessionId: session.sessionId })),
+  )
+  expect(chunks.filter(chunk => chunk.type === "data-usage")).toHaveLength(2)
+  expect(events.at(-1)).toMatchObject({ type: "exit", outcome: "succeeded", stopReason: "goal_finished" })
+  expect(runStateForStop("goal_finished")).toBe("succeeded")
+  const calls = readFileSync(logFile, "utf8").trim().split("\n").map(line => JSON.parse(line))
+  const context = calls.findIndex(call => call.method === "thread/inject_items")
+  const activation = calls.findIndex(call => call.method === "thread/goal/set")
+  if (continueSession) {
+    expect(session.sessionId).toBe(continueSession.sessionId)
+    const existing = calls.findIndex(call => call.method === 'thread/goal/get')
+    const resume = calls.findIndex(call => call.method === 'thread/resume')
+    expect(existing).toBeGreaterThanOrEqual(0)
+    expect(resume).toBeGreaterThan(existing)
+    expect(context).toBeGreaterThan(resume)
+  }
+  expect(context).toBeGreaterThanOrEqual(0)
+  expect(activation).toBeGreaterThan(context)
+  expect(calls[context].params).toEqual({
+    threadId: session.sessionId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: continueSession?.message ?? 'Ordinary brief' }] }],
+  })
+  expect(calls.filter(call => call.method === "thread/goal/set")).toMatchObject([
+    { method: "thread/goal/set", params: { objective: goal.objective, tokenBudget: goal.tokenBudget, status: "active", origin: "user", threadId: session.sessionId } },
+  ])
+  expect(calls.some(call => call.method === "turn/start")).toBe(false)
+
+  if (continueSession) {
+    const refusedLog = join(stateDir, 'goal-refusal.jsonl')
+    await expect(adapter.start({ runId: 'goal-refused', cwd, prompt: 'Refused brief', codexGoal: goal, continueSession, log,
+      env: { ...env, FAKE_CODEX_LOG_FILE: refusedLog, FAKE_CODEX_EXISTING_GOAL: '1' },
+      toolApproval: new ToolApprovalGate('goal-refused', { isLive: () => true }),
+    })).rejects.toThrow('The Codex thread already has a Goal')
+    const refused = readFileSync(refusedLog, 'utf8').trim().split('\n').map(line => JSON.parse(line).method)
+    expect(refused).toContain('thread/goal/get')
+    expect(refused).not.toContain('thread/resume')
+    expect(refused).not.toContain('thread/goal/set')
+    expect(refused).not.toContain('turn/start')
+  }
+})
+
+it('restores the paused Goal with its remaining budget before opening the original thread', async () => {
+  const binary = resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs')
+  const stateDir = tempDir('mikka-codex-goal-resume-')
+  const logFile = join(stateDir, 'received.jsonl')
+  const cwd = await makeRepo()
+  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
+  const log = createLogger({ level: 'silent' })
+  const goal = { id: 'f1e7993a-41b9-4d0f-90db-8644272aefd9', objective: 'Verify the scripted fixture', tokenBudget: 500 }
+  const paused = await adapter.start({ runId: 'goal-to-resume', cwd, env: { ...env, FAKE_CODEX_HOLD_GOAL: '1' }, log,
+    prompt: goal.objective, codexGoal: goal, toolApproval: new ToolApprovalGate('goal-to-resume', { isLive: () => true }) })
+  for await (const event of paused.events()) {
+    if (event.type === 'chunk' && event.chunk.type === 'data-codex-goal' && event.chunk.data.status === 'active' && event.chunk.data.tokensUsed === 12)
+      await paused.pauseGoal!(goal.id)
+    if (event.type === 'exit') expect(event.stopReason).toBe('goal_stopped')
+  }
+  const priorUsage = { tokensUsed: 12, timeUsedSeconds: 1 }
+  const resumeOptions = { cwd, log, prompt: goal.objective, codexGoal: { ...goal, priorUsage } }
+  const refused = await adapter.start({ ...resumeOptions, runId: 'refused-resume', env: { ...env, FAKE_CODEX_REFUSE_THREAD_RESUME: '1' },
+    continueSession: { sessionId: paused.sessionId, runId: 'goal-to-resume', message: goal.objective },
+    toolApproval: new ToolApprovalGate('refused-resume', { isLive: () => true }) })
+  const refusedEvents: AgentEvent[] = []
+  for await (const event of refused.events()) refusedEvents.push(event)
+  expect(refusedEvents.flatMap(event => event.type === 'chunk' && event.chunk.type === 'data-codex-goal' ? [event.chunk.data] : []))
+    .toEqual([{ goalId: goal.id, sessionId: paused.sessionId, status: 'paused', ...priorUsage }])
+  expect(refusedEvents.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_stopped' })
+  const session = await adapter.start({ ...resumeOptions, runId: 'resumed-goal', env: { ...env, FAKE_CODEX_LOG_FILE: logFile },
+    continueSession: { sessionId: refused.sessionId, runId: 'refused-resume', message: goal.objective },
+    toolApproval: new ToolApprovalGate('resumed-goal', { isLive: () => true }) })
+  const events: AgentEvent[] = []
+  for await (const event of session.events()) events.push(event)
+  const requests = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const lifecycle = requests.filter(({ method }) => ['thread/goal/get', 'thread/goal/set', 'thread/resume', 'thread/inject_items', 'turn/start'].includes(method))
+  expect(lifecycle.map(({ method }) => method)).toEqual(['thread/goal/get', 'thread/goal/set', 'thread/resume', 'thread/goal/set'])
+  expect(lifecycle[1]?.params).toMatchObject({ threadId: paused.sessionId, status: 'paused', objective: goal.objective, tokenBudget: 488 })
+  expect(lifecycle[3]?.params).toEqual({ threadId: paused.sessionId, status: 'active', origin: 'user' })
+  expect(session.sessionId).toBe(paused.sessionId)
+  expect(events.flatMap(event => event.type === 'chunk' && event.chunk.type === 'data-codex-goal' ? [event.chunk.data] : []))
+    .toEqual([
+      { status: 'active', tokensUsed: 12, timeUsedSeconds: 1 },
+      { status: 'active', tokensUsed: 24, timeUsedSeconds: 2 },
+      { status: 'complete', tokensUsed: 35, timeUsedSeconds: 3 },
+      { status: 'complete', tokensUsed: 36, timeUsedSeconds: 3 },
+    ].map(receipt => ({ goalId: goal.id, sessionId: paused.sessionId, ...receipt })))
+  expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_finished' })
+})
+
+it.each([
+  { pauseFailures: 0, interruptFailures: 0, paused: true },
+  { pauseFailures: 1, interruptFailures: 1, paused: true },
+  { pauseFailures: 3, interruptFailures: 0, paused: false },
+] as const)('settles the native Goal pause with $pauseFailures pause and $interruptFailures interrupt refusals', async ({ pauseFailures, interruptFailures, paused }) => {
+  const binary = resolve(import.meta.dirname, 'fakes/fake-codex-commands.mjs')
+  const stateDir = tempDir('mikka-codex-goal-pause-')
+  const logFile = join(stateDir, 'received.jsonl')
+  const cwd = await makeRepo()
+  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const goal = { id: 'f1e7993a-41b9-4d0f-90db-8644272aefd9', objective: 'Verify the scripted fixture', tokenBudget: 500 }
+  const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
+  const session = await adapter.start({ runId: 'pause-native-goal', cwd, prompt: goal.objective, codexGoal: goal,
+    env: { ...env, FAKE_CODEX_HOLD_GOAL: '1', FAKE_CODEX_LOG_FILE: logFile, FAKE_CODEX_GOAL_PAUSE_FAILURES: String(pauseFailures),
+      FAKE_CODEX_GOAL_INTERRUPT_FAILURES: String(interruptFailures) }, log: createLogger({ level: 'silent' }),
+    toolApproval: new ToolApprovalGate('pause-native-goal', { isLive: () => true }) })
+  const events: AgentEvent[] = []
+  for await (const event of session.events()) {
+    events.push(event)
+    if (event.type !== 'chunk' || event.chunk.type !== 'data-codex-goal') continue
+    if (event.chunk.data.status === 'active' && event.chunk.data.tokensUsed === 12) {
+      await expect(session.pauseGoal!('different-goal')).rejects.toThrow('Codex Goal is unavailable')
+      await session.pauseGoal!(goal.id)
+    }
+  }
+  const pauseReceipt = expect.objectContaining({ type: 'chunk', chunk: expect.objectContaining({
+    type: 'data-codex-goal', data: { goalId: goal.id, sessionId: session.sessionId, status: 'paused', tokensUsed: 12, timeUsedSeconds: 1 },
+  }) })
+  if (paused) {
+    expect(events).toContainEqual(pauseReceipt)
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded', stopReason: 'goal_stopped' })
+  } else {
+    expect(events).not.toContainEqual(pauseReceipt)
+    expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'failed', error: 'Codex did not confirm the Goal pause' })
+  }
+  const requests = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const stop = requests.filter(request => ['thread/goal/set', 'turn/interrupt'].includes(request.method))
+  expect(stop.map(request => [request.method, request.params.status ?? request.params.turnId])).toEqual([
+    ['thread/goal/set', 'active'],
+    ...Array.from({ length: pauseFailures + Number(paused) }, () => ['thread/goal/set', 'paused']),
+    ...Array.from({ length: paused ? interruptFailures + 1 : 0 }, () => ['turn/interrupt', 'goal-turn-1']),
+  ])
 })

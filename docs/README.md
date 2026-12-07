@@ -39,8 +39,8 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
   `mikka-hosted-ui/docs/research/`); links into it work for people with access.
 - [Design System v2](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/design-system.md) is the executable visual and
   interaction standard (tokens, restricted primitives, viewport budgets, the
-  7-state contract, copy density and automated enforcement) across Web, Desktop
-  and iOS.
+  7-state contract, copy density and automated enforcement) across Web and
+  Electron, including their narrow layouts.
 - [Glossary](design/glossary.md) defines bots, chats, threads and Agents.
 - [Rules](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/rules.md), [components](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/components.md) and
   [copy](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/copy.md) guide product and UI changes.
@@ -55,11 +55,22 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 - [7-layer primitive architecture](architecture/primitives.md) maps Mikka's
   executable UI, error, route-guard, conversation-protocol, SQL-safety, ops and
   rule-as-code primitives to their owning modules and CI gates.
+- [Backend module and package boundaries](architecture/module-boundaries.md)
+  defines ownership zones, export-only package access, reverse-dependency rules,
+  package-cycle prevention, shrink-only debt accounting, machine-readable dependency
+  graph generation, and pure-build versus migration side-effect ownership.
+- [Backend domain ownership matrix](architecture/domain-ownership.md) records
+  canonical business owners, state/data owners, public consumer contracts and
+  current evidence-backed architecture-remediation priorities.
 - [Five-Tier Truth Model & anti-hardcoding gates](architecture/five-tier-truth.md)
   separates structural code invariants (T1), validated env boundaries (T2),
   authoritative domain/billing catalogs (T3), mutable runtime configuration (T4),
   and parameterized localized copy (T5), enforced by zero-baseline gates G1–G6
   and full-repository semantic AST linting.
+- [Stripe Billing Meters & Credit Grants migration boundary](architecture/stripe-billing-meters.md)
+  defines the canonical Stripe-native usage metering and credit-grant adapter
+  (`lib/billing/stripe-meters.ts`) versus local PostgreSQL admission and thread-cost
+  attribution boundaries.
 
 ## Connect and run Mikka
 
@@ -72,7 +83,7 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 - [GitHub App setup](github-app-manifest.md), [Telegram](telegram.md),
   [Slack](slack-bot.md) covers integrations. [Linear sync](linear-sync.md) is retired (2026-11-24) and kept for reference.
 - [Desktop](../apps/desktop/README.md) covers the Electron client.
-- [Mobile](design/mobile.md) covers the iOS client specification (the app source lives in private `mikka-hosted-ui/mobile-next/apps/mobile`; legacy 1.x `apps/mobile` is deleted per [decision 2026-11-25-0915](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md)).
+- [Native iOS](design/mobile.md) records the retained source, existing releases, and acceptance evidence during the current development pause.
 
 ## Verify and operate
 

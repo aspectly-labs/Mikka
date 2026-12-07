@@ -129,17 +129,28 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
     ? process.env.MIKKA_PUBLIC_ACTIONS_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN
     : process.env.GH_TOKEN
   assert.ok(token, 'pipeline_github_identity_required')
-  let response
-  try {
-    response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
-      authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
-    }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60_000) })
-  } catch { throw new Error('pipeline_github_request_failed') }
-  if (!response.ok) throw Object.assign(new Error('pipeline_github_request_rejected'), {
-    status: response.status, path: path.split(/[?#]/, 1)[0],
-  })
-  return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
+  const requestPath = path.split(/[?#]/, 1)[0]
+  const retryEvidence = method === 'GET' && repositoryId === publicRepositoryId
+    && /^actions\/(?:runs\/\d+\/attempts\/\d+\/jobs|jobs\/\d+\/logs)$/.test(requestPath.slice(prefix.length))
+  const signal = AbortSignal.timeout(60_000)
+  for (let attempt = 0; ; attempt++) {
+    let response
+    try {
+      response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
+        authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
+      }, ...(body ? { body: JSON.stringify(body) } : {}), signal })
+    } catch (error) {
+      if (retryEvidence && attempt === 0 && !signal.aborted) continue
+      throw Object.assign(new Error('pipeline_github_request_failed', { cause: error }), { path: requestPath })
+    }
+    if (response.ok) return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
+    if (retryEvidence && attempt === 0 && !signal.aborted && [500, 502, 503, 504].includes(response.status)) {
+      await response.body?.cancel().catch(() => {})
+      continue
+    }
+    throw Object.assign(new Error('pipeline_github_request_rejected'), { status: response.status, path: requestPath })
+  }
 }
 
 async function pages(api, path, key) {
@@ -224,6 +235,17 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
     const isCurrent = String(latest.id) === String(currentRun)
     if (!isCurrent && latest.status !== 'completed') continue
     assert.ok(Number.isSafeInteger(latest.run_attempt) && latest.run_attempt > 0, 'pipeline_deployment_attempt_required')
+    if (!selectedRun && !isCurrent && found && latest.run_attempt === 1) {
+      const updated = githubRunTime(latest.updated_at)
+      const started = githubRunTime(latest.run_started_at)
+      // A completed first attempt last updated before the verified Deploy step began
+      // cannot contain a newer or overlapping writer. Reruns still need per-attempt evidence.
+      if (updated >= started && updated < foundInterval.start) {
+        checkedRunScope(latest, deployment)
+        checkedRunMetadata(latest, { successful: false })
+        continue
+      }
+    }
     // Re-running only failed jobs does not erase an earlier writer. Search
     // every earlier completed attempt, including this run's previous attempt.
     // A fresh selection failure must never hide a partial deployment.
@@ -349,6 +371,13 @@ const attemptStart = run => {
   const at = Date.parse(run.run_started_at ?? '')
   assert.ok(Number.isFinite(at), 'pipeline_deployment_start_required')
   return at
+}
+
+const githubRunTime = value => {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN
+  if (!Number.isFinite(at)) return NaN
+  const iso = new Date(at).toISOString()
+  return value === iso || value === iso.replace(/\.000Z$/, 'Z') ? at : NaN
 }
 
 const deploymentInterval = step => {
@@ -707,7 +736,8 @@ async function promoterDispatch(api, env, phase) {
 /** Production recovery (`pipeline-recover-production`, a promoter dispatch naming `pipeline_run`): a production
  * promotion that failed, restored every service it had planned, and whose restored-baseline check then failed
  * leaves `rollback.status: failed`, which baselineOrigin refuses until recovered. So does a promotion that failed
- * at `migrations`: it may have committed migrations but deployed no service, so it has no rollback to pass. The named run must still be
+ * at `migrations`: it may have committed migrations but deployed no service, so it has no rollback to pass — including
+ * a migration-only release whose `changedServices` is empty. The named run must still be
  * the latest production writer and its summary must show exactly that. The private publisher writes nothing:
  * it requires production to serve the baseline manifest, re-runs the same baseline verification, and only then
  * uploads a new `deploy-production` summary with `rollback.status: passed` (baselineOrigin's recovered case).
@@ -724,6 +754,8 @@ async function selectRecovery(api, env) {
   const summary = failed.summary
   // The publisher runs migrations before its first service write, so a promotion that failed there deployed
   // nothing, restored nothing and carries no rollback; a failed recovery of it keeps an empty restored list.
+  // A migration-only release plans no service writes (`changedServices: []`); it is still a writer once
+  // migrations began, and recovery must accept that empty planned list with an empty restored list.
   const migrationsOnly = summary.failedStep === 'migrations'
   assert.ok(summary.status === 'failed' && summary.productionPromoted === false
     && (summary.rollback?.status === 'failed' || (migrationsOnly && summary.rollback === undefined)),
@@ -731,8 +763,10 @@ async function selectRecovery(api, env) {
   assert.ok(summary.previousOrigin && summary.bootstrap === false, 'pipeline_recovery_baseline_required')
   const planned = summary.changedServices
   const restored = summary.rollback === undefined ? [] : summary.rollback.services
-  assert.ok(Array.isArray(planned) && planned.length > 0 && Array.isArray(restored) && new Set(restored).size === restored.length
-    && JSON.stringify([...restored].sort()) === JSON.stringify(migrationsOnly ? [] : [...planned].sort()), 'pipeline_recovery_restore_incomplete')
+  assert.ok(Array.isArray(planned) && Array.isArray(restored) && new Set(restored).size === restored.length, 'pipeline_recovery_restore_incomplete')
+  if (migrationsOnly) assert.equal(restored.length, 0, 'pipeline_recovery_restore_incomplete')
+  else assert.ok(planned.length > 0 && JSON.stringify([...restored].sort()) === JSON.stringify([...planned].sort()),
+    'pipeline_recovery_restore_incomplete')
   const selected = await historicalRelease(api, summary.origin?.runId, summary.origin?.runAttempt)
   const previous = await historicalRelease(api, summary.previousOrigin.runId, summary.previousOrigin.runAttempt)
   assert.ok(selected.origin.artifactId === String(summary.origin.artifactId) && selected.manifest.sourceCommit === summary.sourceCommit,
@@ -788,16 +822,17 @@ export function refusalDetail(error) {
 /** Keep selection codes stable; add only bounded request metadata to CLI failures, including wrapped causes. */
 export function selectionDiagnostic(error) {
   const reason = selectionError(error)
-  const detail = refusalDetail(error)
+  const detail = reason === 'pipeline_github_request_failed' ? '' : refusalDetail(error)
   const message = reason + (detail ? ` (${detail})` : '')
   const seen = new Set()
   for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
     seen.add(cause)
-    if (selectionError(cause) !== 'pipeline_github_request_rejected') continue
+    const requestCode = selectionError(cause)
+    if (requestCode !== 'pipeline_github_request_rejected' && requestCode !== 'pipeline_github_request_failed') continue
     const status = Number.isInteger(cause.status) && cause.status >= 400 && cause.status <= 599 ? ` status=${cause.status}` : ''
     const path = typeof cause.path === 'string' ? cause.path.split(/[?#]/, 1)[0] : ''
     const scopedPath = path.length <= 512 && /^alexj11324\/(?:Mikka|mikka-cloud)\/[A-Za-z0-9._/-]+$/.test(path) ? ` path=${path}` : ''
-    const request = 'pipeline_github_request_rejected' + status + scopedPath
+    const request = requestCode + status + scopedPath
     return cause === error ? request : `${message} (${request})`
   }
   return message

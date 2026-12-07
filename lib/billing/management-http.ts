@@ -20,6 +20,21 @@ export async function billingManagementResponse(request: Request, scope: Billing
     if (scope.kind === 'organization') await requireEnterpriseOrganization(session.user.id, z.uuid().parse(scope.id), session.session.id)
     if (request.method === 'GET') {
       const query = new URL(request.url).searchParams
+      if (query.get('view') === 'project-budget-labels') {
+        const workspaceId = z.uuid().parse(query.get('budgetWorkspace'))
+        const { readBudgetProjectLabels } = await import('./budget-project-labels')
+        return json({ projects: await readBudgetProjectLabels(session.user, scope, workspaceId) })
+      }
+      if (query.get('view') === 'thread-budget-labels') {
+        const workspaceId = z.uuid().parse(query.get('budgetWorkspace'))
+        const { readBudgetThreadLabels } = await import('./budget-thread-labels')
+        return json({ threads: await readBudgetThreadLabels(session.user, scope, workspaceId) })
+      }
+      if (query.get('view') === 'run-budget-labels') {
+        const workspaceId = z.uuid().parse(query.get('budgetWorkspace'))
+        const { readBudgetRunLabels } = await import('./budget-run-labels')
+        return json({ runs: await readBudgetRunLabels(session.user, scope, workspaceId) })
+      }
       return json(await billingManagementView(
         session.user.id,
         scope,

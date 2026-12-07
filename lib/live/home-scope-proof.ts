@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { DEVICE_GATEWAY_TICKET_SECONDS } from '../device-gateway-ticket'
-import { LIVE_ID } from './events'
+import { DEVICE_GATEWAY_TICKET_SECONDS } from '@mikka/protocol/device-gateway'
+import { LIVE_ID } from '@mikka/protocol/live'
 import type { LiveScope } from './scope'
 
 /** A short-lived routing assertion from the live ticket's existing membership

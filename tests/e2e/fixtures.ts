@@ -35,10 +35,9 @@ export function rail(page: Page, name: '主页' | '建议' | '任务' | '插件'
   return page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name, exact: true })
 }
 
-/** Opens ⌘K from the top bar; returns the dialog. */
-export async function openSearch(page: Page) {
-  // Desktop uses the top bar; phones keep the search icon in the page header.
-  await page.getByRole('button', { name: /^(打开)?全局搜索$/ }).click()
+/** Opens the global search dialog using the given route's launcher. */
+export async function openSearch(page: Page, trigger = page.getByRole('button', { name: /^(打开)?全局搜索$/ })) {
+  await trigger.click()
   const dialog = page.getByRole('dialog', { name: '全局搜索', exact: true })
   await expect(dialog).toBeVisible()
   return dialog
@@ -53,8 +52,8 @@ export async function openIssueFromSearch(page: Page, title: string) {
 }
 
 /** ⌘K's 新建任务 opens the dialog that hands a sentence to the Coordinator. */
-export async function openCreateIssue(page: Page) {
-  const dialog = await openSearch(page)
+export async function openCreateIssue(page: Page, searchTrigger?: Locator) {
+  const dialog = await openSearch(page, searchTrigger)
   await dialog.getByRole('option', { name: '新建任务', exact: true }).click()
   const create = page.getByRole('dialog', { name: '新建任务', exact: true })
   await expect(create).toBeVisible()

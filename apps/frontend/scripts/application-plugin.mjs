@@ -1,11 +1,12 @@
 import { frontendRuntimeSource } from './frontend-runtime.mjs'
 import { builtinModules } from 'node:module'
+import { existsSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { uiOverlay, resolveOverlaySpecifier } from '../../../lib/ui-overlay.mjs'
-import { actionReferences, actionSignatures, nativeOfflineView, bundledIconCatalogue, bundledSyntaxCatalogue } from '../../desktop/scripts/renderer-transforms.mjs'
+import { actionReferences, actionSignatures, nativeOfflineView, bundledIconCatalogue, bundledSyntaxCatalogue } from '@mikka/renderer-build'
 
 export const frontend = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const repository = resolve(frontend, '../..')
@@ -122,6 +123,13 @@ export async function applicationPlugin(target, { deploymentId = '', overlay = u
       // The official UI's one-load script loader (shared/client-runtime/script.tsx or legacy core/lib/client-runtime/script.tsx) is web-only.
       if ((source === '@hosted/core/lib/client-runtime/script' || source === '@hosted/shared/client-runtime/script') && target === 'desktop') throw new Error('FRONTEND_DESKTOP_REMOTE_SCRIPT_FORBIDDEN')
       if (source.startsWith('@ui-slot/')) throw new Error(`UI_SLOT_RETIRED: ${source}`)
+      if (!headless && (source === 'cn' || source === '@/lib/utils')) {
+        const hostedCn = resolve(overlay.dir, 'lib/utils.ts')
+        const importerFile = importer?.split('?')[0]
+        if (importerFile !== hostedCn && !importerFile?.includes('node_modules') && existsSync(hostedCn)) {
+          return bundlerResolved(hostedCn)
+        }
+      }
       const candidate = resolveOverlaySpecifier(source, overlay) ?? (source.startsWith('@/') ? resolve(repository, source.slice(2)) : source)
       // Keep require-call/import semantics when resolving conditional package
       // exports; a CommonJS helper must not become an ESM namespace object.

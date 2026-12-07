@@ -308,6 +308,14 @@ test('Project v2: split database migration, canonical relationships and live ten
       }
     })
 
+    await t.test('legacy extra Project property keys are not exposed in the canonical output projection', async () => {
+      await workspace.query(`UPDATE workspace_projects SET properties=properties||'{"legacyExtra":true}'::jsonb WHERE id=$1`, [createdId])
+      const [view] = await accessibleProjects(member, projectDb, alpha, createdId)
+      assert.equal(Object.hasOwn(view.properties, 'legacyExtra'), false)
+      assert.deepEqual(view.properties.members.toSorted(), [member, owner].sort())
+      await workspace.query(`UPDATE workspace_projects SET properties=properties-'legacyExtra' WHERE id=$1`, [createdId])
+    })
+
     await t.test('more than 100 tasks and a different optional Team are allowed in the same tenant', async () => {
       const many = await makeTasks(alpha, 125)
       await workspace.query(`INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)`, [many[0], secondTeam, alpha, owner])

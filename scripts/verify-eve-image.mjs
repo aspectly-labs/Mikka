@@ -16,7 +16,7 @@ export async function verifyEveImagePayload(directory, manifest, { sourceSha, re
     version: 1, sourceSha, uiSha: sourceSha, releaseId, uiSource: 'public-server',
   })
   const { world, worldVersion, ...build } = await read('eve/mikka-eve-build.json')
-  assert.deepEqual(build, { version: 1, eve: '1.3.0', revision: sourceSha, preset: 'node-server' })
+  assert.deepEqual(build, { version: 1, eve: '1.9.0', revision: sourceSha, preset: 'node-server' })
   assert.ok(world === '@workflow/world-postgres' || world === '@mikka/eve-cloudflare-world')
   if (process.env.WORKFLOW_TARGET_WORLD) assert.equal(world, process.env.WORKFLOW_TARGET_WORLD)
   assert.ok(worldVersion === undefined || typeof worldVersion === 'string')

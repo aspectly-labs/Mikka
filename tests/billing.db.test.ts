@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedUser, seedWorkspace, seedPersonalWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { stripePaginationHttp } from './support/stripe-pagination-http'
 
 test('workspace and organization resource billing', { skip: !dbUrl }, async t => {
@@ -785,8 +785,8 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     const lastPlanCall = `last-plan-${randomUUID()}`
     await store.reserve(teamWs.id, 'fixture/model', lastPlanCall, {}, 100_000)
     await store.settle(lastPlanCall, 120_000, 10, 10)
-    const lastPlanRow = (await pool.query('SELECT "planMicroUsd"::int AS plan,"purchasedMicroUsd"::int AS p,"unpaidMicroUsd"::int AS u FROM hosted_usage WHERE id=$1', [lastPlanCall])).rows[0]
-    assert.deepEqual(lastPlanRow, { plan: 50_000, p: 0, u: 70_000 })
+    const lastPlanRow = (await pool.query('SELECT "planMicroUsd"::int AS plan,"purchasedMicroUsd"::int AS p,"unpaidMicroUsd"::int AS u,"platformMicroUsd"::int AS platform FROM hosted_usage WHERE id=$1', [lastPlanCall])).rows[0]
+    assert.deepEqual(lastPlanRow, { plan: 50_000, p: 0, u: 70_000, platform: 70_000 })
     assert.equal((await store.balance(teamWs.id)).purchased, 50_000_000)
     await assert.rejects(store.canUseMikkaPaid(teamWs.id), { code: 'usage_budget_exhausted' })
     await assert.rejects(store.reserve(teamWs.id, 'fixture/model', `blocked-${randomUUID()}`, {}, 100_000), { code: 'usage_budget_exhausted' })
@@ -812,8 +812,8 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     const overrunOverage = `ovg-overrun-${randomUUID()}`
     await store.reserve(teamWs.id, 'fixture/model', overrunOverage, {}, 100_000)
     await store.settle(overrunOverage, 900_000, 10, 10)
-    const overrunRow = (await pool.query('SELECT "costMicroUsd"::int AS cost,"purchasedMicroUsd"::int AS p,"unpaidMicroUsd"::int AS u FROM hosted_usage WHERE id=$1', [overrunOverage])).rows[0]
-    assert.deepEqual(overrunRow, { cost: 900_000, p: 400_000, u: 500_000 })
+    const overrunRow = (await pool.query('SELECT "costMicroUsd"::int AS cost,"purchasedMicroUsd"::int AS p,"unpaidMicroUsd"::int AS u,"platformMicroUsd"::int AS platform FROM hosted_usage WHERE id=$1', [overrunOverage])).rows[0]
+    assert.deepEqual(overrunRow, { cost: 900_000, p: 400_000, u: 500_000, platform: 500_000 })
     assert.equal((await store.balance(teamWs.id)).purchased, 45_000_000)
     await assert.rejects(store.reserve(teamWs.id, 'fixture/model', `ovg-cap-${randomUUID()}`, {}, 100_000), { code: 'usage_budget_exhausted' })
   })
@@ -891,8 +891,100 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     const finalOverage = `paid-ovg-clamp-${randomUUID()}`
     await store.reserve(ws.id, 'fixture/model', finalOverage, {}, 100_000)
     await store.settle(finalOverage, 5_000_000, 10, 10)
-    const clamped = (await pool.query('SELECT "purchasedMicroUsd"::int AS p,"unpaidMicroUsd"::int AS u FROM hosted_usage WHERE id=$1', [finalOverage])).rows[0]
-    assert.deepEqual(clamped, { p: 4_000_000, u: 1_000_000 })
+    const clamped = (await pool.query('SELECT "purchasedMicroUsd"::int AS p,"unpaidMicroUsd"::int AS u,"platformMicroUsd"::int AS platform FROM hosted_usage WHERE id=$1', [finalOverage])).rows[0]
+    assert.deepEqual(clamped, { p: 4_000_000, u: 1_000_000, platform: 1_000_000 })
     await assert.rejects(store.reserve(ws.id, 'fixture/model', `paid-ovg-blocked-${randomUUID()}`, {}, 100_000), { code: 'usage_budget_exhausted' })
+  })
+
+  await t.test('G15-001: unauthorized overage, authorized overrun debt, zero cost, unknown-then-settled, and legacy NULL share one funding contract across store and readThreadCost', async () => {
+    const { hostedBillingScope } = await import('../lib/abuse/context')
+    const { readThreadCost } = await import('../lib/thread-cost')
+    const { saveOveragePolicy } = await import('../lib/billing/overage')
+    const store = new HostedUsageStore(pool)
+    const owner = await seedUser(pool, 'g15-funding-owner')
+    const agent = await seedAgent(pool, owner)
+
+    const settleInRun = async (workspaceId: string, runId: string, model: string, estimate: number, cost: number | null) => {
+      const callId = `g15-${randomUUID()}`
+      await hostedBillingScope.run(
+        { workspaceId, billingAccountWorkspaceId: workspaceId, ownerId: owner, actorId: owner, runId, threadId: runId, billingSource: 'credits', attributionComplete: true },
+        () => store.reserve(workspaceId, model, callId, {}, estimate),
+      )
+      await store.settle(callId, cost, 10, 5)
+      return callId
+    }
+
+    // 1. Overage OFF + Overage cap exceeded: unauthorized excess is platform-covered, never charged or clawed back on top-up.
+    const wsProtected = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+    const runProtected = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: wsProtected.id })
+    await pool.query(
+      `INSERT INTO workspace_billing ("workspaceId","billingModel","billingPlan","billingExpiresAt",status,"overageEnabled","overageMonthlyCapPoints","overageRevision")
+       VALUES ($1,'resource_v1','pro',now()+interval '30 days','active',false,NULL,0)`,
+      [wsProtected.id],
+    )
+    await pool.query(
+      `INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId","periodStart","expiresAt") VALUES
+        ($1,$2,'plan',5,'subscription',$3,now()-interval '1 day',now()+interval '29 days'),
+        ($4,$2,'purchased',5000,'purchase',$5,NULL,now()+interval '365 days')`,
+      [randomUUID(), wsProtected.id, `plan:${randomUUID()}`, randomUUID(), `topup:${randomUUID()}`],
+    )
+    await settleInRun(wsProtected.id, runProtected, 'claude-sonnet', 50_000, 120_000)
+    await saveOveragePolicy(owner, wsProtected.id, { enabled: true, monthlyCapPoints: 40, expectedRevision: 0 })
+    const unknownCall = await settleInRun(wsProtected.id, runProtected, 'claude-sonnet', 100_000, null)
+    const beforeReconcile = await readThreadCost(pool, { ownerId: owner, workspaceId: wsProtected.id, runId: runProtected, groupBy: 'thread' })
+    assert.deepEqual(beforeReconcile?.totals.credits, { microUsd: 50_000, unpricedReceipts: 1 })
+    assert.deepEqual(beforeReconcile?.totals.covered, { microUsd: 70_000, receipts: 1 })
+
+    await store.settle(unknownCall, 900_000, 10, 5)
+    // Zero-cost settled receipt and historical NULL funding receipt on the same thread.
+    await pool.query(
+      `INSERT INTO hosted_usage (id,"workspaceId",model,state,"costMicroUsd","billingSource","usageRunId","usageThreadId","platformMicroUsd")
+       VALUES ($1,$2,'claude-sonnet','settled',0,'credits',$3,$3,0),
+              ($4,$2,'claude-sonnet','settled',33_000,'credits',$3,$3,NULL)`,
+      [randomUUID(), wsProtected.id, runProtected, randomUUID()],
+    )
+    // Adding 200,000 purchased credit must not claw back the 70,000 + 500,000 unauthorized overage.
+    const beforeTopUp = (await store.balance(wsProtected.id)).purchased
+    assert.equal(beforeTopUp, 49_600_000)
+    await pool.query(
+      `INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId","expiresAt")
+       VALUES ($1,$2,'purchased',20,'purchase',$3,now()+interval '365 days')`,
+      [randomUUID(), wsProtected.id, `topup:${randomUUID()}`],
+    )
+    assert.equal((await store.balance(wsProtected.id)).purchased, beforeTopUp + 200_000)
+
+    const threadView = await readThreadCost(pool, { ownerId: owner, workspaceId: wsProtected.id, runId: runProtected, groupBy: 'thread' })
+    assert.deepEqual(threadView?.totals.credits, { microUsd: 450_000, unpricedReceipts: 0 })
+    assert.deepEqual(threadView?.totals.covered, { microUsd: 570_000, receipts: 2 })
+    assert.deepEqual(threadView?.totals.fundingUnknown, { microUsd: 33_000, receipts: 1 })
+    assert.equal(
+      (threadView?.totals.credits.microUsd ?? 0) + (threadView?.totals.covered.microUsd ?? 0) + (threadView?.totals.fundingUnknown.microUsd ?? 0),
+      120_000 + 900_000 + 33_000,
+    )
+    const modelView = await readThreadCost(pool, { ownerId: owner, workspaceId: wsProtected.id, runId: runProtected, groupBy: 'model' })
+    assert.deepEqual(modelView?.models?.[0]?.bySource.credits, { microUsd: 450_000, unpricedReceipts: 0 })
+    assert.deepEqual(modelView?.models?.[0]?.covered, { microUsd: 570_000, receipts: 2 })
+    assert.deepEqual(modelView?.models?.[0]?.fundingUnknown, { microUsd: 33_000, receipts: 1 })
+
+    // 2. Authorized overrun debt: charged in full and recovered from subsequent top-up.
+    const wsDebt = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+    const runDebt = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: wsDebt.id })
+    await pool.query(
+      `INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId","periodStart","expiresAt") VALUES
+        ($1,$2,'plan',5,'subscription',$3,now()-interval '1 day',now()+interval '29 days'),
+        ($4,$2,'purchased',5,'purchase',$5,NULL,now()+interval '365 days')`,
+      [randomUUID(), wsDebt.id, `plan:${randomUUID()}`, randomUUID(), `topup:${randomUUID()}`],
+    )
+    await settleInRun(wsDebt.id, runDebt, 'claude-sonnet', 50_000, 200_000)
+    assert.equal((await store.balance(wsDebt.id)).purchased, 0)
+    await pool.query(
+      `INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId","expiresAt")
+       VALUES ($1,$2,'purchased',20,'purchase',$3,now()+interval '365 days')`,
+      [randomUUID(), wsDebt.id, `topup:${randomUUID()}`],
+    )
+    assert.equal((await store.balance(wsDebt.id)).purchased, 100_000, '100k authorized overrun debt recovered from 200k top-up')
+    const debtView = await readThreadCost(pool, { ownerId: owner, workspaceId: wsDebt.id, runId: runDebt, groupBy: 'thread' })
+    assert.deepEqual(debtView?.totals.credits, { microUsd: 200_000, unpricedReceipts: 0 })
+    assert.deepEqual(debtView?.totals.covered, { microUsd: 0, receipts: 0 })
   })
 })

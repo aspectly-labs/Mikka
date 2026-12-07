@@ -118,6 +118,7 @@ export function eventPrompt(event: { kind: CoordinatorEventKind; issueId: string
   const payload = event.payload
   const note = event.tier === 'attention' ? 'Triage: this needs the person; tell them.' : event.tier === 'background' ? 'Triage: background; mention it only if it matters to what you are doing.' : null
   switch (event.kind) {
+    case 'thread_system_event': return ''
     case 'user_message': {
       const artifactContext = payload.source === 'open_artifact_wake' && typeof payload.artifactId === 'string'
         ? `[Artifact${typeof payload.artifactTitle === 'string' && payload.artifactTitle ? ` "${payload.artifactTitle}"` : ''} ([[artifact:${payload.artifactId}]], ${typeof payload.reason === 'string' ? payload.reason : 'request'})]`
@@ -133,6 +134,7 @@ export function eventPrompt(event: { kind: CoordinatorEventKind; issueId: string
         `[Event] Run ${event.runId} ended with status ${payload.status} (${payload.stopReason}).`,
         event.issueId ? `Issue: ${event.issueId}.` : null,
         payload.summary ? `The agent's summary: ${payload.summary}` : null,
+        payload.awaitingCi === true ? 'The execution thread is waiting for its CI subscription. It will process the result in the same thread.' : null,
         ...publicationPrompt(observation ? observation.publication : payload.publication),
         payload.verification === 'not_run' ? "This run's host post-run verifier was not run. This does not describe commands called by the Agent or separate Factory checks. Do not claim verification passed from this field alone. Mention a draft PR only when the server-confirmed publication includes one." : null,
         payload.daemonUpgradeRequired ? 'Mikka on its device is too old to run it. Tell the person that Mikka on that device needs an update, then dispatch the issue again. Nothing is wrong with their GitHub or other connections.' : null,

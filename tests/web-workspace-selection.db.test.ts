@@ -235,8 +235,9 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
         const created = await rpc<CreatedIssue>('issues.saveIssue', [newIssue('Must not be inserted')], workspaceId)
         assert.equal(created.response.status, 403)
       }
-      const accountChange = await rpc<{ ok: boolean }>('workspace.switchWorkspace', [{ accountId: outsider.userId, workspaceId: foreign }], alpha)
+      const accountChange = await rpc<{ ok: boolean; code?: string }>('workspace.switchWorkspace', [{ accountId: outsider.userId, workspaceId: foreign }], alpha)
       assert.equal(accountChange.result?.ok, false)
+      assert.equal(accountChange.result?.code, 'workspaceAccountSwitchDenied')
       assert.equal(accountChange.response.headers.has(WORKSPACE_SELECTION_HEADER), false)
       const otherCookie = await request('/api/workspace', foreign, { cookie: outsider.cookie })
       assert.equal(otherCookie.status, 403, 'another native cookie cannot override the selected bearer')

@@ -48,11 +48,21 @@ test('sections without a link of their own drop the section, and so does the Coo
   }
 })
 
-test('unknown or missing sections open the chat; older ?section=coordinator links still read', () => {
+test('unknown or missing sections open the chat; older ?section=coordinator and retired alias links resolve canonically', () => {
   assert.equal(sectionFromQuery(undefined), 'coordinator')
   assert.equal(sectionFromQuery('team-home'), 'coordinator')
-  assert.equal(sectionFromQuery('projects'), 'projects')
+  assert.equal(sectionFromQuery('projects'), 'all-issues')
+  assert.equal(sectionFromQuery('team-projects'), 'all-issues')
+  assert.equal(sectionFromQuery('inbox'), 'suggestions')
+  assert.equal(sectionFromQuery('mcp'), 'plugins')
   assert.deepEqual(readLocation(new URLSearchParams(`section=coordinator&bot=${BOT}`)), place({ section: 'coordinator', bot: BOT }))
+  assert.deepEqual(readLocation(new URLSearchParams(`section=projects&project=${PROJECT}`)), place({ section: 'all-issues' }))
+  assert.deepEqual(readLocation(new URLSearchParams(`section=team-projects&team=${TEAM}&project=${PROJECT}`)), place({ section: 'all-issues' }))
+  assert.deepEqual(readLocation(new URLSearchParams('section=inbox')), place({ section: 'suggestions' }))
+  assert.deepEqual(readLocation(new URLSearchParams('section=mcp')), place({ section: 'plugins' }))
+  assert.equal(readLocation(new URLSearchParams('section=conversations&directoryAutomation=auto-1')).directoryAutomation, 'auto-1')
+  assert.equal(workspaceHref(at('/mikka?section=mcp'), {}), '/mikka?section=plugins&tab=mcp')
+  assert.equal(workspaceHref(at('/mikka?section=plugins&tab=mcp'), { section: 'all-issues' }), '/mikka?section=all-issues')
 })
 
 test('an address reads back as the place it was written for', () => {
@@ -64,14 +74,13 @@ test('an address reads back as the place it was written for', () => {
     place({ section: 'coordinator', bot: BOT, issue: ISSUE, thread: RUN }),
     place({ section: 'all-issues', issue: ISSUE }),
     place({ section: 'artifacts', thread: RUN }),
-    place({ section: 'projects' }),
+    place({ section: 'plugins' }),
+    place({ section: 'suggestions' }),
     place({ section: 'group', group: GROUP }),
     place({ section: 'group', group: GROUP, thread: RUN, artifact: ARTIFACT }),
     place({ section: 'agent', session: SESSION }),
-    place({ section: 'projects', project: PROJECT }),
     place({ section: 'team-home', team: TEAM }),
     place({ section: 'team-issues', team: TEAM, issue: ISSUE }),
-    place({ section: 'team-projects', team: TEAM, project: PROJECT }),
     place({ section: 'coordinator', bot: BOT, artifact: ARTIFACT }),
     place({ section: 'artifacts', artifact: ARTIFACT }),
     place({ section: 'coordinator', threads: 'all' }),
@@ -91,8 +100,10 @@ test('links built from nothing and explicit workspace section links', () => {
   assert.equal(workspaceSectionLink('artifacts', WORKSPACE), `/?section=artifacts&workspace=${WORKSPACE}`)
 })
 
-test('a team page without its team is the page it would scope', () => {
-  assert.equal(sectionFor('team-projects', null), 'projects')
+test('a team page without its team and retired alias sections resolve canonically', () => {
+  assert.equal(sectionFor('team-projects', null), 'all-issues')
+  assert.equal(sectionFor('projects', null), 'all-issues')
+  assert.equal(sectionFor('inbox', null), 'suggestions')
   assert.equal(sectionFor('team-issues', null), 'all-issues')
   assert.equal(sectionFor('team-home', null), 'coordinator')
   assert.equal(sectionFor('team-home', TEAM), 'team-home')

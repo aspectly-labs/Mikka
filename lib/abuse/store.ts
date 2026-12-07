@@ -23,6 +23,12 @@ const releaseMachineHold = `"machineCompute"="machineCompute"||'{"outcome":"meas
   "machineComputeReviewAt"=NULL`
 type Query = Pick<PoolClient, 'query'>
 
+function grantAllocationEntriesSql(column: 'planAllocations' | 'purchasedAllocations') {
+  const value = `u."${column}"`
+  // The old keyed lookup ignored non-objects. The per-row debt calculation below keeps its own rules.
+  return `jsonb_each_text(CASE WHEN jsonb_typeof(${value})='object' THEN ${value} ELSE '{}'::jsonb END)`
+}
+
 function reduceBucketAllocations(
   allocations: Record<string, number>,
   newBucketTotal: number,
@@ -98,10 +104,17 @@ export class HostedUsageStore {
       }
     }
   }
-  private async lock(tx: Query, workspaceId: string) {
-    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
-      `hosted:${workspaceId}`,
-    ])
+  private async lock(tx: Query, ...workspaceIds: string[]) {
+    for (const workspaceId of [...new Set(workspaceIds)].sort((a, b) => a.localeCompare(b, 'en'))) {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        `hosted:${workspaceId}`,
+      ])
+    }
+  }
+  private async lockFreeBudget(tx: Query) {
+    await tx.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))",
+    )
   }
   /**
    * Fail reservations that can no longer settle, so a stuck row never keeps its
@@ -184,16 +197,35 @@ export class HostedUsageStore {
     const {
       rows: [row],
     } = await tx.query(
-      `WITH balances AS (SELECT
+      `WITH usage AS MATERIALIZED (
+        SELECT "planAllocations","purchasedAllocations","purchasedMicroUsd","reservedPurchased",state
+        FROM hosted_usage WHERE "workspaceId"=$1
+      ), grants AS MATERIALIZED (
+        SELECT g.id,g.bucket,g."expiresAt",
+          (g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint AS credit
+        FROM workspace_credit_grants g
+        WHERE g."workspaceId"=$1 AND g."parentGrantId" IS NULL AND g.points>0
+          AND (g.bucket='purchased' OR (g.bucket='plan' AND (g."periodStart" IS NULL OR g."periodStart"<=$3) AND (g."expiresAt" IS NULL OR g."expiresAt">$3)))
+      ), allocated AS MATERIALIZED (
+        SELECT g.id,sum(${jsonbSafeBigIntExprSql('a.value')}) AS spent
+        FROM usage u
+        CROSS JOIN LATERAL (
+          SELECT 'plan' AS bucket,key,value FROM ${grantAllocationEntriesSql('planAllocations')}
+          UNION ALL
+          SELECT 'purchased' AS bucket,key,value FROM ${grantAllocationEntriesSql('purchasedAllocations')}
+        ) a
+        JOIN grants g ON g.bucket=a.bucket AND g.id::text=a.key COLLATE "C"
+        GROUP BY g.id
+      ), balances AS MATERIALIZED (SELECT
       (EXISTS(SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1) OR EXISTS(SELECT 1 FROM workspace_credit_grants WHERE "workspaceId"=$1 AND points>0 AND ((bucket='purchased' AND ("expiresAt" IS NULL OR "expiresAt">$3)) OR (bucket='plan' AND ("periodStart" IS NULL OR "periodStart"<=$3) AND ("expiresAt" IS NULL OR "expiresAt">$3))))) AS verified,
       COALESCE((SELECT remaining FROM hosted_allowances WHERE "workspaceId"=$1),0) AS free,
-      COALESCE((SELECT sum(GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('u."planAllocations"->>g.id::text')}) FROM hosted_usage u WHERE u."workspaceId"=$1),0)))
-        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='plan' AND g."parentGrantId" IS NULL AND g.points>0 AND (g."periodStart" IS NULL OR g."periodStart"<=$3) AND (g."expiresAt" IS NULL OR g."expiresAt">$3)),0) AS plan,
-      COALESCE((SELECT sum(GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('u."purchasedAllocations"->>g.id::text')}) FROM hosted_usage u WHERE u."workspaceId"=$1),0)))
-        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='purchased' AND g."parentGrantId" IS NULL AND g.points>0 AND (g."expiresAt" IS NULL OR g."expiresAt">$3)),0)
-      -COALESCE((SELECT sum(GREATEST(0,COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('u."purchasedAllocations"->>g.id::text')}) FROM hosted_usage u WHERE u."workspaceId"=$1),0)-(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint))
-        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='purchased' AND g."parentGrantId" IS NULL AND g.points>0),0)
-      -COALESCE((SELECT sum(GREATEST(0,u."purchasedMicroUsd"-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('v.value')}) FROM jsonb_each_text(COALESCE(u."purchasedAllocations",'{}'::jsonb)) v),0))+CASE WHEN u.state IN ('pending','unknown') THEN u."reservedPurchased" ELSE 0 END) FROM hosted_usage u WHERE u."workspaceId"=$1),0)
+      COALESCE((SELECT sum(GREATEST(0,g.credit-COALESCE(a.spent,0)))
+        FROM grants g LEFT JOIN allocated a USING (id) WHERE g.bucket='plan'),0) AS plan,
+      COALESCE((SELECT sum(GREATEST(0,g.credit-COALESCE(a.spent,0)))
+        FROM grants g LEFT JOIN allocated a USING (id) WHERE g.bucket='purchased' AND (g."expiresAt" IS NULL OR g."expiresAt">$3)),0)
+      -COALESCE((SELECT sum(GREATEST(0,COALESCE(a.spent,0)-g.credit))
+        FROM grants g LEFT JOIN allocated a USING (id) WHERE g.bucket='purchased'),0)
+      -COALESCE((SELECT sum(GREATEST(0,u."purchasedMicroUsd"-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql('v.value')}) FROM jsonb_each_text(COALESCE(u."purchasedAllocations",'{}'::jsonb)) v),0))+CASE WHEN u.state IN ('pending','unknown') THEN u."reservedPurchased" ELSE 0 END) FROM usage u),0)
       -COALESCE((SELECT sum(-points::bigint)*$2::bigint FROM workspace_credit_grants WHERE "workspaceId"=$1 AND bucket='purchased' AND "parentGrantId" IS NULL AND points<0),0) AS purchased)
       SELECT verified,GREATEST(0,free+LEAST(0,purchased+plan))::float8 AS free,
         GREATEST(0,plan+LEAST(0,purchased))::float8 AS plan,GREATEST(0,purchased)::float8 AS purchased FROM balances`,
@@ -311,11 +343,9 @@ export class HostedUsageStore {
     // workspace -> APP order used by task and governance writers.
     const quota = await this.quota?.(attribution.workspaceId)
     try { return await this.transaction(async (tx) => {
-      // One short platform admission lock; no SQL lock spans provider I/O.
-      await tx.query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))",
-      )
-      await this.lock(tx, workspaceId)
+      // Lock billing and source workspaces in canonical order; no SQL lock spans provider I/O.
+      // Global hosted-free-budget is acquired only when admission depends on the platform free cap.
+      await this.lock(tx, workspaceId, attribution.workspaceId)
       // Product concurrency never grants spending authority or a free allowance.
       if (quota?.billingAccount) {
         const current = quota.billingAccount
@@ -351,16 +381,19 @@ export class HostedUsageStore {
         throw new PaidResourceError('points_exhausted')
       const overageRefusal = await this.overageRefusal(tx, workspaceId, balance, flight.held, estimate, Boolean(prepaid))
       if (overageRefusal) throw new PaidResourceError(overageRefusal)
-      const limit = abuseLimits(env)
-      const spent = Number(
-        (
-          await tx.query(
-            `SELECT COALESCE(sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END),0) AS n FROM hosted_usage WHERE "createdAt">now()-interval '24 hours'`,
-          )
-        ).rows[0].n,
-      )
-      if (spent >= limit.dailyMicroUsd && balance.plan + balance.purchased <= 0)
-        throw new PaidResourceError('platform_paused')
+      if (balance.plan + balance.purchased <= 0) {
+        await this.lockFreeBudget(tx)
+        const limit = abuseLimits(env)
+        const spent = Number(
+          (
+            await tx.query(
+              `SELECT COALESCE(sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END),0) AS n FROM hosted_usage WHERE "createdAt">now()-interval '24 hours'`,
+            )
+          ).rows[0].n,
+        )
+        if (spent >= limit.dailyMicroUsd)
+          throw new PaidResourceError('platform_paused')
+      }
       // The hold only gates admission; settlement charges the actual cost.
       await tx.query(
         `INSERT INTO hosted_usage (id,"workspaceId",model,state,"holdMicroUsd","usageWorkspaceId","billingOrganizationId","executionOwnerId","actorId","usageProjectId","usageThreadId","usageRunId","attributionComplete","billingSource","usageTurnRef")
@@ -406,9 +439,6 @@ export class HostedUsageStore {
   ) {
     if (!this.metered) return
     return this.transaction(async (tx) => {
-      await tx.query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))",
-      )
       await this.settleLocked(tx, id, cost, inputTokens, outputTokens, generationId, cache, messageId)
     })
   }
@@ -416,7 +446,14 @@ export class HostedUsageStore {
   async settleMeasuredMachine(id: string, cost: number, usage: Record<string, unknown>) {
     if (!this.metered) return
     return this.transaction(async tx => {
-      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))")
+      const probe = (
+        await tx.query<{ workspaceId: string; state: string }>(
+          'SELECT "workspaceId", state FROM hosted_usage WHERE id=$1',
+          [id],
+        )
+      ).rows[0]
+      if (!probe || probe.state !== 'unknown') return
+      await this.lock(tx, probe.workspaceId)
       const held = await tx.query(`UPDATE hosted_usage SET "machineCompute"="machineCompute"||$2::jsonb,"machineComputeReviewAt"=NULL
         WHERE id=$1 AND state='unknown' AND "generationId"=$3 AND "holdMicroUsd">=$4 RETURNING id`,
       [id, JSON.stringify(usage), 'cf-cgroup:' + id, cost])
@@ -444,9 +481,19 @@ export class HostedUsageStore {
     const col = bucket === 'plan' ? 'planAllocations' : 'purchasedAllocations'
     const periodFilter = bucket === 'plan' ? `AND (g."periodStart" IS NULL OR g."periodStart"<=$3)` : ''
     const grants = await tx.query<{ id: string; remaining: number }>(
-      `SELECT g.id,GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE((SELECT sum(${jsonbSafeBigIntExprSql(`u."${col}"->>g.id::text`)}) FROM hosted_usage u WHERE u."workspaceId"=$1),0))::float8 AS remaining
-       FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='${bucket}' AND g."parentGrantId" IS NULL AND g.points>0 ${periodFilter} AND (g."expiresAt" IS NULL OR g."expiresAt">$3)
-       ORDER BY g."expiresAt" ASC NULLS LAST,g.id`,
+      `WITH grants AS MATERIALIZED (
+        SELECT g.id,g.points,g."expiresAt"
+        FROM workspace_credit_grants g WHERE g."workspaceId"=$1 AND g.bucket='${bucket}' AND g."parentGrantId" IS NULL AND g.points>0 ${periodFilter} AND (g."expiresAt" IS NULL OR g."expiresAt">$3)
+      ), allocated AS (
+        SELECT g.id,sum(${jsonbSafeBigIntExprSql('v.value')}) AS spent
+        FROM hosted_usage u CROSS JOIN LATERAL ${grantAllocationEntriesSql(col)} v
+        JOIN grants g ON g.id::text=v.key COLLATE "C"
+        WHERE u."workspaceId"=$1
+        GROUP BY g.id
+      )
+      SELECT g.id,GREATEST(0,(g.points::bigint+COALESCE((SELECT sum(r.points) FROM workspace_credit_grants r WHERE r."parentGrantId"=g.id),0))*$2::bigint-COALESCE(a.spent,0))::float8 AS remaining
+      FROM grants g LEFT JOIN allocated a USING (id)
+      ORDER BY g."expiresAt" ASC NULLS LAST,g.id`,
       [workspaceId, MICRO_USD_PER_POINT, createdAt],
     )
     let remaining = amountMicroUsd
@@ -470,13 +517,20 @@ export class HostedUsageStore {
     messageId?: string | null,
     prepaid = false,
   ) {
+    const probe = (
+      await tx.query<{ workspaceId: string; state: string }>(
+        'SELECT "workspaceId", state FROM hosted_usage WHERE id=$1',
+        [id],
+      )
+    ).rows[0]
+    if (!probe || probe.state === 'settled' || probe.state === 'failed') return
+    await this.lock(tx, probe.workspaceId)
     const row = (
       await tx.query('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE', [
         id,
       ])
     ).rows[0]
     if (!row || row.state === 'settled' || row.state === 'failed') return
-    await this.lock(tx, row.workspaceId)
     if (generationId && row.generationId && generationId !== row.generationId)
       throw new Error('usage_generation_mismatch')
     if (messageId) {
@@ -511,6 +565,7 @@ export class HostedUsageStore {
     // never as a debt the workspace's allowance would repay once a card is verified.
     if (prepaid && available.plan + available.purchased < cost) throw new PaidResourceError('points_exhausted')
     if (!prepaid && !legacyRow && !available.verified && available.purchased <= 0) {
+      await this.lockFreeBudget(tx)
       await tx.query(
         `UPDATE hosted_usage SET state='settled',"costMicroUsd"=$2,"freeMicroUsd"=0,"purchasedMicroUsd"=0,"inputTokens"=$3,"outputTokens"=$4,"generationId"=COALESCE($5,"generationId"),"unpaidMicroUsd"=$2,"platformMicroUsd"=$2,"cacheReadTokens"=$6,"cacheWriteTokens"=$7,"settledAt"=now() WHERE id=$1`,
         [id, cost, inputTokens, outputTokens, generationId ?? null, ...cacheColumns],
@@ -519,12 +574,26 @@ export class HostedUsageStore {
     }
     // Old rows may already have debited free credit or frozen purchased points.
     // Settle those exact rows without charging their prepaid money twice.
-    const legacy = Number(row.reservedFree) > 0 || Number(row.reservedPurchased) > 0 || Number(row.reservedUnpaid) > 0
-    const spent = Number((await tx.query(`SELECT COALESCE(sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END),0) AS n FROM hosted_usage WHERE "createdAt">now()-interval '24 hours'`)).rows[0].n)
-    const useFree = prepaid ? false : legacy ? Number(row.reservedFree) > 0 : spent < abuseLimits().dailyMicroUsd
+    const reservedFree = Number(row.reservedFree)
+    const reservedPurchased = Number(row.reservedPurchased)
+    const needsFreeBudget = !prepaid && (
+      reservedFree > 0
+      || available.free > 0
+      || cost > available.plan + available.purchased + reservedPurchased
+    )
+    let useFree = false
+    if (needsFreeBudget) {
+      await this.lockFreeBudget(tx)
+      if (legacyRow) {
+        useFree = reservedFree > 0
+      } else {
+        const spent = Number((await tx.query(`SELECT COALESCE(sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END),0) AS n FROM hosted_usage WHERE "createdAt">now()-interval '24 hours'`)).rows[0].n)
+        useFree = spent < abuseLimits().dailyMicroUsd
+      }
+    }
     const free =
       useFree
-        ? Math.min(cost, Number(row.reservedFree) + available.free)
+        ? Math.min(cost, reservedFree + available.free)
         : 0
     const remainingPlan = Math.min(cost - free, available.plan)
     const { allocated: plan, allocations } = await this.allocateBucketGrants(tx, row.workspaceId, 'plan', remainingPlan, row.createdAt)
@@ -543,6 +612,9 @@ export class HostedUsageStore {
     }
     const purchased = Math.min(excess, maxOverage)
     const unauthorizedOverage = excess - purchased
+    if (unauthorizedOverage > 0 && !needsFreeBudget) {
+      await this.lockFreeBudget(tx)
+    }
     const allocatablePurchased = Math.min(purchased, Number(row.reservedPurchased) + available.purchased)
     const { allocations: purchasedAllocations } = await this.allocateBucketGrants(tx, row.workspaceId, 'purchased', allocatablePurchased, row.createdAt)
     const unpaid =
@@ -552,15 +624,20 @@ export class HostedUsageStore {
             0,
             purchased - available.purchased - Number(row.reservedPurchased),
           )
-        : 0) + unauthorizedOverage // Any one-call overrun stays as debt; unauthorized overage never drains protected purchased credits.
-    // "unpaidMicroUsd" counts free credit and debt together for the platform's daily cap, so it cannot
-    // say who paid. The platform funded `free` alone; plan, purchased and debt are charged.
+        : 0) + unauthorizedOverage // Authorized overrun stays in purchasedMicroUsd as recoverable debt; unauthorized overage never drains protected purchased credits.
+    // "unpaidMicroUsd" counts free credit, authorized debt, and unauthorized overage for the platform's
+    // daily exposure cap, so it cannot say who paid. "platformMicroUsd" records the non-collectible
+    // platform-funded share (`free + unauthorizedOverage`), while `plan + purchased` (including
+    // recoverable authorized overrun debt) is the workspace's authorized charge: cost = charged + platform.
+    const platformFunded = free + unauthorizedOverage
+    if (reservedFree > 0 || free > 0) {
+      await tx.query(
+        'UPDATE hosted_allowances SET remaining=remaining+$2-$3 WHERE "workspaceId"=$1',
+        [row.workspaceId, reservedFree, free],
+      )
+    }
     await tx.query(
-      'UPDATE hosted_allowances SET remaining=remaining+$2-$3 WHERE "workspaceId"=$1',
-      [row.workspaceId, Number(row.reservedFree), free],
-    )
-    await tx.query(
-      `UPDATE hosted_usage SET state='settled',"costMicroUsd"=$2,"freeMicroUsd"=$3,"purchasedMicroUsd"=$4,"inputTokens"=$5,"outputTokens"=$6,"generationId"=COALESCE($7,"generationId"),"unpaidMicroUsd"=$8,"planMicroUsd"=$9,"planAllocations"=$10,"purchasedAllocations"=$11,"cacheReadTokens"=$12,"cacheWriteTokens"=$13,"platformMicroUsd"=$3,"settledAt"=now() WHERE id=$1`,
+      `UPDATE hosted_usage SET state='settled',"costMicroUsd"=$2,"freeMicroUsd"=$3,"purchasedMicroUsd"=$4,"inputTokens"=$5,"outputTokens"=$6,"generationId"=COALESCE($7,"generationId"),"unpaidMicroUsd"=$8,"planMicroUsd"=$9,"planAllocations"=$10,"purchasedAllocations"=$11,"cacheReadTokens"=$12,"cacheWriteTokens"=$13,"platformMicroUsd"=$14,"settledAt"=now() WHERE id=$1`,
       [
         id,
         cost,
@@ -574,6 +651,7 @@ export class HostedUsageStore {
         JSON.stringify(allocations),
         JSON.stringify(purchasedAllocations),
         ...cacheColumns,
+        platformFunded,
       ],
     )
   }
@@ -584,13 +662,15 @@ export class HostedUsageStore {
     const balance = await this.balance(workspaceId)
     if (!this.metered) return { state: 'ready', balance }
     const flight = await this.inFlight(this.pool, workspaceId)
-    const spent = Number(
-      (
-        await this.pool.query(
-          `SELECT COALESCE(sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END),0) AS n FROM hosted_usage WHERE "createdAt">now()-interval '24 hours'`,
+    const spent = balance.plan + balance.purchased <= 0
+      ? Number(
+          (
+            await this.pool.query(
+              `SELECT COALESCE(sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END),0) AS n FROM hosted_usage WHERE "createdAt">now()-interval '24 hours'`,
+            )
+          ).rows[0].n,
         )
-      ).rows[0].n,
-    )
+      : 0
     // Whether the next call would be admitted, by the same rules as reserve().
     const available = balance.free + balance.plan + balance.purchased
     // A billing page has no particular Project/Thread/Run. It summarizes the
@@ -644,6 +724,16 @@ export class HostedUsageStore {
       throw new Error('invalid_usage_cost')
     }
     const apply = async (tx: Query) => {
+      const probe = (
+        await tx.query<{ workspaceId: string; state: string; costMicroUsd: string | null }>(
+          'SELECT "workspaceId", state, "costMicroUsd" FROM hosted_usage WHERE id=$1 AND COALESCE("usageWorkspaceId","workspaceId")=$2 AND "executionOwnerId" IS NOT DISTINCT FROM $3',
+          [id, workspaceId, ownerId],
+        )
+      ).rows[0]
+      if (!probe || probe.state !== 'settled' || probe.costMicroUsd === null) {
+        return { adjusted: false, refundedMicroUsd: 0 }
+      }
+      await this.lock(tx, probe.workspaceId)
       const row = (
         await tx.query(
           'SELECT * FROM hosted_usage WHERE id=$1 AND COALESCE("usageWorkspaceId","workspaceId")=$2 AND "executionOwnerId" IS NOT DISTINCT FROM $3 FOR UPDATE',
@@ -653,7 +743,6 @@ export class HostedUsageStore {
       if (!row || row.state !== 'settled' || row.costMicroUsd === null) {
         return { adjusted: false, refundedMicroUsd: 0 }
       }
-      await this.lock(tx, row.workspaceId)
       const oldCost = Number(row.costMicroUsd)
       if (!Number.isFinite(oldCost) || targetCostMicroUsd >= oldCost) {
         return { adjusted: false, refundedMicroUsd: 0 }
@@ -707,10 +796,15 @@ export class HostedUsageStore {
         )
       }
 
+      const oldPlatform = row.platformMicroUsd === null || row.platformMicroUsd === undefined ? null : Number(row.platformMicroUsd)
+      const oldUnauthorizedOverage = oldPlatform === null ? 0 : Math.max(0, oldPlatform - Number(row.freeMicroUsd ?? 0))
+      const unauthorizedOverageReduce = Math.min(unpaidReduce, oldUnauthorizedOverage)
+      const nextPlatform = oldPlatform === null ? null : free + (oldUnauthorizedOverage - unauthorizedOverageReduce)
+
       const nextState = targetCostMicroUsd === 0 ? 'failed' : 'settled'
       await tx.query(
         `UPDATE hosted_usage SET state=$2,"costMicroUsd"=$3,"freeMicroUsd"=$4,"purchasedMicroUsd"=$5,
-          "unpaidMicroUsd"=$6,"planMicroUsd"=$7,"planAllocations"=$8,"purchasedAllocations"=$9,"platformMicroUsd"=$4
+          "unpaidMicroUsd"=$6,"planMicroUsd"=$7,"planAllocations"=$8,"purchasedAllocations"=$9,"platformMicroUsd"=$10
          WHERE id=$1`,
         [
           id,
@@ -722,6 +816,7 @@ export class HostedUsageStore {
           plan,
           JSON.stringify(planAllocations),
           JSON.stringify(purchasedAllocations),
+          nextPlatform,
         ],
       )
       return { adjusted: true, refundedMicroUsd: oldCost - targetCostMicroUsd }

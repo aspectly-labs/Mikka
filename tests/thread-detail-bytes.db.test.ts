@@ -33,7 +33,8 @@ async function measured<T>(work: () => Promise<T>) {
 test('an open thread\'s later reads leave its prompt and report in the database and show the same thread', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pool } = await import('../lib/db')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
-  const { getIssueThread, getOlderIssueThread, getIssueThreadContext } = await import('../app/actions/agents')
+  const { getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats, getThreadInstructions, getThreadName } = await import('../app/actions/agents')
+  const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const { mergeThreadChunks } = await import('../lib/issue-run-conversation')
   const owner = `thread-detail-${randomUUID()}`
   const agent = randomUUID(), issue = randomUUID(), run = randomUUID()
@@ -87,7 +88,17 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       assert.equal(initial.messages.at(-1)?.id, messageId)
       assert.equal(initial.context, undefined)
       assert.deepEqual(initial.composerModel, first.value.context?.composerModel)
-      assert.ok((await as(() => getIssueThreadContext(issue, run))).used > 0)
+      const threadContext = await as(() => getIssueThreadContext(issue, run))
+      assert.ok(threadContext.used > 0)
+      assert.equal(desktopActionOutputSchemas['agents.getIssueThreadContext']!.safeParse(threadContext).success, true)
+      const threadContextStats = await as(() => getThreadContextStats({ issueId: issue, runId: run }))
+      assert.deepEqual(threadContextStats.usage, threadContext)
+      assert.equal(desktopActionOutputSchemas['agents.getThreadContextStats']!.safeParse(threadContextStats).success, true)
+      const threadInstructions = await as(() => getThreadInstructions(issue, run))
+      assert.equal(threadInstructions, prompt + instructions)
+      assert.equal(desktopActionOutputSchemas['agents.getThreadInstructions']!.safeParse(threadInstructions).success, true)
+      const threadName = await as(() => getThreadName(run))
+      assert.equal(desktopActionOutputSchemas['agents.getThreadName']!.safeParse(threadName).success, true)
       assert.ok(initial.historyPage?.before)
       assert.ok(initial.historyPage.latest)
       const history = [initial.chunks]
@@ -118,10 +129,40 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('insert into "user"(id,name,email,"emailVerified","createdAt","updatedAt") values($1,$1,$2,true,now(),now())', [outsider, `${outsider}@example.invalid`])
         await seedFixtureWorkspace(pool, outsider)
         await assert.rejects(withActivitySession(outsider, () => getOlderIssueThread(null, run, initial.historyPage!.before!)) as Promise<unknown>, { code: 'runNotFound' })
+        await assert.rejects(withActivitySession(outsider, () => getThreadContextStats({ issueId: null, runId: run })) as Promise<unknown>, { code: 'runNotFound' })
       } finally {
         await pool.query('delete from mikka_workspace_members where "userId"=$1', [outsider])
         await pool.query('delete from mikka_workspaces where "userId"=$1', [outsider])
         await pool.query('delete from "user" where id=$1', [outsider])
+      }
+    })
+    await t.test('GitHub event receipts retain their system metadata on both thread reads', async () => {
+      const { submitThreadOnce } = await import('../lib/thread-submission')
+      const { readRunMessages } = await import('../lib/agent-runs')
+      const event = { kind: 'github_event', id: 'check_suite:42', pullNumber: 7,
+        pullUrl: 'https://github.com/example/repository/pull/7', headSha: 'a'.repeat(40),
+        event: 'ci_completed', occurredAt: '2026-11-20T12:01:00.000Z' } as const
+      let receiptId: string | undefined
+      try {
+        await submitThreadOnce(pool, { userId: owner, requestId: randomUUID(), rootRunId: run, requestedRunId: run,
+          previousRunId: run, issueId: issue, botId: null, text: 'GitHub system event', systemEvent: event,
+          delivery: 'afterRun', mode: 'continuation' }, async id => {
+          receiptId = id
+          await pool.query(`INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
+            VALUES ($1,$2,$3,'GitHub system event','peer',-1,now())`, [id, run, owner])
+          return { runId: run, continued: true }
+        })
+        const history = await as(() => getIssueThread(issue, run, { kind: 'history' }))
+        const message = history.messages.find(item => item.id === receiptId)
+        assert.deepEqual(message?.systemEvent, event)
+        assert.equal(message?.editable, false)
+        const runMessages = await readRunMessages(owner, [run])
+        assert.deepEqual(runMessages.find(item => item.id === receiptId)?.systemEvent, event)
+      } finally {
+        if (receiptId) {
+          await pool.query('DELETE FROM run_messages WHERE id=$1', [receiptId])
+          await pool.query('DELETE FROM coordinator_events WHERE id=$1', [receiptId])
+        }
       }
     })
     await t.test('only the claiming device and current native session can change a live Composer model', async () => {
@@ -155,6 +196,72 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('UPDATE agent_runs SET "deviceTokenId"=NULL,"deviceId"=NULL WHERE id=$1',[run])
         await pool.query('DELETE FROM device_tokens WHERE "userId"=$1',[owner])
         await pool.query('DELETE FROM devices WHERE id=$1',[device])
+      }
+    })
+    await t.test('the original thread alone labels its confirmed answer across refreshes and workspace boundaries', async () => {
+      const otherWorkspace = await seedFixtureWorkspace(pool, owner, 'team')
+      const otherIssue = randomUUID(), otherRun = randomUUID()
+      const message = 'Use the wider panel.'
+      const question = 'Which width? FIXTURE_TOKEN=synthetic-fixture-value'
+      const answerId = randomUUID(), ordinaryId = randomUUID(), foreignAnswerId = randomUUID()
+      const questionId = randomUUID(), foreignQuestionId = randomUUID()
+      const sourceId = randomUUID(), foreignSourceId = randomUUID()
+      const { rows: [scope] } = await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM issues WHERE id=$1', [issue])
+      const seedAnswer = async (input: { workspace: string; issueId: string; origin: string; answerId: string; questionId: string; sourceId: string; question: string }) => {
+        const taskId = randomUUID(), attemptId = randomUUID()
+        const tx = await pool.connect()
+        try {
+          await tx.query('BEGIN')
+          await tx.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey","issueId","runId",payload)
+            VALUES ($1,$2,'run_question',$5,$3,$4,'{}')`, [input.sourceId, owner, input.issueId, input.origin, input.sourceId])
+          await tx.query(`INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
+            VALUES ($1,$2,$3,$4,$5,'{}','execute','passed',$6,'Confirmed question fixture')`, [taskId, owner, input.workspace, input.issueId, input.sourceId, attemptId])
+          await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
+            VALUES ($1,$2,'execute',1,1,'passed',$3,'Confirmed question fixture')`, [attemptId, taskId, input.origin])
+          await tx.query(`INSERT INTO factory_questions (id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,
+             "sourceEventId","answerId","answerSource","answeredAt","continuationRunId",answer)
+            VALUES ($1,$2,$3,$4,$5,'execute',$6,'fixture-session',1,'{}','decision',$7,'{}','resolved','Confirmed question fixture',$8,$9,'human',now(),$10,$11)`,
+          [input.questionId, owner, input.issueId, taskId, attemptId, input.origin, input.question, input.sourceId, input.answerId, randomUUID(),
+            JSON.stringify({ source: 'human', userId: owner, input: { answerId: input.answerId, text: message } })])
+          await tx.query(`INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now())`, [input.answerId, input.origin, owner, message])
+          await tx.query('COMMIT')
+        } catch (error) {
+          await tx.query('ROLLBACK')
+          throw error
+        } finally { tx.release() }
+      }
+      try {
+        await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority,"ownershipState")
+          VALUES ($1,$2,$3,'Other workspace task','{}','doing','normal','bound')`, [otherIssue, owner, otherWorkspace])
+        await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","workspaceId",status,prompt)
+          VALUES ($1,$2,$3,$4,$5,'succeeded','Other workspace thread')`, [otherRun, owner, agent, otherIssue, otherWorkspace])
+        await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt","deliveredAt")
+          VALUES ($1,$2,$3,$4,now()-interval '1 second',now()-interval '1 second')`, [ordinaryId, run, owner, message])
+        await seedAnswer({ workspace: scope.workspaceId, issueId: issue, origin: run, answerId, questionId, sourceId, question })
+        await seedAnswer({ workspace: otherWorkspace, issueId: otherIssue, origin: otherRun, answerId: foreignAnswerId, questionId: foreignQuestionId, sourceId: foreignSourceId, question: 'A separate question with the same answer.' })
+        const original = () => withActivitySession(owner, () => getIssueThread(issue, run, { kind: 'history' }), scope.workspaceId)
+        const beforeRefresh = await original(), afterRefresh = await original()
+        for (const { messages } of [beforeRefresh, afterRefresh]) {
+          const accepted = messages.filter(row => row.answer)
+          assert.deepEqual(accepted.map(row => [row.id, row.answer, row.text, row.editable]), [
+            [answerId, { id: questionId, question: 'Which width? FIXTURE_TOKEN=[REDACTED]' }, message, false],
+          ])
+          assert.equal(messages.find(row => row.id === ordinaryId)?.answer, undefined)
+          assert.ok(!messages.some(row => row.id === foreignAnswerId))
+        }
+        const foreign = await withActivitySession(owner, () => getIssueThread(otherIssue, otherRun, { kind: 'history' }), otherWorkspace)
+        assert.deepEqual(foreign.messages.map(row => [row.id, row.answer?.id]), [[foreignAnswerId, foreignQuestionId]])
+        await assert.rejects(withActivitySession(owner, () => getIssueThread(otherIssue, run), otherWorkspace), { code: 'runNotFound' })
+        // An older writer could retain a pre-existing message on an ID conflict.
+        await pool.query(`UPDATE factory_questions SET "answerId"=$1,answer=jsonb_set(answer,'{input,answerId}',to_jsonb($1::uuid)) WHERE id=$2`, [ordinaryId, questionId])
+        assert.ok((await original()).messages.every(row => !row.answer))
+      } finally {
+        await pool.query('DELETE FROM factory_questions WHERE id=ANY($1::uuid[])', [[questionId, foreignQuestionId]])
+        await pool.query('DELETE FROM factory_tasks WHERE "sourceEventId"=ANY($1::uuid[])', [[sourceId, foreignSourceId]])
+        await pool.query('DELETE FROM coordinator_events WHERE id=ANY($1::uuid[])', [[sourceId, foreignSourceId]])
+        await pool.query('DELETE FROM run_messages WHERE id=ANY($1::uuid[])', [[answerId, ordinaryId, foreignAnswerId]])
+        await pool.query('DELETE FROM agent_runs WHERE id=$1', [otherRun])
+        await pool.query('DELETE FROM issues WHERE id=$1', [otherIssue])
       }
     })
     t.diagnostic(JSON.stringify({ promptChars: prompt.length, reportJsonBytes: JSON.stringify(report).length, firstReadJsonBytes: first.bytes, laterReadJsonBytes: later.bytes }))

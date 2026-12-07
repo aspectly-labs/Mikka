@@ -4,7 +4,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { RunAssignment } from '@mikka/protocol'
-import { BASELINE_ARTIFACT, BASELINE_SKILL } from '../../../lib/self-improvement/builtin-skill'
+import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
 import type { AgentAdapter, StartOptions } from '../src/adapters/types'
 import { createLogger } from '../src/log'
 import type { OutboxItem } from '../src/outbox'
@@ -105,6 +105,80 @@ async function fixture(options: { cloneFailure?: boolean; pausedMethod?: string;
   return { supervisor, deps, assignment, methods, records, close, start, opened, prepareRunMailbox,
     repositoryEntered, repositoryRelease, repositoryDone, handshakeEntered, handshakeRelease, handshakeAborted, abortDrain, handoffEntered, handoffRelease }
 }
+
+it.each(['restart', 'missing worktree', 'managed credential', 'subscription'] as const)(
+  'does not start a new native Goal after losing its exact activation boundary: %s', async scenario => {
+    const f = await fixture()
+    const adapter = f.deps.adapters.get('mock')!
+    f.deps.adapters = new Map(f.deps.adapters).set('codex', { ...adapter, harness: 'codex', capabilities: { ...adapter.capabilities, supportsResume: true } })
+    const assignment = { ...f.assignment, harness: 'codex' as const, mcp: undefined,
+      codexGoal: { id: randomUUID(), runId: f.assignment.runId, objective: 'Verify the fixture', tokenBudget: 1_000 } }
+    const managed = vi.fn<NonNullable<SupervisorDeps['startCredential']>>((_assignment, options) => adapter.start(options))
+    if (scenario === 'restart') {
+      f.deps.journal.put({ assignment, state: 'preparing', sessionId: null, worktree: null, lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+      await f.supervisor.resumeAll()
+      expect(f.deps.journal.get(assignment.runId)?.stopReason).toBe('blocked')
+    } else {
+      const continuation = { ...assignment, continuesRunId: randomUUID(), resumeSessionId: 'native-original' }
+      if (scenario !== 'missing worktree') {
+        continuation.modelCredential = { kind: 'provider', protocol: 'openai', key: 'mkg_' + 'a'.repeat(43), baseUrl: 'https://mikka.invalid/api/model-gateway/openai/v1' }
+        if (scenario === 'managed credential') f.deps.startCredential = managed
+        else {
+          continuation.subscriptionBinding = { bindingId: randomUUID(), ownerId: 'fixture-owner', workspaceId: randomUUID(), consumerId: randomUUID(), route: 'codex_cli' }
+          continuation.subscriptionContext = { accountId: 'fixture-account', revision: 1, route: 'codex_cli', modelId: 'fixture-model', expiresAt: new Date(Date.now() + 60_000).toISOString() }
+          f.deps.startSubscription = managed
+        }
+      }
+      f.repositoryRelease.resolve()
+      f.supervisor.start(continuation)
+      await f.supervisor.idle()
+      expect(f.deps.journal.get(assignment.runId)?.error).toContain('The original Codex Goal session is unavailable')
+    }
+    expect(f.start).not.toHaveBeenCalled()
+    expect(managed).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['missing worktree', 'managed credential'] as const)(
+  'keeps an unavailable native Claude Goal control from starting a fresh run: %s', async scenario => {
+    const f = await fixture()
+    const adapter = f.deps.adapters.get('mock')!
+    f.deps.adapters = new Map(f.deps.adapters).set('claude_code', {
+      ...adapter, harness: 'claude_code', capabilities: { ...adapter.capabilities, supportsResume: true },
+    })
+    const assignment: RunAssignment = {
+      ...f.assignment, harness: 'claude_code', mcp: undefined,
+      continuesRunId: randomUUID(), resumeSessionId: 'native-original',
+      followUpControl: { kind: 'slash', name: 'goal', args: 'clear' },
+    }
+    const managed = vi.fn<NonNullable<SupervisorDeps['startCredential']>>((_assignment, options) => adapter.start(options))
+    if (scenario === 'managed credential') {
+      assignment.modelCredential = {
+        kind: 'provider', protocol: 'anthropic', key: 'mkg_' + 'a'.repeat(43),
+        baseUrl: 'https://mikka.invalid/api/model-gateway/anthropic',
+      }
+      f.deps.startCredential = managed
+    }
+    f.repositoryRelease.resolve()
+    f.supervisor.start(assignment)
+    await f.supervisor.idle()
+    expect(f.deps.journal.get(assignment.runId)?.error).toContain('Original Claude session is unavailable for Goal')
+    expect(f.start).not.toHaveBeenCalled()
+    expect(managed).not.toHaveBeenCalled()
+  },
+)
+
+it('keeps a stopped Claude Goal worktree available for native status and resume', async () => {
+  const f = await fixture()
+  const assignment: RunAssignment = { ...f.assignment, harness: 'claude_code',
+    followUpControl: { kind: 'slash', name: 'goal', args: 'Verify the fixture' } }
+  f.deps.journal.put({ assignment, state: 'cancelled', stopReason: 'cancelled', sessionId: 'native-original',
+    worktree: f.deps.worktrees.pathFor(assignment.runId), lastSeq: 0, error: null, updatedAt: new Date().toISOString() })
+  const discard = vi.spyOn(f.deps.worktrees, 'discardIfEmpty').mockResolvedValue(true)
+  expect(await f.supervisor.discardIfEmpty(assignment.runId)).toBe(false)
+  expect(await f.supervisor.discardIfEmpty(assignment.runId, assignment.runId)).toBe(false)
+  expect(discard).not.toHaveBeenCalled()
+})
 
 it.each(['repository', 'mailbox'] as const)('overlaps the enabled mailbox with clone and joins both when %s finishes first', async first => {
   const f = await fixture()

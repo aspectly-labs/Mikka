@@ -1664,6 +1664,20 @@ test(
           );
         },
       );
+      await t.test('an answered native Plan resolves and leaves the task waiting for the owner', async () => {
+        const f = await fixture('decision');
+        const answer = await questions.answer(human, { reference: questionReference(f.q), answerId: randomUUID(), text: 'Plan the release workflow' });
+        const claim = await questions.claimContinuation(userId, deviceId, answer.continuationRunId, new Date(Date.now() + 60_000).toISOString());
+        assert.equal(claim.resumeSessionId, `session:${f.runId}`);
+        assert.equal(claim.requireSessionResume, true);
+        await pool.query(`UPDATE agent_runs SET status='succeeded', "stopReason"='plan_finished', "sessionId"=$2,
+          "finishedAt"=now(), "agentDefinition"="agentDefinition" || $3::jsonb WHERE id=$1`,
+        [answer.continuationRunId, claim.resumeSessionId, JSON.stringify({ followUpControl: { kind: 'plan', task: 'Plan the workflow' } })]);
+        const reconcile = createFactoryReconciler(pool, store, questions);
+        await reconcile.run(userId, answer.continuationRunId);
+        assert.equal((await questions.read(userId, f.questionId)).status, 'resolved');
+        assert.equal((await store.read(userId, f.task.id)).task.status, 'waiting');
+      });
       await t.test(
         "lost continuation settles durably without generic replay on Coordinator recovery",
         async () => {

@@ -1,14 +1,28 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
 import {
+  CHAT_ARCHIVE_EXTENSIONS,
+  CHAT_FILE_ACCEPT,
+  CHAT_FILE_MAX_BYTES,
   CHAT_FILE_MAX_TEXT,
+  CHAT_IMAGE_EXTENSIONS,
+  chatFileContentDisposition,
   chatFileReference,
+  isChatInlineMediaType,
+  isChatRasterImageMediaType,
   splitChatFiles,
   supportedChatFile,
   withChatFiles,
 } from '@mikka/protocol/chat-attachments'
 import { boundedChatFileBytes, extractChatFile } from './extract'
+
+test('raster images have their own size limit before decoding', async () => {
+  await assert.rejects(extractChatFile('large.png', 'image/png', new Uint8Array(21 * 1024 * 1024)), {
+    code: 'imageTooLarge',
+  })
+})
 
 const id = '10000000-0000-4000-8000-000000000001'
 const file = { id, name: '中文需求说明 [最终版].md' }
@@ -189,7 +203,166 @@ test('actual PNG pixels are accepted and invalid image/audio/document bytes are 
   assert.equal((await extractChatFile('screenshot.png', 'image/png', png)).mediaType, 'image/png')
   for (const name of ['fake.png', 'fake.mp3', 'fake.pdf', 'fake.docx'])
     await assert.rejects(extractChatFile(name, '', strToU8('not that format')), { code: 'unreadable' })
-  await assert.rejects(extractChatFile('program.exe', '', strToU8('binary')), { code: 'unsupported' })
+  // Spoofing text/plain on a raster image filename must still fail sharp validation.
+  await assert.rejects(
+    extractChatFile('disguised.png', 'text/plain', strToU8('<svg><script>alert(1)</script></svg>')),
+    { code: 'unreadable' },
+  )
+  await assert.rejects(
+    extractChatFile('disguised.png', 'image/png', strToU8('<svg><script>alert(1)</script></svg>')),
+    { code: 'unreadable' },
+  )
+})
+
+test('extension allowlist is removed: any valid filename is accepted while invalid names and bounds fail closed', async () => {
+  assert.equal(CHAT_FILE_ACCEPT, '', 'OS file pickers must not filter out valid file types')
+  assert.deepEqual([...CHAT_IMAGE_EXTENSIONS].sort(), ['gif', 'jpeg', 'jpg', 'png', 'webp'])
+  assert.equal(CHAT_IMAGE_EXTENSIONS.has('svg'), false)
+  assert.equal(CHAT_ARCHIVE_EXTENSIONS.has('zip'), true)
+
+  for (const valid of [
+    'archive.zip',
+    'release.tar.gz',
+    'logo.svg',
+    'backup.7z',
+    'bundle.rar',
+    'clip.mov',
+    'photo.avif',
+    'IMG_001.HEIC',
+    'design.fig',
+    'local.sqlite',
+    'module.wasm',
+    'blob.bin',
+    'custom.xyz',
+    'program.exe',
+    'Dockerfile',
+    'Makefile',
+    'README',
+    'v1..v2.diff',
+    '中文压缩包.zip',
+  ]) {
+    assert.equal(supportedChatFile(valid), true, `expected ${valid} to be accepted`)
+  }
+  for (const invalid of [
+    '',
+    '   ',
+    '.',
+    '..',
+    '../secret.txt',
+    'dir/file.zip',
+    'dir\\file.zip',
+    'bad\0name.zip',
+    'line\nbreak.txt',
+    'del\x7fname.txt',
+    'a'.repeat(256),
+  ]) {
+    assert.equal(supportedChatFile(invalid), false, `expected ${JSON.stringify(invalid)} to be rejected`)
+    await assert.rejects(extractChatFile(invalid, '', strToU8('x')), { code: 'unsupported' })
+  }
+
+  await assert.rejects(extractChatFile('empty.zip', 'application/zip', new Uint8Array()), {
+    code: 'unreadable',
+  })
+  await assert.rejects(
+    extractChatFile('oversized.zip', 'application/zip', new Uint8Array(CHAT_FILE_MAX_BYTES + 1)),
+    { code: 'tooLarge' },
+  )
+})
+
+test('SVG extracts safe UTF-8 text and is never treated as inline or raster vision image', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><circle r="5"/></svg>'
+  const extracted = await extractChatFile('icon.svg', 'image/svg+xml', strToU8(svg))
+  assert.equal(extracted.mediaType, 'image/svg+xml')
+  assert.equal(extracted.text, svg)
+  assert.equal(isChatRasterImageMediaType(extracted.mediaType), false)
+  assert.equal(isChatInlineMediaType(extracted.mediaType), false)
+  assert.match(chatFileContentDisposition('icon.svg', extracted.mediaType, false), /^attachment;/)
+  assert.match(chatFileContentDisposition('icon.svg', extracted.mediaType, true), /^attachment;/)
+
+  await assert.rejects(extractChatFile('corrupt.svg', 'image/svg+xml', new Uint8Array([0xff, 0x00, 0xfe])), {
+    code: 'unreadable',
+  })
+  await assert.rejects(
+    extractChatFile('huge.svg', 'image/svg+xml', strToU8('<svg>' + 'a'.repeat(CHAT_FILE_MAX_TEXT) + '</svg>')),
+    { code: 'tooLong' },
+  )
+})
+
+test('archives, extended media/design/data, unknown extensions, and extensionless files store cleanly as non-inline binaries', async () => {
+  const zipBytes = zipSync({ 'hello.txt': strToU8('hi') })
+  const binary = new Uint8Array([0x00, 0x01, 0x02, 0xff, 0xfe])
+  const cases: readonly [string, string, Uint8Array, string][] = [
+    ['bundle.zip', 'application/zip', zipBytes, 'application/zip'],
+    ['mislabeled.zip', 'text/plain', zipBytes, 'application/zip'],
+    ['archive.tar', '', binary, 'application/x-tar'],
+    ['archive.tar.gz', 'application/gzip', binary, 'application/gzip'],
+    ['archive.tgz', '', binary, 'application/gzip'],
+    ['archive.tar.bz2', '', binary, 'application/x-bzip2'],
+    ['archive.tar.xz', '', binary, 'application/x-xz'],
+    ['archive.7z', '', binary, 'application/x-7z-compressed'],
+    ['archive.rar', '', binary, 'application/vnd.rar'],
+    ['photo.avif', 'image/avif', binary, 'image/avif'],
+    ['photo.heic', 'image/heic', binary, 'image/heic'],
+    ['photo.heif', '', binary, 'image/heif'],
+    ['bitmap.bmp', 'image/bmp', binary, 'image/bmp'],
+    ['favicon.ico', 'image/x-icon', binary, 'image/x-icon'],
+    ['scan.tiff', 'image/tiff', binary, 'image/tiff'],
+    ['layers.psd', '', binary, 'image/vnd.adobe.photoshop'],
+    ['vector.ai', '', binary, 'application/postscript'],
+    ['screen.fig', '', binary, 'application/octet-stream'],
+    ['screen.sketch', '', binary, 'application/octet-stream'],
+    ['demo.mov', 'video/quicktime', binary, 'video/quicktime'],
+    ['clip.avi', '', binary, 'video/x-msvideo'],
+    ['clip.mkv', '', binary, 'video/x-matroska'],
+    ['clip.m4v', '', binary, 'video/x-m4v'],
+    ['app.sqlite', '', binary, 'application/vnd.sqlite3'],
+    ['app.sqlite3', '', binary, 'application/vnd.sqlite3'],
+    ['data.db', '', binary, 'application/octet-stream'],
+    ['table.parquet', '', binary, 'application/vnd.apache.parquet'],
+    ['module.wasm', '', binary, 'application/wasm'],
+    ['font.woff2', '', binary, 'font/woff2'],
+    ['event.ics', '', binary, 'text/calendar'],
+    ['contact.vcf', '', binary, 'text/vcard'],
+    ['mail.eml', '', binary, 'message/rfc822'],
+    ['cert.pem', '', binary, 'application/x-pem-file'],
+    ['cert.crt', '', binary, 'application/x-x509-ca-cert'],
+    ['cert.cer', '', binary, 'application/pkix-cert'],
+    ['payload.bin', '', binary, 'application/octet-stream'],
+    ['custom.xyz', '', binary, 'application/octet-stream'],
+    ['program.exe', '', binary, 'application/octet-stream'],
+    ['README', '', binary, 'application/octet-stream'],
+    ['proto.toString', '', binary, 'application/octet-stream'],
+    ['proto.constructor', '', binary, 'application/octet-stream'],
+  ]
+  for (const [name, inputType, bytes, expectedMediaType] of cases) {
+    const extracted = await extractChatFile(name, inputType, bytes)
+    assert.deepEqual(extracted, { mediaType: expectedMediaType, text: null }, name)
+    assert.equal(isChatRasterImageMediaType(extracted.mediaType), false, `${name} must not enter sharp/vision`)
+    assert.equal(isChatInlineMediaType(extracted.mediaType), false, `${name} must never serve inline`)
+    assert.match(chatFileContentDisposition(name, extracted.mediaType, false), /^attachment;/)
+  }
+
+  // Extensionless text files with text/* MIME type still extract UTF-8 text safely.
+  const readmeText = await extractChatFile('README', 'text/plain', strToU8('hello world\n'))
+  assert.deepEqual(readmeText, { mediaType: 'text/plain', text: 'hello world\n' })
+  assert.equal(isChatInlineMediaType(readmeText.mediaType), false)
+
+  // Verified raster images, PDFs, and audio keep inline serving unless ?download is requested.
+  for (const inlineType of ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf', 'audio/wav']) {
+    assert.equal(isChatInlineMediaType(inlineType), true, inlineType)
+    assert.match(chatFileContentDisposition('sample', inlineType, false), /^inline;/)
+    assert.match(chatFileContentDisposition('sample', inlineType, true), /^attachment;/)
+  }
+
+  // Store & route must enforce strict raster vision & attachment disposition invariants.
+  const storeSource = readFileSync(new URL('./store.ts', import.meta.url), 'utf8')
+  const routeSource = readFileSync(new URL('../../app/api/chat/attachments/[id]/route.ts', import.meta.url), 'utf8')
+  assert.equal(storeSource.includes("file.mediaType.startsWith('image/')"), false)
+  assert.match(storeSource, /isChatRasterImageMediaType\(file\.mediaType\)/)
+  assert.match(storeSource, /chatFileContentDisposition\(/)
+  assert.match(routeSource, /chatFileContentDisposition\(/)
+  assert.match(routeSource, /'X-Content-Type-Options':\s*'nosniff'/)
+  assert.match(routeSource, /'Content-Security-Policy':\s*"default-src 'none'; sandbox"/)
 })
 
 test('remote object bytes are bounded while streaming, even without a trustworthy Content-Length', async () => {

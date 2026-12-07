@@ -33,12 +33,13 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  })
  for(const folder of ['apps/eve/agent/channels','apps/eve/agent/tools','apps/eve/agent/hooks','apps/eve/agent/connections','apps/eve/agent/skills','lib/env','lib/eve','lib/eve/factory','lib/abuse','lib/agent-kit','lib/factory','workflows/coordinator','node_modules','bindings'])await mkdir(join(fixture,folder),{recursive:true})
  for(const name of await readdir(join(root,'node_modules')))if(name!=='.cache')await symlink(join(root,'node_modules',name),join(fixture,'node_modules',name))
- await writeFile(join(fixture,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.3.0'}}))
- await writeFile(join(cwd,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.3.0'}}))
+ await writeFile(join(fixture,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.9.0'}}))
+ await writeFile(join(cwd,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.9.0'}}))
  await writeFile(join(fixture,'tsconfig.json'),JSON.stringify({compilerOptions:{module:'ESNext',target:'ES2022',moduleResolution:'Bundler',strict:true,skipLibCheck:true}}))
  await writeFile(join(cwd,'tsconfig.json'),JSON.stringify({extends:'../../tsconfig.json'}))
- const sources=['apps/eve/agent/agent.ts','apps/eve/agent/instructions.ts','apps/eve/agent/channels/evaluation.ts','apps/eve/agent/tools/product.ts','apps/eve/agent/tools/agent.ts','apps/eve/agent/tools/no_reply.ts','apps/eve/agent/tools/ask_question.ts','apps/eve/agent/hooks/product.ts','apps/eve/agent/connections/personal.ts','apps/eve/agent/skills/assigned.ts','lib/public-env.mjs','lib/env/runtime.mjs','lib/env/hosts-constants.mjs','lib/env/hosts.ts','lib/env/public.ts','lib/env/server.ts','lib/env/index.ts','lib/eve/auth.ts','lib/action-error.ts','lib/workspace-error.ts','lib/eve/host-authorization.mjs','lib/eve/scope.ts','lib/eve/runtime.ts','lib/eve/evaluation-channel.ts','lib/eve/evaluation-context.ts','lib/eve/evaluation-runtime.ts','lib/eve/streaming-model.ts','lib/model-catalog-metadata.ts','lib/model-effort.ts','lib/model-routing.ts','lib/agent-kit/eval-fixtures.ts','lib/eve/factory/session.ts','lib/eve/factory/contract.ts','lib/factory/contract.ts']
+ const sources=['apps/eve/agent/agent.ts','apps/eve/agent/instructions.ts','apps/eve/agent/channels/evaluation.ts','apps/eve/agent/tools/product.ts','apps/eve/agent/tools/agent.ts','apps/eve/agent/tools/no_reply.ts','apps/eve/agent/tools/ask_question.ts','apps/eve/agent/hooks/product.ts','apps/eve/agent/connections/personal.ts','apps/eve/agent/skills/assigned.ts','lib/public-env.mjs','lib/env/runtime.mjs','lib/env/hosts-constants.mjs','lib/env/hosts.ts','lib/env/public.ts','lib/env/server.ts','lib/env/index.ts','lib/eve/auth.ts','lib/action-error.ts','lib/workspace-error.ts','lib/eve/host-authorization.mjs','lib/eve/scope.ts','lib/eve/turn-source.ts','lib/eve/runtime.ts','lib/eve/subscription-command.ts','lib/eve/subscription-release.ts','lib/eve/scheduled-occurrence.ts','lib/eve/evaluation-channel.ts','lib/eve/evaluation-context.ts','lib/eve/evaluation-runtime.ts','lib/eve/streaming-model.ts','lib/model-catalog-metadata.ts','lib/model-effort.ts','lib/model-routing.ts','lib/agent-kit/eval-fixtures.ts','lib/eve/factory/session.ts','lib/eve/factory/contract.ts','lib/factory/contract.ts']
  for(const source of sources)await writeFile(join(fixture,source),await readFile(join(root,source)))
+ await writeFile(join(fixture,'lib/eve/goal-auth.ts'),await readFile(join(root,'lib/eve/goal-auth.ts')))
  // Only provider/account boundaries and storage are synthetic. Channel, auth,
  // dynamic capabilities, approvals, hooks and the native Client are unchanged.
  await writeFile(join(fixture,'lib/eve/evaluation-store.ts'),`import{appendFile,readFile,writeFile}from'node:fs/promises';import{join}from'node:path';
@@ -49,8 +50,8 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  await writeFile(join(fixture,'lib/api-auth.ts'),`export const auth={api:{getSession(){throw Error('Human cookies cannot enable evaluation')}}};export function apiWorkspaceAllowed(){return false}`)
  await writeFile(join(fixture,'lib/eve/auth-bot.ts'),`export function resolveEveRequestBot(){throw Error('Human auth cannot enable evaluation')}`)
  await writeFile(join(fixture,'lib/task-workspace.ts'),`export async function requireTaskWorkspace(owner,workspace){if(owner!=='${scope.ownerId}'||workspace!=='${scope.workspaceId}')throw Error('workspaceAccessDenied')}`)
- await writeFile(join(fixture,'lib/eve/product-rpc.ts'),`export async function productRpc(){throw Error('Real business effects forbidden')}`)
- await writeFile(join(fixture,'lib/eve/product-definitions.ts'),`export async function productCatalogue(){throw Error('Real product catalogue forbidden')}export async function asProductPrincipal(){throw Error('Real product principal forbidden')}`)
+ await writeFile(join(fixture,'lib/eve/product-rpc.ts'),`export async function productRpc(){throw Error('Real business effects forbidden')}export async function discoverProductCatalogue(){throw Error('Real product catalogue forbidden')}`)
+ await writeFile(join(fixture,'lib/eve/product-principal.ts'),`export async function asProductPrincipal(){throw Error('Real product principal forbidden')}`)
  await writeFile(join(fixture,'lib/model-api-key-chat.ts'),`export function apiKeyNativeSearchBackend(){throw Error('Real API key capability lookup forbidden')}`)
  await mkdir(join(fixture,'lib/model-gateway'),{recursive:true})
  await writeFile(join(fixture,'lib/model-gateway/provider-config.ts'),`export function managedSearchRoute(){throw Error('Real managed search route forbidden')}`)
@@ -63,6 +64,7 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  await writeFile(join(fixture,'lib/factory/reconcile-pending.ts'),`export async function pendingFactoryReconciliation(){throw Error('Real Factory reconciliation forbidden')}`)
  await writeFile(join(fixture,'lib/eve/product-tool.ts'),`export function createProductTool(){throw Error('Real product tools forbidden')}`)
  await writeFile(join(fixture,'lib/eve/projection.ts'),`export function projectEveTurn(){throw Error('Chat projection forbidden')}export const projectTurnState=projectEveTurn, stoppedTurnDisplay=projectEveTurn`)
+ await writeFile(join(fixture,'lib/eve/goal-store.ts'),`function forbidden(){throw Error('Bot Goal storage forbidden')}export const assertEveGoalCanExecute=forbidden,admitEveGoalTurn=forbidden,blockUnstartedEveGoal=forbidden,eveGoalTurnAuthority=forbidden,pauseUnclaimedEveGoal=forbidden,settleEveGoalTurn=forbidden`)
  await writeFile(join(fixture,'lib/eve/scheduled-read.ts'),`export async function loadScheduledRead(){throw Error('Scheduled authority forbidden')}`)
  await mkdir(join(fixture,'lib/plugins'),{recursive:true})
  await writeFile(join(fixture,'lib/plugins/runtime.ts'),`export const personalPlugins={async snapshot(){throw Error('Personal MCP forbidden')}}`)

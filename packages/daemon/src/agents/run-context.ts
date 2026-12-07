@@ -39,7 +39,7 @@ import {
   type RunSkill,
   type SkillAssignmentReceipt,
 } from "@mikka/protocol/skill"
-import { verifyAssignedSkills, verifyMountedSkill } from './skill-artifact'
+import { verifyAssignedSkills, verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 
 import type { AgentReport, ExitEvent } from "../adapters/types"
 import { assertSafeId } from "../ids"
@@ -173,6 +173,7 @@ interface HandoffFile {
   openQuestions?: string[]
   question?: RunQuestion
   blockedOn?: string
+  awaitingCi?: unknown
   /** A planning hand-in; see `planFromHandoff`. */
   plan?: unknown
   /** Per acceptance criterion, with the evidence the agent saw. */
@@ -548,7 +549,7 @@ export class RunContext {
    * does not is listed by description, and the file holding its text is named
    * (`skillBodyPath`). The directory is named so attached files can be opened.
    */
-  instructions(): string {
+  instructions(lifecycle?: 'goal'): string {
     // The same pure plan the report is derived from, so what the app shows and
     // what the agent was given cannot disagree.
     const skills = skillsPromptSection(
@@ -557,7 +558,7 @@ export class RunContext {
       skillPromptPlan(this.options.skills ?? []),
     )
     return [
-      runInstructions(this.worktree, this.options.policy, this.options.github, this.options.kind),
+      runInstructions(this.worktree, this.options.policy, this.options.github, this.options.kind, lifecycle),
       this.options.kind === "plan" ? planInstructions() : "",
       skills,
       PERSONAL_MESSAGE_INSTRUCTIONS,
@@ -627,6 +628,7 @@ export class RunContext {
       openQuestions: file.openQuestions ?? [],
       nextStep: file.nextStep ?? null,
       ...(file.blockedOn ? { blockedOn: file.blockedOn } : {}),
+      ...(typeof file.awaitingCi === 'string' && /^[a-f0-9-]{36}$/i.test(file.awaitingCi) ? { awaitingCi: file.awaitingCi } : {}),
       ...(plan ? { plan } : {}),
       ...(typeof file.previewDatabaseBranch === "string" ? { previewDatabaseBranch: file.previewDatabaseBranch } : {}),
       ...(Array.isArray(file.criteria) ? { criteria: file.criteria } : {}),
@@ -731,7 +733,8 @@ function delivers(github: RunGitHub | undefined, policy: RunPolicy | undefined, 
 }
 
 /** Appended to the harness's system prompt (or the first message). */
-export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string): string {
+export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal'): string {
+  const goal = lifecycle === 'goal'
   return [
     "You are running as an Mikka agent, unattended, in a git worktree:",
     `${worktree}`,
@@ -743,13 +746,28 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
     ...(delivers(github, policy, kind) ? [
       `- You own delivery to https://github.com/${github.repository}. Keep the current local branch. Commit your tested work and push HEAD to ${github.branch} using the HTTPS repository URL. Never force-push.`,
       `- Open or update the task pull request with gh, using head ${github.branch}. Its body must end with <!-- mikka-issue:${github.issueId} --> so Mikka can attach the result.`,
-      '- Run gh pr checks <PR URL> --watch. Read failing CI logs, fix the code, test, commit and push again, and repeat until every check has finished successfully. A queued, pending, missing or failed check is not a successful delivery.',
-      '- Only submit after CI passes for the final pushed commit and the worktree is clean. Do not change files after the final successful CI run.',
-    ] : github ? [] : ["- Do not commit, push or switch branches. Mikka verifies, commits and pushes your work after you hand it in."]),
-    "- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends.",
-    "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",
+      ...(github.subscribePr ? [
+        ...(github.draft ? ['- Open the pull request as a draft.'] : []),
+        '- Immediately call `watch_pr` on the mikka MCP server with the PR URL and pushed SHA. Keep working while CI runs.',
+        ...(goal ? [] : ['- When local work is complete and CI still needs to run or repair, call `submit` with the active subscription receipt as awaitingCi. The same thread gets the result. Leave the worktree clean.']),
+        '- On a CI event, use gh pr checks <PR URL> --required to verify the latest PR head. If you fix a failure, push to the same PR and call `watch_pr` with the new SHA. Report that CI passed only after all required checks ran successfully.',
+      ] : [
+        '- Run gh pr checks <PR URL> --watch. Read failing CI logs, fix the code, test, commit and push again, and repeat until every check has finished successfully. A queued, pending, missing or failed check is not a successful delivery.',
+      ]),
+      ...(goal ? ['- Finish the goal after CI passes for the final pushed commit and the worktree is clean.']
+        : github.subscribePr ? []
+          : ['- Only submit after CI passes for the final pushed commit and the worktree is clean. Do not change files after the final successful CI run.']),
+    ] : github ? [] : [goal ? "- Keep work in the current worktree. Leave commits, pushes and branch changes to the thread owner."
+      : "- Do not commit, push or switch branches. Mikka verifies, commits and pushes your work after you hand it in."]),
+    ...(goal ? [
+      "- Run every command in the foreground. Codex can continue with another turn until the goal is complete.",
+      "- Use the native goal tools to track progress and mark the goal complete after verifying the objective.",
+    ] : [
+      "- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends.",
+      "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",
+    ]),
     "- First use the issue and existing facts. For missing task context call `request_help`: the Orchestrator checks known facts before involving the person. Never ask anyone for permission or approval: within the rules above you have full access, so act. Call `ask_human` only for a genuinely unresolved product decision or missing information. Call `report_blocked` for a real external blocker (a service down, a quota, a sign-in only the person can supply). These preserve a durable question and stop this run; an answer continues its original worktree/session. Never invent authorization or start another task while waiting.",
-    "- Ending your turn without calling one of these tools counts as unfinished work.",
+    ...(goal ? [] : ["- Ending your turn without calling one of these tools counts as unfinished work."]),
   ].join("\n")
 }
 

@@ -22,7 +22,7 @@ let requestHeaders = new Headers({cookie: 'synthetic-session'})
 let sessionUser: string | null = null
 let freshSession = true
 function fixture() {
-  const run = { id: runId, issueId, workspaceId, deviceRepoId:undefined as string|undefined, userId: 'owner', botId, status: 'running', kind: 'implement' as string | null, threadRelation: null as 'fork' | 'side' | 'subagent' | null, stopRequestedAt: null as Date | null, prompt: 'Private thread', promptTaskStart: 0, promptTaskLength: Array.from('Private thread').length, report: null, error: null as string | null, questionContinuation: null as (typeof agentRuns.$inferSelect)['questionContinuation'], createdAt: new Date(), finishedAt: null, agentName: 'Owned Bot', harness: 'codex', ownerName: 'Owner' }
+  const run = { id: runId, issueId, workspaceId, deviceRepoId:undefined as string|undefined, agentDefinition: null as import('@mikka/protocol/run').ThreadGoalDefinition | null, userId: 'owner', botId, status: 'running', kind: 'implement' as string | null, threadRelation: null as 'fork' | 'side' | 'subagent' | null, stopRequestedAt: null as Date | null, prompt: 'Private thread', promptTaskStart: 0, promptTaskLength: Array.from('Private thread').length, report: null, error: null as string | null, questionContinuation: null as (typeof agentRuns.$inferSelect)['questionContinuation'], createdAt: new Date(), finishedAt: null, agentName: 'Owned Bot', harness: 'codex', ownerName: 'Owner' }
   return { factoryStages: new Map<string, string>(), controlReads: [] as unknown[][], questions: new Map<string, string>(), questionOwners: new Map<string, string>(), questionReads: [] as unknown[][], epochReads: [] as unknown[][], run, continuation: null as typeof run | null, members: new Set(['owner', 'member', botId]), messages: [] as Array<{ id: string; runId: string; userId: string; text: string }>, updates: 0, transactions: 0, ordinaryDispatches: 0, beforeLock: undefined as (() => void) | undefined, fault: undefined as Error | undefined, recovery: null as Record<string,unknown> | null, recoveryReads: 0, recoveryCalls: [] as Array<{actor:unknown;input:unknown}> }
 }
 let current = fixture()
@@ -65,6 +65,18 @@ class Selection {
 const database = {
   insert(table:unknown) {assert.equal(table,runMessages);return {values:async(value:typeof current.messages[number])=>{current.messages.push(value)}}},
   select() { return new Selection() },
+  async execute(query: SQL) {
+    const { sql, params } = dialect.sqlToQuery(query)
+    const live = current.continuation ?? current.run
+    assert.deepEqual(params, [live.id, 'owner', issueId], 'controls must bind the current run, owner and issue')
+    assert.match(sql, /a\."runId"=r\.id AND a\.stage IN \('review','verify','monitor'\)/)
+    assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."issueId" IS NOT DISTINCT FROM \$3::uuid/)
+    current.controlReads.push(params)
+    return { rows: [{
+      independentCheck: ['review', 'verify', 'monitor'].includes(current.factoryStages.get(live.id) ?? ''),
+      subagent: live.threadRelation === 'subagent', kind: live.kind, planRepository: false,
+    }] }
+  },
   async transaction(callback: (tx: unknown) => Promise<void>) {
     current.transactions++
     const scheduledBefore = scheduledAfter.length
@@ -107,7 +119,7 @@ const database = {
 }
 // The fixture resolves only the owner's same-issue chain. A continuation stays
 // below its root, as in the real recursive query; unrelated pool reads fail.
-const chainRow = (run = current.run) => ({ rootRunId: current.run.id, runId: run.id, status: run.status, stopRequestedAt: run.stopRequestedAt, createdAt: run.createdAt, finishedAt: run.finishedAt, rootCreatedAt: current.run.createdAt })
+const chainRow = (run = current.run) => ({ rootRunId: current.run.id, runId: run.id, status: run.status, goalDefinition: run.agentDefinition, stopRequestedAt: run.stopRequestedAt, createdAt: run.createdAt, finishedAt: run.finishedAt, rootCreatedAt: current.run.createdAt })
 const chainReads: string[] = []
 async function runChainQuery(sql: string, params: unknown[]) {
   // The live plan's read (lib/thread-plan-read.ts, readIssueThread): this fixture's runs have no plan chunks.
@@ -135,7 +147,16 @@ before(async () => {
     return viewer ? { user: { id: sessionUser ?? viewer }, session: { id: 'synthetic-session' } } : null
   } } } } })
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => requestHeaders } })
-  mock.module('@/lib/db', { namedExports: { db: database, withDatabaseClient: () => { throw Error('Factory dispatch is outside thread-control fixture') }, pool: { async query(sql: string, params: unknown[]) {
+  mock.module('@/lib/db', { namedExports: { db: database, withDatabaseClient: () => { throw Error('Factory dispatch is outside thread-control fixture') }, pool: { async query(query: string | { text: string }, params: unknown[]) {
+    const sql = typeof query === 'string' ? query : query.text
+    if (sql.includes('LEFT JOIN "run_goal_progress" p')) {
+      assert.match(sql, /r\.id=ANY\(\$1::uuid\[\]\) AND r\."userId"=\$2 AND r\."workspaceId"=\$3/)
+      const [ids, owner, workspace] = params
+      assert.equal(owner, 'owner')
+      assert.equal(workspace, workspaceId)
+      assert.ok(Array.isArray(ids) && ids.length > 0 && ids.every(id => [current.run.id, current.continuation?.id].includes(id)))
+      return { rows: [] }
+    }
     if (sql.includes('AS "canSteer"')) {
       const live = current.continuation ?? current.run
       assert.equal(viewer, current.run.userId)
@@ -164,15 +185,6 @@ before(async () => {
       assert.deepEqual(params,[current.continuation?.id ?? current.run.id,current.run.userId])
       current.epochReads.push(params)
       return {rows:[]}
-    }
-    if (sql.includes('AS "independentCheck"')) {
-      const live = current.continuation ?? current.run
-      const liveId = live.id
-      assert.deepEqual(params, [liveId, 'owner', issueId], 'controls must bind the current run, owner and issue')
-      assert.match(sql, /a\."runId"=r\.id AND a\.stage IN \('review','verify','monitor'\)/)
-      assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."issueId" IS NOT DISTINCT FROM \$3::uuid/)
-      current.controlReads.push(params)
-      return { rows: [{ independentCheck: ['review', 'verify', 'monitor'].includes(current.factoryStages.get(liveId) ?? ''), subagent: live.threadRelation === 'subagent', kind: live.kind }] }
     }
     // Run chains (BE-18) fold a resumed-question continuation into its thread; covered against real PG in
     // tests/run-chain.db.test.ts and lib/factory/questions/postgres.test.ts.
@@ -575,6 +587,19 @@ test('thread controls use host Factory check bindings even when the failed run h
     assert.deepEqual(current.controlReads, [[runId, 'owner', issueId]])
     assert.equal(current.recoveryCalls.length + current.ordinaryDispatches, 0, 'a projection must not dispatch')
   }
+})
+
+test('the latest failed Goal does not offer or dispatch an ordinary Retry', async () => {
+  current = fixture(); viewer = 'owner'; strictContinuation()
+  current.continuation!.questionContinuation = null
+  current.continuation!.agentDefinition = { harness: 'claude_code', followUpControl: { kind: 'slash', name: 'goal' } }
+  const { thread } = await actions.getIssueThread(issueId, runId)
+  assert.equal(thread.retryAvailable, false)
+  assert.equal(thread.replyAvailable, true)
+  const retried = await actions.sendIssueThreadReply({ issueId, runId, text: 'Retry', retryOriginalSession: true })
+  assert.equal(retried.error, 'threadCannotContinue')
+  assert.equal(current.ordinaryDispatches, 0)
+  assert.deepEqual(current.messages, [])
 })
 
 test('producer and ordinary failed threads keep their existing Retry and reply controls', async () => {

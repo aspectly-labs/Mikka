@@ -5,8 +5,7 @@ import { githubPullRequestKey } from '@/lib/issue-metadata'
 import { pool } from '@/lib/db'
 import { factoryCommitted } from '@/lib/live/factory'
 import { pullRequestStatusChanged } from '@/lib/live/pull-requests'
-import { issueListChanged, runListChanged } from '@/lib/live/lists'
-import { ADVANCE_MERGED_TASKS } from '@/lib/task-status-advance'
+import { runListChanged } from '@/lib/live/lists'
 import { reviewCheckEvent } from './review-checks'
 import { jsonbFlagIsTrueSql, jsonbSafeNumericExprSql, jsonbSafeNumericSql } from '../primitives/jsonb-predicates'
 
@@ -185,12 +184,6 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
        SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'system','publication-webhook' FROM saved`,
       [key, state, metaIssues, patch],
     )
-  }
-  // 已完成 once the last PR Mikka delivered on a task is merged: forward only, and a status the person set since the
-  // work began is kept (lib/task-status-advance.ts). A redelivery finds the task already there and changes nothing.
-  if (state === 'merged') {
-    const moved = await database.query<{ id: string }>(ADVANCE_MERGED_TASKS, [key, 'pull-request-merged'])
-    for (const task of moved.rows) await issueListChanged(database, task.id)
   }
   try {
     if (lines) await database.query(RECORD_LINE_COUNTS, [key, JSON.stringify(lines), patch])

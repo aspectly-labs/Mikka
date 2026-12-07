@@ -178,7 +178,7 @@ test('timing reports whether the actual Codex layout was applied without changin
 })
 
 test('setup quota workers are observed before the provider request without logging their inputs', async t => {
-  const { currentSubscriptionTiming } = await import('../packages/daemon/src/subscription-worker-timing')
+  const { currentSubscriptionTiming } = await import('./subscription-worker-timing')
   const logs: TimingLog[] = []
   t.mock.method(console, 'info', (line: string) => { logs.push(JSON.parse(line)) })
   resolverObservation = async () => {

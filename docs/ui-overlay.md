@@ -82,11 +82,11 @@ Merge them in this order:
 Reverting goes the other way: move the pin back first, then revert the hosted PR,
 then the public one.
 
-## iOS app
+## Native iOS pause and shared API
 
-The iOS app (`mobile-next/apps/mobile`) lives exclusively in the private `mikka-hosted-ui` repository ([decision 2026-11-25-0915](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md)); the legacy 1.x `apps/mobile` client, `@ui-slot/*` mobile overlay mechanism, and `mobile-update.yml` / `mobile-native.yml` / `mobile-screenshots.yml` workflows have been removed from this public repository.
+[Native iOS development](design/mobile.md) is paused during the current Web and Electron phase. Its source remains at `mobile-next/apps/mobile` in private `mikka-hosted-ui`. The original public 1.x client was removed in [the 2026-11-25 decision](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md).
 
-This repository owns the backend mobile API (`app/api/mobile/**`, `lib/mobile-*.ts`, `tests/mobile-*.test.ts`) and the trusted release entry workflows (`.github/workflows/mobile-next-ios.yml` for TestFlight native builds and `.github/workflows/mobile-next-update.yml` for EAS OTA updates). Both release workflows check out `mikka-hosted-ui` via OIDC (`HOSTED_UI_READ_KEY`) and build or publish from `mobile-next/apps/mobile`.
+This repository owns the shared API under `app/api/mobile/**`, its `lib/mobile-*.ts` logic, and its `tests/mobile-*.test.ts` contract checks. Validate active Web and Electron callers and preserve compatibility for existing installations.
 
 ## Rules for the layer
 

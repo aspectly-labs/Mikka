@@ -1,4 +1,5 @@
 import 'server-only'
+import { chatAttachmentStorageEtag } from '@/lib/chat-attachments/storage-version'
 import type { Pool, PoolClient } from 'pg'
 import { artifactFileName } from '@/lib/artifacts/limits'
 import { tenantScopeWorkspaceIds, type TenantScope } from '@/lib/tenant-scope'
@@ -38,6 +39,17 @@ type AccessEvent = {
 export interface ExportAuthorization {
   readonly tenants: readonly string[]
   checkpoint(): Promise<void>
+  readonly read?: <T extends Row = Row>(text: string, values: unknown[]) => Promise<T[]>
+}
+
+async function queryRows<T extends Row>(
+  database: Pool,
+  authorization: Pick<ExportAuthorization, 'read'> | undefined,
+  text: string,
+  values: unknown[],
+): Promise<T[]> {
+  if (authorization?.read) return authorization.read<T>(text, values)
+  return (await database.query<T>(text, values)).rows
 }
 
 function restrictiveAccessEvent(event: AccessEvent): boolean {
@@ -50,13 +62,17 @@ function restrictiveAccessEvent(event: AccessEvent): boolean {
   return false
 }
 
-async function readEpochs(database: QueryExecutor, tenants: readonly string[]): Promise<Map<string, number>> {
+async function readEpochs(
+  database: QueryExecutor,
+  tenants: readonly string[],
+  read?: ExportAuthorization['read'],
+): Promise<Map<string, number>> {
   const epochs = new Map<string, number>()
   if (!tenants.length) return epochs
-  const { rows } = await database.query<{ workspaceId: string; epoch: string }>(
-    'SELECT "workspaceId"::text AS "workspaceId", epoch::text AS epoch FROM resource_access_workspace_epochs WHERE "workspaceId"=ANY($1::uuid[])',
-    [tenants],
-  )
+  const text = 'SELECT "workspaceId"::text AS "workspaceId", epoch::text AS epoch FROM resource_access_workspace_epochs WHERE "workspaceId"=ANY($1::uuid[])'
+  const rows = read
+    ? await read<{ workspaceId: string; epoch: string }>(text, [tenants])
+    : (await database.query<{ workspaceId: string; epoch: string }>(text, [tenants])).rows
   for (const row of rows) epochs.set(row.workspaceId, Number(row.epoch))
   return epochs
 }
@@ -72,28 +88,45 @@ async function readNextGrantExpiry(database: QueryExecutor, scope: TenantScope, 
   return row?.expiresAt ?? null
 }
 
-export async function startExportAuthorization(scope: TenantScope, database: Pool, assertCurrent: () => Promise<void>): Promise<ExportAuthorization> {
+export async function startExportAuthorization(
+  scope: TenantScope,
+  database: Pool,
+  assertCurrent: () => Promise<void>,
+  options?: {
+    read?: ExportAuthorization['read']
+    readSnapshot?: <T>(read: (client: PoolClient) => Promise<T>) => Promise<T>
+  },
+): Promise<ExportAuthorization> {
+  const read = options?.read
   await assertCurrent()
   const tenants = Object.freeze(await tenantScopeWorkspaceIds(scope))
   // Tenant membership is resolved from the workspace authority first. The app
   // database facts that define the export-start boundary (epoch and grant
   // expiry) then come from one repeatable-read snapshot, so a revocation cannot
   // be observed between independent pool statements.
-  let epochs: Map<string, number>
-  let nextGrantExpiry: Date | null
-  const client = await database.connect()
-  try {
-    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+  const loadSnapshot = async (client: PoolClient) => {
     const { rows: [clock] } = await client.query<{ startedAt: Date }>('SELECT transaction_timestamp() AS "startedAt"')
     const startedAt = clock?.startedAt ?? new Date()
-    epochs = await readEpochs(client, tenants)
-    nextGrantExpiry = await readNextGrantExpiry(client, scope, tenants, startedAt)
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
+    const snapshotEpochs = await readEpochs(client, tenants)
+    const snapshotNextGrantExpiry = await readNextGrantExpiry(client, scope, tenants, startedAt)
+    return { epochs: snapshotEpochs, nextGrantExpiry: snapshotNextGrantExpiry }
+  }
+  let epochs: Map<string, number>
+  let nextGrantExpiry: Date | null
+  if (options?.readSnapshot) {
+    ;({ epochs, nextGrantExpiry } = await options.readSnapshot(loadSnapshot))
+  } else {
+    const client = await database.connect()
+    try {
+      await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      ;({ epochs, nextGrantExpiry } = await loadSnapshot(client))
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw error
+    } finally {
+      client.release()
+    }
   }
 
   async function checkpoint(): Promise<void> {
@@ -102,12 +135,14 @@ export async function startExportAuthorization(scope: TenantScope, database: Poo
     if (tenants.some(tenant => !live.includes(tenant))) throw new Error(WORKSPACE_REVOKED)
     if (nextGrantExpiry && Date.now() >= nextGrantExpiry.getTime()) throw new Error('Account export resource access expired')
     if (!tenants.length) return
-    const current = await readEpochs(database, tenants)
+    const current = await readEpochs(database, tenants, read)
     for (const tenant of tenants) {
       const before = epochs.get(tenant) ?? 0
       const after = current.get(tenant) ?? 0
       if (after === before) continue
-      const { rows } = await database.query<AccessEvent>(
+      const rows = await queryRows<AccessEvent>(
+        database,
+        options,
         `SELECT action,detail FROM resource_access_events WHERE "workspaceId"=$1 AND "workspaceEpoch" IS NOT NULL
           AND "workspaceEpoch">$2 AND "workspaceEpoch"<=$3 ORDER BY "workspaceEpoch","createdAt"`,
         [tenant, before, after],
@@ -119,7 +154,7 @@ export async function startExportAuthorization(scope: TenantScope, database: Poo
     }
   }
 
-  return Object.freeze({ tenants, checkpoint })
+  return Object.freeze({ tenants, checkpoint, ...(read ? { read } : {}) })
 }
 
 function keysetText(spec: {
@@ -150,7 +185,7 @@ async function* scopedRows<T extends Row, R = T>(scope: TenantScope, database: P
   for (;;) {
     await authorization.checkpoint()
     const query = keysetText(spec, cursor, 3)
-    const rows = (await database.query<T>(query.text, [scope.userId, authorization.tenants, ...query.cursorValues])).rows
+    const rows = await queryRows<T>(database, authorization, query.text, [scope.userId, authorization.tenants, ...query.cursorValues])
     await authorization.checkpoint()
     for (const row of rows) yield project ? project(row) : row as unknown as R
     if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return
@@ -180,7 +215,9 @@ export async function* scopedAccountExportThreads(scope: TenantScope, database: 
 
 async function assertResourceReadable(database: Pool, authorization: ExportAuthorization, userId: string, reference: { workspaceId: string; kind: ResourceKind; id: string }): Promise<void> {
   await authorization.checkpoint()
-  const { rows: [row] } = await database.query<{ allowed: boolean }>(
+  const [row] = await queryRows<{ allowed: boolean }>(
+    database,
+    authorization,
     `SELECT mikka_resource_acl_allowed('account',$1,$2::uuid,$3,$4::uuid,'canReadContent') AS allowed`,
     [userId, reference.workspaceId, reference.kind, reference.id],
   )
@@ -197,7 +234,7 @@ export async function* scopedAccountExportThreadMessages(scope: TenantScope, dat
     let text = 'SELECT m.text, m."createdAt", m.id FROM run_messages m WHERE m."runId"=$1'
     if (cursor) { text += ' AND (m."createdAt",m.id) > (($2),($3))'; values.push(...cursor) }
     text += ` ORDER BY m."createdAt", m.id LIMIT ${ACCOUNT_EXPORT_PAGE_SIZE}`
-    const rows = (await database.query<Row>(text, values)).rows
+    const rows = await queryRows<Row>(database, authorization, text, values)
     await assertResourceReadable(database, authorization, scope.userId, { workspaceId: thread.workspaceId, kind: 'thread', id: thread.id })
     for (const row of rows) yield row
     if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return
@@ -205,18 +242,18 @@ export async function* scopedAccountExportThreadMessages(scope: TenantScope, dat
   }
 }
 
-async function bindLegacyCoordinatorHistory(scope: TenantScope, database: Pool): Promise<void> {
-  const legacy = await database.query('SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [scope.userId])
-  if (!legacy.rowCount) return
+async function bindLegacyCoordinatorHistory(scope: TenantScope, database: Pool, authorization: ExportAuthorization): Promise<void> {
+  const legacy = await queryRows<Row>(database, authorization, 'SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [scope.userId])
+  if (!legacy.length) return
   const { coordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
   await coordinatorBot(scope.userId, null)
-  const remaining = await database.query('SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [scope.userId])
-  if (remaining.rowCount) throw new Error('Account export Coordinator history migration is unavailable')
+  const remaining = await queryRows<Row>(database, authorization, 'SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [scope.userId])
+  if (remaining.length) throw new Error('Account export Coordinator history migration is unavailable')
 }
 
 export async function* scopedAccountExportBotMessages(scope: TenantScope, database: Pool, authorization: ExportAuthorization): AsyncGenerator<Row> {
   await authorization.checkpoint()
-  await bindLegacyCoordinatorHistory(scope, database)
+  await bindLegacyCoordinatorHistory(scope, database, authorization)
   yield* scopedRows<Row>(scope, database, authorization, {
     select: 'm."botId", m.position, m.message, m."createdAt"',
     from: 'coordinator_messages m JOIN bots b ON b.id=m."botId"',
@@ -224,8 +261,8 @@ export async function* scopedAccountExportBotMessages(scope: TenantScope, databa
       AND mikka_resource_acl_allowed('account',$1,b."workspaceId",'chat',mikka_chat_resource_id(m."userId",m."botId"),'canReadContent')`,
     order: ['m."botId"', 'm.position'],
   }, row => [row.botId, row.position])
-  const lateLegacy = await database.query('SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [scope.userId])
-  if (lateLegacy.rowCount) throw new Error('Account export Coordinator history changed during migration')
+  const lateLegacy = await queryRows<Row>(database, authorization, 'SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL LIMIT 1', [scope.userId])
+  if (lateLegacy.length) throw new Error('Account export Coordinator history changed during migration')
 }
 
 export async function* scopedAccountExportTasks(scope: TenantScope, database: Pool, authorization: ExportAuthorization): AsyncGenerator<Row> {
@@ -290,13 +327,14 @@ export async function* scopedAccountExportFileRows(scope: TenantScope, database:
     baseCommit: row.baseCommit, files: row.files, takenAt: row.takenAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     size: row.size, sha256: row.sha256, ...(row.unavailableReason ? { unavailable: `checkpoint_${row.unavailableReason}` } : {}) }))
 
-  yield* scopedRows<Row & { id: string; name: string; size: number; sha256: string; mediaType: string; tenant: string; resourceKind: 'chat' | 'thread' | 'group'; resourceId: string }, ExportFile>(scope, database, authorization, {
-    select: 'f.id,f.name,f.size,f.sha256,f."mediaType",f."workspaceId" AS tenant,f."createdAt",f."resourceKind",f."resourceId"',
+  yield* scopedRows<Row & { id: string; name: string; size: number; sha256: string | null; storageKey: string | null; expiredAt: Date | null; mediaType: string; tenant: string; resourceKind: 'chat' | 'thread' | 'group'; resourceId: string }, ExportFile>(scope, database, authorization, {
+    select: 'f.id,f.name,f.size,f.sha256,f."storageKey",f."expiredAt",f."mediaType",f."workspaceId" AS tenant,f."createdAt",f."resourceKind",f."resourceId"',
     from: 'chat_attachments f',
     where: `f.state='ready' AND f."removedAt" IS NULL AND f."workspaceId"=ANY($2::uuid[]) AND ${attachmentAuthorization('f', '$1')}`,
     order: ['f."createdAt"', 'f.id'],
   }, row => [row.createdAt, row.id], row => ({ kind: 'attachment', id: row.id, workspaceId: row.tenant,
-    resourceKind: row.resourceKind, resourceId: row.resourceId, name: row.name, contentType: row.mediaType, size: row.size, sha256: row.sha256 }))
+    resourceKind: row.resourceKind, resourceId: row.resourceId, name: row.name, contentType: row.mediaType, size: row.size, sha256: row.sha256, storageEtag: chatAttachmentStorageEtag(row.storageKey),
+    ...(row.expiredAt ? { unavailable: 'attachment_expired' } : {}) }))
 }
 
 /**
@@ -304,31 +342,38 @@ export async function* scopedAccountExportFileRows(scope: TenantScope, database:
  * sufficient or required: the predicate is exactly the resource/custody rule
  * used for enumeration, evaluated again after object I/O boundaries.
  */
-export async function readAccountExportFileState(scope: TenantScope, database: Pool, file: ExportFile, content: boolean, includeUnavailable = false): Promise<Row | undefined> {
+export async function readAccountExportFileState(
+  scope: TenantScope,
+  database: Pool,
+  file: ExportFile,
+  content: boolean,
+  includeUnavailable = false,
+  authorization?: ExportAuthorization,
+): Promise<Row | undefined> {
   if (!file.workspaceId) return undefined
   if (file.kind === 'attachment') {
     const projection = content ? ',"storageKey","inlineData" AS "inlineContent"' : ''
-    const { rows: [row] } = await database.query<Row>(`SELECT f.id${projection} FROM chat_attachments f
+    const [row] = await queryRows<Row>(database, authorization, `SELECT f.id${projection} FROM chat_attachments f
       WHERE f.id=$1 AND f."workspaceId"=$2 AND f.state='ready' AND f."removedAt" IS NULL AND ${attachmentAuthorization('f', '$3')}`,
       [file.id, file.workspaceId, scope.userId])
     return row
   }
   if (file.kind === 'artifact') {
     const projection = content ? ',v."storageKey",v."inlineContent"' : ''
-    const { rows: [row] } = await database.query<Row>(`SELECT v.id${projection} FROM artifact_versions v JOIN artifacts a ON a.id=v."artifactId"
+    const [row] = await queryRows<Row>(database, authorization, `SELECT v.id${projection} FROM artifact_versions v JOIN artifacts a ON a.id=v."artifactId"
       WHERE v.id=$1 AND a."workspaceId"=$2
         AND mikka_resource_acl_allowed('account',$3,a."workspaceId",'artifact',a.id,'canReadContent')`, [file.id, file.workspaceId, scope.userId])
     return row
   }
   if (file.kind === 'capture') {
     const projection = content ? ',c."storageKey",c."inlineContent"' : ''
-    const { rows: [row] } = await database.query<Row>(`SELECT c.id${projection} FROM run_captures c JOIN agent_runs r ON r.id=c."runId"
+    const [row] = await queryRows<Row>(database, authorization, `SELECT c.id${projection} FROM run_captures c JOIN agent_runs r ON r.id=c."runId"
       WHERE c.id=$1 AND r."workspaceId"=$2 ${includeUnavailable ? '' : "AND c.status='ready'"}
         AND mikka_resource_acl_allowed('account',$3,r."workspaceId",'thread',r.id,'canReadContent')`, [file.id, file.workspaceId, scope.userId])
     return row
   }
   const projection = content ? ',c.patch' : ''
-  const { rows: [row] } = await database.query<Row>(`SELECT c."runId"${projection} FROM run_checkpoints c JOIN agent_runs r ON r.id=c."runId"
+  const [row] = await queryRows<Row>(database, authorization, `SELECT c."runId"${projection} FROM run_checkpoints c JOIN agent_runs r ON r.id=c."runId"
     WHERE c."runId"=$1 AND r."workspaceId"=$2 ${includeUnavailable ? '' : 'AND c."unavailableReason" IS NULL'}
       AND mikka_resource_acl_allowed('account',$3,r."workspaceId",'thread',r.id,'canReadContent')`, [file.id, file.workspaceId, scope.userId])
   return row

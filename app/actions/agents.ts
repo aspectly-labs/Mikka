@@ -1,9 +1,12 @@
 'use server'
 
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
+import type { SystemEventData } from '@mikka/protocol/slash-commands'
 
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { desktopHumanSessionId } from '@/lib/desktop-rpc/session'
+import { RpcConflictError } from '@/lib/desktop-rpc/conflict'
 import { deploymentSwitch } from '@/lib/deployment-switches'
 import { withFreshSession } from '@/lib/fresh-session'
 
@@ -27,7 +30,7 @@ import {
 import { issueDeviceToken } from '@/lib/device-link'
 import { deviceOnlineStates } from '@/lib/device-presence'
 import { withDevicePresence } from '@/lib/live/presence-read'
-import type { PresenceDevice } from '@/lib/live/presence'
+import type { PresenceDevice } from '@mikka/protocol/live-presence'
 import { devicePresenceView, type PresenceReason } from '@/lib/device-scheduling'
 import { removeOwnedDevice, renameOwnedDevice, setOwnedDeviceDescription, setOwnedDeviceEnabled } from '@/lib/device-removal'
 import { enqueueDeviceCommand, type DeviceCommandKind } from '@/lib/device-management'
@@ -46,7 +49,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { ISSUE_THREAD_LIMIT, canReadThread, isThreadRun, projectIssueThreads, threadQuestionRunId, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { readThreadQuestionState, type ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
-import { runIsActive } from '@/lib/issue-run-conversation'
+import { runIsActive, type ThreadQuestionAnswer } from '@/lib/issue-run-conversation'
 import { issueThreadListText } from '@/lib/issue-thread-list-projection'
 import { listIssueRunChains, readRunChain, readRunChainCheckpoint } from '@/lib/run-chain'
 import type { HarnessInfo } from '@mikka/protocol/harness'
@@ -397,7 +400,7 @@ export interface IssueThreadDetail {
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
   chunks: { chunk: Record<string, unknown>; at: Date }[]
-  messages: { id: string; sourceRunId?:string|null; editable?:boolean; submissionId?: string; text: string; at: Date; author: string; image: string | null; mine: boolean }[]
+  messages: { id: string; sourceRunId?:string|null; editable?:boolean; submissionId?: string; systemEvent?: SystemEventData; text: string; at: Date; author: string; image: string | null; mine: boolean; answer?: ThreadQuestionAnswer }[]
   /** Where `chunks` ends; passed back, the next read returns only later chunks. */
   chunkCursor: ThreadChunkCursor | null
   /** `chunks` holds only the chunks after the cursor that was passed: append them to the ones held. */
@@ -414,6 +417,12 @@ export interface IssueThreadDetail {
   composerModel?: import('@/lib/context-usage').ContextUsage['composerModel']
   /** The owner's live run's plan over all of that run's chunks, whichever page is held (lib/thread-plan-read.ts); absent otherwise. */
   plan?: import('@/lib/thread-plan').ThreadPlanItem[] | null
+  /** The owner's latest admitted Goal and its lease-bound native progress. */
+  goal?: import('@/lib/thread-goal-view').ThreadGoalView
+  goalActions?: { start: boolean; resume: boolean; claude?: true }
+  runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
+  planAvailable?: boolean
+  codexPlanEnabled?: boolean
 }
 
 /**
@@ -546,23 +555,44 @@ async function readThreadComposerModel(runId: string) {
   return model?.selectedModel || model?.servedModel ? { selected: model.selectedModel, served: model.servedModel } : undefined
 }
 
-async function readThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids?: string[]): Promise<IssueThreadDetail['messages']> {
+function goalRunIds(chain: Awaited<ReturnType<typeof readRunChain>>) {
+  return new Set(chain?.attempts.filter(attempt => attempt.nativeGoal).map(attempt => attempt.runId))
+}
+
+async function readThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids?: string[], goalRunIds?: ReadonlySet<string>): Promise<IssueThreadDetail['messages']> {
   if (ids && !ids.length) return []
   const { systemEventDataSchema } = await import('@mikka/protocol/slash-commands')
+  // The answer and its history message are written at the same transaction
+  // time. An older message with a colliding ID did not record this answer.
+  const answer = viewerId === ownerUserId ? sql<ThreadQuestionAnswer | null>`(
+    SELECT json_build_object('id', q.id, 'question', q.question)
+    FROM factory_questions q
+    JOIN agent_runs origin ON origin.id=q."originRunId" AND origin."issueId"=q."issueId" AND origin."userId"=q."userId"
+    JOIN factory_tasks task ON task.id=q."taskId" AND task."issueId"=q."issueId"
+      AND task."userId"=q."userId" AND task."workspaceId"=origin."workspaceId"
+    WHERE q."answerId"=${runMessages.id} AND q."originRunId"=${runMessages.runId}
+      AND q."userId"=${runMessages.userId} AND q."userId"=${viewerId}
+      AND q."answeredAt"=${runMessages.createdAt} AND q."answeredAt"=${runMessages.deliveredAt}
+      AND q."continuationRunId" IS NOT NULL AND q.answer#>>'{input,text}'=${runMessages.text}
+      AND q."answerSource" IN ('human','human_event')
+  )` : sql<null>`NULL`
   const messages = await db.select({ id: runMessages.id, sourceRunId:runMessages.runId, editable:sql<boolean>`${runMessages.origin}='owner' AND ${runMessages.deliveredAt} IS NOT NULL AND failure IS NULL`,
       submissionId: sql<string | null>`${coordinatorEvents.payload}#>>'{threadSubmission,requestId}'`,
       systemEvent: sql<unknown>`${coordinatorEvents.payload}->'threadSystemEvent'`,
-      text: runMessages.text, at: runMessages.createdAt, userId: runMessages.userId, name: users.name, email: users.email, image: users.image })
+      answer, text: runMessages.text, at: runMessages.createdAt, userId: runMessages.userId, name: users.name, email: users.email, image: users.image })
       .from(runMessages).leftJoin(users, eq(users.id, runMessages.userId))
-      .leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id), eq(coordinatorEvents.userId, runMessages.userId), eq(coordinatorEvents.kind, 'user_message')))
+      .leftJoin(coordinatorEvents, and(eq(coordinatorEvents.id, runMessages.id), eq(coordinatorEvents.userId, runMessages.userId),
+        inArray(coordinatorEvents.kind, ['user_message', 'thread_system_event'])))
       .where(ids ? and(inArray(runMessages.runId, runIds), inArray(runMessages.id, ids)) : inArray(runMessages.runId, runIds))
       .orderBy(asc(runMessages.createdAt), asc(runMessages.id))
+  const masker = messages.some(message => message.answer) ? (await import('@/lib/factory/note-mask')).maskFactoryNote : undefined
   const mapped = messages.map(message => {
     const parsedEvent = message.systemEvent ? systemEventDataSchema.safeParse(message.systemEvent) : null
     return {
-      id: message.id, sourceRunId: message.sourceRunId, editable: message.editable && message.userId === viewerId,
+      id: message.id, sourceRunId: message.sourceRunId, editable: !message.answer && message.editable && message.userId === viewerId && !(message.sourceRunId && goalRunIds?.has(message.sourceRunId)),
       ...(message.submissionId && message.userId === viewerId ? { submissionId: message.submissionId } : {}),
       ...(parsedEvent?.success ? { systemEvent: parsedEvent.data } : {}),
+      ...(message.answer && masker ? { answer: { id: message.answer.id, question: masker(message.answer.question) } } : {}),
       text: message.text, at: message.at,
       author: message.name || message.email || '', image: message.image ?? null, mine: message.userId === viewerId,
     }
@@ -571,12 +601,12 @@ async function readThreadMessages(runIds: string[], viewerId: string, ownerUserI
   return enrichSideNoteEvents(pool, ownerUserId, mapped)
 }
 
-async function readPagedThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids: string[], append: boolean) {
-  if (!append) return { messages: await readThreadMessages(runIds, viewerId, ownerUserId, ids), messageUpdates: undefined }
+async function readPagedThreadMessages(runIds: string[], viewerId: string, ownerUserId: string, ids: string[], append: boolean, goalRunIds?: ReadonlySet<string>) {
+  if (!append) return { messages: await readThreadMessages(runIds, viewerId, ownerUserId, ids, goalRunIds), messageUpdates: undefined }
   // Delivery can turn a rendered message into an editable one without creating an event.
   const newest = await db.select({ id: runMessages.id }).from(runMessages).where(inArray(runMessages.runId, runIds))
     .orderBy(desc(runMessages.createdAt), desc(runMessages.id)).limit(32)
-  const all = await readThreadMessages(runIds, viewerId, ownerUserId, [...new Set([...ids, ...newest.map(row => row.id)])])
+  const all = await readThreadMessages(runIds, viewerId, ownerUserId, [...new Set([...ids, ...newest.map(row => row.id)])], goalRunIds)
   const added = new Set(ids)
   return { messages: all.filter(row => added.has(row.id)), messageUpdates: all.filter(row => !added.has(row.id)) }
 }
@@ -592,7 +622,7 @@ export async function getOlderIssueThread(issueId: string | null, runId: string,
     if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
     const page = await readThreadHistory(runIds, 'before', position)
     return { chain: runIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
-      messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds) }
+      messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
   })
 }
 
@@ -635,8 +665,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const [transcript, { threads: [thread], deadline: questionDeadline }] = await Promise.all([
     history ? readLatestThreadHistory(runIds, history.after).then(async page => ({
       chunks: page.chunks, cursor: null, append: false, historyPage: page.historyPage,
-      ...await readPagedThreadMessages(runIds, user.id, row.userId, page.messageIds, page.historyPage.append),
-    })) : Promise.all([readThreadChunks(runIds, cursor), readThreadMessages(runIds, user.id, row.userId)])
+      ...await readPagedThreadMessages(runIds, user.id, row.userId, page.messageIds, page.historyPage.append, goalRunIds(chain)),
+    })) : Promise.all([readThreadChunks(runIds, cursor), readThreadMessages(runIds, user.id, row.userId, undefined, goalRunIds(chain))])
       .then(([read, messages]) => ({ ...read, messages, messageUpdates: undefined, historyPage: undefined })),
     projected ? threadQuestions([withRunChain(projected, chain)], user.id) : { threads: [], deadline: null },
   ])
@@ -667,7 +697,10 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const questionWake = thread.questionWake ?? null
   if (questionWake) error = questionWake.error
   const liveStatus = live?.status ?? row.status
+  const planWorking = Boolean(row.userId === user.id && chain?.codexPlanEnabled && runIsActive(liveStatus))
   let replyAvailable = row.userId === user.id
+  let planAvailable = false
+  let planSelectable = false
   let retryAvailable = row.userId === user.id && (!!questionWake || liveStatus === 'failed')
   let threadRelation = thread.threadRelation ?? null
   // Independent checks (review/verify/monitor) and subagents are strictly read-only for humans (Alex, 2026-11-24, superseding R-10):
@@ -677,6 +710,9 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     const inheritedSubagent = !threadRelation && chain && chain.rootRunId !== row.id ? await isSubagentRoot(chain.rootRunId, user.id) : false
     if (inheritedSubagent) threadRelation = 'subagent'
     const nonInteractive = inheritedSubagent || isReadOnlyForHuman(target, row)
+    planSelectable = Boolean(row.issueId && target?.planRepository && !nonInteractive)
+    planAvailable = planSelectable && !stopRequestedAt && !runIsActive(liveStatus)
+    if (!questionWake && live?.nativeGoal) retryAvailable = false
     if (nonInteractive || (!runIsActive(liveStatus) && !target)) {
       replyAvailable = false
       retryAvailable = false
@@ -685,7 +721,8 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const [{ threadLiveReferences, documentLiveWorkspace }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/workspace-db')])
   const chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
-  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan] = await Promise.all([
+  const goalWorkspaceId = row.userId === user.id ? row.workspaceId : null
+  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
     // Over the whole chain and the whole brief, so a cursor read reports what a full one does.
@@ -697,12 +734,21 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     quotaView?.then(({ threadModelFallbackState }) => threadModelFallbackState(user.id, chainRunIds, thread.latestRunId)),
     row.userId === user.id && runIsActive(liveStatus) && runIds.includes(thread.latestRunId)
       ? import('@/lib/thread-plan-read').then(({ readRunPlan }) => readRunPlan(pool, { runId: thread.latestRunId, ownerId: user.id })) : undefined,
+    goalWorkspaceId ? import('@/lib/thread-goal-view').then(async ({ readThreadGoal, readThreadGoalActions }) => {
+      const goal = await readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)
+      const goalActions = replyAvailable && row.issueId && !runIsActive(liveStatus) && !thread.question
+        ? await readThreadGoalActions({ ownerId: user.id, workspaceId: goalWorkspaceId, issueId: row.issueId,
+          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal, allowPlanSwitch: true }) : null
+      return { goal, goalActions }
+    }) : undefined,
+    row.userId === user.id && history
+      ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
   ])
   return {
     readReceipts,
-    delivery,
+    delivery: planWorking && delivery ? { ...delivery, modes: [] } : delivery,
     live: { viewerId: user.id, runs, issueWorkspaceId, questionDeadline, ...(Object.keys(revisions).length ? { revisions } : {}) },
-    thread: { ...thread, threadRelation, failureDetails, questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt, replyAvailable, retryAvailable, quota: quota ?? null, modelFallback: modelFallback?.notices ?? null, modelFallbackPending: modelFallback?.pending ?? false, error, feedbackEligible: row.userId===user.id && ['succeeded','failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
+    thread: { ...thread, threadRelation, failureDetails, questionWake, prompt: promptOmitted ? '' : prompt, ...(!promptOmitted && hasInstructions ? { hasInstructions: true as const } : {}), stopRequestedAt, replyAvailable: replyAvailable && !planWorking, retryAvailable, quota: quota ?? null, modelFallback: modelFallback?.notices ?? null, modelFallbackPending: modelFallback?.pending ?? false, error, feedbackEligible: row.userId===user.id && ['succeeded','failed'].includes(row.status) && !!row.finishedAt && !!row.sessionId && !!row.deviceRepoId },
     chunks,
     messages,
     chunkCursor: transcript.cursor,
@@ -712,6 +758,12 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     context,
     ...(composerModel ? { composerModel } : {}),
     ...(plan !== undefined ? { plan } : {}),
+    ...(goalDetails?.goal ? { goal: goalDetails.goal } : {}),
+    ...(goalDetails?.goalActions ? { goalActions: goalDetails.goalActions } : {}),
+    ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
+    planAvailable,
+    ...(row.userId === user.id && (planSelectable || chain?.codexPlanEnabled)
+      ? { codexPlanEnabled: Boolean(chain?.codexPlanEnabled) } : {}),
     ...(promptOmitted ? { promptOmitted: true as const } : {}),
   }
 }
@@ -758,7 +810,7 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   return withDatabaseOperation('/actions/threads/turn-changes', async () => {
     const { row } = await readableThread(issueId, runId, threadIdentityColumns)
     const chain = await readRunChain(pool, row.userId, row.id)
-    if (chain && !chain.attempts.some(attempt => attempt.runId === turnRunId)) return { state: 'none' }
+    if (!chain || !chain.attempts.some(attempt => attempt.runId === turnRunId)) return { state: 'none' }
     const { rows: [checkpoint] } = await pool.query<{ patch: Buffer | null; unavailableReason: string | null }>(
       'SELECT patch,"unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2', [turnRunId, row.userId])
     if (!checkpoint?.patch) return { state: 'none' }
@@ -775,14 +827,21 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   })
 }
 
-type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null }
+type HumanControlTarget = { independentCheck: boolean; subagent?: boolean; kind?: string | null; planRepository: boolean }
 
 /** Host binding check for human composer/write actions: independent checks and subagents are strictly read-only for humans (Alex, 2026-11-24). */
 async function readHumanControlTarget(runId: string, userId: string, issueId: string | null): Promise<HumanControlTarget | null> {
-  const { rows: [target] } = await pool.query<HumanControlTarget>(`SELECT EXISTS (
+  const { rows: [target] } = await db.execute<HumanControlTarget>(sql`SELECT EXISTS (
     SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
-    ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent, r.kind FROM agent_runs r
-    WHERE r.id=$1 AND r."userId"=$2 AND r."issueId" IS NOT DISTINCT FROM $3::uuid`, [runId, userId, issueId])
+    ) AS "independentCheck", (r."threadRelation"='subagent') AS subagent,
+    (d.id IS NOT NULL AND coalesce(r."agentDefinition"->>'harness', a.harness) IN ('codex', 'claude_code') AND
+      (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
+        SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
+        AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
+      ))) AS "planRepository",
+    r.kind FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
+    LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${userId} AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`)
   return target ?? null
 }
 
@@ -806,6 +865,7 @@ async function assertHumanWritableThread(userId: string, row: { id: string; issu
   const targetRunId = chain?.latestRunId ?? row.id
   const target = await readHumanControlTarget(targetRunId, userId, row.issueId)
   if (isReadOnlyForHuman(target, row)) throw new ActionFailureError('threadCannotContinue')
+  return chain?.attempts.find(attempt => attempt.runId === targetRunId)
 }
 
 function safeHttpUrl(value: string) {
@@ -813,6 +873,15 @@ function safeHttpUrl(value: string) {
 }
 
 /** Something a person says in a running thread; the daemon delivers it to the agent. */
+async function requireThreadHumanSession(userId: string) {
+  const requestHeaders = await headers()
+  if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
+    throw new ActionFailureError('authRequired')
+  const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
+  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError('authRequired')
+  return session
+}
+
 export async function sendIssueThreadMessage(input: {
   issueId: string | null
   runId: string
@@ -822,11 +891,13 @@ export async function sendIssueThreadMessage(input: {
   delivery?: import('@/lib/thread-delivery').ThreadDeliveryMode
   expectedOwnerId?: string
   expectedWorkspaceId?: string
+  expectedCodexPlan?: boolean
   retryOriginalSession?: true
   questionWakeGeneration?: string
   references?: import('@/lib/thread-references-server').ThreadReference[]
   mentions?: import('@mikka/protocol/slash-commands').StructuredMention[]
   sendAsText?: boolean
+  goal?: { tokenBudget: number | null }
 }): Promise<{
   runId: string
   continued: boolean
@@ -840,10 +911,7 @@ export async function sendIssueThreadMessage(input: {
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text)
   if (!text.success) throw new ActionFailureError('messageRequired')
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  const requestHeaders=await headers()
-  if(!desktopHumanSessionId()&&(requestHeaders.has('authorization')||!requestHeaders.get('cookie')))throw new ActionFailureError('authRequired')
-  const session=await auth.api.getSession({headers:requestHeaders,query:{disableCookieCache:true}})
-  if(!session?.user||!session.session?.id||session.user.id!==user.id)throw new ActionFailureError('authRequired')
+  const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId && session.user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
   if (input.expectedWorkspaceId && (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
   if(row.userId!==user.id)throw new ActionFailureError('runNotFound')
@@ -852,8 +920,21 @@ export async function sendIssueThreadMessage(input: {
   if(input.requestId!==undefined && !z.uuid().safeParse(input.requestId).success)throw new ActionFailureError('validationGeneric')
   if(input.modelChoice !== undefined && (input.retryOriginalSession || !input.requestId || !threadModelChoice.safeParse(input.modelChoice).success))throw new ActionFailureError('validationGeneric')
   if(input.requestId!==undefined && input.retryOriginalSession)throw new ActionFailureError('validationGeneric')
+  if (input.expectedCodexPlan !== undefined && (typeof input.expectedCodexPlan !== 'boolean' || input.retryOriginalSession)) throw new ActionFailureError('validationGeneric')
   if(input.questionWakeGeneration!==undefined && (!input.retryOriginalSession || !z.uuid().safeParse(input.questionWakeGeneration).success))throw new ActionFailureError('validationGeneric')
-  await assertHumanWritableThread(user.id, row)
+  const controlTarget = await assertHumanWritableThread(user.id, row)
+  if (input.goal !== undefined) {
+    const { codexGoalRequestSchema } = await import('@mikka/protocol/run')
+    if (!input.requestId || !input.expectedOwnerId || !input.expectedWorkspaceId || input.retryOriginalSession ||
+      input.delivery || input.modelChoice || input.expectedCodexPlan !== undefined || input.sendAsText || input.references?.length || input.mentions?.length)
+      throw new ActionFailureError('validationGeneric')
+    if (row.workspaceId !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
+    const goal = codexGoalRequestSchema.safeParse(input.goal)
+    if (!goal.success) throw new ActionFailureError('validationGeneric')
+    return sendThreadMessage(user.id, row.id, text.data, { source: 'human', sessionId: session.session.id },
+      input.requestId, undefined, undefined, undefined, undefined, undefined,
+      { id: input.requestId.toLowerCase(), objective: text.data, tokenBudget: goal.data.tokenBudget })
+  }
   if(input.questionWakeGeneration!==undefined) {
     if(!row.issueId)throw new ActionFailureError('threadCannotContinue')
     try {
@@ -884,6 +965,8 @@ export async function sendIssueThreadMessage(input: {
     }
   }
 
+  if (input.retryOriginalSession && controlTarget?.nativeGoal)
+    throw new ActionFailureError('threadCannotContinue')
   const slashProtocol = await import('@mikka/protocol/slash-commands')
   const { prepareThreadSlashMessage } = await import('@/lib/thread-commands')
   const prepared = await prepareThreadSlashMessage(pool, user.id, row.id, text.data, {
@@ -929,7 +1012,7 @@ export async function sendIssueThreadMessage(input: {
   }
   await refuseUnavailableReferences(user.id,row.id,text.data)
   // A working thread gets it as a message; an ended one runs again in the same thread (R-81, lib/thread-continue.ts).
-  return sendThreadMessage(user.id,row.id,body,{source:'human',sessionId:session.session.id},input.requestId,input.delivery,input.modelChoice,control)
+  return sendThreadMessage(user.id,row.id,body,{source:'human',sessionId:session.session.id},input.requestId,input.delivery,input.modelChoice,control,input.expectedCodexPlan)
 }
 
 /** #2941 item 3: preview cards for the composer's typed references. Same
@@ -1080,6 +1163,17 @@ export async function setThreadMachineSize(input: { issueId: string | null; runI
   return { machineSize: input.machineSize }
 }
 
+export async function setThreadCodexPlan(input: { issueId: string | null; runId: string; enabled: boolean }) {
+  if (typeof input.enabled !== 'boolean') throw new ActionFailureError('validationGeneric')
+  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
+  await assertHumanWritableThread(user.id, row)
+  const { setThreadCodexPlanSelection } = await import('@/lib/thread-commands')
+  if (!row.issueId) return setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled)
+  const { withTaskDispatchLock } = await import('@/lib/task-dispatch-lock')
+  return withTaskDispatchLock(user.id, row.issueId, () => setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled))
+}
+
 /** #2941 item 5: thread-scoped env vars — names only, values never read back. */
 export async function listThreadEnvVars(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
@@ -1148,6 +1242,48 @@ async function refuseUnavailableReferences(userId: string, runId: string, text: 
   if (!run?.workspaceId) throw new ActionFailureError('runNotFound')
   const { unavailableReferences } = await import('@/lib/message-references')
   if ((await unavailableReferences({ userId, workspaceId: run.workspaceId }, text)).length) throw new ActionFailureError('referenceBroken')
+}
+
+type GoalActionTarget = { issueId: string | null; runId: string; goalId: string; expectedOwnerId: string; expectedWorkspaceId: string }
+
+async function requireHumanGoalTarget(input: GoalActionTarget) {
+  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  const session = await requireThreadHumanSession(user.id)
+  if (input.expectedOwnerId !== session.user.id) throw new ActionFailureError('authRequired')
+  if (row.userId !== user.id || !row.workspaceId || !row.issueId) throw new ActionFailureError('runNotFound')
+  if (row.workspaceId !== input.expectedWorkspaceId || (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId)
+    throw new ActionFailureError('workspaceAccessDenied')
+  await assertHumanWritableThread(user.id, row)
+  return { runId: row.id, ownerId: user.id, workspaceId: row.workspaceId, issueId: row.issueId, sessionId: session.session.id, reader: session.user }
+}
+
+export async function pauseThreadGoal(input: GoalActionTarget) {
+  return runAction(async () => {
+    const target = await requireHumanGoalTarget(input)
+    const { requestThreadGoalPause } = await import('@/lib/thread-goal-pause')
+    await requestThreadGoalPause(target.reader, target.workspaceId, target.issueId, target.runId, input.goalId)
+    return { requested: true as const }
+  })
+}
+
+export async function resumeThreadGoal(input: GoalActionTarget & { requestId: string }) {
+  return runAction(async () => {
+    const target = await requireHumanGoalTarget(input)
+    const { readThreadGoal } = await import('@/lib/thread-goal-view')
+    const goal = await readThreadGoal(pool, target.ownerId, target.workspaceId, [target.runId])
+    if (!goal || goal.id !== input.goalId || goal.status !== 'paused') throw new ActionFailureError('threadDeliveryUnavailable')
+    return sendThreadMessage(target.ownerId, target.runId, goal.objective, { source: 'human', sessionId: target.sessionId },
+      input.requestId, undefined, undefined, undefined, undefined, undefined,
+      { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, resume: true })
+  })
+}
+
+export async function clearThreadGoal(input: GoalActionTarget) {
+  return runAction(async () => {
+    const target = await requireHumanGoalTarget(input)
+    const { clearThreadGoal } = await import('@/lib/thread-goal-clear')
+    return clearThreadGoal(target.reader, target.workspaceId, target.issueId, target.runId, input.goalId)
+  })
 }
 
 /**
@@ -1554,8 +1690,15 @@ export async function getThreadGitHistory(issueId: string | null, runId: string,
     if (!scope) return null
     const { listRunGitHistory } = await import('@/lib/coding-workspace/git/service')
     const { workspacePool } = await import('@/lib/workspace-db')
-    return (await listRunGitHistory({ database: pool, membership: workspacePool }, scope.actor, scope.runId, scope.repoId,
-      { ...(input?.cursor ? { cursor: input.cursor } : {}), limit: input?.limit ?? 20 })).value
+    try {
+      return (await listRunGitHistory({ database: pool, membership: workspacePool }, scope.actor, scope.runId, scope.repoId,
+        { ...(input?.cursor ? { cursor: input.cursor } : {}), limit: input?.limit ?? 20 })).value
+    } catch (error) {
+      if (input?.cursor && error instanceof CodingWorkspaceError && error.code === 'workspace_version_conflict') {
+        throw new RpcConflictError(error.code, error)
+      }
+      throw error
+    }
   })
 }
 
@@ -1585,6 +1728,8 @@ export async function getThreadGitTurnDiff(issueId: string | null, runId: string
     if (input.live || !input.turnRunId || input.turnRunId === scope.runId)
       return diffPage(deps, scope.actor, scope.runId, scope.repoId,
         { selection: { source: 'working' }, ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit })
+    const chain = await readRunChain(pool, scope.actor.userId, scope.runId)
+    if (!chain || !chain.attempts.some(attempt => attempt.runId === input.turnRunId)) return null
     return diffPage(deps, scope.actor, input.turnRunId, scope.repoId,
       { selection: { source: 'checkpoint' }, ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit })
   })

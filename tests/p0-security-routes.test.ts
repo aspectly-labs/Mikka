@@ -129,6 +129,7 @@ before(async () => {
   mock.module('@/lib/workspace-access', {
     namedExports: {
       WorkspaceError,
+      loadWorkspaceEntitlements: async () => { throw new Error('unexpected workspace entitlement read') },
       loadWorkspaceContext: async () => {
         if (workspaceError) throw workspaceError
         return { workspace: { id: WS_1, name: 'Personal', kind: 'personal' }, role: 'admin', choices: [] }

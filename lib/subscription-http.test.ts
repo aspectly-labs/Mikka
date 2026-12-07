@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
-import { WorkerRefusal } from '../packages/daemon/src/subscription-worker-client'
+import { WorkerRefusal } from './subscription-worker-client'
 import { subscriptionHTTP, subscriptionList, type SubscriptionHTTPDependencies } from './subscription-http'
 import type { SubscriptionService } from './subscription-service'
 

@@ -72,7 +72,7 @@ function fixture(change = {}) {
     assert.equal(u.origin, 'https://app.aspectlylabs.com')
     if (u.pathname === '/mikka/api/version') return Response.json({ build: product, overlaySha: overlay, ...change.version }, {
       headers: { 'cf-ray': 'edge', 'x-mikka-gateway-version-sha256': record.gatewayVersionSha256, ...change.headers } })
-    assert.equal(u.pathname, '/mikka/en/sign-in')
+    assert.equal(u.pathname, '/mikka/sign-in')
     return new Response(change.shell ?? '<script type="module" src="/mikka/assets/entry-123.js?dpl=' + releasePin + '"></script>')
   }
   const options = { env, event: change.event, fetchImpl, now: () => verified + (change.elapsed ?? 3600000) }
@@ -462,7 +462,7 @@ function pipelineFixture(change = {}) {
         headers: { 'cf-ray': 'edge', 'x-mikka-gateway-version-sha256': 'e'.repeat(64), ...change.headers },
       })
     }
-    assert.equal(u.pathname, '/mikka/en/sign-in')
+    assert.equal(u.pathname, '/mikka/sign-in')
     return new Response(change.shell ?? '<script type="module" src="/mikka/assets/entry-123.js?dpl=' + releasePin + '"></script>')
   }
   return {

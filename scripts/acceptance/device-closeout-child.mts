@@ -1,7 +1,7 @@
-import { registrationLogin } from '../../packages/daemon/src/login'
-import { runCli } from '../../packages/daemon/src/cli'
-import { startDaemon } from '../../packages/daemon/src/main'
-import { HttpServerLink } from '../../packages/daemon/src/server-link-http'
+import { registrationLogin } from '@mikka/daemon/login'
+import { runCli } from '@mikka/daemon/cli'
+import { startDaemon } from '@mikka/daemon'
+import { HttpServerLink } from '@mikka/daemon/http-link'
 
 // The parent owns a disposable, attested application and passes a one-use
 // enrollment grant over stdin. Never place a credential in argv or stdout.

@@ -2,17 +2,24 @@ import assert from 'node:assert/strict'
 import { beforeEach, mock, test } from 'node:test'
 import { eveChannel } from 'eve/channels/eve'
 import type { RouteHandlerArgs, HttpRouteDefinition } from 'eve/channels'
+import { evePlanIssuer, scopeFromAuth } from './scope'
+import { ActionFailureError } from '../action-error'
 
 const botId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
 const sessionId = 'wrun_fixture'
+const goalId = '33333333-3333-4333-8333-333333333333'
+const operationId = '44444444-4444-4444-8444-444444444444'
 let sessionReads = 0
 let revoked = false
 let sendFails = false
+let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | undefined
+let savedPlanReceipt: { sessionId: string; deliveryId: string } | undefined
 let scopeReadFailure: Error | undefined
 let pauseAuthentication: Promise<void> | undefined
 let forwarded: Request
 let nativeAuth: (request: Request) => unknown
+const sentAuth: NonNullable<Parameters<typeof scopeFromAuth>[0]>[] = []
 const admittedOwners: string[] = []
 
 mock.module('eve/channels/eve', { namedExports: {
@@ -49,15 +56,25 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { p
 } } })
 mock.module(new URL('./history.ts', import.meta.url).href, { namedExports: { priorHistory: async () => [] } })
 mock.module(new URL('./submission.ts', import.meta.url).href, { namedExports: {
-  async acceptEveMessage(scope: { ownerId: string }, _message: unknown, _context: unknown, request: Request) {
+  async acceptEveMessage(scope: { ownerId: string }, message: unknown, _context: unknown, request: Request) {
+    if (refusal) throw new ActionFailureError(refusal)
     forwarded = request
     admittedOwners.push(scope.ownerId)
-    return { eventId: 'fixture-event', context: [] }
+    return { eventId: 'fixture-event', context: [], planMode: message === '/plan Compare options', planReceipt: savedPlanReceipt }
   },
   commitEveIngress: async () => {},
 } })
 mock.module(new URL('../credentials/chat-guard.ts', import.meta.url).href, { namedExports: { credentialChatFingerprints: async () => [] } })
 mock.module(new URL('./stream-mask.ts', import.meta.url).href, { namedExports: { maskEveStream: () => new TransformStream() } })
+let goalBlocked = false
+mock.module(new URL('./goal-store.ts', import.meta.url).href, { namedExports: {
+  recordEveGoalControl: async () => ({
+    goal: { id: goalId, objective: 'Finish the fixture', generation: 2, status: goalBlocked ? 'blocked' : 'starting' },
+    cancelTurnId: null,
+    resume: goalBlocked ? null : { kind: 'resume', goalId, generation: 2, operationId },
+  }),
+  blockUnstartedEveGoal: async () => { goalBlocked = true },
+} })
 
 const { mikkaEveChannel } = await import('./channel')
 const routes = mikkaEveChannel().routes
@@ -67,28 +84,32 @@ const args = {
   from: () => ({ create: async () => ({ session: { id: sessionId } }) }),
   attachSession: () => ({
     id: sessionId,
-    async send() {
+    async send(_message: unknown, options: { auth: (typeof sentAuth)[number] }) {
       if (sendFails) throw new Error('fixture admission failure')
+      sentAuth.push(options.auth)
       return { sessionId, deliveryId: 'fixture-delivery' }
     },
     getLineStream: async () => new ReadableStream({ start(controller) { controller.close() } }),
   }),
 } as unknown as RouteHandlerArgs
 const sendRoute = route('POST', '/eve/v1/session/:sessionId')
-function request(path = sessionId, headers: Record<string, string> = {}) {
+function request(path = sessionId, headers: Record<string, string> = {}, message = 'Hello') {
   return new Request('https://app.test/eve/v1/session/' + path, {
     method: 'POST', headers: { origin: 'https://app.test', cookie: 'owner=alice', 'content-type': 'application/json', ...headers },
-    body: JSON.stringify({ message: 'Hello' }),
+    body: JSON.stringify({ message }),
   })
 }
 
 beforeEach(() => {
+  savedPlanReceipt = undefined
   mock.property(process, 'env', { ...process.env, MIKKA_API_INGRESS: '', MIKKA_EVE_HOST: '', BETTER_AUTH_URL: 'https://app.test' })
   sessionReads = 0
   revoked = sendFails = false
+  refusal = undefined
   scopeReadFailure = undefined
   pauseAuthentication = undefined
   admittedOwners.length = 0
+  sentAuth.length = 0
 })
 
 test('native submission rejects oversized or malformed bodies before delivery', async () => {
@@ -141,6 +162,44 @@ test('native existing and create-message routes authenticate once, including sub
   }
 })
 
+test('Plan and ordinary messages reach the same Bot session with distinct Eve delivery authority', async () => {
+  for (const message of ['/plan Compare options', 'Continue as usual']) {
+    assert.equal((await sendRoute.handler(request(sessionId, {}, message), args)).status, 202)
+  }
+  const [planning, ordinary] = sentAuth
+  assert.equal(planning?.issuer, evePlanIssuer('fixture-event'))
+  assert.equal(ordinary?.issuer, undefined)
+  assert.deepEqual(scopeFromAuth(planning), scopeFromAuth(ordinary))
+})
+
+test('native admission exposes typed planning validation errors without sending a turn', async () => {
+  for (const code of ['messageRequired', 'validationGeneric'] as const) {
+    refusal = code
+    const response = await sendRoute.handler(request(sessionId, {}, '/plan'), args)
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { ok: false, code, error: code })
+  }
+  assert.deepEqual(sentAuth, [])
+})
+
+test('a recorded Plan receipt returns the original Eve delivery without redispatching it', async () => {
+  savedPlanReceipt = { sessionId, deliveryId: 'previous-delivery' }
+  const response = await sendRoute.handler(request(sessionId, {}, '/plan Compare options'), args)
+  assert.equal(response.status, 202)
+  assert.deepEqual(await response.json(), { ok: true, ...savedPlanReceipt })
+  assert.deepEqual(sentAuth, [])
+})
+
+test('a retired Plan repeatedly returns a conflict without dispatching a turn', async () => {
+  refusal = 'threadReplaced'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await sendRoute.handler(request(sessionId, { 'x-mikka-submission-id': operationId }, '/plan Compare options'), args)
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { ok: false, code: 'threadReplaced', error: 'threadReplaced' })
+  }
+  assert.deepEqual(sentAuth, [])
+})
+
 test('native stream rewrites authenticate once and keep session ownership checks', async () => {
   const streamRoute = route('GET', '/eve/v1/session/:sessionId/stream')
   const original = new Request('https://app.test/eve/v1/session/' + sessionId + '/stream?startIndex=4', { headers: { cookie: 'owner=alice' } })
@@ -181,4 +240,25 @@ test('session lookup failures reach Eve error handling without admitting the mes
   scopeReadFailure = outage
   await assert.rejects(async () => sendRoute.handler(request(), args), error => error === outage)
   assert.deepEqual(admittedOwners, [])
+})
+
+test('Goal Resume reuses the exact Eve delivery when its initial acknowledgment is lost', async () => {
+  const resumeRoute = route('POST', '/eve/v1/mikka/goals/:sessionId')
+  const keys: Array<string | undefined> = []
+  const failure = new Error('native delivery acknowledgment lost')
+  const resumeArgs = { ...args, resolveSession: async () => ({
+    id: sessionId,
+    async send(_message: unknown, options: { idempotencyKey?: string }) {
+      keys.push(options.idempotencyKey)
+      if (keys.length === 1) throw failure
+      return { sessionId, deliveryId: 'fixture-delivery' }
+    },
+  }) } as unknown as RouteHandlerArgs
+  const resume = () => resumeRoute.handler(new Request('https://app.test/eve/v1/mikka/goals/' + sessionId, {
+    method: 'POST', headers: { origin: 'https://app.test', cookie: 'owner=alice', 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'resume', goalId, generation: 1, operationId }),
+  }), resumeArgs)
+  await assert.rejects(async () => resume(), error => error instanceof Error && error.cause === failure)
+  assert.equal((await resume()).status, 200)
+  assert.deepEqual(keys, [`mikka-goal-resume:${operationId}`, `mikka-goal-resume:${operationId}`])
 })

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { liveChannelId, liveTicket } from '../../../lib/live/scope'
-import { deviceGatewayTicket } from '../../../lib/device-gateway-ticket'
-import type { LiveInvalidation } from '../../../lib/live/events'
+import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'
+import { liveChannelId } from '@mikka/protocol/live-channel'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { handleRequest, type GatewayEnv } from './route'
 
 const secret = 'local-live-route-secret'
@@ -21,10 +21,10 @@ function gateway() {
 
 test('a browser upgrade can reach only its signed owner/workspace object', async () => {
   const g = gateway()
-  const ticket = liveTicket(scope, { url: 'https://gateway.test', secret })
+  const ticket = { protocol: deviceGatewayTicket(`live:${channel}`, secret).protocol }
   for (const protocol of [
-    liveTicket({ ...scope, ownerId: 'peer' }, { url: 'https://gateway.test', secret }).protocol,
-    liveTicket({ ...scope, workspaceId: 'e4ec7f73-0a59-4ad4-8b3c-41f8cd510c6d' }, { url: 'https://gateway.test', secret }).protocol,
+    deviceGatewayTicket(`live:${liveChannelId({ ...scope, ownerId: 'peer' })}`, secret).protocol,
+    deviceGatewayTicket(`live:${liveChannelId({ ...scope, workspaceId: 'e4ec7f73-0a59-4ad4-8b3c-41f8cd510c6d' })}`, secret).protocol,
     deviceGatewayTicket(channel, secret).protocol,
   ]) {
     assert.equal((await handleRequest(new Request(`https://gateway.test/v1/live/${channel}/socket`, { headers: { upgrade: 'websocket', 'sec-websocket-protocol': protocol } }), g.env)).status, 401)

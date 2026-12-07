@@ -213,6 +213,19 @@ describe("applying a run's policy (ADR 0028, ADR 2026-11-27-1615)", () => {
     expect(check).toContain("read-only check")
     expect(check).toContain("you have no shell")
   })
+  it('lets ordinary subscribed runs yield to CI and keeps Goal completion native', () => {
+    const github = { endpoint: 'https://mikka.test/api/runs/github-token', repository: 'o/r',
+      runToken: 'fixture-token', issueId: 'i', branch: 'mikka/t-1' }
+    const subscribed = runInstructions('/wt', policy({}), { ...github, subscribePr: true }, 'implement')
+    expect(subscribed).toContain('call `submit` with the active subscription receipt as awaitingCi.')
+    expect(subscribed).not.toContain('Only submit after CI passes')
+    const ordinary = runInstructions('/wt', policy({}), github, 'implement')
+    expect(ordinary).toContain('Only submit after CI passes')
+    expect(ordinary).not.toContain('awaitingCi')
+    const goal = runInstructions('/wt', policy({}), github, 'implement', 'goal')
+    expect(goal).toContain('Finish the goal after CI passes')
+    expect(goal).not.toContain('call the `submit` tool')
+  })
   it('keeps project shell execution independent of daemon publication permission', () => {
     for (const install of ['allow','deny'] as const) for (const push of ['allow','deny'] as const) {
       const value={...policy({}),permissions:{...policy({}).permissions,install_dependency:install,git_push:push}}

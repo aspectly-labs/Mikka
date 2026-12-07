@@ -3,6 +3,14 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
+  "exports": {
+    "./vite-config": "./vite.config.mjs",
+    "./scripts/application-plugin": "./scripts/application-plugin.mjs",
+    "./scripts/application-test-build": "./scripts/application-test-build.mjs",
+    "./scripts/build": "./scripts/build.mjs",
+    "./scripts/frontend-runtime": "./scripts/frontend-runtime.mjs",
+    "./scripts/test-module": "./scripts/test-module.mjs"
+  },
   "scripts": {
     "dev": "vite",
     "build": "node scripts/build.mjs",
@@ -13,6 +21,7 @@
     "@vitejs/plugin-react": "6.2.1",
     "lightningcss": "1.33.0",
     "typescript": "5.9.3",
-    "vite": "8.3.6"
+    "vite": "8.3.6",
+    "@mikka/renderer-build": "workspace:*"
   }
 }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { frontendConfig } from '../../frontend/vite.config.mjs'
+import { frontendConfig } from '@mikka/frontend/vite-config'
 
 test('the SSH preload acceptance builds only main and preload, while every desktop renderer build requires the official checkout', async () => {
   const commands = []

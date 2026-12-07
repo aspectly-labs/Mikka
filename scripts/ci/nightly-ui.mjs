@@ -87,7 +87,7 @@ export async function restoreNightlyUi(packet, output) {
       manifestArtifact: String(packet.manifestArtifact.id), webSource: packet.web.sourceCommit,
       overlay: packet.web.overlayCommit, reused: packet.web.reused, contextDigest: packet.web.contextDigest,
       webRun: packet.web.build.runId, webAttempt: packet.web.build.runAttempt, webArtifact: packet.web.build.artifactId,
-      assetsDigest: packet.web.artifacts.assets.digest }
+      assetsDigest: packet.web.artifacts.assets.digest, indexDigest: hash(await readFile(join(staged, 'index.html'))) }
     await rm(output, { recursive: true, force: true })
     await rename(staged, output)
     return evidence
@@ -105,7 +105,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     await mkdir('.cache/nightly', { recursive: true })
     await writeFile('.cache/nightly/ui-origin.json', JSON.stringify(evidence, null, 2) + '\n')
     assert.ok(process.env.GITHUB_ENV)
-    await appendFile(process.env.GITHUB_ENV, `MIKKA_UI_OVERLAY_SHA=${packet.web.overlayCommit}\n`)
+    await appendFile(process.env.GITHUB_ENV, `MIKKA_NIGHTLY_WEB_BUILD=${evidence.webSource}\nMIKKA_UI_OVERLAY_SHA=${evidence.overlay}\n`)
     console.log(JSON.stringify(evidence))
   } catch (error) {
     console.error(/^nightly_ui_[a-z_]+$/.test(error?.message ?? '') ? error.message : 'nightly_ui_verification_failed')

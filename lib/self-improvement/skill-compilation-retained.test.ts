@@ -6,8 +6,8 @@ import { join,resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { skillMarkdown,type SkillAssignmentReceipt } from '@mikka/protocol/skill'
-import { RunContext } from '../../packages/daemon/src/agents/run-context'
-import { verifyMountedSkill } from '../../packages/daemon/src/agents/skill-artifact'
+import { RunContext } from '@mikka/daemon/run-context'
+import { verifyMountedSkill } from '@mikka/protocol/node-skill-artifact'
 import { BASELINE_ARTIFACT,BASELINE_SKILL } from './builtin-skill'
 
 /** Executes the actual daemon Skill compilation with synthetic receipts only.

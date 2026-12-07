@@ -7,6 +7,7 @@ import * as environmentActions from '@/app/actions/environments'
 import * as enabledModels from '@/app/actions/enabled-models'
 import 'server-only'
 import { desktopActionSchemas, type DesktopActionName } from './schemas'
+import { desktopActionOutputSchemas } from './output-schemas'
 import { desktopBootstrap, desktopSession, desktopAccounts, desktopWorkspaceLink } from './bootstrap'
 import type { DesktopActions } from './handler'
 import { createReadBatch } from './read-batch'
@@ -136,6 +137,9 @@ const functions = {
   'agents.getThreadTurnChanges': actions1.getThreadTurnChanges,
   'agents.getThreadInstructions': actions1.getThreadInstructions,
   'agents.sendIssueThreadReply': actions1.sendIssueThreadReply,
+  'agents.pauseThreadGoal': actions1.pauseThreadGoal,
+  'agents.resumeThreadGoal': actions1.resumeThreadGoal,
+  'agents.clearThreadGoal': actions1.clearThreadGoal,
   'agents.createThreadReplyVersion': actions1.createThreadReplyVersion,
   'agents.getThreadReplyVersions': actions1.getThreadReplyVersions,
   'agents.changeQueuedThreadReply': actions1.changeQueuedThreadReply,
@@ -156,6 +160,8 @@ const functions = {
   'artifacts.getArtifactText': actions3.getArtifactText,
   'artifacts.shareArtifact': actions3.shareArtifact,
   'artifacts.stopSharingArtifact': actions3.stopSharingArtifact,
+  // semantic-lint-allow: no-direct-tenant-sql — RPC action key literal, not SQL
+  'artifacts.saveArtifactVersion': actions3.saveArtifactVersion,
   'audit-log.listAuditLog': actions4.listAuditLog,
   'billing.getBilling': actions5.getBilling,
   'billing.getCreditBilling': actions5.getCreditBilling,
@@ -224,6 +230,7 @@ const functions = {
   'agents.getThreadCommands': actions1.getThreadCommands,
   'agents.getThreadMachineOptions': actions1.getThreadMachineOptions,
   'agents.setThreadMachineSize': actions1.setThreadMachineSize,
+  'agents.setThreadCodexPlan': actions1.setThreadCodexPlan,
   'agents.listThreadEnvVars': actions1.listThreadEnvVars,
   'agents.setThreadEnvVar': actions1.setThreadEnvVar,
   'agents.deleteThreadEnvVar': actions1.deleteThreadEnvVar,
@@ -333,6 +340,8 @@ const functions = {
   'model-api-keys.updateApiKeyAfterQuota': actions18.updateApiKeyAfterQuota,
   'model-api-keys.updateApiKeyWebSearch': actions18.updateApiKeyWebSearch,
   'model-api-keys.createApiKey': actions18.createApiKey,
+  'model-api-keys.testApiKey': actions18.testApiKey,
+  'model-api-keys.detectProtocol': actions18.detectProtocol,
   'model-api-keys.updateApiKey': actions18.updateApiKey,
   'model-api-keys.deleteApiKey': actions18.deleteApiKey,
   'model-api-keys.updateApiKeyShare': actions18.updateApiKeyShare,
@@ -490,6 +499,7 @@ const functions = {
 export const desktopActions: DesktopActions = Object.fromEntries(
   (Object.keys(functions) as DesktopActionName[]).map(name => [name, {
     args: desktopActionSchemas[name],
+    result: desktopActionOutputSchemas[name],
     invoke: (args: never[]) => (functions[name] as (...input: never[]) => Promise<unknown>)(...args),
   }]),
 )

@@ -2,7 +2,7 @@ import { snapshotInput } from '@/lib/project-resources/environment-snapshot-cont
 import { candidatesSchema } from '@/lib/platform/desktop-notification-input'
 import { settingsPatchInput, settingsResetInput } from '@/lib/settings/registry'
 import { reviewRepositoryInput, reviewRepositoryKey } from '@/lib/code-review/settings-contract'
-import { artifactShareInput } from '@/lib/artifacts/share-input'
+import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 import { deviceConcurrencyInput } from '@/lib/settings/device-input'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
 import { deletePasskeyInputSchema, renamePasskeyInputSchema } from '@/lib/account/passkeys-contract'
@@ -16,6 +16,7 @@ import { MAX_TURN_REFS } from '@/lib/turn-usage-limits'
 import { MAX_TURN_REF_LENGTH } from '@/lib/usage-turn-ref'
 import { z } from 'zod'
 import { structuredMentionsSchema } from '@mikka/protocol/slash-commands'
+import { codexGoalRequestSchema } from '@mikka/protocol/run'
 import { threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
 import { projectInput, projectPatch } from '@/lib/project-input'
 import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullRequestSchema } from '@/lib/issue-metadata'
@@ -25,7 +26,7 @@ import { taskDestinationSchema } from '@/lib/task-destination'
 import { BOT_DEFAULT_AGENTS, botRunsOnSchema } from '@/lib/bot-settings'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS } from '@/lib/model-routing'
 import { chatModelOptionsSchema } from '@/lib/model-picker-options'
-import { API_KEY_PRESETS } from '@/lib/model-api-key-providers'
+import { API_KEY_PRESETS, API_KEY_PROTOCOLS, customHeadersSchema } from '@/lib/model-api-key-providers'
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/hosted-usage'
@@ -57,6 +58,7 @@ const bot = uuid.nullable()
 const version = z.string().regex(/^[0-9a-f]{32}$/)
 const tuple = (...items: z.ZodType[]): z.ZodType => items.length ? z.tuple(items as [z.ZodType, ...z.ZodType[]]) : z.tuple([])
 const object = z.strictObject
+const threadGoalActionTarget = object({ issueId: uuid.nullable(), runId: uuid, goalId: uuid, expectedOwnerId: text(256).min(1), expectedWorkspaceId: uuid })
 const oneId = tuple(uuid)
 const none = tuple()
 const inWorkspace = tuple(workspace)
@@ -96,14 +98,24 @@ const orderChange = z.discriminatedUnion('kind', [
 ])
 const apiKey = z.discriminatedUnion('provider', [
   object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(8), name: text(60).trim().optional(), replaceId: uuid.optional() }),
-  object({ provider: z.literal('custom'), name: text(60).trim().min(1), baseUrl: text(500).trim().min(1), protocol: z.enum(['anthropic', 'openai']), apiKey: text(512).trim().min(8), models: z.array(text(128).trim().min(1)).max(200).optional(), replaceId: uuid.optional() }),
+  object({ provider: z.literal('custom'), name: text(60).trim().min(1), baseUrl: text(500).trim().min(1), protocol: z.enum(API_KEY_PROTOCOLS), apiKey: text(512).trim().min(8), models: z.array(text(128).trim().min(1)).max(200).optional(), customHeaders: customHeadersSchema.optional(), replaceId: uuid.optional() }),
 ])
+const testApiKeyInput = z.discriminatedUnion('provider', [
+  object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(1), name: text(60).trim().optional(), replaceId: uuid.optional() }),
+  object({ provider: z.literal('custom'), name: text(60).trim().optional(), baseUrl: text(500).trim().min(1), protocol: z.enum(API_KEY_PROTOCOLS), apiKey: text(512).trim().min(1), models: z.array(text(128).trim().min(1)).max(200).optional(), customHeaders: customHeadersSchema.optional(), replaceId: uuid.optional() }),
+])
+const detectProtocolInput = object({
+  baseUrl: text(500).trim().min(1),
+  apiKey: text(512).trim().min(1),
+  customHeaders: customHeadersSchema.optional(),
+})
 const updateApiKeyInput = object({
   name: text(60).trim().nullable().optional(),
   apiKey: text(512).trim().min(8).optional(),
   baseUrl: text(500).trim().min(1).optional(),
-  protocol: z.enum(['anthropic', 'openai']).optional(),
+  protocol: z.enum(API_KEY_PROTOCOLS).optional(),
   models: z.array(text(128).trim().min(1)).max(200).optional(),
+  customHeaders: customHeadersSchema.nullable().optional(),
 })
 const preferences = object({
   archiveIdleAfterDays: z.literal(archiveIdleDays).optional(),
@@ -220,10 +232,13 @@ export const desktopActionSchemas = {
   'agents.getThreadGitTurnDiff': tuple(uuid.nullable(), uuid, object({ turnRunId: uuid.optional(), live: bool.optional(), cursor: text(256).optional(), limit: z.number().int().min(1).max(50).optional() })),
   'agents.getThreadTurnChanges': tuple(uuid.nullable(), uuid, uuid),
   'agents.getThreadInstructions': tuple(uuid.nullable(), uuid),
-  'agents.sendIssueThreadReply': tuple(object({ expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), issueId: uuid.nullable(), runId: uuid, text: text(10_000).min(1), requestId: uuid.optional(), retryOriginalSession: z.literal(true).optional(), questionWakeGeneration: uuid.optional(), modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), references: z.array(object({ type: z.enum(['file','task','pr','thread','bot']), id: text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(), mentions: structuredMentionsSchema.optional(), sendAsText: bool.optional() })),
+  'agents.sendIssueThreadReply': tuple(object({ expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(), issueId: uuid.nullable(), runId: uuid, text: text(10_000).min(1), requestId: uuid.optional(), retryOriginalSession: z.literal(true).optional(), questionWakeGeneration: uuid.optional(), modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), references: z.array(object({ type: z.enum(['file','task','pr','thread','bot']), id: text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(), mentions: structuredMentionsSchema.optional(), sendAsText: bool.optional(), goal: codexGoalRequestSchema.optional() })),
+  'agents.pauseThreadGoal': tuple(threadGoalActionTarget),
+  'agents.resumeThreadGoal': tuple(threadGoalActionTarget.extend({ requestId: uuid })),
+  'agents.clearThreadGoal': tuple(threadGoalActionTarget),
   'agents.createThreadReplyVersion': tuple(object({issueId:uuid.nullable(),runId:uuid,change:z.discriminatedUnion('operation',[
-    object({operation:z.literal('edit'),anchorRunId:uuid,anchorKey:uuid,requestId:uuid,text:text(10_000).min(1)}),
-    object({operation:z.literal('rerun'),anchorRunId:uuid,anchorKey:text(320).min(1),requestId:uuid})])})),
+    object({operation:z.literal('edit'),anchorRunId:uuid,anchorKey:uuid,requestId:uuid,text:text(10_000).min(1),expectedCodexPlan:z.boolean().optional()}),
+    object({operation:z.literal('rerun'),anchorRunId:uuid,anchorKey:text(320).min(1),requestId:uuid,expectedCodexPlan:z.boolean().optional()})])})),
   'agents.getThreadReplyVersions': tuple(uuid.nullable(),uuid),
   'agents.changeQueuedThreadReply': tuple(object({issueId: uuid.nullable(), runId: uuid, messageId: uuid, action: z.enum(['cancel','sendNow','edit']), text: text(10_000).optional()})),
   'agents.getThreadContinuationModels': tuple(uuid, uuid),
@@ -244,6 +259,8 @@ export const desktopActionSchemas = {
   'artifacts.getArtifactText': tuple(uuid, positive),
   'artifacts.shareArtifact': artifactShareInput,
   'artifacts.stopSharingArtifact': oneId,
+  // semantic-lint-allow: no-direct-tenant-sql — RPC action key literal, not SQL
+  'artifacts.saveArtifactVersion': artifactSaveVersionInput,
   'audit-log.listAuditLog': tuple(object({ filter: z.enum(['all', 'security']).optional(), cursor: text(200).nullish() }).optional(), workspace),
   'billing.getBilling': inWorkspace,
   'billing.getCreditBilling': inWorkspace,
@@ -310,7 +327,7 @@ export const desktopActionSchemas = {
   'automations.cancelAutomationRun': tuple(object({ scheduleId: uuid, version: positive, runId: uuid }), workspace),
   'automations.runAutomationNow': tuple(object({ scheduleId: uuid, version: positive, requestId: uuid }), workspace),
   'bots.listBotsForWorkspace': oneId,
-  'collaboration.exchangeDocument': tuple(object({ id: uuid, vector: text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), update: text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), seed: text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), known: version.optional(), inlineFiles: z.literal(1).optional() })),
+  'collaboration.exchangeDocument': tuple(object({ id: uuid, vector: text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), update: text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), seed: text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), known: version.optional(), inlineFiles: z.literal(1).optional(), restore: object({ versionId: uuid, revision: z.number().int().positive(), documentVersion: version }).optional() })),
   'collaboration.listMembers': oneId,
   'collaboration.inviteMember': tuple(uuid, z.email().max(254)),
   'collaboration.removeMember': tuple(uuid, id),
@@ -431,6 +448,8 @@ export const desktopActionSchemas = {
   'model-api-keys.updateApiKeyAfterQuota': tuple(bool, workspace),
   'model-api-keys.updateApiKeyWebSearch': tuple(bool, workspace),
   'model-api-keys.createApiKey': tuple(apiKey, workspace, object({ share: bool.optional() }).optional()),
+  'model-api-keys.testApiKey': tuple(testApiKeyInput, workspace),
+  'model-api-keys.detectProtocol': tuple(detectProtocolInput, workspace),
   'model-api-keys.updateApiKey': tuple(uuid, updateApiKeyInput, workspace),
   'model-api-keys.deleteApiKey': tuple(uuid, workspace),
   'model-api-keys.updateApiKeyShare': tuple(object({ id: uuid, shared: bool }), workspace),
@@ -447,7 +466,7 @@ export const desktopActionSchemas = {
   'onboarding.completeOnboarding': none,
   'onboarding.resetOnboarding': none,
   'onboarding.onboardingStart': inWorkspace,
-  'onboarding.saveOnboardingStep': tuple(object({ step: z.number().int().min(0).max(4), status: z.record(z.string().regex(/^[0-3]$/), z.enum(['done', 'skipped'])) })),
+  'onboarding.saveOnboardingStep': tuple(object({ step: z.number().int().min(0).max(5), status: z.record(z.string().regex(/^[0-5]$/), z.enum(['done', 'skipped'])) })),
   'onboarding.setupChecklist': tuple(uuid),
   'onboarding.dismissSetupChecklist': tuple(uuid),
   'onboarding.restoreSetupChecklist': tuple(uuid),
@@ -566,6 +585,7 @@ export const desktopActionSchemas = {
   'agents.getThreadCommands': tuple(object({ issueId: uuid.nullable(), runId: uuid })),
   'agents.getThreadMachineOptions': tuple(object({ issueId: uuid.nullable(), runId: uuid })),
   'agents.setThreadMachineSize': tuple(object({ issueId: uuid.nullable(), runId: uuid, machineSize: text(32).min(1) })),
+  'agents.setThreadCodexPlan': tuple(object({ issueId: uuid.nullable(), runId: uuid, enabled: z.boolean() })),
   'agents.listThreadEnvVars': tuple(object({ issueId: uuid.nullable(), runId: uuid })),
   'agents.setThreadEnvVar': tuple(object({ issueId: uuid.nullable(), runId: uuid, name: text(256).min(1), value: text(8192).min(1) })),
   'agents.deleteThreadEnvVar': tuple(object({ issueId: uuid.nullable(), runId: uuid, name: text(256).min(1) })),

@@ -2,6 +2,7 @@ import 'server-only'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { auth } from '@/lib/auth'
 import { resolveAppOrigin } from '@/lib/auth-config'
+import { safeAuthReturn } from '@/lib/auth-return'
 import { withBasePath } from '@/lib/base-path'
 import { runtimeEnv } from '@/lib/env/server'
 import { completeGitHubConnect, exchangeGitHubCode, GITHUB_CALLBACK_PATH, GITHUB_CONNECT_COOKIE, githubConnectUser, unsealGitHubSecret } from './connection'
@@ -10,6 +11,19 @@ import { pool } from '@/lib/db'
 
 /** Plugins → GitHub. */
 export const GITHUB_PLUGIN_PATH = withBasePath('/?section=plugins&app=github')
+export const GITHUB_SETTINGS_RETURN_COOKIE = 'mikka-github-settings-return'
+
+/** The existing sign-in allowlist validates the path and its optional workspace. */
+export function githubSettingsReturnPath(value: string | null): string | null {
+  if (!value || value.length > 512) return null
+  let path: string
+  try { path = safeAuthReturn(value) } catch { return null }
+  const prefix = '/settings?'
+  if (!path.startsWith(prefix)) return null
+  const query = new URLSearchParams(path.slice(prefix.length))
+  const section = query.get('section')
+  return (section === 'integrations' || section === 'connections') && query.get('app') === 'github' ? path : null
+}
 
 function cookieValue(request: Request, name: string) {
   for (const part of (request.headers.get('cookie') ?? '').split(';')) {
@@ -36,25 +50,35 @@ export async function handleGitHubConnectCallback(request: Request): Promise<Res
     const finished = await finishLoopbackIntent(pool, state, code && code.length <= 512 ? code : null, { exchange: exchangeGitHubCode, unseal: unsealGitHubSecret })
     if (finished) return RouteResponse.redirect(finished.returnURL)
   }
-  const starter = githubConnectUser(url.searchParams.get('state'), cookieValue(request, GITHUB_CONNECT_COOKIE))
-  if (!starter) return null
+  const starter = githubConnectUser(state, cookieValue(request, GITHUB_CONNECT_COOKIE))
+  if (!state || !starter) return null
+  const returnCookie = cookieValue(request, GITHUB_SETTINGS_RETURN_COOKIE)
+  const returnPrefix = `${state}.`
+  const settingsPath = returnCookie?.startsWith(returnPrefix) ? githubSettingsReturnPath(returnCookie.slice(returnPrefix.length)) : null
+  let returnTo = GITHUB_PLUGIN_PATH
   /** Why a link failed, when the callback can tell: cancelled on GitHub, or the Mikka account changed meanwhile. */
   const done = (result: 'connected' | 'link-failed', reason?: 'cancelled' | 'account') => {
-    const destination = new URL(GITHUB_PLUGIN_PATH, resolveAppOrigin(runtimeEnv()) ?? url.origin)
+    const destination = new URL(returnTo, resolveAppOrigin(runtimeEnv()) ?? url.origin)
     if (result === 'link-failed') destination.searchParams.set('github', 'link-failed')
     if (result === 'link-failed' && reason) destination.searchParams.set('reason', reason)
     const response = RouteResponse.redirect(destination)
-    response.cookies.set(GITHUB_CONNECT_COOKIE, '', { httpOnly: true, sameSite: 'lax', secure: url.protocol === 'https:', path: GITHUB_CALLBACK_PATH, maxAge: 0 })
+    const clear = { httpOnly: true, sameSite: 'lax' as const, secure: url.protocol === 'https:', path: GITHUB_CALLBACK_PATH, maxAge: 0 }
+    response.cookies.set(GITHUB_CONNECT_COOKIE, '', clear)
+    response.cookies.set(GITHUB_SETTINGS_RETURN_COOKIE, '', clear)
     return response
   }
-  const code = url.searchParams.get('code')
-  if (!code || code.length > 512) return done('link-failed', url.searchParams.get('error') === 'access_denied' ? 'cancelled' : undefined)
+  const rawCode = url.searchParams.get('code')
+  const code = rawCode && rawCode.length <= 512 ? rawCode : null
+  const cancelled = url.searchParams.get('error') === 'access_denied' ? 'cancelled' : undefined
+  if (!code && !settingsPath) return done('link-failed', cancelled)
   try {
     const session = await auth.api.getSession({ headers: request.headers })
-    if (session?.user.id !== starter) return done('link-failed', 'account')
+    if (session?.user.id !== starter) return done('link-failed', code ? 'account' : cancelled)
+    if (settingsPath) returnTo = withBasePath(settingsPath)
+    if (!code) return done('link-failed', cancelled)
     await completeGitHubConnect(starter, code)
     return done('connected')
   } catch {
-    return done('link-failed')
+    return done('link-failed', code ? undefined : cancelled)
   }
 }

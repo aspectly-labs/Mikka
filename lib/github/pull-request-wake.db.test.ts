@@ -114,4 +114,18 @@ test('an undecided GitHub conflict uses bounded workflow retries and the existin
   await scheduled.shift()!()
   assert.equal(checks, beforeStale + 1, 'a stale publication head cannot reach another provider check')
   assert.equal(await messageCount(), 1)
+
+  await database.query('UPDATE agent_runs SET status=$2,"finishedAt"=now() WHERE id=$1', [runId, 'succeeded'])
+  const goalRunId = await seedRun(database, { userId: owner, agentId, issueId, workspaceId, status: 'stopped', finishedAt: new Date() })
+  await database.query(`UPDATE agent_runs SET "continuesRunId"=$2,"stopReason"='goal_stopped',"agentDefinition"=$3 WHERE id=$1`,
+    [goalRunId, runId, { harness: 'codex', codexGoal: { id: randomUUID(), runId: goalRunId, objective: 'Verify the fixture.', tokenBudget: 1_000 } }])
+  await database.query(`UPDATE run_publications SET "pullRequest"="pullRequest"||jsonb_build_object('headSha',$2::text) WHERE "runId"=$1`, [runId, before])
+  pendingChecks = 0
+  const blockedDelivery = randomUUID()
+  for (let repeat = 0; repeat < 2; repeat += 1) {
+    assert.equal((await send(blockedDelivery)).status, 202)
+    assert.equal(scheduled.length, 0)
+  }
+  assert.equal((await database.query('SELECT count(*)::int AS total FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2', [owner, issueId])).rows[0].total, 2)
+  assert.equal(await messageCount(), 1, 'an older PR cannot restart the Goal as ordinary execution')
 })

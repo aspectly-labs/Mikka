@@ -11,7 +11,7 @@ export async function buildEve({ root = process.cwd(), env = process.env, execut
   const postgres = env.WORKFLOW_TARGET_WORLD === '@workflow/world-postgres'
   const queueWorld = env.WORKFLOW_TARGET_WORLD === '@mikka/eve-cloudflare-world'
   const eve = JSON.parse(await readFile(join(root, 'node_modules/eve/package.json'), 'utf8')).version
-  if (eve !== '1.3.0') throw new Error('EVE_BUILD_VERSION_MISMATCH')
+  if (eve !== '1.9.0') throw new Error('EVE_BUILD_VERSION_MISMATCH')
   const childEnv = { ...env, NITRO_PRESET: preset, EVE_PUBLIC_ROUTE_PREFIX: '/mikka/api/agents' }
   delete childEnv.VERCEL
   execute(process.execPath, [join(root, 'node_modules/eve/bin/eve.js'), 'build'], {

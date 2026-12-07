@@ -56,6 +56,7 @@ async function rootRunId(user: ApiUser, runId: string): Promise<string | null> {
 }
 
 const RUN_COPY_COLUMNS = `"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source`
+const RUN_COPY_VALUES = RUN_COPY_COLUMNS.replace('"agentDefinition"', `"agentDefinition" - 'codexGoal'`)
 
 export type ThreadRelation = 'fork' | 'side' | 'subagent'
 
@@ -185,7 +186,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
         ({ run, replayed } = await queueCloudThreadChild(client, user.id, source, { root, prompt, relation, fromMessageId: input.fromMessageId, dispatchKey, dispatchFingerprint }))
       } else if (dispatchKey) {
         const insertSql = `INSERT INTO agent_runs (id,${RUN_COPY_COLUMNS},status,prompt,"parentRunId","threadRelation","sourceMessageId","startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-           SELECT $1,${RUN_COPY_COLUMNS},'queued',$3,$4,$5,$6,now(),now()+interval '60 seconds','web',$7,$8 FROM agent_runs WHERE id=$2
+           SELECT $1,${RUN_COPY_VALUES},'queued',$3,$4,$5,$6,now(),now()+interval '60 seconds','web',$7,$8 FROM agent_runs WHERE id=$2
            ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
            RETURNING *`
         const insertParams = [id, root, prompt, root, relation, input.fromMessageId ?? null, dispatchKey, dispatchFingerprint]
@@ -217,7 +218,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
       } else {
         const { rows: [inserted] } = await client.query(
           `INSERT INTO agent_runs (id,${RUN_COPY_COLUMNS},status,prompt,"parentRunId","threadRelation","sourceMessageId","startedAt","leaseExpiresAt",origin)
-           SELECT $1,${RUN_COPY_COLUMNS},'queued',$3,$4,$5,$6,now(),now()+interval '60 seconds','web' FROM agent_runs WHERE id=$2 RETURNING *`,
+           SELECT $1,${RUN_COPY_VALUES},'queued',$3,$4,$5,$6,now(),now()+interval '60 seconds','web' FROM agent_runs WHERE id=$2 RETURNING *`,
           [id, root, prompt, root, relation, input.fromMessageId ?? null])
         run = inserted
       }

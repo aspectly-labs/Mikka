@@ -12,6 +12,7 @@ import {
   findBusinessLiteralsInMessages,
   findHardcodedText,
   findMissingTranslationKeys,
+  findBannedGlossaryWords,
   findBannedThreadWords,
   findThreadOwnership,
   flattenMessages,
@@ -141,17 +142,38 @@ test('findMissingTranslationKeys skips dynamic and ambiguous keys', () => {
   assert.deepEqual(findMissingTranslationKeys('/tmp/demo.tsx', source, reference), [])
 })
 
-test('copy never says a bot owns or runs a thread', () => {
+test('copy allows Bot -> Thread ownership and forbids saying an Agent dispatched a thread', () => {
   const bad = {
-    'zh-CN': { a: '所属 Bot', b: 'Coordinator 的线程', c: '{agent} 的线程', d: '3 个 Bot、它们的线程', e: '{agent} 派出的线程' },
-    en: { a: "the bot's threads", b: '{agent} thread', c: 'bots, their threads and computers', d: 'Thread {agent} dispatched' },
+    'zh-CN': { e: '{agent} 派出的线程' },
+    en: { d: 'Thread {agent} dispatched', f: 'Threads dispatched by {agent}' },
   }
-  assert.equal(findThreadOwnership(bad).length, 9)
+  assert.equal(findThreadOwnership(bad).length, 3)
   const good = {
-    'zh-CN': { a: 'Coordinator 派出的线程', b: '{bot} 派出的线程', c: '{name} 的线程', d: '所属项目', e: '派出线程', f: 'Coordinator 线程' },
-    en: { a: 'Thread {bot} dispatched', b: "{name}'s thread", c: 'the threads they dispatched' },
+    'zh-CN': { a: '所属 Bot', b: 'Coordinator 的线程', c: '{bot} 的线程', d: 'Coordinator 派出的线程', e: '派出线程', f: '这个 Bot 的新线程在这个环境里运行。' },
+    en: { a: "the bot's threads", b: 'Thread {bot} dispatched', c: 'New threads of this Bot run in this environment.', d: 'New threads this Bot dispatches run in this environment.' },
   }
   assert.deepEqual(findThreadOwnership(good), [])
+})
+
+test('Chinese copy uses 工作区 (not 工作空间) and PR (not 拉取请求 outside keywords)', () => {
+  const bad = {
+    'zh-CN': {
+      Nav: { workspace: '工作空间' },
+      IssueThreads: { composerMenu: { refPr: '提及拉取请求' } },
+      SettingsRegistry: { hiddenFiles: { keywords: '隐藏文件|拉取请求' } },
+    },
+  }
+  const problems = findBannedGlossaryWords(bad)
+  assert.equal(problems.length, 2)
+  assert.ok(problems.some(problem => problem.includes('Nav.workspace')))
+  assert.ok(problems.some(problem => problem.includes('IssueThreads.composerMenu.refPr')))
+  assert.deepEqual(findBannedGlossaryWords({
+    'zh-CN': {
+      Nav: { workspace: '工作区' },
+      IssueThreads: { composerMenu: { refPr: '提及 PR' } },
+      SettingsRegistry: { hiddenFiles: { keywords: '隐藏文件|拉取请求' } },
+    },
+  }), [])
 })
 
 test('Chinese copy calls a thread 线程, never 执行线程 or 运行链', () => {

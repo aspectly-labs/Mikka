@@ -9,7 +9,7 @@ import type { AgentSession, StartOptions } from "./adapters/types"
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
 import { requireRunToolApproval } from "./agents/tool-approval"
 import { buildChildEnv } from "./env"
-import { taskExecutionEnv } from './task-env'
+import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { removeRunCredentials } from "./run-scratch"
 
 type Detail = UserErrorDetail<"subscription_local_runtime_unavailable">

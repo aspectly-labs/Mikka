@@ -81,7 +81,7 @@ test('即时导航只写入一次历史记录，未知路径不改写 URL', t =>
   assert.deepEqual(scrolls, [{ top: 0 }])
 })
 
-test('带 basePath 与 locale 的 history 写入保留部署路径和当前语言', t => {
+test('带 basePath 与 legacy locale 的 history 写入保留部署路径并规范化为无前缀 URL', t => {
   const entries = []
   const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
@@ -95,7 +95,7 @@ test('带 basePath 与 locale 的 history 写入保留部署路径和当前语�
     else delete globalThis.document
   })
   assert.equal(pushSettingsHistory('/settings/members?invite=1', undefined, '/mikka'), true)
-  assert.deepEqual(entries, ['/mikka/en/settings/members?invite=1&workspace=a'])
+  assert.deepEqual(entries, ['/mikka/settings/members?invite=1&workspace=a'])
 })
 
 function browser(t, initial) {
@@ -124,7 +124,7 @@ test('opening settings preserves the selected workspace instead of triggering a 
   const { location } = browser(t, 'https://mikka.example/mikka/en/?workspace=team-a&bot=bot-one')
   assert.equal(pushSettingsHistory('/settings', undefined, '/mikka'), true)
   const next = new URL(location.href)
-  assert.equal(next.pathname, '/mikka/en/settings')
+  assert.equal(next.pathname, '/mikka/settings')
   assert.equal(next.searchParams.get('workspace'), 'team-a')
   assert.equal(next.searchParams.has('bot'), false)
 })
@@ -183,5 +183,5 @@ test('returning to the same settings URL does not add a redundant history entry'
 test('installed desktop navigation keeps its workspace without copying the previous view', t => {
   const { location } = browser(t, 'mikka://app/mikka/en/?workspace=team-a&thread=thread-one')
   assert.equal(pushSettingsHistory('/settings?section=models', undefined, '/mikka'), true)
-  assert.equal(location.href, 'mikka://app/mikka/en/settings?section=models&workspace=team-a')
+  assert.equal(location.href, 'mikka://app/mikka/settings?section=models&workspace=team-a')
 })

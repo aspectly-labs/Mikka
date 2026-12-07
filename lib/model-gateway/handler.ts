@@ -16,7 +16,7 @@ import { claimSubscriptionUsage, finishSubscriptionUsage, recordExternalModelUsa
 import { modelGatewayProtocolBody } from './protocol-fields.mjs'
 import { liteLLMResponseCost } from './litellm-client'
 import { observeUsageStream, usageTap } from './usage-tap'
-import { WorkerRefusal } from '../../packages/daemon/src/subscription-worker-client'
+import { WorkerRefusal } from '../subscription-worker-client'
 
 /** The same input-size boundary the hosted model applies to one call. */
 const MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -266,5 +266,16 @@ export async function resolveGatewayUpstream(grant: GatewayGrant, protocol: Gate
     const tier = daybreakTierFor(opened.key.daybreak, grant.model)
     daybreakAllowed = tier !== undefined && cyberAccessProgram(tier) === grant.cyberAccessProgram
   }
-  return { upstream: { ...litellm, credential: { key: opened.apiKey, ...route } }, features: opened.features, daybreakAllowed }
+  return {
+    upstream: {
+      ...litellm,
+      credential: {
+        key: opened.apiKey,
+        ...route,
+        ...(opened.customHeaders ? { customHeaders: opened.customHeaders } : {}),
+      },
+    },
+    features: opened.features,
+    daybreakAllowed,
+  }
 }

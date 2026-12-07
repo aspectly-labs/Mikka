@@ -61,21 +61,21 @@ export function extractActionErrorCodes(source) {
 }
 
 /**
- * A bot never owns or runs a thread: an Agent runs it and the bot only
- * dispatches it (Alex, 2026-11-02). Copy says 「<Bot> 派出的线程」,
- * never 「<Bot> 的线程」 or 「所属 Bot」, nor "a bot's threads"; and an
- * Agent never dispatches, so 「{agent} 派出」 fails too.
+ * A Bot owns and manages its threads (2026-12-06-1325-product-architecture-subtraction.md),
+ * so management-ownership copy such as 「所属 Bot」 / 「<Bot> 的线程」 / "bot's threads"
+ * is permitted. Coding execution is still performed by an Agent (Claude Code, Codex, Cursor),
+ * never dispatched by one, so 「{agent} 派出」 / "dispatched by {agent}" remains forbidden.
  */
 const THREAD_OWNER = {
-  'zh-CN': [/所属\s*Bot/i, /(?:Bot|Coordinator|\{(?:agent|bot|botName)\})\s*的线程/i, /它们的线程/, /\{agent\}\s*派出/],
-  en: [/\bbots?(?:['’]s?)?\s+threads?\b/i, /\{(?:agent|bot|botName)\}(?:['’]s)?\s+threads?\b/, /\bbots?\b[^.]*\btheir threads\b/i, /\{agent\}\s+dispatched|dispatched by \{agent\}/i],
+  'zh-CN': [/\{agent\}\s*派出/],
+  en: [/\{agent\}\s+dispatched|dispatched by \{agent\}/i],
 }
 
 export function findThreadOwnership(messages) {
   const problems = []
   for (const [locale, patterns] of Object.entries(THREAD_OWNER)) {
     for (const [key, value] of flattenMessages(messages[locale] ?? {})) {
-      if (typeof value === 'string' && patterns.some(pattern => pattern.test(value))) problems.push(`${locale}: "${key}" says a bot owns a thread ("${value}"); say 「<Bot> 派出的线程」 / "threads a bot dispatched"`)
+      if (typeof value === 'string' && patterns.some(pattern => pattern.test(value))) problems.push(`${locale}: "${key}" says an Agent dispatched a thread ("${value}"); a Bot dispatches/manages threads and an Agent executes them`)
     }
   }
   return problems
@@ -93,6 +93,20 @@ export function findBannedThreadWords(messages) {
     if (typeof value !== 'string') continue
     if (/执行线程|运行链/.test(value)) problems.push(`zh-CN: "${key}" says 执行线程 or 运行链 ("${value}"); a thread is 线程`)
     if (/对话(?!框)/.test(value)) problems.push(`zh-CN: "${key}" says 对话 ("${value}"); a thread or chat is 线程 (对话框 only for a dialog box)`)
+  }
+  return problems
+}
+
+/**
+ * Tier-1 glossary bans (docs/design/glossary.md): tenant workspace is 「工作区」 (never 「工作空间」),
+ * and pull request is 「PR」 outside search `*.keywords`.
+ */
+export function findBannedGlossaryWords(messages) {
+  const problems = []
+  for (const [key, value] of flattenMessages(messages['zh-CN'] ?? {})) {
+    if (typeof value !== 'string') continue
+    if (/工作空间/.test(value)) problems.push(`zh-CN: "${key}" says 工作空间 ("${value}"); use 工作区`)
+    if (!key.endsWith('.keywords') && /拉取请求/.test(value)) problems.push(`zh-CN: "${key}" says 拉取请求 ("${value}"); use PR`)
   }
   return problems
 }
@@ -414,6 +428,7 @@ export function checkRepository() {
   problems.push(...compareMessages(messages))
   problems.push(...findThreadOwnership(messages))
   problems.push(...findBannedThreadWords(messages))
+  problems.push(...findBannedGlossaryWords(messages))
   const businessBaselineFile = path.join(ROOT, I18N_BUSINESS_LITERALS_BASELINE_PATH)
   problems.push(...findBusinessLiteralsInMessages(messages, fs.existsSync(businessBaselineFile) ? { baselinePath: businessBaselineFile } : {}))
   const codeFile = path.join(ROOT, 'lib/action-result.ts')

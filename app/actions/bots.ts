@@ -23,7 +23,7 @@ export interface BotView {
   shape: string
   /** The person's Coordinator (coordinator_bots): the left column draws it as the Coordinator, pinned on top. */
   coordinator?: boolean
-  /** The Environment it works in; its row menu's Move to marks it. */
+  /** The Environment a standard Bot is bound to (1:1); always null for the Coordinator (ADR 2026-12-06-1325). */
   environmentId?: string | null
   /** Who can find it; its row menu's Share marks it. */
   visibility?: 'shared' | 'private'
@@ -71,8 +71,8 @@ export async function createBot(input: CreateBotInput, workspaceId?: string): Pr
 }
 
 /**
- * Rename a bot or change its shape and colour, from the right panel. Same rules
- * as createBot. The Coordinator keeps its name and look (the left column draws it).
+ * Update an owned Bot in the current workspace. Name and appearance use the
+ * same validation for default and user-created Bots.
  */
 export async function updateBot(input: UpdateBotInput, workspaceId?: string): Promise<ActionResult<BotView>> {
   return workspaceAction(async () => updateOwnedBot(await getOwner(workspaceId), input))

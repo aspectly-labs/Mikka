@@ -423,7 +423,7 @@ export class BundledAuth {
       }, false)
       if (!response.ok || generation !== this.generation) throw new Error('Sign-in registration failed / 登录登记失败')
       const base = remoteBase(this.target)
-      const route = `${base.pathname.replace(/\/$/, '')}${value.locale === 'en' ? '/en' : ''}/${value.mode === 'sign-up' ? 'sign-up' : 'sign-in'}`
+      const route = `${base.pathname.replace(/\/$/, '')}/${value.mode === 'sign-up' ? 'sign-up' : 'sign-in'}`
       const url = new URL(route, base.origin)
       url.search = new URLSearchParams({ desktop: '1', desktop_state: state, desktop_next: next, desktop_callback: listener.callback }).toString()
       if (value.provider) url.searchParams.set('continue', value.provider)

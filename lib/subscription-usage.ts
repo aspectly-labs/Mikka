@@ -1,6 +1,5 @@
 import type { QuotaWindow } from '@mikka/protocol'
-import { codexPlanLabel, decodeCodexUsage } from '../packages/daemon/src/quota/codex'
-import { decodeClaudeUsage } from '../packages/daemon/src/quota/claude'
+import { codexPlanLabel, decodeClaudeUsage, decodeCodexUsage } from '@mikka/protocol/quota-decode'
 
 export interface UsageWindow { kind: 'five_hour' | 'weekly'; remaining: number; resetsAt: string | null; model?: string }
 

@@ -2,6 +2,8 @@
 
 **Current architectural decision (Alex, 2026-11-13): GitHub Actions builds from public Mikka; Cloudflare deploys the verified artifacts.** The repository containing a source file is not necessarily the CI trigger repository, and the CI provider is not the source of truth. This page supersedes conflicting *instructions* in historical notes, but does not rewrite release evidence.
 
+**Native iOS is paused this phase.** GitHub Actions has its build and OTA workflows manually disabled. See the [pause decision](../design/decisions/2026-12-04-1748-archive-native-ios.md).
+
 ## One supported product architecture
 
 | Responsibility | Owner | Boundary |
@@ -70,7 +72,7 @@ both SQL and the code and runtime that check and execute it.
 | --- | --- | --- |
 | Web | Frontend, shared client/server contracts, public build settings and pinned official UI | Worker plus `web.tar.gz` containing `site/` and `proof/renderer-manifest.json` |
 | API | Node API, shared application code, runtime resources, World business adapter, and the frontend shell currently embedded by the API compiler | OCI image, ingress Worker and the generated `routes.json` |
-| Eve | Eve application and shared server code/resources; the standalone resource packager removes the former API/frontend compilation prerequisite | OCI image and runtime Worker |
+| Eve | Eve entry points, reachable shared modules, and declared tools and runtime resources | OCI image and runtime Worker |
 | Task | Daemon/protocol sources, pinned CLI harness, task runtime, sandbox Dockerfile and image qualification inputs | OCI image and machine Worker |
 | World | Cloudflare World source and its shared deployment/session-control contracts | Original World module archive format |
 | LiteLLM | Proxy image/configuration, Worker and its shared protocol-fields module | OCI image and runtime Worker |
@@ -81,16 +83,23 @@ LiteLLM protocol gate executes the application's gateway handler. That gate is
 separate from image content: every trusted candidate runs it, using the cached
 immutable image when the proxy inputs are unchanged. A change
 confined to `deploy/litellm` leaves the other five contexts unchanged. Task sends
-only its selected files to Docker; API, Eve and LiteLLM retain their narrow image
-contexts.
+only its selected files to Docker. Eve installs, compiles, and bundles from an
+isolated copy of its selected inputs. Non-code resources and explicitly declared
+packaging inputs are kept, along with shared modules imported from its entry
+points. An unrelated shared module can change without invalidating Eve's image.
+Web excludes the listed server-only attachment and Drive storage implementation files from its context.
+The release planner verifies their server-only import, which the browser bundler rejects if any renderer tries to include it.
 
-Before building, `service-plan` queries the Cloudflare OCI manifest endpoint for
-each container's context tag. Only HTTP 404 means an absent image. Reuse requires
-the original successful service job and its unexpired artifact; a tag without
-that proof is rebuilt and qualified. Authentication or digest failures stop the
-run. Service/cache artifacts are retained for 90 days; expiration never permits
-unproved reuse. New publication verifies the Registry manifest digest
-against Docker's published digest and records the local image ID for the private
+Before building, `service-plan` checks for a successful original service job
+and its unexpired artifact for each context. It reads the container manifest
+from Cloudflare by the image digest recorded in that receipt, so a later
+publication under the context tag cannot displace a verified image. If no
+verified image is available, the context tag is checked for build diagnostics
+and the service is rebuilt and qualified. Only HTTP 404 means an absent image.
+Authentication or digest failures stop the run. Service/cache artifacts are
+retained for 90 days, and expiration requires fresh qualification. New
+publication verifies the Registry manifest digest against Docker's published
+digest and records the local image ID for the private
 publisher's independent platform-image check. Release decisions use immutable
 digests, never a mutable tag.
 
@@ -367,7 +376,7 @@ One reviewed file, private `mikka-cloud`
 | Field | Meaning |
 | --- | --- |
 | `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
-| `mobileProduction` (`false` now) | `true`: `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote`. |
+| `mobileProduction` (`false` now) | `true`: when native work resumes, `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote` are available after resumption. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
@@ -487,7 +496,7 @@ every listed Desktop check runs. A product commit without that package script
 cannot be released. Desktop never starts by itself from a deployment dispatch
 (`gateway-observe`, `pipeline-promote`).
 
-Mobile (`mobile-next-update.yml` `promote`): see [Mobile OTA while paused](#mobile-ota-while-paused).
+The retained iOS publishing procedure is under [Mobile OTA while paused](#mobile-ota-while-paused).
 
 npm daemon (`publish-daemon.yml`): a main push publishes to the `next` dist-tag
 only. A promoter dispatch with `staged_run` publishes current main to `latest`
@@ -669,12 +678,12 @@ evidence linked in the `mikka-cloud` PR that flips the flag:
 
 ### Mobile OTA while paused
 
-`mobile-next-update.yml` (dispatch only) has three phases:
+**Resumption reference.** These are the three phases of `mobile-next-update.yml` once native work resumes.
 
 | Phase | Who | Needs | Publishes to |
 | --- | --- | --- | --- |
 | `stage` (default) | any repository writer | nothing from the policy | EAS branch `next-staging`, which neither the `next` nor the `production` channel may serve; uploads `mobile-ota-stage-<run>-<attempt>` |
-| `publish` | a promoter | `mobileProduction: true` | `next` users directly; refused now |
+| `publish` | a promoter | `mobileProduction: true` | `next` users directly |
 | `promote` | a promoter | a readable policy and a promoter's successful `stage` run | republishes that run's exact update group to `next` |
 
 `publish` and `promote` read the policy before any other secret, then re-read it
@@ -692,7 +701,7 @@ its stage run's own checks plus `eas update:view <group>`. The intended method i
 an EAS build profile (for example `next-staging`, `channel: next-staging`)
 installed through internal TestFlight.
 
-Before setting `mobileProduction` back to `true`, these must exist and pass:
+Before setting `mobileProduction` back to `true`, these items must pass:
 
 - an end-to-end mobile smoke test on the release build, run against the staged
   update before it reaches `next`;

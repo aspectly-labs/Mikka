@@ -15,6 +15,7 @@ import { teardownWorkspaceMachines } from '@/lib/cloud-computer/workspace-teardo
 import { parseWorkspaceIcon } from './icon'
 import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
 import { updateWorkspaceInput, type UpdateWorkspaceInput } from './general-input'
+import { isReservedWorkspaceSlug } from '@/lib/workspace-slug'
 import { ownerListChanged, workspaceListChanged, workspaceListScopesBeforeChange, workspaceListScopeChanged } from '../live/lists'
 import { markReviewSessionsRevoked, drainRevokedReviewSessions } from '../coding-workspace/review-sessions'
 
@@ -37,16 +38,18 @@ function profile(workspace: typeof workspaces.$inferSelect): WorkspaceGeneral {
 /** Subscription states that still bill the customer. */
 export const BILLING_LIVE_STATUSES = ['active', 'trialing', 'past_due', 'unpaid', 'incomplete'] as const
 
-/** Another workspace already uses or used this slug (old slugs keep redirecting). */
+/** Another workspace already uses or used this slug (old slugs keep redirecting), or it is a reserved system route. */
 async function slugBelongsElsewhere(tx: WorkspaceTransaction, slug: string, workspaceId: string) {
+  if (isReservedWorkspaceSlug(slug)) return true
   const [current] = await tx.select({ id: workspaces.id }).from(workspaces).where(and(eq(workspaces.slug, slug), ne(workspaces.id, workspaceId))).limit(1)
   if (current) return true
   const [redirect] = await tx.select({ id: workspaceSlugRedirects.workspaceId }).from(workspaceSlugRedirects).where(eq(workspaceSlugRedirects.slug, slug)).limit(1)
   return Boolean(redirect && redirect.id !== workspaceId)
 }
 
-/** Slugs reserved by a redirect cannot be taken by a new workspace either. */
+/** Slugs reserved by system routes or a redirect cannot be taken by a new workspace either. */
 export async function slugIsReserved(tx: WorkspaceTransaction, slug: string) {
+  if (isReservedWorkspaceSlug(slug)) return true
   const [redirect] = await tx.select({ id: workspaceSlugRedirects.workspaceId }).from(workspaceSlugRedirects).where(eq(workspaceSlugRedirects.slug, slug)).limit(1)
   return Boolean(redirect)
 }

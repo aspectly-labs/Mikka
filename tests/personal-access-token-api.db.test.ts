@@ -113,6 +113,7 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
     const switcher = await fetch(`${origin}/api/workspace/switcher`, { headers: { authorization: `Bearer ${token.token}`, cookie: 'other-browser-account' } })
     assert.equal(switcher.status, 200)
     const switched = await switcher.json()
+    assert.equal(switched.currentAccountId, owner)
     assert.deepEqual(switched.accounts.map((account: { id: string }) => account.id), [owner])
     assert.deepEqual(switched.accounts[0].choices.map((choice: { id: string }) => choice.id), [ws.id])
     assert.equal((await fetch(`${origin}/api/workspace?workspace=${other.id}`, { headers: { authorization: `Bearer ${token.token}` } })).status, 403)

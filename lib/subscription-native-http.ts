@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SubscriptionRefusal } from "@mikka/protocol/subscription";
-import { WorkerRefusal } from "../packages/daemon/src/subscription-worker-client";
+import { WorkerRefusal } from "./subscription-worker-client";
 import { isDeviceAuthorityError } from "./db/device-scope";
 import { ModelAdmissionError } from "./model-admission/contract";
 import type { SubscriptionService } from "./subscription-service";

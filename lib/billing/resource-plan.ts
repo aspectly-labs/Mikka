@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { Plan } from '@/lib/governance/policy'
 
 /** A price is approved for resource billing explicitly, never by its nickname. */
 export const RESOURCE_BILLING_VERSION = 'resource_v1' as const
@@ -51,4 +52,27 @@ export function subscriptionEntitlement(input: {
   return input.plan && paidUntil && paidUntil.getTime() > now
     ? { plan: input.plan, expiresAt: paidUntil }
     : { plan: 'free' as const, expiresAt: null }
+}
+
+const GB = 1_000_000_000
+export const LARGE_CHAT_ATTACHMENT_BYTES = 5 * 1024 * 1024
+export const STORAGE_WARNING_THRESHOLD = 0.85
+export const MAX_ATTACHMENT_RETENTION_DAYS = 36500
+
+export type StoragePolicy = {
+  storageLimitBytes: number
+  dailyUploadLimitBytes: number
+  largeAttachmentRetentionDays: number
+  canUpgrade: boolean
+  canManageRetention: boolean
+}
+
+const storagePlans: Record<Plan, StoragePolicy> = {
+  free: { storageLimitBytes: GB, dailyUploadLimitBytes: GB / 2, largeAttachmentRetentionDays: 30, canUpgrade: true, canManageRetention: false },
+  pro: { storageLimitBytes: 25 * GB, dailyUploadLimitBytes: 5 * GB, largeAttachmentRetentionDays: 180, canUpgrade: true, canManageRetention: false },
+  enterprise: { storageLimitBytes: 100 * GB, dailyUploadLimitBytes: 20 * GB, largeAttachmentRetentionDays: 365, canUpgrade: false, canManageRetention: true },
+}
+
+export function resolveStoragePolicy(plan: Plan, overrides?: Partial<Omit<StoragePolicy, 'canUpgrade' | 'canManageRetention'>>): StoragePolicy {
+  return { ...storagePlans[plan], ...overrides }
 }

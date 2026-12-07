@@ -3,6 +3,7 @@ import { AwsClient } from 'aws4fetch'
 import { isCloudEdition } from '@/lib/edition'
 import { deploymentStage } from '../deployment-stage.mjs'
 import { isProductionEnv } from '@/lib/env/public'
+import { isLoopbackHost } from '@/lib/env/hosts'
 import { envString, readEnv } from '@/lib/env/server'
 
 // Artifact files use an administrator-owned S3-compatible bucket (including R2).
@@ -41,6 +42,15 @@ export function artifactStorage(area: StorageArea = 'artifacts'): 'r2' | 'inline
   if (objectStorageConfig(area)) return 'r2'
   if (isCloudEdition() && stage === 'production') throw new Error('Object storage is not configured')
   return 'inline'
+}
+
+/** Native R2 URLs are public endpoints. A generic S3 endpoint can be private to the API. */
+export function canDirectUploadArtifactFromBrowser() {
+  const config = objectStorageConfig()
+  if (!config) return false
+  const url = new URL(config.endpoint)
+  return (url.protocol === 'https:' && url.hostname.endsWith('.r2.cloudflarestorage.com')) ||
+    (!isProductionEnv() && isLoopbackHost(url.hostname))
 }
 
 function objectUrl(config: ObjectStorageConfig, key: string): string {
@@ -154,11 +164,17 @@ export async function getArtifactObject(key: string): Promise<string> {
 }
 
 /** Stream an existing immutable object without buffering a recording in the server. */
-export async function getArtifactObjectStream(key: string, signal: AbortSignal, area: StorageArea = 'artifacts'): Promise<ReadableStream<Uint8Array>> {
+export async function getArtifactObjectStream(key: string, signal: AbortSignal, area: StorageArea = 'artifacts', etag?: string): Promise<ReadableStream<Uint8Array>> {
   const config = objectStorageConfig(area)
   if (!config) throw new Error('Object storage is not configured')
-  const response = await config.client.fetch(objectUrl(config, key), { signal, redirect: 'error' })
-  if (!response.ok || !response.body) throw new Error(`Object storage get failed: ${response.status}`)
+  const response = await config.client.fetch(objectUrl(config, key), {
+    signal, redirect: 'error', ...(etag ? { headers: { 'if-match': etag } } : {}),
+  })
+  if (!response.ok || !response.body) throw new ObjectStorageReadError(response.status)
+  if (etag && response.headers.get('etag') !== etag) {
+    await response.body.cancel()
+    throw new ObjectStorageReadError(412)
+  }
   return response.body
 }
 
@@ -173,6 +189,7 @@ export class ObjectStorageReadError extends Error {
 export interface ArtifactObjectHead {
   /** The stored byte length, or null when the provider reports none. */
   size: number | null
+  etag: string | null
 }
 
 /** An object's own metadata, without downloading it; null when the key holds nothing. */
@@ -184,7 +201,29 @@ export async function headArtifactObject(key: string): Promise<ArtifactObjectHea
   if (!response.ok) throw new ObjectStorageReadError(response.status)
   const length = response.headers.get('content-length')
   const size = length === null ? Number.NaN : Number(length)
-  return { size: Number.isSafeInteger(size) && size >= 0 ? size : null }
+  return { size: Number.isSafeInteger(size) && size >= 0 ? size : null, etag: response.headers.get('etag') }
+}
+
+/** Copy the exact object observed by HEAD, even if the upload capability is replayed. */
+export async function copyArtifactObject(sourceKey: string, destKey: string, contentType: string, etag: string, signal: AbortSignal): Promise<string> {
+  const config = objectStorageConfig()
+  if (!config) throw new Error('Object storage is not configured')
+  const source = [config.bucket, ...sourceKey.split('/')].map(encodeURIComponent).join('/')
+  const response = await writeObject(config, destKey, {
+    method: 'PUT', redirect: 'error', headers: {
+      'content-type': contentType,
+      'x-amz-copy-source': `/${source}`,
+      'x-amz-copy-source-if-match': etag,
+      'x-amz-metadata-directive': 'REPLACE',
+    },
+  }, signal)
+  if (!response.ok) throw new ObjectStorageReadError(response.status)
+  // S3-compatible stores can return HTTP 200 with an error in the result body.
+  const result = /<CopyObjectResult(?:\s[^>]*)?>([\s\S]*?)<\/CopyObjectResult>/.exec(await response.text())
+  const copiedEtag = result && /<ETag>([^<]+)<\/ETag>/.exec(result[1])?.[1]?.replaceAll('&quot;', '"')
+  if (!copiedEtag || !/^"[a-f0-9]+(?:-\d+)?"$/i.test(copiedEtag))
+    throw new Error('Object storage copy did not complete')
+  return copiedEtag
 }
 
 /**

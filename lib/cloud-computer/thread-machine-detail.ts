@@ -9,7 +9,7 @@ import { readComputerMetrics, connectComputer, computerGone } from '@/lib/comput
 import { E2BKeyError } from '@/lib/secrets/e2b'
 import { environmentSecretInjection, remoteRepositoryRef } from '@/lib/secrets/runtime'
 import { createSecretMasker } from '@/lib/secrets/mask'
-import { withTaskEnv } from '../../packages/daemon/src/task-env'
+import { withTaskEnv } from '@mikka/protocol/task-env'
 import { hostedSnapshot } from './sponsored-task'
 import type { Actor } from './subagents'
 import { runtimeEnv } from '@/lib/env/server'
@@ -127,7 +127,7 @@ export async function rerunThreadMachineSetup(pool: Pool, actor: Actor, runId: s
         { variables: environment.variables ?? {}, secretIds: environment.secretIds ?? [] }, runtimeEnv(), actor.userId)
       : injection
   } catch (error) { throw Object.assign(new ComputerError(409, 'Thread environment unavailable'), { cause: error }) }
-  // Same reserved-name guard the daemon's setup bootstrap applies to the claim's taskEnv.
+  // Same reserved-name execution guard the device runtime applies to the claim's taskEnv.
   const taskEnv = withTaskEnv({}, injection.env).env
   const mask = createSecretMasker(injection.secretNames.map(name => ({ name, value: injection.env[name] ?? '' })))
 

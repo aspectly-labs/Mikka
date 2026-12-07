@@ -1,5 +1,7 @@
 import { isInvitationPath } from './server-pages'
 import { isSettingsSectionParam } from './settings-sections'
+import { isSlackSettingsSection } from './slack/browser-return'
+import { extractWorkspaceSlug, isValidWorkspaceSlug } from './workspace-slug'
 
 export const COMPOSIO_AUTH_CALLBACK_PATH = '/api/integrations/composio/callback'
 
@@ -35,7 +37,9 @@ export function safeAuthReturn(value?: string) {
   }
   if (url.pathname === '/api/integrations/slack/connect') {
     const intent = url.searchParams.get('intent')
-    return hasOnlyQueryKeys(url, ['intent']) && intent && /^[A-Za-z0-9_-]{43}$/.test(intent) ? url.pathname + url.search : '/'
+    const settings = url.searchParams.get('settings')
+    return hasOnlyQueryKeys(url, ['intent', 'settings']) && intent && /^[A-Za-z0-9_-]{43}$/.test(intent) &&
+      (settings === null || isSlackSettingsSection(settings)) ? url.pathname + url.search : '/'
   }
   if (url.pathname === '/devices' && !url.search) return '/settings?section=devices'
   if (url.pathname === '/device') {
@@ -43,7 +47,9 @@ export function safeAuthReturn(value?: string) {
     return hasOnlyQueryKeys(url, ['user_code']) && (code === null || /^[A-Z0-9-]{4,32}$/.test(code))
       ? `${url.pathname}${url.search}` : '/'
   }
-  if (/^\/w\/[a-z0-9]([a-z0-9-]{1,62}[a-z0-9])$/.test(url.pathname) && !url.search) return url.pathname
+  const legacyWorkspace = /^\/w\/([a-z0-9]([a-z0-9-]{1,62}[a-z0-9]))$/.exec(url.pathname)
+  if (legacyWorkspace && isValidWorkspaceSlug(legacyWorkspace[1]) && !url.search) return `/${legacyWorkspace[1]}`
+  if (extractWorkspaceSlug(url.pathname) && !url.search) return url.pathname
   if (url.pathname === '/workspaces/new' && !url.search) return '/workspaces/new'
   if (url.pathname === COMPOSIO_AUTH_CALLBACK_PATH && !url.search) return COMPOSIO_AUTH_CALLBACK_PATH
 

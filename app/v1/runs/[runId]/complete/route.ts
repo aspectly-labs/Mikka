@@ -39,7 +39,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   const failureDetails = completionFailureDetails(parsed.data, runId)
   const { failureDetails: _suppliedFailure, ...body } = parsed.data
   const completion = maskDeep({ ...body, ...(failureDetails ? { failureDetails } : {}) }, await secretMaskerFor({ workspaceId: caller.scopeWorkspaceId, ownerId: caller.userId }))
-  try { result = await persistRunCompletion(caller.userId, runId, completion, caller.scopeDeviceId) }
+  try { result = await persistRunCompletion(caller.userId, runId, completion, caller.scopeDeviceId, caller) }
   catch (error) {
     if (error instanceof ImprovementError) return RouteResponse.json({ error: error.code }, { status: 409 })
     throw error

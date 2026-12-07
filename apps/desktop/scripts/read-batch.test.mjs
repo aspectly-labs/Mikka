@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { browserModule } from '../../frontend/scripts/test-module.mjs'
+import { browserModule } from '@mikka/frontend/scripts/test-module'
 
 async function fixture(callback) {
   const saved = new Map(['window', 'fetch'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]))
@@ -8,6 +8,7 @@ async function fixture(callback) {
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: window })
   const api = await browserModule(`
     export * from './apps/desktop/src/renderer/rpc.ts'
+    export { setClientLocale } from './apps/desktop/src/renderer/location.ts'
     export { getTransportState } from './apps/desktop/src/renderer/transport-state.ts'
     export { encode, decode } from './lib/desktop-rpc/wire.ts'
     export { waitForCacheHydration, PersistentReadCache } from './lib/swr/persistent-cache.ts'
@@ -92,6 +93,7 @@ test('single reads, excluded actions and Web keep their ordinary single-request 
 test('Native splits at sixteen items and captures each locale before the posted flush', () => fixture(async ({ api, window, requests }) => {
   const pending = Array.from({ length: 18 }, (_, index) => api.callAction('projects.listProjects', [index]))
   window.location = new URL('mikka://app/mikka/')
+  api.setClientLocale('zh-CN')
   pending.push(api.callAction('teams.listTeams', [18]), api.callAction('teams.listTeams', [19]))
   const results = await Promise.all(pending)
   assert.deepEqual(results.map(row => row.args[0]), Array.from({ length: 20 }, (_, index) => index))

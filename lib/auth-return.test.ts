@@ -21,7 +21,8 @@ test('allows supported local destinations with validated settings context', () =
   assert.equal(safeAuthReturn('/devices'), '/settings?section=devices')
   assert.equal(safeAuthReturn('/device'), '/device')
   assert.equal(safeAuthReturn('/device?user_code=ABCD-EFGH'), '/device?user_code=ABCD-EFGH')
-  assert.equal(safeAuthReturn('/w/design-team'), '/w/design-team')
+  assert.equal(safeAuthReturn('/design-team'), '/design-team')
+  assert.equal(safeAuthReturn('/w/design-team'), '/design-team')
   assert.equal(safeAuthReturn('/workspaces/new'), '/workspaces/new')
   assert.equal(safeAuthReturn('/api/integrations/composio/callback'), '/api/integrations/composio/callback')
 })
@@ -32,7 +33,11 @@ test('rejects external redirects, unsupported settings state, and malformed cont
   assert.equal(safeAuthReturn('/organization-invite/' + 'b'.repeat(64) + '?next=https://attacker.example'), '/')
   assert.equal(safeAuthReturn('/organization-invite/' + 'b'.repeat(64) + '/extra'), '/')
   assert.equal(safeAuthReturn('/w/design-team?next=https://attacker.example'), '/')
+  assert.equal(safeAuthReturn('/design-team?next=https://attacker.example'), '/')
   assert.equal(safeAuthReturn('/w/a'), '/')
+  assert.equal(safeAuthReturn('/api'), '/')
+  assert.equal(safeAuthReturn('/login'), '/')
+  assert.equal(safeAuthReturn('/en'), '/')
   assert.equal(safeAuthReturn('//attacker.example'), '/')
   assert.equal(safeAuthReturn('/device?user_code=ABCD-EFGH&next=https://attacker.example'), '/')
   assert.equal(safeAuthReturn('/device?user_code=ABCD&user_code=EFGH'), '/')
@@ -96,8 +101,19 @@ test('returns to an app page under 设置 › 连接, and only there', () => {
   assert.equal(safeAuthReturn('/settings?section=account&app=github'), '/')
 })
 
-test('Slack handoff accepts only the single opaque parameter at the same-origin start route', () => {
-  const token='a'.repeat(43),path='/api/integrations/slack/connect?intent='+token
-  assert.equal(safeAuthReturn(path),path)
-  for (const value of [path+'&next=https://example.invalid',path+'&intent='+token,path+'!',path.replace('slack','other')]) assert.equal(safeAuthReturn(value),'/')
+test('Slack handoff accepts an opaque intent and an optional allowlisted Settings destination', () => {
+  const token = 'a'.repeat(43)
+  const path = '/api/integrations/slack/connect?intent=' + token
+  for (const target of [path, path + '&settings=connections', path + '&settings=integrations']) {
+    assert.equal(safeAuthReturn(target), target)
+  }
+  for (const target of [
+    path + '&next=https://example.invalid',
+    path + '&settings=https://example.invalid',
+    path + '&settings=account',
+    path + '&settings=integrations&settings=connections',
+    path + '&intent=' + token,
+    path + '!',
+    path.replace('slack', 'other'),
+  ]) assert.equal(safeAuthReturn(target), '/')
 })

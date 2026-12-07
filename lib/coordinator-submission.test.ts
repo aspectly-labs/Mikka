@@ -6,6 +6,8 @@ import type { PoolClient } from 'pg'
 import { bots, coordinatorEvents } from './db/schema'
 import type { TaskDestination } from './task-destination'
 import { personalSubmissionInput, recordPersonalSubmission, SubmissionConflictError } from './coordinator-submission'
+import { recordPersonalSubmission as recordWithValidator } from './coordinator/record-submission'
+import { withChatFiles } from '@mikka/protocol/chat-attachments'
 import { listReadDeadline, observeListRead, ownerListWorkspace } from './live/list-read'
 import { captureFixtureLiveEffects } from '../tests/support/live-runtime'
 import { observeCommitEffects } from './db/commit-effects'
@@ -76,6 +78,25 @@ test('personal input normalizes text and UUID and rejects question/authority fie
   assert.deepEqual(personalSubmissionInput.parse({ text: '  hello  ', submissionId: submissionId.toUpperCase() }), { text: 'hello', submissionId })
   for (const extra of [{ questionId: submissionId }, { userId: 'foreign' }, { botId: submissionId }, { action: 'approve' }, {humanSessionId:'forged'}]) assert.equal(personalSubmissionInput.safeParse({ text: 'hello', submissionId, ...extra }).success, false)
   for (const body of [{ text: '' }, { text: 'x', submissionId: 'invalid' }, { text: 'x', submissionId: null }]) assert.equal(personalSubmissionInput.safeParse(body).success, false)
+})
+
+test('attachment validation precedes event writes and only runs when a message references a file', async () => {
+  const f = fixture()
+  const fileId = 'a4000000-0000-4000-8000-000000000002'
+  const text = withChatFiles('hello', [{ id: fileId, name: 'example.zip' }])
+  const rejected = new Error('notFound')
+  const options = { botId: COORDINATOR_BOT, submissionId }
+  const validate = mock.fn(async (botId: string, ids: readonly string[]) => {
+    assert.equal(botId, COORDINATOR_BOT)
+    assert.deepEqual(ids, [fileId])
+    assert.deepEqual(f.trace, [])
+    throw rejected
+  })
+  await assert.rejects(recordWithValidator(f.executor, 'owner', text, options, validate), { message: rejected.message })
+  assert.equal(f.rows.size, 0)
+  await recordWithValidator(f.executor, 'owner', 'hello', options, validate)
+  assert.equal(validate.mock.callCount(), 1)
+  assert.equal(f.rows.size, 1)
 })
 
 test('concurrent identical submissions use the existing unique target and one immutable event', async () => {
