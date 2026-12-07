@@ -11,7 +11,7 @@ import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import type { ApiSession } from '../api-auth'
 import { readIssueMetadata } from '../issue-metadata'
 import { tokenWorkspace } from '../tokens/principal'
-import { taskThreadRunPredicate } from '../task-thread-run'
+import { primaryTaskThreadRunPredicate } from '../task-thread-run'
 
 export type ReviewAuthorityCode = 'review_auth_required' | 'review_not_found' | 'not_owner_terminal'
   | 'review_scope_denied' | 'review_machine_gone' | 'review_binding_changed' | 'review_checkout_unavailable'
@@ -131,7 +131,7 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
   // Factory checkers and group chats never replace the person's checkout.
   // Filtering by owner or machine here would silently fall back after handoff.
   const { rows: [initial] } = await database.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
-    WHERE r."issueId"=$1 AND ${taskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
+    WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
   if (!initial) throw new ReviewAuthorityError('review_not_found')
   if (initial.userId !== session.user.id) throw new ReviewAuthorityError('not_owner_terminal')
   if (expected.runId && expected.runId !== initial.id) throw new ReviewAuthorityError('review_binding_changed')
@@ -165,13 +165,13 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
     await taskForActor(client, session, taskId)
     if ((await client.query('SELECT 1 FROM workspace_deletions WHERE id=$1', [workspaceId])).rowCount) throw denied()
     const { rows: [run] } = await client.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
-      WHERE r."issueId"=$1 AND ${taskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR SHARE OF r`, [taskId])
+      WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR SHARE OF r`, [taskId])
     if (!run || run.id !== initial.id) throw new ReviewAuthorityError('review_binding_changed')
     // A Factory bind can hold Run UPDATE while the SELECT above waits with an
     // earlier snapshot. Re-read classification after obtaining Run SHARE;
     // that lock now prevents another bind before our capability commits.
     const { rows: [currentThread] } = await client.query<{ id: string }>(`SELECT r.id FROM agent_runs r
-      WHERE r."issueId"=$1 AND ${taskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
+      WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
     if (currentThread?.id !== run.id) throw new ReviewAuthorityError('review_binding_changed')
     if (run.userId !== session.user.id) throw new ReviewAuthorityError('not_owner_terminal')
     if (!run.deviceId || !run.deviceRepoId || !run.deviceTokenId) throw new ReviewAuthorityError('review_machine_gone')
