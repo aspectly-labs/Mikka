@@ -5,6 +5,7 @@ import { readFileSync, existsSync, globSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import ts from 'typescript'
 import { inventory, readTree, REQUIRED_SUITES } from '../run-db-tests.mjs'
+import { DELEGATED_SUBSCRIPTS, discoverLibUnitFiles } from './run-lib-units.mjs'
 import defaultTasks from './tasks.json' with { type: 'json' }
 
 export const sourceId = file => `source:${file}`
@@ -90,6 +91,12 @@ export function buildGraph(root = process.cwd(), tasks = defaultTasks) {
     for (const token of command.split(/\s+/).map(t => t.replace(/^['"]|['"]$/g, ''))) {
       if (present.has(token)) result.add(token)
       else if (/[?*]/.test(token) && !token.startsWith('-')) for (const f of globSync(token, { cwd: root })) if (present.has(f)) result.add(f)
+    }
+    if (command.includes('scripts/ci/run-lib-units.mjs')) {
+      for (const f of discoverLibUnitFiles(root, scripts)) if (present.has(f)) result.add(f)
+      for (const sub of DELEGATED_SUBSCRIPTS) {
+        if (scripts[sub] && !seen.has(sub)) { seen.add(sub); for (const f of commandFiles(scripts[sub], seen)) result.add(f) }
+      }
     }
     // A workspace command can test generated files or use its own cwd/globs.
     for (const pkg of packages) if (command.includes(`--filter ${pkg.name} `)) for (const f of files) if (f.startsWith(`${pkg.root}/`)) result.add(f)
