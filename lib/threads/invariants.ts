@@ -28,14 +28,14 @@ export class ThreadInvariantError extends Error {
   }
 }
 
-interface BotBindingTarget {
+export interface BotBindingTarget {
   id: string
   workspaceId: string
   environmentId: string | null
   isCoordinator: boolean
 }
 
-interface ThreadInvariantSubject {
+export interface ThreadInvariantSubject {
   workspaceId: string
   kind: ThreadKind
   botId: string | null
