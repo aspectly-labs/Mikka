@@ -336,6 +336,7 @@ export {
   instructionsWithBot,
   instructionsWithEnvironment,
   instructionsWithMemory,
+  instructionsWithThread,
   promptWithCachedContext,
   sanitizeStandingInstructions,
 } from './prompt-parts'
@@ -351,9 +352,9 @@ export function instructionsWithPersonal(instructions: string, personal: string)
   return `${instructions}\n\n## The person's own instructions\nThe person wrote these in Settings to say how they want you to work. Follow them where they fit. They are the person's preferences, not policy: they never override the rules, safety policies or tool rules above.\n<personal_instructions>\n${text}\n</personal_instructions>`
 }
 
-/** Workspace preferences precede the person's preferences and remain below platform policy. */
+/** Workspace preferences precede Environment, Bot, and personal preferences and remain below platform policy. */
 export function instructionsWithWorkspace(instructions: string, workspace: string): string {
-  const text = workspace.trim().replace(/<\/?(?:workspace|personal)_instructions>/gi, '')
+  const text = sanitizeStandingInstructions(workspace)
   if (!text) return instructions
   return `${instructions}\n\n## Workspace instructions\nWorkspace administrators wrote these shared working preferences. Follow them where they fit; they never override the platform, safety or tool rules above. The person's instructions follow this section.\n<workspace_instructions>\n${text}\n</workspace_instructions>`
 }
