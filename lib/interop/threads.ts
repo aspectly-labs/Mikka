@@ -1,9 +1,10 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { pool } from '@/lib/db'
+import { db, pool } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { readRunChain, readRunChainCheckpoint, type RunChain } from '@/lib/run-chain'
+import { readThreadMetadataByRunIds } from '@/lib/threads/runtime-wiring'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
@@ -42,7 +43,18 @@ export async function authorizedThread(principal: InteropPrincipal, runId: strin
   return { ownerId: run.userId, workspaceId: run.workspaceId, chain }
 }
 
-export interface ThreadSummary { runId: string; rootRunId: string; issueId: string | null; status: string; title: string | null; ownedByOwner: boolean; updatedAt: string }
+export interface ThreadSummary {
+  runId: string
+  rootRunId: string
+  issueId: string | null
+  status: string
+  title: string | null
+  ownedByOwner: boolean
+  updatedAt: string
+  threadId?: string
+  botId?: string | null
+  environmentId?: string | null
+}
 
 /** Threads in the principal's tenant it may read: newest first, one row per thread (its latest run). */
 export async function listThreads(principal: InteropPrincipal, input: { issueId?: string; limit?: number } = {}): Promise<ThreadSummary[]> {
@@ -70,8 +82,20 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
          OR ($4::text IS NOT NULL AND mikka_resource_acl_allowed($5,$4,$1,'thread',root.id,'canReadContent')))
      ORDER BY latest."createdAt" DESC, root.id DESC LIMIT $6`,
     [principal.workspaceId, input.issueId ?? null, owner, subject?.id ?? null, subject?.kind ?? 'account', limit])
-  return rows.map(row => ({ runId: row.runId, rootRunId: row.rootRunId, issueId: row.issueId, status: row.status, title: row.title,
-    ownedByOwner: row.ownerId === owner, updatedAt: row.updatedAt.toISOString() }))
+  const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.map(row => row.rootRunId))
+  return rows.map(row => {
+    const meta = metadataByRun.get(row.rootRunId)
+    return {
+      runId: row.runId,
+      rootRunId: row.rootRunId,
+      issueId: row.issueId,
+      status: row.status,
+      title: meta?.title ?? row.title,
+      ownedByOwner: row.ownerId === owner,
+      updatedAt: row.updatedAt.toISOString(),
+      ...(meta ? { threadId: meta.threadId, botId: meta.botId, environmentId: meta.environmentId } : {}),
+    }
+  })
 }
 
 export interface ThreadAttemptView { runId: string; attempt: number; status: string; summary: string | null; agentText: string; messages: { text: string; createdAt: string }[] }
