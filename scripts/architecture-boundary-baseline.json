@@ -4,22 +4,6 @@
   "remediationIssue": "https://github.com/aspectly-labs/Mikka/issues/3484#issuecomment-7443656967",
   "relativePackageBoundary": [
     {
-      "file": "apps/api/runtime/dev-mcp.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/run-mailbox",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/api/runtime/request-trace.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../../packages/daemon/src/agents/mikka-mcp-backend.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "apps/api/runtime/served-version.mjs",
       "importer": "<root>",
       "target": "cloudflare/web",
@@ -120,14 +104,6 @@
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
       "spec": "../../../cloudflare/api/ingress/config.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/desktop/src/main/app-settings.test.ts",
-      "importer": "apps/desktop",
-      "target": "packages/daemon",
-      "spec": "../../../../packages/daemon/src/rpc/server",
       "access": "relative",
       "count": 1
     },
@@ -260,14 +236,6 @@
       "count": 1
     },
     {
-      "file": "lib/captures/video-evidence.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/capture-video.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/cloud-computer/e2b-task-workspace-archive.ts",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -300,50 +268,10 @@
       "count": 1
     },
     {
-      "file": "lib/computer/bootstrap-broker.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cloud-bootstrap-broker.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/computer/bootstrap-broker.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cloud-bootstrap-broker.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/computer/desktop-github.test.ts",
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/credential-globs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/computer/e2b-provider.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/capture-video.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/computer/registration-command.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cloud-registration",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/computer/store.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/computer/broker.mjs",
       "access": "relative",
       "count": 1
     },
@@ -388,50 +316,10 @@
       "count": 1
     },
     {
-      "file": "lib/github/run-token-exchange.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/github-credentials.mjs",
-      "access": "relative",
-      "count": 2
-    },
-    {
-      "file": "lib/plugins/connection-settings.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/mcp-check",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/self-improvement/assignments.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/runs/supervisor",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/web-connection/client.test.ts",
       "importer": "<root>",
       "target": "apps/desktop",
       "spec": "../../apps/desktop/src/renderer/rpc",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/cloud-startup.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/permissions.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/factory-visual-evidence.test.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/capture-video.mjs",
       "access": "relative",
       "count": 1
     },
@@ -476,26 +364,10 @@
       "count": 1
     },
     {
-      "file": "scripts/acceptance/self-hosted-production-probes.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/device-gateway.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/dev-local/cron.mjs",
       "importer": "<root>",
       "target": "cloudflare/suggestions-cron",
       "spec": "../../cloudflare/suggestions-cron/src/schedule.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/e2b/cloud-local-acceptance.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/local-git-origin.ts",
       "access": "relative",
       "count": 1
     },
@@ -516,26 +388,10 @@
       "count": 1
     },
     {
-      "file": "scripts/e2b/store-live.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/computer/broker.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/engineering-sandbox.mjs",
       "importer": "<root>",
       "target": "cloudflare/engineering-sandbox",
       "spec": "../cloudflare/engineering-sandbox/jobs.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/ops/native-generation-projection-bench.mjs",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/codex-generation-telemetry.ts",
       "access": "relative",
       "count": 1
     },
@@ -596,14 +452,6 @@
       "count": 1
     },
     {
-      "file": "tests/daemon-outbox-sharding.db.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../packages/daemon/src/outbox",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/desktop-native-resources.db.test.mjs",
       "importer": "<root>",
       "target": "apps/desktop",
@@ -644,38 +492,6 @@
       "count": 1
     },
     {
-      "file": "tests/mvp/start-trace-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/agents/local-git-origin",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/start-trace-daemon.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/tracing",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/subscription.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/harness-install",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/mvp/subscription.test.ts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/subscription-preflight",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/mvp/trace-codex.mjs",
       "importer": "<root>",
       "target": "packages/daemon",
@@ -704,14 +520,6 @@
       "importer": "<root>",
       "target": "packages/daemon",
       "spec": "../../packages/daemon/src/task-workspace-archive.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/support/portable-compute-register.mts",
-      "importer": "<root>",
-      "target": "packages/daemon",
-      "spec": "../../packages/daemon/src/cloud-bootstrap",
       "access": "relative",
       "count": 1
     }

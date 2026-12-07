@@ -53,19 +53,30 @@ export function requestSlis(lines, now = Date.now(), {
 const MAX_WAKE_ATTEMPTS = 8
 
 // Closed diagnostics only: driver messages, SQL, parameters and identifiers stay private.
-const PROBE_ERROR_CODES = new Set(['42703', '42501', '57014', 'ECONNREFUSED'])
-function recordProbeFailure(error, stage) {
+const PROBE_ERROR_CODES = new Set(['42703', '42P01', '42501', '55P03', '57014', 'ECONNREFUSED', 'opsMonitorStateConflict'])
+const PROBE_STAGES = new Set(['connect', 'begin', 'configure', 'query', 'commit', 'read_state', 'persist'])
+export function recordProbeFailure(error, stage) {
+  const safeStage = PROBE_STAGES.has(stage) ? stage : 'unknown'
   let code = 'unknown'
   try {
     const value = error?.code
     if (PROBE_ERROR_CODES.has(value)) code = value
+    else if (value === undefined) {
+      let current = error?.cause
+      for (let depth = 0; depth < 3 && current != null; depth++) {
+        const causeCode = current?.code
+        if (PROBE_ERROR_CODES.has(causeCode)) { code = causeCode; break }
+        if (causeCode !== undefined) break
+        current = current?.cause
+      }
+    }
   } catch { /* untrusted error shape */ }
   try {
     const span = trace.getActiveSpan()
-    span?.setAttributes({ 'mikka.ops.database_stage': stage, 'mikka.ops.database_code': code })
+    span?.setAttributes({ 'mikka.ops.database_stage': safeStage, 'mikka.ops.database_code': code })
     span?.setStatus({ code: SpanStatusCode.ERROR })
   } catch { /* telemetry cannot change probe failure or cleanup */ }
-  try { console.error('[ops] database probe failed', { stage, code }) } catch { /* preserve the probe outcome */ }
+  try { console.error('[ops] database probe failed', { stage: safeStage, code }) } catch { /* preserve the probe outcome */ }
 }
 
 /** Read-only aggregate queries; bodies, provider errors, owner IDs and secret references never leave the database. */

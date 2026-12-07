@@ -132,10 +132,11 @@ test('Stripe entitlement delivery isolates a full failing foreign backlog', { sk
 
   await t.test('the existing bounded sweep recovers foreign receipts once their workspace is healthy', async () => {
     for (let attempt = 0; attempt < 3 && await foreignPending(); attempt++) {
-      try { await drainBillingEntitlements() }
+      try { await (await import('../lib/due-timer')).dueJobs['billing-entitlements'].run() }
       catch (error) { assert.match(String(error), /billing_entitlement_delivery_backlog/) }
     }
     assert.equal(await foreignPending(), 0)
+    assert.equal(await (await import('../lib/due-timer')).dueJobs['billing-entitlements'].next(), null, 'an acknowledged outbox lets the timer sleep')
     assert.deepEqual((await pool.query('SELECT "billingPlan","billingRevision"::int AS revision FROM mikka_workspace_entitlements WHERE "workspaceId"=$1', [foreign.id])).rows[0], { billingPlan: 'pro', revision: 100 })
   })
 

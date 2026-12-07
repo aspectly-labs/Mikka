@@ -6,8 +6,8 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { availableParallelism, tmpdir } from 'node:os'
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { join, posix, resolve } from 'node:path'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, posix, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isE2eTarget, E2E_DB_RULE } from '../tests/helpers/e2e-target.mjs'
@@ -100,6 +100,7 @@ export const REQUIRED_SUITES = [
   { marker:'lib/execution-model-options.ts',file:'lib/execution-model-options.db.test.ts',script:'test:execution-settings-db' },
   { marker: 'lib/rule-dispatch.ts', file: 'tests/run-machine-fallback.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/thread-dispatch.ts', file: 'tests/one-thread-per-task.db.test.ts', script: 'test:bot-threads-db' },
+  { marker: 'lib/threads/store.ts', file: 'tests/thread-first-schema.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/factory/questions/queue-local-continuation.ts', file: 'tests/factory-local-question.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/coordinator/coordinator-bot.ts', file: 'tests/coordinator-bot.db.test.ts', script: 'test:bot-threads-db' },
   { marker: 'lib/run-credential-source.ts', file: 'tests/api-key-runs.db.test.ts', script: 'test:bot-threads-db' },
@@ -195,6 +196,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/run-bot-name.ts', file: 'tests/run-agent-names.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/run-outcome-judge.ts', file: 'tests/run-outcomes.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/service.ts', file: 'tests/billing.db.test.ts', script: 'test:workspace-admin-db' },
+  { marker: 'app/api/billing/stripe/route.ts', file: 'tests/billing-dual-db.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/entitlement-outbox.ts', file: 'tests/billing-entitlement-outbox.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/seat-sync.ts', file: 'lib/billing/seat-sync.db.test.ts', script: 'test:workspace-admin-db' },
   { marker: 'lib/billing/management.ts', file: 'tests/billing-management.db.test.ts', script: 'test:workspace-admin-db' },
@@ -390,13 +392,97 @@ export function readTree(root = '.') {
   return files
 }
 
-export function shardScripts(scripts, shard) {
+// Measured durations (seconds) from main CI run 47688429043 for balanced LPT sharding
+// and heaviest-first local worker scheduling. Unlisted suites fall back to file count.
+export const DB_SUITE_WEIGHTS = {
+  'test:coding-workspace-review-db': 154,
+  'test:coding-workspace-db': 150,
+  'test:coding-workspace-diff-db': 150,
+  'test:bot-threads-db': 319,
+  'test:factory-routing-db': 239,
+  'test:factory-checks-db': 207,
+  'test:factory': 183,
+  'test:workspace-admin-db': 179,
+  'test:live-db': 163,
+  'test:activity-actor-db': 157,
+  'test:bot-chats-db': 151,
+  'test:approved-writes-db': 120,
+  'test:device-revocation-db': 110,
+  'test:visibility-db': 106,
+  'test:cloud-backend-db': 105,
+  'test:run-publication-db': 102,
+  'test:settings-prefs-db': 100,
+  'test:factory-activity-http-db': 93,
+  'test:account-db': 91,
+  'test:project-resources-db': 79,
+  'test:eve-db': 74,
+  'test:group-turns': 70,
+  'test:user-facts-db': 66,
+  'test:audit-db': 66,
+  'test:coordinator-issue-create-db': 61,
+  'test:abuse-db': 50,
+  'test:desktop-auth': 49,
+  'test:run-recovery-db': 48,
+  'test:scope-detachment-db': 46,
+  'test:self-improvement-db': 43,
+  'test:enterprise-db': 41,
+  'test:factory-monitor-db': 38,
+  'test:schedules-db': 37,
+  'test:interop-db': 37,
+  'test:self-improvement-unit': 36,
+  'test:factory-activity-db': 36,
+  'test:execution-settings-db': 35,
+  'test:captures-db': 35,
+  'test:device-enrollment-db': 34,
+  'test:drive-db': 31,
+  'test:agent-tool-approval-db': 31,
+  'test:issue-search-db': 30,
+  'test:factory-approval-db': 30,
+  'test:secrets-db': 30,
+  'test:project-decisions-db': 28,
+  'test:plugins-db': 28,
+  'test:github-connections-db': 28,
+  'test:personal-mailbox-default-off-db': 27,
+  'test:conversation-reads': 27,
+  'test:stop-before-turn-db': 27,
+  'test:suggestion-artifact-db': 26,
+  'test:skill-semantic-db': 25,
+  'test:web-auth-db': 24,
+  'test:worker-authorization-db': 24,
+  'test:domain-lifecycle-db': 24,
+  'test:relation-cycle': 23,
+  'test:factory-all-dispatch-db': 23,
+  'test:computer-db': 22,
+  'test:pat-api-db': 22,
+}
+
+export function shardScripts(scripts, shard, weights) {
   if (shard === undefined) return scripts
   const parts = typeof shard === 'string' && /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard)
   if (!parts || parts[0] !== shard) throw new Error('DB_TEST_SHARD must be i/n with 1 <= i <= n')
   const [index, count] = parts.slice(1).map(Number)
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index > count) throw new Error('DB_TEST_SHARD must be i/n with 1 <= i <= n')
-  const selected = [...scripts].sort().filter((_, position) => position % count === index - 1)
+  const sorted = [...scripts].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  let selected
+  if (!weights) {
+    selected = sorted.filter((_, position) => position % count === index - 1)
+  } else {
+    const weightOf = script => {
+      const value = typeof weights === 'function' ? weights(script) : weights[script]
+      return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 1
+    }
+    const ordered = [...sorted].sort((a, b) => weightOf(b) - weightOf(a) || (a < b ? -1 : a > b ? 1 : 0))
+    const buckets = Array.from({ length: count }, () => ({ load: 0, items: [] }))
+    for (const script of ordered) {
+      let target = buckets[0]
+      for (let i = 1; i < buckets.length; i++) {
+        if (buckets[i].load < target.load) target = buckets[i]
+      }
+      target.items.push(script)
+      target.load += weightOf(script)
+    }
+    selected = buckets[index - 1].items.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  }
   if (!selected.length) throw new Error(`DB_TEST_SHARD ${shard} selects no database suites`)
   return selected
 }
@@ -673,7 +759,8 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
     const scripts = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts ?? {}
     const plan = inventory(readTree(root), scripts, (env.DB_TEST_EXPECTED ?? '').split(',').filter(Boolean))
     console.log(`Required DB inventory: ${JSON.stringify(plan)}`)
-    const selected = shardScripts(selectScripts(plan.scripts, env.DB_TEST_SELECTED), env.DB_TEST_SHARD)
+    const weightOf = script => DB_SUITE_WEIGHTS[script] ?? Math.max(1, suiteWeight(scripts[script]))
+    const selected = shardScripts(selectScripts(plan.scripts, env.DB_TEST_SELECTED), env.DB_TEST_SHARD, weightOf)
     console.log(`Required DB selection: ${JSON.stringify({ shard: env.DB_TEST_SHARD ?? 'all', total: plan.scripts.length, scripts: selected })}`)
     // Suites share destructive fixtures, so each runs on its own copy of the
     // bootstrapped database; the few bound to that database by name run on it,
@@ -686,7 +773,7 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
       let ready, failed
       const cloned = new Promise((resolvePromise, rejectPromise) => { ready = resolvePromise; failed = rejectPromise })
       cloned.catch(() => {})
-      return { script, weight: suiteWeight(scripts[script]), database: cloneDatabaseName(env.E2E_DATABASE_URL, plan.scripts.indexOf(script), script, runId), cloned, ready, failed }
+      return { script, weight: weightOf(script), database: cloneDatabaseName(env.E2E_DATABASE_URL, plan.scripts.indexOf(script), script, runId), cloned, ready, failed }
     }).sort(byWeight)
     const cloning = now()
     let cleanupClones
@@ -699,6 +786,8 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
     clones.catch(() => {})
     let failed = false
     const timings = []
+    const junitSuites = []
+    const junit = env.DB_TEST_JUNIT_FILE ? await import('./ci/mergify-junit.mjs') : null
     const execute = async ({ script, database }) => {
       const started = now()
       const [bin, args] = launch(script, scripts[script])
@@ -710,6 +799,29 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
       console.log('::endgroup::')
       const output = `${result.stdout}\n${result.stderr}`
       const error = checkSummary(script, result.status, parseSummary(output), { steps: result.steps ?? testSteps(scripts[script]).length, summaries: parseSummaries(output) })
+      if (junit) {
+        const parsed = junit.parseTapToSuite(result.stdout ?? '', { suiteName: script, classname: script })
+        if (parsed.tests > 0) {
+          junitSuites.push(parsed)
+        } else {
+          junitSuites.push({
+            name: script,
+            tests: 1,
+            failures: error ? 1 : 0,
+            errors: 0,
+            skipped: 0,
+            timeSeconds: seconds,
+            testcases: [{
+              name: script,
+              classname: script,
+              timeSeconds: seconds,
+              status: error ? 'failed' : 'passed',
+              skipReason: '',
+              failure: error ? { message: error, type: 'DbSuiteFailure', body: error } : null,
+            }],
+          })
+        }
+      }
       if (error) { console.error(`::error::${error}`); failed = true }
       else console.log(`${script}: OK`)
     }
@@ -728,6 +840,12 @@ export async function main({ root = '.', env = process.env, run = runScript, clo
     if (cleanupClones) {
       try { await cleanupClones() }
       catch (error) { console.error(`::error::safe clone cleanup failed: ${error.message}`); failed = true }
+    }
+    if (junit) {
+      const junitPath = resolve(root, env.DB_TEST_JUNIT_FILE)
+      mkdirSync(dirname(junitPath), { recursive: true })
+      const sortedSuites = [...junitSuites].sort((a, b) => a.name.localeCompare(b.name))
+      writeFileSync(junitPath, junit.renderJunitXml(sortedSuites, { name: `Database checks (${env.DB_TEST_SHARD ?? 'all'})` }), 'utf8')
     }
     console.log(`Required DB timings: ${JSON.stringify({ shard: env.DB_TEST_SHARD ?? 'all', concurrency: limit, cpus: availableParallelism(), suites: timings.sort((a, b) => b.seconds - a.seconds) })}`)
     return failed ? 1 : 0

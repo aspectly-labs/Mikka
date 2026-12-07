@@ -1,14 +1,17 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { databaseSignals, internalSink, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
+import { databaseSignals, internalSink, notifyAlerts, operationalAlertAssessment, recordProbeFailure } from '../../scripts/ops/monitor.mjs'
 
 type State = Record<string, { active?: boolean; lastSent?: number; lastFailed?: number; lastRecordedAt?: number; notifiedActive?: boolean; incidentId?: string; incidentStartedAt?: number; receiptIncidents?: string[]; recordedResolutions?: number[] }>
 type NotificationStatus = 'not_configured' | 'delivered' | 'failed'
 type StoredState = { rowId: string | null; state: State }
 
 async function readMonitorState(pool: Pool): Promise<StoredState> {
-  const client = await pool.connect()
+  let client
+  try { client = await pool.connect() } catch (error) {
+    throw new Error('opsMonitorStateReadFailed', { cause: error })
+  }
   try {
     await client.query('BEGIN')
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'")
@@ -18,7 +21,7 @@ async function readMonitorState(pool: Pool): Promise<StoredState> {
     return { rowId: row?.id ?? null, state: row?.state ?? {} }
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {})
-    throw error
+    throw new Error('opsMonitorStateReadFailed', { cause: error })
   } finally { client.release() }
 }
 
@@ -96,13 +99,16 @@ async function deliverAlerts(alerts: unknown[], previous: State, assessed: strin
 async function persistObservation(pool: Pool, input: {
   expectedRowId: string | null; id: string; now: Date; signals: Record<string, number>; alerts: unknown[]; transitions: unknown[]; state: State; notificationStatus: NotificationStatus
 }) {
-  const client = await pool.connect()
+  let client
+  try { client = await pool.connect() } catch (error) {
+    throw new Error('opsMonitorPersistFailed', { cause: error })
+  }
   try {
     await client.query('BEGIN')
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'")
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mikka-ops-monitor',0))")
     const latest = (await client.query('SELECT id,state->\'__providerEgressCollector\' AS collector FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0]
-    if ((latest?.id ?? null) !== input.expectedRowId) throw Error('opsMonitorStateConflict')
+    if ((latest?.id ?? null) !== input.expectedRowId) throw Object.assign(new Error('opsMonitorStateConflict'), { code: 'opsMonitorStateConflict' })
     const state = structuredClone(input.state)
     if (latest?.collector) state.__providerEgressCollector = latest.collector
     await client.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
@@ -110,7 +116,7 @@ async function persistObservation(pool: Pool, input: {
     await client.query('COMMIT')
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {})
-    throw error
+    throw new Error('opsMonitorPersistFailed', { cause: error })
   } finally { client.release() }
 }
 
@@ -125,7 +131,8 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
     requestLogCollection: 'runtime_log_collector_required' }
 
   let stored: StoredState
-  try { stored = await readMonitorState(pool) } catch {
+  try { stored = await readMonitorState(pool) } catch (error) {
+    recordProbeFailure(error, 'read_state')
     // Persistence/state belongs to the same fault domain as the monitored database.
     // Notify without claiming durable dedupe; the existing receiver suppresses only
     // exact repeated active notifications until a valid recovery or its retry window.
@@ -199,7 +206,8 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
   try {
     await persistObservation(pool, { expectedRowId: stored.rowId, id, now, signals, alerts, transitions, state: deliveryState, notificationStatus: delivered.notificationStatus })
     return { ...base, transitions, notificationStatus: delivered.notificationStatus, persisted: true }
-  } catch {
+  } catch (error) {
+    recordProbeFailure(error, 'persist')
     // The alert was already given the independent delivery chance above. Report the
     // persistence failure instead of swallowing it as a healthy collection.
     return { ...base, transitions, notificationStatus: delivered.notificationStatus, persisted: false }
