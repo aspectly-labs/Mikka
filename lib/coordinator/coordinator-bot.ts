@@ -4,6 +4,7 @@ import { ownerListChanged } from '@/lib/live/lists'
 import { botChatChanged } from '@/lib/live/chats'
 import { applyCliFold, applyExternalFold, foldCliRunPolicy, foldExternalWritePermissions } from '@/lib/operations/workspace-policy-fold'
 import { readEnv } from '@/lib/env/server'
+import { projectOwnerBotRow } from '@/lib/bot-projection'
 
 /**
  * The person's Coordinator is an ordinary bot (glossary), one per person per
@@ -130,12 +131,13 @@ export async function listOwnerBots(ownerId: string, workspaceId: string) {
   const [{ db }, { bots }, { and, asc, desc, eq, isNull, sql }] = await Promise.all([import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm')])
   const { botId } = await coordinatorBot(ownerId, workspaceId)
   const isCoordinator = sql<boolean>`${bots.id} = ${botId}`
-  // The row menu's Share and Move to show the current access and Environment (lib/bot-access.ts).
+  // The row menu's Share shows the current access; Coordinator always projects environmentId = null and private visibility.
   const visibility = sql<'shared' | 'private'>`coalesce((select p.visibility from resource_access_policies p where p.kind='bot' and p.id="bots"."id"),'private')`
-  return db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, coordinator: isCoordinator, environmentId: bots.environmentId, visibility }).from(bots)
+  const rows = await db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, coordinator: isCoordinator, environmentId: bots.environmentId, visibility }).from(bots)
     // An archived bot leaves the person's lists (lib/bot-lifecycle.ts); its chat stays reachable by address.
     .where(and(eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
     .orderBy(desc(isCoordinator), asc(bots.createdAt))
+  return rows.map(projectOwnerBotRow)
 }
 
 /** Whether this bot is the person's Coordinator (in any workspace). */
