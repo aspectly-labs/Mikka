@@ -19,7 +19,8 @@ test('Stage 3 anti-cascade-delete contract: agent_runs.issueId uses ON DELETE SE
   )
   assert.match(migration, /--\s*migrate:\s*reviewed-data\s+#4072\b/)
   assert.match(migration, /DROP CONSTRAINT IF EXISTS "agent_runs_issueId_fkey"/)
-  assert.match(migration, /FOREIGN KEY \("issueId"\) REFERENCES issues\(id\) ON DELETE SET NULL/)
+  assert.match(migration, /FOREIGN KEY \("issueId"\) REFERENCES issues\(id\) ON DELETE SET NULL NOT VALID;/)
+  assert.match(migration, /ALTER TABLE agent_runs VALIDATE CONSTRAINT "agent_runs_issueId_fkey";/)
 })
 
 test('Stage 3 production wiring: runtime-wiring connects store & invariants into interop and run-dispatch paths', async () => {
@@ -27,15 +28,12 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
     ensureDirectThreadHome,
     ensureWorkThreadForRun,
     readThreadMetadataByRunIds,
-    reparentAuthorizedWorkThread,
   } = await import('./runtime-wiring')
   const { ThreadInvariantError } = await import('./invariants')
 
   const wsId = '0f8fad5b-d9cb-469f-a165-70867728950e'
   const botId = '1f8fad5b-d9cb-469f-a165-70867728950e'
-  const bot2Id = '2f8fad5b-d9cb-469f-a165-70867728950e'
   const envId = '3f8fad5b-d9cb-469f-a165-70867728950e'
-  const env2Id = '4f8fad5b-d9cb-469f-a165-70867728950e'
   const threadId = '5f8fad5b-d9cb-469f-a165-70867728950e'
   const runId = '6f8fad5b-d9cb-469f-a165-70867728950e'
   const fakeDb = {} as Parameters<typeof ensureDirectThreadHome>[0]
@@ -92,21 +90,7 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
   assert.equal(createCalls, 1)
   assert.equal(attachCalls, 2)
 
-  // 4. reparentAuthorizedWorkThread enforces immutable environmentId and maps invariant errors with cause
-  await assert.rejects(
-    reparentAuthorizedWorkThread(
-      fakeDb,
-      { threadId, workspaceId: wsId, targetBotId: bot2Id, currentEnvironmentId: envId, expectedEnvironmentId: env2Id },
-      { reparentWorkThread: async () => { throw new Error('must not reach store on env mismatch') } },
-    ),
-    (error: unknown) =>
-      error instanceof InteropError &&
-      error.code === 'interop_invalid_request' &&
-      error.cause instanceof ThreadInvariantError &&
-      error.cause.code === 'thread_environment_immutable',
-  )
-
-  // 5. Store errors map fail-closed to InteropError while preserving cause
+  // 4. Store errors map fail-closed to InteropError while preserving cause
   await assert.rejects(
     ensureDirectThreadHome(
       fakeDb,
@@ -116,15 +100,18 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
     (error: unknown) => error instanceof InteropError && error.code === 'interop_not_found' && error.cause instanceof Error,
   )
   await assert.rejects(
-    reparentAuthorizedWorkThread(
+    ensureWorkThreadForRun(
       fakeDb,
-      { threadId, workspaceId: wsId, targetBotId: null },
-      { reparentWorkThread: async () => { throw new ThreadInvariantError('bot_home_not_reparentable') } },
+      { runId, workspaceId: wsId, threadId },
+      {
+        createThread: async () => { throw new Error('unused') },
+        attachRunToThread: async () => { throw new ThreadInvariantError('thread_environment_mismatch') },
+      },
     ),
     (error: unknown) => error instanceof InteropError && error.code === 'interop_invalid_request' && error.cause instanceof ThreadInvariantError,
   )
 
-  // 6. readThreadMetadataByRunIds short-circuits empty input and maps batched rows by runId
+  // 5. readThreadMetadataByRunIds short-circuits empty input and maps batched rows by runId
   let selectCalls = 0
   const fakeSelectDb = (rows: Array<Record<string, unknown>>) => ({
     select: () => {

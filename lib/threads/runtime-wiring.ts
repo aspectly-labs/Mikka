@@ -2,12 +2,11 @@ import 'server-only'
 import { and, eq, inArray } from 'drizzle-orm'
 import { agentRuns, threads } from '@/lib/db/schema'
 import { InteropError } from '@/lib/interop/errors'
-import { assertThreadEnvironmentUpdate, ThreadInvariantError, type ThreadKind } from './invariants'
+import { ThreadInvariantError, type ThreadKind } from './invariants'
 import {
   attachRunToThread,
   createThread,
   ensureBotHomeThread,
-  reparentWorkThread,
   type ThreadDb,
   type ThreadRecord,
 } from './store'
@@ -24,14 +23,12 @@ export interface ThreadRunMetadata {
 export interface ThreadStoreOps {
   createThread: typeof createThread
   ensureBotHomeThread: typeof ensureBotHomeThread
-  reparentWorkThread: typeof reparentWorkThread
   attachRunToThread: typeof attachRunToThread
 }
 
 const defaultStoreOps: ThreadStoreOps = {
   createThread,
   ensureBotHomeThread,
-  reparentWorkThread,
   attachRunToThread,
 }
 
@@ -123,36 +120,6 @@ export async function ensureWorkThreadForRun(
       threadId: targetThreadId,
     })
     return { threadId: targetThreadId, attached }
-  } catch (error) {
-    mapThreadStoreError(error)
-  }
-}
-
-/**
- * Production write path for reparenting a work Thread between same-Environment
- * Bots or detaching it to standalone (`targetBotId = null`). Enforces immutable
- * `environmentId` when callers provide `expectedEnvironmentId`.
- */
-export async function reparentAuthorizedWorkThread(
-  db: ThreadDb,
-  input: {
-    threadId: string
-    workspaceId: string
-    targetBotId: string | null
-    currentEnvironmentId?: string | null
-    expectedEnvironmentId?: string | null
-  },
-  ops: Pick<ThreadStoreOps, 'reparentWorkThread'> = defaultStoreOps,
-): Promise<ThreadRecord> {
-  try {
-    if (input.currentEnvironmentId !== undefined && input.expectedEnvironmentId !== undefined) {
-      assertThreadEnvironmentUpdate(input.currentEnvironmentId, input.expectedEnvironmentId)
-    }
-    return await ops.reparentWorkThread(db, {
-      threadId: input.threadId,
-      workspaceId: input.workspaceId,
-      targetBotId: input.targetBotId,
-    })
   } catch (error) {
     mapThreadStoreError(error)
   }

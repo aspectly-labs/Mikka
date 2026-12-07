@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { readRunChain, readRunChainCheckpoint, type RunChain } from '@/lib/run-chain'
-import { readThreadMetadataByRunIds, reparentAuthorizedWorkThread } from '@/lib/threads/runtime-wiring'
+import { readThreadMetadataByRunIds } from '@/lib/threads/runtime-wiring'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
@@ -211,31 +211,4 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
   }
   await pool.query(`UPDATE interop_thread_sends SET result=$5 WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4`, [...receipt, JSON.stringify(result)])
   return result
-}
-
-/**
- * Reparent a first-class work Thread to a same-Environment Bot or detach it to
- * standalone (`targetBotId: null`) after verifying steer authorization on the thread.
- */
-export async function reparentThread(
-  principal: InteropPrincipal,
-  input: { runId: string; targetBotId: string | null },
-): Promise<{ threadId: string; botId: string | null; environmentId: string | null }> {
-  const parsed = z.strictObject({
-    runId: z.uuid(),
-    targetBotId: z.uuid().nullable(),
-  }).safeParse(input)
-  if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
-  const { workspaceId, chain } = await authorizedThread(principal, parsed.data.runId, 'canSteer')
-  const metadataByRun = await readThreadMetadataByRunIds(db, workspaceId, [chain.rootRunId])
-  const meta = metadataByRun.get(chain.rootRunId)
-  if (!meta) throw new InteropError('interop_not_found')
-  const updated = await reparentAuthorizedWorkThread(db, {
-    threadId: meta.threadId,
-    workspaceId,
-    targetBotId: parsed.data.targetBotId,
-    currentEnvironmentId: meta.environmentId,
-    expectedEnvironmentId: meta.environmentId,
-  })
-  return { threadId: updated.id, botId: updated.botId, environmentId: updated.environmentId }
 }
