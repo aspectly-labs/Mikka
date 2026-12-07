@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { NATIVE_SUBSCRIPTION_ROUTES } from './subscriptions/registry-contract'
 import { withBasePath } from './base-path'
 import { executionIdentityLabelsSchema } from './execution-identity-label-view'
 import { profileGlyphSchema, storedProfileColor } from './factory/agent-profile-mark'
@@ -48,7 +49,7 @@ const loadedProfileSkill = z.object({
 const evidence = z.object({ run: z.object({
   id: z.uuid(), harness: z.string().max(200).nullable(), model: z.string().max(200).nullable(),
   credentialType: z.enum(['subscription', 'api_key', 'unknown']),
-  subscriptionRoute: z.enum(['claude_code_cli', 'codex_cli']).nullable().catch(null),
+  subscriptionRoute: z.enum(NATIVE_SUBSCRIPTION_ROUTES).nullable().catch(null),
   executionIdentity: identity.nullable(),
   labels: executionIdentityLabelsSchema.nullable().optional().catch(null),
   modelRouting: modelRoutingEvidenceSchema.nullable().optional().catch(null),
