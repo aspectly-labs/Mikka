@@ -44,12 +44,12 @@ export type HostedModelSubscriptionRoute = (typeof HOSTED_MODEL_SUBSCRIPTION_ROU
 
 export type SubscriptionUpstreamProvider = 'openai' | 'anthropic'
 export type SubscriptionConnectionProvider = 'codex' | 'claude'
-export type SubscriptionQuotaVendor = 'codex' | 'claude_code'
-export type SubscriptionExecutionKind = 'native' | 'model'
-export type SubscriptionTransportKind = 'cli_native' | 'cpa_plain' | 'siwc_oauth'
-export type SubscriptionNativeHarness = 'codex' | 'claude_code'
-export type SubscriptionIsolationBoundary = 'verified_runtime' | 'credential_broker'
-export type SubscriptionFlagBucket = 'native' | 'chat' | 'siwc'
+type SubscriptionQuotaVendor = 'codex' | 'claude_code'
+type SubscriptionExecutionKind = 'native' | 'model'
+type SubscriptionTransportKind = 'cli_native' | 'cpa_plain' | 'siwc_oauth'
+type SubscriptionNativeHarness = 'codex' | 'claude_code'
+type SubscriptionIsolationBoundary = 'verified_runtime' | 'credential_broker'
+type SubscriptionFlagBucket = 'native' | 'chat' | 'siwc'
 
 export interface SubscriptionRouteDescriptor {
   readonly route: SubscriptionRoute

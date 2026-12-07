@@ -41,14 +41,14 @@ export const FACTORY_SUBSYSTEMS = [
 ] as const
 export type FactorySubsystem = (typeof FACTORY_SUBSYSTEMS)[number]
 
-export type FactoryWorkKind =
+type FactoryWorkKind =
   | 'chat'
   | 'thread'
   | 'issue_triage'
   | 'engineering_delivery'
   | 'scheduled_check'
 
-export interface FactorySwitchSnapshot {
+interface FactorySwitchSnapshot {
   /** Whether `factoryRouting` deployment switch is enabled. */
   readonly factoryRouting: boolean
   /** Whether `factoryLifecycle` deployment switch is enabled. */
