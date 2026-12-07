@@ -47,21 +47,27 @@ export type TaskThreadRun = {
 
 type Query = Pick<PoolClient, 'query'>
 
-/** The newest run this person started on the task (a group chat's run is not a task thread). */
-export async function latestTaskRun(query: Query, userId: string, issueId: string): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`SELECT r.id,r.status,r."stopRequestedAt",r."agentId",r."deviceRepoId",r."botId",r."stopReason",r.error,
+const TASK_THREAD_RUN_SELECT = `SELECT r.id,r.status,r."stopRequestedAt",r."agentId",r."deviceRepoId",r."botId",r."stopReason",r.error,
       r.report->>'summary' AS summary,r."lastReply",d."remoteUrl",
       coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,${jsonbFlagIsTrueSql('r."agentDefinition"', 'readOnly')} AS "readOnly",
       (r."agentDefinition"->>'allowLocalRecovery')='true' AS "allowLocalRecovery",
       b."workspaceId" AS "cloudWorkspaceId",b."botId" AS "cloudBotId"
     FROM agent_runs r JOIN agents a ON a.id=r."agentId"
     LEFT JOIN device_repos d ON d.id=r."deviceRepoId"
-    LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
+    LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"`
+
+function mapTaskThreadRun(row: Record<string, unknown> | undefined): TaskThreadRun | null {
+  if (!row) return null
+  const { cloudWorkspaceId, cloudBotId, ...rest } = row
+  return { ...rest, cloud: cloudWorkspaceId && cloudBotId ? { workspaceId: cloudWorkspaceId, botId: cloudBotId } : null } as TaskThreadRun
+}
+
+/** The newest run this person started on the task (a group chat's run is not a task thread). */
+export async function latestTaskRun(query: Query, userId: string, issueId: string): Promise<TaskThreadRun | null> {
+  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
     WHERE r."userId"=$1 AND r."issueId"=$2 AND ${currentTaskThreadRunSql}
     ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [userId, issueId])
-  if (!run) return null
-  const { cloudWorkspaceId, cloudBotId, ...rest } = run
-  return { ...rest, cloud: cloudWorkspaceId && cloudBotId ? { workspaceId: cloudWorkspaceId, botId: cloudBotId } : null } as TaskThreadRun
+  return mapTaskThreadRun(run)
 }
 
 /**
@@ -97,6 +103,8 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
   expectedRunId?: string
   /** Explicit continuation of a finished side thread (kept separate from the primary task thread). */
   sideRunId?: string
+  /** Explicit continuation of a finished forked thread (kept separate from the primary task thread). */
+  forkRunId?: string
   /** A selected model applies only to a newly admitted run. */
   requireContinuation?: boolean
   /** The caller asked for a new thread; it is granted only when `explicit()` says the person asked for it. */
@@ -127,8 +135,10 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
       }
     }
     const previous = input.sideRunId
-      ? await readSideTaskRun(pool, userId, issueId, input.sideRunId)
-      : await latestTaskRun(pool, userId, issueId)
+      ? await readRelationTaskRun(pool, userId, issueId, input.sideRunId, 'side')
+      : input.forkRunId
+        ? await readRelationTaskRun(pool, userId, issueId, input.forkRunId, 'fork')
+        : await latestTaskRun(pool, userId, issueId)
     if (input.expectedRunId && previous?.id !== input.expectedRunId) throw new ActionFailureError('threadReplaced')
     if (!previous) {
       const result = await input.start(null, input.note)
@@ -166,28 +176,28 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
     }
     const result = await input.start(previous, continuationNote(input.note, previous))
     if (!queued(result)) return result
-    const continued = input.sideRunId
-      ? await db.execute((await import('drizzle-orm')).sql`UPDATE agent_runs SET "continuesRunId"=${previous.id}::uuid,"threadRelation"='side',"updatedAt"=now() WHERE id=${result.runId}::uuid AND "userId"=${userId} AND id<>${previous.id}::uuid RETURNING id`)
+    const independentRelation = input.sideRunId ? 'side' : input.forkRunId ? 'fork' : null
+    const continued = independentRelation
+      ? await db.execute((await import('drizzle-orm')).sql`UPDATE agent_runs SET "continuesRunId"=${previous.id}::uuid,"threadRelation"=${independentRelation},"updatedAt"=now() WHERE id=${result.runId}::uuid AND "userId"=${userId} AND id<>${previous.id}::uuid RETURNING id`)
       : await db.execute((await import('drizzle-orm')).sql`UPDATE agent_runs SET "continuesRunId"=${previous.id}::uuid,"updatedAt"=now() WHERE id=${result.runId}::uuid AND "userId"=${userId} AND id<>${previous.id}::uuid RETURNING id`)
     if (continued.rowCount) { await runListChanged(db, result.runId); await runChanged(db, result.runId) }
     return { ...result, thread: 'continued' as const, threadId, continuesRunId: previous.id }
   })
 }
 
-async function readSideTaskRun(query: Query, userId: string, issueId: string, runId: string): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`SELECT r.id,r.status,r."stopRequestedAt",r."agentId",r."deviceRepoId",r."botId",r."stopReason",r.error,
-      r.report->>'summary' AS summary,r."lastReply",d."remoteUrl",
-      coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,${jsonbFlagIsTrueSql('r."agentDefinition"', 'readOnly')} AS "readOnly",
-      (r."agentDefinition"->>'allowLocalRecovery')='true' AS "allowLocalRecovery",
-      b."workspaceId" AS "cloudWorkspaceId",b."botId" AS "cloudBotId"
-    FROM agent_runs r JOIN agents a ON a.id=r."agentId"
-    LEFT JOIN device_repos d ON d.id=r."deviceRepoId"
-    LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-    WHERE r.id=$3 AND r."userId"=$1 AND r."issueId"=$2 AND r.kind<>'group_chat' AND r."threadRelation"='side' AND r."deletedAt" IS NULL
-    LIMIT 1`, [userId, issueId, runId])
-  if (!run) return null
-  const { cloudWorkspaceId, cloudBotId, ...rest } = run
-  return { ...rest, cloud: cloudWorkspaceId && cloudBotId ? { workspaceId: cloudWorkspaceId, botId: cloudBotId } : null } as TaskThreadRun
+/** Read one owned run's placement/context for non-destructive Fork without touching the Task's primary thread. */
+export async function readTaskThreadRun(query: Query, userId: string, runId: string): Promise<TaskThreadRun | null> {
+  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+    WHERE r.id=$2 AND r."userId"=$1 AND r.kind<>'group_chat' AND r."deletedAt" IS NULL
+    LIMIT 1`, [userId, runId])
+  return mapTaskThreadRun(run)
+}
+
+async function readRelationTaskRun(query: Query, userId: string, issueId: string, runId: string, relation: 'side' | 'fork'): Promise<TaskThreadRun | null> {
+  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+    WHERE r.id=$3 AND r."userId"=$1 AND r."issueId"=$2 AND r.kind<>'group_chat' AND r."threadRelation"=$4 AND r."deletedAt" IS NULL
+    LIMIT 1`, [userId, issueId, runId, relation])
+  return mapTaskThreadRun(run)
 }
 
 import { runChanged } from './live/panels'
