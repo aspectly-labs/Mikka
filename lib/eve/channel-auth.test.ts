@@ -3,6 +3,7 @@ import { beforeEach, mock, test } from 'node:test'
 import { eveChannel } from 'eve/channels/eve'
 import type { RouteHandlerArgs, HttpRouteDefinition } from 'eve/channels'
 import { evePlanIssuer, scopeFromAuth } from './scope'
+import { internalEveAuthorization } from './auth'
 import { ActionFailureError } from '../action-error'
 
 const botId = '11111111-1111-4111-8111-111111111111'
@@ -16,6 +17,9 @@ let sendFails = false
 let refusal: 'messageRequired' | 'validationGeneric' | 'threadReplaced' | undefined
 let savedPlanReceipt: { sessionId: string; deliveryId: string } | undefined
 let scopeReadFailure: Error | undefined
+let taskWorkspaceError: Error | undefined
+let botExists = true
+let eventQueries = 0
 let pauseAuthentication: Promise<void> | undefined
 let forwarded: Request
 let nativeAuth: (request: Request) => unknown
@@ -43,10 +47,20 @@ mock.module(new URL('./auth-bot.ts', import.meta.url).href, { namedExports: {
     expectedWorkspaceId && expectedWorkspaceId !== workspaceId ? null : { botId, workspaceId },
 } })
 mock.module(new URL('../task-workspace.ts', import.meta.url).href, { namedExports: {
-  requireTaskWorkspace: async () => ({ id: workspaceId }),
+  requireTaskWorkspace: async () => {
+    if (taskWorkspaceError) throw taskWorkspaceError
+    return { id: workspaceId }
+  },
 } })
 mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: {
   async query(sql: string, values: string[]) {
+    if (sql.includes('FROM coordinator_events')) {
+      eventQueries++
+      return { rowCount: 0, rows: [] }
+    }
+    if (sql.includes('FROM bots')) {
+      return { rowCount: botExists ? 1 : 0, rows: [] }
+    }
     if (scopeReadFailure && sql.includes('FROM eve_sessions')) throw scopeReadFailure
     const matches = sql.includes('FROM eve_sessions')
       ? values[0] === sessionId && values[1] === 'alice' && values[2] === botId && values[3] === workspaceId && values[4] === 'web'
@@ -102,11 +116,14 @@ function request(path = sessionId, headers: Record<string, string> = {}, message
 
 beforeEach(() => {
   savedPlanReceipt = undefined
-  mock.property(process, 'env', { ...process.env, MIKKA_API_INGRESS: '', MIKKA_EVE_HOST: '', BETTER_AUTH_URL: 'https://app.test' })
+  mock.property(process, 'env', { ...process.env, MIKKA_API_INGRESS: '', MIKKA_EVE_HOST: '', BETTER_AUTH_URL: 'https://app.test', BETTER_AUTH_SECRET: 'synthetic-channel-auth-host-key-32chars' })
   sessionReads = 0
   revoked = sendFails = false
   refusal = undefined
   scopeReadFailure = undefined
+  taskWorkspaceError = undefined
+  botExists = true
+  eventQueries = 0
   pauseAuthentication = undefined
   admittedOwners.length = 0
   sentAuth.length = 0
@@ -261,4 +278,48 @@ test('Goal Resume reuses the exact Eve delivery when its initial acknowledgment 
   await assert.rejects(async () => resume(), error => error instanceof Error && error.cause === failure)
   assert.equal((await resume()).status, 200)
   assert.deepEqual(keys, [`mikka-goal-resume:${operationId}`, `mikka-goal-resume:${operationId}`])
+})
+
+test('internal events route returns 401 on revoked scope before reading events and preserves DB failures', async () => {
+  const eventsRoute = route('POST', '/eve/v1/mikka/events')
+  const scope = { ownerId: 'alice', botId, workspaceId, surface: 'web' as const }
+  const makeRequest = () => new Request('https://app.test/eve/v1/mikka/events', {
+    method: 'POST',
+    headers: { authorization: internalEveAuthorization(scope), 'content-type': 'application/json' },
+    body: JSON.stringify({ eventId: operationId }),
+  })
+
+  taskWorkspaceError = new ActionFailureError('workspaceAccessDenied')
+  const revokedRes = await eventsRoute.handler(makeRequest(), args)
+  assert.equal(revokedRes.status, 401)
+  assert.deepEqual(await revokedRes.json(), { ok: false, error: 'authRequired' })
+  assert.equal(eventQueries, 0)
+
+  taskWorkspaceError = undefined
+  botExists = false
+  const missingBotRes = await eventsRoute.handler(makeRequest(), args)
+  assert.equal(missingBotRes.status, 401)
+  assert.deepEqual(await missingBotRes.json(), { ok: false, error: 'authRequired' })
+  assert.equal(eventQueries, 0)
+
+  botExists = true
+  const outage = Object.assign(new Error('relation "mikka_workspace_members" does not exist'), { code: '42P01' })
+  taskWorkspaceError = outage
+  await assert.rejects(() => eventsRoute.handler(makeRequest(), args), error => error === outage)
+  assert.equal(eventQueries, 0)
+})
+
+test('goal session route returns 404 when membership is revoked during session verification and preserves DB failures', async () => {
+  const goalsRoute = route('GET', '/eve/v1/mikka/goals')
+  const goalArgs = { ...args, resolveSession: async () => ({ id: sessionId }) } as unknown as RouteHandlerArgs
+  const makeRequest = () => new Request('https://app.test/eve/v1/mikka/goals', { headers: { cookie: 'owner=alice' } })
+
+  taskWorkspaceError = new ActionFailureError('workspaceAccessDenied')
+  const denied = await goalsRoute.handler(makeRequest(), goalArgs)
+  assert.equal(denied.status, 404)
+  assert.deepEqual(await denied.json(), { error: 'notFound' })
+
+  const outage = Object.assign(new Error('database offline'), { code: '57P01' })
+  taskWorkspaceError = outage
+  await assert.rejects(() => goalsRoute.handler(makeRequest(), goalArgs), error => error === outage)
 })
