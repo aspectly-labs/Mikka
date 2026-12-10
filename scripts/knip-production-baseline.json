@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 2769,
+  "count": 2768,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1995,7 +1995,6 @@
     "export::packages/daemon/src/service.ts::serviceDefinition",
     "export::packages/daemon/src/subscription-hosted-runner.ts::hostedBinaries",
     "export::packages/daemon/src/subscription-hosted-runner.ts::runHostedCommand",
-    "export::packages/daemon/src/task-workspace-archive.mjs::writeTaskArchive",
     "export::packages/daemon/src/tool-duration.ts::toolKind",
     "export::packages/daemon/src/tracing-logs.ts::SafeLogExporter",
     "export::packages/daemon/src/tracing-sampling.ts::SLOW_OPERATION_MS",
