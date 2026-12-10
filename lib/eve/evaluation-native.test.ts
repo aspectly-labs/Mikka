@@ -31,7 +31,7 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
   await logs.close();await runtimeLog.close();if(!process.env.MIKKA_TEST_KEEP_EVAL)await rm(fixture,{recursive:true,force:true});else t.diagnostic(fixture)
   for(const [key,value]of Object.entries(saved))if(value===undefined)delete process.env[key];else process.env[key]=value
  })
- for(const folder of ['apps/eve/agent/channels','apps/eve/agent/tools','apps/eve/agent/hooks','apps/eve/agent/connections','apps/eve/agent/skills','lib/env','lib/eve','lib/eve/factory','lib/abuse','lib/agent-kit','lib/factory','workflows/coordinator','node_modules','bindings'])await mkdir(join(fixture,folder),{recursive:true})
+ for(const folder of ['apps/eve/agent/channels','apps/eve/agent/tools','apps/eve/agent/hooks','apps/eve/agent/connections','apps/eve/agent/skills','lib/env','lib/eve','lib/eve/factory','lib/abuse','lib/agent-kit','lib/factory','workflows/coordinator','packages/protocol/src','node_modules','bindings'])await mkdir(join(fixture,folder),{recursive:true})
  for(const name of await readdir(join(root,'node_modules')))if(name!=='.cache')await symlink(join(root,'node_modules',name),join(fixture,'node_modules',name))
  await writeFile(join(fixture,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.9.0'}}))
  await writeFile(join(cwd,'package.json'),JSON.stringify({private:true,type:'module',dependencies:{eve:'1.9.0'}}))
