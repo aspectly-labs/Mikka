@@ -22,9 +22,10 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 1. an in-repo package import not declared in the importer's `package.json`;
 2. a package subpath missing from the owning package `exports` map or pointing at a missing file;
 3. a new relative-path or alias import that crosses into another package/deployment unit;
-4. a shared package reverse dependency into application, script or test implementation;
-5. Node server builtins in browser application source;
-6. a new package dependency cycle.
+4. a shared package reverse dependency into application, script, test, application-unit or independent-deployment implementation, including one laundered through package exports;
+5. an independent deployment unit depending on an application unit or another deployment unit through package exports (relative source coupling is already rejected or recorded as shrink-only debt; exports must not become a bypass);
+6. Node server builtins in browser application source;
+7. a new package dependency cycle.
 
 `node --test scripts/architecture-boundaries.test.mjs` contains positive examples and deliberate violations for each rule. `scripts/architecture-boundary-baseline.json` is a shrink-only ledger of debt present at the 2026-12-05 baseline. It exists to make new violations zero while historical violations are removed; it is not a permanent exemption. Do not add entries, increase counts, or use it to hide a new file/spec/importer/target pair. The gate also compares the ledger with the target branch ledger, so a change cannot pass by adding a violation and its baseline entry in the same PR. Remove stale entries in the same PR that removes the debt.
 
