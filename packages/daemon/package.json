@@ -48,7 +48,11 @@
     "./harness-install": "./src/harness-install.ts",
     "./subscription-preflight": "./src/subscription-preflight.ts",
     "./cloud-bootstrap": "./src/cloud-bootstrap.ts",
-    "./capture-video": "./src/agents/capture-video.mjs"
+    "./capture-video": "./src/agents/capture-video.mjs",
+    "./build-cloud-worker": "./scripts/build-cloud-worker.mjs",
+    "./harness-pins": "./harness/pins.json",
+    "./test-mcp-client": "./test/fakes/mcp-call.mjs",
+    "./package.json": "./package.json"
   },
   "scripts": {
     "daemon": "tsx bin/mikka.ts daemon",

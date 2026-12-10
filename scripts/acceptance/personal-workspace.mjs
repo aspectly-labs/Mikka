@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import pins from '../../packages/daemon/harness/pins.json' with { type: 'json' }
+import pins from '@mikka/daemon/harness-pins' with { type: 'json' }
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 export const PERSONAL_MODELS = Object.freeze({ claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' })

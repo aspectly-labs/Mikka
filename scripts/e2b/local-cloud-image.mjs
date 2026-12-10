@@ -6,7 +6,7 @@ import { dirname, join, resolve, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createLocalE2BProcesses } from '../../tests/fakes/e2b-process.mjs'
 import { startExternalServices } from '../../tests/fakes/external-services.mjs'
-import { buildCloudWorker } from '../../packages/daemon/scripts/build-cloud-worker.mjs'
+import { buildCloudWorker } from '@mikka/daemon/build-cloud-worker'
 
 /** Prepare the fake provider's preinstalled image from this immutable public
  * checkout. Worker/broker/CLI bytes actually execute; no command, registration,
