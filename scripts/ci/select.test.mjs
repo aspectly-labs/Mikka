@@ -186,6 +186,15 @@ test('docs retain the fast tier but inventory is built before that decision', as
   assert.equal(r.db_suites.length, 0)
   assert(plan.db.files.length > 70)
 })
+
+test('desktop RPC contract documentation still selects Source checks for the approval gate', async () => {
+  const result = await pick('docs/architecture/desktop-rpc-contracts.md')
+  assert.equal(result.docs_only, false)
+  assert.equal(result.source, true)
+  assert.equal(result.full, false)
+  assert.deepEqual(result.db_suites, [])
+})
+
 test('fork PRs, main and merge queue use full immutable SHA ranges; other events full', () => {
   assert.deepEqual(diffRange({GITHUB_EVENT_NAME:'pull_request'}, {pull_request:{base:{sha:'base'},head:{sha:'fork'}}}), ['base','fork'])
   assert.deepEqual(diffRange({GITHUB_EVENT_NAME:'push',GITHUB_REF:'refs/heads/main'}, {before:'before',after:'after'}), ['before','after'])

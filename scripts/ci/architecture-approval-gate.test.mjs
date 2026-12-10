@@ -8,6 +8,7 @@ import {
   isPackageVisibilityManifestPath,
   packageExportsChanged,
   packageVisibilityState,
+  parseGitNameStatus,
   stripHtmlComments,
   validateCodeownersCoverage,
 } from './architecture-approval-gate.mjs'
@@ -101,12 +102,44 @@ test('public package visibility changes require approval while dependency-only m
   assert.deepEqual(deletedVisibility.triggeredSurfaces.map(item => item.surface), ['public-package-visibility'])
 })
 
-test('detects all 4 major architectural and governance surfaces', () => {
+test('desktop RPC wire contract changes require approval, including deletion', () => {
+  for (const path of [
+    'lib/desktop-rpc/output-schemas.ts',
+    'lib/desktop-rpc/registry.ts',
+    'lib/desktop-rpc/version.ts',
+    'lib/desktop-rpc/wire.ts',
+    'scripts/desktop-output-schema-baseline.json',
+    'scripts/check-desktop-output-schemas.mjs',
+    'scripts/generate-desktop-rpc-contract.mjs',
+    'docs/architecture/desktop-rpc-contract.generated.json',
+    'docs/architecture/desktop-rpc-contracts.md',
+  ]) {
+    const result = evaluateArchitectureApprovalGate({ files: [{ path, status: 'M' }] })
+    assert.equal(result.requiresApproval, true, path)
+    assert.equal(result.ok, false, path)
+    assert.deepEqual(result.triggeredSurfaces.map(item => item.surface), ['public-wire-contract'])
+  }
+
+  const deleted = evaluateArchitectureApprovalGate({
+    files: [{ path: 'docs/architecture/desktop-rpc-contract.generated.json', status: 'D' }],
+  })
+  assert.equal(deleted.requiresApproval, true)
+  assert.equal(deleted.ok, false)
+
+  const approved = evaluateArchitectureApprovalGate({
+    files: [{ path: 'lib/desktop-rpc/output-schemas.ts', status: 'M' }],
+    prBody: 'Architecture-Approval: #3484',
+  })
+  assert.equal(approved.ok, true)
+})
+
+test('detects all 5 major architectural and governance surfaces', () => {
   const surfaces = detectArchitecturalSurfaces({
     files: [
       { path: 'drizzle/20261207000000_add_audit_table.sql', status: 'A' },
       { path: 'lib/db/schema.ts', status: 'M' },
       { path: 'packages/protocol/src/version.ts', status: 'M' },
+      { path: 'lib/desktop-rpc/output-schemas.ts', status: 'M' },
       { path: 'scripts/compat-lifecycle-ledger.json', status: 'M' },
       { path: 'AGENTS.md', status: 'M' },
       { path: '.github/workflows/ui-policy.yml', status: 'M' },
@@ -121,6 +154,7 @@ test('detects all 4 major architectural and governance surfaces', () => {
   assert.deepEqual(categories, new Set([
     'db-schema-entity',
     'public-protocol-contract',
+    'public-wire-contract',
     'compat-shim-ledger',
     'governance-and-ci-gates',
   ]))
@@ -170,6 +204,22 @@ test('accepts ADR reference, Spec path, Issue ID, commit evidence, or new ADR fi
   })
   assert.equal(byNewAdrFile.ok, true)
   assert.equal(byNewAdrFile.evidence[0]?.kind, 'adr_file')
+})
+
+
+test('git rename parsing preserves the protected source removal', () => {
+  const renamed = parseGitNameStatus('R100\tlib/desktop-rpc/output-schemas.ts\tlib/desktop-rpc/moved-output-schemas.ts')
+  assert.deepEqual(renamed.map(({ path, status }) => ({ path, status })), [
+    { path: 'lib/desktop-rpc/output-schemas.ts', status: 'D' },
+    { path: 'lib/desktop-rpc/moved-output-schemas.ts', status: 'R' },
+  ])
+  const surfaces = detectArchitecturalSurfaces({ files: renamed })
+  assert.ok(surfaces.some(item => item.surface === 'public-wire-contract' && item.path === 'lib/desktop-rpc/output-schemas.ts'))
+
+  const copied = parseGitNameStatus('C100\tlib/desktop-rpc/output-schemas.ts\tlib/desktop-rpc/copy-output-schemas.ts')
+  assert.deepEqual(copied.map(({ path, status }) => ({ path, status })), [
+    { path: 'lib/desktop-rpc/copy-output-schemas.ts', status: 'C' },
+  ])
 })
 
 test('.github/CODEOWNERS protects all required L4 architecture and governance surfaces', () => {
