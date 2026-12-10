@@ -32,6 +32,7 @@ env:
   # to a normal install, which outlasts the short jobs' own timeouts.
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
 
+# Pin desktop Linux runners because smoke installs system packages; ubuntu-latest migrations can shift the apt baseline independently of source changes.
 jobs:
   changes:
     if: ${{ !inputs.selected }}
@@ -39,7 +40,7 @@ jobs:
   checks:
     needs: changes
     if: always() && !cancelled() && (inputs.selected || (needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true'))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -78,7 +79,7 @@ jobs:
   smoke:
     needs: changes
     if: always() && !cancelled() && (inputs.selected || (needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true'))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       postgres:
