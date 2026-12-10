@@ -62,8 +62,73 @@ export function ownerFor(file, packages) {
   return packages.find(pkg => file === pkg.root || file.startsWith(`${pkg.root}/`)) ?? null
 }
 
+function stripJsoncComments(text) {
+  let result = ''
+  let quote = null
+  let escaped = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (quote) {
+      result += char
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      result += char
+      continue
+    }
+    if (char === '/' && text[index + 1] === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1
+      if (index < text.length) result += '\n'
+      continue
+    }
+    if (char === '/' && text[index + 1] === '*') {
+      index += 2
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+        if (text[index] === '\n') result += '\n'
+        index += 1
+      }
+      index += 1
+      continue
+    }
+    result += char
+  }
+  return result
+}
+
+function stripJsoncTrailingCommas(text) {
+  let result = ''
+  let quote = null
+  let escaped = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (quote) {
+      result += char
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      result += char
+      continue
+    }
+    if (char === ',') {
+      let next = index + 1
+      while (/\s/.test(text[next] ?? '')) next += 1
+      if (text[next] === '}' || text[next] === ']') continue
+    }
+    result += char
+  }
+  return result
+}
+
 function parseJsonc(text) {
-  return JSON.parse(text.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, ''))
+  return JSON.parse(stripJsoncTrailingCommas(stripJsoncComments(text)))
 }
 
 function deploymentEntrypointPaths(root, packages) {

@@ -190,7 +190,7 @@ test('a package export of a worker entrypoint is a deployment boundary, not shar
     name: '@test/eve-world', private: true,
     exports: { '.': './src/node-world.mjs', './worker': './src/authority.mjs' },
   }))
-  f.write('packages/eve-world/wrangler.jsonc', '{ "name": "eve-world", "main": "src/authority.mjs" }\n')
+  f.write('packages/eve-world/wrangler.jsonc', '{\n  // worker deployment entrypoint\n  "name": "eve-world", // inline comments are valid JSONC\n  "main": "src/authority.mjs",\n}\n')
   f.write('packages/eve-world/src/node-world.mjs', 'export const nodeWorld = {}\n')
   f.write('packages/eve-world/src/authority.mjs', 'export const authority = {}\n')
   f.write('cloudflare/worker/package.json', JSON.stringify({
