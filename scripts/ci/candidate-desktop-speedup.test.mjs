@@ -12,6 +12,9 @@ test('desktop.yml caches pnpm store, native debs, Playwright headless shell and 
 
   assert.ok(!source.includes('desktop-api-build'), 'orphaned desktop-api-build archive must stay removed')
 
+  assert.equal(workflow.jobs.checks['runs-on'], 'ubuntu-24.04', 'desktop checks must use a pinned apt-stable Linux image')
+  assert.equal(workflow.jobs.smoke['runs-on'], 'ubuntu-24.04', 'desktop smoke must use a pinned apt-stable Linux image')
+
   const checksSteps = workflow.jobs.checks.steps
   assert.ok(checksSteps.some(s => s.uses?.startsWith('actions/cache/restore@') && s.with?.key?.startsWith('pnpm-store-v1-')))
 
