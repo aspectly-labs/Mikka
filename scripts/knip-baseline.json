@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 1245,
+  "count": 1244,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -822,7 +822,6 @@
     "export::packages/daemon/src/agents/publish.ts::DEFAULT_GIT_AUTHOR_NAME",
     "export::packages/daemon/src/agents/publish.ts::resolvePublishGitIdentity",
     "export::packages/daemon/src/computer/credential-executor.ts::credentialAwareExecutor",
-    "export::packages/daemon/src/credential-globs.ts::CLOUD_WORKER_STATE_DIR",
     "export::packages/daemon/src/harnesses.ts::freeDiskBytes",
     "export::packages/daemon/src/ids.ts::SAFE_ID",
     "export::packages/daemon/src/ids.ts::UnsafeIdError",
