@@ -2,7 +2,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rendererActionContract } from '../../lib/renderer-actions.mjs'
-import { isValidDeploymentId } from '../../lib/deployment-id.mjs'
+import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 import { assertNoSourceMaps } from '../../scripts/release/hosted-ui.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))

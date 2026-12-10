@@ -496,9 +496,8 @@ test('removing an imported path from the declared inputs fails coverage at that 
 test('the checked-in service entries cover their current transitive repository imports', async () => {
   assert.deepEqual(await assertInputCoverage(), { services: 6 })
   const inputs = await readBuildInputs()
-  inputs.groups.toolchain = inputs.groups.toolchain.filter(path => path !== 'lib/deployment-id.mjs')
-  inputs.services.world.paths = inputs.services.world.paths.filter(path => path !== 'lib/deployment-id.mjs')
-  await assert.rejects(assertInputCoverage({ inputs }), /"service":"world"[^\n]+"imported":"lib\/deployment-id.mjs"/)
+  inputs.services.world.paths = inputs.services.world.paths.filter(path => path !== 'packages/protocol/src/deployment-id.mjs')
+  await assert.rejects(assertInputCoverage({ inputs }), /"service":"world"[^\n]+"imported":"packages\/protocol\/src\/deployment-id.mjs"/)
 })
 
 test('a repeated release reuses all original immutable artifacts and source receipts', () => {
