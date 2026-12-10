@@ -39,7 +39,7 @@ const TEST_FILE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)/
 const ADR_FILE_RE = /^docs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md$/
 const PACKAGE_VISIBILITY_RE = /^(?:package\.json|(?:packages|apps|cloudflare|services)(?:\/[^/]+)*\/package\.json)$/
 const PACKAGE_VISIBILITY_EXCLUDED_RE = /(?:^|\/)(?:node_modules|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
-const DESKTOP_WIRE_CONTRACT_PATHS = new Set([
+export const DESKTOP_WIRE_CONTRACT_PATHS = new Set([
   'lib/desktop-rpc/output-schemas.ts',
   'lib/desktop-rpc/registry.ts',
   'lib/desktop-rpc/version.ts',
@@ -268,20 +268,28 @@ function collectGitAddedLines(baseRef, headRef, filePath) {
     .join('\n')
 }
 
+export function parseGitNameStatus(rawStatus, exportVisibilityFor = () => false) {
+  const files = []
+  for (const line of String(rawStatus ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const parts = line.split('\t')
+    const status = parts[0]?.[0] ?? 'M'
+    if (status === 'R' && parts[1]) {
+      files.push({ path: normalizePath(parts[1]), status: 'D', exportVisibility: exportVisibilityFor(parts[1]) })
+    }
+    const path = status === 'R' || status === 'C' ? parts[2] : parts[1]
+    if (path) files.push({ path: normalizePath(path), status, exportVisibility: exportVisibilityFor(path) })
+  }
+  return files
+}
+
 function collectGitChangeSet(baseRef, headRef) {
   const rawStatus = execFileSync(GIT_BIN, ['diff', '--name-status', `${baseRef}...${headRef}`], {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   })
   const mergeBase = execFileSync(GIT_BIN, ['merge-base', baseRef, headRef], { encoding: 'utf8' }).trim()
-  const files = []
-  for (const line of rawStatus.split(/\r?\n/)) {
-    if (!line.trim()) continue
-    const parts = line.split('\t')
-    const status = parts[0]?.[0] ?? 'M'
-    const path = status === 'R' || status === 'C' ? parts[2] : parts[1]
-    if (path) files.push({ path: normalizePath(path), status, exportVisibility: packageVisibilityChanged(mergeBase, headRef, path) })
-  }
+  const files = parseGitNameStatus(rawStatus, path => packageVisibilityChanged(mergeBase, headRef, path))
 
   const addedLinesByFile = {}
   for (const { path, status } of files) {

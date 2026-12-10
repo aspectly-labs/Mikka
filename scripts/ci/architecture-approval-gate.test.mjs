@@ -8,6 +8,7 @@ import {
   isPackageVisibilityManifestPath,
   packageExportsChanged,
   packageVisibilityState,
+  parseGitNameStatus,
   stripHtmlComments,
   validateCodeownersCoverage,
 } from './architecture-approval-gate.mjs'
@@ -203,6 +204,22 @@ test('accepts ADR reference, Spec path, Issue ID, commit evidence, or new ADR fi
   })
   assert.equal(byNewAdrFile.ok, true)
   assert.equal(byNewAdrFile.evidence[0]?.kind, 'adr_file')
+})
+
+
+test('git rename parsing preserves the protected source removal', () => {
+  const renamed = parseGitNameStatus('R100\tlib/desktop-rpc/output-schemas.ts\tlib/desktop-rpc/moved-output-schemas.ts')
+  assert.deepEqual(renamed.map(({ path, status }) => ({ path, status })), [
+    { path: 'lib/desktop-rpc/output-schemas.ts', status: 'D' },
+    { path: 'lib/desktop-rpc/moved-output-schemas.ts', status: 'R' },
+  ])
+  const surfaces = detectArchitecturalSurfaces({ files: renamed })
+  assert.ok(surfaces.some(item => item.surface === 'public-wire-contract' && item.path === 'lib/desktop-rpc/output-schemas.ts'))
+
+  const copied = parseGitNameStatus('C100\tlib/desktop-rpc/output-schemas.ts\tlib/desktop-rpc/copy-output-schemas.ts')
+  assert.deepEqual(copied.map(({ path, status }) => ({ path, status })), [
+    { path: 'lib/desktop-rpc/copy-output-schemas.ts', status: 'C' },
+  ])
 })
 
 test('.github/CODEOWNERS protects all required L4 architecture and governance surfaces', () => {
