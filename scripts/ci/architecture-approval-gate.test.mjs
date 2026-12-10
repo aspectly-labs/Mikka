@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   detectArchitecturalSurfaces,
   evaluateArchitectureApprovalGate,
+  packageExportsChanged,
   stripHtmlComments,
   validateCodeownersCoverage,
 } from './architecture-approval-gate.mjs'
@@ -45,6 +46,32 @@ test('zero false positives on routine bug fixes, tests, schema comments, and com
   })
   assert.equal(shimRetirementOnly.ok, true)
   assert.equal(shimRetirementOnly.requiresApproval, false)
+})
+
+test('public package visibility changes require approval while dependency-only manifest edits do not', () => {
+  const dependencyOnly = evaluateArchitectureApprovalGate({
+    files: [{ path: 'packages/daemon/package.json', status: 'M' }],
+    prTitle: 'chore(daemon): update dependency pin',
+  })
+  assert.equal(dependencyOnly.requiresApproval, false)
+
+  const visibility = evaluateArchitectureApprovalGate({
+    files: [{ path: 'packages/daemon/package.json', status: 'M', exportVisibility: true }],
+    prTitle: 'feat(daemon): expose checkpoint contract',
+  })
+  assert.equal(visibility.requiresApproval, true)
+  assert.equal(visibility.ok, false)
+  assert.deepEqual(visibility.triggeredSurfaces.map(item => item.surface), ['public-package-visibility'])
+
+  const approved = evaluateArchitectureApprovalGate({
+    files: [{ path: 'packages/daemon/package.json', status: 'M', exportVisibility: true }],
+    prBody: 'Architecture-Approval: #3484',
+  })
+  assert.equal(approved.ok, true)
+
+  assert.equal(packageExportsChanged({ exports: { './a': './a.mjs' } }, { exports: { './a': './a.mjs' } }), false)
+  assert.equal(packageExportsChanged({ exports: { './a': './a.mjs' } }, { exports: { './a': './a.mjs', './b': './b.mjs' } }), true)
+  assert.equal(packageExportsChanged({ exports: { './a': './a.mjs' }, dependencies: { x: '1' } }, { exports: { './a': './a.mjs' }, dependencies: { x: '2' } }), false)
 })
 
 test('detects all 4 major architectural and governance surfaces', () => {

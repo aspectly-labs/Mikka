@@ -2,7 +2,7 @@
 // Uses TypeScript AST imports plus package.json exports; string matching alone is
 // deliberately not enough for aliases, re-exports, dynamic imports and require().
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
@@ -88,6 +88,12 @@ function exportTarget(value, typeOnly = false) {
   return null
 }
 
+function exportEntries(exports) {
+  if (typeof exports === 'string') return [['.', exports]]
+  if (!exports || typeof exports !== 'object') return []
+  return Object.entries(exports)
+}
+
 function wildcardMatch(pattern, subpath) {
   if (!pattern.includes('*')) return pattern === subpath
   const [prefix, suffix] = pattern.split('*')
@@ -108,7 +114,7 @@ export function resolvePackageExport(pkg, spec, { typeOnly = false } = {}) {
     }
     return { subpath, error: 'package has no exports map' }
   }
-  for (const [key, value] of Object.entries(pkg.manifest.exports)) {
+  for (const [key, value] of exportEntries(pkg.manifest.exports)) {
     if (!wildcardMatch(key, subpath)) continue
     const raw = exportTarget(value, typeOnly)
     if (!raw) return { subpath, error: `export ${key} has no string target` }
@@ -116,6 +122,52 @@ export function resolvePackageExport(pkg, spec, { typeOnly = false } = {}) {
     return { subpath, target, targetPath: posix.normalize(posix.join(pkg.root, target)) }
   }
   return { subpath, error: 'subpath is not declared in package exports' }
+}
+
+function exportTargetStrings(value, found = []) {
+  if (typeof value === 'string') found.push(value)
+  else if (Array.isArray(value)) for (const item of value) exportTargetStrings(item, found)
+  else if (value && typeof value === 'object') for (const item of Object.values(value)) exportTargetStrings(item, found)
+  return found
+}
+
+function manifestLine(root, manifestPath, key) {
+  const source = readFileSync(resolve(root, manifestPath), 'utf8')
+  const index = source.indexOf(JSON.stringify(key))
+  return index < 0 ? 1 : source.slice(0, index).split('\n').length
+}
+
+function exportTargetPath(pkg, target) {
+  return posix.normalize(posix.join(pkg.root, target.replaceAll('*', '__wildcard__')))
+}
+
+/** Package exports are the monorepo's visibility boundary, so every concrete
+ * public target must stay inside its owning package and resolve to a real file. */
+export function packageExportSurfaceFindings(root, packages) {
+  const findings = []
+  for (const pkg of packages) {
+    if (!pkg.manifestPath || !pkg.manifest.exports) continue
+    for (const [key, value] of exportEntries(pkg.manifest.exports)) {
+      for (const target of exportTargetStrings(value)) {
+        const line = manifestLine(root, pkg.manifestPath, key)
+        if (posix.isAbsolute(target)) {
+          findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target must be package-relative, not absolute' })
+          continue
+        }
+        const targetPath = exportTargetPath(pkg, target)
+        if (targetPath !== pkg.root && !targetPath.startsWith(`${pkg.root}/`)) {
+          findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target escapes the owning package boundary' })
+          continue
+        }
+        if (target.includes('*')) continue
+        const exactPath = posix.normalize(posix.join(pkg.root, target))
+        let isFile = false
+        try { isFile = statSync(resolve(root, exactPath)).isFile() } catch { isFile = false }
+        if (!isFile) findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: `package export target missing or not a file: ${target}` })
+      }
+    }
+  }
+  return findings
 }
 
 function declaredDependency(pkg, name) {
@@ -137,6 +189,7 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
   const rootManifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
   const rootOwner = { name: rootManifest.name ?? '<root>', manifest: rootManifest, manifestPath: 'package.json', root: '<root>' }
   const files = sourceFiles(root)
+  const exportSurface = packageExportSurfaceFindings(root, packages)
   const relative = [], missingDependency = [], invalidExport = [], forbiddenDirection = [], serverBoundary = []
   const edges = []
 
@@ -192,7 +245,7 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
   }
 
   const cyclicEdges = cyclicPackageEdges(edges)
-  return { packages, files, relative, missingDependency, invalidExport, forbiddenDirection, serverBoundary, cyclicEdges, edges }
+  return { packages, files, exportSurface, relative, missingDependency, invalidExport, forbiddenDirection, serverBoundary, cyclicEdges, edges }
 }
 
 function cyclicPackageEdges(edges) {
@@ -295,6 +348,7 @@ export function auditArchitectureBoundaries(root = process.cwd(), baseline = loa
   const analysis = analyzeArchitectureBoundaries(root)
   const findings = []
   for (const message of baselineGrowth(baseline, targetBaseline)) findings.push({ file: ARCHITECTURE_BASELINE_PATH, line: 1, column: 1, rule: 'architecture/baseline-growth', message })
+  for (const item of analysis.exportSurface) findings.push({ ...item, rule: item.reason.includes('escapes') || item.reason.includes('absolute') ? 'architecture/export-target-escapes-package' : 'architecture/export-target-missing', message: `${item.package} export ${item.key}: ${item.reason}` })
   for (const item of analysis.missingDependency) findings.push({ ...item, rule: 'architecture/missing-workspace-dependency', message: `${item.importer} imports ${item.package} without declaring it in ${item.importer === '<root>' ? 'package.json' : `${item.importer}/package.json`}.` })
   for (const item of analysis.invalidExport) findings.push({ ...item, rule: 'architecture/undeclared-package-export', message: `${item.spec} does not resolve through the owning package exports (${item.reason}).` })
   for (const item of analysis.serverBoundary) findings.push({ ...item, rule: 'architecture/server-code-in-browser-package', message: item.reason })

@@ -68,6 +68,34 @@ test('a package import cannot bypass or miss the owning package exports map', t 
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/undeclared-package-export' && finding.spec === '@test/shared/internal'))
 })
 
+test('public package export targets must stay inside the owner and resolve even when nothing imports them yet', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    exports: {
+      '.': './src/index.ts',
+      './missing': './src/missing.ts',
+      './escape': '../consumer/src/index.ts',
+      './absolute': '/tmp/shared.ts',
+    },
+  }))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-missing' && finding.key === './missing'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-escapes-package' && finding.key === './escape'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-escapes-package' && finding.key === './absolute'))
+})
+
+test('string shorthand package exports are validated as public visibility targets', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({ name: '@test/shared', private: true, exports: './src/missing.ts' }))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-missing' && finding.key === '.'))
+
+  f.write('packages/shared/src/missing.ts', 'export const shorthand = 1\n')
+  const repaired = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.equal(repaired.findings.filter(finding => finding.rule === 'architecture/export-target-missing').length, 0)
+})
+
 test('relative and alias imports cannot bypass package public interfaces, and the ratchet is shrink-only', t => {
   const f = fixture(t)
   f.write('packages/consumer/src/index.ts', "import { sharedValue } from '../../shared/src/public'\nexport * from '@/packages/shared/src/public'\n")
