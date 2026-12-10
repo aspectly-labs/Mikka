@@ -65,7 +65,7 @@ jobs:
             exit 0
           fi
           sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)
           sudo -n apt-get "${apt_options[@]}" update -qq
           sudo -n apt-get clean
           sudo -n apt-get "${apt_options[@]}" install -y --no-install-recommends -f "${packages[@]}"
