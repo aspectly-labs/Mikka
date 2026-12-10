@@ -154,6 +154,10 @@ export function packageExportSurfaceFindings(root, packages) {
           findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target must be package-relative, not absolute' })
           continue
         }
+        if (!target.startsWith('./')) {
+          findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target must be a valid relative target starting with ./' })
+          continue
+        }
         const targetPath = exportTargetPath(pkg, target)
         if (targetPath !== pkg.root && !targetPath.startsWith(`${pkg.root}/`)) {
           findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target escapes the owning package boundary' })
@@ -348,7 +352,14 @@ export function auditArchitectureBoundaries(root = process.cwd(), baseline = loa
   const analysis = analyzeArchitectureBoundaries(root)
   const findings = []
   for (const message of baselineGrowth(baseline, targetBaseline)) findings.push({ file: ARCHITECTURE_BASELINE_PATH, line: 1, column: 1, rule: 'architecture/baseline-growth', message })
-  for (const item of analysis.exportSurface) findings.push({ ...item, rule: item.reason.includes('escapes') || item.reason.includes('absolute') ? 'architecture/export-target-escapes-package' : 'architecture/export-target-missing', message: `${item.package} export ${item.key}: ${item.reason}` })
+  for (const item of analysis.exportSurface) {
+    const rule = item.reason.includes('valid relative')
+      ? 'architecture/export-target-invalid'
+      : item.reason.includes('escapes') || item.reason.includes('absolute')
+        ? 'architecture/export-target-escapes-package'
+        : 'architecture/export-target-missing'
+    findings.push({ ...item, rule, message: `${item.package} export ${item.key}: ${item.reason}` })
+  }
   for (const item of analysis.missingDependency) findings.push({ ...item, rule: 'architecture/missing-workspace-dependency', message: `${item.importer} imports ${item.package} without declaring it in ${item.importer === '<root>' ? 'package.json' : `${item.importer}/package.json`}.` })
   for (const item of analysis.invalidExport) findings.push({ ...item, rule: 'architecture/undeclared-package-export', message: `${item.spec} does not resolve through the owning package exports (${item.reason}).` })
   for (const item of analysis.serverBoundary) findings.push({ ...item, rule: 'architecture/server-code-in-browser-package', message: item.reason })

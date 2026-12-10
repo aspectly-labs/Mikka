@@ -75,14 +75,16 @@ test('public package export targets must stay inside the owner and resolve even 
     exports: {
       '.': './src/index.ts',
       './missing': './src/missing.ts',
-      './escape': '../consumer/src/index.ts',
+      './escape': './../consumer/src/index.ts',
       './absolute': '/tmp/shared.ts',
+      './bare': 'src/index.ts',
     },
   }))
   const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-missing' && finding.key === './missing'))
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-escapes-package' && finding.key === './escape'))
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-escapes-package' && finding.key === './absolute'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-invalid' && finding.key === './bare'))
 })
 
 test('string shorthand package exports are validated as public visibility targets', t => {
