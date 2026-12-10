@@ -15,6 +15,14 @@ const GENERATED_OR_FIXTURE = /(?:^|\/)(?:node_modules|\.next|dist|out|build|cove
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
 const ROOT_IMPLEMENTATION = /^(?:app|apps|lib|scripts|tests)\//
 
+function ownershipZone(root) {
+  if (!root || root === '<root>') return 'application-core'
+  if (root.startsWith('packages/')) return 'shared-package'
+  if (root.startsWith('apps/')) return 'application-unit'
+  if (/^(?:cloudflare|services)\//.test(root)) return 'deployment-unit'
+  return 'application-core'
+}
+
 const scriptKind = file => file.endsWith('.tsx') ? ts.ScriptKind.TSX : file.endsWith('.jsx') ? ts.ScriptKind.JSX : file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS
 
 export function gitFiles(root = process.cwd(), patterns = []) {
@@ -244,6 +252,14 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
       }
       if ((importerPackage?.root === 'packages/protocol' || importerPackage?.root === 'packages/config') && targetPackage.root !== importerPackage.root) {
         forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access, reason: 'base protocol/config packages must not depend on another package' })
+      }
+      const importerZone = ownershipZone(importerPackage?.root)
+      const targetZone = ownershipZone(targetPackage.root)
+      if (importerZone === 'shared-package' && (targetZone === 'application-unit' || targetZone === 'deployment-unit')) {
+        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access, reason: 'shared packages must not depend on application or independent deployment units' })
+      }
+      if (access === 'package' && importerZone === 'deployment-unit' && (targetZone === 'application-unit' || targetZone === 'deployment-unit')) {
+        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access, reason: 'independent deployment units must not depend on application units or other deployment units through package exports' })
       }
     }
   }

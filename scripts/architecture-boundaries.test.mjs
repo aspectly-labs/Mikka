@@ -124,6 +124,53 @@ test('shared packages cannot reverse-depend on root application implementation',
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === '<root>'))
 })
 
+test('shared packages cannot depend on application or deployment units even through public exports', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/package.json', JSON.stringify({
+    name: '@test/worker', private: true,
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/worker/index.mjs', 'export const workerValue = 1\n')
+  f.write('apps/web/package.json', JSON.stringify({
+    name: '@test/web-app', private: true,
+    exports: { '.': './src/index.ts' },
+  }))
+  f.write('apps/web/src/index.ts', 'export const webValue = 1\n')
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    dependencies: { '@test/worker': 'workspace:*', '@test/web-app': 'workspace:*' },
+    exports: { '.': './src/index.ts', './public': './src/public.ts' },
+  }))
+  f.write('packages/shared/src/public.ts', "import { workerValue } from '@test/worker'\nimport { webValue } from '@test/web-app'\nexport const sharedValue = workerValue + webValue\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'cloudflare/worker'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'apps/web'))
+})
+
+test('deployment units cannot launder cross-unit or application dependencies through package exports', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/package.json', JSON.stringify({
+    name: '@test/worker', private: true,
+    dependencies: { '@test/other-worker': 'workspace:*', '@test/web-app': 'workspace:*', '@test/shared': 'workspace:*' },
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/other-worker/package.json', JSON.stringify({
+    name: '@test/other-worker', private: true,
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/other-worker/index.mjs', 'export const otherValue = 1\n')
+  f.write('apps/web/package.json', JSON.stringify({
+    name: '@test/web-app', private: true,
+    exports: { '.': './src/index.ts' },
+  }))
+  f.write('apps/web/src/index.ts', 'export const webValue = 1\n')
+  f.write('cloudflare/worker/index.mjs', "import { otherValue } from '@test/other-worker'\nimport { webValue } from '@test/web-app'\nimport { sharedValue } from '@test/shared/public'\nexport const workerValue = otherValue + webValue + sharedValue\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'cloudflare/other-worker'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'apps/web'))
+  assert.equal(result.findings.filter(finding => finding.target === 'packages/shared').length, 0)
+})
+
 test('browser application source cannot import Node server builtins', t => {
   const f = fixture(t)
   f.write('apps/frontend/package.json', JSON.stringify({ name: '@test/web', private: true }))
