@@ -50,4 +50,4 @@ export async function prepareAptMirrors(file = '/etc/apt/apt-mirrors.txt', timeo
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  console.log(JSON.stringify({ event: 'ci_apt_mirrors', ...await prepareAptMirrors(process.argv[2], process.argv[3]) }))
+  console.log(JSON.stringify({ event: 'ci_apt_mirrors', ...await prepareAptMirrors() }))

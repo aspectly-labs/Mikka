@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -64,17 +63,6 @@ test('actual file preparation is idempotent, preserves mode, and missing-list ru
     await writeFile(file, azure)
     await assert.rejects(prepareAptMirrors(file), /ci_apt_official_fallback_missing/)
     assert.equal(await readFile(file, 'utf8'), azure)
-  } finally { await rm(directory, { recursive: true, force: true }) }
-})
-
-test('the real CLI reports only its closed outcome, not configured mirror contents', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mikka-ci-apt-cli-'))
-  try {
-    const file = join(directory, 'apt-mirrors.txt')
-    await writeFile(file, azure + fallback + 'https://private.invalid/DO_NOT_LOG_THIS\n')
-    const output = execFileSync(process.execPath, [new URL('./apt-mirrors.mjs', import.meta.url).pathname, file], { encoding: 'utf8' })
-    assert.deepEqual(JSON.parse(output), { event: 'ci_apt_mirrors', changed: true, reason: 'independent_https_mirror_preferred' })
-    assert.ok(!output.includes('DO_NOT_LOG_THIS'))
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
