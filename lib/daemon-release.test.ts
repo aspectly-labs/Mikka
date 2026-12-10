@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION, MIN_DAEMON_VERSION, SOURCE_DAEMON_VERSION } from '@mikka/protocol/device'
 import { daemonRequestTooOld, daemonUpgradeResponse, daemonTooOld, daemonVersions, deviceSessionSupported, readLatestDaemonVersion, resetDaemonVersionCacheForTest } from './daemon-release'
-import daemonPackage from '../packages/daemon/package.json' with { type: 'json' }
+import daemonPackage from '@mikka/daemon/package.json' with { type: 'json' }
 
 const registry = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
 

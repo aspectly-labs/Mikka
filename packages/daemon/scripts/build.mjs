@@ -111,7 +111,14 @@ for (const directory of [...bundledPackages].sort()) {
   for (const file of notices) notice += `\n### ${file}\n\n\`\`\`text\n${(await readFile(resolve(directory, file), 'utf8')).trimEnd()}\n\`\`\`\n`
   await appendFile(resolve(out, 'THIRD_PARTY_NOTICES.md'), notice)
 }
-const exports = Object.fromEntries(Object.entries(source.exports).map(([key]) => [key, `./${key === '.' ? 'main' : key.slice(2)}.js`]))
+const workspaceOnlyExports = new Set(source.workspaceOnlyExports ?? [])
+for (const key of workspaceOnlyExports) if (!Object.hasOwn(source.exports, key)) throw new Error(`Unknown daemon workspace-only export: ${key}`)
+// Workspace-only exports are development/test visibility contracts. They are
+// not npm runtime entrypoints, so the published tarball must not advertise
+// dangling JavaScript paths for JSON metadata or build/test helpers.
+const exports = Object.fromEntries(Object.entries(source.exports)
+  .filter(([key]) => !workspaceOnlyExports.has(key))
+  .map(([key]) => [key, `./${key === '.' ? 'main' : key.slice(2)}.js`]))
 await writeFile(resolve(out, 'package.json'), `${JSON.stringify({
   name: packageName, version: source.version, description: source.description,
   gitHead: source.gitHead,
