@@ -38,3 +38,11 @@
 /docs/                    @alexj11324
 /tasks/                   @alexj11324
 /.github/CODEOWNERS       @alexj11324
+
+# Architecture & Agent Governance (L4 external approval)
+/.specify/                             @alexj11324
+/docs/engineering/HANDBOOK.md          @alexj11324
+/lib/db/schema.ts                      @alexj11324
+/packages/protocol/                    @alexj11324
+/scripts/compat-lifecycle-ledger.json  @alexj11324
+/scripts/ci/                           @alexj11324

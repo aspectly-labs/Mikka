@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "description": "R4 Compatibility-Shim Lifecycle Ledger: every temporary compatibility shim must declare an owner, reason, falsifiable retireCondition, verifyDeleteBy date, and single canonicalReplacement (docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8).",
+  "shims": [
+    {
+      "id": "legacy-run-chain",
+      "path": "lib/run-chain.ts",
+      "owner": "#4066",
+      "reason": "Transitional read-path compatibility while historical runs migrate from recursive Run Chain inference to direct run.thread_id ownership.",
+      "retireCondition": "All production runs carry non-null thread_id, all callers in scripts/retired-module-import-baseline.json are migrated, and Stage 4/5 contraction lands.",
+      "verifyDeleteBy": "2027-03-01",
+      "canonicalReplacement": "Direct Thread ownership via run.thread_id (ADR 2026-12-06-1325)"
+    },
+    {
+      "id": "legacy-projects-actions",
+      "path": "app/actions/projects.ts",
+      "owner": "#4066",
+      "reason": "Legacy Project server actions retained temporarily for backwards compatibility while remaining callers migrate to Environment (workspace_environments).",
+      "retireCondition": "Zero callers remain in scripts/retired-module-import-baseline.json and hosted UI / MikkaUI cut over to Environment-only surfaces.",
+      "verifyDeleteBy": "2027-03-01",
+      "canonicalReplacement": "Environment (workspace_environments) actions and contracts (ADR 2026-12-06-1325)"
+    },
+    {
+      "id": "legacy-project-resources-store",
+      "path": "lib/project-resources/store.ts",
+      "owner": "#4066",
+      "reason": "Frozen transitional project-resources RPC/store surface backing existing clients while Environment APIs converge.",
+      "retireCondition": "All active clients read Environment resources directly and HOSTED_API_FLOOR retires project-resources.",
+      "verifyDeleteBy": "2027-03-01",
+      "canonicalReplacement": "Environment resource contracts under workspace_environments (ADR 2026-12-06-1325)"
+    }
+  ]
+}

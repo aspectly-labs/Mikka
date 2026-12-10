@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
-import { packageCloudflareEveHost } from '../../../scripts/package-cf-eve-host.mjs'
+import { packageCloudflareEveHost } from './package-cf-eve-host.mjs'
 
 const sourceSha = 'a'.repeat(40), uiSha = 'b'.repeat(40)
 async function fixture(t) {
@@ -18,7 +18,7 @@ async function fixture(t) {
     world: '@workflow/world-postgres', worldVersion: '5.2.0',
   }))
   await mkdir(join(root, 'cloudflare/eve-runtime'), { recursive: true })
-  await cp(new URL('../runtime', import.meta.url), join(root, 'cloudflare/eve-runtime/runtime'), { recursive: true })
+  await cp(new URL('../cloudflare/eve-runtime/runtime', import.meta.url), join(root, 'cloudflare/eve-runtime/runtime'), { recursive: true })
   await mkdir(join(root, 'scripts'))
   await writeFile(join(root, 'scripts/eve-service.mjs'), 'export const startEveService = () => {}')
   return { root, sourceSha, uiSha, releaseId: 'fixture-1' }
@@ -31,7 +31,7 @@ test('a private runtime image contains the Eve artifact and public release metad
     version: 1, sourceSha, uiSha, releaseId: 'fixture-1', uiSource: 'official',
   })
   assert.equal(await readFile(join(result.output, 'eve/server/index.mjs'), 'utf8'), 'export default {}')
-  const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8')
+  const dockerfile = await readFile(new URL('../cloudflare/eve-runtime/Dockerfile', import.meta.url), 'utf8')
   const copyDirectory = [...dockerfile.slice(0, dockerfile.indexOf('COPY ')).matchAll(/^WORKDIR (.+)$/gm)].at(-1)[1]
   const workDirectory = [...dockerfile.matchAll(/^WORKDIR (.+)$/gm)].at(-1)[1]
   const command = JSON.parse(dockerfile.match(/^CMD (.+)$/m)[1])

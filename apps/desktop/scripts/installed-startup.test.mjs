@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import test from 'node:test'
-import { frontendRuntimeSource } from '../../frontend/scripts/frontend-runtime.mjs'
+import { frontendRuntimeSource } from '@mikka/frontend/scripts/frontend-runtime'
 import { needsOfficialUi, officialRenderer, officialUi, officialUiResolution } from './official-ui.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))

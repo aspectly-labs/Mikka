@@ -130,6 +130,62 @@ Every recurring defect class maps to one executable primitive layer (full path m
   3. Remove the old shape and raise `HOSTED_API_FLOOR` in a later PR only after the retained clients' compatibility is accounted for. Preserve compatibility for already released iOS installations during the pause. Clients below the new floor receive HTTP `426` `update_required` while `/api/version` stays readable.
 - **Expand-backfill-contract migrations:** Generate timestamps with `pnpm migration:new MIGRATION_NAME` under `drizzle/` (`YYYYMMDDHHMMSS_<name>.sql`), add tables/columns and compatible code first, backfill, and contract in a separate later PR with a reviewed `-- migrate: contract #<issue> <evidence>` header (`scripts/check-migrations.mjs`). Executed SQL files are immutable forever.
 
+### Architecture evolution policy (R1–R8)
+
+Mikka evolves by replacing redundant layers cleanly rather than accumulating parallel implementations or permanent shims. Apply R1–R8 alongside [Three-tier documentation architecture](#three-tier-documentation-architecture) and [Breaking contracts and database migrations](#breaking-contracts-and-database-migrations):
+
+1. **R1 — One canonical owner per capability:** Never leave two active systems, routers, or surfaces solving the same job indefinitely. Name the single target owner and the retired path explicitly.
+2. **R2 — Expand–Migrate–Contract:** Execute breaking schema, wire, and runtime transitions in three bounded stages: additive **Expand**, verified backfill and consumer **Migrate**, and **Contract** deletion of the old path once retirement criteria hold.
+3. **R3 — Graded compatibility:** Match compatibility rigor to the real blast radius in the matrix below instead of applying either blanket freezes or reckless breakage.
+4. **R4 — Compatibility with expiry:** Every temporary compatibility shim, dual-read, or fallback must declare its owner, reason, concrete retirement condition, and deletion verification target; never treat a temporary shim as permanent policy.
+5. **R5 — Simplify layers without dropping approved product capabilities:** Architecture subtraction removes redundant wrappers, legacy routers, and dead concepts while preserving Alex-approved product paths (including connected model subscriptions, which remain a standard supported capability).
+6. **R6 — No new legacy dependencies:** Once a module, concept, or contract is marked retired or in contraction, zero new callers may import or build on it; enforce mechanically via static/lint gates.
+7. **R7 — Complete retirement:** A replacement is complete only after the retired code, flags, shims, unused exports, and stale baseline entries are deleted and CI is green.
+8. **R8 — Product decision protection:** Agents must never infer or expand unapproved product rules, nor add repo-wide checks or bans for unconfirmed inferences. Codify and gate only Alex's explicit approved decisions, Tier 1 standards, and Tier 3 gates.
+
+#### Graded compatibility matrix
+
+| Surface / Asset | Compatibility policy | Allowed transition |
+| --- | --- | --- |
+| **Unreleased features & internal experiments** | No backward compatibility required | Replace or delete directly in one PR |
+| **Internal modules & private helpers** | Single-owner refactor; no long-lived shims | Refactor callers in place or use bounded shrink-only ledger |
+| **Database schemas (`drizzle/`)** | Strictly zero-downtime Expand–Migrate–Contract | Additive migration → backfill + dual-safe readers → reviewed `-- migrate: contract` PR |
+| **Web frontend** | Atomic deploy with matching backend compatibility | Expand backend first → cut Web over → remove old Web path |
+| **Installed clients (Desktop, CLI, Daemon; iOS paused)** | Floor-gated compatibility across released builds | Ship compatible readers first → verify release floor → retire old wire shape (`HOSTED_API_FLOOR`) |
+| **Public APIs & versioned RPC contracts** | Frozen producer contracts (`HOSTED_API_VERSION` / `HOSTED_API_FLOOR`) | Additive fields/versions → deprecation window + old-caller tests → floor bump |
+| **User data & exports** | Zero silent loss or corruption | Read-compatible migration or deterministic backfill before contracting storage |
+| **Audit logs & billing / credit ledgers** | Append-only financial & compliance integrity | Never rewrite or backfill historical ledger semantics silently; evolve via explicit versioned fields |
+
+#### Replacement exit-plan checklist (6 questions)
+
+Before opening a PR that introduces a replacement path or temporary compatibility shim, answer these six questions in the design doc or PR description:
+
+1. **Single owner (R1):** What exact legacy module, concept, or contract is being replaced, and what is the single canonical target owner?
+2. **Compatibility tier (R3):** Which row(s) of the graded compatibility matrix apply, and why is any temporary shim necessary?
+3. **Transition sequence (R2):** What is the exact Expand → Migrate → Contract order across PRs?
+4. **Shim expiry (R4):** For each temporary shim, who owns it, what is its retirement condition, and when/how is deletion verified?
+5. **No new legacy callers (R6):** What mechanical gate blocks new imports or dependencies on the retiring path during migration?
+6. **Retirement proof (R7):** What concrete deletions (files, flags, baseline entries) and passing CI checks prove complete retirement?
+
+### Agent architecture governance (L1/L2/L4)
+
+Integrate Spec-driven planning, always-resident reuse indexing, and external approval gates into the existing Three-Tier SDLC without creating parallel processes:
+
+- **Adopt / Reuse Over Hand-Rolling (L1/L2):** `AGENTS.md` embeds an always-resident **Canonical Reuse & Stack Index** so agents hit 100% reuse of existing primitives (`defineRoute`, `MikkaErrorContract`, `conversation-protocol`, `jsonb-predicates`, `lib/live/*`) and mature libraries (`drizzle-orm`, `zod`, `hono`, `better-auth`, `ai`, `workflow`, `oxlint`, `knip`) instead of hand-rolling parallel implementations.
+- **Anti-legacy ossification:** Explicitly separate (1) **Approved Principles** (Tier 1 living standards and `.specify/memory/constitution.md`), (2) **Confirmed Target Architecture** (formal ADRs such as [2026-12-06-1325](../design/decisions/2026-12-06-1325-product-architecture-subtraction.md)), and (3) **Transitional Legacy / Compatibility Mechanisms** (bounded temporary shims under R4). Never codify transitional legacy behavior as permanent policy.
+- **Decision authority & external approval gate (L4):**
+  - **Agent autonomous:** Local bug fixes, tests, doc/copy polish, reusing existing primitives, and vertical slices inside an already-approved ADR/Spec (`Clarify`, `Checklist`, and `Analyze` are optional).
+  - **Architecture Approval Gate required:** New DB tables or core entities (`lib/db/schema.ts`, `drizzle/`), entity-relationship or state-machine changes, custom infrastructure duplicating a mature library/primitive, public protocol/API contract changes (`packages/protocol/`), new temporary compat shims (`scripts/compat-lifecycle-ledger.json`), new subsystems, or CI/governance gate edits (`AGENTS.md`, `docs/engineering/HANDBOOK.md`, `.specify/`, `.github/CODEOWNERS`, `.github/workflows/`, `scripts/ci/`). Approval is enforced externally via `.github/CODEOWNERS`, an independent reviewer, or the orchestrator (**implementing agents never self-approve**), and mechanically verified by `scripts/ci/architecture-approval-gate.mjs`.
+- **11-step flow & 4-stage permission isolation:**
+  1. **Research (read-only):** `Specify → Clarify → Plan → Checklist → Tasks → Analyze`. For major architectural changes, `Clarify`, `Checklist`, and `Analyze` are mandatory, and `Plan` must record **8 technical research evidence items**: (1) internal reuse audit, (2) external mature libraries/SaaS, (3) industry reference (public `Mikka` records conclusions only — zero competitor filenames or source excerpts per `scripts/no-competitor-source.test.mjs`), (4) Build vs. Buy vs. Adopt comparison, (5) architectural soundness (entities, boundaries, data ownership), (6) justification for any deviation from industry convention, (7) executable automated constraints, and (8) legacy migration & compat-shim exit criteria.
+  2. **Architecture Approval Gate (external):** Verify ADR/Spec/Issue authority and external sign-off before implementation.
+  3. **Implement (isolated worktree write):** Execute a `200–600` line vertical slice with **four-layer constraints**: strict TypeScript / discriminated unions + Zod runtime validation + PostgreSQL constraints (`FOREIGN KEY` / `CHECK` / `UNIQUE`) + invalid-state rejection tests, then converge.
+  4. **Independent Review (read-only) → CI → Merge → Retire:** Separate reviewer verifies Spec, Standards, and Adopt/Reuse compliance before `@Mergifyio queue`.
+- **Constitution-only spec aging & Spec Kit upgrades:**
+  - **Retain permanently:** `.specify/memory/constitution.md`, Tier 1 living standards, ADRs (`docs/design/decisions/`), API contracts, core entity relationships, state machines and business invariants, and automated architecture tests.
+  - **Archive / retire after permanent contracts are extracted:** working `spec.md`, `plan.md`, `tasks.md`, and `research.md`.
+  - **Manifest-based Spec Kit upgrades:** Use `specify integration status`, `specify integration upgrade codex`, and `specify integration upgrade claude` (never `specify upgrade`); reserve `specify init --here --force` for initial setup or recovery with mandatory diff review.
+
 ### Stage 2 exit criteria
 
 - Non-trivial architecture, protocol, security, or schema changes carry a reviewed design doc (`templates/design-doc.md`).
@@ -167,6 +223,15 @@ The following gates run in CI (`source-checks` in `.github/workflows/ui-policy.y
 | **UI, copy & paid-block ratchets** | `pnpm lint:ui` (`scripts/ui-policy.mjs`, `scripts/interaction-policy.mjs`, `scripts/control-size-policy.mjs`, `scripts/motion-policy.mjs`, `scripts/split-pane-policy.mjs`, `scripts/icon-button-policy.mjs`, `scripts/navigation-policy.mjs`, `scripts/copy-policy.mjs`), `pnpm i18n:check`, `node scripts/check-copy.mjs`, `mikka-hosted-ui/scripts/paid-sources.mjs`, `mikka-hosted-ui/scripts/frontend-best-practices-policy.mjs` | Enforces Design System v2 tokens, control heights, motion tokens, copy/i18n rules, zero stale paid patches, per-file patch-count ceiling, and bans `transform`+`translate` double-shift, scrollWidth-inflating negative tab insets, `absolute` + `pointer-coarse:opacity-100` row-icon overlays, raw hex colors, and duplicate icon/UI imports |
 | **Anti-hardcoding & five-tier truth** | `pnpm test:anti-hardcoding`, `pnpm check:config-contracts`, `pnpm lint:semantic`, `scripts/oxlint-plugin-mikka.mjs`, `scripts/config-contract-sync.mjs`, `scripts/semantic-lint/index.mjs`, `mikka-hosted-ui/scripts/oxlint-plugin-mikka-ui.mjs` | Enforces the [Five-Tier Truth Model](../architecture/five-tier-truth.md) (T1–T5) at zero baselines: bans raw `process.env`, plan-name branching, hardcoded model IDs, hardcoded loopback/internal hosts, business literals in `messages/*.json` (`pnpm i18n:check`), full-repository semantic AST anti-patterns, and drift between runtime-config/capability schemas and [configuration contracts](../operations/config-contracts.md) |
 | **Handbook & ADR integrity** | `pnpm check:handbook` (`scripts/engineering-handbook.test.mjs`, `scripts/no-competitor-source.test.mjs`), `pnpm check:rule-as-code` (`scripts/rule-as-code-audit.mjs`) | Verifies every ADR in `docs/design/decisions/20*.md` carries a valid `Status:` header (a UI-only successor in `mikka-hosted-ui` is linked by its full URL), `docs/design/decisions.md` stays frozen, every local path, link, and `pnpm` script referenced by `HANDBOOK.md` and `primitives.md` exists, and no tracked file cites Capy or Codex source internals (unpacked app paths, bundle names with offsets; the evidence lives in `mikka-hosted-ui/docs/research/`) |
+| **Architecture approval gate (L4)** | `scripts/ci/architecture-approval-gate.mjs` (`scripts/ci/architecture-approval-gate.test.mjs`), `.github/CODEOWNERS` | Detects PRs touching major architectural surfaces (new DB tables/core entities, public `@mikka/protocol` contracts, new R4 compat shims, CI/governance rules) and requires ADR/Spec/Issue authority with zero false positives on routine bug fixes and approved-architecture slices |
+
+### PR sizing, WIP limit, and CI auto-cancel discipline
+
+Keep pull requests cohesive, reviewable, and runner-efficient:
+
+- **Vertical-slice PR sizing (`200–600` effective lines, `size/M`):** Size each feature or refactor PR as a complete vertical slice carrying real production caller wiring and tests (size tiers `size/XS` `<50`, `size/S` `50–199`, `size/M` `200–600`, `size/L` `601–1200`, `size/XL` `>1200`, excluding lockfiles and generated artifacts; see `scripts/ci/pr-size-policy.mjs`). Do not open standalone 50–150 line unwired single-file contract or single-rule guard PRs; zero-reference orphan files are mechanically rejected by `knip`.
+- **Concurrent Ready PR WIP ceiling (`<= 10` per repository):** Keep at most **10** concurrent open Ready pull requests per repository so GitHub Actions runner slots and the Mergify merge queue stay unblocked. Additional in-flight work must open as `--draft` until Ready queue capacity frees up.
+- **Automatic CI stop-bleed on close or draft:** `.github/workflows/cancel-on-pr-close.yml` listens to `pull_request` `closed` and `converted_to_draft` events and cancels queued/in-progress PR workflow runs for that head branch (never touching `main` or fork branches).
 
 ### Review risk triage
 

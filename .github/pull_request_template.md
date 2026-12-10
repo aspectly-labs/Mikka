@@ -1,6 +1,9 @@
 ## What and why
 
-<!-- One or two sentences. Link MIK-xx / #nn. -->
+<!-- One or two sentences. Link MIK-xx / #nn.
+PR sizing & WIP discipline (docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline):
+- Prefer a 200-600 line cohesive vertical slice (size/M) with real production caller wiring + tests; no standalone unwired single-file PRs (`knip` blocks 0-reference orphans).
+- Keep concurrent Ready PRs <= 10 per repo (open overflow work as `--draft`). -->
 
 ## UI changes
 
@@ -21,6 +24,17 @@
 ## Data and migrations
 
 <!-- Delete if none. Idempotent? Tested on a real Postgres? -->
+
+## Replacement & retirement exit plan (R1–R8)
+
+<!-- Delete if this PR does not replace a legacy path or introduce a compatibility shim. See docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8.
+1. Retiring path -> canonical owner (R1):
+2. Compatibility tier & shim necessity (R3):
+3. Expand -> Migrate -> Contract sequence (R2):
+4. Shim owner, retirement condition & deletion target (R4):
+5. Mechanical guard blocking new legacy callers (R6):
+6. Retirement proof / deletions completed (R7):
+-->
 
 ## How it was checked
 

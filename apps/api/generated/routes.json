@@ -812,7 +812,7 @@
         "GET"
       ],
       "maxDuration": 300,
-      "sourceHash": "d4d302ec48a2afd9de051a516d38172f3deae1d6f3ba8c08b2fba4748a5e30ac"
+      "sourceHash": "d7051a54d2a4347d1ff8b27050b8be0ae7832c76adafcc868206a1263a973a15"
     },
     {
       "path": "/mikka/api/cron/run-recovery",
@@ -3817,9 +3817,10 @@
       "template": "/api/v1/threads",
       "source": "app/api/v1/threads/route.ts",
       "methods": [
-        "GET"
+        "GET",
+        "POST"
       ],
-      "sourceHash": "aedaaac26736d1fe9a9579b8cfceb06f2958a5b52cb7e5c4a11ff22b94b1ed00"
+      "sourceHash": "bdd54bc0751a5cfac01571def33ebe606888b5314d56c88e3e0515a12bbe05c3"
     },
     {
       "path": "/mikka/api/v1/threads/[runId]/messages",

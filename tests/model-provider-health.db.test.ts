@@ -97,7 +97,7 @@ test('provider health persists across dispatches without changing credential own
     const fallback = first.candidates.find(candidate => candidate.harness === 'codex' && candidate.source.kind === 'api_key' && candidate.source.keyId === ready.id)!
     await order.changeOrder(pool, scope, { kind: 'add', entries: [fallback] })
     for (let task = 0; task < 2; task++) {
-      const dispatch = await resolveModelDispatch(pool, scope, undefined, 'local')
+      const dispatch = await resolveModelDispatch(pool, scope, undefined, 'local', undefined, { harness: 'codex' })
       assert.equal(dispatch.kind, 'device')
       assert.ok(dispatch.kind === 'device' && dispatch.entry.source.kind === 'api_key' && dispatch.entry.source.keyId === ready.id)
     }
@@ -213,7 +213,7 @@ test('provider health persists across dispatches without changing credential own
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,$2,'Fixture device','local',true,now(),$3,now())`,
       [deviceId, scope.ownerId, JSON.stringify([{ harness: 'codex', installed: true }])])
     await pool.query('UPDATE agents SET "deviceId"=$2 WHERE id=$1', [scope.agentId, deviceId])
-    const dispatch = await resolveModelDispatch(pool, scope, undefined, 'local')
+    const dispatch = await resolveModelDispatch(pool, scope, undefined, 'local', undefined, { harness: 'codex' })
     assert.ok(dispatch.kind === 'device' && dispatch.entry.model === 'fixture-ready' && dispatch.entry.source.kind === 'api_key' && dispatch.entry.source.keyId === saved.id)
     await run(scope, source, null, now - 5_000, { model: 'fixture-outage' })
     await run(scope, source, { kind: 'unavailable', retryable: true }, now - 7_000, { model: 'fixture-outage', finishedAt: now })

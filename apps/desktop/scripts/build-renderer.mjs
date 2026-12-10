@@ -5,7 +5,7 @@ export { nativeOfflineView } from '@mikka/renderer-build'
 
 /** The installed renderer and browser use the same Vite module graph. */
 export async function buildRenderer(options = {}) {
-  const { buildFrontend } = await import('../../frontend/scripts/build.mjs')
+  const { buildFrontend } = await import('@mikka/frontend/scripts/build')
   return buildFrontend({ ...options, target: 'desktop', outdir: options.outdir ?? fileURLToPath(new URL('../dist/renderer', import.meta.url)) })
 }
 

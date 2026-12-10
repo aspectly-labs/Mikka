@@ -6,7 +6,7 @@ import { Window } from 'happy-dom'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { actionReferences, actionSignatures } from '@mikka/renderer-build'
-import { compileApplication } from '../../frontend/scripts/application-test-build.mjs'
+import { compileApplication } from '@mikka/frontend/scripts/application-test-build'
 import { needsOfficialUi, officialRenderer, officialUiResolution } from './official-ui.mjs'
 
 const repository = fileURLToPath(new URL('../../..', import.meta.url))
