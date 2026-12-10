@@ -5,5 +5,8 @@
   "dependencies": {
     "@cloudflare/sandbox": "1.0.3",
     "capnweb": "0.12.0"
+  },
+  "devDependencies": {
+    "@mikka/protocol": "workspace:*"
   }
 }

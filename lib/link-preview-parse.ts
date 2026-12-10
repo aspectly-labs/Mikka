@@ -1,5 +1,5 @@
 import { BlockList, isIP } from 'node:net'
-import { LOOPBACK_IPV6 } from './env/hosts-constants.mjs'
+import { LOOPBACK_IPV6 } from '@mikka/protocol/host-constants'
 
 // The pure half of link previews: which addresses are private, and reading
 // a page's Open Graph tags. lib/link-preview.ts does the fetching.
