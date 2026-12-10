@@ -117,8 +117,8 @@ jobs:
           if node scripts/ci/run-units.mjs core --needs-ffmpeg; then
             if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
               sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y ffmpeg
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 update
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 install -y ffmpeg
             fi
           else
             echo "FFmpeg not required for core shard ${{ matrix.shard }}"
@@ -163,15 +163,15 @@ jobs:
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y ffmpeg
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 update
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 install -y ffmpeg
           fi
       - name: Ensure isolated process support for HTTP provider fixtures
         run: |
           if ! command -v bwrap >/dev/null; then
             sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y bubblewrap
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 update
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 install -y bubblewrap
           fi
       - name: Run selected integration tasks through Nx Core
         run: node scripts/ci/run-units.mjs integration
@@ -296,8 +296,8 @@ jobs:
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y ffmpeg
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 update
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 install -y ffmpeg
           fi
       - name: Daemon unit and transport regression tests
         id: daemon-unit-tests
@@ -573,7 +573,7 @@ jobs:
           fi
           echo "No usable cached packages; installing ${packages[*]} from the Ubuntu mirror"
           sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get clean
           sudo apt-get "${apt_options[@]}" install -y -f "${packages[@]}"
