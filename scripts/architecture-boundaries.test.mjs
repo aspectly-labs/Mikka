@@ -171,6 +171,40 @@ test('deployment units cannot launder cross-unit or application dependencies thr
   assert.equal(result.findings.filter(finding => finding.target === 'packages/shared').length, 0)
 })
 
+test('shared packages cannot hide monolith dependencies behind the root package name', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    dependencies: { 'root-app': 'workspace:*' },
+    exports: { '.': './src/index.ts', './public': './src/public.ts' },
+  }))
+  f.write('lib/internal.ts', 'export const appValue = 1\n')
+  f.write('packages/shared/src/public.ts', "import { appValue } from 'root-app/lib/internal'\nexport const sharedValue = appValue\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === '<root>' && finding.spec === 'root-app/lib/internal'))
+})
+
+test('a package export of a worker entrypoint is a deployment boundary, not shared code', t => {
+  const f = fixture(t)
+  f.write('packages/eve-world/package.json', JSON.stringify({
+    name: '@test/eve-world', private: true,
+    exports: { '.': './src/node-world.mjs', './worker': './src/authority.mjs' },
+  }))
+  f.write('packages/eve-world/wrangler.jsonc', '{ "name": "eve-world", "main": "src/authority.mjs" }\n')
+  f.write('packages/eve-world/src/node-world.mjs', 'export const nodeWorld = {}\n')
+  f.write('packages/eve-world/src/authority.mjs', 'export const authority = {}\n')
+  f.write('cloudflare/worker/package.json', JSON.stringify({
+    name: '@test/worker', private: true,
+    dependencies: { '@test/eve-world': 'workspace:*' },
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/worker/index.mjs', "import { authority } from '@test/eve-world/worker'\nimport { nodeWorld } from '@test/eve-world'\nexport const workerValue = [authority, nodeWorld]\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  const direction = result.findings.filter(finding => finding.rule === 'architecture/forbidden-dependency-direction')
+  assert.ok(direction.some(finding => finding.spec === '@test/eve-world/worker'))
+  assert.equal(direction.some(finding => finding.spec === '@test/eve-world'), false)
+})
+
 test('browser application source cannot import Node server builtins', t => {
   const f = fixture(t)
   f.write('apps/frontend/package.json', JSON.stringify({ name: '@test/web', private: true }))
