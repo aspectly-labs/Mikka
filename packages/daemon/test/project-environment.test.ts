@@ -63,7 +63,7 @@ it('falls back to normal setup when a prepared worktree has a submodule', async 
 
 it.skipIf(process.platform !== 'linux')('restores the authorized archived Git base after a fresh VM and rejects incomplete data', async () => {
   const { mkdirSync, copyFileSync, appendFileSync } = await import('node:fs')
-  const { writeTaskArchive } = await import('../src/task-workspace-archive.mjs')
+  const { writeTaskArchive } = await import('@mikka/protocol/node-task-workspace-archive')
   const repo = await makeRepo()
   const first = new WorktreeManager(join(tempDir(), 'worktrees'), true, true)
   const source = await first.create('portable-old', repo, 'main')
@@ -110,7 +110,7 @@ it.skipIf(process.platform !== 'linux').each(['shallow history', 'force-pushed b
   'restores the complete portable file tree after %s makes the source base unavailable',
   async history => {
     const { mkdirSync, copyFileSync, readdirSync } = await import('node:fs')
-    const { writeTaskArchive } = await import('../src/task-workspace-archive.mjs')
+    const { writeTaskArchive } = await import('@mikka/protocol/node-task-workspace-archive')
     const origin = await makeRepo()
     const git = (...args: string[]) => execa('git', args, {
       cwd: origin,
