@@ -48,7 +48,7 @@ jobs:
           if compgen -G "$HOME/native-debs/*.deb" > /dev/null && sudo dpkg -i "$HOME"/native-debs/*.deb; then
             echo "Installed Chromium system dependencies from cached packages"
           else
-            apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+            apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)
             sudo apt-get "${apt_options[@]}" install -y -f
             sudo apt-get clean
             pnpm exec playwright install-deps chromium
