@@ -3,7 +3,7 @@
  * (decision 2026-10-31-2225: snapshots hold software only, never credentials)
  * and what run cleanup removes. One list for the snapshot guard
  * (lib/cloud-computer/thread-machines.ts) and the daemon, so the two cannot
- * drift. Dependency-free: the web app imports it.
+ * drift. Dependency-free and protocol-owned because the hosted control plane and daemon must share exactly one scrub policy.
  */
 /** The cloud worker's adapter state dir (`<dataDir>/adapters`; bin/cloud-worker.ts). */
 export const CLOUD_WORKER_STATE_DIR = "/home/user/.mikka/worker/adapters"
