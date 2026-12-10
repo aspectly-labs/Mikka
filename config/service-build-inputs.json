@@ -219,7 +219,7 @@
         "packages/protocol/**",
         "packages/daemon/**",
         "cloudflare/task-sandbox/**",
-          "scripts/e2b/terminal-gateway.py",
+        "scripts/e2b/terminal-gateway.py",
         "scripts/e2b/preview-gateway.py",
         "scripts/e2b/preview_firewall.py",
         "scripts/release/verify-task-image.sh"
