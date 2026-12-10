@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto'
-import { INTERNAL_PRODUCT_ORIGIN } from '../../../lib/env/hosts-constants.mjs'
+import { INTERNAL_PRODUCT_ORIGIN } from '@mikka/protocol/host-constants'
 
 export function equalCapability(supplied, capability) {
   const actual = Buffer.from(supplied ?? '')

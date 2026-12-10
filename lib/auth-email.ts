@@ -6,7 +6,7 @@ import { verifyJWT } from 'better-auth/crypto'
 import { otpPurposeByPath, otpRequestPaths } from './auth-email-otp'
 import { deliverMail, mailConfigured, mailFrom } from './mail-delivery'
 import { toMikkaErrorContract } from './primitives/error-contract'
-import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4 } from './env/hosts-constants.mjs'
+import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4 } from '@mikka/protocol/host-constants'
 import { readEnv, runtimeEnv } from './env/server'
 
 export const AUTH_EMAIL_TTL_SECONDS = 15 * 60
