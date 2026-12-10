@@ -84,7 +84,7 @@ jobs:
           fi
           echo "No usable cached packages; installing ${packages[*]} from Ubuntu mirror"
           sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)
           sudo apt-get "${apt_options[@]}" update -qq
           sudo apt-get clean
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends -f "${packages[@]}"

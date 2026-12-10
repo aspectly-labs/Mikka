@@ -42,7 +42,8 @@ test('desktop.yml caches pnpm store, native debs, Playwright headless shell and 
   assert.ok(sysDeps)
   assert.ok(sysDeps['timeout-minutes'] <= 8, 'system dependency apt step must have a bounded timeout')
   assert.match(sysDeps.run, /Acquire::Retries=3/)
-  assert.match(sysDeps.run, /Acquire::http::Timeout=30/)
+  assert.match(sysDeps.run, /Acquire::http::Timeout=10/)
+  assert.match(sysDeps.run, /Acquire::https::Timeout=10/)
   assert.match(sysDeps.run, /--no-install-recommends/)
   assert.match(sysDeps.run, /dpkg -i/)
 
@@ -73,7 +74,8 @@ test('candidate-checks apt-get jobs cache native debs with bounded timeouts and 
     assert.match(aptStep.run, /dpkg -i/, `${file} apt step must fast-path cached .debs`)
     if (file !== 'unattended-sandbox.yml') {
       assert.match(aptStep.run, /Acquire::Retries=3/, `${file} must set apt retries`)
-      assert.match(aptStep.run, /Acquire::http::Timeout=30/, `${file} must set apt HTTP timeout`)
+      assert.match(aptStep.run, /Acquire::http::Timeout=10/, `${file} must set apt HTTP timeout`)
+      assert.match(aptStep.run, /Acquire::https::Timeout=10/, `${file} must set apt HTTPS timeout`)
       assert.match(aptStep.run, /--no-install-recommends/, `${file} must pass --no-install-recommends`)
     }
   }
