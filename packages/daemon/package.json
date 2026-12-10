@@ -54,6 +54,12 @@
     "./test-mcp-client": "./test/fakes/mcp-call.mjs",
     "./package.json": "./package.json"
   },
+  "workspaceOnlyExports": [
+    "./build-cloud-worker",
+    "./harness-pins",
+    "./test-mcp-client",
+    "./package.json"
+  ],
   "scripts": {
     "daemon": "tsx bin/mikka.ts daemon",
     "dev": "tsx watch bin/mikka.ts daemon --dev --server memory",
