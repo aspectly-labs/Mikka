@@ -16,6 +16,12 @@
 //
 // Naming (firm): the machine is a `device`; agents are named by `harness`.
 import { z } from "zod"
+import {
+  DEVICE_SESSION_HEADER as deviceSessionHeader,
+  DEVICE_SESSION_VERSION as deviceSessionVersion,
+  MIN_DAEMON_VERSION as minDaemonVersion,
+  SOURCE_DAEMON_VERSION as sourceDaemonVersion,
+} from './version-constants.mjs'
 import { taskMcpServerSchema } from './task-mcp'
 import { mcpDeviceCheckCommandSchema, mcpDeviceCheckReceiptSchema } from './mcp-check'
 import { workspaceReadCommand } from './coding-workspace'
@@ -203,8 +209,8 @@ export type DeviceRegistered = z.infer<typeof deviceRegistered>
  * Every device request carries this header. A request without it, or with an
  * older value, gets 426 `daemonUpgradeRequired`.
  */
-export const DEVICE_SESSION_HEADER = 'x-mikka-device-session'
-export const DEVICE_SESSION_VERSION = 1
+export const DEVICE_SESSION_HEADER = deviceSessionHeader
+export const DEVICE_SESSION_VERSION = deviceSessionVersion
 
 /** The daemon pings its gateway socket this often; the gateway answers without waking. */
 export const DEVICE_GATEWAY_PING_MS = 10_000
@@ -245,9 +251,9 @@ export type DeviceSessionReport = z.infer<typeof deviceSessionReportSchema>
  * Oldest local daemon the server serves. Older released clients cannot access
  * device business routes or register again, even with a fresh login.
  */
-export const MIN_DAEMON_VERSION = '0.0.456'
+export const MIN_DAEMON_VERSION = minDaemonVersion
 /** packages/daemon/package.json's version: a daemon run from source (dev, E2E). Releases are 0.0.<run number>. */
-export const SOURCE_DAEMON_VERSION = '0.0.1'
+export const SOURCE_DAEMON_VERSION = sourceDaemonVersion
 const stableVersion = z.string().regex(/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/)
 /** What the server tells a daemon about releases: it updates when idle if `latest` is newer. */
 export const daemonVersionsSchema = z.object({ min: stableVersion, latest: stableVersion.optional() })

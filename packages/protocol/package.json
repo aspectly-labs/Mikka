@@ -48,6 +48,7 @@
     "./device": "./src/device.ts",
     "./device-gateway": "./src/device-gateway.ts",
     "./device-presence": "./src/device-presence.ts",
+    "./daemon-edge-cutoff": "./src/daemon-edge-cutoff.mjs",
     "./live": "./src/live.ts",
     "./live-channel": "./src/live-channel.ts",
     "./live-presence": "./src/live-presence.ts",
