@@ -59,11 +59,13 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
   const sealedDirectory = '/run/mikka-task-archives'
   const sealed = sealedDirectory + '/' + id + '.tar.zst'
   const source = await readFile(join(process.cwd(), 'packages/protocol/src/node-task-workspace-archive.mjs'), 'utf8')
+  const archiveRoot = `${directory}/worktrees/${run}`
+  const captureDriver = `process.stdout.write(JSON.stringify(await writeTaskArchive(${JSON.stringify(archiveRoot)}, ${JSON.stringify(path)})))\n`
   const dispose = () => sandbox.commands.run(`rm -f -- ${path} ${sealed}`,
     { user: 'root', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
   try {
     const response = await sandbox.commands.run(
-      `env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C /opt/mikka/runtime/node/bin/node --input-type=module - archive-task-worktree-v1 ${directory}/worktrees/${run} ${path} <<'MIKKA_TASK_WORKSPACE_ARCHIVE'\n${source}\nMIKKA_TASK_WORKSPACE_ARCHIVE`,
+      `env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C /opt/mikka/runtime/node/bin/node --input-type=module - <<'MIKKA_TASK_WORKSPACE_ARCHIVE'\n${source}${captureDriver}MIKKA_TASK_WORKSPACE_ARCHIVE`,
       { user: 'user', timeoutMs: 50_000, requestTimeoutMs: 55_000, signal },
     )
     if (response.exitCode !== 0) throw new Error('Portable task workspace capture failed')
