@@ -1,5 +1,5 @@
 import { isLiteLlmRoute } from '../../litellm/request.mjs'
-import { decodeHostedCallId } from '../../../lib/model-gateway/hosted-call-id.mjs'
+import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { timingSafeEqual } from 'node:crypto'
 import { apiRequest } from './request.mjs'
 import { GITHUB_REDELIVERY_ORIGIN } from '@mikka/protocol/host-constants'
