@@ -28,7 +28,8 @@ const DB_SCHEMA_STRUCTURAL_RE = /\b(?:pgTable|pgEnum|pgSchema|foreignKey|uniqueI
 const COMPAT_SHIM_ADDITION_RE = /"(?:id|path)"\s*:/
 const TEST_FILE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)/
 const ADR_FILE_RE = /^docs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md$/
-const PACKAGE_VISIBILITY_RE = /^(?:package.json|(?:packages|apps|cloudflare|services)\/[^/]+\/package\.json)$/
+const PACKAGE_VISIBILITY_RE = /^(?:package\.json|(?:packages|apps|cloudflare|services)(?:\/[^/]+)*\/package\.json)$/
+const PACKAGE_VISIBILITY_EXCLUDED_RE = /(?:^|\/)(?:node_modules|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
 
 const EVIDENCE_PATTERNS = Object.freeze([
   {
@@ -75,7 +76,12 @@ export function detectArchitecturalSurfaces({ files, addedLinesByFile = null }) 
 
   for (const entry of normalized) {
     const { path, status } = entry
-    if (!path || status === 'D') continue
+    if (!path) continue
+    if (entry.exportVisibility) {
+      triggered.push({ surface: 'public-package-visibility', path, reason: 'Workspace or deployment package public exports visibility change' })
+      continue
+    }
+    if (status === 'D') continue
     const isTest = TEST_FILE_RE.test(path)
     const hasDiff = addedLinesByFile !== null && Object.prototype.hasOwnProperty.call(addedLinesByFile, path)
     const addedLines = hasDiff ? String(addedLinesByFile[path] ?? '') : null
@@ -94,11 +100,6 @@ export function detectArchitecturalSurfaces({ files, addedLinesByFile = null }) 
 
     if ((path.startsWith('packages/protocol/src/') && !isTest) || (path === 'packages/protocol/package.json' && !entry.exportVisibility)) {
       triggered.push({ surface: 'public-protocol-contract', path, reason: 'Public @mikka/protocol contract change' })
-      continue
-    }
-
-    if (entry.exportVisibility) {
-      triggered.push({ surface: 'public-package-visibility', path, reason: 'Workspace or deployment package public exports visibility change' })
       continue
     }
 
@@ -195,6 +196,22 @@ export function packageExportsChanged(before, after) {
   return JSON.stringify(before?.exports ?? null) !== JSON.stringify(after?.exports ?? null)
 }
 
+export function isPackageVisibilityManifestPath(filePath) {
+  return PACKAGE_VISIBILITY_RE.test(filePath) && !PACKAGE_VISIBILITY_EXCLUDED_RE.test(filePath)
+}
+
+export function packageVisibilityState({ beforeExists, afterExists, before, after }) {
+  if (!beforeExists && !afterExists) return false
+  return packageExportsChanged(before, after)
+}
+
+function gitFileExistsAtRef(ref, filePath) {
+  try {
+    execFileSync(GIT_BIN, ['cat-file', '-e', `${ref}:${filePath}`], { stdio: ['ignore', 'ignore', 'ignore'] })
+    return true
+  } catch { return false }
+}
+
 function gitJsonAtRef(ref, filePath) {
   try {
     return JSON.parse(execFileSync(GIT_BIN, ['show', `${ref}:${filePath}`], {
@@ -204,8 +221,15 @@ function gitJsonAtRef(ref, filePath) {
 }
 
 function packageVisibilityChanged(baseRef, headRef, filePath) {
-  if (!PACKAGE_VISIBILITY_RE.test(filePath)) return false
-  return packageExportsChanged(gitJsonAtRef(baseRef, filePath), gitJsonAtRef(headRef, filePath))
+  if (!isPackageVisibilityManifestPath(filePath)) return false
+  const beforeExists = gitFileExistsAtRef(baseRef, filePath)
+  const afterExists = gitFileExistsAtRef(headRef, filePath)
+  return packageVisibilityState({
+    beforeExists,
+    afterExists,
+    before: beforeExists ? gitJsonAtRef(baseRef, filePath) : undefined,
+    after: afterExists ? gitJsonAtRef(headRef, filePath) : undefined,
+  })
 }
 
 function collectGitAddedLines(baseRef, headRef, filePath) {
