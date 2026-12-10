@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { WorktreeManager } from '../../packages/daemon/src/worktrees'
+import { WorktreeManager } from '@mikka/daemon/worktrees'
 
 const execute = promisify(execFile)
 const [root, source, runId, mode] = process.argv.slice(2)

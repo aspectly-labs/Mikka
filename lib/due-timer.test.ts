@@ -170,3 +170,18 @@ test('production recovery ownership uses Mikka deployment configuration, not leg
     }
   }
 })
+
+test('billing entitlement arming starts a missing timer once, then wakes the survivor after restart', async () => {
+  process.env.MIKKA_DEPLOYMENT_ID = 'new_release'
+  const calls: string[] = []
+  let live = false
+  wakeTransport.resume = async token => {
+    if (!live) throw new Error('hook not found')
+    calls.push(`resume:${token}`)
+  }
+  dueTimerTransport.start = async kind => { calls.push(`start:${kind}`); live = true }
+  await armDueTimer('billing-entitlements')
+  await armDueTimer('billing-entitlements')
+  assert.deepEqual(calls, ['start:billing-entitlements', 'resume:due-timer:billing-entitlements'])
+})
+

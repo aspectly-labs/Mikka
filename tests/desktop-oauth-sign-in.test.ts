@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { webAuthentication, authenticatedReturn, isDesktopHandoffPage } from '../apps/frontend/src/web/auth-routing'
+import { webAuthentication, authenticatedReturn, isDesktopHandoffPage } from '../lib/web-connection/auth-routing'
 import { desktopAuthCallbackPath, desktopAuthCallbackURL } from '../lib/desktop-auth'
 import { BASE_PATH } from '../lib/base-path'
 

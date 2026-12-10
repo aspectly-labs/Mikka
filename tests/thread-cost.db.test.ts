@@ -129,6 +129,7 @@ test('thread cost ledger read', { skip: !dbUrl }, async t => {
     // The fixture's module hooks install at its own import — after them, not before.
     const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
     const { getThreadSummary } = await import('../app/actions/agents')
+    const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
     const { seedIssue } = await import('./support/workspace-admin-db')
     const issue = await seedIssue(pool, owner, workspace.id)
     // Chain edges require parent.issueId IS NOT DISTINCT FROM child.issueId —
@@ -137,6 +138,7 @@ test('thread cost ledger read', { skip: !dbUrl }, async t => {
     const as = <T>(user: string, work: () => Promise<T>) => withActivitySession(user, work, workspace.id) as Promise<T>
     const summary = await as(owner, () => getThreadSummary(issue, root))
     assert.deepEqual(summary?.cost?.credits, { microUsd: 1_200 + 800 + 2_000 + 50 + 8_334 + 12_500, unpricedReceipts: 3 })
+    assert.equal(desktopActionOutputSchemas['agents.getThreadSummary']!.safeParse(summary).success, true)
     // A teammate reaches no totals: the readable-thread fence refuses with
     // runNotFound, and a thread they may read still answers null on ownership.
     const theirs = await as(teammate, () => getThreadSummary(issue, root)).catch((error: unknown) => ({ code: (error as { code?: string })?.code }))

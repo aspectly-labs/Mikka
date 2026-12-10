@@ -13,7 +13,7 @@ type Query = Pick<PoolClient, 'query'>
 type Signal = { kind: 'thread_replaced' | 'candidate_replaced_after_rejection'; sourceIds: string[]; recorded: boolean }
 
 /** Only host-recorded state transitions reach this mapper. Text, retries and model failures are not signals. */
-export function missingDecisionWarning(signal: Signal): ProjectDecisionWarning[] {
+function missingDecisionWarning(signal: Signal): ProjectDecisionWarning[] {
   if (signal.recorded) return []
   return [{
     code: 'possible_unrecorded_decision', severity: 'warning',

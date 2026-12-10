@@ -10,6 +10,7 @@ import { MESSAGE_MAX } from '../message-limits'
 import { taskDestinationSchema, type TaskDestination } from '../task-destination'
 import { dispatchTaskIntent, type DispatchTaskIntent } from '../task-create-command'
 import { taskTitleInputSchema } from '../task-title-input'
+import { taskRunSettingsSchema, type TaskRunSettings } from '../task-run-settings-schema'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 
@@ -51,6 +52,7 @@ export type PersonalSubmissionOptions = {
   botId: string | null
   images?: readonly UserImageInput[]
   taskDestination?: TaskDestination
+  threadRunSettings?: TaskRunSettings
   profileId?: string
   taskTitle?: string
   taskCommand?: DispatchTaskIntent
@@ -87,6 +89,7 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
   }
   const images = normalizeUserImages(options.images)
   const taskDestination = options.taskDestination ? taskDestinationSchema.parse(options.taskDestination) : undefined
+  const threadRunSettings = options.threadRunSettings ? taskRunSettingsSchema.parse(options.threadRunSettings) : undefined
   const profileId = agentProfileReferenceSchema.optional().parse(options.profileId)
   const taskCommand = dispatchTaskIntent.optional().parse(options.taskCommand)
   if (taskCommand && !submissionId) throw new SubmissionConflictError()
@@ -100,7 +103,7 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
     ? submissionKey(userId, botId, submissionId)
     : `user_message:${randomUUID()}`
   const planSessionId = options.planMode ? options.planSessionId : undefined
-  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
+  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(threadRunSettings ? { threadRunSettings } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
   const [inserted] = await executor.insert(coordinatorEvents).values({ id: randomUUID(), ...event })
     .onConflictDoNothing({ target: coordinatorEvents.dedupeKey }).returning({ id: coordinatorEvents.id })
   if (inserted) return { duplicate: false, eventId: inserted.id }

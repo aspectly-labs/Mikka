@@ -86,6 +86,7 @@
     "./ipc": "desktop-or-server-only",
     "./live-channel": "node-only",
     "./local-test-mode": "test-or-dev-only",
+    "./node-cloud-bootstrap-broker": "node-only",
     "./node-policy-snapshot": "node-only",
     "./node-session-control-delivery": "node-only",
     "./node-skill-artifact": "node-only",

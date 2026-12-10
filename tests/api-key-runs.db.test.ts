@@ -304,7 +304,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { createWorkspaceSecret } = await import('../lib/secrets/store')
     // The same execution helper exercised by packages/daemon/test/project-environment.test.ts.
     // Here its only inputs are the assignment returned by the actual claim handler.
-    const { WorktreeManager, runBranch } = await import('../packages/daemon/src/worktrees')
+    const { WorktreeManager, runBranch } = await import('@mikka/daemon/worktrees')
     const projectId = randomUUID(), repositoryKey = normalizeRepository(p.remote).key
     const changedIssue = await task(p.id, p.workspaceId), revokedIssue = await task(p.id, p.workspaceId)
     const selectedValue = `environment-selected-${randomBytes(24).toString('hex')}`

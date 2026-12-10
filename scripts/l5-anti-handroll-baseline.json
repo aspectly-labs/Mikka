@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "rule": "mikka/no-handrolled-primitive-or-shim",
+  "description": "Shrink-only L5 ratchet baseline for pre-existing unregistered legacy/compat exports outside scripts/compat-lifecycle-ledger.json. Zero hand-rolled canonical primitives and zero new unregistered compatibility shims permitted.",
+  "files": {
+    "lib/bot-settings.ts": 1,
+    "lib/coordinator/context.ts": 1,
+    "lib/daemon-edge-cutoff.mjs": 1,
+    "lib/factory/questions/contract.ts": 1,
+    "lib/legacy-chat-content.ts": 1,
+    "lib/public-env.mjs": 1,
+    "lib/tokens/format.ts": 1
+  }
+}

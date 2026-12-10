@@ -1,0 +1,100 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "playwright": false,
+  "ignore": [
+    ".hosted-ui/**",
+    ".agents/**",
+    ".claude/**",
+    ".next/**",
+    ".output/**",
+    ".vercel/**",
+    "build/**",
+    "dist/**",
+    "out/**",
+    "drizzle/**",
+    "user_read_only_context/**",
+    "v0_memories/**",
+    "apps/api/generated/**",
+    "components/reui/code-block/**",
+    "scripts/ci/fixtures/**",
+    "scripts/e2b/fixtures/**",
+    "packages/daemon/test/fixtures/**",
+    "tests/fixtures/**"
+  ],
+  "workspaces": {
+    ".": {
+      "entry": [
+        "app/**/route.{ts,tsx,js,mjs}!",
+        "app/**/page.{ts,tsx}!",
+        "app/**/layout.{ts,tsx}!",
+        "app/actions/**/*.{ts,mts}!",
+        "app/actions/**/*.test.*",
+        "scripts/**/*.{ts,mts,js,mjs,cjs}",
+        "tests/**/*.{ts,mts,js,mjs}",
+        "cloudflare/**/*.{ts,mts,js,mjs}!",
+        "cloudflare/**/*.test.*",
+        "*.config.{ts,mts,js,mjs,cjs}"
+      ],
+      "project": [
+        "app/**/*.{ts,tsx,js,mjs}!",
+        "lib/**/*.{ts,tsx,js,mjs}!",
+        "!app/**/*.test.*",
+        "!app/**/*.spec.*",
+        "!lib/**/*.test.*",
+        "!lib/**/*.spec.*",
+        "app/**/*.test.*",
+        "lib/**/*.test.*",
+        "scripts/**/*.{ts,mts,js,mjs}",
+        "tests/**/*.{ts,mts,js,mjs}"
+      ],
+      "ignoreDependencies": [
+        "@mikka/daemon",
+        "@mikka/eve",
+        "@mikka/protocol"
+      ]
+    },
+    "packages/*": {
+      "entry": [
+        "src/index.{ts,tsx,js,mjs}!",
+        "bin/**/*.{ts,mjs}!",
+        "scripts/**/*.{ts,mjs}",
+        "test/**/*.{ts,mts,js,mjs}",
+        "acceptance/**/*.{ts,mts,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}!",
+        "bin/**/*.{ts,mjs}!",
+        "!src/**/*.test.*",
+        "!src/**/*.spec.*",
+        "src/**/*.test.*",
+        "scripts/**/*.{ts,mjs}",
+        "test/**/*.{ts,mts,js,mjs}"
+      ]
+    },
+    "apps/*": {
+      "entry": [
+        "src/index.{ts,tsx,js,mjs}!",
+        "src/headless.{ts,tsx}!",
+        "src/main/index.{ts,mjs}!",
+        "runtime/**/*.{ts,mjs}!",
+        "agent/**/*.{ts,mjs}!",
+        "scripts/**/*.{ts,mjs}",
+        "test/**/*.{ts,mts,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}!",
+        "runtime/**/*.{ts,mjs}!",
+        "agent/**/*.{ts,mjs}!",
+        "!src/**/*.test.*",
+        "!src/**/*.spec.*",
+        "src/**/*.test.*",
+        "scripts/**/*.{ts,mjs}",
+        "test/**/*.{ts,mts,js,mjs}"
+      ]
+    },
+    "cloudflare/zero-residency": {
+      "entry": ["**/*.{ts,mjs}!"],
+      "project": ["**/*.{ts,mjs}!", "!**/*.test.*"]
+    }
+  }
+}

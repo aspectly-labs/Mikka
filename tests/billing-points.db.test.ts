@@ -322,6 +322,51 @@ test('Stripe purchased points ledger', { skip: !dbUrl }, async t => {
     assert.ok((await pool.query('select "reconciledAt" from billing_refund_receipts where id=$1', [receipt])).rows[0].reconciledAt)
   })
 
+  await t.test('a full failing foreign refund backlog cannot starve the caller event refund receipt', async () => {
+    const { drainPlanRefundReceipts } = await import('../lib/billing/plan-refunds')
+    const foreign = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+    const own = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+    const foreignPi = id('pi'), ownPi = id('pi'), foreignPrefix = id('evtref'), ownEvent = id('evtrefown'), ownReceipt = id('re')
+    await pool.query(`insert into stripe_webhook_events (id,type)
+      select $1||g,'refund.updated' from generate_series(1,100) g`, [foreignPrefix])
+    await pool.query(`insert into stripe_webhook_events (id,type) values ($1,'refund.updated')`, [ownEvent])
+    await pool.query(`insert into workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId","paymentAllocations","amountCents",currency,"stripeInvoiceId")
+      values ($1,$2,'plan',1000,'subscription',$3,$4::jsonb,1000,'usd',$5),
+             ($6,$7,'plan',1000,'subscription',$8,$9::jsonb,1000,'usd',$10)`, [
+      randomUUID(), foreign.id, 'plan:' + foreignPrefix, JSON.stringify({ [foreignPi]: { paidCents: 1000, totalCents: 1000 } }), id('in'),
+      randomUUID(), own.id, 'plan:' + ownEvent, JSON.stringify({ [ownPi]: { paidCents: 1000, totalCents: 1000 } }), id('in'),
+    ])
+    await pool.query(`insert into billing_refund_receipts (id,"paymentIntentId","chargeId","amountCents",currency,"sourceEventId","createdAt")
+      select $1||g,$2,$3,1,'usd',$4||g,now()-interval '10 minutes'+(g*interval '1 second') from generate_series(1,100) g`,
+      [id('reforeign'), foreignPi, id('ch'), foreignPrefix])
+    await pool.query(`insert into billing_refund_receipts (id,"paymentIntentId","chargeId","amountCents",currency,"sourceEventId","createdAt")
+      values ($1,$2,$3,100,'usd',$4,now())`, [ownReceipt, ownPi, id('ch'), ownEvent])
+    const foreignPending = async () => (await pool.query(
+      'select count(*)::int n from billing_refund_receipts where "paymentIntentId"=$1 and "reconciledAt" is null',
+      [foreignPi],
+    )).rows[0].n
+    const trigger = `synthetic_refund_backlog_${randomUUID().replaceAll('-', '')}`
+    await pool.query(`create function ${trigger}() returns trigger language plpgsql as $$ begin if NEW."workspaceId"='${foreign.id}'::uuid and NEW.reason='refund' then raise exception 'synthetic_refund_backlog_outage'; end if; return NEW; end $$;
+      create trigger ${trigger} before insert on workspace_credit_grants for each row execute function ${trigger}()`)
+    try {
+      await drainPlanRefundReceipts(ownEvent)
+      assert.ok((await pool.query('select "reconciledAt" from billing_refund_receipts where id=$1', [ownReceipt])).rows[0].reconciledAt)
+      const refundGrant = (await pool.query(
+        'select points,"amountCents" from workspace_credit_grants where "workspaceId"=$1 and reason=\'refund\'',
+        [own.id],
+      )).rows[0]
+      assert.deepEqual(refundGrant, { points: -100, amountCents: -100 })
+      assert.equal(await foreignPending(), 100)
+    } finally {
+      await pool.query(`drop trigger if exists ${trigger} on workspace_credit_grants; drop function if exists ${trigger}()`)
+    }
+    for (let attempt = 0; attempt < 3 && await foreignPending() > 0; attempt++) {
+      try { await drainPlanRefundReceipts() }
+      catch (error) { assert.match(String(error), /billing_refund_delivery_backlog/) }
+    }
+    assert.equal(await foreignPending(), 0)
+  })
+
   await t.test('a foreign entitlement backlog cannot fail this webhook', async () => {
     const foreign = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
     const prefix = 'evt' + randomUUID().replaceAll('-', '')

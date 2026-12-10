@@ -18,7 +18,7 @@ import { rebindExecutionDevice } from '../execution-identity'
 import { authorizedAccessName } from '../subscription-access-snapshot'
 import { ensureBotRuntime } from './bot-runtime'
 import { bindBotSubscription } from './bot-subscription'
-import { ComputerBroker } from '../../packages/daemon/src/computer/broker.mjs'
+import { ComputerBroker } from '@mikka/daemon/computer-broker'
 import type * as provider from './e2b-provider'
 
 const databaseURL = process.env.COMPUTER_TEST_DATABASE_URL ?? process.env.E2E_DATABASE_URL
@@ -63,6 +63,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     // Org schema before any tenant is seeded; keep its real FK/check constraints.
     await pool.query('DROP TABLE mikka_organization_workspaces')
     await pool.query(await readFile(new URL('../../drizzle/20261109035020_organization_governance.sql', import.meta.url), 'utf8'))
+    await pool.query(await readFile(new URL('../../drizzle/20261206210000_member_outbox_seat_sync_recovery.sql', import.meta.url), 'utf8'))
     await seedFixtureWorkspace(pool, actor.userId, 'team', actor.workspaceId)
     await seedFixtureWorkspace(pool, actor.userId, 'team', otherWorkspace.workspaceId)
     await pool.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,\'bob@example.invalid\',\'member\',\'active\')', [actor.workspaceId, bob.userId])

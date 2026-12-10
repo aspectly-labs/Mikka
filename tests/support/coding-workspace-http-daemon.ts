@@ -213,8 +213,8 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     const dataDir = join(root, 'daemon'), worktree = join(dataDir, 'worktrees', runId)
     const remote = `https://github.com/mikka-http-fixtures/${runId}.git`, repositoryKey = remoteKey(remote)
     const { daemonPaths } = await import('@mikka/daemon/paths')
-    const { RepositoryCache } = await import('../../packages/daemon/src/repositories')
-    const { WorktreeManager } = await import('../../packages/daemon/src/worktrees')
+    const { RepositoryCache } = await import('@mikka/daemon/repositories')
+    const { WorktreeManager } = await import('@mikka/daemon/worktrees')
     const paths = daemonPaths(dataDir), repository = new RepositoryCache(paths.repos).pathFor(remote)
     const seed = join(root, 'seed')
     const source = 'export const answer = 42\nexport const transport = "real HTTP and daemon"\n'
@@ -246,7 +246,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","deviceTokenId",status,"worktreePath","finishedAt","agentDefinition")
       VALUES($1,$2,$3,$4,$5,$6,$7,'succeeded',$8,now(),$9)`, [runId, owner, issueId, agentId, deviceId, repoId, tokenId, worktree,
       { executionIdentity: { workspaceId }, repositoryAdmission: { workspaceId, remoteKey: repositoryKey } }])
-    const { RunJournal } = await import('../../packages/daemon/src/runs/journal')
+    const { RunJournal } = await import('@mikka/daemon/journal')
     await writeFile(paths.device, JSON.stringify({ credential, deviceId, workspaceId }), { mode: 0o600 })
     new RunJournal(paths.journal).put({
       assignment: runAssignmentSchema.parse({ runId, issueId, repoId, deviceId, remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Retained source fixture', kind: 'implement' }),
