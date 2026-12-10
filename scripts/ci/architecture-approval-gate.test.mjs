@@ -5,6 +5,9 @@ import test from 'node:test'
 import {
   detectArchitecturalSurfaces,
   evaluateArchitectureApprovalGate,
+  isPackageVisibilityManifestPath,
+  packageExportsChanged,
+  packageVisibilityState,
   stripHtmlComments,
   validateCodeownersCoverage,
 } from './architecture-approval-gate.mjs'
@@ -45,6 +48,57 @@ test('zero false positives on routine bug fixes, tests, schema comments, and com
   })
   assert.equal(shimRetirementOnly.ok, true)
   assert.equal(shimRetirementOnly.requiresApproval, false)
+})
+
+test('public package visibility changes require approval while dependency-only manifest edits do not', () => {
+  const dependencyOnly = evaluateArchitectureApprovalGate({
+    files: [{ path: 'packages/daemon/package.json', status: 'M' }],
+    prTitle: 'chore(daemon): update dependency pin',
+  })
+  assert.equal(dependencyOnly.requiresApproval, false)
+
+  const visibility = evaluateArchitectureApprovalGate({
+    files: [{ path: 'packages/daemon/package.json', status: 'M', exportVisibility: true }],
+    prTitle: 'feat(daemon): expose checkpoint contract',
+  })
+  assert.equal(visibility.requiresApproval, true)
+  assert.equal(visibility.ok, false)
+  assert.deepEqual(visibility.triggeredSurfaces.map(item => item.surface), ['public-package-visibility'])
+
+  const approved = evaluateArchitectureApprovalGate({
+    files: [{ path: 'packages/daemon/package.json', status: 'M', exportVisibility: true }],
+    prBody: 'Architecture-Approval: #3484',
+  })
+  assert.equal(approved.ok, true)
+
+  assert.equal(packageExportsChanged({ exports: { './a': './a.mjs' } }, { exports: { './a': './a.mjs' } }), false)
+  assert.equal(packageExportsChanged({ exports: { './a': './a.mjs' } }, { exports: { './a': './a.mjs', './b': './b.mjs' } }), true)
+  assert.equal(packageExportsChanged({ exports: { './a': './a.mjs' }, dependencies: { x: '1' } }, { exports: { './a': './a.mjs' }, dependencies: { x: '2' } }), false)
+
+  assert.equal(isPackageVisibilityManifestPath('cloudflare/api/ingress/package.json'), true)
+  assert.equal(isPackageVisibilityManifestPath('packages/daemon/package.json'), true)
+  assert.equal(isPackageVisibilityManifestPath('packages/daemon/test/fixtures/package.json'), false)
+  assert.equal(isPackageVisibilityManifestPath('scripts/ci/fixtures/package.json'), false)
+  assert.equal(packageVisibilityState({
+    beforeExists: true,
+    afterExists: false,
+    before: { exports: { './a': './a.mjs' } },
+    after: undefined,
+  }), true)
+  assert.equal(packageVisibilityState({
+    beforeExists: true,
+    afterExists: false,
+    before: { dependencies: { x: '1' } },
+    after: undefined,
+  }), false)
+  assert.equal(packageVisibilityState({ beforeExists: false, afterExists: false }), false)
+
+  const deletedVisibility = evaluateArchitectureApprovalGate({
+    files: [{ path: 'cloudflare/api/ingress/package.json', status: 'D', exportVisibility: true }],
+    prTitle: 'chore(ingress): delete deployment manifest',
+  })
+  assert.equal(deletedVisibility.requiresApproval, true)
+  assert.deepEqual(deletedVisibility.triggeredSurfaces.map(item => item.surface), ['public-package-visibility'])
 })
 
 test('detects all 4 major architectural and governance surfaces', () => {
