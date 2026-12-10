@@ -79,6 +79,7 @@
     "./codex-startup": "node-only",
     "./coding-workspace": "node-only",
     "./coding-workspace-git": "node-only",
+    "./credential-globs": "node-only",
     "./daemon": "desktop-or-server-only",
     "./device": "node-only",
     "./device-gateway": "node-only",

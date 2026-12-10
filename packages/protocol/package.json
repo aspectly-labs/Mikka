@@ -18,6 +18,7 @@
     "./coding-workspace-git": "./src/coding-workspace-git.ts",
     "./task-secrets": "./src/task-secrets.ts",
     "./task-env": "./src/task-env.ts",
+    "./credential-globs": "./src/credential-globs.ts",
     "./node-cloud-bootstrap-broker": "./src/node-cloud-bootstrap-broker.mjs",
     "./node-session-control-delivery": "./src/node-session-control-delivery.mjs",
     "./task-workspace-storage": "./src/task-workspace-storage.mjs",

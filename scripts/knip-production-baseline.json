@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 2768,
+  "count": 2764,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1960,10 +1960,6 @@
     "export::packages/daemon/src/codex-startup-config.ts::codexAnonymousHomeEligible",
     "export::packages/daemon/src/computer/credential-executor.ts::credentialAwareExecutor",
     "export::packages/daemon/src/computer/driver.mjs::driverArguments",
-    "export::packages/daemon/src/credential-globs.ts::CLOUD_WORKER_STATE_DIR",
-    "export::packages/daemon/src/credential-globs.ts::credentialProbeCommand",
-    "export::packages/daemon/src/credential-globs.ts::runCredentialGlobs",
-    "export::packages/daemon/src/credential-globs.ts::SNAPSHOT_CREDENTIAL_GLOBS",
     "export::packages/daemon/src/device-file.ts::deviceStatusFile",
     "export::packages/daemon/src/fs-browse.ts::browseFolder",
     "export::packages/daemon/src/harnesses.ts::freeDiskBytes",
