@@ -24,6 +24,7 @@
     "./computer",
     "./coordinator",
     "./cycles",
+    "./deployment-id",
     "./estimates",
     "./export",
     "./flags",

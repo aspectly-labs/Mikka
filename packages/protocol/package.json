@@ -44,6 +44,7 @@
     "./skill-presets": "./src/skill-presets/index.ts",
     "./version": "./src/version.ts",
     "./daemon": "./src/daemon.ts",
+    "./deployment-id": "./src/deployment-id.mjs",
     "./device": "./src/device.ts",
     "./device-gateway": "./src/device-gateway.ts",
     "./device-presence": "./src/device-presence.ts",
