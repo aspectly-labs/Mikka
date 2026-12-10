@@ -24,7 +24,20 @@ export function prepareMirrorList(source) {
   return ubuntuHttpsMirror + '\tpriority:1' + newline + keep.join('')
 }
 
-export async function prepareAptMirrors(file = '/etc/apt/apt-mirrors.txt') {
+export const aptTransportTimeoutConfig = 'Acquire::Retries "3";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n'
+
+export async function prepareAptMirrors(file = '/etc/apt/apt-mirrors.txt', timeoutFile = file === '/etc/apt/apt-mirrors.txt' ? '/etc/apt/apt.conf.d/99mikka-ci-timeouts' : null) {
+  if (timeoutFile) {
+    // Playwright and other helpers invoke apt internally, so per-command
+    // options cannot reach every installation. Bound HTTPS stalls globally
+    // for the lifetime of this ephemeral CI runner and keep Ubuntu's fallback
+    // mirror useful instead of letting one priority mirror consume the job.
+    const current = await readFile(timeoutFile, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return null
+      throw Error('ci_apt_timeout_read_failed', { cause: error })
+    })
+    if (current !== aptTransportTimeoutConfig) await writeFile(timeoutFile, aptTransportTimeoutConfig)
+  }
   let source
   try { source = await readFile(file, 'utf8') }
   catch (cause) {
@@ -37,4 +50,4 @@ export async function prepareAptMirrors(file = '/etc/apt/apt-mirrors.txt') {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  console.log(JSON.stringify({ event: 'ci_apt_mirrors', ...await prepareAptMirrors(process.argv[2]) }))
+  console.log(JSON.stringify({ event: 'ci_apt_mirrors', ...await prepareAptMirrors(process.argv[2], process.argv[3]) }))
