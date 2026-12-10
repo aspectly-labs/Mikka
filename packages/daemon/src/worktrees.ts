@@ -22,7 +22,7 @@ import { assertBranchName, worktreeGitDir } from "./agents/publish"
 import { buildChildEnv } from "./env"
 import { assertSafeId } from "./ids"
 import type { SetupRecipe } from "./server-link"
-import { recordTaskArchiveBase, restoreTaskArchive } from './task-workspace-archive.mjs'
+import { recordTaskArchiveBase, restoreTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
 
 /** Repo-root file listing gitignored local files to copy into fresh worktrees (Claude Code / Orca convention). */
 export const WORKTREE_INCLUDE_FILE = ".worktreeinclude"

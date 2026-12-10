@@ -71,6 +71,7 @@
     "./policy-snapshot": "./src/policy-snapshot.ts",
     "./node-policy-snapshot": "./src/node-policy-snapshot.ts",
     "./node-skill-artifact": "./src/node-skill-artifact.ts",
+    "./node-task-workspace-archive": "./src/node-task-workspace-archive.mjs",
     "./api": "./src/api.ts",
     "./analytics": "./src/analytics.ts",
     "./analytics-client": "./src/analytics-client.ts",
