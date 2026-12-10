@@ -1,7 +1,7 @@
 // L4 external architecture approval gate (docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4).
 // Detects changes touching major architectural surfaces (new DB tables/core entities,
-// public protocol contracts, package export visibility, R4 compatibility shims,
-// and CI/governance gates) and
+// public protocol contracts, desktop RPC wire contracts, package export visibility,
+// R4 compatibility shims, and CI/governance gates) and
 // verifies that the PR or commits carry an ADR, Spec, or Issue authority reference.
 // Zero false positives on ordinary bug fixes and approved-architecture slices.
 import { execFileSync } from 'node:child_process'
@@ -20,6 +20,15 @@ export const REQUIRED_CODEOWNERS_PATHS = Object.freeze([
   '/drizzle/',
   '/packages/protocol/',
   '/scripts/compat-lifecycle-ledger.json',
+  '/lib/desktop-rpc/output-schemas.ts',
+  '/lib/desktop-rpc/registry.ts',
+  '/lib/desktop-rpc/version.ts',
+  '/lib/desktop-rpc/wire.ts',
+  '/scripts/desktop-output-schema-baseline.json',
+  '/scripts/check-desktop-output-schemas.mjs',
+  '/scripts/generate-desktop-rpc-contract.mjs',
+  '/docs/architecture/desktop-rpc-contract.generated.json',
+  '/docs/architecture/desktop-rpc-contracts.md',
   '/.github/workflows/',
   '/scripts/ci/',
 ])
@@ -30,6 +39,17 @@ const TEST_FILE_RE = /(?:\.test\.|\.spec\.|\/__tests__\/)/
 const ADR_FILE_RE = /^docs\/design\/decisions\/20\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md$/
 const PACKAGE_VISIBILITY_RE = /^(?:package\.json|(?:packages|apps|cloudflare|services)(?:\/[^/]+)*\/package\.json)$/
 const PACKAGE_VISIBILITY_EXCLUDED_RE = /(?:^|\/)(?:node_modules|dist|out|build|coverage)(?:\/|$)|(?:^|\/)scripts\/(?:ci|e2b)\/fixtures\/|(?:^|\/)packages\/daemon\/test\/fixtures\//
+const DESKTOP_WIRE_CONTRACT_PATHS = new Set([
+  'lib/desktop-rpc/output-schemas.ts',
+  'lib/desktop-rpc/registry.ts',
+  'lib/desktop-rpc/version.ts',
+  'lib/desktop-rpc/wire.ts',
+  'scripts/desktop-output-schema-baseline.json',
+  'scripts/check-desktop-output-schemas.mjs',
+  'scripts/generate-desktop-rpc-contract.mjs',
+  'docs/architecture/desktop-rpc-contract.generated.json',
+  'docs/architecture/desktop-rpc-contracts.md',
+])
 
 const EVIDENCE_PATTERNS = Object.freeze([
   {
@@ -79,6 +99,10 @@ export function detectArchitecturalSurfaces({ files, addedLinesByFile = null }) 
     if (!path) continue
     if (entry.exportVisibility) {
       triggered.push({ surface: 'public-package-visibility', path, reason: 'Workspace or deployment package public exports visibility change' })
+      continue
+    }
+    if (DESKTOP_WIRE_CONTRACT_PATHS.has(path)) {
+      triggered.push({ surface: 'public-wire-contract', path, reason: 'Desktop RPC wire contract, freeze ledger, generated schema artifact, or codec change' })
       continue
     }
     if (status === 'D') continue
