@@ -6,6 +6,6 @@
     "@cloudflare/containers": "0.3.7"
   },
   "devDependencies": {
-    "@mikka/protocol": "workspace:*"
+    "@mikka/protocol": "file:../../../packages/protocol"
   }
 }

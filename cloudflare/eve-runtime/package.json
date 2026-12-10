@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "@mikka/protocol": "workspace:*"
+    "@mikka/protocol": "file:../../../packages/protocol"
   }
 }
