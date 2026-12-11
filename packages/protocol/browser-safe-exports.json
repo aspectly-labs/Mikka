@@ -84,6 +84,7 @@
     "./device": "node-only",
     "./device-gateway": "node-only",
     "./device-presence": "node-only",
+    "./host-constants": "desktop-or-server-only",
     "./ipc": "desktop-or-server-only",
     "./live-channel": "node-only",
     "./local-test-mode": "test-or-dev-only",

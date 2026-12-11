@@ -2,7 +2,7 @@ import { isLiteLlmRoute } from '../../litellm/request.mjs'
 import { decodeHostedCallId } from '../../../lib/model-gateway/hosted-call-id.mjs'
 import { timingSafeEqual } from 'node:crypto'
 import { apiRequest } from './request.mjs'
-import { GITHUB_REDELIVERY_ORIGIN } from '../../../lib/env/hosts-constants.mjs'
+import { GITHUB_REDELIVERY_ORIGIN } from '@mikka/protocol/host-constants'
 
 const no = status => new Response(null, { status, headers: { 'cache-control': 'no-store' } })
 const eveProductHeaders = new Set([
