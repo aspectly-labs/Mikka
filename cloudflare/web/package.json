@@ -1,0 +1,8 @@
+{
+  "name": "@mikka/cloudflare-web",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@mikka/protocol": "file:../../packages/protocol"
+  }
+}

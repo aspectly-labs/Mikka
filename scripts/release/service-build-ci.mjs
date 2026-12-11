@@ -273,7 +273,7 @@ async function install(service, context, directory = root) {
   const env = childEnvironment(process.env, context.sourceCommit, context.overlayCommit)
   command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...(['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : [])], { cwd: directory, env, stage: 'SERVICE_INSTALL' })
   if (['api', 'web'].includes(service)) command('corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile'], { env, stage: 'OVERLAY_INSTALL' })
-  const local = { api: 'cloudflare/api/ingress', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
+  const local = { api: 'cloudflare/api/ingress', web: 'cloudflare/web', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
   if (local) command('npm', ['ci', '--ignore-scripts', '--prefix', local], { env, stage: 'WORKER_INSTALL' })
 }
 

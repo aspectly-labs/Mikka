@@ -82,7 +82,7 @@ test('the 426 body names the latest release this instance already knows, and nev
 })
 
 test('edge cutoff helper stays byte-for-byte aligned with @mikka/protocol and daemonUpgradeResponse', async () => {
-  const edge = await import('./daemon-edge-cutoff.mjs')
+  const edge = await import('@mikka/protocol/daemon-edge-cutoff')
   const { CLIENT_VERSION_HEADER, UPDATE_REQUIRED_STATUS } = await import('@mikka/protocol/version')
   assert.equal(edge.DEVICE_SESSION_HEADER, DEVICE_SESSION_HEADER)
   assert.equal(edge.DEVICE_SESSION_VERSION, DEVICE_SESSION_VERSION)

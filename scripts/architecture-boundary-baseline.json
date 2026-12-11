@@ -430,22 +430,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/api/ingress/worker.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "<root>",
-      "spec": "../../../lib/daemon-edge-cutoff.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/web/gateway.mjs",
-      "importer": "cloudflare/web",
-      "target": "<root>",
-      "spec": "../../lib/daemon-edge-cutoff.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/web/prepare.mjs",
       "importer": "cloudflare/web",
       "target": "<root>",
