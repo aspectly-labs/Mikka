@@ -40,7 +40,7 @@ import { requestRunStop } from '@/lib/agent-runs'
 import { sendThreadMessage } from '@/lib/thread-continue'
 import { factoryEventId } from '@/lib/factory/event-id'
 import { FactoryError } from '@/lib/factory/contract'
-import { readLatestThreadHistory, readThreadHistory } from '@/lib/thread-history-read'
+import { readLatestThreadHistoryByTarget, readThreadHistoryByTarget } from '@/lib/thread-history-read'
 import { threadHistoryInput, threadHistoryPosition, type ThreadHistoryInput, type ThreadHistoryPage, type ThreadHistoryPosition } from '@/lib/thread-history'
 import { readThreadChunks, threadChunkCursor, type ThreadChunkCursor } from '@/lib/thread-chunks'
 import { executionBotName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
@@ -611,6 +611,15 @@ async function readPagedThreadMessages(runIds: string[], viewerId: string, owner
   return { messages: all.filter(row => added.has(row.id)), messageUpdates: all.filter(row => !added.has(row.id)) }
 }
 
+function buildHistoryTarget(row: { id: string; threadId?: string | null }, runIds: string[]) {
+  const threadId = row.threadId ?? null
+  return {
+    threadId,
+    resolveRunIdsByThreadId: threadId ? async () => runIds : undefined,
+    resolveLegacyRunChain: async () => runIds,
+  }
+}
+
 /** Read older events through the same authorized run and its current chain. */
 export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) {
   return withDatabaseOperation('/actions/threads/history', async () => {
@@ -620,9 +629,10 @@ export async function getOlderIssueThread(issueId: string | null, runId: string,
     const from = chain ? Math.max(0, chain.attempts.findIndex(attempt => attempt.runId === row.id)) : 0
     const runIds = chain ? chain.attempts.slice(from).map(attempt => attempt.runId) : [row.id]
     if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
-    const page = await readThreadHistory(runIds, 'before', position)
-    return { chain: runIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
-      messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
+    const page = await readThreadHistoryByTarget(buildHistoryTarget(row, runIds), 'before', position)
+    const resolvedRunIds = [...page.resolution.runIds]
+    return { chain: resolvedRunIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
+      messages: await readThreadMessages(resolvedRunIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
   })
 }
 
@@ -663,9 +673,9 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   // point stays unread until a subsequent transcript is visible.
   const readReceipts = await threadReadReceipts(user.id, runIds)
   const [transcript, { threads: [thread], deadline: questionDeadline }] = await Promise.all([
-    history ? readLatestThreadHistory(runIds, history.after).then(async page => ({
+    history ? readLatestThreadHistoryByTarget(buildHistoryTarget(row, runIds), history.after).then(async page => ({
       chunks: page.chunks, cursor: null, append: false, historyPage: page.historyPage,
-      ...await readPagedThreadMessages(runIds, user.id, row.userId, page.messageIds, page.historyPage.append, goalRunIds(chain)),
+      ...await readPagedThreadMessages([...page.resolution.runIds], user.id, row.userId, page.messageIds, page.historyPage.append, goalRunIds(chain)),
     })) : Promise.all([readThreadChunks(runIds, cursor), readThreadMessages(runIds, user.id, row.userId, undefined, goalRunIds(chain))])
       .then(([read, messages]) => ({ ...read, messages, messageUpdates: undefined, historyPage: undefined })),
     projected ? threadQuestions([withRunChain(projected, chain)], user.id) : { threads: [], deadline: null },
