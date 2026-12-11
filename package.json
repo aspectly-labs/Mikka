@@ -294,7 +294,7 @@
     "test:knip": "node scripts/check-knip.mjs && node --test scripts/check-knip.test.mjs",
     "check:protocol-browser-safety": "node scripts/check-protocol-browser-safety.mjs --bundle && node --test scripts/check-protocol-browser-safety.test.mjs",
     "architecture:graph": "node scripts/architecture-graph.mjs",
-    "check:build-boundaries": "node scripts/build-task-boundaries.mjs && node --test scripts/build-task-boundaries.test.mjs",
+    "check:build-boundaries": "node scripts/build-task-boundaries.mjs && node --test scripts/build-task-boundaries.test.mjs scripts/engineering-template/compile.test.mjs",
     "generate:desktop-rpc-contract": "node --import ./scripts/server-test.mjs --import tsx scripts/generate-desktop-rpc-contract.mjs",
     "check:desktop-rpc-contract": "node --import ./scripts/server-test.mjs --import tsx scripts/generate-desktop-rpc-contract.mjs --check && node --import ./scripts/server-test.mjs --import tsx --test scripts/generate-desktop-rpc-contract.test.mjs",
     "test:desktop-rpc": "node --experimental-test-module-mocks --import ./scripts/server-test.mjs --import tsx --test lib/desktop-rpc/handler.test.ts lib/desktop-rpc/read-batch.test.ts lib/desktop-rpc/wire.test.ts lib/desktop-rpc/output-schemas.test.ts && node scripts/check-desktop-output-schemas.mjs && node --test scripts/check-desktop-output-schemas.test.mjs && pnpm check:desktop-rpc-contract",

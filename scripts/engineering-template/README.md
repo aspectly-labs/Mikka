@@ -7,6 +7,19 @@ system package versions, and the verified capture-tool digests in
 The build checks the paired FFmpeg and FFprobe assets against Mikka's existing
 capture manifest, including the upstream README and LICENSE.
 
+## Compile without a database
+
+From an installed checkout, run `scripts/engineering-template/template compile`.
+It builds the optional subscription worker (when enabled), the installation
+artifacts, and typechecks. It does not migrate; it removes Mikka's PostgreSQL
+URL settings (including named/prefixed workflow and operations URLs) and
+libpq connection overrides. Other build settings are preserved.
+This is a native checkout command; it does not build, publish, or certify an
+engineering image. `verify` uses this command's build steps after its explicit
+local database setup; only the newly created loopback `*_e2e` target is passed
+to that setup, never an inherited unpooled override. The root release command `pnpm build` still includes
+the guarded migration step; release admission and rollback are unchanged.
+
 ## Build and verify locally
 
 ```bash
