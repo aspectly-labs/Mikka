@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import yaml from 'js-yaml'
+import { TASK_MACHINE_SIZES } from '@mikka/protocol/task-machine-grant'
 import { renderConfigContractsMarkdown } from './config-contract-sync.mjs'
 import { releaseFlagEntries } from './feature-flags-policy.mjs'
 
@@ -52,14 +53,13 @@ export function machineSizes() {
   const source = read('lib/cloud-computer/machine-pricing.ts')
   const microPerGibHour = Number((/MICRO_USD_PER_GIB_HOUR = ([0-9_]+)/.exec(source)?.[1] ?? '25000').replace(/_/g, ''))
   const usdPerGibHour = microPerGibHour / 1_000_000
-  const rows = [...source.matchAll(/^\s{2}'([^']+)': \{ vcpu: ([0-9.]+), gib: ([0-9.]+) \},$/gm)]
-    .map(([, id, vcpu, gib]) => {
-      const hourly = Number(gib) * usdPerGibHour
-      return `| \`${id}\` | ${vcpu} | ${gib} | $${hourly.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')} |`
-    })
+  const rows = Object.entries(TASK_MACHINE_SIZES).map(([id, { vcpu, gib }]) => {
+    const hourly = gib * usdPerGibHour
+    return `| \`${id}\` | ${vcpu} | ${gib} | $${hourly.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')} |`
+  })
   const defaultSize = /DEFAULT_MACHINE_SIZE: MachineSize = '([^']+)'/.exec(source)?.[1] ?? 'unknown'
   return [
-    `Source: \`lib/cloud-computer/machine-pricing.ts\`. List price is USD ${usdPerGibHour} per GiB-hour.`,
+    `Source: \`lib/cloud-computer/machine-pricing.ts\` and \`@mikka/protocol/task-machine-grant\`. List price is USD ${usdPerGibHour} per GiB-hour.`,
     '',
     `Default size: \`${defaultSize}\`.`,
     '',

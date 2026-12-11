@@ -92,14 +92,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/api/ingress/task-machine.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/task-sandbox",
-      "spec": "../../task-sandbox/process-socket.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/api/open-artifact-env.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
@@ -112,14 +104,6 @@
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
       "spec": "./ingress/environment.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/api/task-machine.test.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/api/ingress",
-      "spec": "./ingress/task-machine.mjs",
       "access": "relative",
       "count": 1
     },

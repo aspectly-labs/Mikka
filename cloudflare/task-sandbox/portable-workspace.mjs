@@ -1,5 +1,5 @@
 import { Files } from '@cloudflare/sandbox'
-import { portableReceipt } from './grant.mjs'
+import { portableReceipt } from '@mikka/protocol/task-machine-grant'
 
 const root = { user: '0:0' }
 const worker = { user: '1000:1000' }

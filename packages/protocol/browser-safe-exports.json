@@ -119,6 +119,7 @@
     "./route-path": "desktop-or-server-only",
     "./run-transcript": "dependency-review",
     "./subscription-chat-route": "desktop-or-server-only",
+    "./task-machine-grant": "desktop-or-server-only",
     "./task-workspace-storage": "desktop-or-server-only",
     "./test-fixtures/subscription": "test-or-dev-only",
     "./version": "dependency-review",
