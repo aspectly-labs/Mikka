@@ -13,6 +13,18 @@ on:
       - 'scripts/release/cloudflare-promoted-web.mjs'
       - 'scripts/release/cloudflare-promoted-web.test.mjs'
       - '.github/workflows/suggestions-cron.yml'
+  pull_request:
+    paths:
+      - 'cloudflare/suggestions-cron/**'
+      - 'packages/protocol/package.json'
+      - 'packages/protocol/src/cron-schedule.mjs'
+      - 'scripts/suggestions-cron/**'
+      - 'scripts/device-gateway/deploy.mjs'
+      - 'scripts/release/ci-gate.mjs'
+      - 'scripts/device-gateway/select-release.mjs'
+      - 'scripts/release/cloudflare-promoted-web.mjs'
+      - 'scripts/release/cloudflare-promoted-web.test.mjs'
+      - '.github/workflows/suggestions-cron.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,7 +49,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test scripts/suggestions-cron/{deploy,promotion,select-release}.test.mjs cloudflare/suggestions-cron/src/index.test.mjs packages/protocol/src/cron-schedule.test.mjs
+      - run: node --test scripts/device-gateway/deploy.test.mjs scripts/suggestions-cron/{deploy,promotion,select-release}.test.mjs cloudflare/suggestions-cron/src/index.test.mjs packages/protocol/src/cron-schedule.test.mjs
       - name: Select changed Worker and confirm Cloudflare production
         id: select
         if: github.event_name != 'pull_request'

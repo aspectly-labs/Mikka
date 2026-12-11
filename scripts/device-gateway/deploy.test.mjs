@@ -228,6 +228,8 @@ test('the main push workflows watch every protocol release input', () => {
   }
   const cronWorkflow = readFileSync(new URL('../../.github/workflows/suggestions-cron.yml', import.meta.url), 'utf8')
   for (const path of cronInputs) assert.ok(cronWorkflow.includes(`'${path}'`), `${path} must trigger the suggestions cron workflow`)
+  assert.ok(/^  pull_request:$/m.test(cronWorkflow), 'minute Worker release inputs must be tested before merge')
+  assert.ok(cronWorkflow.includes('scripts/device-gateway/deploy.test.mjs'), 'the shared edge release selector tests must run in the minute Worker gate')
 })
 
 test('legacy credentials remain unavailable to ambiguous and Cloudflare origin observations', async () => {
