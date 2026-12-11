@@ -24,6 +24,12 @@
       "export": "./release-artifact-hygiene",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./route-path",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
     }
   ]
 }

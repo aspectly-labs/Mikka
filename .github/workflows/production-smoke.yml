@@ -272,6 +272,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - run: node --test scripts/ops/production-smoke.test.mjs
       - name: Resolve the serving API route inventory
         run: node scripts/ops/deployed-route-inventory.mjs
