@@ -722,7 +722,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "9b221e06e64c4af6b972e039317ce6bc020cead69c9e3224ace452a07f267e11"
+      "sourceHash": "e9831e9a19f55705c7623b467cf3e1b61580e8f52d8e587504a7c30f2ba2287a"
     },
     {
       "path": "/mikka/api/credentials/oidc",
@@ -732,7 +732,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "9159ed95d7f9a998dba9cdda94757f1333901d5938bb275c7b4d9481243c104d"
+      "sourceHash": "2ac5aea40935dfc7393b6a1d945bade7bb9ad30397fda2d5c1b169a23195afd1"
     },
     {
       "path": "/mikka/api/cron/account-deletions",
@@ -782,7 +782,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "37ea1726bddb9726d43440ed4b380c544bc63fb3e9bfff340f85a1ba0f61b7f4"
+      "sourceHash": "65c11eebb284fc9457f0fd74dc71abaa1640a65ac3254de254634f9257d8c8c4"
     },
     {
       "path": "/mikka/api/cron/linear-sync",
@@ -4459,7 +4459,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "73cfbfc0e5c7d26c47bdf8eb30e938fe73d09dec0a82c8a41af0da3954284be0"
+      "sourceHash": "411aca8216f6dd3fd1fa3fb6aef92c324f6bda1ab18ec055eae6bc0024f559b0"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/subscription",
