@@ -8,7 +8,7 @@ import { withReadOnlyPolicyObservation } from '@/lib/desktop-rpc/read-batch-cont
 import type { ListLiveRead } from '@/lib/live/list-read'
 
 import { cookies, headers } from '@/lib/server-runtime/headers'
-import { storedLocale } from '@/i18n/locale-cookie.mjs'
+import { storedLocale } from '@mikka/protocol/locale-cookie'
 import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'

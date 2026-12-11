@@ -6,7 +6,7 @@ import test from 'node:test'
 
 /**
  * The locale cookie is `mikka-locale`. Its pre-rename name stays in exactly one
- * constant, `LEGACY_LOCALE_COOKIE` in i18n/locale-cookie.mjs, which retires in
+ * constant, `LEGACY_LOCALE_COOKIE` in packages/protocol/src/locale-cookie.mjs, which retires in
  * release phases: expand (read both, write both), stop writing, stop reading
  * (docs/design/decisions/2026-11-18-1500-retire-next-dependency.md). This test
  * keeps the name in that one module: a reader or writer of the old name
@@ -18,7 +18,7 @@ import test from 'node:test'
  */
 const root = resolve(import.meta.dirname, '..')
 const SELF = 'scripts/next-free-locale.test.mjs'
-const CONSTANT_FILE = 'i18n/locale-cookie.mjs'
+const CONSTANT_FILE = 'packages/protocol/src/locale-cookie.mjs'
 const LEGACY = 'NEXT_LOCALE'
 
 /** Docs may tell the history; tests drive the migration. */
@@ -37,7 +37,7 @@ function grep(pattern, extra = []) {
 
 test(`no source file outside ${CONSTANT_FILE} names the legacy locale cookie`, () => {
   assert.deepEqual(grep(LEGACY, [`:!${CONSTANT_FILE}`]), [],
-    'read with storedLocale and write with localeCookies from i18n/locale-cookie.mjs instead')
+    'read with storedLocale and write with localeCookies from @mikka/protocol/locale-cookie instead')
 })
 
 test('the legacy name is one named constant whose comment names the retirement phases', async () => {

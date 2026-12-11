@@ -105,7 +105,11 @@
     "./codex-startup": "./src/codex-startup.ts",
     "./slash-commands": "./src/slash-commands.ts",
     "./workspace-switcher": "./src/workspace-switcher.ts",
-    "./test-fixtures/subscription": "./src/test-fixtures/subscription.ts"
+    "./test-fixtures/subscription": "./src/test-fixtures/subscription.ts",
+    "./app-paths": "./src/app-paths.mjs",
+    "./http-cookies": "./src/http-cookies.mjs",
+    "./locale-cookie": "./src/locale-cookie.mjs",
+    "./http-policy": "./src/http-policy.mjs"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",

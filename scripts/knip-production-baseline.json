@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 2752,
+  "count": 2746,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -10,7 +10,6 @@
     "dep::package.json::@dnd-kit/sortable",
     "dep::package.json::@dnd-kit/utilities",
     "dep::package.json::@floating-ui/dom",
-    "dep::package.json::@formatjs/intl-localematcher",
     "dep::package.json::@hugeicons/core-free-icons",
     "dep::package.json::@hugeicons/react",
     "dep::package.json::@internationalized/date",
@@ -60,7 +59,6 @@
     "dep::package.json::lucide-react",
     "dep::package.json::mermaid",
     "dep::package.json::motion",
-    "dep::package.json::negotiator",
     "dep::package.json::next-themes",
     "dep::package.json::posthog-js",
     "dep::package.json::react-day-picker",
@@ -249,7 +247,6 @@
     "export::lib/auth-return.ts::oauthResumePath",
     "export::lib/auth.ts::githubEnabled",
     "export::lib/auth.ts::oauthCallbackBaseURL",
-    "export::lib/base-path-config.mjs::basePath",
     "export::lib/batch-outcome.ts::outcomeCounts",
     "export::lib/batch-outcome.ts::usedItems",
     "export::lib/billing/auto-recharge.ts::autoRechargeInputSchema",

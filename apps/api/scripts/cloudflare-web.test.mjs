@@ -58,7 +58,7 @@ test('official pages preserve localization, credential referrer policy, raw-inde
   assert.equal(legacyPrefix.status, 307)
   assert.equal(new URL(legacyPrefix.headers.get('location')).pathname, '/mikka/sign-in')
   // Two Set-Cookie headers survive the release Worker as two (phase 1 of the
-  // locale cookie rename writes both names alike, i18n/locale-cookie.mjs).
+  // locale cookie rename writes both names alike, packages/protocol/src/locale-cookie.mjs).
   assert.deepEqual(legacyPrefix.headers.getSetCookie(), ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'])
   const legacy = await release.fetch(request('/mikka/sign-in', { headers: { 'sec-fetch-dest': 'document', cookie: 'NEXT_LOCALE=en' } }), env)
   assert.equal(legacy.status, 200)
