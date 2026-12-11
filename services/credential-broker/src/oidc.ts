@@ -10,10 +10,11 @@ import { readBrokerEnv } from './env'
 export default async function handler(request: IncomingMessage, response: ServerResponse) {
   let result: Response
   try {
-    if (readBrokerEnv('VERCEL_ENV') !== 'preview' || request.method !== 'POST') throw new CredentialError('credential_denied', 404)
+    const environment = readBrokerEnv('VERCEL_ENV')
+    if (environment !== 'preview' || request.method !== 'POST') throw new CredentialError('credential_denied', 404)
     const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]
     if (!token) throw new CredentialError('credential_denied', 403)
-    await verifyAppOidc(token)
+    await verifyAppOidc(token, environment)
     let body = '', bytes = 0
     for await (const chunk of request) { bytes += chunk.length; if (bytes > 8192) throw new CredentialError(); body += chunk.toString() }
     const input = z.object({

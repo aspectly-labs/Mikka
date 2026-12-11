@@ -1,9 +1,8 @@
 import { verifyVercelOidcToken } from '@vercel/oidc'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
-import { readBrokerEnv } from './env.ts'
 
 /** Verify the exact app project, team, issuer, audience and environment. */
-export async function verifyAppOidc(token: string, environment = readBrokerEnv('VERCEL_ENV')) {
+export async function verifyAppOidc(token: string, environment: string | undefined) {
   try {
     if ((environment !== 'preview' && environment !== 'production') || token.length > 16_384) throw new Error()
     await verifyVercelOidcToken(token, {

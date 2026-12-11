@@ -17,7 +17,7 @@ async function fill(request: IncomingMessage, response: ServerResponse, privateT
     } else {
       const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]
       if (!token) throw new CredentialError('credential_denied', 403)
-      await verifyAppOidc(token)
+      await verifyAppOidc(token, readBrokerEnv('VERCEL_ENV'))
     }
     const chunks: Buffer[] = []; let size = 0
     for await (const chunk of request) {
