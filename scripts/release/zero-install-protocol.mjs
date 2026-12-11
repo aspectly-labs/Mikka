@@ -61,6 +61,7 @@ async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') return import('@mikka/protocol/renderer-actions')
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') return import('@mikka/protocol/release-artifact-hygiene')
   if (entry.package === '@mikka/protocol' && entry.export === './route-path') return import('@mikka/protocol/route-path')
+  if (entry.package === '@mikka/protocol' && entry.export === './subscription-chat-route') return import('@mikka/protocol/subscription-chat-route')
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
 }
 
@@ -96,6 +97,12 @@ function validateZeroInstallSurface(entry, imported) {
     assert.equal(typeof imported.releaseRoutePath, 'function')
     assert.equal(imported.releaseRoutePath('/mikka/%61pi/version'), imported.versionPath)
     assert.equal(imported.releaseRoutePath('/%E0%A4%A'), '/%E0%A4%A')
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './subscription-chat-route') {
+    assert.equal(imported.subscriptionChatHost, 'subscription-chat.internal')
+    assert.equal(imported.subscriptionChatPath, '/mikka/api/internal/subscription/chat')
+    assert.equal(imported.subscriptionChatUrl, `https://${imported.subscriptionChatHost}${imported.subscriptionChatPath}`)
     return
   }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')

@@ -1,6 +1,4 @@
-export const subscriptionChatHost = 'subscription-chat.internal'
-export const subscriptionChatPath = '/mikka/api/internal/subscription/chat'
-export const subscriptionChatUrl = 'https://' + subscriptionChatHost + subscriptionChatPath
+import { subscriptionChatUrl } from '@mikka/protocol/subscription-chat-route'
 
 const deny = status => new Response(null, { status, headers: { 'cache-control': 'no-store' } })
 
