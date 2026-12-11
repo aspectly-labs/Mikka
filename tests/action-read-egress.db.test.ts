@@ -611,7 +611,7 @@ test('task-run visibility skips unused team metadata without weakening fresh wor
   const { enterprisePrincipal } = await import('../lib/enterprise/principal')
   const { bumpLiveRevisions } = await import('../lib/live/revisions')
   const { createRequire } = await import('node:module')
-  const { statementStructure } = createRequire(import.meta.url)('../apps/desktop/test/db-query-diagnostics.cjs') as {
+  const { statementStructure } = createRequire(import.meta.url)('@mikka/desktop/test/query-diagnostics') as {
     statementStructure(text: string): { value?: { status: string; normalizedStructureId: string; command: string; parameterCount: number } }
   }
   const owner = 'task-run-scope-' + randomUUID(), peer = 'task-run-other-' + randomUUID()

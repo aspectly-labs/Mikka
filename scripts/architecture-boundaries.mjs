@@ -145,18 +145,30 @@ function deploymentEntrypointPaths(root, packages) {
 export function importSpecifiers(file, source) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind(file))
   const found = []
+  const requireAliases = new Set(['require'])
+  const createRequireExpression = expression => {
+    const text = expression.getText(tree)
+    return text === 'createRequire' || text.endsWith('.createRequire')
+  }
   const add = (node, spec, kind, typeOnly = false) => found.push({
     spec, kind, typeOnly,
     line: source.slice(0, node.getStart(tree)).split('\n').length,
     column: node.getStart(tree) - source.lastIndexOf('\n', node.getStart(tree)),
   })
   function visit(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+        && ts.isCallExpression(node.initializer) && createRequireExpression(node.initializer.expression)) {
+      requireAliases.add(node.name.text)
+    }
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       add(node.moduleSpecifier, node.moduleSpecifier.text, ts.isImportDeclaration(node) ? 'import' : 'export', ts.isImportDeclaration(node) ? !!node.importClause?.isTypeOnly : !!node.isTypeOnly)
     }
     if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], node.arguments[0].text, 'dynamic-import', false)
-      if (node.expression.getText(tree) === 'require') add(node.arguments[0], node.arguments[0].text, 'require', false)
+      if ((ts.isIdentifier(node.expression) && requireAliases.has(node.expression.text))
+          || (ts.isCallExpression(node.expression) && createRequireExpression(node.expression.expression))) {
+        add(node.arguments[0], node.arguments[0].text, 'require', false)
+      }
     }
     ts.forEachChild(node, visit)
   }

@@ -41,10 +41,25 @@ import a from './a'
 export { b } from './b'
 const c = await import('./c')
 const d = require('./d')
+const localRequire = createRequire(import.meta.url)
+const e = localRequire('./e')
+const f = createRequire(import.meta.url)('./f')
 `)
   assert.deepEqual(found.map(item => [item.spec, item.kind]), [
-    ['./a', 'import'], ['./b', 'export'], ['./c', 'dynamic-import'], ['./d', 'require'],
+    ['./a', 'import'], ['./b', 'export'], ['./c', 'dynamic-import'], ['./d', 'require'], ['./e', 'require'], ['./f', 'require'],
   ])
+})
+
+test('a createRequire alias cannot hide a cross-package require boundary violation', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/index.ts', `
+import { createRequire } from 'node:module'
+const packageRequire = createRequire(import.meta.url)
+const hidden = packageRequire('../../shared/src/public')
+export const consumerValue = hidden
+`)
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.spec === '../../shared/src/public'))
 })
 
 test('a legal exported package import with a declared workspace dependency passes', t => {
