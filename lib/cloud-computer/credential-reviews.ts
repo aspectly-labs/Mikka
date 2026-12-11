@@ -3,7 +3,7 @@ import { lockSubagentEvents, notifySubagentEvents } from '@/lib/computer/event-l
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { BrowserCaller } from '@/lib/credentials/contracts'
+import type { BrowserCaller } from '@/lib/credentials/actors'
 import type { BrowserTarget } from '@/lib/credentials/store'
 import { SubagentStore } from './subagents'
 import { credentialPlanDigest, credentialPlanSchema, credentialReviewSummary, type CredentialPlan } from './credential-plan'

@@ -1,4 +1,4 @@
-import { assertSameOrigin, CredentialError } from './contracts'
+import { assertSameOrigin, CredentialError } from '@mikka/protocol/credential-contracts'
 import type { BrowserTarget } from './store'
 
 export interface BrowserGuard {

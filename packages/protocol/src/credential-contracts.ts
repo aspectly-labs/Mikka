@@ -1,8 +1,13 @@
 import { z } from 'zod'
-import type { AuditActor } from '../audit/events'
 
 export class CredentialError extends Error {
-  constructor(public code = 'credential_unavailable', public status = 503, options?: ErrorOptions) { super(code, options) }
+  code: string
+  status: number
+  constructor(code = 'credential_unavailable', status = 503, options?: ErrorOptions) {
+    super(code, options)
+    this.code = code
+    this.status = status
+  }
 }
 export const secretText = z.string().min(1).max(4096).refine(value => !/[\r\n\0]/.test(value))
 export const submitSchema = z.object({
@@ -10,8 +15,6 @@ export const submitSchema = z.object({
   origin: z.string().max(2048), username: secretText, password: secretText,
 }).strict()
 export const otpSchema = z.object({ nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/), origin: z.string().max(2048), username: secretText.optional(), code: z.string().regex(/^[A-Za-z0-9 -]{3,32}$/) }).strict()
-export type Actor = { userId: string; workspaceId: string; auditActor?: AuditActor }
-export type BrowserCaller = Actor & { botId: string; subagentId?: string; runId?: string }
 export type EncryptionContext = { userId: string; credentialId: string; origin: string }
 export type Envelope = { v: 1; wrappedDek: string; nonce: string; ciphertext: string }
 
@@ -27,3 +30,8 @@ export function canonicalOrigin(value: string): string {
 export function assertSameOrigin(actual: string, expected: string) {
   if (canonicalOrigin(actual) !== canonicalOrigin(expected)) throw new CredentialError('credential_denied', 404)
 }
+
+// Secret submission, canonical origin and encrypted-envelope shapes are
+// wire/security facts shared by the application credential vault and the
+// independent credential broker. Application actor/audit composition stays in
+// the application owner.

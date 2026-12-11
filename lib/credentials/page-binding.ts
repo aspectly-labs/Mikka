@@ -1,4 +1,4 @@
-import { canonicalOrigin, CredentialError } from './contracts'
+import { canonicalOrigin, CredentialError } from '@mikka/protocol/credential-contracts'
 
 /** Both values must be built by the trusted host, never directly from model input.
  * This check alone is not an authorization decision or a node validation. */
