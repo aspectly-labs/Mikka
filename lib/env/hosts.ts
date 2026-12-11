@@ -26,7 +26,7 @@ import {
   SANDBOX_RUNTIME_VERSION_URL,
   SANDBOX_VNC_PROBE_URL,
   loopbackUrl,
-} from './hosts-constants.mjs'
+} from '@mikka/protocol/host-constants'
 
 export {
   CLAUDE_DESKTOP_CALLBACK_URL,

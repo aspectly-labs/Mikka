@@ -2,6 +2,10 @@
   "name": "@mikka/cloudflare-api-ingress",
   "private": true,
   "type": "module",
-  "dependencies": { "@cloudflare/containers": "0.3.7" },
-  "devDependencies": { "@mikka/protocol": "file:../../../packages/protocol" }
+  "dependencies": {
+    "@cloudflare/containers": "0.3.7"
+  },
+  "devDependencies": {
+    "@mikka/protocol": "file:../../../packages/protocol"
+  }
 }

@@ -7,7 +7,7 @@ import { configureTaskBridge, taskMachine } from './task-machine.mjs'
 import { businessWorkflowDelivery, businessWorldRequest, eveServiceRequest, githubRedeliveryRequest, liteLlmRequest, publicWorkflowDispatch } from './services.mjs'
 import { brokerRequest, identityRequest } from '../../credential-identity/transport.mjs'
 import { legacyDaemonEdgeResponse } from '@mikka/protocol/daemon-edge-cutoff'
-import { GITHUB_REDELIVERY_HOSTNAME } from '../../../lib/env/hosts-constants.mjs'
+import { GITHUB_REDELIVERY_HOSTNAME } from '@mikka/protocol/host-constants'
 export { ContainerProxy } from '@cloudflare/containers'
 
 export class BusinessApi extends Container {
