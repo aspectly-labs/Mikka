@@ -5,8 +5,8 @@
 // Pull before the agent starts; push after a checkpoint and at the end. A
 // write that loses to a newer remote version never overwrites it: the local
 // version is kept beside it as `<name>.conflict-<run><ext>`.
-import { createHash } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import type { RunAssignment } from '@mikka/protocol'
@@ -18,18 +18,22 @@ const MAX_FILES = 2000
 const STATE_DIR = '.state'
 
 const scopeSchema = z.object({ scope: z.enum(['bot', 'thread', 'environment', 'workspace']), scopeId: z.uuid(), write: z.boolean() }).strict()
+const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
+const receiptSchema = z.object({ volumeId: z.string().min(1), headDigest: digestSchema })
 const listingSchema = z.object({
-  volume: z.object({ id: z.string(), headDigest: z.string(), entries: z.array(z.object({ path: z.string(), sizeBytes: z.number(), sha256: z.string() })) }).nullable(),
+  volumes: z.array(z.object({ id: z.string().min(1), headDigest: digestSchema, entryCount: z.number().int().nonnegative() })),
+  volume: z.object({ id: z.string().min(1), headDigest: digestSchema, entries: z.array(z.object({ path: z.string(), sizeBytes: z.number().int().nonnegative(), sha256: digestSchema })) }).nullable(),
 }).passthrough()
-const stateSchema = z.object({ volumeId: z.string().nullable(), headDigest: z.string().nullable(), files: z.record(z.string(), z.string()) }).strict()
+const stateSchema = z.object({ volumeId: z.string().min(1).nullable(), headDigest: digestSchema.nullable(), files: z.record(z.string(), digestSchema) }).strict()
 type DriveSyncScope = z.infer<typeof scopeSchema>
 type ScopeState = z.infer<typeof stateSchema>
 
 export interface RunDrive {
   /** The local folders, for the agent's brief. */
   folders: readonly { scope: string; path: string; write: boolean }[]
-  pull(): Promise<void>
-  push(): Promise<void>
+  /** False means some files were not synchronized; a worktree checkpoint is a separate receipt. */
+  pull(): Promise<boolean>
+  push(): Promise<boolean>
 }
 
 export type DriveCall = (name: string, args: Record<string, unknown>) => Promise<{ isError: boolean; value: Record<string, unknown> }>
@@ -51,9 +55,10 @@ export function conflictPath(path: string, runId: string): string {
 
 async function walk(folder: string): Promise<string[]> {
   const found: string[] = []
+  if (!(await lstat(folder)).isDirectory()) throw new Error('drive folder unavailable')
   const visit = async (dir: string) => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (found.length >= MAX_FILES) return
+      if (found.length >= MAX_FILES) throw new Error('drive scan incomplete')
       const full = join(dir, entry.name)
       // Links are never followed or uploaded: they could name files outside the folder.
       if (entry.isSymbolicLink()) continue
@@ -61,28 +66,59 @@ async function walk(folder: string): Promise<string[]> {
       else if (entry.isFile()) found.push(relative(folder, full).split(sep).join('/'))
     }
   }
-  await visit(folder).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error })
+  await visit(folder)
   return found
+}
+
+// A non-regular file (including a link in any parent) is not a missing file.
+async function localHash(folder: string, path: string): Promise<string | null | undefined> {
+  let current = folder
+  try {
+    for (const part of path.split('/')) {
+      if (!(await lstat(current)).isDirectory()) return undefined
+      current = join(current, part)
+    }
+    const info = await lstat(current)
+    if (!info.isFile() || info.size > WRITE_LIMIT) return undefined
+    return sha(await readFile(current))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
 }
 
 /** The pure sync engine; `call` is the run's MCP tool call. */
 export function createDriveMirror(options: { root: string; runId: string; scopes: readonly DriveSyncScope[]; call: DriveCall; warn?: (message: string, detail?: unknown) => void }): RunDrive {
   const { root, runId, call } = options
   const warn = options.warn ?? (() => {})
+  // A persisted baseline is not evidence that this run can still read a scope.
+  const prepared = new Map<string, { state: ScopeState; complete: boolean }>()
   const folderOf = (scope: DriveSyncScope) => join(root, scope.scope, scope.scopeId)
   const stateFile = (scope: DriveSyncScope) => join(root, STATE_DIR, `${scope.scope}-${scope.scopeId}.json`)
   const target = (scope: DriveSyncScope) => ({ scope: scope.scope, scopeId: scope.scopeId })
   const readState = async (scope: DriveSyncScope): Promise<ScopeState> => {
-    try { return stateSchema.parse(JSON.parse(await readFile(stateFile(scope), 'utf8'))) } catch { return { volumeId: null, headDigest: null, files: {} } }
+    try { return stateSchema.parse(JSON.parse(await readFile(stateFile(scope), 'utf8'))) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return { volumeId: null, headDigest: null, files: {} }
+    }
   }
   const saveState = async (scope: DriveSyncScope, state: ScopeState) => {
     await mkdir(join(root, STATE_DIR), { recursive: true, mode: 0o700 })
-    await writeFile(stateFile(scope), JSON.stringify(state), { mode: 0o600 })
+    const staged = stateFile(scope) + '.' + randomUUID()
+    await writeFile(staged, JSON.stringify(state), { mode: 0o600 })
+    await rename(staged, stateFile(scope))
   }
   const list = async (scope: DriveSyncScope, volumeId?: string | null) => {
     const result = await call('drive_list', { ...target(scope), ...(volumeId ? { volumeId } : {}) })
     if (result.isError) throw new Error(`drive_list ${String(result.value.error ?? 'failed')}`)
-    return listingSchema.parse(result.value).volume
+    const { volume, volumes } = listingSchema.parse(result.value)
+    if (volumeId && volume?.id !== volumeId) throw new Error('drive scope changed')
+    if (volume) {
+      // drive_list caps entries. Its same-head summary proves whether this is the whole manifest.
+      const summary = volumes.find(row => row.id === volume.id && row.headDigest === volume.headDigest)
+      if (!summary || summary.entryCount !== volume.entries.length) throw new Error('drive listing incomplete')
+    } else if (volumes.length) throw new Error('drive listing incomplete')
+    return volume
   }
   const download = async (scope: DriveSyncScope, volumeId: string, path: string, file: string, expected: string) => {
     const result = await call('drive_read', { ...target(scope), volumeId, path, encoding: 'base64' })
@@ -93,100 +129,135 @@ export function createDriveMirror(options: { root: string; runId: string; scopes
     await writeFile(file, bytes)
   }
 
-  async function pullScope(scope: DriveSyncScope) {
+  async function pullScope(scope: DriveSyncScope, delivered = new Map<string, string>()) {
     const folder = folderOf(scope)
+    const previous = prepared.get(folder)?.state ?? await readState(scope)
+    prepared.delete(folder)
     await mkdir(folder, { recursive: true, mode: 0o700 })
-    const previous = await readState(scope)
-    const volume = await list(scope)
-    const state: ScopeState = { volumeId: volume?.id ?? null, headDigest: volume?.headDigest ?? null, files: {} }
+    const volume = await list(scope, previous.volumeId)
+    const state: ScopeState = { volumeId: volume?.id ?? null, headDigest: volume?.headDigest ?? null, files: { ...previous.files } }
     const remote = new Set<string>()
+    let complete = true
     for (const entry of volume?.entries ?? []) {
-      const file = localDrivePath(folder, entry.path)
-      if (!file) continue
       remote.add(entry.path)
-      // Larger files stay a Drive-only surface; they are never mirrored, so never deleted by a push.
-      if (entry.sizeBytes > READ_LIMIT) continue
-      let local: string | null = null
-      try { local = sha(await readFile(file)) } catch { /* absent */ }
+      const file = localDrivePath(folder, entry.path)
+      if (!file || entry.sizeBytes > READ_LIMIT) {
+        if (Object.hasOwn(previous.files, entry.path)) complete = false
+        continue
+      }
+      const local = await localHash(folder, entry.path)
+      // Preserve unsent local edits (including a conflict copy the server refused).
+      if (local === undefined || (local !== null && local !== entry.sha256 &&
+        local !== previous.files[entry.path] && local !== delivered.get(entry.path))) { complete = false; continue }
       if (local !== entry.sha256) await download(scope, volume!.id, entry.path, file, entry.sha256)
       state.files[entry.path] = entry.sha256
     }
-    // A file this mirror pulled before and Drive no longer has was deleted there.
-    for (const path of Object.keys(previous.files)) {
+    // Only a complete same-volume manifest can retire a clean local copy.
+    for (const [path, synced] of Object.entries(previous.files)) {
       if (remote.has(path)) continue
       const file = localDrivePath(folder, path)
-      if (file) await rm(file, { force: true })
+      if (!file) { complete = false; continue }
+      const local = await localHash(folder, path)
+      if (local !== null && (local === undefined || (local !== synced && local !== delivered.get(path)))) { complete = false; continue }
+      if (local !== null) await rm(file, { force: true })
+      delete state.files[path]
     }
     await saveState(scope, state)
-  }
-
-  async function write(scope: DriveSyncScope, state: ScopeState, path: string, bytes: Buffer | null): Promise<'ok' | 'conflict'> {
-    const content = bytes === null ? {} : { content: bytes.toString('base64'), encoding: 'base64' }
-    const fingerprint = sha(`${path}\0${bytes === null ? 'delete' : sha(bytes)}`).slice(0, 32)
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const result = await call('drive_write', { ...target(scope), ...(state.volumeId ? { volumeId: state.volumeId } : {}), path, ...content,
-        expectedDigest: state.headDigest ?? '0'.repeat(64), mutationId: `sync:${runId}:${fingerprint}:${attempt}` })
-      if (!result.isError) {
-        state.volumeId = String(result.value.volumeId)
-        state.headDigest = String(result.value.headDigest)
-        return 'ok'
-      }
-      if (result.value.error !== 'interop_drive_conflict') throw new Error(`drive_write ${String(result.value.error ?? 'failed')}`)
-      // The folder moved. Retry only if this path itself is still what this mirror last saw.
-      const volume = await list(scope, state.volumeId)
-      state.volumeId = volume?.id ?? state.volumeId
-      state.headDigest = volume?.headDigest ?? (typeof result.value.headDigest === 'string' ? result.value.headDigest : state.headDigest)
-      const remoteSha = volume?.entries.find(entry => entry.path === path)?.sha256 ?? null
-      if (remoteSha !== (state.files[path] ?? null)) return 'conflict'
-    }
-    return 'conflict'
+    prepared.set(folder, { state, complete })
+    return complete
   }
 
   async function pushScope(scope: DriveSyncScope) {
-    if (!scope.write) return
+    if (!scope.write) return true
     const folder = folderOf(scope)
-    const state = await readState(scope)
-    const local = new Map<string, Buffer>()
+    const pulled = prepared.get(folder)
+    if (!pulled) return false
+    const state = { ...pulled.state, files: { ...pulled.state.files } }
+    const observed = new Set<string>()
+    const changes = new Map<string, Buffer>()
+    let complete = true
     for (const path of await walk(folder)) {
       const file = localDrivePath(folder, path)
-      if (!file || (await lstat(file)).size > WRITE_LIMIT) continue
-      local.set(path, await readFile(file))
+      if (!file) { complete = false; continue }
+      const info = await lstat(file)
+      if (!info.isFile() || info.size > WRITE_LIMIT) { complete = false; continue }
+      const bytes = await readFile(file)
+      observed.add(path)
+      if (state.files[path] !== sha(bytes)) changes.set(path, bytes)
     }
-    const changes: { path: string; bytes: Buffer | null }[] = []
-    for (const [path, bytes] of local) if (state.files[path] !== sha(bytes)) changes.push({ path, bytes })
-    for (const path of Object.keys(state.files)) if (!local.has(path)) changes.push({ path, bytes: null })
-    if (!changes.length) return
-    let conflicted = false
-    for (const change of changes) {
-      const outcome = await write(scope, state, change.path, change.bytes)
-      if (outcome === 'ok') {
-        if (change.bytes === null) delete state.files[change.path]
-        else state.files[change.path] = sha(change.bytes)
-        continue
+    // An unlink, dismount, scan limit, unreadable or unsupported entry does not authorize deletion.
+    // Explicit deletes use the existing scoped drive_write tool, with expectedDigest and mutationId.
+    if (Object.keys(state.files).some(path => !observed.has(path))) complete = false
+    if (!changes.size) return complete && pulled.complete
+
+    const snapshot = async () => {
+      const volume = await list(scope, state.volumeId)
+      return { volumeId: volume?.id ?? null, head: volume?.headDigest ?? '0'.repeat(64),
+        files: new Map(volume?.entries.map(entry => [entry.path, entry.sha256])) }
+    }
+    let remote = await snapshot()
+    state.volumeId = remote.volumeId
+    state.headDigest = remote.head
+    // This writer accepts bytes only. A checkpoint cannot construct a deletion request.
+    const put = async (path: string, bytes: Buffer, expected: string | undefined): Promise<boolean> => {
+      const digest = sha(bytes)
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (remote.files.get(path) === digest) return true
+        if (remote.files.get(path) !== expected) return false
+        const fingerprint = sha(`${path}\0${remote.head}\0${digest}`).slice(0, 32)
+        const result = await call('drive_write', { ...target(scope), ...(remote.volumeId ? { volumeId: remote.volumeId } : {}),
+          path, content: bytes.toString('base64'), encoding: 'base64', expectedDigest: remote.head, mutationId: `sync:${runId}:${fingerprint}` })
+        if (!result.isError) {
+          const receipt = receiptSchema.parse(result.value)
+          if (remote.volumeId !== null && receipt.volumeId !== remote.volumeId) throw new Error('drive receipt volume mismatch')
+          remote.volumeId = receipt.volumeId
+          remote.head = receipt.headDigest
+          remote.files.set(path, digest)
+          state.volumeId = remote.volumeId
+          state.headDigest = remote.head
+          return true
+        }
+        if (result.value.error !== 'interop_drive_conflict') throw new Error(`drive_write ${String(result.value.error ?? 'failed')}`)
+        // Check the path, not just the new volume head, before retrying ANY remaining put.
+        remote = await snapshot()
       }
-      conflicted = true
-      // The newer remote version wins the path; ours is kept beside it.
-      if (change.bytes !== null) {
-        const copy = conflictPath(change.path, runId)
-        if (await write(scope, state, copy, change.bytes) === 'ok') state.files[copy] = sha(change.bytes)
-        warn('drive sync conflict kept as a copy', { scope: scope.scope, path: change.path })
-      }
+      return false
+    }
+    const delivered = new Map<string, string>()
+    let refused = false
+    for (const [path, bytes] of changes) {
+      const digest = sha(bytes)
+      if (await put(path, bytes, state.files[path])) { state.files[path] = digest; continue }
+      const copy = conflictPath(path, runId)
+      // Never overwrite an existing distinct conflict copy or refresh away our unsent bytes.
+      if (await put(copy, bytes, undefined)) {
+        state.files[copy] = digest
+        delivered.set(path, digest)
+        warn('drive sync conflict kept as a copy', { scope: scope.scope, path })
+      } else { complete = false; refused = true }
     }
     await saveState(scope, state)
-    // Bring the remote winners (and the copies) back to this machine.
-    if (conflicted) await pullScope(scope)
+    prepared.set(folder, { state, complete: pulled.complete })
+    if (!refused && (delivered.size || !pulled.complete)) return (await pullScope(scope, delivered)) && complete
+    return complete
   }
 
-  const each = async (work: (scope: DriveSyncScope) => Promise<void>, label: string) => {
+  const each = async (work: (scope: DriveSyncScope) => Promise<boolean>, label: string) => {
+    let complete = true
     for (const scope of options.scopes) {
-      try { await work(scope) } catch (error) { warn(`drive ${label} failed`, { scope: scope.scope, error: error instanceof Error ? error.name : 'Error' }) }
+      try {
+        if (!await work(scope)) { complete = false; warn(`drive ${label} incomplete`, { scope: scope.scope }) }
+      } catch (error) {
+        complete = false
+        warn(`drive ${label} failed`, { scope: scope.scope, error: error instanceof Error ? error.name : 'Error' })
+      }
     }
+    return complete
   }
-  let pushing: Promise<void> | undefined
+  let pushing: Promise<boolean> | undefined
   return {
     folders: options.scopes.map(scope => ({ scope: scope.scope, path: folderOf(scope), write: scope.write })),
     pull: () => each(pullScope, 'pull'),
-    // Pushes never overlap: a checkpoint and the terminal push run one after the other.
     push: () => (pushing = (pushing ?? Promise.resolve()).then(() => each(pushScope, 'push'))),
   }
 }

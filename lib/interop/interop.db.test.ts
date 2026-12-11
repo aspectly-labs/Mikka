@@ -152,6 +152,17 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.equal((await runInteropTool(asOwnerBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }) as { content: string }).content, 'v1')
     assert.deepEqual(await runInteropTool(asOwnerBot, 'drive_write', { scope: 'bot', scopeId: teammateBot, path: 'notes.md', content: 'v2', expectedDigest: written.headDigest, mutationId: 'write-0004' }), notFound)
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }), notFound)
+
+    // Removing a mirror file never makes this request: the explicit scoped tool owns deletion.
+    const deletion = { scope: 'bot', scopeId: teammateBot, volumeId: written.volumeId, path: 'notes.md', expectedDigest: written.headDigest, mutationId: 'delete-0001' }
+    assert.deepEqual(await runInteropTool(asOwnerBot, 'drive_write', deletion), notFound)
+    assert.equal((await runInteropTool(asTeammateBot, 'drive_write', { ...deletion, expectedDigest: head }) as { error: string }).error, 'interop_drive_conflict')
+    const deleted = await runInteropTool(asTeammateBot, 'drive_write', deletion) as { headVersionId: string; replayed: boolean }
+    const again = await runInteropTool(asTeammateBot, 'drive_write', deletion) as typeof deleted
+    assert.deepEqual([deleted.replayed, again.replayed, again.headVersionId], [false, true, deleted.headVersionId])
+    assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }), notFound)
+    const receipts = await pool.query('SELECT "versionId" FROM drive_mutations WHERE "volumeId"=$1 AND "mutationId"=$2', [written.volumeId, deletion.mutationId])
+    assert.deepEqual(receipts.rows, [{ versionId: deleted.headVersionId }])
   })
 
   await t.test('an environment Drive follows sharing and personal ownership', async () => {
