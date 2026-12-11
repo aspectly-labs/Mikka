@@ -1821,15 +1821,6 @@
     "test": "lib/reconcile-due.db.test.ts",
     "suite": "test:run-recovery-db"
   },
-  "lib/credentials/runtime-identity.ts": {
-    "mode": "optional-cloud",
-    "environment": [
-      "CREDENTIAL_RUNTIME",
-      "CREDENTIAL_ENVIRONMENT"
-    ],
-    "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
-    "test": "lib/credentials/runtime-identity.test.mjs"
-  },
   "lib/db/commit-effects.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4764,5 +4755,14 @@
     "behavior": "Wires first-class threads persistence, run attachment, reparenting, and metadata reads into production interop and run-dispatch paths.",
     "test": "lib/interop/interop.test.ts",
     "suite": "test:interop"
+  },
+  "packages/protocol/src/credential-identity.ts": {
+    "mode": "optional-cloud",
+    "environment": [
+      "CREDENTIAL_RUNTIME",
+      "CREDENTIAL_ENVIRONMENT"
+    ],
+    "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
+    "test": "packages/protocol/src/credential-identity.test.mjs"
   }
 }

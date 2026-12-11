@@ -12,8 +12,8 @@ import { credentialKms } from './kms'
 import { isCloudEdition } from '@/lib/edition'
 import { CredentialStore, type BrowserTarget } from './store'
 import { credentialVaultEnabled } from './feature'
-import { cloudflareCredentialToken, credentialRuntimeEnvironment } from './runtime-identity'
-import { readEnv } from '@/lib/env/server'
+import { cloudflareCredentialToken, credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
+import { readEnv, runtimeEnv } from '@/lib/env/server'
 
 export const credentialStore = new CredentialStore(pool, credentialKms('app'))
 export async function credentialActor(request: Request) {
@@ -69,12 +69,13 @@ export async function executeCredentialLease(lease: string, origin: string, scop
     if (result.status !== 'guarded') notifySubagentEvents(scope)
     return result
   }
-  const cloudflare = credentialRuntimeEnvironment()
+  const environment = runtimeEnv()
+  const cloudflare = credentialRuntimeEnvironment(environment)
   const broker = new URL(cloudflare ? 'https://broker.internal' : readEnv('CREDENTIAL_BROKER_URL') ?? '')
   if (!cloudflare && (broker.protocol !== 'https:' || !broker.hostname.endsWith('.vercel.app') || broker.pathname !== '/' || broker.username || broker.password || broker.search || broker.hash)) throw new CredentialError()
   let dispatched = false, responseReceived = false
   try {
-    const identity = cloudflare ? await cloudflareCredentialToken() : await getVercelOidcToken()
+    const identity = cloudflare ? await cloudflareCredentialToken(environment) : await getVercelOidcToken()
     const previewBypass = !cloudflare ? readEnv('CREDENTIAL_BROKER_PREVIEW_BYPASS') : undefined
     dispatched = true
     const response = await fetch(new URL('/api/fill', broker), { method: 'POST', headers: {

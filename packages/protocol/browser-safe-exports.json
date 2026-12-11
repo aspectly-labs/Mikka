@@ -77,6 +77,7 @@
   ],
   "excludedExports": {
     ".": "node-only",
+    "./bounded-json": "desktop-or-server-only",
     "./bridge": "desktop-or-server-only",
     "./claude-startup": "node-only",
     "./codex-startup": "node-only",
@@ -85,6 +86,7 @@
     "./credential-contracts": "node-only",
     "./credential-globs": "node-only",
     "./credential-http": "node-only",
+    "./credential-identity": "node-only",
     "./daemon": "desktop-or-server-only",
     "./daemon-edge-cutoff": "desktop-or-server-only",
     "./deployment-id": "desktop-or-server-only",

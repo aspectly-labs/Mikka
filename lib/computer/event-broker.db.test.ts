@@ -71,7 +71,7 @@ test('credential broker publishes only the committed session-resume event and ca
     namedExports: { notifyLive: (scope: LiveScope, events: LiveInvalidation[]) => onNotify(scope, events) },
   })
   const runtimeBoundaries = [
-    mock.module(new URL('../credentials/runtime-identity.ts', import.meta.url).href, { namedExports: {
+    mock.module('@mikka/protocol/credential-identity', { namedExports: {
       credentialRuntimeEnvironment: () => 'production', cloudflareCredentialToken: async () => 'synthetic-cloudflare-token',
     } }),
     mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { auth: {} } }),

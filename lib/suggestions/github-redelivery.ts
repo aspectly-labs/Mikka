@@ -4,7 +4,7 @@ import { isCloudEdition } from '@/lib/edition'
 import { GITHUB_REDELIVERY_ORIGIN } from '@/lib/env/hosts'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
 import { requestBudgetSignal } from '@/lib/request-budget'
-import { boundedJson } from '../../cloudflare/bounded-json.mjs'
+import { boundedJson } from '@mikka/protocol/bounded-json'
 
 // GitHub's side of the hourly suggestions backfill. Mikka's GitHub App keeps a
 // log of every webhook delivery it sent (three days). Deliveries that did not

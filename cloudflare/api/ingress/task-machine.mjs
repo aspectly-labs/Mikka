@@ -1,4 +1,4 @@
-import { boundedJson } from '../../bounded-json.mjs'
+import { boundedJson } from '@mikka/protocol/bounded-json'
 import { timingSafeEqual } from 'node:crypto'
 import { handleTaskProcessSocket } from '../../task-sandbox/process-socket.mjs'
 
