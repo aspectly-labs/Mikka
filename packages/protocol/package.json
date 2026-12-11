@@ -110,7 +110,8 @@
     "./http-cookies": "./src/http-cookies.mjs",
     "./locale-cookie": "./src/locale-cookie.mjs",
     "./http-policy": "./src/http-policy.mjs",
-    "./route-path": "./src/route-path.mjs"
+    "./route-path": "./src/route-path.mjs",
+    "./subscription-chat-route": "./src/subscription-chat-route.mjs"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",

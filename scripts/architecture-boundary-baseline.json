@@ -100,22 +100,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/api/ingress/internal-only.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/litellm",
-      "spec": "../../litellm/subscription-chat.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/api/ingress/request.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/litellm",
-      "spec": "../../litellm/subscription-chat.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/api/ingress/services.mjs",
       "importer": "cloudflare/api/ingress",
       "target": "cloudflare/litellm",
