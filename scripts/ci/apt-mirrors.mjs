@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 // https://launchpad.net/ubuntu/+mirror/mirror.umd.edu-archive
 export const ubuntuHttpsMirror = 'https://mirror.umd.edu/ubuntu/'
 
-export function prepareMirrorList(source) {
+export function prepareMirrorList(source, { preferIndependent = true } = {}) {
   const lines = source.match(/[^\n]*\n|[^\n]+$/g) ?? []
   const azure = line => /^https?:\/\/azure\.archive\.ubuntu\.com\/ubuntu\/?(?:\s|$)/.test(line.trim())
   const official = line => /^https:\/\/(?:archive|security)\.ubuntu\.com\/ubuntu\/?(?:\s|$)/.test(line.trim())
@@ -21,12 +21,25 @@ export function prepareMirrorList(source) {
   const preferred = line => /^https:\/\/mirror\.umd\.edu\/ubuntu\/?(?:\s|$)/.test(line.trim())
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
   const keep = lines.filter(line => !azure(line) && !preferred(line))
-  return ubuntuHttpsMirror + '\tpriority:1' + newline + keep.join('')
+  return (preferIndependent ? ubuntuHttpsMirror + '\tpriority:1' + newline : '') + keep.join('')
+}
+
+export async function probeUbuntuHttpsMirror({ fetchImpl = fetch, timeoutMs = 2_500 } = {}) {
+  try {
+    const response = await fetchImpl(new URL('dists/noble/InRelease', ubuntuHttpsMirror), {
+      headers: { 'user-agent': 'Mikka-ci-apt-mirror-probe' }, signal: AbortSignal.timeout(timeoutMs),
+    })
+    await response.body?.cancel().catch(() => {})
+    return response.ok
+  } catch {
+    return false
+  }
 }
 
 export const aptTransportTimeoutConfig = 'Acquire::Retries "3";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n'
 
-export async function prepareAptMirrors(file = '/etc/apt/apt-mirrors.txt', timeoutFile = file === '/etc/apt/apt-mirrors.txt' ? '/etc/apt/apt.conf.d/99mikka-ci-timeouts' : null) {
+export async function prepareAptMirrors(file = '/etc/apt/apt-mirrors.txt', timeoutFile = file === '/etc/apt/apt-mirrors.txt' ? '/etc/apt/apt.conf.d/99mikka-ci-timeouts' : null,
+  { probeMirror = probeUbuntuHttpsMirror } = {}) {
   if (timeoutFile) {
     // Playwright and other helpers invoke apt internally, so per-command
     // options cannot reach every installation. Bound HTTPS stalls globally
@@ -44,9 +57,15 @@ export async function prepareAptMirrors(file = '/etc/apt/apt-mirrors.txt', timeo
     if (cause.code === 'ENOENT') return { changed: false, reason: 'mirror_list_absent' }
     throw Error('ci_apt_mirror_read_failed', { cause })
   }
-  const next = prepareMirrorList(source)
+  // Probe once instead of letting apt rediscover a blackholed mirror for
+  // every index. Playwright invokes apt internally, so a dead priority mirror
+  // otherwise multiplies even bounded transport timeouts across the job.
+  const preferIndependent = await probeMirror()
+  const next = prepareMirrorList(source, { preferIndependent })
   if (next !== source) await writeFile(file, next)
-  return { changed: next !== source, reason: next !== source ? 'independent_https_mirror_preferred' : 'already_prepared' }
+  const reason = !preferIndependent ? 'independent_https_mirror_unhealthy'
+    : next !== source ? 'independent_https_mirror_preferred' : 'already_prepared'
+  return { changed: next !== source, reason }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
