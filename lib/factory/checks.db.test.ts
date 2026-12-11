@@ -33,6 +33,7 @@ import { observePoolCommits } from "../db/commit-effects";
 import { hostedBillingScope } from "../abuse/context";
 import { HostedUsageStore } from "../abuse/store";
 import { exerciseFactoryRecoveryEntry } from "../../tests/support/factory-recovery-entry-fixture";
+import { exerciseFactoryRecoveryLease } from "../../tests/support/factory-recovery-lease-fixture";
 import { bindFixtureWorkspaceDatabase } from "../../tests/helpers/workspace-database";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
@@ -283,6 +284,7 @@ test(
           ) => void)
         | undefined;
       let beforeModel: (() => Promise<void>) | undefined;
+      let onDecisionResponse: (() => void) | undefined;
       let nullModel = false;
       let replyAnswers: unknown[] | undefined,
         replyConfidence: number | undefined;
@@ -334,7 +336,9 @@ test(
           const url = String(resource);
           if (url === "https://litellm.example" + DECISIONS_PATH) {
             assert.equal(options?.redirect,"error");
-            return originalFetch(providerUrl,options);
+            const response = await originalFetch(providerUrl, options);
+            onDecisionResponse?.();
+            return response;
           }
           assert.match(
             url,
@@ -345,7 +349,7 @@ test(
         },
       );
       // Production bundles these modules. Warm the offline tsx loader before
-      // opening the real ten-second invocation reservation, so cold compilation
+      // opening the bounded invocation reservation, so cold compilation
       // under the full source suite is not mistaken for an expired model lease.
       await Promise.all([import('../abuse/runtime'),import('../abuse/alerts'),import('../credit-shares'),import('../model-admission/runtime')]);
       const modelInvoke: NonNullable<
@@ -3380,8 +3384,13 @@ test(
         assert.deepEqual([receipt.reservedFree,receipt.reservedPurchased,receipt.reservedUnpaid].map(Number),[0,0,0]);
         assert.equal((await usage.balance(billingWorkspaceId)).free,Number(allowance.remaining)-1);
       });
+      const onResponse = (hook?: () => void) => { onDecisionResponse = hook; };
+      await exerciseFactoryRecoveryLease(t, {
+        db, store, failedReview, modelInvoke, onResponse,
+        chooseRetry: () => { chosenAction = "retry_check"; },
+      });
       await modelDatabase!.run(() => exerciseFactoryRecoveryEntry(t, {
-        db, botId: coordinatorBot, failedReview, png, sha, modelInvoke,
+        db, botId: coordinatorBot, failedReview, png, sha, modelInvoke, onResponse,
         callCount: () => modelCalls,
         chooseRetry: () => { chosenAction = "retry_check"; },
         latestRequest: () => networkRequests.at(-1),

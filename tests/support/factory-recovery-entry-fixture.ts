@@ -24,6 +24,7 @@ export async function exerciseFactoryRecoveryEntry(
     modelInvoke: NonNullable<FactoryCheckRecoveryDependencies["invoke"]>;
     callCount: () => number;
     chooseRetry: () => void;
+    onResponse: (hook?: () => void) => void;
     latestRequest: () => unknown;
   },
 ) {
@@ -150,14 +151,19 @@ export async function exerciseFactoryRecoveryEntry(
       messages: [],
       context: {},
     };
-    for (const mode of ["text", "image", "missing-image"] as const)
+    for (const mode of ["text", "slow response", "image", "missing-image"] as const)
       await t.test(
         "registered recovery entry -> actual step/runtime/decision: " + mode,
-        async () => {
+        async (c) => {
           const { snapshot, runId } = await fixture.failedReview(),
             input = { binding: factoryBinding(snapshot.task) },
             count = fixture.callCount();
           fixture.chooseRetry();
+          if (mode === "slow response") {
+            c.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+            fixture.onResponse(() => c.mock.timers.tick(20_000));
+            c.after(() => fixture.onResponse());
+          }
           collectImages = async (tx, observation) => {
             assert.equal(observation.run.id, runId);
             if (mode !== "image")
@@ -193,6 +199,7 @@ export async function exerciseFactoryRecoveryEntry(
             assert.equal(fixture.callCount(), count);
             return;
           }
+          assert.ok(result.task, result.reason);
           assert.equal(result.task.stage, "review");
           assert.equal(result.task.status, "pending");
           assert.equal(result.task.candidateId, snapshot.task.candidateId);
@@ -200,6 +207,8 @@ export async function exerciseFactoryRecoveryEntry(
             (a: any) => a.id === result.task.attemptId,
           ).output.recovery;
           assert.equal(receipt.sdkToolCallId, call.toolCallId);
+          if (mode === "slow response")
+            assert.equal(Date.parse(receipt.execution.completedAt) - Date.parse(receipt.execution.startedAt), 20_000);
           assert.equal(
             receipt.execution.vision,
             mode === "image" ? "image-input-submitted" : "no-image-input",
