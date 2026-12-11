@@ -196,22 +196,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/task-sandbox/workspace.mjs",
-      "importer": "cloudflare/task-sandbox",
-      "target": "packages/protocol",
-      "spec": "../../packages/protocol/src/task-workspace-storage.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/web/version.mjs",
-      "importer": "cloudflare/web",
-      "target": "packages/protocol",
-      "spec": "../../packages/protocol/src/version.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/builtin-gateway/scheduler.ts",
       "importer": "<root>",
       "target": "cloudflare/suggestions-cron",
