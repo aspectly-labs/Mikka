@@ -55,7 +55,7 @@ export async function withIssueWorkspace<T>(reader: IssueReader, workspaceId: st
     return work(workspace, tx)
   }))) }
   catch (error) {
-    if (error instanceof ActionFailureError && error.code === 'workspaceAccessDenied') throw Object.assign(new ActionFailureError('issueNotFound'), { cause: error })
+    if (error instanceof ActionFailureError && error.code === 'workspaceAccessDenied') throw new ActionFailureError('issueNotFound', undefined, undefined, { cause: error })
     throw error
   }
 }

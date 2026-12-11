@@ -5,7 +5,7 @@ import type { WriteActionName } from './write-schema'
 
 export type ApprovedWriteItem = WritePage['items'][number] & { observedAt?: string; requestedAt?: number }
 export class ApprovedWriteClientError extends Error {
-  constructor(readonly uncertain = false, readonly disabled = false) { super('approvedWriteUnavailable') }
+  constructor(readonly uncertain = false, readonly disabled = false, options?: ErrorOptions) { super('approvedWriteUnavailable', options) }
 }
 
 /** Availability is not authorization; POST still checks its current server gate. */
@@ -15,7 +15,7 @@ export async function loadApprovedWriteAvailability(): Promise<boolean> {
     const result = await response.json()
     if (!response.ok || typeof result?.enabled !== 'boolean') throw new ApprovedWriteClientError()
     return result.enabled
-  } catch (error) { throw Object.assign(new ApprovedWriteClientError(), { cause: error }) }
+  } catch (error) { throw new ApprovedWriteClientError(false, false, { cause: error }) }
 }
 
 /** A notification only invalidates reads. A decision is sent once per explicit click. */
@@ -23,7 +23,7 @@ async function request(body: Record<string, unknown>, decision = false): Promise
   let response: Response
   try {
     response = await fetch(withBasePath('/api/approved-writes'), { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  } catch (error) { throw Object.assign(new ApprovedWriteClientError(decision), { cause: error }) }
+  } catch (error) { throw new ApprovedWriteClientError(decision, false, { cause: error }) }
   const result = await response.json().catch(() => null)
   if (!response.ok || !result || typeof result !== 'object' || Array.isArray(result)) {
     const disabled = response.status === 503 && result?.error === 'approvedWritesDisabled'

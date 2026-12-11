@@ -85,6 +85,15 @@ test('actual streaming payload limit applies without content-length', async () =
   await assert.rejects(credentialBody(new Request('https://app.example', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'x'.repeat(13000) }) })), (error: unknown) => error instanceof CredentialError && error.status === 413)
   assert.deepEqual(await credentialBody(new Request('https://app.example', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"ok":true}' })), { ok: true })
 })
+test('CredentialError preserves parse failures as a non-enumerable cause', async () => {
+  await assert.rejects(
+    credentialBody(new Request('https://app.example', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{invalid' })),
+    (error: unknown) => error instanceof CredentialError
+      && error.code === 'credential_body_invalid'
+      && error.cause instanceof SyntaxError
+      && !Object.keys(error).includes('cause'),
+  )
+})
 test('pushState/hash changes cannot resume screenshots while fields remain populated', async () => {
   const cdp = Object.create(Cdp.prototype) as Cdp
   cdp.call = async method => method === 'DOM.getDocument' ? { root: { nodeName: '#document' } } : { frameTree: { frame: { url: 'https://example.com/changed#hash' } } }

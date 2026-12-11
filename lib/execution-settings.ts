@@ -166,7 +166,7 @@ export class ExecutionSettings {
           throw error;
         } finally { span.end(); }
       });
-    } catch (error) { throw Object.assign(new ActionFailureError("executionAccountUnavailable"), { cause: error }); }
+    } catch (error) { throw new ActionFailureError("executionAccountUnavailable", undefined, undefined, { cause: error }); }
     signal?.throwIfAborted();
     const unique = [...new Map(models.map(model => [model.id, model])).values()];
     const route = connection.provider === 'codex' ? 'codex_cpa' : 'claude_cpa';
