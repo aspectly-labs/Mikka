@@ -1,0 +1,11 @@
+{
+  "schema": "mikka.zero-install-protocol-runfiles.v1",
+  "entries": [
+    {
+      "package": "@mikka/protocol",
+      "export": "./public-env-names",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
+    }
+  ]
+}
