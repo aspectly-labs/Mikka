@@ -1,37 +1,77 @@
-// Zero-install distribution closure for pure protocol modules. Release and
-// operational validation jobs can run before workspace dependencies exist, so
-// they consume only the checked-in artifacts listed here. The protocol package
-// remains the canonical owner; this closure is valid only when each artifact is
-// byte-identical to its recorded protocol source and digest.
+// Zero-install protocol runfiles closure. Some release and operational
+// validation runs before workspace dependency installation, but it still must
+// consume protocol through the owning package export. This linker materializes
+// exactly the declared package directories as symlinks in node_modules; it
+// never copies or rewrites protocol source. Validation then resolves the public
+// export by its bare package specifier and fails closed on any mismatched or
+// pre-existing foreign link.
 
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const ZERO_INSTALL_PROTOCOL_MANIFEST = 'scripts/release/zero-install-protocol-manifest.json'
 
-const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const relative = value => typeof value === 'string' && value !== '' && !value.startsWith('/') && !value.split('/').includes('..')
 
-export function validateZeroInstallProtocol(root, manifestPath = ZERO_INSTALL_PROTOCOL_MANIFEST) {
+export function zeroInstallProtocolEntries(root, manifestPath = ZERO_INSTALL_PROTOCOL_MANIFEST) {
   const manifest = JSON.parse(readFileSync(join(root, manifestPath), 'utf8'))
-  assert.equal(manifest.schema, 'mikka.zero-install-protocol.v1')
+  assert.equal(manifest.schema, 'mikka.zero-install-protocol-runfiles.v1')
   assert.ok(Array.isArray(manifest.entries) && manifest.entries.length > 0, 'zero-install protocol entries required')
   const seen = new Set()
   return manifest.entries.map(entry => {
+    assert.equal(typeof entry.package, 'string')
+    assert.ok(entry.package.startsWith('@mikka/'), 'zero-install protocol package must be a Mikka package')
     assert.equal(typeof entry.export, 'string')
     assert.ok(entry.export.startsWith('./'), 'protocol export must be a package subpath')
     assert.ok(relative(entry.source), 'source must be repository-relative')
-    assert.ok(relative(entry.artifact), 'artifact must be repository-relative')
-    assert.match(entry.sha256 ?? '', /^[a-f0-9]{64}$/)
-    const key = `${entry.export}\0${entry.artifact}`
+    assert.ok(relative(entry.link), 'link must be repository-relative')
+    assert.ok(entry.link.startsWith('node_modules/'), 'runfiles link must be inside node_modules')
+    const key = `${entry.package}\0${entry.export}\0${entry.link}`
     assert.ok(!seen.has(key), 'duplicate zero-install protocol entry')
     seen.add(key)
-    const source = readFileSync(join(root, entry.source))
-    const artifact = readFileSync(join(root, entry.artifact))
-    assert.equal(digest(source), entry.sha256, `${entry.export} source digest differs from the manifest`)
-    assert.deepEqual(artifact, source, `${entry.artifact} is not byte-identical to ${entry.source}`)
-    return { export: entry.export, source: entry.source, artifact: entry.artifact, sha256: entry.sha256 }
+    return { package: entry.package, export: entry.export, source: entry.source, link: entry.link }
   })
+}
+
+export function ensureZeroInstallProtocol(root) {
+  return zeroInstallProtocolEntries(root).map(entry => {
+    const source = resolve(root, entry.source)
+    const link = resolve(root, entry.link)
+    const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
+    assert.equal(manifest.name, entry.package)
+    assert.equal(typeof manifest.exports?.[entry.export], 'string', `${entry.package} does not export ${entry.export}`)
+    const exportFile = resolve(source, manifest.exports[entry.export])
+    assert.ok(exportFile.startsWith(source + '/') || exportFile === source, 'protocol export escapes its package')
+    assert.ok(existsSync(exportFile), `${entry.package}${entry.export} source is missing`)
+    mkdirSync(dirname(link), { recursive: true })
+    if (lstatSync(link, { throwIfNoEntry: false })) {
+      assert.equal(realpathSync(link), realpathSync(source), `${entry.link} already exists and does not resolve to ${entry.source}`)
+    } else {
+      symlinkSync(source, link, 'junction')
+    }
+    return { ...entry, source, link }
+  })
+}
+
+
+async function importZeroInstallExport(entry) {
+  if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') return import('@mikka/protocol/public-env-names')
+  throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
+}
+
+export async function validateZeroInstallProtocol(root) {
+  const entries = ensureZeroInstallProtocol(root)
+  for (const entry of entries) {
+    const imported = await importZeroInstallExport(entry)
+    assert.equal(typeof imported, 'object' && imported !== null ? 'object' : 'invalid', 'object')
+  }
+  return entries
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+  const entries = await validateZeroInstallProtocol(root)
+  console.log(JSON.stringify({ zeroInstallProtocol: entries.map(({ package: name, export: exportName, link }) => ({ package: name, export: exportName, link })) }))
 }

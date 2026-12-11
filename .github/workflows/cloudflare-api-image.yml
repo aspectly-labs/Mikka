@@ -38,6 +38,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Link zero-install protocol runfiles
+        run: node scripts/release/zero-install-protocol.mjs
       - name: Verify public API and runtime provenance without credentials
         run: node --test scripts/cloudflare-ci.test.mjs scripts/cloudflare-native-oci.test.mjs scripts/cloudflare-cloud-ci.test.mjs scripts/cloudflare-marketing-ci.test.mjs scripts/cloudflare-runtime-release.test.mjs scripts/cloudflare-registry-credentials.test.mjs scripts/load-cloudflare-api-receipt.test.mjs lib/deployment-id.test.mjs scripts/release/service-builds.test.mjs scripts/release/service-build-ci.test.mjs scripts/release/zero-install-protocol.test.mjs
   publish:

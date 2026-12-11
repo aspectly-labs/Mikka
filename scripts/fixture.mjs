@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { fixtureDatabase, assertFixtureBuild } from './fixtures/guard.mjs'
 import { startFixture } from './fixtures/start.mjs'
 import { FIXTURE_SCENARIOS } from './fixtures/scenarios.mjs'
-import { withLegacyPublicNames } from './release/zero-install-protocol/public-env-names.mjs'
+import { withLegacyPublicNames } from '../lib/public-env.mjs'
 
 export async function prepareFixture({ root = process.cwd(), env = process.env, built = false } = {}) {
   assertFixtureBuild(env)

@@ -1,11 +1,11 @@
 {
-  "schema": "mikka.zero-install-protocol.v1",
+  "schema": "mikka.zero-install-protocol-runfiles.v1",
   "entries": [
     {
+      "package": "@mikka/protocol",
       "export": "./public-env-names",
-      "source": "packages/protocol/src/public-env-names.mjs",
-      "artifact": "scripts/release/zero-install-protocol/public-env-names.mjs",
-      "sha256": "55d36bfa2daf07e36eb876e802763c71032ccae4b0f837e84f2d9e15ead4ad96"
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
     }
   ]
 }

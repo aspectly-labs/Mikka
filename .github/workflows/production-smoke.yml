@@ -324,6 +324,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - name: Link zero-install protocol runfiles
+        if: always()
+        run: node scripts/release/zero-install-protocol.mjs
       - name: Verify egress collector contracts
         if: always()
         run: node --test scripts/ops/egress-monitor.test.mjs scripts/ops/runtime-monitor-owner.test.mjs scripts/release/zero-install-protocol.test.mjs
