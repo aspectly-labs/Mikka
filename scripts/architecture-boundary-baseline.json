@@ -406,14 +406,6 @@
   ],
   "forbiddenDependencyDirection": [
     {
-      "file": "cloudflare/api/ingress/environment.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "<root>",
-      "spec": "../../../lib/public-env.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/web/prepare.mjs",
       "importer": "cloudflare/web",
       "target": "<root>",
