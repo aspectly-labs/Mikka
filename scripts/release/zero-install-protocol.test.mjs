@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'mikka-zero-install-'))
-  for (const file of [ZERO_INSTALL_PROTOCOL_MANIFEST, 'packages/protocol/package.json', 'packages/protocol/src/public-env-names.mjs']) {
+  for (const file of [ZERO_INSTALL_PROTOCOL_MANIFEST, 'packages/protocol/package.json', 'packages/protocol/src/public-env-names.mjs', 'packages/protocol/src/deployment-id.mjs']) {
     mkdirSync(dirname(join(directory, file)), { recursive: true })
     cpSync(join(root, file), join(directory, file))
   }
@@ -19,7 +19,7 @@ function fixture() {
 
 test('the zero-install protocol runfiles closure links the owning package without copying source', async () => {
   const entries = await validateZeroInstallProtocol(root)
-  assert.deepEqual(entries.map(entry => `${entry.package}/${entry.export.slice(2)}`), ['@mikka/protocol/public-env-names'])
+  assert.deepEqual(entries.map(entry => `${entry.package}/${entry.export.slice(2)}`), ['@mikka/protocol/public-env-names', '@mikka/protocol/deployment-id'])
   assert.ok(entries[0].link.endsWith('node_modules/@mikka/protocol'))
 })
 

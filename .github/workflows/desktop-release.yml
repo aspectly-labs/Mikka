@@ -259,14 +259,21 @@ jobs:
             scripts/cloudflare-source.mjs
             lib/deployment-id.mjs
             lib/env/runtime.mjs
+            packages/protocol/package.json
+            packages/protocol/src/public-env-names.mjs
+            packages/protocol/src/deployment-id.mjs
           persist-credentials: false
       - name: Copy the trusted release verifier outside the build workspace
         run: |
-          mkdir -p "$RUNNER_TEMP/release-verifier/scripts" "$RUNNER_TEMP/release-verifier/lib/env"
+          mkdir -p "$RUNNER_TEMP/release-verifier/scripts" "$RUNNER_TEMP/release-verifier/lib/env" "$RUNNER_TEMP/release-verifier/packages/protocol/src"
           cp -R .release-verifier-checkout/scripts/release "$RUNNER_TEMP/release-verifier/scripts/release"
           cp .release-verifier-checkout/scripts/cloudflare-source.mjs "$RUNNER_TEMP/release-verifier/scripts/cloudflare-source.mjs"
           cp .release-verifier-checkout/lib/deployment-id.mjs "$RUNNER_TEMP/release-verifier/lib/deployment-id.mjs"
           cp .release-verifier-checkout/lib/env/runtime.mjs "$RUNNER_TEMP/release-verifier/lib/env/runtime.mjs"
+          cp .release-verifier-checkout/packages/protocol/package.json "$RUNNER_TEMP/release-verifier/packages/protocol/package.json"
+          cp .release-verifier-checkout/packages/protocol/src/public-env-names.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/public-env-names.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/deployment-id.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/deployment-id.mjs"
+          node "$RUNNER_TEMP/release-verifier/scripts/release/zero-install-protocol.mjs"
           rm -rf .release-verifier-checkout
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

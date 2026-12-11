@@ -6,6 +6,12 @@
       "export": "./public-env-names",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./deployment-id",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
     }
   ]
 }

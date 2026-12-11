@@ -57,16 +57,30 @@ export function ensureZeroInstallProtocol(root) {
 
 async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') return import('@mikka/protocol/public-env-names')
+  if (entry.package === '@mikka/protocol' && entry.export === './deployment-id') return import('@mikka/protocol/deployment-id')
+  throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
+}
+
+function validateZeroInstallSurface(entry, imported) {
+  if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') {
+    assert.equal(typeof imported.LEGACY_PUBLIC_ENV, 'object')
+    for (const key of ['legacyPublicName', 'publicEnvValue', 'withLegacyPublicNames', 'withLegacyPublicDefines']) assert.equal(typeof imported[key], 'function')
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './deployment-id') {
+    for (const key of ['buildDeploymentId', 'isValidDeploymentId', 'releaseBuiltAfter']) assert.equal(typeof imported[key], 'function')
+    const id = imported.buildDeploymentId({ sha: 'abcdef1234567890', runId: '123', runAttempt: '2' })
+    assert.equal(id, 'abcdef123456-123-2')
+    assert.equal(imported.isValidDeploymentId(id), true)
+    assert.equal(imported.releaseBuiltAfter('abcdef123456-124-1', id), true)
+    return
+  }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
 }
 
 export async function validateZeroInstallProtocol(root) {
   const entries = ensureZeroInstallProtocol(root)
-  for (const entry of entries) {
-    const imported = await importZeroInstallExport(entry)
-    assert.equal(typeof imported.LEGACY_PUBLIC_ENV, 'object')
-    for (const key of ['legacyPublicName', 'publicEnvValue', 'withLegacyPublicNames', 'withLegacyPublicDefines']) assert.equal(typeof imported[key], 'function')
-  }
+  for (const entry of entries) validateZeroInstallSurface(entry, await importZeroInstallExport(entry))
   return entries
 }
 
