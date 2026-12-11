@@ -101,6 +101,7 @@
     "./public-env-names": "desktop-or-server-only",
     "./relay": "dependency-review",
     "./relay-client": "dependency-review",
+    "./release-artifact-hygiene": "node-only",
     "./renderer-actions": "desktop-or-server-only",
     "./repository": "desktop-or-server-only",
     "./run-transcript": "dependency-review",

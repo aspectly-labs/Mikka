@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'mikka-zero-install-'))
-  for (const file of [ZERO_INSTALL_PROTOCOL_MANIFEST, 'packages/protocol/package.json', 'packages/protocol/src/public-env-names.mjs', 'packages/protocol/src/deployment-id.mjs', 'packages/protocol/src/renderer-actions.mjs']) {
+  for (const file of [ZERO_INSTALL_PROTOCOL_MANIFEST, 'packages/protocol/package.json', 'packages/protocol/src/public-env-names.mjs', 'packages/protocol/src/deployment-id.mjs', 'packages/protocol/src/renderer-actions.mjs', 'packages/protocol/src/release-artifact-hygiene.mjs']) {
     mkdirSync(dirname(join(directory, file)), { recursive: true })
     cpSync(join(root, file), join(directory, file))
   }
@@ -19,7 +19,7 @@ function fixture() {
 
 test('the zero-install protocol runfiles closure links the owning package without copying source', async () => {
   const entries = await validateZeroInstallProtocol(root)
-  assert.deepEqual(entries.map(entry => `${entry.package}/${entry.export.slice(2)}`), ['@mikka/protocol/public-env-names', '@mikka/protocol/deployment-id', '@mikka/protocol/renderer-actions'])
+  assert.deepEqual(entries.map(entry => `${entry.package}/${entry.export.slice(2)}`), ['@mikka/protocol/public-env-names', '@mikka/protocol/deployment-id', '@mikka/protocol/renderer-actions', '@mikka/protocol/release-artifact-hygiene'])
   assert.ok(entries[0].link.endsWith('node_modules/@mikka/protocol'))
 })
 
@@ -44,7 +44,7 @@ test('zero-install protocol validation follows an existing node_modules symlink 
   const external = mkdtempSync(join(tmpdir(), 'mikka-zero-install-node-modules-'))
   symlinkSync(external, join(linked, 'node_modules'), 'junction')
   const entries = ensureZeroInstallProtocol(linked)
-  assert.equal(entries.length, 3)
+  assert.equal(entries.length, 4)
   assert.ok(readFileSync(join(external, '@mikka/protocol/package.json'), 'utf8').includes('@mikka/protocol'))
   rmSync(linked, { recursive: true, force: true })
   rmSync(external, { recursive: true, force: true })
