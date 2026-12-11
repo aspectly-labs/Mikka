@@ -82,6 +82,7 @@
     "./credential-globs": "node-only",
     "./daemon": "desktop-or-server-only",
     "./daemon-edge-cutoff": "desktop-or-server-only",
+    "./deployment-id": "desktop-or-server-only",
     "./device": "node-only",
     "./device-gateway": "node-only",
     "./device-presence": "node-only",

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { publishedActions, readRendererActions } from '../../lib/renderer-actions.mjs'
-import { isValidDeploymentId } from '../../lib/deployment-id.mjs'
+import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../../lib/desktop-rpc/wire.ts'
 
 // The Vite web build names its entry as /mikka/assets/<name>.js, pinned to one

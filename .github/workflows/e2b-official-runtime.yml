@@ -47,8 +47,7 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/runtime-gate-tests" --ignore-scripts --no-audit --no-fund 'tsx@4.23.15' '@opentelemetry/sdk-trace-base@2.12.0' 'zod@4.6.7' 'ai@7.0.179'
           ln -s "$RUNNER_TEMP/runtime-gate-tests/node_modules" node_modules
-          mkdir -p node_modules/@mikka
-          ln -s "$GITHUB_WORKSPACE/packages/protocol" node_modules/@mikka/protocol
+      - uses: ./.github/actions/zero-install-protocol
       - run: node --import tsx --test scripts/e2b/runtime-inputs.test.mjs scripts/e2b/runtime-report.test.mjs scripts/e2b/publish-template-env.test.mjs scripts/e2b/cloud-acceptance-release.test.mjs scripts/release/web-deploy.test.mjs scripts/release/cloudflare-promoted-web.test.mjs scripts/acceptance/cloud-startup.test.mjs scripts/acceptance/cloud-startup-report.test.mjs scripts/e2b/offline-gate-deps.test.mjs
       - run: python3 scripts/e2b/build-template.test.py
       - run: python3 packages/daemon/scripts/prepare-worker-install.test.py
@@ -76,6 +75,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Use a Cloudflare gateway observation that serves current main
         id: trigger
         if: github.event_name == 'workflow_run'
@@ -113,6 +113,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Require the Cloudflare promotion receipt
         if: needs.check.outputs.receipt == ''
         run: |

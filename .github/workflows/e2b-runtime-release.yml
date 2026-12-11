@@ -38,6 +38,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Recheck the promoted Cloudflare Web after entering the release queue
         run: node scripts/release/cloudflare-promoted-web.mjs
         env:
@@ -77,6 +78,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Recheck the promoted Cloudflare Web after the real candidate build
         run: node scripts/release/cloudflare-promoted-web.mjs
         env:
@@ -127,6 +129,7 @@ jobs:
           ln -s "$RUNNER_TEMP/e2b-js/node_modules" node_modules
           python3 -m venv "$RUNNER_TEMP/e2b"
           "$RUNNER_TEMP/e2b/bin/pip" install --disable-pip-version-check 'e2b==2.62.0'
+      - uses: ./.github/actions/zero-install-protocol
       - name: Read the existing candidate E2B key
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
