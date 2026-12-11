@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One bounded normal-owner production API proof. It runs no daemon service,
 // agents, model calls, cloud machines or SQL. Credentials never enter reports.
-import { readRendererActions } from '../../lib/renderer-actions.mjs'
+import { publishedActions, readRendererActions } from '@mikka/protocol/renderer-actions'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -9,7 +9,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { encode, decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 import { responseCookieJar } from '../acceptance/read-cache-production.mjs'
-import { publishedActions } from '../acceptance/read-action-transport.mjs'
 import { assertCurrentMain, waitForWebDeployment } from '../release/web-deploy.mjs'
 import { DeployedTargetError, deployedTargetGuard, assertDeployedTarget, publicTargetFailure } from '../acceptance/deployed-target.mjs'
 import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceRpc, publicTeamWorkspaceFailure } from '../acceptance/team-workspace.mjs'

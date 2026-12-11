@@ -8,7 +8,7 @@ import { artifactFor, checkedRun, github, readArtifactMembers, repository } from
 import { checkedServiceCache } from '../release/service-build-ci.mjs'
 import { validateReleaseManifest } from '../release/service-builds.mjs'
 import { assertNoSourceMaps } from '../release/hosted-ui.mjs'
-import { rendererActionContract } from '../../lib/renderer-actions.mjs'
+import { rendererActionContract } from '@mikka/protocol/renderer-actions'
 
 const producer = '.github/workflows/cloudflare-api-image.yml'
 const hash = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')

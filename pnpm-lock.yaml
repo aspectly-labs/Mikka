@@ -560,6 +560,9 @@ importers:
 
   apps/frontend:
     devDependencies:
+      '@mikka/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@mikka/renderer-build':
         specifier: workspace:*
         version: link:../../packages/renderer-build

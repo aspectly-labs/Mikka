@@ -13,8 +13,7 @@ import test from 'node:test'
 import { buildFrontend } from './build.mjs'
 import { needsOfficialUi } from './application-test-build.mjs'
 import { frontendConfig } from '../vite.config.mjs'
-import { rendererActionContract } from '../../../lib/renderer-actions.mjs'
-import { publishedReadActions } from '../../../scripts/acceptance/read-action-transport.mjs'
+import { publishedReadActions, rendererActionContract } from '@mikka/protocol/renderer-actions'
 
 /** Every asset under `assets/`, keyed by its path relative to the outdir and hashed by content. */
 async function emittedAssets(directory) {
