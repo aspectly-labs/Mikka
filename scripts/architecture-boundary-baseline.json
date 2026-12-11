@@ -4,14 +4,6 @@
   "remediationIssue": "https://github.com/aspectly-labs/Mikka/issues/3484#issuecomment-7443656967",
   "relativePackageBoundary": [
     {
-      "file": "apps/api/runtime/served-version.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/web",
-      "spec": "../../../cloudflare/web/route-path.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "apps/api/scripts/cloudflare-api.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
@@ -112,14 +104,6 @@
       "importer": "cloudflare/api/ingress",
       "target": "cloudflare/litellm",
       "spec": "../../litellm/subscription-chat.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/api/ingress/internal-only.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/web",
-      "spec": "../../web/route-path.mjs",
       "access": "relative",
       "count": 1
     },

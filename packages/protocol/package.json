@@ -109,7 +109,8 @@
     "./app-paths": "./src/app-paths.mjs",
     "./http-cookies": "./src/http-cookies.mjs",
     "./locale-cookie": "./src/locale-cookie.mjs",
-    "./http-policy": "./src/http-policy.mjs"
+    "./http-policy": "./src/http-policy.mjs",
+    "./route-path": "./src/route-path.mjs"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",

@@ -133,7 +133,6 @@
         "packages/eve-cloudflare-world/**",
         "cloudflare/litellm/request.mjs",
         "cloudflare/litellm/subscription-chat.mjs",
-        "cloudflare/web/route-path.mjs",
         "cloudflare/bounded-json.mjs",
         "cloudflare/task-sandbox/process-socket.mjs",
         "cloudflare/credential-identity/transport.mjs",
