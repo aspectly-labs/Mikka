@@ -97,6 +97,7 @@
     "./local-test-mode": "test-or-dev-only",
     "./model-gateway-generation-id": "desktop-or-server-only",
     "./model-gateway-protocol-fields": "desktop-or-server-only",
+    "./model-gateway-routes": "desktop-or-server-only",
     "./node-cloud-bootstrap-broker": "node-only",
     "./node-policy-snapshot": "node-only",
     "./node-session-control-delivery": "node-only",
