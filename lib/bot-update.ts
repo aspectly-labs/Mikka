@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACCEPTED_BOT_SHAPES, BOT_NAME_MAX, isStoredBotColor } from '@/lib/bot-shapes'
+import { assertBotEnvironmentUpdateBinding } from '@/lib/bot-environment-binding'
 import type { BotSettingsInput } from '@/lib/bot-settings'
 import { aliasConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { db, pool } from '@/lib/db'
@@ -42,8 +43,17 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   if (!Object.keys(patch).length && !Object.keys(settings).length) throw new ActionFailureError('validationGeneric')
   if (Object.keys(settings).length) {
     // Not found before the settings' own refusals: another person's Bot reveals nothing.
-    const [mine] = await db.select({ id: bots.id }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))).limit(1)
+    const [mine] = await db.select({ id: bots.id, environmentId: bots.environmentId }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))).limit(1)
     if (!mine) throw new ActionFailureError('botNotFound')
+    if (settings.environmentId !== undefined) {
+      const { isCoordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
+      const coordinator = await isCoordinatorBot(pool, owner.ownerId, botId)
+      assertBotEnvironmentUpdateBinding({
+        isCoordinator: coordinator,
+        currentEnvironmentId: mine.environmentId,
+        requestedEnvironmentId: settings.environmentId,
+      })
+    }
     await assertBotSettings(pool, owner, settings)
   }
   let row: { id: string; name: string; color: string; shape: string; publicRole: string } | undefined
