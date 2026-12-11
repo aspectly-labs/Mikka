@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect } from '@playwright/test'
-import { observedAction, publishedActions, rpcReadResult } from '../../../scripts/acceptance/read-action-transport.mjs'
+import { publishedActions } from '@mikka/protocol/renderer-actions'
+import { observedAction, rpcReadResult } from '../../../scripts/acceptance/read-action-transport.mjs'
 
 export async function selectWorkspaceMenuItem(page, item, timeout = 45_000) {
   // A switch assigns the locale home URL after its action finishes. The old URL

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { publishedActions, readRendererActions, rendererActionContract, rendererActionName } from './renderer-actions.mjs'
+import { publishedActions, publishedReadActions, readRendererActions, readRpcActions, rendererActionContract, rendererActionName } from './renderer-actions.mjs'
 
 const rendererBuild = 'a'.repeat(64)
 
@@ -33,6 +33,26 @@ test('builds the release action contract from compiler inventory', () => {
     },
   })
   assert.deepEqual([...publishedActions(inventory)], ['issues.pollIssue', 'task-runs.syncThreadList'])
+})
+
+test('owns the six measured read actions as renderer wire contract', () => {
+  const manifest = {
+    version: 1,
+    target: 'web',
+    usedActions: Object.values(readRpcActions),
+  }
+  assert.deepEqual(publishedReadActions(manifest), { ...readRpcActions })
+  assert.throws(() => publishedReadActions({
+    version: 1,
+    target: 'web',
+    usedActions: Object.values(readRpcActions).slice(1),
+  }), /Every measured read/)
+  assert.throws(() => publishedReadActions({
+    version: 1,
+    target: 'web',
+    headless: true,
+    usedActions: [],
+  }))
 })
 
 test('rejects unpublished or malformed compiler inventory', () => {

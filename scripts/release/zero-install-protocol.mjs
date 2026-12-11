@@ -77,11 +77,13 @@ function validateZeroInstallSurface(entry, imported) {
     return
   }
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') {
-    for (const key of ['publishedActions', 'rendererActionContract', 'readRendererActions']) assert.equal(typeof imported[key], 'function')
+    for (const key of ['publishedActions', 'publishedReadActions', 'rendererActionContract', 'readRendererActions']) assert.equal(typeof imported[key], 'function')
+    assert.equal(typeof imported.readRpcActions, 'object')
     const rendererBuild = 'a'.repeat(64)
     const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions: ['issues.pollIssue'], modules: { issues: ['pollIssue'] } })
     assert.deepEqual(contract.usedActions, ['issues.pollIssue'])
     assert.deepEqual(contract.modules, { issues: ['pollIssue'] })
+    assert.deepEqual(imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.readRpcActions) }), { ...imported.readRpcActions })
     return
   }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')

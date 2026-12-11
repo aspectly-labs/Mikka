@@ -1,4 +1,4 @@
-import { readRendererActions } from '@mikka/protocol/renderer-actions'
+import { publishedReadActions as publishedWireReadActions, readRendererActions, readRpcActions } from '@mikka/protocol/renderer-actions'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
@@ -6,10 +6,23 @@ import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 import { assertDatabaseIdentity, EnvironmentError, loadEnvironment } from '../test-accounts/environment.mjs'
 import { TestAccountError } from '../test-accounts/pool.mjs'
 import { withTestAccounts } from '../test-accounts/session.mjs'
-import { publishedReadActions, readRpcActions, rpcReadAllowed, rpcReadRequest, rpcReadResult } from './read-action-transport.mjs'
+import { rpcReadAllowed, rpcReadRequest, rpcReadResult } from './read-action-transport.mjs'
 import { releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
 
-export const READ_ACTIONS = Object.freeze(['syncCoordinatorChat', 'syncIssueList', 'syncThreadList', 'pollIssue', 'pollIssueActivityPage', 'loadEarlierIssueActivity'])
+export const READ_ACTIONS = Object.freeze(Object.keys(readRpcActions))
+
+function publishedAcceptanceReadActions(manifest, { allowHeadless = false } = {}) {
+  // Public-repository CI builds without the private UI overlay emit a headless
+  // placeholder with zero UI actions (decision 2026-11-24-1000). Local/CI
+  // acceptance may exercise the compiled server's six read-cache RPC endpoints
+  // directly only when the build explicitly marks itself headless; production
+  // callers use the strict protocol publication rule instead.
+  if (allowHeadless && manifest?.version === 1 && manifest.target === 'web' && manifest.headless === true
+    && Array.isArray(manifest.usedActions) && manifest.usedActions.length === 0) {
+    return { ...readRpcActions }
+  }
+  return publishedWireReadActions(manifest)
+}
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
 export class ReadCacheAcceptanceError extends Error {
   constructor(code, options) { super(code, options); this.name = 'ReadCacheAcceptanceError'; this.code = code }
@@ -129,7 +142,7 @@ export async function discoverReadActions(request, environment, issueId, { allow
   const source = await response.text()
   check(Buffer.byteLength(source) <= 8_000_000, 'public_asset_too_large')
   let published
-  try { published = publishedReadActions(JSON.parse(source), { allowHeadless }) }
+  try { published = publishedAcceptanceReadActions(JSON.parse(source), { allowHeadless }) }
   catch (error) { throw new ReadCacheAcceptanceError('read_action_reference_missing', { cause: error }) }
   return { refs: published, deploymentId: pin, diagnostics: { ...diagnostics, transport: 'rpc', manifestsRead: 1, found: [...READ_ACTIONS] } }
 }

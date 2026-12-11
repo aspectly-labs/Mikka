@@ -2,6 +2,17 @@ import assert from 'node:assert/strict'
 
 export const rendererActionName = /^[a-z][a-z0-9-]*\.[A-Za-z][A-Za-z0-9]*$/
 
+// The six measured read operations published by the production Web renderer.
+// This is wire contract, not RPC registry implementation.
+export const readRpcActions = Object.freeze({
+  syncCoordinatorChat: 'coordinator.syncCoordinatorChat',
+  syncIssueList: 'issues.syncIssueList',
+  syncThreadList: 'task-runs.syncThreadList',
+  pollIssue: 'issues.pollIssue',
+  pollIssueActivityPage: 'issues.pollIssueActivityPage',
+  loadEarlierIssueActivity: 'issues.loadEarlierIssueActivity',
+})
+
 export function publishedActions(manifest) {
   assert.equal(manifest?.version, 1, 'The public action manifest must have a supported version')
   assert.equal(manifest.target, 'web', 'The observed manifest must belong to the web build')
@@ -9,6 +20,12 @@ export function publishedActions(manifest) {
   assert.ok(manifest.usedActions.every(name => typeof name === 'string' && rendererActionName.test(name)))
   assert.equal(new Set(manifest.usedActions).size, manifest.usedActions.length)
   return new Set(manifest.usedActions)
+}
+
+export function publishedReadActions(manifest) {
+  const published = publishedActions(manifest)
+  assert.ok(Object.values(readRpcActions).every(name => published.has(name)), 'Every measured read must be used by this real web build')
+  return { ...readRpcActions }
 }
 
 export function rendererActionContract(inventory) {

@@ -2487,7 +2487,7 @@
   "packages/protocol/src/renderer-actions.mjs": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Read the published web action manifest for the selected deployment. When the legacy manifest returns HTTP 404, use the release action contract with the same deployment pin and validate its compiler inventory.",
+    "behavior": "Own the published web action manifest contract, compiler inventory validation, six measured read-action publication rule and deployment-pinned legacy fallback.",
     "test": "apps/api/scripts/cloudflare-web.test.mjs"
   },
   "lib/replay-readiness.ts": {

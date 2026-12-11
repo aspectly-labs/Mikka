@@ -1,31 +1,6 @@
 import assert from 'node:assert/strict'
-import { publishedActions, rendererActionName } from '@mikka/protocol/renderer-actions'
-export { publishedActions }
+import { readRpcActions, rendererActionName } from '@mikka/protocol/renderer-actions'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../../lib/desktop-rpc/wire.ts'
-
-// This is deliberately the existing six read operations, not the RPC registry.
-export const readRpcActions = Object.freeze({
-  syncCoordinatorChat: 'coordinator.syncCoordinatorChat',
-  syncIssueList: 'issues.syncIssueList',
-  syncThreadList: 'task-runs.syncThreadList',
-  pollIssue: 'issues.pollIssue',
-  pollIssueActivityPage: 'issues.pollIssueActivityPage',
-  loadEarlierIssueActivity: 'issues.loadEarlierIssueActivity',
-})
-export function publishedReadActions(manifest, { allowHeadless = false } = {}) {
-  // Public-repository CI builds without the private UI overlay emit a headless
-  // placeholder with zero UI actions (decision 2026-11-24-1000). Local/CI
-  // acceptance may exercise the compiled server's six read-cache RPC endpoints
-  // directly only when the build explicitly marks itself headless; production
-  // callers leave allowHeadless=false and always require UI publication.
-  if (allowHeadless && manifest?.version === 1 && manifest.target === 'web' && manifest.headless === true
-    && Array.isArray(manifest.usedActions) && manifest.usedActions.length === 0) {
-    return { ...readRpcActions }
-  }
-  const published = publishedActions(manifest)
-  assert.ok(Object.values(readRpcActions).every(name => published.has(name)), 'Every measured read must be used by this real web build')
-  return { ...readRpcActions }
-}
 
 export function rpcReadRequest(name, args, environment, refs) {
   assert.ok(Object.hasOwn(readRpcActions, name) && refs[name] === readRpcActions[name], 'Read was not published by the tested build')
