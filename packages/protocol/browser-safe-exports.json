@@ -108,6 +108,7 @@
     "./release-artifact-hygiene": "node-only",
     "./renderer-actions": "desktop-or-server-only",
     "./repository": "desktop-or-server-only",
+    "./route-path": "desktop-or-server-only",
     "./run-transcript": "dependency-review",
     "./task-workspace-storage": "desktop-or-server-only",
     "./test-fixtures/subscription": "test-or-dev-only",

@@ -1,6 +1,6 @@
 // The reviewed service binding owns the API identity. Its code can update in
 // place independently of these Web assets, so read its public version afresh.
-import { versionPath } from './route-path.mjs'
+import { versionPath } from '@mikka/protocol/route-path'
 import { HOSTED_API_HEADERS } from '@mikka/protocol/version'
 
 const fields = ['build', 'overlaySha', 'minMobileBuild', 'mobileUpdateUrl', 'minDesktopVersion']
