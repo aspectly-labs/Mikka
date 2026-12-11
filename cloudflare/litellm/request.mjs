@@ -1,5 +1,5 @@
-import { modelGatewayProtocolBody } from '../../lib/model-gateway/protocol-fields.mjs'
-import { gatewayGenerationIdFromSearch } from '../../lib/model-gateway/gateway-generation-id.mjs'
+import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol-fields'
+import { gatewayGenerationIdFromSearch } from '@mikka/protocol/model-gateway-generation-id'
 
 const postPaths = new Set([
   '/v1/chat/completions', '/v1/decisions', '/v1/audio/transcriptions',
