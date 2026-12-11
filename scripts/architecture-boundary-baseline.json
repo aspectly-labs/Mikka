@@ -406,14 +406,6 @@
   ],
   "forbiddenDependencyDirection": [
     {
-      "file": "cloudflare/web/prepare.mjs",
-      "importer": "cloudflare/web",
-      "target": "<root>",
-      "spec": "../../scripts/release/hosted-ui.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/web/release.mjs",
       "importer": "cloudflare/web",
       "target": "<root>",

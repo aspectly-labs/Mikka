@@ -111,6 +111,7 @@ test('promotion workflow parses cleanly as YAML with four isolated jobs and stri
     /scripts\/release\/zero-install-protocol-manifest\.json/,
     /packages\/protocol\/package\.json/,
     /packages\/protocol\/src\/renderer-actions\.mjs/,
+    /packages\/protocol\/src\/release-artifact-hygiene\.mjs/,
   ]) assert.match(stageProbe.with['sparse-checkout'], required)
   assert.match(linkProbe.run, /node \.trusted-probe\/scripts\/release\/zero-install-protocol\.mjs/)
   assert.match(probeSteps[probeIdx].run, /node \.trusted-probe\/scripts\/ci\/integration-promotion-probe\.mjs verify-pairing/)
@@ -123,6 +124,7 @@ test('promotion workflow parses cleanly as YAML with four isolated jobs and stri
     assert.match(checkout.with['sparse-checkout'], /scripts\/release\/zero-install-protocol\.mjs/)
     assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/package\.json/)
     assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/renderer-actions\.mjs/)
+    assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/release-artifact-hygiene\.mjs/)
     assert.match(link.run, /node scripts\/release\/zero-install-protocol\.mjs/)
   }
 })
@@ -411,6 +413,7 @@ test('standalone planning probe starts with only the declared protocol runfiles'
       'packages/protocol/src/public-env-names.mjs',
       'packages/protocol/src/deployment-id.mjs',
       'packages/protocol/src/renderer-actions.mjs',
+      'packages/protocol/src/release-artifact-hygiene.mjs',
     ]) {
       const target = join(dir, file)
       mkdirSync(dirname(target), { recursive: true })

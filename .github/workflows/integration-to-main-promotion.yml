@@ -75,6 +75,7 @@ jobs:
             packages/protocol/src/public-env-names.mjs
             packages/protocol/src/deployment-id.mjs
             packages/protocol/src/renderer-actions.mjs
+            packages/protocol/src/release-artifact-hygiene.mjs
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -878,6 +879,7 @@ jobs:
             packages/protocol/src/public-env-names.mjs
             packages/protocol/src/deployment-id.mjs
             packages/protocol/src/renderer-actions.mjs
+            packages/protocol/src/release-artifact-hygiene.mjs
           path: .trusted-probe
           persist-credentials: false
 
@@ -1088,6 +1090,7 @@ jobs:
             packages/protocol/src/public-env-names.mjs
             packages/protocol/src/deployment-id.mjs
             packages/protocol/src/renderer-actions.mjs
+            packages/protocol/src/release-artifact-hygiene.mjs
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
