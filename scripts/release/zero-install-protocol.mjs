@@ -65,7 +65,8 @@ export async function validateZeroInstallProtocol(root) {
   const entries = ensureZeroInstallProtocol(root)
   for (const entry of entries) {
     const imported = await importZeroInstallExport(entry)
-    assert.equal(typeof imported, 'object' && imported !== null ? 'object' : 'invalid', 'object')
+    assert.equal(typeof imported, 'object')
+    assert.ok(imported !== null)
   }
   return entries
 }
