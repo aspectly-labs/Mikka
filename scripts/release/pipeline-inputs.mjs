@@ -534,7 +534,14 @@ async function daemonFloorReached(api, sourceCommit, npmLatest) {
   const file = await api(`${repository}/contents/${daemonFloorPath}?ref=${sourceCommit}`)
   const text = file?.encoding === 'base64' ? Buffer.from(String(file.content ?? ''), 'base64').toString('utf8') : ''
   // Only a real declaration at the start of a line counts; a commented-out or quoted copy does not.
-  const floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(text)?.[1]
+  let floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(text)?.[1]
+  if (!floor && /^export const MIN_DAEMON_VERSION = minDaemonVersion$/m.test(text)
+      && /import\s*\{[^}]*\bMIN_DAEMON_VERSION\s+as\s+minDaemonVersion\b[^}]*\}\s*from\s*['"]\.\/version-constants\.mjs['"]/.test(text)) {
+    const constantsPath = 'packages/protocol/src/version-constants.mjs'
+    const constantsFile = await api(`${repository}/contents/${constantsPath}?ref=${sourceCommit}`)
+    const constantsText = constantsFile?.encoding === 'base64' ? Buffer.from(String(constantsFile.content ?? ''), 'base64').toString('utf8') : ''
+    floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(constantsText)?.[1]
+  }
   assert.match(floor ?? '', plainVersion, 'pipeline_daemon_floor_unreadable')
   const latest = await npmLatest()
   // An unreadable registry (npmLatestDaemon returns undefined) refuses exactly like a version behind the floor.
