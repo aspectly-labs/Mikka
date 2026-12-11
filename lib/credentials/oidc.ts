@@ -1,5 +1,5 @@
 import { verifyVercelOidcToken } from '@vercel/oidc'
-import { CredentialError } from './contracts'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { envValue } from '../env/runtime.mjs'
 
 /** Verify the exact app project, team, issuer, audience and environment. */

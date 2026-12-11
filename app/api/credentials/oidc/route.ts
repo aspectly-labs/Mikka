@@ -1,9 +1,9 @@
 import { freshSessionRoute } from '@/lib/fresh-session'
 import { getVercelOidcToken } from '@vercel/oidc'
 import { randomUUID } from 'node:crypto'
-import { CredentialError } from '@/lib/credentials/contracts'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { assumeVercelRole, awsKms, seal } from '@/lib/credentials/kms'
-import { checkCredentialRequest, credentialFailure, privateHeaders } from '@/lib/credentials/http'
+import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { readEnv } from '@/lib/env/server'
 

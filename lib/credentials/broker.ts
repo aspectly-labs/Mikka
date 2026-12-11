@@ -1,6 +1,6 @@
 import { lockSubagentEvents } from '@/lib/computer/event-lock'
 import type { Pool } from 'pg'
-import { CredentialError } from './contracts'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { awsKms, open, type Kms } from './kms'
 import { CredentialStore, hashNonce, rowEnvelope, type BrowserTarget } from './store'
 import { Cdp, gatewayGuard, endCredentialGuardWhenSafe, type BrowserGuard } from './browser'
