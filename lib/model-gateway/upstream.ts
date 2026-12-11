@@ -1,4 +1,4 @@
-import { modelGatewayProtocolBody } from './protocol-fields.mjs'
+import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol-fields'
 /* The run's frozen model and server-owned credential reach only LiteLLM. */
 import { parseCustomHeaders } from '../model-api-key-providers'
 import { managedLiteLlmModel } from './config'
