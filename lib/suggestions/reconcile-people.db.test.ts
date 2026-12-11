@@ -98,7 +98,7 @@ test('independent sessions fence provider work, callback repair, late receipts a
     await bootstrapSuggestions(owner,'composio',null)
     assert.deepEqual(firstReads,[owner], 'connection callback still reads Gmail for the first briefing')
     assert.deepEqual(briefings,[owner])
-    assert.deepEqual(repairs,[], 'callback does not duplicate the active subscription repair')
+    assert.equal(repairs.length,0, 'callback does not duplicate the active subscription repair')
     const secondOwner = await claimReconcilePerson(peer,{userId:other,missing:true},now,86_400_000); assert.ok(secondOwner)
     await ensureComposioTriggers(other,{force:true,leaseToken:secondOwner})
     assert.equal(await finishReconcilePerson(peer,other,first,true,now),false,'token must belong to this owner')

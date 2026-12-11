@@ -8,7 +8,8 @@ import { listComposioPages } from '@/lib/composio-pagination'
 import { redeliverFailedGitHubWebhooks, type RedeliveryResult } from './github-redelivery'
 import { gmailNotification, notionSearchNotification, type ExternalNotification } from './notification'
 import { ensureComposioTriggers } from './sources'
-import { claimReconcilePerson, dueReconcilePeople, finishReconcilePerson, holdsReconcilePerson } from './reconcile-people'
+import { claimReconcilePerson, dueReconcilePeople, finishReconcilePerson } from './reconcile-people'
+import { reconcileFence, ReconcileNoLongerOwned, type ScheduledWorkFence } from './reconcile-fence'
 import { ingestNotifications } from './store'
 import { clearComposioNeedsReconnect, markComposioNeedsReconnect } from '@/lib/composio-account-store'
 import { decisionFailureScope, type DecisionBillingFailureCode, type ObservedDecisionFailure } from '@/lib/coordinator/decision-failure'
@@ -56,11 +57,12 @@ async function recentGmail(userId: string, readThrough: (accountId: string) => v
  * skipped: the trigger's edit time may be written differently from search's,
  * and a duplicate would show twice.
  */
-async function recentNotion(userId: string, since: Date, readThrough: (accountId: string) => void): Promise<{ notifications: ExternalNotification[]; partialError?: ProviderReadError }> {
+async function recentNotion(userId: string, since: Date, readThrough: (accountId: string) => void, fence: ScheduledWorkFence): Promise<{ notifications: ExternalNotification[]; partialError?: ProviderReadError }> {
   const edited: Json[] = []
   let partialError: ProviderReadError | undefined
   let cursor: string | undefined
   for (let page = 0; page < NOTION_PAGE_LIMIT; page++) {
+    await fence.check()
     const result = await runComposioAction(userId, 'list_recent_notion_pages', { page_size: 100, start_cursor: cursor })
     if ('error' in result) {
       if (!edited.length) throw new ProviderReadError(result.error, result.accountId)
@@ -112,7 +114,7 @@ export interface ReconcileResult {
   overran?: number
 }
 
-async function ingestGmail(notifications: ExternalNotification[]): Promise<void> {
+async function ingestGmail(notifications: ExternalNotification[], fence: ScheduledWorkFence): Promise<void> {
   const reasons = new Set<ObservedDecisionFailure>()
   const billingCodes = new Set<DecisionBillingFailureCode>()
   try {
@@ -120,7 +122,7 @@ async function ingestGmail(notifications: ExternalNotification[]): Promise<void>
       if (purpose !== 'attention') return
       reasons.add(reason)
       if (reason === 'billing_refused' && billingCode) billingCodes.add(billingCode)
-    } }, () => ingestNotifications(notifications))
+    } }, () => ingestNotifications(notifications, { fence }))
   } catch (error) {
     // Record all observed reasons without overwriting concurrent Gmail passes.
     try {
@@ -135,39 +137,47 @@ async function ingestGmail(notifications: ExternalNotification[]): Promise<void>
 }
 
 /** Returns how many provider reads failed; the caller only stamps a clean pass as reconciled. */
-async function reconcilePerson(userId: string, toolkits: readonly string[], since: Date, result: ReconcileResult, stillHeld: () => Promise<boolean>): Promise<number> {
+async function reconcilePerson(userId: string, toolkits: readonly string[], since: Date, result: ReconcileResult, fence: ScheduledWorkFence): Promise<number> {
   let failedReads = 0
   let readThroughAccount: string | null = null
   const readThrough = (accountId: string) => { readThroughAccount = accountId }
   const readers: Record<string, () => Promise<{ notifications: ExternalNotification[]; partialError?: ProviderReadError }>> = {
     gmail: async () => ({ notifications: await recentGmail(userId, readThrough) }),
-    notion: () => recentNotion(userId, since, readThrough),
+    notion: () => recentNotion(userId, since, readThrough, fence),
   }
   for (const toolkit of toolkits) {
-    if (!await stillHeld()) return failedReads + 1
+    await fence.check()
     readThroughAccount = null
     try {
       const { notifications, partialError } = await readers[toolkit]()
-      if (!await stillHeld()) return failedReads + 1
+      await fence.check()
       // It works again (or was reconnected in place): it no longer needs reconnection.
-      if (readThroughAccount) await clearComposioNeedsReconnect(userId, readThroughAccount)
-        .catch((error: unknown) => console.error('Could not clear a reconnect mark', error instanceof Error ? error.name : 'unknown'))
-      if (toolkit === 'gmail') await ingestGmail(notifications)
-      else await ingestNotifications(notifications)
+      const activeAccount = readThroughAccount
+      if (activeAccount) await db.transaction(async tx => {
+        await fence.lock(tx)
+        await clearComposioNeedsReconnect(userId, activeAccount, tx)
+      })
+        .catch((error: unknown) => { if (error instanceof ReconcileNoLongerOwned) throw error; console.error('Could not clear a reconnect mark', error instanceof Error ? error.name : 'unknown') })
+      await fence.check()
+      if (toolkit === 'gmail') await ingestGmail(notifications, fence)
+      else await ingestNotifications(notifications, { fence })
       result.read[toolkit] = (result.read[toolkit] ?? 0) + notifications.length
       // The fetched pages are in; the failed tail still counts the pass as failed.
       if (partialError) throw partialError
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      if (!await stillHeld()) return failedReads + 1
+      await fence.check()
       if (needsReconnect(message)) {
         // The provider's answer is not logged: it is about the person's credentials.
         result.reconnect[toolkit] = (result.reconnect[toolkit] ?? 0) + 1
         console.warn(`Suggestions backfill skipped ${toolkit}: the connection needs reconnecting`)
         // The connected-apps list then offers the person a reconnect for that account.
         const accountId = error instanceof ProviderReadError ? error.accountId : undefined
-        if (accountId) await markComposioNeedsReconnect(userId, toolkit, accountId)
-          .catch((markError: unknown) => console.error('Could not mark a connection for reconnecting', markError instanceof Error ? markError.name : 'unknown'))
+        if (accountId) await db.transaction(async tx => {
+          await fence.lock(tx)
+          await markComposioNeedsReconnect(userId, toolkit, accountId, new Date(), tx)
+        })
+          .catch((markError: unknown) => { if (markError instanceof ReconcileNoLongerOwned) throw markError; console.error('Could not mark a connection for reconnecting', markError instanceof Error ? markError.name : 'unknown') })
         continue
       }
       result.failed[toolkit] = (result.failed[toolkit] ?? 0) + 1
@@ -206,19 +216,20 @@ export async function reconcileSuggestions({ now = new Date(), deadline = Infini
       try {
         token = await claimReconcilePerson(pool, owner, now, RECONCILE_DUE_MS)
         if (!token) return
-        const heldToken = token
-        const stillHeld = () => holdsReconcilePerson(pool, userId, heldToken)
-        const accounts = await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], toolkitSlugs: [...COMPOSIO_TOOLKITS], statuses: ['ACTIVE'], cursor }))
+        const fence = reconcileFence(userId, token, deadline)
+        const accounts = await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], toolkitSlugs: [...COMPOSIO_TOOLKITS], statuses: ['ACTIVE'], cursor }), fence.check)
         const toolkits = [...new Set(accounts.filter(account => account.status === 'ACTIVE' && !account.isDisabled).map(account => account.toolkit.slug.toLowerCase()))]
           .filter(toolkit => (COMPOSIO_TOOLKITS as readonly string[]).includes(toolkit))
-        if (!await stillHeld()) return
+        await fence.check()
         result.people++
         // A lost subscription is the likeliest reason deliveries stopped; re-create it (at most hourly).
         // It runs for everyone swept, so a person with nothing connected still advances their check.
-        await ensureComposioTriggers(userId, { force: missing, leaseToken: token })
-        const failedReads = toolkits.length ? await reconcilePerson(userId, toolkits, since, result, stillHeld) : 0
+        await ensureComposioTriggers(userId, { force: missing, leaseToken: token, deadline })
+        const failedReads = toolkits.length ? await reconcilePerson(userId, toolkits, since, result, fence) : 0
+        await fence.check()
         succeeded = !failedReads
       } catch (error) {
+        if (error instanceof ReconcileNoLongerOwned) return
         result.failed.composio = (result.failed.composio ?? 0) + 1
         console.error('Suggestions backfill could not list connected apps', error instanceof Error ? error.name : 'unknown')
       } finally {

@@ -6,7 +6,7 @@ import { suggestionTriggerChecks } from '@/lib/db/schema'
 import { getComposio, runComposioAction } from '@/lib/composio'
 import { listComposioPages } from '@/lib/composio-pagination'
 import { githubCandidateIds, githubNotification, gmailNotification, type ExternalNotification } from './notification'
-import { holdsReconcilePerson } from './reconcile-people'
+import { reconcileFence } from './reconcile-fence'
 import { disabledSuggestionSources } from './source-settings'
 import { ingestNotifications, recordTimeZone, writeFirstBriefing } from './store'
 import { manualTimeZone } from './time-zone'
@@ -49,7 +49,7 @@ export async function githubWebhookNotifications(event: string, payload: Record<
  * again. Unless `force`, it runs at most once per TRIGGER_CHECK_INTERVAL_MS.
  * Returns the toolkits the person has connected.
  */
-export async function ensureComposioTriggers(userId: string, { force = false, leaseToken }: { force?: boolean; leaseToken?: string } = {}): Promise<string[]> {
+export async function ensureComposioTriggers(userId: string, { force = false, leaseToken, deadline }: { force?: boolean; leaseToken?: string; deadline?: number } = {}): Promise<string[]> {
   const composio = getComposio()
   if (!composio) return []
   const now = new Date()
@@ -70,23 +70,23 @@ export async function ensureComposioTriggers(userId: string, { force = false, le
   if (!claimed.length) return !leaseToken && force ? connectedComposioApps(userId) : []
   // The cron already owns an exclusive lease. Its check time is a *success* clock:
   // a failed/premature provider reply must not suppress the next trigger-repair attempt.
-  const stillHeld = () => leaseToken ? holdsReconcilePerson(pool, userId, leaseToken) : Promise.resolve(true)
+  const fence = leaseToken ? reconcileFence(userId, leaseToken, deadline) : undefined
   const checked = async () => {
+    if (fence) await fence.check()
     if (leaseToken) await db.update(suggestionTriggerChecks).set({ checkedAt: now }).where(owner)
   }
-  const accounts = await activeComposioAccounts(composio, userId)
-  if (!await stillHeld()) return []
+  const accounts = await activeComposioAccounts(composio, userId, fence?.check)
   const toolkits = [...new Set(accounts.map(account => account.toolkit.slug))]
   const watched = toolkits.filter(toolkit => TRIGGER_PATTERNS[toolkit])
   if (!watched.length) { await checked(); return toolkits }
   const [catalog, active] = await Promise.all([
-    listComposioPages(cursor => composio.triggers.listTypes({ toolkits: watched, cursor })),
-    listComposioPages(cursor => composio.triggers.listActive({ connectedAccountIds: accounts.map(account => account.id), cursor })),
+    listComposioPages(cursor => composio.triggers.listTypes({ toolkits: watched, cursor }), fence?.check),
+    listComposioPages(cursor => composio.triggers.listActive({ connectedAccountIds: accounts.map(account => account.id), cursor }), fence?.check),
   ])
   const wanted = accounts.flatMap(account => triggerSlugs(account.toolkit.slug, catalog.filter(type => type.toolkit.slug.toLowerCase() === account.toolkit.slug.toLowerCase())).map(slug => ({ connectedAccountId: account.id, slug })))
   let failed = false
   for (const { connectedAccountId, slug } of missingTriggers(wanted, active)) {
-    if (!await stillHeld()) return []
+    if (fence) await fence.check()
     try {
       await composio.triggers.create(userId, slug, { connectedAccountId })
     } catch (error) {
@@ -99,8 +99,8 @@ export async function ensureComposioTriggers(userId: string, { force = false, le
   return toolkits
 }
 
-async function activeComposioAccounts(composio: NonNullable<ReturnType<typeof getComposio>>, userId: string) {
-  return (await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], statuses: ['ACTIVE'], cursor })))
+async function activeComposioAccounts(composio: NonNullable<ReturnType<typeof getComposio>>, userId: string, beforePage?: () => Promise<void>) {
+  return (await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], statuses: ['ACTIVE'], cursor }), beforePage))
     .filter(account => account.status === 'ACTIVE' && !account.isDisabled)
 }
 

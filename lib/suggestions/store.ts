@@ -2,7 +2,7 @@ import 'server-only'
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import { causeFields, CodedError } from '@mikka/protocol/coded-error'
-import { scoreNotification } from '@/lib/attention/score'
+import * as scoring from '@/lib/attention/score'
 import { judgmentContext, recordNotice } from '@/lib/attention/store'
 import { briefingEvent } from '@/lib/coordinator-events'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
@@ -13,6 +13,7 @@ import { displayTitle, type ActionTitleInput } from './action-title'
 import { writeActionTitles } from './action-title-server'
 import { BRIEFING_HOUR, BRIEFING_WINDOW_MS, briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, type BriefingItem, localClock, localDate, localInstant, safeTimeZone } from './briefing'
 import type { ExternalNotification } from './notification'
+import type { ScheduledWorkFence } from './reconcile-fence'
 import { keepEnabledSources } from './source-settings'
 
 /** How far back the list reaches; older suggestions drop off. */
@@ -29,7 +30,7 @@ const LIST_LIMIT = 100
  * hand anything over, for what was already there when an app was connected.
  * Notifications from a Composio app the person turned off as a source are dropped first.
  */
-export async function ingestNotifications(incoming: readonly ExternalNotification[], { route = true } = {}) {
+export async function ingestNotifications(incoming: readonly ExternalNotification[], { route = true, fence }: { route?: boolean; fence?: ScheduledWorkFence } = {}) {
   // One batch shares its admission/billing reads (decisionBatchCache): a webhook
   // delivery judges every notification it carries against the same workspace.
   const { decisionBatchCache } = await import('@/lib/abuse/context')
@@ -39,13 +40,17 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
   let unresolved = false
   // Apps the person turned off as a source in Settings are not read at all.
   const notifications = await keepEnabledSources(incoming)
-  await Promise.all(notifications.map(async notification => {
+  const attempts = notifications.map(async notification => {
     const [seen] = await db.select({ id: suggestions.id }).from(suggestions)
       .where(and(eq(suggestions.userId, notification.userId), eq(suggestions.source, notification.source), eq(suggestions.externalId, notification.externalId))).limit(1)
     if (seen) return
     const now = new Date()
     const { same, matters, ids } = await judgmentContext(notification.userId, notification.matterKey, now)
-    const score = await scoreNotification(notification, matters, same, now)
+    if (fence) await fence.check(notification.userId)
+    const score = fence
+      ? await scoring.scoreWithAdmission(notification, matters, same, now, () => fence.check(notification.userId))
+      : await scoring.scoreNotification(notification, matters, same, now)
+    if (fence) await fence.check(notification.userId)
     // Missing evidence is unresolved work, not a negative decision. Finish the
     // other recipients before keeping this delivery retryable.
     if (!score) { unresolved = true; return }
@@ -64,16 +69,22 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
     // The dedupe row and its attention handoff share one commit. Bootstrap
     // reads with route:false still need only their original single INSERT.
     let needsWake = false
-    const [stored] = route ? await db.transaction(async tx => {
+    const [stored] = route || fence ? await db.transaction(async tx => {
+      if (fence) await fence.lock(tx, notification.userId)
       const rows = await insert(tx)
-      if (rows[0]) needsWake = await recordNotice(notification, id, score, continuesId, tx)
+      if (rows[0] && route) needsWake = await recordNotice(notification, id, score, continuesId, tx)
       return rows
     }) : await insert(db)
     if (stored && level !== 'low') actionItems.set(notification.userId, [...actionItems.get(notification.userId) ?? [], { id, source: notification.source, action: notification.action, title: notification.title, actor: notification.actor, excerpt: notification.excerpt }])
     if (stored && needsWake) woken.add(notification.userId)
     // R-73: what the item says about the person, low ones included (receipts are usually low).
     if (stored) await extractFacts(notification, id)
-  }))
+  })
+  // A committed suggestion and its deduped handoff now own their derived work.
+  // Run those post-commit hooks even when another notification lost its lease before commit.
+  const outcomes = fence ? await Promise.allSettled(attempts) : []
+  if (!fence) await Promise.all(attempts)
+  const rejected = outcomes.find(outcome => outcome.status === 'rejected')
   // One batched call per person writes the shown items as actions (R-45).
   await Promise.all([...actionItems].map(([userId, items]) => writeActionTitles(userId, items)))
   // The Coordinator's wake hands the next waiting matter over, one at a time.
@@ -83,6 +94,7 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
     for (const userId of woken) await wakeCoordinator(userId)
   }
   // Stored recipients still dedupe before another decision call on redelivery.
+  if (rejected?.status === 'rejected') throw rejected.reason
   if (unresolved) throw new CodedError('suggestion_decision_unavailable')
   })
 }
