@@ -525,6 +525,7 @@ test('mobile-next-update.yml enforces fail-closed repo/main guard, pinned action
   // Verify strict fail-closed step order (OIDC credential custody itself is owned by mobile-ota-credentials.test.mjs).
   const orderedSteps = [
     'Validate dispatch inputs',
+    'Link zero-install protocol runfiles',
     'Verify the OTA credential and isolation boundary before credential access',
     'Validate the selected private UI owner before credential access',
     'Read existing HOSTED_UI_READ_KEY through OIDC',

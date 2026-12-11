@@ -171,4 +171,7 @@ test('the workflow reads the persistent identity through OIDC and never lets Xco
   const testIndex = workflow.indexOf('node --test scripts/release/ios-app-store-signing.test.mjs')
   const credIndex = workflow.indexOf('Read the private UI checkout credential')
   assert.ok(testIndex >= 0 && credIndex > testIndex, 'pre-credential signing test must run before private checkout credential')
+  const linkIndex = workflow.indexOf('run: node scripts/release/zero-install-protocol.mjs')
+  const verifyMainIndex = workflow.indexOf('verifyOverlayMain')
+  assert.ok(linkIndex >= 0 && verifyMainIndex > linkIndex, 'zero-install protocol runfiles must be linked before cloudflare-native-oci is imported')
 })

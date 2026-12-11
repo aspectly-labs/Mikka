@@ -87,6 +87,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Link zero-install protocol runfiles
+        run: node scripts/release/zero-install-protocol.mjs
       - name: Verify the OTA credential and isolation boundary before credential access
         run: |
           node scripts/release/mobile-next-update.mjs validate-inputs
