@@ -55,8 +55,9 @@ export async function startPortableComputeProviders(t, options) {
         }) + '\n' }
       }
       if (command.startsWith('env -i ')) {
-        const path = /\/tmp\/mikka-task-workspace-[\w-]+\.tar\.zst/.exec(command)?.[0]
-        const runId = /\/worktrees\/([\w-]+) \/tmp/.exec(command)?.[1]
+        const driver = /writeTaskArchive\("([^"]+)", "([^"]+)"\)/.exec(command)
+        const path = driver?.[2]
+        const runId = /\/worktrees\/([\w-]+)$/.exec(driver?.[1] ?? '')?.[1]
         assert.ok(path && isId(runId))
         const receipt = await vm.capture(runId, path)
         sandbox.files.set(path, await vm.read(path))

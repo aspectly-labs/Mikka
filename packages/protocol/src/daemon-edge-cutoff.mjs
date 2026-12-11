@@ -1,20 +1,30 @@
-// Pure Web-Standard edge cutoff for retired legacy desktop daemons
-// (decision 2026-11-17-2215). Shared by both the public app gateway
+// Canonical pure Web-Standard edge cutoff for retired legacy desktop daemons
+// (decision 2026-11-17-2215). The public app gateway
 // (cloudflare/web/gateway.mjs) and the private API ingress Worker
-// (cloudflare/api/ingress/worker.mjs) so legacy daemon polls and retired
-// heartbeats never wake the BusinessApi Container.
+// (cloudflare/api/ingress/worker.mjs) share this protocol contract so legacy
+// daemon polls and retired heartbeats never wake the BusinessApi Container.
 //
 // Keep zero Node built-in or npm dependencies: gateway.mjs bundles without
 // nodejs_compat and ingress/worker.mjs bundles with only @cloudflare/containers.
-// Parity with @mikka/protocol and lib/daemon-release.ts is enforced by
-// lib/daemon-edge-cutoff.test.mjs.
+// Parity with lib/daemon-release.ts is enforced by lib/daemon-edge-cutoff.test.mjs.
 
-export const DEVICE_SESSION_HEADER = 'x-mikka-device-session'
-export const DEVICE_SESSION_VERSION = 1
-export const CLIENT_VERSION_HEADER = 'x-mikka-client-version'
-export const MIN_DAEMON_VERSION = '0.0.456'
-export const SOURCE_DAEMON_VERSION = '0.0.1'
-export const UPDATE_REQUIRED_STATUS = 426
+import {
+  CLIENT_VERSION_HEADER,
+  DEVICE_SESSION_HEADER,
+  DEVICE_SESSION_VERSION,
+  MIN_DAEMON_VERSION,
+  SOURCE_DAEMON_VERSION,
+  UPDATE_REQUIRED_STATUS,
+} from './version-constants.mjs'
+
+export {
+  CLIENT_VERSION_HEADER,
+  DEVICE_SESSION_HEADER,
+  DEVICE_SESSION_VERSION,
+  MIN_DAEMON_VERSION,
+  SOURCE_DAEMON_VERSION,
+  UPDATE_REQUIRED_STATUS,
+}
 
 const MIN_PARTS = MIN_DAEMON_VERSION.split('.').map(Number)
 const SEMVER_RE = /^v?(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:[-+][^\s]*)?$/

@@ -5,7 +5,6 @@
   "files": {
     "lib/bot-settings.ts": 1,
     "lib/coordinator/context.ts": 1,
-    "lib/daemon-edge-cutoff.mjs": 1,
     "lib/factory/questions/contract.ts": 1,
     "lib/legacy-chat-content.ts": 1,
     "lib/public-env.mjs": 1,

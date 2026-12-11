@@ -195,7 +195,7 @@
         "scripts/build-subscription-worker.mjs",
         "scripts/build-cloudflare-world.mjs",
         "scripts/release/runtime-resources.mjs",
-        "packages/daemon/src/task-workspace-archive.mjs",
+        "packages/protocol/src/node-task-workspace-archive.mjs",
         "packages/eve-cloudflare-world/src/**",
         "cloudflare/eve-runtime/src/**",
         "cloudflare/eve-runtime/runtime/**"
@@ -204,7 +204,7 @@
       "repository": "mikka-eve",
       "requiredInputs": [
         "lib/server-only.ts",
-        "packages/daemon/src/task-workspace-archive.mjs",
+        "packages/protocol/src/node-task-workspace-archive.mjs",
         "scripts/e2b/*.py",
         "scripts/e2b/*.mjs",
         "scripts/e2b/*.sh"
@@ -219,7 +219,6 @@
         "packages/protocol/**",
         "packages/daemon/**",
         "cloudflare/task-sandbox/**",
-        "lib/env/hosts-constants.mjs",
         "scripts/e2b/terminal-gateway.py",
         "scripts/e2b/preview-gateway.py",
         "scripts/e2b/preview_firewall.py",
@@ -266,8 +265,8 @@
       "paths": [
         "deploy/litellm/**",
         "cloudflare/litellm/**",
-        "lib/model-gateway/gateway-generation-id.mjs",
-        "lib/model-gateway/protocol-fields.mjs"
+        "packages/protocol/src/model-gateway-generation-id.mjs",
+        "packages/protocol/src/model-gateway-protocol-fields.mjs"
       ],
       "entrypoints": [
         "cloudflare/litellm/worker.mjs"

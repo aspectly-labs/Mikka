@@ -66,6 +66,13 @@ test('web client edits select their consumers without server DB or Docker', asyn
   assert.deepEqual(result.db_suites, [])
   assert(result.source)
 })
+test('desktop SQL diagnostic changes select the action-read regression through its package export', async () => {
+  assert(plan.graph.dependencies[sourceId('tests/action-read-egress.db.test.ts')]?.some(edge => edge.target === sourceId('apps/desktop/test/db-query-diagnostics.cjs')))
+  const result = await pick('apps/desktop/test/db-query-diagnostics.cjs')
+  assert(result.db_suites.includes('test:activity-actor-db'))
+  assert(result.affected.includes(dbId('test:activity-actor-db')))
+})
+
 test('daemon is selected through its package dependency and protocol expands globally', async () => {
   const result = await pick('packages/daemon/src/adapters/codex.ts')
   assert.equal(result.full, false)

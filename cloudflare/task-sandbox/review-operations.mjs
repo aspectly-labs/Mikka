@@ -1,6 +1,6 @@
 import { machineGrant } from './grant.mjs'
 import { aliasInstance, guestControl, previewAlias, previewRequest, previewSuffix, reviewScope } from './review-access.mjs'
-import { DEFAULT_LOCAL_SYNTHETIC_ORIGIN } from '../../lib/env/hosts-constants.mjs'
+import { DEFAULT_LOCAL_SYNTHETIC_ORIGIN } from '@mikka/protocol/host-constants'
 
 const notFound = () => new Response(null, {status:404})
 const leaseKey = id => 'review-lease:' + id

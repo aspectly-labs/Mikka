@@ -149,12 +149,10 @@ jobs:
           MIKKA_DAEMON_CHANNEL=latest node --test packages/daemon/test/release.node-test.mjs
       - run: pnpm --filter @mikka/daemon typecheck
       - name: Ensure FFmpeg for daemon recording regressions
+        env:
+          FFMPEG_GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 update
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 install -y ffmpeg
-          fi
+          node scripts/ci/install-ffmpeg-tools.mjs
       - run: pnpm --filter @mikka/daemon test
       - run: pnpm --filter @mikka/daemon build
         id: daemon-package

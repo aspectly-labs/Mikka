@@ -1,3 +1,5 @@
+// Canonical portable task workspace archive format and fail-closed validator.
+// Node-only because it reads workspace files and executes git inside daemon or sandbox runtimes.
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { constants, createReadStream, createWriteStream } from 'node:fs'
@@ -133,7 +135,7 @@ async function* tarChunks(root) {
   const { stdout } = await execute('git', ['-C', root, 'ls-files', '-c', '-o', '--exclude-standard', '-z'], {
     encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 20_000,
   })
-  const paths = [...new Set(decoder.decode(stdout).split('\0').filter(safePath))].sort()
+  const paths = [...new Set(decoder.decode(stdout).split('\0').filter(safePath))].sort((left, right) => left.localeCompare(right, 'en') || (left < right ? -1 : left > right ? 1 : 0))
   for (const path of paths) {
     const entry = await inspectPath(root, path)
     if (!entry || entry.isDirectory()) continue
@@ -321,12 +323,4 @@ if rename(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 2):
     raise OSError(ctypes.get_errno(), 'Workspace directory exchange failed')
 `, root, replacement], { timeout: 5_000 })
   } finally { await rm(temporary, { recursive: true, force: true }) }
-}
-
-// The E2B host sends this dependency-free program to the verified worker VM
-// as stdin. Only the worktree path and a temporary file name go to the guest.
-if (process.argv[1] === '-' && process.argv[2] === 'archive-task-worktree-v1') {
-  const [, , , root, output] = process.argv
-  if (!root || !output) throw new Error('Task workspace archive arguments unavailable')
-  process.stdout.write(JSON.stringify(await writeTaskArchive(root, output)))
 }
