@@ -68,8 +68,8 @@ interface TimeZoneSetting {
 - **Errors:** `authRequired`, `timeZoneInvalid`.
 - **Side effects:**
   - A name stores `source = 'manual'`. After that, `recordTimeZone` never replaces it. The browser report (`GET /api/suggestions?tz=`) and the IP guess from the connect callbacks only update `detectedTimeZone`, and the IP guess only fills it when it is empty.
-  - `GET /api/suggestions` and the first briefing written on connect use the manual zone instead of the browser or IP zone.
-  - `'auto'` switches back to `detectedTimeZone`. If nothing was ever detected, it removes the row, the same state as a person who never reported a zone: no scheduled briefing, and the lazy path still serves them.
+  - The web suggestions list never generates a briefing. A count or marked prefetch does not save browser hints; an ordinary legacy context report can still update the detected zone. Scheduled briefings and the first briefing on connect use the manual zone instead of the browser or IP guess.
+  - `'auto'` switches back to `detectedTimeZone`. If nothing was ever detected, it removes the row, the same state as a person who never reported a zone: the scheduler needs a new zone report or an explicit selection. Reading the web list still works without one.
 
 ### `getAttentionToday(): Promise<ActionResult<{ notified: number; limit: number }>>`
 

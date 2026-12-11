@@ -10,7 +10,7 @@ const target = process.env.E2E_DATABASE_URL
 const enabled = Boolean(target && disposableDatabase(process.env, target) && process.env.MIKKA_DATABASE_URL === target && process.env.DATABASE_URL === target)
 if (process.env.REQUIRE_DB === '1') assert.ok(enabled, 'matching isolated loopback *_e2e databases are required')
 
-test('cron, lazy suggestion reads and app connection deliver each briefing through the committed event', { skip: !enabled, timeout: 60_000 }, async t => {
+test('web suggestion reads never deliver; cron and app connection deliver once through the committed event', { skip: !enabled, timeout: 60_000 }, async t => {
   const direct: string[] = [], committed: string[] = [], scheduled: Promise<unknown>[] = []
   const wakeReady = new Map<string, () => void>()
   const next = await import('@/lib/server-runtime/server')
@@ -26,7 +26,7 @@ test('cron, lazy suggestion reads and app connection deliver each briefing throu
     import('../../app/api/cron/briefings/route'), import('../../app/api/suggestions/route'),
   ])
   const people: string[] = []
-  // Exercise both daily paths well inside the same local day at any CI hour.
+  // Exercise the next scheduled pass well inside the same local day at any CI hour.
   const timeZone = ['UTC', 'Asia/Tokyo', 'America/Los_Angeles'].find(zone => {
     const { hour } = localClock(zone, new Date())
     return hour >= 9 && hour < 21
@@ -58,8 +58,8 @@ test('cron, lazy suggestion reads and app connection deliver each briefing throu
     }
     return owner
   }
-  const daily = await person(), empty = await person(false), lazy = await person(), first = await person()
-  const waits = [daily, lazy, first].map(owner => new Promise<void>(resolve => { wakeReady.set(owner, resolve) }))
+  const daily = await person(), empty = await person(false), reader = await person(), first = await person()
+  const waits = [daily, reader, first].map(owner => new Promise<void>(resolve => { wakeReady.set(owner, resolve) }))
   const { recordTimeZone } = await import('./store')
   await recordTimeZone(daily, timeZone)
   await recordTimeZone(empty, timeZone)
@@ -68,14 +68,33 @@ test('cron, lazy suggestion reads and app connection deliver each briefing throu
   assert.equal(result.pushed, 1)
   assert.equal(result.empty, 1)
   assert.equal((await (await cron.GET(cronRequest)).json()).pushed, 0)
-  visitor = lazy
-  const list = new Request('http://localhost/api/suggestions?tz=' + encodeURIComponent(timeZone))
+  visitor = reader
+  const list = new Request('http://localhost/api/suggestions?tz=' + encodeURIComponent(timeZone) + '&locale=en')
+  const prefetch = new Request(list, { headers: { 'sec-purpose': 'prefetch' } })
+  assert.equal((await suggestions.GET(prefetch)).status, 200)
+  assert.equal((await suggestions.GET(prefetch)).status, 200)
+  await Promise.all(scheduled)
+  const contextRows = await pool.query(`SELECT
+    (SELECT count(*)::int FROM user_time_zones WHERE "userId"=$1) AS zones,
+    (SELECT count(*)::int FROM attention_settings WHERE "userId"=$1) AS locales`, [reader])
+  assert.deepEqual(contextRows.rows, [{ zones: 0, locales: 0 }])
+
   assert.equal((await suggestions.GET(list)).status, 200)
   assert.equal((await suggestions.GET(list)).status, 200)
+  await Promise.all(scheduled)
+  assert.deepEqual((await pool.query('SELECT "timeZone",source FROM user_time_zones WHERE "userId"=$1', [reader])).rows,
+    [{ timeZone, source: 'auto' }], 'the legacy browser can still qualify for its scheduled briefing')
+  assert.deepEqual((await pool.query('SELECT locale FROM attention_settings WHERE "userId"=$1', [reader])).rows, [{ locale: 'en' }])
+  const deliveryRows = await pool.query(`SELECT
+    (SELECT count(*)::int FROM briefings WHERE "userId"=$1) AS briefings,
+    (SELECT count(*)::int FROM coordinator_events WHERE "userId"=$1 AND kind='daily_briefing') AS wakes`, [reader])
+  assert.deepEqual(deliveryRows.rows, [{ briefings: 0, wakes: 0 }], 'neither the list nor its prefetch can deliver a briefing')
+  assert.equal((await (await cron.GET(cronRequest)).json()).pushed, 1)
+  assert.equal((await (await cron.GET(cronRequest)).json()).pushed, 0)
   await bootstrapSuggestions(first, 'composio', timeZone)
   await bootstrapSuggestions(first, 'composio', timeZone)
   await Promise.all(waits)
   await Promise.all(scheduled)
-  assert.deepEqual(committed.sort(), [daily, lazy, first].sort())
+  assert.deepEqual(committed.sort(), [daily, reader, first].sort())
   assert.deepEqual(direct, [], 'callers do not re-dispatch a queued or deduplicated briefing')
 })

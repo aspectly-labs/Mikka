@@ -33,11 +33,11 @@ All three endpoints answer 503 without `CRON_SECRET`, 401 for a wrong bearer, an
 
 The briefing is delivered by the Coordinator, not shown in 建议 (R-21). Writing a briefing with something in it queues a `daily_briefing` event in the person's Coordinator inbox (dedupe key `daily_briefing:<userId>:<localDate>:<daily|first>`, so at most one push per kind and day) and wakes the Coordinator. The event is triaged as needing the person; the Coordinator writes the briefing in its chat in the person's language, names the most important items, and asks before acting on any of them. An empty day pushes nothing. Where the Coordinator does not run (no AI Gateway), the event waits in the inbox for the next turn.
 
-- Each person's IANA time zone is stored in `user_time_zones` (`drizzle/20261027011046_user_time_zones.sql`). The browser's zone, sent as `tz` when the suggestions list loads, replaces any earlier value. The connect callbacks' IP-derived zone only fills a gap. A person without a stored zone gets no scheduled briefing; the lazy path below still serves them. A zone the person picks in Settings (`source = 'manual'`, `drizzle/20261029213936_settings_preferences.sql`) is never replaced by either; people with 每日建议 off, or 记忆 off, are skipped (docs/settings-backend/prefs.md).
+- Each person's IANA time zone is stored in `user_time_zones` (`drizzle/20261027011046_user_time_zones.sql`). An older web client reports its detected zone as `tz` on a list read; an ordinary report updates the automatic zone. A count or marked prefetch never saves these hints. The connect callbacks' IP-derived zone only fills a gap. The scheduler needs a stored zone. A zone the person picks in Settings (`source = 'manual'`, `drizzle/20261029213936_settings_preferences.sql`) is never replaced by either; people with 每日建议 off, or 记忆 off, are skipped (docs/settings-backend/prefs.md).
 - A zone is due from 08:00 until its local midnight. Every run writes the briefing for due people that have no row for their local date, so a briefing lands within 15 minutes of 08:00 and a missed run is caught up by the next one the same day. The `(userId, localDate)` primary key keeps it to one per day, even with overlapping runs.
 - A day with nothing to report still gets a row with `total = 0`, so it is not recomputed every 15 minutes; nothing is pushed for it.
 - Connecting an app still writes a `first` briefing at once (`writeFirstBriefing`) and the Coordinator pushes it. One written before 08:00 is replaced by that day's daily briefing, which is pushed too; one written after 08:00 is today's briefing.
-- The lazy path in `GET /api/suggestions` stays as the fallback: from 08:00 on, a read that finds no briefing for today writes and pushes it the same way. Before 08:00 it writes nothing early. The list's response no longer carries the briefing.
+- Web `GET /api/suggestions` (including `count=1`) lists existing items and executions. It neither creates a briefing nor repairs triggers; a missed briefing waits for the next due pass, and trigger repair stays with connection bootstrap and scheduled reconciliation. For compatibility an ordinary client report with `tz` or `locale` can still persist browser preferences, including legacy requests without origin metadata. Count requests, bare reads, requests declaring a foreign origin or a non-local `Sec-Fetch-Site`, and prefetches marked by `Sec-Purpose` or `Purpose` never save them. An unmarked revalidation with hints is indistinguishable from the legacy report. The web frontend owner retires this exception once all active clients use an explicit preference write (#4066).
 
 ## Nightly profile merge from 04:00 local time
 
@@ -62,8 +62,7 @@ Facts the person corrected in 记忆 are never faded or overwritten. A person is
 
 ## Cron GET exception and the Factory monitor sweep
 
-Mikka's rule is that GET is strictly read-only. Cron endpoints are the one documented exception
-(scheduled GET): `/api/cron/*` handlers may write, provided that
+Mikka's rule is that user-facing GETs should be read-only; the legacy context report above is a migration debt, not a pattern for new clients. Scheduled `/api/cron/*` handlers may write, provided that
 they accept nothing but the exact `CRON_SECRET` bearer (503 when unset, 401 otherwise, checked
 before any read or write) and every write is idempotent, so a repeated or overlapping run converges.
 

@@ -3274,7 +3274,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "3950ed0810118aa2af80c7afefcc4c84e2917fbdca4949d37a5d08b8b15247ca"
+      "sourceHash": "69a9857e8dc1265a731806545a2ec2d7870ff03fa8398afd710e09c4c0ee7d66"
     },
     {
       "path": "/mikka/api/suggestions/[id]",
