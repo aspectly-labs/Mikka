@@ -430,30 +430,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/api/ingress/services.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "<root>",
-      "spec": "../../../lib/model-gateway/hosted-call-id.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/litellm/request.mjs",
-      "importer": "cloudflare/litellm",
-      "target": "<root>",
-      "spec": "../../lib/model-gateway/gateway-generation-id.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/litellm/request.mjs",
-      "importer": "cloudflare/litellm",
-      "target": "<root>",
-      "spec": "../../lib/model-gateway/protocol-fields.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/web/prepare.mjs",
       "importer": "cloudflare/web",
       "target": "<root>",

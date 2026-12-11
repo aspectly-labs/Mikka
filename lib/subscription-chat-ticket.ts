@@ -3,7 +3,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { z } from 'zod'
 import { envString } from '@/lib/env/server'
 import type { SubscriptionUse } from '@mikka/protocol/subscription'
-import { decodeHostedCallId, hostedCallId } from './model-gateway/hosted-call-id.mjs'
+import { decodeHostedCallId, hostedCallId } from '@mikka/protocol/hosted-call-id'
 import { stepIdentity } from './model-call-timing'
 import { captureTraceContext } from './tracing/context'
 
