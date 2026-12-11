@@ -49,6 +49,7 @@
       "scripts/test-accounts/**",
       "scripts/ops/monitor.mjs",
       "scripts/ops/egress-monitor.mjs",
+      "scripts/release/zero-install-protocol/public-env-names.mjs",
       "tests/fixtures/group-decision-cases.json",
       "cloudflare/bounded-json.mjs",
       "tests/mvp/transport.mjs",
