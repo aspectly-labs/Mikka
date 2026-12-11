@@ -48,7 +48,7 @@ const databaseTest = file => /\.db\.test\./.test(file)
 // Keep each file's package-defined loaders and flags. Large aggregate scripts
 // can contain multiple Node invocations with different runner settings.
 export function dependencyTestCommand(spec, scripts) {
-  if (!spec.suite && /\.test\.[cm]?js$/.test(spec.test)) {
+  if (!spec.suite && /\.test\.(?:[cm]?js|mts)$/.test(spec.test)) {
     return [process.execPath, ...(databaseTest(spec.test) ? ['--test-force-exit'] : []), '--test', spec.test]
   }
   const command = Object.hasOwn(scripts, spec.suite) && scripts[spec.suite]

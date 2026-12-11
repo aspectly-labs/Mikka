@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 
 const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
-  const modules = {
+  const modules: Record<string, string> = {
     '@vercel/oidc': 'export async function getVercelOidcToken() { return "vercel.fixture.token" }',
     aws4fetch: 'export class AwsClient { constructor(options) { this.options = options } }',
   }
@@ -44,7 +44,7 @@ test('missing and noncanonical local master keys fail without provider access', 
   }
 })
 
-function roleEnv(overrides = {}) {
+function roleEnv(overrides: Record<string, string> = {}): Record<string, string> {
   return {
     CREDENTIAL_RUNTIME: 'cloudflare', CREDENTIAL_ENVIRONMENT: 'preview',
     CREDENTIAL_APP_ROLE_ARN: 'arn:aws:iam::123456789012:role/mikka-credential-app-preview',
@@ -54,20 +54,20 @@ function roleEnv(overrides = {}) {
 
 test('the real STS exchange uses the private runtime token and requests exactly 900 seconds for its own role', async t => {
   const env = roleEnv()
-  const requests = []
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  const requests: { url: unknown; init?: RequestInit }[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
     requests.push({ url, init })
     if (url === 'https://identity.internal/token') return Response.json({ token: 'cloudflare.fixture.token' })
     return new Response('<Credentials><AccessKeyId>fixture-access</AccessKeyId><SecretAccessKey>fixture-secret</SecretAccessKey><SessionToken>fixture-session</SessionToken></Credentials>')
   })
   await assumeVercelRole('app', env)
   assert.deepEqual(requests.map(request => request.url), ['https://identity.internal/token', 'https://sts.amazonaws.com/'])
-  assert.equal(requests[0].init.method, 'POST')
-  assert.equal(requests[0].init.body, undefined)
-  assert.equal(requests[0].init.headers, undefined)
-  assert.equal(requests[0].init.redirect, 'error')
-  assert.equal(requests[0].init.cache, 'no-store')
-  assert.deepEqual(Object.fromEntries(requests[1].init.body), {
+  assert.equal(requests[0].init?.method, 'POST')
+  assert.equal(requests[0].init?.body, undefined)
+  assert.equal(requests[0].init?.headers, undefined)
+  assert.equal(requests[0].init?.redirect, 'error')
+  assert.equal(requests[0].init?.cache, 'no-store')
+  assert.deepEqual(Object.fromEntries(requests[1].init?.body as URLSearchParams), {
     Action: 'AssumeRoleWithWebIdentity', Version: '2011-06-15',
     RoleArn: env.CREDENTIAL_APP_ROLE_ARN, RoleSessionName: 'mikka-credential-app',
     DurationSeconds: '900', WebIdentityToken: 'cloudflare.fixture.token',
@@ -79,9 +79,9 @@ test('the real STS exchange uses the private runtime token and requests exactly 
 test('legacy deployments retain the Vercel exchange when the Cloudflare runtime is absent', async t => {
   const env = roleEnv()
   delete env.CREDENTIAL_RUNTIME
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
     assert.equal(url, 'https://sts.amazonaws.com/')
-    assert.equal(init.body.get('WebIdentityToken'), 'vercel.fixture.token')
+    assert.equal((init?.body as URLSearchParams).get('WebIdentityToken'), 'vercel.fixture.token')
     return new Response('<AccessKeyId>fixture</AccessKeyId><SecretAccessKey>fixture</SecretAccessKey><SessionToken>fixture</SessionToken>')
   })
   await assumeVercelRole('app', env)
@@ -89,11 +89,11 @@ test('legacy deployments retain the Vercel exchange when the Cloudflare runtime 
 
 test('identity failures never fall through to Vercel or expose provider bodies', async t => {
   let calls = 0
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
     calls++
     assert.equal(url, 'https://identity.internal/token')
     return new Response('sensitive-provider-body', { status: 503 })
   })
-  await assert.rejects(assumeVercelRole('app', roleEnv()), error => error.message === 'credential_unavailable' && error.cause === undefined)
+  await assert.rejects(assumeVercelRole('app', roleEnv()), (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' && (error as { cause?: unknown }).cause === undefined)
   assert.equal(calls, 1)
 })

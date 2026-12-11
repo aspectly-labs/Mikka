@@ -4305,7 +4305,7 @@
       "CREDENTIAL_ENVIRONMENT"
     ],
     "behavior": "Community credential storage wraps per-secret encryption keys with the installation master key; hosted AWS KMS role access uses the runtime-specific platform identity (Cloudflare workload identity or Vercel OIDC).",
-    "test": "packages/credential-security/src/kms.test.mjs"
+    "test": "packages/credential-security/src/kms.test.mts"
   },
   "lib/due-timer-owner.ts": {
     "mode": "built-in",

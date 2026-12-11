@@ -49,6 +49,7 @@ test('the isolated subscription-worker acceptance runner qualifies as a self-hos
 })
 test('every selected declaration maps to an executable Node test or matching repository suite', () => {
   assert.deepEqual(dependencyTestCommand({ test: 'scripts/example.test.mjs' }, {}), [process.execPath, '--test', 'scripts/example.test.mjs'])
+  assert.deepEqual(dependencyTestCommand({ test: 'packages/credential-security/src/kms.test.mts' }, {}), [process.execPath, '--test', 'packages/credential-security/src/kms.test.mts'])
   const spec = { test: 'lib/demo.test.ts', suite: 'test:demo' }
   assert.deepEqual(dependencyTestCommand(spec, { 'test:demo': 'node --import tsx --test lib/demo.test.ts lib/other.test.ts' }),
     [process.execPath, '--import', 'tsx', '--test', 'lib/demo.test.ts'])
