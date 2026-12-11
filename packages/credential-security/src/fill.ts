@@ -1,13 +1,14 @@
-import { lockSubagentEvents } from '@/lib/computer/event-lock'
+import { lockSubagentEvents } from '@mikka/subagent-events/locking'
 import type { Pool } from 'pg'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
-import { open, type Kms } from '@mikka/credential-security/kms'
-import { CredentialStore, hashNonce, rowEnvelope, type BrowserTarget } from './store'
-import { Cdp, gatewayGuard, endCredentialGuardWhenSafe, type BrowserGuard } from './browser'
-import { assertCredentialPageBinding } from './page-binding'
+import { open, type Kms } from './kms.ts'
+import { authorizeCredentialCaller, hashNonce, rowEnvelope, type BrowserTarget } from './access.ts'
+import { Cdp, gatewayGuard, endCredentialGuardWhenSafe, type BrowserGuard } from './browser.ts'
+import { assertCredentialPageBinding } from './page-binding.ts'
 
-/** Imported only by services/credential-broker, which runs under the broker
- * project identity. No endpoint returns plaintext or arbitrary browser output. */
+/** Executed only under the broker project identity, either in the isolated
+ * service or the community in-process composition. No endpoint returns plaintext
+ * or arbitrary browser output. */
 export async function fillCredential(pool: Pool, lease: string, options: { kms: Kms; guard?: BrowserGuard; connect?: typeof Cdp.connect }) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(lease)) throw new CredentialError('credential_denied', 404)
   const kms = options.kms, guard = options.guard ?? gatewayGuard
@@ -34,7 +35,7 @@ export async function fillCredential(pool: Pool, lease: string, options: { kms: 
     // invoking host must not hold either lock across this service call.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${caller.workspaceId}`])
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`credentials:${caller.userId}:${context.origin}`])
-    await new CredentialStore(pool, kms).authorize(caller, client)
+    await authorizeCredentialCaller(caller, client)
     const bound = (await client.query(`SELECT s."targetId",s.epoch,COALESCE(p.version,0) AS "permissionVersion",p.permission
       FROM bot_subagents s LEFT JOIN workspace_computer_policies p ON p."workspaceId"=s."workspaceId"
       WHERE s.id=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."botId"=$4 AND s.status IN ('running','needs_you') FOR UPDATE OF s`,

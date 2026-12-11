@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@mikka/credential-security": "file:../../packages/credential-security",
+    "@mikka/subagent-events": "file:../../packages/subagent-events",
     "@mikka/protocol": "file:../../packages/protocol",
     "esbuild": "0.28.2"
   }

@@ -10,7 +10,7 @@ import { credentialVaultEnabled } from '@/lib/credentials/feature'
 
 /**
  * What the broker recorded for one use of a saved login
- * (lib/credentials/broker.ts writes credential_access_events.decision):
+ * (@mikka/credential-security/fill writes credential_access_events.decision):
  * - `input_inserted_guarded`: typed into the page, not submitted yet
  * - `password_submitted` / `otp_submitted`: submitted to the site
  * - `session_applied`: a saved session was restored instead of the password

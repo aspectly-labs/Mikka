@@ -41,6 +41,24 @@ test('real PR and merge-group event ranges select the same affected acceptance f
   assert.equal(pr.outputs['app-icon'], 'false')
 })
 
+
+test('shared credential and event-lock packages select their owning acceptance lanes', t => {
+  const { batch, commit, run } = fixture(t)
+  const credentialHead = commit({ 'packages/credential-security/src/access.ts': 'export const changed = true\n' })
+  const credentialEvent = batch(); credentialEvent.pull_request.head.sha = credentialHead
+  const credential = run(credentialEvent)
+  assert.equal(credential.status, 0, credential.stderr)
+  assert.equal(credential.outputs['credential-vault'], 'true')
+  assert.equal(credential.outputs['cloud-computer'], 'false')
+
+  const eventHead = commit({ 'packages/subagent-events/src/locking.ts': 'export const changed = true\n' })
+  const eventLockEvent = batch(); eventLockEvent.pull_request.head.sha = eventHead
+  const eventLock = run(eventLockEvent)
+  assert.equal(eventLock.status, 0, eventLock.stderr)
+  assert.equal(eventLock.outputs['credential-vault'], 'true')
+  assert.equal(eventLock.outputs['cloud-computer'], 'true')
+})
+
 test('candidate selection rejects impersonation and malformed SHAs before writing any outputs', t => {
   const { batch, run } = fixture(t)
   for (const [name, mutate, eventName = 'pull_request'] of [

@@ -1085,7 +1085,7 @@
       "c6af1ecf1db8650743bc6dd9": 1
     }
   },
-  "lib/credentials/store.ts": {
+  "packages/credential-security/src/access.ts": {
     "fingerprints": {
       "125c0d4afd0cef49301bb1f1": 1,
       "5a2b8273eaa47ec2a4793ad7": 1

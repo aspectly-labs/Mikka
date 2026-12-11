@@ -6,6 +6,7 @@
   "cloud-computer": [
     "packages/daemon/**",
     "packages/protocol/**",
+    "packages/subagent-events/**",
     "lib/computer/**",
     "lib/cua/**",
     "lib/cloud-computer/**",
@@ -38,6 +39,8 @@
     ".github/workflows/coding-workspace-review.yml"
   ],
   "credential-vault": [
+    "packages/credential-security/**",
+    "packages/subagent-events/**",
     "lib/credentials/**",
     "services/credential-broker/**",
     "cloudflare/credential-identity/**",

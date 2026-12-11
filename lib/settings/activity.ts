@@ -8,7 +8,7 @@ import type { CredentialUseResult } from './saved-logins'
  * The person's read-only activity timeline (settings). Three sources, all
  * filtered to the signed-in person:
  * - `credential_use`: a Bot used one of their saved logins
- *   (credential_access_events, written by lib/credentials/broker.ts)
+ *   (credential_access_events, written by @mikka/credential-security/fill)
  * - `external_action`: a proposal in their accounts that they approved or
  *   declined (pending_actions with decidedAt; only the owner decides them)
  * - `coordinator_reminder`: the Coordinator told them about a matter

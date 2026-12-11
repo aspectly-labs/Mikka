@@ -4293,6 +4293,41 @@
     "test": "lib/tracing/tracing.test.ts",
     "suite": "test:lib-units"
   },
+  "packages/credential-security/src/access.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Generate and hash one-use credential nonces, authorize browser callers only through owner/workspace/bot rows, and map encrypted database rows to the shared envelope shape for the application and broker.",
+    "test": "lib/credentials/store.db.test.ts",
+    "suite": "test:credentials-db"
+  },
+  "packages/credential-security/src/browser.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the lease-supplied trusted browser gateway capability for guarded CDP operations; plaintext is inserted only into the observed bound input and is never returned to callers.",
+    "test": "lib/credentials/credentials.test.ts",
+    "suite": "test:credentials"
+  },
+  "packages/credential-security/src/page-binding.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Fail closed unless the one-use credential lease still binds the same trusted owner, workspace, bot, subagent, target, document epoch, loader, permission version and canonical origin.",
+    "test": "lib/credentials/credentials.test.ts",
+    "suite": "test:credentials"
+  },
+  "packages/credential-security/src/fill.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Consume a durable credential lease once, recheck its trusted binding in the installation PostgreSQL transaction, apply session or password material only under the browser guard, and commit credential audit/subagent resume facts before reporting success.",
+    "test": "lib/computer/event-broker.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "packages/subagent-events/src/locking.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Serialize subagent event sequence allocation per owner/workspace stream in PostgreSQL after the writer's business-row lock and until commit.",
+    "test": "lib/computer/event-log.db.test.ts",
+    "suite": "test:live-db"
+  },
   "packages/credential-security/src/kms.ts": {
     "mode": "operator-configured",
     "environment": [

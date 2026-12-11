@@ -39,6 +39,7 @@
       "lib/**",
       "packages/protocol/**",
       "packages/credential-security/**",
+      "packages/subagent-events/**",
       "messages/**",
       "types/**",
       "workflows/**",
