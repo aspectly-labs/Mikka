@@ -177,6 +177,7 @@ test('the bounded sweep processes multiple distinct fast chats, and handles an e
 
 test('a stalled first chat consumes only its own bounded signal and later scopes remain deferred for recovery', async () => {
  const timeout = process.env.MIKKA_DECISION_TIMEOUT_MS
+ const realNow = Date.now
  try {
   process.env.MIKKA_DECISION_TIMEOUT_MS = '30000'
   stallSweepSend = true
@@ -185,13 +186,16 @@ test('a stalled first chat consumes only its own bounded signal and later scopes
    { id: 'stalled-delivery', botId: 'stalled-bot', kind: 'run_blocked', payload: {}, tier: 'result' },
    { id: 'later-delivery', botId: 'later-bot', kind: 'run_blocked', payload: {}, tier: 'result' },
   ]
-  const result = await wake.retryCoordinatorWakes(Date.now() + 40)
+  const frozen = realNow()
+  Date.now = () => frozen
+  const result = await wake.retryCoordinatorWakes(frozen + 20)
   assert.equal(result.due, 2)
   assert.equal(result.started, 0)
   assert.equal(result.deferred, 2)
   assert.equal(result.failed, 0)
   assert.deepEqual(sentEvents, [])
  } finally {
+  Date.now = realNow
   if (timeout === undefined) delete process.env.MIKKA_DECISION_TIMEOUT_MS
   else process.env.MIKKA_DECISION_TIMEOUT_MS = timeout
  }
