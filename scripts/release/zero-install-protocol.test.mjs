@@ -37,3 +37,21 @@ test('zero-install protocol validation fails closed on foreign or incomplete run
   assert.throws(() => ensureZeroInstallProtocol(foreign), /already exists/)
   rmSync(foreign, { recursive: true, force: true })
 })
+
+
+test('zero-install workflows link runfiles before importing protocol-dependent release modules', () => {
+  for (const [workflow, consumer] of [
+    ['cloudflare-api-image.yml', 'scripts/cloudflare-native-oci'],
+    ['marketing-build.yml', 'scripts/cloudflare-marketing-ci.mjs'],
+    ['production-smoke.yml', 'scripts/ops/egress-monitor'],
+    ['mobile-next-ios.yml', 'scripts/cloudflare-native-oci'],
+    ['mobile-next-update.yml', 'scripts/cloudflare-native-oci'],
+  ]) {
+    const text = readFileSync(join(root, '.github/workflows', workflow), 'utf8')
+    const link = text.indexOf('run: node scripts/release/zero-install-protocol.mjs')
+    const use = text.indexOf(consumer)
+    assert.notEqual(use, -1, `${workflow} must still consume ${consumer}`)
+    assert.ok(link !== -1 && link < use, `${workflow} must link protocol runfiles before ${consumer}`)
+  }
+})
+
