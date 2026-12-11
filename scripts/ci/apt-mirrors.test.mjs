@@ -81,15 +81,15 @@ test('an unhealthy independent mirror is removed once rather than retried for ev
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
-test('the mirror probe treats only a successful InRelease response as healthy', async () => {
-  const cancelled = []
-  const response = ok => ({ ok, body: { cancel: async () => cancelled.push(ok) } })
+test('the mirror probe treats only a successful non-empty InRelease body as healthy', async () => {
+  const response = (ok, bytes = new Uint8Array([1])) => ({ ok, arrayBuffer: async () => bytes.buffer })
   assert.equal(await probeUbuntuHttpsMirror({ fetchImpl: async url => {
     assert.equal(String(url), 'https://mirror.umd.edu/ubuntu/dists/noble/InRelease')
     return response(true)
   } }), true)
-  assert.deepEqual(cancelled, [true])
+  assert.equal(await probeUbuntuHttpsMirror({ fetchImpl: async () => response(true, new Uint8Array()) }), false)
   assert.equal(await probeUbuntuHttpsMirror({ fetchImpl: async () => response(false) }), false)
+  assert.equal(await probeUbuntuHttpsMirror({ fetchImpl: async () => ({ ok: true, arrayBuffer: async () => { throw new Error('stalled') } }) }), false)
   assert.equal(await probeUbuntuHttpsMirror({ fetchImpl: async () => { throw new Error('network down') } }), false)
 })
 

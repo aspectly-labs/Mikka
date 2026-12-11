@@ -29,8 +29,10 @@ export async function probeUbuntuHttpsMirror({ fetchImpl = fetch, timeoutMs = 2_
     const response = await fetchImpl(new URL('dists/noble/InRelease', ubuntuHttpsMirror), {
       headers: { 'user-agent': 'Mikka-ci-apt-mirror-probe' }, signal: AbortSignal.timeout(timeoutMs),
     })
-    await response.body?.cancel().catch(() => {})
-    return response.ok
+    if (!response.ok) return false
+    // Read the signed index body, not just its headers: a mirror that accepts
+    // the request and then stalls must not become apt's priority mirror.
+    return (await response.arrayBuffer()).byteLength > 0
   } catch {
     return false
   }
