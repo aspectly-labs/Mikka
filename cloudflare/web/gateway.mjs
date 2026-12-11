@@ -1,7 +1,7 @@
 // Only the deployment-owned binding map selects origins. Each retained entry
 // names a private, immutable Worker with its own API, cloud and static assets.
 import { releaseRoutePath, versionPath } from './route-path.mjs'
-import { legacyDaemonEdgeResponse } from '../../lib/daemon-edge-cutoff.mjs'
+import { legacyDaemonEdgeResponse } from '@mikka/protocol/daemon-edge-cutoff'
 
 const versionHeader = 'x-mikka-gateway-version-sha256'
 const nativeVersion = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
