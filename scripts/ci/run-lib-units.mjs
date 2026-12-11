@@ -57,6 +57,7 @@ export const STANDARD_EXPLICIT_TEST_FILES = [
   'lib/live/telemetry.test.ts',
   'lib/db/transport-sample.test.ts',
   'scripts/ops/egress-monitor.test.mjs',
+  'scripts/release/zero-install-protocol.test.mjs',
   'scripts/ops/posthog-observability.test.mjs',
   'scripts/ops/posthog-export-evidence.test.mjs',
   'scripts/ops/posthog-replay-evidence.test.mjs',

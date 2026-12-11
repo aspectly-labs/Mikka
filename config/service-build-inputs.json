@@ -24,13 +24,16 @@
       "packages/*/package.json",
       "apps/*/package.json",
       "scripts/release/service-build-ci.mjs",
+      "scripts/release/zero-install-protocol.mjs",
+      "scripts/release/zero-install-protocol-manifest.json",
       "scripts/cloudflare-native-oci.mjs",
       "scripts/cloudflare-ci.mjs",
       "scripts/cloudflare-source.mjs",
       "lib/deployment-id.mjs",
       "lib/env/runtime.mjs",
       ".github/workflows/cloudflare-api-image.yml",
-      ".github/actions/cloudflare-registry-credentials/**"
+      ".github/actions/cloudflare-registry-credentials/**",
+      ".github/actions/zero-install-protocol/**"
     ],
     "application": [
       "lib/**",
