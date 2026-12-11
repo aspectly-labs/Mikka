@@ -1,17 +1,13 @@
 import e2bSizes from '../../scripts/e2b/machine-sizes.json'
+import { TASK_MACHINE_SIZES } from '@mikka/protocol/task-machine-grant'
 
 /**
  * Cloudflare task machines are priced by memory, as Capy prices its machines
  * (decision 2026-11-15-1900): USD 0.025 per GiB-hour of the instance type, at
  * list price from Mikka 额度. Pure, so the machine picker can show the price.
+ * The size catalogue itself is the shared task-machine wire contract.
  */
-export const MACHINE_SIZES = {
-  'standard-1': { vcpu: 0.5, gib: 4 },
-  'standard-2': { vcpu: 1, gib: 6 },
-  'standard-3': { vcpu: 2, gib: 8 },
-  'standard-4': { vcpu: 4, gib: 12 },
-  'standard-4-16': { vcpu: 4, gib: 16 },
-} as const
+export const MACHINE_SIZES = TASK_MACHINE_SIZES
 export type MachineSize = keyof typeof MACHINE_SIZES
 export const E2B_MACHINE_SIZES = Object.keys(e2bSizes) as E2BMachineSize[]
 export type E2BMachineSize = keyof typeof e2bSizes

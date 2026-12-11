@@ -6,10 +6,18 @@ const repository = /^v2\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/i
 export const WORKSPACE_MACHINES = 25
 export const CHECKPOINT_TIME_MS = 60_000
 
-// Wire allowlist mirroring MACHINE_SIZES in lib/cloud-computer/machine-pricing.ts.
-// The API's quota gate decides which sizes may actually start (#3080); the
-// Worker trusts its service binding to mint only provisionable grants.
-const MACHINE_SIZES = new Set(['standard-1', 'standard-2', 'standard-3', 'standard-4', 'standard-4-16'])
+// The provider machine catalogue is a wire fact shared by the application quota
+// gate, private API ingress and task-sandbox Worker. Pricing and quota policy
+// remain application-owned; the Worker trusts its service binding to mint only
+// provisionable grants.
+export const TASK_MACHINE_SIZES = {
+  'standard-1': { vcpu: 0.5, gib: 4 },
+  'standard-2': { vcpu: 1, gib: 6 },
+  'standard-3': { vcpu: 2, gib: 8 },
+  'standard-4': { vcpu: 4, gib: 12 },
+  'standard-4-16': { vcpu: 4, gib: 16 },
+}
+const MACHINE_SIZES = new Set(Object.keys(TASK_MACHINE_SIZES))
 
 // Only the Mikka API service binding may construct this lease after checking the
 // frozen product run. It is never accepted from a browser or an Actions issuer.

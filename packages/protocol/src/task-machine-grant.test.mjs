@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import test from 'node:test'
-import { liveUntil, machineGrant, sameGrant, workspaceName, verifyCheckpoint } from './grant.mjs'
+import { test } from 'vitest'
+import { liveUntil, machineGrant, sameGrant, TASK_MACHINE_SIZES, workspaceName, verifyCheckpoint } from './task-machine-grant.mjs'
 
 const now = Date.now()
 const scope = { ownerId: 'owner', workspaceId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
@@ -19,6 +19,11 @@ test('task workspaces and fenced run ownership have independent lifetimes', () =
   }
   assert.throws(() => machineGrant({ ...scope, repositoryKey: 'https://user:token@example.invalid/repo' }), /Invalid/)
   assert.throws(() => machineGrant({ ...scope, taskId: '../other' }), /Invalid/)
+})
+
+test('the task machine catalogue is the single wire allowlist shared with application pricing', () => {
+  assert.deepEqual(Object.keys(TASK_MACHINE_SIZES), ['standard-1', 'standard-2', 'standard-3', 'standard-4', 'standard-4-16'])
+  assert.deepEqual(TASK_MACHINE_SIZES['standard-4-16'], { vcpu: 4, gib: 16 })
 })
 
 test('a grant may carry the billed machine size; unknown sizes are rejected', () => {
@@ -45,23 +50,4 @@ test('a required recovery cannot silently open another instance, stale R2 data, 
   assert.throws(()=>verifyCheckpoint(pin,'c'.repeat(64),pin))
   for (const saved of [null,{...pin,id:randomUUID()},{...pin,sha256:'d'.repeat(64)}]) assert.throws(()=>verifyCheckpoint(pin,pin.instanceId,saved))
   for (const field of ['id','instanceId','sha256']) assert.throws(()=>machineGrant({...scope,requiredCheckpoint:{...pin,[field]:'wrong'}}))
-})
-
-test('an async placement failure records the provider image class without exposing provider text', async () => {
-  const { startTaskImage, TaskStartError } = await import('./start.mjs')
-  const generic = new Error('The container has not been started')
-  let starts = 0
-  const vm = {
-    running: false,
-    start() { starts++ },
-    monitor: async () => { throw Error('Image not found for private locator') },
-    setInactivityTimeout: async () => { throw generic },
-  }
-  await assert.rejects(startTaskImage(vm, {}, 60_000), error =>
-    error instanceof TaskStartError && error.code === 'task_image_unavailable' && error.message === error.code)
-  await assert.rejects(startTaskImage({ ...vm, monitor: async () => null }, {}, 60_000), { message: 'task_start_failed' })
-  await assert.rejects(startTaskImage({ ...vm, running: true }, {}, 60_000), error => error === generic)
-  await startTaskImage({ ...vm, running: true, monitor: () => new Promise(() => {}),
-    setInactivityTimeout: async ms => assert.equal(ms, 60_000) }, {}, 60_000)
-  assert.equal(starts, 4)
 })

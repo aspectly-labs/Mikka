@@ -143,6 +143,9 @@
   ],
   "cloudflare-task-sandbox": [
     "cloudflare/task-sandbox/**",
+    "cloudflare/api/ingress/process-socket.mjs",
+    "cloudflare/api/ingress/task-machine*",
+    "packages/protocol/src/task-machine-grant*",
     "packages/daemon/harness/**",
     "packages/daemon/bin/cloud-worker.ts",
     "packages/daemon/src/cloudflare-task-handoff.ts",

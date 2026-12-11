@@ -1,5 +1,5 @@
 import { newWebSocketRpcSession, RpcTarget } from 'capnweb'
-import { machineGrant } from './grant.mjs'
+import { machineGrant } from '@mikka/protocol/task-machine-grant'
 
 class ProcessHandle extends RpcTarget {
   #handle

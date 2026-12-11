@@ -1,7 +1,7 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import { Files } from '@cloudflare/sandbox'
 import { startTaskImage, TaskStartError } from './start.mjs'
-import { machineGrant, sameGrant, workspaceName, liveUntil, verifyCheckpoint, WORKSPACE_MACHINES, CHECKPOINT_TIME_MS } from './grant.mjs'
+import { machineGrant, sameGrant, workspaceName, liveUntil, verifyCheckpoint, WORKSPACE_MACHINES, CHECKPOINT_TIME_MS } from '@mikka/protocol/task-machine-grant'
 import { TaskFiles } from './files.mjs'
 import { processOptions, taskProcess, stopTaskProcesses } from './process.mjs'
 import { TaskWorkspace } from './workspace.mjs'
