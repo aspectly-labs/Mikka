@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { importSpecifiers } from './import-specifiers.mjs'
+import { importSpecifiers, requireBaseDirectory } from './import-specifiers.mjs'
 
 export const ARCHITECTURE_BASELINE_PATH = 'scripts/architecture-boundary-baseline.json'
 export const architectureBoundaryMessage = 'Cross-package source must flow through the owning package manifest exports and declared dependencies. Do not bypass a package public interface with relative paths or aliases; extract a shared contract or use the exported API instead.'
@@ -278,7 +278,7 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
       let exported = null
       if (item.spec.startsWith('.')) {
         if (item.kind === 'require' && item.baseFile === null) continue
-        resolvedPath = posix.normalize(posix.join(posix.dirname(item.baseFile ?? file), item.spec))
+        resolvedPath = posix.normalize(posix.join(requireBaseDirectory(item.baseFile ?? file), item.spec))
         targetPackage = ownerFor(resolvedPath, packages)
         access = 'relative'
       } else if (item.spec.startsWith('@/')) {

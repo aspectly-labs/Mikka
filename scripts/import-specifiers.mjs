@@ -6,6 +6,12 @@ import ts from 'typescript'
 
 const scriptKind = file => file.endsWith('.tsx') ? ts.ScriptKind.TSX : file.endsWith('.jsx') ? ts.ScriptKind.JSX : file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS
 
+export function requireBaseDirectory(baseFile) {
+  if (!baseFile) return null
+  if (!baseFile.endsWith('/')) return posix.dirname(baseFile)
+  return posix.normalize(baseFile.replace(/\/+$/, '') || '/')
+}
+
 export function importSpecifierScan(file, source) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind(file))
   const found = []
@@ -27,7 +33,9 @@ export function importSpecifierScan(file, source) {
         && first.arguments[1].getText(tree) === 'import.meta.url') {
       const literal = first.arguments[0].text
       if (posix.isAbsolute(literal) || /^[a-z][a-z0-9+.-]*:/i.test(literal)) return null
-      return posix.normalize(posix.join(posix.dirname(file), literal))
+      const resolved = posix.normalize(posix.join(posix.dirname(file), literal))
+      const directory = literal === '.' || literal === './' || literal.endsWith('/') || literal.endsWith('/.') || literal.endsWith('/./')
+      return directory ? `${resolved.replace(/\/+$/, '')}/` : resolved
     }
     return null
   }

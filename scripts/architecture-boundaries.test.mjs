@@ -58,9 +58,12 @@ const localFactory = createRequire(new URL('../package.json', import.meta.url))
 const local = localFactory('./package.json')
 const externalFactory = createRequire(require.resolve('electron/package.json'))
 const external = externalFactory('./package.json')
+const directoryFactory = createRequire(new URL('./fixtures/', import.meta.url))
+const insideDirectory = directoryFactory('./asset.json')
 `)
   assert.equal(found.find(item => item.spec === './package.json' && item.baseFile !== null)?.baseFile, 'apps/desktop/package.json')
   assert.equal(found.filter(item => item.spec === './package.json').at(-1)?.baseFile, null)
+  assert.equal(found.find(item => item.spec === './asset.json')?.baseFile, 'apps/desktop/scripts/fixtures/')
 })
 
 test('a createRequire alias cannot hide a cross-package require boundary violation', t => {
@@ -73,6 +76,18 @@ export const consumerValue = hidden
 `)
   const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.spec === '../../shared/src/public'))
+})
+
+test('a directory-rooted createRequire alias cannot hide a cross-package require boundary violation', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/index.ts', `
+import { createRequire } from 'node:module'
+const fixtureRequire = createRequire(new URL('./fixture-root/', import.meta.url))
+const hidden = fixtureRequire('../../../shared/src/public')
+export const consumerValue = hidden
+`)
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.spec === '../../../shared/src/public'))
 })
 
 test('a legal exported package import with a declared workspace dependency passes', t => {

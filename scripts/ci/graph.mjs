@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync, globSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import ts from 'typescript'
-import { importSpecifierScan } from '../import-specifiers.mjs'
+import { importSpecifierScan, requireBaseDirectory } from '../import-specifiers.mjs'
 import { inventory, readTree, REQUIRED_SUITES } from '../run-db-tests.mjs'
 import { DELEGATED_SUBSCRIPTS, discoverLibUnitFiles } from './run-lib-units.mjs'
 import defaultTasks from './tasks.json' with { type: 'json' }
@@ -34,7 +34,7 @@ export function buildGraph(root = process.cwd(), tasks = defaultTasks) {
   }))
   function resolveImport(file, spec, { baseFile = file, recordUnresolved = true } = {}) {
     let base
-    if (spec.startsWith('.')) base = posix.normalize(posix.join(posix.dirname(baseFile), spec))
+    if (spec.startsWith('.')) base = posix.normalize(posix.join(requireBaseDirectory(baseFile), spec))
     else if (spec.startsWith('@/')) base = spec.slice(2)
     else {
       const pkg = packages.find(p => spec === p.name || spec.startsWith(`${p.name}/`))
