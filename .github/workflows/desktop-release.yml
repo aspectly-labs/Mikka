@@ -268,6 +268,7 @@ jobs:
             packages/protocol/src/route-path.mjs
             packages/protocol/src/engineering-sandbox.mjs
             packages/protocol/src/subscription-chat-route.mjs
+            packages/protocol/src/internal-api-routes.mjs
           persist-credentials: false
       - name: Copy the trusted release verifier outside the build workspace
         run: |
@@ -284,6 +285,7 @@ jobs:
           cp .release-verifier-checkout/packages/protocol/src/route-path.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/route-path.mjs"
           cp .release-verifier-checkout/packages/protocol/src/engineering-sandbox.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/engineering-sandbox.mjs"
           cp .release-verifier-checkout/packages/protocol/src/subscription-chat-route.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/subscription-chat-route.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/internal-api-routes.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/internal-api-routes.mjs"
           node "$RUNNER_TEMP/release-verifier/scripts/release/zero-install-protocol.mjs"
           rm -rf .release-verifier-checkout
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

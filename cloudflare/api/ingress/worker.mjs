@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { Container } from '@cloudflare/containers'
-import { internalOnlyPath } from './internal-only.mjs'
+import { internalOnlyPath } from '@mikka/protocol/internal-api-routes'
 import { apiRequest, subscriptionChatToApi } from './request.mjs'
 import { applicationEnvironment } from './environment.mjs'
 import { configureTaskBridge, taskMachine } from './task-machine.mjs'

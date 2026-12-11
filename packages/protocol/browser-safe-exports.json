@@ -95,6 +95,7 @@
     "./host-constants": "desktop-or-server-only",
     "./hosted-call-id": "desktop-or-server-only",
     "./http-policy": "desktop-or-server-only",
+    "./internal-api-routes": "desktop-or-server-only",
     "./ipc": "desktop-or-server-only",
     "./live-channel": "node-only",
     "./local-test-mode": "test-or-dev-only",

@@ -23,14 +23,6 @@
       "file": "apps/api/scripts/cloudflare-api.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
-      "spec": "../../../cloudflare/api/ingress/internal-only.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/api/scripts/cloudflare-api.test.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/api/ingress",
       "spec": "../../../cloudflare/api/ingress/request.mjs",
       "access": "relative",
       "count": 1
@@ -240,22 +232,6 @@
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
       "spec": "../../cloudflare/api/ingress/environment.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/ops/route-probe.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/api/ingress",
-      "spec": "../../cloudflare/api/ingress/internal-only.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/ops/route-probe.test.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/api/ingress",
-      "spec": "../../cloudflare/api/ingress/internal-only.mjs",
       "access": "relative",
       "count": 1
     },
