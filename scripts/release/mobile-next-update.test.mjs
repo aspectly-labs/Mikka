@@ -546,6 +546,11 @@ test('mobile-next-update.yml enforces fail-closed repo/main guard, pinned action
     previousIndex = idx
   }
 
+  const validateInputs = workflowText.indexOf('- name: Validate dispatch inputs')
+  const credentialBoundary = workflowText.indexOf('- name: Verify the OTA credential and isolation boundary before credential access')
+  const linkIndex = workflowText.indexOf('uses: ./.github/actions/zero-install-protocol')
+  assert.ok(validateInputs >= 0 && linkIndex > validateInputs && credentialBoundary > linkIndex, 'zero-install protocol runfiles must be linked before release module validation')
+
   // Verify private checkout isolation, verifyOverlayMain, recordOverlay scrub, and resolved config verification.
   const checkout = stepBlock('Check out the private app revision')
   for (const required of ['path: .hosted-ui', 'ref: ${{ env.HOSTED_UI_REF }}', 'ssh-key: ${{ env.HOSTED_UI_READ_KEY }}', 'persist-credentials: false']) {

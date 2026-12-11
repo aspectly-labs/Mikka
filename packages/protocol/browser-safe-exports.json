@@ -98,6 +98,7 @@
     "./node-session-control-delivery": "node-only",
     "./node-skill-artifact": "node-only",
     "./node-task-workspace-archive": "node-only",
+    "./public-env-names": "desktop-or-server-only",
     "./relay": "dependency-review",
     "./relay-client": "dependency-review",
     "./repository": "desktop-or-server-only",

@@ -1,4 +1,4 @@
-import { withLegacyPublicNames } from '../../../lib/public-env.mjs'
+import { withLegacyPublicNames } from '@mikka/protocol/public-env-names'
 
 // These bindings belong to the hosted business API. Deployment credentials,
 // broker decryption authority and managed GitHub App signing stay outside it.
