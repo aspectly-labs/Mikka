@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readRpcActions } from '@mikka/protocol/renderer-actions'
 import { READ_ACTIONS } from './read-cache.mjs'
-import { readRpcActions, rpcReadRequest } from './read-action-transport.mjs'
+import { rpcReadRequest } from './read-action-transport.mjs'
 import { decode, encode } from '../../lib/desktop-rpc/wire.ts'
 import { SCENARIOS, attestProductionReadCache, mergeReadChat, mergeReadList, productionGuard, productionOutcome,
   productionRequestAllowed, publicFailure, runProductionReadCache } from './read-cache-production.mjs'

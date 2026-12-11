@@ -1,7 +1,9 @@
+import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { publishedReadActions, rendererActionContract } from '@mikka/protocol/renderer-actions'
 
 export const SHA40 = /^[0-9a-f]{40}$/
 export const REQUIRED_UI_POLICY_CHECKS = new Set(['Cloudflare UI Policy', 'UI policy'])
@@ -11,6 +13,34 @@ export const ALLOWED_PROBE_ENV_KEYS = Object.freeze([
   'LC_ALL',
   'TZ',
 ])
+
+/**
+ * Reads a candidate-emitted artifact only when its canonical parent remains
+ * inside the declared build root and the final entry is a non-symlink regular
+ * file. This keeps artifact inspection from following links outside the
+ * isolated build tree or blocking on a candidate-created non-regular file.
+ */
+export function readContainedRegularFile(rootDirectory, relativePath) {
+  const rootReal = realpathSync(rootDirectory)
+  const target = resolve(rootReal, relativePath)
+  const rel = relative(rootReal, target)
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error('Artifact path must remain inside the build root')
+  }
+  if (realpathSync(dirname(target)) !== dirname(target)) {
+    throw new Error('Artifact parent must not traverse a symlink')
+  }
+  if (!lstatSync(target).isFile()) throw new Error('Artifact must be a regular file')
+  const fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) throw new Error('Artifact must be a regular file')
+    if (stat.size > 1024 * 1024) throw new Error('Artifact exceeds the renderer manifest size bound')
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
 
 /**
  * Strictly validates docs/operations/releases/deploy-build-inputs.json.
@@ -412,19 +442,19 @@ export function verifyPairingInWorkspace({
   let actionContractOk = false
   let auditOk = false
   if (webBuild.ok) {
-    const contractScript = `
-      import assert from 'node:assert/strict'
-      import { readFile } from 'node:fs/promises'
-      import { rendererActionContract } from './lib/renderer-actions.mjs'
-      import { publishedReadActions } from './scripts/acceptance/read-action-transport.mjs'
-      const manifest = JSON.parse(await readFile('apps/frontend/dist/web/renderer-manifest.json', 'utf8'))
+    // The promotion verdict is owned by the verifier revision, not by the
+    // candidate branch being built. Validate the emitted wire artifact with
+    // this revision's contract so older candidate source layouts do not false-fail.
+    try {
+      const manifest = JSON.parse(readContainedRegularFile(absIntegration, 'apps/frontend/dist/web/renderer-manifest.json'))
       assert.notEqual(manifest.headless, true)
       const contract = rendererActionContract(manifest)
       assert.ok(contract.usedActions.length > 0)
       publishedReadActions(manifest)
-    `
-    const contractCheck = runOnIntegration(nodeBin, ['--import', 'tsx', '--input-type=module', '-e', contractScript], 60_000)
-    actionContractOk = contractCheck.ok
+      actionContractOk = true
+    } catch {
+      actionContractOk = false
+    }
 
     const auditCheck = runOnIntegration(nodeBin, ['scripts/release/hosted-ui.mjs', 'audit', 'apps/frontend/dist/web'], 60_000)
     auditOk = auditCheck.ok

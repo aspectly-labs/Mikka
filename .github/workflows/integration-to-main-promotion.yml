@@ -69,11 +69,21 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: |
             scripts/ci/integration-promotion-probe.mjs
+            scripts/release/zero-install-protocol.mjs
+            scripts/release/zero-install-protocol-manifest.json
+            packages/protocol/package.json
+            packages/protocol/src/public-env-names.mjs
+            packages/protocol/src/deployment-id.mjs
+            packages/protocol/src/renderer-actions.mjs
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+
+      - name: Link trusted protocol runfiles
+        run: |
+          node scripts/release/zero-install-protocol.mjs
 
       - name: Select the source App before credential access
         id: source-app
@@ -862,14 +872,22 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: |
             scripts/ci/integration-promotion-probe.mjs
+            scripts/release/zero-install-protocol.mjs
+            scripts/release/zero-install-protocol-manifest.json
+            packages/protocol/package.json
+            packages/protocol/src/public-env-names.mjs
+            packages/protocol/src/deployment-id.mjs
+            packages/protocol/src/renderer-actions.mjs
           path: .trusted-probe
           persist-credentials: false
 
-      - name: Copy trusted probe script into RUNNER_TEMP
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+
+      - name: Link trusted protocol runfiles
         run: |
-          mkdir -p "$RUNNER_TEMP/trusted-probe"
-          cp .trusted-probe/scripts/ci/integration-promotion-probe.mjs "$RUNNER_TEMP/trusted-probe/integration-promotion-probe.mjs"
-          rm -rf .trusted-probe
+          node .trusted-probe/scripts/release/zero-install-protocol.mjs
 
       - name: Pull digest-pinned sandbox image (Node 24 + Git) before fetching private UI overlay
         run: docker pull --quiet "$PROBE_DOCKER_IMAGE"
@@ -891,10 +909,6 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
           version: 10.34.3
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
 
       - name: Select the source App before credential access
         id: source-app
@@ -1011,7 +1025,7 @@ jobs:
             fi
 
             result=$(env -u GITHUB_APP_ID -u GITHUB_APP_PRIVATE_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
-              node "$RUNNER_TEMP/trusted-probe/integration-promotion-probe.mjs" verify-pairing \
+              node .trusted-probe/scripts/ci/integration-promotion-probe.mjs verify-pairing \
                 --integration-dir "$GITHUB_WORKSPACE/integration" \
                 --main-dir "$GITHUB_WORKSPACE/main" \
                 --overlay-sha "$sha" \
@@ -1068,11 +1082,21 @@ jobs:
           ref: ${{ github.sha }}
           sparse-checkout: |
             scripts/ci/integration-promotion-probe.mjs
+            scripts/release/zero-install-protocol.mjs
+            scripts/release/zero-install-protocol-manifest.json
+            packages/protocol/package.json
+            packages/protocol/src/public-env-names.mjs
+            packages/protocol/src/deployment-id.mjs
+            packages/protocol/src/renderer-actions.mjs
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+
+      - name: Link trusted protocol runfiles
+        run: |
+          node scripts/release/zero-install-protocol.mjs
 
       - name: Decide final promotion action
         id: decide

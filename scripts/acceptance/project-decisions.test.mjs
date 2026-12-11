@@ -299,7 +299,7 @@ const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.list
   setProjectIssues: 'projects.setProjectIssues', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' }
 const PIN = '370cc898-local-prebuilt-1'
 const document = (pin = PIN) => '<script type="module" crossorigin src="/mikka/assets/index-aBc123.js?dpl=' + pin + '"></script>'
-// The public action list of a Vite web release (apps/frontend/scripts/build.mjs, lib/renderer-actions.mjs).
+// The public action list of a Vite web release (apps/frontend/scripts/build.mjs, packages/protocol/src/renderer-actions.mjs).
 const manifest = (used = names) => {
   const modules = {}
   for (const name of used) { const [module, exported] = refs[name].split('.'); (modules[module] ??= []).push(exported) }

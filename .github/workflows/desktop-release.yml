@@ -263,6 +263,7 @@ jobs:
             packages/protocol/package.json
             packages/protocol/src/public-env-names.mjs
             packages/protocol/src/deployment-id.mjs
+            packages/protocol/src/renderer-actions.mjs
           persist-credentials: false
       - name: Copy the trusted release verifier outside the build workspace
         run: |
@@ -274,6 +275,7 @@ jobs:
           cp .release-verifier-checkout/packages/protocol/package.json "$RUNNER_TEMP/release-verifier/packages/protocol/package.json"
           cp .release-verifier-checkout/packages/protocol/src/public-env-names.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/public-env-names.mjs"
           cp .release-verifier-checkout/packages/protocol/src/deployment-id.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/deployment-id.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/renderer-actions.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/renderer-actions.mjs"
           node "$RUNNER_TEMP/release-verifier/scripts/release/zero-install-protocol.mjs"
           rm -rf .release-verifier-checkout
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { restoreNightlyUi, selectNightlyUi } from './nightly-ui.mjs'
-import { rendererActionContract } from '../../lib/renderer-actions.mjs'
+import { rendererActionContract } from '@mikka/protocol/renderer-actions'
 
 const source = 'a'.repeat(40), webSource = 'b'.repeat(40), overlay = 'c'.repeat(40)
 const identity = { id: 1427517699, full_name: 'alexj11324/Mikka', private: false, fork: false }

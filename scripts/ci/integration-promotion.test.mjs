@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import yaml from 'js-yaml'
 import { inspectAcceptance } from './pr-acceptance-check.mjs'
@@ -15,6 +15,7 @@ import {
   hasPassingUiPolicyCheck,
   parseDeployBuildInputs,
   parseOverlayTypeErrors,
+  readContainedRegularFile,
   selectPairingCandidates,
   verifyPairingInWorkspace,
 } from './integration-promotion-probe.mjs'
@@ -102,6 +103,28 @@ test('promotion workflow parses cleanly as YAML with four isolated jobs and stri
   assert.match(probeSteps[probeIdx].run, /--integration-dir "\$GITHUB_WORKSPACE\/integration"/)
   assert.match(probeSteps[probeIdx].run, /--main-dir "\$GITHUB_WORKSPACE\/main"/)
   assert.match(probeSteps[probeIdx].run, /--docker-image "\$PROBE_DOCKER_IMAGE"/)
+  const stageProbe = probeSteps.find(step => /Stage trusted main probe/i.test(step.name ?? ''))
+  const linkProbe = probeSteps.find(step => step.name === 'Link trusted protocol runfiles')
+  assert.ok(stageProbe && linkProbe)
+  for (const required of [
+    /scripts\/release\/zero-install-protocol\.mjs/,
+    /scripts\/release\/zero-install-protocol-manifest\.json/,
+    /packages\/protocol\/package\.json/,
+    /packages\/protocol\/src\/renderer-actions\.mjs/,
+  ]) assert.match(stageProbe.with['sparse-checkout'], required)
+  assert.match(linkProbe.run, /node \.trusted-probe\/scripts\/release\/zero-install-protocol\.mjs/)
+  assert.match(probeSteps[probeIdx].run, /node \.trusted-probe\/scripts\/ci\/integration-promotion-probe\.mjs verify-pairing/)
+
+  for (const jobName of ['plan', 'promote']) {
+    const steps = parsed.jobs[jobName].steps
+    const checkout = steps.find(step => /Check out trusted main/i.test(step.name ?? ''))
+    const link = steps.find(step => step.name === 'Link trusted protocol runfiles')
+    assert.ok(checkout && link, `${jobName} must materialize the probe's declared protocol runfiles`)
+    assert.match(checkout.with['sparse-checkout'], /scripts\/release\/zero-install-protocol\.mjs/)
+    assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/package\.json/)
+    assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/renderer-actions\.mjs/)
+    assert.match(link.run, /node scripts\/release\/zero-install-protocol\.mjs/)
+  }
 })
 
 test('promotion and sync PR bodies keep acceptance pending until CI passes and pass with real evidence', () => {
@@ -377,6 +400,79 @@ test('buildMinimalProbeEnv and buildIsolatedDockerArgs strip GitHub Actions file
   assert.ok(!dockerArgs.some(arg => /GITHUB_STEP_SUMMARY|GITHUB_OUTPUT|RUNNER_TEMP/.test(arg)))
 })
 
+test('standalone planning probe starts with only the declared protocol runfiles', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mikka-standalone-probe-'))
+  try {
+    for (const file of [
+      'scripts/ci/integration-promotion-probe.mjs',
+      'scripts/release/zero-install-protocol.mjs',
+      'scripts/release/zero-install-protocol-manifest.json',
+      'packages/protocol/package.json',
+      'packages/protocol/src/public-env-names.mjs',
+      'packages/protocol/src/deployment-id.mjs',
+      'packages/protocol/src/renderer-actions.mjs',
+    ]) {
+      const target = join(dir, file)
+      mkdirSync(dirname(target), { recursive: true })
+      copyFileSync(new URL(`../../${file}`, import.meta.url), target)
+    }
+    execFileSync(process.execPath, [join(dir, 'scripts/release/zero-install-protocol.mjs')], { encoding: 'utf8' })
+    const probe = join(dir, 'scripts/ci/integration-promotion-probe.mjs')
+    const input = {
+      branch: 'claude/affectionate-einstein-s235cb',
+      aheadBy: 10,
+      behindBy: 3,
+      featureChildCount: 0,
+      syncPr: null,
+      syncPrIncludesMain: false,
+      syncPrIncludesBase: false,
+      syncPrCiOk: false,
+      syncPrCiRunUrl: '',
+      syncPrAcceptanceState: 'missing',
+      syncPrMergeable: 'UNKNOWN',
+    }
+    const output = execFileSync(process.execPath, [probe, 'plan-auto-sync'], {
+      input: JSON.stringify(input),
+      encoding: 'utf8',
+    })
+    assert.equal(JSON.parse(output).action, 'open_sync_pr')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('readContainedRegularFile rejects symlink escapes and nonregular candidate artifacts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mikka-contained-artifact-'))
+  try {
+    const webDir = join(root, 'apps/frontend/dist/web')
+    const manifest = join(webDir, 'renderer-manifest.json')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(manifest, '{"version":1}\n')
+    assert.equal(readContainedRegularFile(root, 'apps/frontend/dist/web/renderer-manifest.json'), '{"version":1}\n')
+    writeFileSync(manifest, ' '.repeat(1024 * 1024 + 1))
+    assert.throws(() => readContainedRegularFile(root, 'apps/frontend/dist/web/renderer-manifest.json'), /size bound/)
+
+    const outside = join(root, 'outside.json')
+    writeFileSync(outside, '{"secret":true}\n')
+    rmSync(manifest)
+    symlinkSync(outside, manifest)
+    assert.throws(() => readContainedRegularFile(root, 'apps/frontend/dist/web/renderer-manifest.json'), /regular file/)
+
+    rmSync(manifest, { force: true })
+    execFileSync('mkfifo', [manifest])
+    assert.throws(() => readContainedRegularFile(root, 'apps/frontend/dist/web/renderer-manifest.json'), /regular file/)
+
+    rmSync(manifest, { force: true })
+    rmSync(webDir, { recursive: true, force: true })
+    const realDir = join(root, 'real-web')
+    mkdirSync(realDir, { recursive: true })
+    symlinkSync(realDir, webDir, 'dir')
+    assert.throws(() => readContainedRegularFile(root, 'apps/frontend/dist/web/renderer-manifest.json'), /symlink/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('verifyPairingInWorkspace runs end-to-end against separate integration/main workspaces with zero private path leakage', () => {
   const root = mkdtempSync(join(tmpdir(), 'mikka-probe-runtime-'))
   try {
@@ -385,7 +481,6 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
     const writeFixture = (dir, tsrsErrors) => {
       mkdirSync(join(dir, 'apps/frontend/scripts'), { recursive: true })
       mkdirSync(join(dir, 'apps/frontend/dist/web'), { recursive: true })
-      mkdirSync(join(dir, 'lib'), { recursive: true })
       mkdirSync(join(dir, 'scripts/acceptance'), { recursive: true })
       mkdirSync(join(dir, 'scripts/release'), { recursive: true })
       mkdirSync(join(dir, 'node_modules/.bin'), { recursive: true })
@@ -397,10 +492,26 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
       writeFileSync(join(dir, 'apps/frontend/scripts/build.mjs'), `
         import { writeFileSync } from 'node:fs'
         if (process.env.GITHUB_STEP_SUMMARY || process.env.GH_TOKEN) process.exit(99)
-        writeFileSync('apps/frontend/dist/web/renderer-manifest.json', JSON.stringify({ headless: false, usedActions: ['ping'] }))
+        const usedActions = [
+          'coordinator.syncCoordinatorChat',
+          'issues.syncIssueList',
+          'task-runs.syncThreadList',
+          'issues.pollIssue',
+          'issues.pollIssueActivityPage',
+          'issues.loadEarlierIssueActivity',
+        ]
+        writeFileSync('apps/frontend/dist/web/renderer-manifest.json', JSON.stringify({
+          version: 1,
+          target: 'web',
+          rendererBuild: 'a'.repeat(64),
+          usedActions,
+          modules: {
+            coordinator: ['syncCoordinatorChat'],
+            issues: ['syncIssueList', 'pollIssue', 'pollIssueActivityPage', 'loadEarlierIssueActivity'],
+            'task-runs': ['syncThreadList'],
+          },
+        }))
       `)
-      writeFileSync(join(dir, 'lib/renderer-actions.mjs'), 'export const rendererActionContract = m => ({ usedActions: m.usedActions })\n')
-      writeFileSync(join(dir, 'scripts/acceptance/read-action-transport.mjs'), 'export const publishedReadActions = () => true\n')
       writeFileSync(join(dir, 'scripts/release/hosted-ui.mjs'), 'process.exit(0)\n')
       const tsrsPath = join(dir, 'node_modules/.bin/tsrs')
       writeFileSync(tsrsPath, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(tsrsErrors.join('\n'))})\nprocess.exit(${tsrsErrors.length ? 1 : 0})\n`)

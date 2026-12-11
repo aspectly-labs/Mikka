@@ -41,6 +41,7 @@
     "./issue-share": "./src/issue-share.ts",
     "./auth": "./src/auth.ts",
     "./public-env-names": "./src/public-env-names.mjs",
+    "./renderer-actions": "./src/renderer-actions.mjs",
     "./relay": "./src/relay.ts",
     "./relay-client": "./src/relay-client.ts",
     "./run-transcript": "./src/run-transcript.ts",

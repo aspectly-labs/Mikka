@@ -1,7 +1,7 @@
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { rendererActionContract } from '../../lib/renderer-actions.mjs'
+import { rendererActionContract } from '@mikka/protocol/renderer-actions'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 import { assertNoSourceMaps } from '../../scripts/release/hosted-ui.mjs'
 
