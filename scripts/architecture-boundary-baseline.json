@@ -377,22 +377,6 @@
       "file": "services/credential-broker/src/fill.ts",
       "importer": "services/credential-broker",
       "target": "<root>",
-      "spec": "../../../lib/credentials/contracts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "services/credential-broker/src/fill.ts",
-      "importer": "services/credential-broker",
-      "target": "<root>",
-      "spec": "../../../lib/credentials/http",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "services/credential-broker/src/fill.ts",
-      "importer": "services/credential-broker",
-      "target": "<root>",
       "spec": "../../../lib/credentials/oidc",
       "access": "relative",
       "count": 1
@@ -410,22 +394,6 @@
       "importer": "services/credential-broker",
       "target": "<root>",
       "spec": "../../../lib/env/server",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "services/credential-broker/src/oidc.ts",
-      "importer": "services/credential-broker",
-      "target": "<root>",
-      "spec": "../../../lib/credentials/contracts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "services/credential-broker/src/oidc.ts",
-      "importer": "services/credential-broker",
-      "target": "<root>",
-      "spec": "../../../lib/credentials/http",
       "access": "relative",
       "count": 1
     },

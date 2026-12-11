@@ -4,7 +4,8 @@ import { ActionFailureError } from '@/lib/action-error'
 import { pool } from '@/lib/db'
 import { credentialKms } from '@/lib/credentials/kms'
 import { CredentialStore } from '@/lib/credentials/store'
-import { CredentialError, secretText, type Actor } from '@/lib/credentials/contracts'
+import { CredentialError, secretText } from '@mikka/protocol/credential-contracts'
+import type { Actor } from '@/lib/credentials/actors'
 import { credentialVaultEnabled } from '@/lib/credentials/feature'
 
 /**

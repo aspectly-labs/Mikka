@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { verifyAppOidc } from '../../../lib/credentials/oidc'
 import { assumeVercelRole, awsKms, open } from '../../../lib/credentials/kms'
 import { z } from 'zod'
-import { credentialFailure, privateHeaders } from '../../../lib/credentials/http'
-import { CredentialError } from '../../../lib/credentials/contracts'
+import { credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { readEnv } from '../../../lib/env/server'
 
 /** Protected Preview-only identity acceptance. Never returns JWTs or STS keys. */

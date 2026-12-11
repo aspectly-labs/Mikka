@@ -1,4 +1,4 @@
-import { CredentialError } from './contracts'
+import { CredentialError } from './credential-contracts'
 
 export const privateHeaders = { 'Cache-Control': 'private, no-store', Pragma: 'no-cache', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' }
 export function checkCredentialRequest(request: Request) {
@@ -29,3 +29,6 @@ export async function credentialBody(request: Request): Promise<unknown> {
 export function credentialFailure(error: unknown) {
   return Response.json({ error: error instanceof CredentialError ? error.code : 'credential_unavailable' }, { status: error instanceof CredentialError ? error.status : 503, headers: privateHeaders })
 }
+
+// Credential transport headers, CSRF admission and body limits are private
+// wire/security policy shared by the application route and independent broker.

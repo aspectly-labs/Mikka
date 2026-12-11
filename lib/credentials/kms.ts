@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { AwsClient } from 'aws4fetch'
 import { getVercelOidcToken } from '@vercel/oidc'
-import { CredentialError, type EncryptionContext, type Envelope } from './contracts'
+import { CredentialError, type EncryptionContext, type Envelope } from '@mikka/protocol/credential-contracts'
 import { isCloudEdition } from '@/lib/edition'
 import { cloudflareCredentialToken, credentialRuntimeEnvironment } from './runtime-identity'
 import { envValue, runtimeEnv, type EnvMap } from '../env/runtime.mjs'
