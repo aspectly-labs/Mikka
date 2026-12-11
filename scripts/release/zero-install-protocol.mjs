@@ -55,7 +55,6 @@ export function ensureZeroInstallProtocol(root) {
   })
 }
 
-
 async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') return import('@mikka/protocol/public-env-names')
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
@@ -65,8 +64,8 @@ export async function validateZeroInstallProtocol(root) {
   const entries = ensureZeroInstallProtocol(root)
   for (const entry of entries) {
     const imported = await importZeroInstallExport(entry)
-    assert.equal(typeof imported, 'object')
-    assert.ok(imported !== null)
+    assert.equal(typeof imported.LEGACY_PUBLIC_ENV, 'object')
+    for (const key of ['legacyPublicName', 'publicEnvValue', 'withLegacyPublicNames', 'withLegacyPublicDefines']) assert.equal(typeof imported[key], 'function')
   }
   return entries
 }
