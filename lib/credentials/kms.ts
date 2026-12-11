@@ -3,7 +3,7 @@ import { AwsClient } from 'aws4fetch'
 import { getVercelOidcToken } from '@vercel/oidc'
 import { CredentialError, type EncryptionContext, type Envelope } from '@mikka/protocol/credential-contracts'
 import { isCloudEdition } from '@/lib/edition'
-import { cloudflareCredentialToken, credentialRuntimeEnvironment } from './runtime-identity'
+import { cloudflareCredentialToken, credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
 import { envValue, runtimeEnv, type EnvMap } from '../env/runtime.mjs'
 
 export type Kms = { generate(context: EncryptionContext): Promise<{ plaintext: Buffer; wrapped: string }>; decrypt(wrapped: string, context: EncryptionContext): Promise<Buffer> }
@@ -60,7 +60,8 @@ export async function assumeVercelRole(role: 'app' | 'broker') {
   const arn = envValue(role === 'app' ? 'CREDENTIAL_APP_ROLE_ARN' : 'CREDENTIAL_BROKER_ROLE_ARN')
   if (!arn || !/^arn:aws:iam::\d{12}:role\//.test(arn)) throw new CredentialError()
   try {
-    const token = credentialRuntimeEnvironment() ? await cloudflareCredentialToken() : await getVercelOidcToken()
+    const env = runtimeEnv()
+    const token = credentialRuntimeEnvironment(env) ? await cloudflareCredentialToken(env) : await getVercelOidcToken()
     const response = await fetch('https://sts.amazonaws.com/', {
       method: 'POST', body: new URLSearchParams({ Action: 'AssumeRoleWithWebIdentity', Version: '2011-06-15', RoleArn: arn,
         RoleSessionName: `mikka-credential-${role}`, DurationSeconds: '900', WebIdentityToken: token }),

@@ -18,7 +18,9 @@
     "./coding-workspace-git": "./src/coding-workspace-git.ts",
     "./task-secrets": "./src/task-secrets.ts",
     "./task-env": "./src/task-env.ts",
+    "./bounded-json": "./src/bounded-json.mjs",
     "./credential-contracts": "./src/credential-contracts.ts",
+    "./credential-identity": "./src/credential-identity.ts",
     "./credential-globs": "./src/credential-globs.ts",
     "./credential-http": "./src/credential-http.ts",
     "./deployment-id": "./src/deployment-id.mjs",
@@ -120,7 +122,7 @@
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs",
+    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs src/credential-identity.test.mjs",
     "test:changed": "vitest run --changed origin/main --passWithNoTests"
   },
   "dependencies": {

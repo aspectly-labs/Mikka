@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "npm run build && node --test server.test.mjs"
+    "test": "npm run build && node --test server.test.mjs src/app-oidc.test.mjs"
   },
   "dependencies": {
     "@vercel/oidc": "4.0.2",
