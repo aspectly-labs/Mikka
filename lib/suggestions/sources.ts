@@ -49,15 +49,29 @@ export async function githubWebhookNotifications(event: string, payload: Record<
  * Returns the toolkits the person has connected.
  */
 export async function ensureComposioTriggers(userId: string, { force = false } = {}): Promise<string[]> {
+  return await checkComposioTriggers(userId, force ? 'force' : 'due') ?? []
+}
+
+/** Only a scheduler that wins the first-check insert handles newly discovered accounts.
+ * A missed claim is not an empty account list: the caller leaves the owner to the winner. */
+export async function enrollMissingComposioTriggers(userId: string): Promise<boolean> {
+  return await checkComposioTriggers(userId, 'first') !== null
+}
+
+async function checkComposioTriggers(userId: string, mode: 'first' | 'due' | 'force'): Promise<string[] | null> {
   const composio = getComposio()
-  if (!composio) return []
+  if (!composio) return null
   const now = new Date()
-  if (!force) {
-    // Claim the check first, so concurrent reads do not all call Composio.
+  if (mode === 'first') {
+    const claimed = await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now })
+      .onConflictDoNothing({ target: suggestionTriggerChecks.userId }).returning({ userId: suggestionTriggerChecks.userId })
+    if (!claimed.length) return null
+  } else if (mode === 'due') {
+    // Claim before provider work; one owner can have several connected accounts.
     const claimed = await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now })
       .onConflictDoUpdate({ target: suggestionTriggerChecks.userId, set: { checkedAt: now }, setWhere: lt(suggestionTriggerChecks.checkedAt, new Date(now.getTime() - TRIGGER_CHECK_INTERVAL_MS)) })
       .returning({ userId: suggestionTriggerChecks.userId })
-    if (!claimed.length) return []
+    if (!claimed.length) return null
   } else {
     await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now }).onConflictDoUpdate({ target: suggestionTriggerChecks.userId, set: { checkedAt: now } })
   }

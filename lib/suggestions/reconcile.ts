@@ -1,14 +1,14 @@
 import 'server-only'
 import { trace } from '@opentelemetry/api'
-import { and, eq, gte, isNull, lt, or } from 'drizzle-orm'
-import { db } from '@/lib/db'
+import { and, eq, gte } from 'drizzle-orm'
+import { db, pool } from '@/lib/db'
 import { suggestions, suggestionTriggerChecks } from '@/lib/db/schema'
 import { getComposio, runComposioAction } from '@/lib/composio'
 import { listComposioPages } from '@/lib/composio-pagination'
 import { redeliverFailedGitHubWebhooks, type RedeliveryResult } from './github-redelivery'
 import { gmailNotification, notionSearchNotification, type ExternalNotification } from './notification'
-import { ensureComposioTriggers } from './sources'
-import { TRIGGER_CHECK_INTERVAL_MS } from './triggers'
+import { enrollMissingComposioTriggers, ensureComposioTriggers } from './sources'
+import { dueReconcilePeople } from './reconcile-people'
 import { ingestNotifications } from './store'
 import { clearComposioNeedsReconnect, markComposioNeedsReconnect } from '@/lib/composio-account-store'
 import { decisionFailureScope, type DecisionBillingFailureCode, type ObservedDecisionFailure } from '@/lib/coordinator/decision-failure'
@@ -177,8 +177,8 @@ async function reconcilePerson(userId: string, toolkits: readonly string[], sinc
 }
 
 /**
- * Backfills the window for everyone who uses the suggestions list (has opened
- * it or connected an app through Composio). Stops starting new people after
+ * Backfills the window for previously enrolled owners and discovers supported
+ * local connections whose bootstrap never registered them. Stops starting new people after
  * `deadline`; they are covered by the next run while still in the window.
  */
 export async function reconcileSuggestions({ now = new Date(), deadline = Infinity }: { now?: Date; deadline?: number } = {}): Promise<ReconcileResult> {
@@ -192,27 +192,22 @@ export async function reconcileSuggestions({ now = new Date(), deadline = Infini
   if (Date.now() >= deadline) return result
   const composio = getComposio()
   if (!composio) return result
-  // Least recently checked first, so a run cut short by the deadline moves on to others next time.
-  // Per-item due (#2820): a person belongs in the sweep when the suggestions pipeline hasn't touched them
-  // within the trigger interval (their pushes may be stale) or nobody reconciled them inside the backfill
-  // window — not because the hour fired. Least recently checked first, so a deadline-cut run resumes at the front.
-  const people = (await db.select({ userId: suggestionTriggerChecks.userId }).from(suggestionTriggerChecks)
-    .where(or(lt(suggestionTriggerChecks.checkedAt, new Date(now.getTime() - TRIGGER_CHECK_INTERVAL_MS)),
-      or(isNull(suggestionTriggerChecks.reconciledAt), lt(suggestionTriggerChecks.reconciledAt, new Date(now.getTime() - RECONCILE_DUE_MS)))))
-    .orderBy(suggestionTriggerChecks.checkedAt).limit(PEOPLE_PER_RUN)).map(row => row.userId)
+  const people = await dueReconcilePeople(pool, now, RECONCILE_DUE_MS, PEOPLE_PER_RUN)
   for (let index = 0; index < people.length; index += PEOPLE_CONCURRENCY) {
     if (Date.now() > deadline) { result.deferred = people.length - index; break }
     const batch = people.slice(index, index + PEOPLE_CONCURRENCY)
     let settled = 0
-    const passes = Promise.all(batch.map(async userId => {
+    const passes = Promise.all(batch.map(async ({ userId, missing }) => {
       try {
+        // First discovery claims the owner's real check before touching its provider.
+        if (missing && !await enrollMissingComposioTriggers(userId)) return
         const accounts = await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], toolkitSlugs: [...COMPOSIO_TOOLKITS], statuses: ['ACTIVE'], cursor }))
         const toolkits = [...new Set(accounts.filter(account => account.status === 'ACTIVE' && !account.isDisabled).map(account => account.toolkit.slug.toLowerCase()))]
           .filter(toolkit => (COMPOSIO_TOOLKITS as readonly string[]).includes(toolkit))
         result.people++
         // A lost subscription is the likeliest reason deliveries stopped; re-create it (at most hourly).
         // It runs for everyone swept, so a person with nothing connected still advances their check.
-        await ensureComposioTriggers(userId).catch((error: unknown) => console.error('Composio trigger check failed', error instanceof Error ? error.name : 'unknown'))
+        if (!missing) await ensureComposioTriggers(userId).catch((error: unknown) => console.error('Composio trigger check failed', error instanceof Error ? error.name : 'unknown'))
         const failedReads = toolkits.length ? await reconcilePerson(userId, toolkits, since, result) : 0
         // A pass whose reads failed stays due whatever the other clock says — clearing the marker keeps it
         // in the next sweep, so the retry lands before the window ages the missed edits out.

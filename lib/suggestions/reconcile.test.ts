@@ -8,9 +8,9 @@ const people = ['person-revoked', 'person-ok']
 // A person whose connected-apps read never answers (a stalled provider call or database connection).
 const stalled = new Set<string>()
 const limits: unknown[] = []
-const peopleRows = () => Object.assign(Promise.resolve(people.map(userId => ({ userId }))), {
-  limit: async (count: number) => { limits.push(count); return people.map(userId => ({ userId })) },
-})
+const missingClaims = new Map<string, boolean>()
+const attemptedClaims: string[] = []
+const checkedExisting: string[] = []
 let failure: (userId: string) => string | null = () => null
 let githubSweep: (options: { deadline?: number }) => Promise<unknown> = async () => null
 let composioLookups = 0
@@ -27,18 +27,18 @@ const page = (id: string) => ({ object: 'page', id, url: `https://www.notion.so/
 let reconcile: typeof import('./reconcile')
 before(async () => {
   mock.module('./github-redelivery', { namedExports: { redeliverFailedGitHubWebhooks: (options: { deadline?: number }) => githubSweep(options) } })
-  mock.module('./sources', { namedExports: { ensureComposioTriggers: async () => undefined, linearWebhookNotifications: async () => [] } })
+  mock.module('./sources', { namedExports: { ensureComposioTriggers: async (owner: string) => { checkedExisting.push(owner) }, enrollMissingComposioTriggers: async (owner: string) => { attemptedClaims.push(owner); return missingClaims.get(owner) ?? false }, linearWebhookNotifications: async () => [] } })
+  mock.module('./reconcile-people', { namedExports: { dueReconcilePeople: async (_pool: unknown, _now: Date, _interval: number, count: number) => {
+    limits.push(count)
+    return people.map(userId => ({ userId, missing: missingClaims.has(userId) }))
+  } } })
   mock.module('./store', { namedExports: { ingestNotifications: async (notifications: unknown[]) => { ingested.push(notifications) } } })
   mock.module('@/lib/composio-account-store', { namedExports: {
     markComposioNeedsReconnect: async (...args: unknown[]) => { marked.push(args) },
     clearComposioNeedsReconnect: async (...args: unknown[]) => { cleared.push(args) },
   } })
-  // Two selects: the people to backfill, then (per person with pages) the suggestions already on file.
-  mock.module('@/lib/db', { namedExports: { db: { select: () => ({ from: () => ({
-    orderBy: peopleRows,
-    // where() must stay awaitable rows for the already-on-file read while still chaining orderBy for the people query.
-    where: () => Object.assign(Promise.resolve([]), { orderBy: peopleRows }),
-  }) }),
+  // The per-owner read of already-ingested Notion pages is distinct from the scheduled selector above.
+  mock.module('@/lib/db', { namedExports: { db: { select: () => ({ from: () => ({ where: async () => [] }) }),
     update: () => ({ set: (value: unknown) => { stamps.push(value as { reconciledAt: unknown }); return { where: async () => [] } } }),
   }, pool: null } })
   mock.module('@/lib/composio', { namedExports: {
@@ -65,7 +65,7 @@ before(async () => {
 })
 beforeEach(() => {
   ingested.length = 0; marked.length = 0; cleared.length = 0; notionCalls.length = 0; stamps.length = 0; limits.length = 0
-  stalled.clear()
+  stalled.clear(); missingClaims.clear(); attemptedClaims.length = 0; checkedExisting.length = 0
   for (const key of Object.keys(notionPages)) delete notionPages[key]
   for (const key of Object.keys(failAfter)) delete failAfter[key]
   failure = () => null
@@ -165,6 +165,17 @@ test('the Notion read follows the cursor its first answer gave', async () => {
   const okCalls = notionCalls.filter(call => call.userId === 'person-ok')
   assert.equal(okCalls.length, 2, 'has_more keeps the read going')
   assert.equal(okCalls[1].input.start_cursor, 'cursor-2')
+})
+
+test('scheduled discovery repairs a claimed missing owner, not a lost claim or a list read', async () => {
+  missingClaims.set('person-revoked', false)
+  missingClaims.set('person-ok', true)
+  const result = await reconcile.reconcileSuggestions()
+  assert.deepEqual([...attemptedClaims].sort(), [...people].sort())
+  assert.deepEqual(checkedExisting, [], 'do not repair an owner twice via the ordinary due path')
+  assert.equal(result.people, 1)
+  assert.equal(stamps.length, 1)
+  assert.ok(notionCalls.length > 0 && notionCalls.every(call => call.userId === 'person-ok'))
 })
 
 test('one run reads a bounded number of people, least recently checked first', async () => {

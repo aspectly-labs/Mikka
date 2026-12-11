@@ -62,7 +62,7 @@ Facts the person corrected in 记忆 are never faded or overwritten. A person is
 
 ## Cron GET exception and the Factory monitor sweep
 
-Mikka's rule is that user-facing GETs should be read-only; the legacy context report above is a migration debt, not a pattern for new clients. Scheduled `/api/cron/*` handlers may write, provided that
+Mikka requires user-facing GETs to be read-only. The legacy browser preference report above is a narrowly scoped migration exception, not permission for new read-side writes. Scheduled `/api/cron/*` handlers may write, provided that
 they accept nothing but the exact `CRON_SECRET` bearer (503 when unset, 401 otherwise, checked
 before any read or write) and every write is idempotent, so a repeated or overlapping run converges.
 
@@ -128,7 +128,7 @@ Partial GitHub failures retain their counts and make the cron response fail; an 
 reports unconfigured. Malformed responses, redirects, and missing bindings fail the task rather than
 falling back to an App key in the API.
 
-People are those in `suggestion_trigger_checks` (opened the list or connected an app through Composio), least recently checked first. The backfill also re-creates missing Composio trigger subscriptions, at most hourly per person.
+The sweep handles due owners in `suggestion_trigger_checks` and known Gmail, Slack or Notion owners in `composio_accounts` whose first registration was missed. Both share the same 100-person budget; multiple accounts belonging to one owner use one slot. A first registration is claimed once against the owner key before repairing that owner's active provider accounts. A web-list read never enrolls an owner. An identity with neither local connection metadata nor a prior registration cannot be discovered by this sweep.
 
 ## Deployment and credentials
 
