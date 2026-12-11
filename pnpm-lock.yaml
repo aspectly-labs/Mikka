@@ -416,6 +416,9 @@ importers:
       '@mikka/daemon':
         specifier: workspace:*
         version: link:packages/daemon
+      '@mikka/desktop':
+        specifier: workspace:*
+        version: link:apps/desktop
       '@mikka/eve':
         specifier: workspace:*
         version: link:apps/eve
