@@ -39,6 +39,17 @@ test('zero-install protocol validation fails closed on foreign or incomplete run
 })
 
 
+test('zero-install protocol validation follows an existing node_modules symlink used by narrow CI dependency closures', () => {
+  const linked = fixture()
+  const external = mkdtempSync(join(tmpdir(), 'mikka-zero-install-node-modules-'))
+  symlinkSync(external, join(linked, 'node_modules'), 'junction')
+  const entries = ensureZeroInstallProtocol(linked)
+  assert.equal(entries.length, 2)
+  assert.ok(readFileSync(join(external, '@mikka/protocol/package.json'), 'utf8').includes('@mikka/protocol'))
+  rmSync(linked, { recursive: true, force: true })
+  rmSync(external, { recursive: true, force: true })
+})
+
 test('zero-install workflows link runfiles before importing protocol-dependent release modules', () => {
   for (const [workflow, consumer] of [
     ['cloudflare-api-image.yml', 'scripts/cloudflare-native-oci'],
@@ -46,6 +57,12 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
     ['production-smoke.yml', 'scripts/ops/egress-monitor'],
     ['mobile-next-ios.yml', 'scripts/cloudflare-native-oci'],
     ['mobile-next-update.yml', 'scripts/cloudflare-native-oci'],
+    ['desktop-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
+    ['e2b-official-runtime.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
+    ['e2b-runtime-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
+    ['production-readiness.yml', 'scripts/acceptance/production-readiness.mjs'],
+    ['project-decisions-acceptance.yml', 'scripts/acceptance/project-decisions.mjs'],
+    ['task-attachment-production.yml', 'scripts/acceptance/task-attachment-release.mjs'],
   ]) {
     const text = readFileSync(join(root, '.github/workflows', workflow), 'utf8')
     const link = text.indexOf('uses: ./.github/actions/zero-install-protocol')
