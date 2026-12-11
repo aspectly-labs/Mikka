@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import { releaseRoutePath, versionPath } from './route-path.mjs'
 
 test('release route comparison decodes only valid RFC 3986 unreserved escapes', () => {

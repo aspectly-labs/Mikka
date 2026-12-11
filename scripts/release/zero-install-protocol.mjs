@@ -60,6 +60,7 @@ async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './deployment-id') return import('@mikka/protocol/deployment-id')
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') return import('@mikka/protocol/renderer-actions')
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') return import('@mikka/protocol/release-artifact-hygiene')
+  if (entry.package === '@mikka/protocol' && entry.export === './route-path') return import('@mikka/protocol/route-path')
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
 }
 
@@ -89,6 +90,12 @@ function validateZeroInstallSurface(entry, imported) {
   }
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') {
     assert.equal(typeof imported.assertNoSourceMaps, 'function')
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './route-path') {
+    assert.equal(typeof imported.releaseRoutePath, 'function')
+    assert.equal(imported.releaseRoutePath('/mikka/%61pi/version'), imported.versionPath)
+    assert.equal(imported.releaseRoutePath('/%E0%A4%A'), '/%E0%A4%A')
     return
   }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
