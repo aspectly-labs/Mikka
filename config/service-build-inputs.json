@@ -32,7 +32,8 @@
       "lib/deployment-id.mjs",
       "lib/env/runtime.mjs",
       ".github/workflows/cloudflare-api-image.yml",
-      ".github/actions/cloudflare-registry-credentials/**"
+      ".github/actions/cloudflare-registry-credentials/**",
+      ".github/actions/zero-install-protocol/**"
     ],
     "application": [
       "lib/**",

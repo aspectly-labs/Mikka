@@ -191,7 +191,7 @@ test('every zero-install service-build runner links protocol before loading the 
   const workflow = await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8')
   for (const name of ['service-plan', 'service-build', 'litellm-qualification', 'release-manifest']) {
     const section = workflowJobSection(workflow, name)
-    const link = section.indexOf('run: node scripts/release/zero-install-protocol.mjs')
+    const link = section.indexOf('uses: ./.github/actions/zero-install-protocol')
     const consumer = section.indexOf('scripts/release/service-build-ci.mjs')
     assert.notEqual(consumer, -1, `${name} must use the release CLI`)
     assert.ok(link !== -1 && link < consumer, `${name} must link zero-install protocol runfiles first`)

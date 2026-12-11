@@ -48,10 +48,16 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
     ['mobile-next-update.yml', 'scripts/cloudflare-native-oci'],
   ]) {
     const text = readFileSync(join(root, '.github/workflows', workflow), 'utf8')
-    const link = text.indexOf('run: node scripts/release/zero-install-protocol.mjs')
+    const link = text.indexOf('uses: ./.github/actions/zero-install-protocol')
     const use = text.indexOf(consumer)
     assert.notEqual(use, -1, `${workflow} must still consume ${consumer}`)
     assert.ok(link !== -1 && link < use, `${workflow} must link protocol runfiles before ${consumer}`)
   }
+})
+
+test('the zero-install protocol action owns the single linker invocation', () => {
+  const action = readFileSync(join(root, '.github/actions/zero-install-protocol/action.yml'), 'utf8')
+  assert.ok(action.includes('using: composite'))
+  assert.ok(action.includes('run: node scripts/release/zero-install-protocol.mjs'))
 })
 

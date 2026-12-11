@@ -525,7 +525,6 @@ test('mobile-next-update.yml enforces fail-closed repo/main guard, pinned action
   // Verify strict fail-closed step order (OIDC credential custody itself is owned by mobile-ota-credentials.test.mjs).
   const orderedSteps = [
     'Validate dispatch inputs',
-    'Link zero-install protocol runfiles',
     'Verify the OTA credential and isolation boundary before credential access',
     'Validate the selected private UI owner before credential access',
     'Read existing HOSTED_UI_READ_KEY through OIDC',
@@ -546,6 +545,11 @@ test('mobile-next-update.yml enforces fail-closed repo/main guard, pinned action
     assert.ok(idx > previousIndex, `step out of order or missing: ${name}`)
     previousIndex = idx
   }
+
+  const validateInputs = workflowText.indexOf('- name: Validate dispatch inputs')
+  const credentialBoundary = workflowText.indexOf('- name: Verify the OTA credential and isolation boundary before credential access')
+  const linkIndex = workflowText.indexOf('uses: ./.github/actions/zero-install-protocol')
+  assert.ok(validateInputs >= 0 && linkIndex > validateInputs && credentialBoundary > linkIndex, 'zero-install protocol runfiles must be linked before release module validation')
 
   // Verify private checkout isolation, verifyOverlayMain, recordOverlay scrub, and resolved config verification.
   const checkout = stepBlock('Check out the private app revision')
