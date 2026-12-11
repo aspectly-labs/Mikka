@@ -3,7 +3,8 @@
 This implements Alex's 2026-10-27 updates to #180 and the rules merged in #343.
 Cloud deployments use AWS KMS. Community deployments use the separately
 implemented `CREDENTIAL_MASTER_KEY` backend and an in-process broker.
-`credentialKms()` in `lib/credentials/kms.ts` selects by edition. See
+`credentialKms()` in `lib/credentials/kms.ts` selects by edition; the shared
+sealing/KMS implementation is `@mikka/credential-security/kms`. See
 [self-hosted services](../self-hosting-byok.md). The original Infisical
 vault/master-key proposal remains superseded.
 

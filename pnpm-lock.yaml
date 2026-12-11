@@ -109,6 +109,9 @@ importers:
       '@lobehub/streamdown':
         specifier: 1.4.6
         version: 1.4.6(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@mikka/credential-security':
+        specifier: workspace:*
+        version: link:packages/credential-security
       '@mikka/protocol':
         specifier: workspace:*
         version: link:packages/protocol
@@ -608,6 +611,25 @@ importers:
       typescript-eslint:
         specifier: 8.71.2
         version: 8.71.2(eslint@10.13.0(jiti@2.7.0))(typescript@6.0.3)
+
+  packages/credential-security:
+    dependencies:
+      '@mikka/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@vercel/oidc':
+        specifier: 4.0.2
+        version: 4.0.2
+      aws4fetch:
+        specifier: 1.0.20
+        version: 1.0.20
+    devDependencies:
+      '@mikka/config':
+        specifier: workspace:*
+        version: link:../config
+      '@types/node':
+        specifier: 24.19.2
+        version: 24.19.2
 
   packages/daemon:
     dependencies:

@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { recordAudit } from '../audit/write'
 import { canonicalOrigin, CredentialError, secretText, type Envelope } from '@mikka/protocol/credential-contracts'
 import type { Actor, BrowserCaller } from './actors'
-import { seal, type Kms } from './kms'
+import { seal, type Kms } from '@mikka/credential-security/kms'
 import { fingerprint } from './fingerprint'
 
 /** Only the trusted host may attach these to an owner-bound broker grant. */

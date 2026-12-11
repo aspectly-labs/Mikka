@@ -5,6 +5,7 @@ import { verifyAppOidc } from './app-oidc'
 import { credentialBody, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
+import { awsKms } from '@mikka/credential-security/kms'
 import { brokerEnv, readBrokerEnv } from './env'
 
 const pool = new Pool({ connectionString: readBrokerEnv('MIKKA_DATABASE_URL'), max: 3, connectionTimeoutMillis: 10_000 })
@@ -30,7 +31,7 @@ async function fill(request: IncomingMessage, response: ServerResponse, privateT
     try { input = await credentialBody(new Request('https://broker.invalid/api/fill', { method: 'POST', headers: { 'content-type': String(request.headers['content-type'] ?? '') }, body })) }
     finally { body.fill(0); for (const chunk of chunks) chunk.fill(0) }
     if (!input || typeof input !== 'object' || Object.keys(input).join() !== 'lease' || typeof (input as { lease?: unknown }).lease !== 'string') throw new CredentialError('credential_denied', 404)
-    result = Response.json(await fillCredential(pool, (input as { lease: string }).lease), { headers: privateHeaders })
+    result = Response.json(await fillCredential(pool, (input as { lease: string }).lease, { kms: awsKms('broker', brokerEnv()) }), { headers: privateHeaders })
   } catch (error) { result = credentialFailure(error) }
   response.writeHead(result.status, Object.fromEntries(result.headers)); response.end(await result.text())
 }

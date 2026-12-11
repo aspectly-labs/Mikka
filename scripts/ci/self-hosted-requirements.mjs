@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { buildExecutionLegs, discoverLibUnitFiles } from './run-lib-units.mjs'
 
-const backend = /^(?:app\/(?:api|v1|actions)\/|apps\/(?:api|eve)\/|(?:packages\/)?core\/|lib\/|services\/|workflows\/).+\.(?:[cm]?[jt]s|tsx)$/
+const backend = /^(?:app\/(?:api|v1|actions)\/|apps\/(?:api|eve)\/|(?:packages\/)?core\/|packages\/credential-security\/|lib\/|services\/|workflows\/).+\.(?:[cm]?[jt]s|tsx)$/
 const migration = /^drizzle\/.+\.sql$/
 const production = path => !/\.(?:test|spec)\.[^.]+$|\/(?:test|tests|fixtures|__tests__)\//.test(path)
 export function isSelfHostedBackendInput(path) {
@@ -48,7 +48,7 @@ const databaseTest = file => /\.db\.test\./.test(file)
 // Keep each file's package-defined loaders and flags. Large aggregate scripts
 // can contain multiple Node invocations with different runner settings.
 export function dependencyTestCommand(spec, scripts) {
-  if (!spec.suite && /\.test\.[cm]?js$/.test(spec.test)) {
+  if (!spec.suite && /\.test\.(?:[cm]?js|mts)$/.test(spec.test)) {
     return [process.execPath, ...(databaseTest(spec.test) ? ['--test-force-exit'] : []), '--test', spec.test]
   }
   const command = Object.hasOwn(scripts, spec.suite) && scripts[spec.suite]
