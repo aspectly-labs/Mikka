@@ -100,14 +100,6 @@
       "count": 1
     },
     {
-      "file": "cloudflare/api/ingress/services.mjs",
-      "importer": "cloudflare/api/ingress",
-      "target": "cloudflare/litellm",
-      "spec": "../../litellm/request.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "cloudflare/api/ingress/task-machine.mjs",
       "importer": "cloudflare/api/ingress",
       "target": "cloudflare/task-sandbox",

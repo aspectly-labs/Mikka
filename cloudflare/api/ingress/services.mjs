@@ -1,4 +1,4 @@
-import { isLiteLlmRoute } from '../../litellm/request.mjs'
+import { isLiteLlmRoute } from '@mikka/protocol/model-gateway-routes'
 import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { timingSafeEqual } from 'node:crypto'
 import { apiRequest } from './request.mjs'

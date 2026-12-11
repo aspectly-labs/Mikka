@@ -266,6 +266,7 @@
         "cloudflare/litellm/**",
         "packages/protocol/src/model-gateway-generation-id.mjs",
         "packages/protocol/src/model-gateway-protocol-fields.mjs",
+        "packages/protocol/src/model-gateway-routes.mjs",
         "packages/protocol/src/subscription-chat-route.mjs"
       ],
       "entrypoints": [
