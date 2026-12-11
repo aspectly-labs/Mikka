@@ -10,6 +10,18 @@ import { startTaskSecretBridge } from '@mikka/daemon/task-secret-bridge'
 
 const execute = promisify(execFile)
 
+// Darwin can add its text encoding after exec even when the caller passes env: {}.
+// Measure only this one OS-owned key in a clean control; never inherit the parent.
+async function nativeChildEnvironment(): Promise<Record<string, string>> {
+  if (process.platform !== 'darwin') return {}
+  const { stdout } = await execute(process.execPath, [
+    '-e', 'process.stdout.write(process.env.__CF_USER_TEXT_ENCODING ?? "")',
+  ], { env: {}, encoding: 'utf8', timeout: 5_000, maxBuffer: 1024 })
+  if (!stdout) return {}
+  assert.match(stdout, /^0x[\da-f]+:0x[\da-f]+:0x[\da-f]+$/i)
+  return { __CF_USER_TEXT_ENCODING: stdout }
+}
+
 // This proof belongs to the root Node 24 target: these installed SDK versions
 // require Node >=22. Daemon's Node 18 matrix retains its HTTP-client proof.
 const SDK_CHILD = `
@@ -90,6 +102,8 @@ test('the installed SDK calls a protected third-party JSON endpoint in real chil
   assert.equal(JSON.stringify(current).includes(canary), false)
   const bridge = await startTaskSecretBridge({ current: () => current, signal: controller.signal })
   assert.ok(bridge)
+  assert.deepEqual(Object.keys(bridge.env), ['MIKKA_SECRET_ENDPOINTS'])
+  const nativeEnv = await nativeChildEnvironment()
   const childEnv = { ...bridge.env, SDK_KEY: 'mikka-protected', NODE_ENV: 'test' as const }
   for (const capability of [initialCapability, renewedCapability]) {
     if (capability === renewedCapability) {
@@ -107,7 +121,7 @@ test('the installed SDK calls a protected third-party JSON endpoint in real chil
     const capture = JSON.parse(stdout) as { env: Record<string, string>; text: string; finishReason: string; inputTokens: number; outputTokens: number }
     assert.deepEqual({ ...capture, env: undefined }, { env: undefined, text: 'protected-sdk-result',
       finishReason: 'stop', inputTokens: 2, outputTokens: 3 })
-    assert.deepEqual(capture.env, childEnv)
+    assert.deepEqual(capture.env, { ...nativeEnv, ...childEnv })
     for (const hidden of [canary, initialCapability, renewedCapability])
       assert.equal(stdout.includes(hidden), false, 'The SDK child received a hidden credential')
   }
