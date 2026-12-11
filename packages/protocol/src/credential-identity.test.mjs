@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { test, vi } from 'vitest'
-import { cloudflareCredentialToken, credentialRuntimeEnvironment } from './credential-identity'
+import test from 'node:test'
+import { cloudflareCredentialToken, credentialRuntimeEnvironment } from './credential-identity.ts'
 
 test('runtime selection requires the Cloudflare protocol and a deployment label', () => {
   assert.equal(credentialRuntimeEnvironment({}), null)
@@ -12,11 +12,11 @@ test('runtime selection requires the Cloudflare protocol and a deployment label'
     { CREDENTIAL_RUNTIME: 'cloudflare', CREDENTIAL_ENVIRONMENT: 42 }]) assert.throws(() => credentialRuntimeEnvironment(env))
 })
 
-test('the private identity response has a streaming size bound and requires a JWT', async () => {
+test('the private identity response has a streaming size bound and requires a JWT', async t => {
   const env = { CREDENTIAL_RUNTIME: 'cloudflare', CREDENTIAL_ENVIRONMENT: 'production' }
   for (const body of ['{}', '{"token":"opaque"}', JSON.stringify({ token: 'a'.repeat(16_385) })]) {
-    vi.stubGlobal('fetch', async () => new Response(body))
+    t.mock.method(globalThis, 'fetch', async () => new Response(body))
     await assert.rejects(cloudflareCredentialToken(env))
-    vi.unstubAllGlobals()
+    t.mock.restoreAll()
   }
 })

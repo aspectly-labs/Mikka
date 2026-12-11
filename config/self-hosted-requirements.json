@@ -4763,6 +4763,6 @@
       "CREDENTIAL_ENVIRONMENT"
     ],
     "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
-    "test": "lib/credentials/kms-runtime-identity.test.mjs"
+    "test": "packages/protocol/src/credential-identity.test.mjs"
   }
 }

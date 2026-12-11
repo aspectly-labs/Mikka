@@ -122,7 +122,7 @@
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs",
+    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs src/credential-identity.test.mjs",
     "test:changed": "vitest run --changed origin/main --passWithNoTests"
   },
   "dependencies": {
