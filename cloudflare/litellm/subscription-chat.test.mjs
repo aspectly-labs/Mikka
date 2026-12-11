@@ -5,8 +5,13 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { subscriptionChatPath, subscriptionChatRequest, subscriptionChatUrl } from './subscription-chat.mjs'
+import { subscriptionChatRequest } from './subscription-chat.mjs'
+import { subscriptionChatHost, subscriptionChatPath, subscriptionChatUrl } from '@mikka/protocol/subscription-chat-route'
 
+const routeConstants = `const subscriptionChatHost = ${JSON.stringify(subscriptionChatHost)}
+const subscriptionChatPath = ${JSON.stringify(subscriptionChatPath)}
+const subscriptionChatUrl = ${JSON.stringify(subscriptionChatUrl)}
+`
 const fixtureBody = JSON.stringify({ model: 'fixture-model', ticket: 'fixture-ticket', payload: '{}' })
 const request = (url = subscriptionChatUrl) => new Request(url, {
   method: 'POST', body: fixtureBody, headers: {
@@ -29,17 +34,17 @@ test('the callback streams through a private Cloudflare RPC into the separate Bu
   const { Miniflare, convertV4MiniflareOptions } = createRequire(realpathSync(require.resolve('wrangler/package.json')))('miniflare')
   const persistence = await mkdtemp(join(tmpdir(), 'subscription-chat-binding-'))
   t.after(() => rm(persistence, { recursive: true, force: true }))
-  const bridge = (await readFile(new URL('./subscription-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+  const bridge = (await readFile(new URL('./subscription-chat.mjs', import.meta.url), 'utf8')).replace(/^import[^\n]+\n/gm, '').replace(/^export /gm, '')
   const ingress = (await readFile(new URL('../api/ingress/request.mjs', import.meta.url), 'utf8')).split('\n').slice(2).join('\n').replace(/^export /gm, '')
   const base = { modules: true, compatibilityDate: '2026-10-22', compatibilityFlags: ['nodejs_compat'] }
   const runtime = new Miniflare(convertV4MiniflareOptions({
     cf: false, host: '127.0.0.1', port: 0, resourcePersistencePath: persistence,
     workers: [
-      { ...base, name: 'litellm-outbound', script: bridge + `
+      { ...base, name: 'litellm-outbound', script: routeConstants + bridge + `
         export default { fetch(request, env) { return subscriptionChatRequest(request, env.SUBSCRIPTION_API) } }`,
       serviceBindings: { SUBSCRIPTION_API: 'business-api' } },
       { ...base, name: 'business-api', script: `import { WorkerEntrypoint } from 'cloudflare:workers'
-        ` + bridge + ingress + `
+        ` + routeConstants + bridge + ingress + `
         export default class extends WorkerEntrypoint {
           fetch() { return new Response(null, { status: 404 }) }
           subscriptionChat(request) {
