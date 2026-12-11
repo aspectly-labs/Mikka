@@ -155,11 +155,14 @@ export function importSpecifiers(file, source) {
     line: source.slice(0, node.getStart(tree)).split('\n').length,
     column: node.getStart(tree) - source.lastIndexOf('\n', node.getStart(tree)),
   })
-  function visit(node) {
+  function collectRequireAliases(node) {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
         && ts.isCallExpression(node.initializer) && createRequireExpression(node.initializer.expression)) {
       requireAliases.add(node.name.text)
     }
+    ts.forEachChild(node, collectRequireAliases)
+  }
+  function visit(node) {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       add(node.moduleSpecifier, node.moduleSpecifier.text, ts.isImportDeclaration(node) ? 'import' : 'export', ts.isImportDeclaration(node) ? !!node.importClause?.isTypeOnly : !!node.isTypeOnly)
     }
@@ -172,6 +175,7 @@ export function importSpecifiers(file, source) {
     }
     ts.forEachChild(node, visit)
   }
+  collectRequireAliases(tree)
   visit(tree)
   return found
 }

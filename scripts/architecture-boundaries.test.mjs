@@ -41,12 +41,14 @@ import a from './a'
 export { b } from './b'
 const c = await import('./c')
 const d = require('./d')
+function hoisted() { return lateRequire('./before-declaration') }
 const localRequire = createRequire(import.meta.url)
+const lateRequire = createRequire(import.meta.url)
 const e = localRequire('./e')
 const f = createRequire(import.meta.url)('./f')
 `)
   assert.deepEqual(found.map(item => [item.spec, item.kind]), [
-    ['./a', 'import'], ['./b', 'export'], ['./c', 'dynamic-import'], ['./d', 'require'], ['./e', 'require'], ['./f', 'require'],
+    ['./a', 'import'], ['./b', 'export'], ['./c', 'dynamic-import'], ['./d', 'require'], ['./before-declaration', 'require'], ['./e', 'require'], ['./f', 'require'],
   ])
 })
 
