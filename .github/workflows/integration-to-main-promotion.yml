@@ -77,6 +77,7 @@ jobs:
             packages/protocol/src/renderer-actions.mjs
             packages/protocol/src/release-artifact-hygiene.mjs
             packages/protocol/src/route-path.mjs
+            packages/protocol/src/engineering-sandbox.mjs
             packages/protocol/src/subscription-chat-route.mjs
           persist-credentials: false
 
@@ -883,6 +884,7 @@ jobs:
             packages/protocol/src/renderer-actions.mjs
             packages/protocol/src/release-artifact-hygiene.mjs
             packages/protocol/src/route-path.mjs
+            packages/protocol/src/engineering-sandbox.mjs
             packages/protocol/src/subscription-chat-route.mjs
           path: .trusted-probe
           persist-credentials: false
@@ -1096,6 +1098,7 @@ jobs:
             packages/protocol/src/renderer-actions.mjs
             packages/protocol/src/release-artifact-hygiene.mjs
             packages/protocol/src/route-path.mjs
+            packages/protocol/src/engineering-sandbox.mjs
             packages/protocol/src/subscription-chat-route.mjs
           persist-credentials: false
 

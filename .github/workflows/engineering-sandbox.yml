@@ -5,6 +5,9 @@ on:
     paths:
       - 'cloudflare/engineering-sandbox/**'
       - 'scripts/engineering-sandbox.mjs'
+      - 'packages/protocol/src/engineering-sandbox.mjs'
+      - 'scripts/release/zero-install-protocol.mjs'
+      - 'scripts/release/zero-install-protocol-manifest.json'
       - '.github/workflows/engineering-sandbox.yml'
   workflow_dispatch:
     inputs:
@@ -35,6 +38,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - run: node --test cloudflare/engineering-sandbox/jobs.test.mjs
 
   postgres_image:
@@ -72,6 +76,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Run immutable candidate in Cloudflare
         run: node scripts/engineering-sandbox.mjs run "$WORKLOAD" "$ISSUE" "$SOURCE_SHA"
       - name: Stop the scoped container on cancellation

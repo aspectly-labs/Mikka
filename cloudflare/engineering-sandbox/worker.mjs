@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
-import { AUDIENCE, DEADLINE_MS, EVE_DEADLINE_MS, RECEIPT_MS, REPOSITORY, githubRun, jobs, sourceFiles, validJob } from './jobs.mjs'
+import { AUDIENCE, DEADLINE_MS, EVE_DEADLINE_MS, RECEIPT_MS, REPOSITORY, githubRun, jobs, validJob } from '@mikka/protocol/engineering-sandbox'
+import { sourceFiles } from './jobs.mjs'
 import command from './command.txt'
 import eveCommand from './eve-build.txt'
 import { approvedEveBuild, retainEveArtifact, verifyEveArtifact } from './eve-artifact.mjs'

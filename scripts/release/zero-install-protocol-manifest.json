@@ -15,6 +15,12 @@
     },
     {
       "package": "@mikka/protocol",
+      "export": "./engineering-sandbox",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
       "export": "./renderer-actions",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
