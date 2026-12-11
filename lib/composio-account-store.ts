@@ -52,14 +52,14 @@ export async function noteComposioEmailAttempt(userId: string, toolkit: string, 
 }
 
 /** The provider refused the person's authorization through this account: it shows as needing reconnection. */
-export async function markComposioNeedsReconnect(userId: string, toolkit: string, accountId: string, now = new Date()) {
-  await db.insert(composioAccounts).values({ accountId, userId, toolkit, needsReconnectAt: now })
+export async function markComposioNeedsReconnect(userId: string, toolkit: string, accountId: string, now = new Date(), executor: Pick<typeof db, 'insert'> = db) {
+  await executor.insert(composioAccounts).values({ accountId, userId, toolkit, needsReconnectAt: now })
     .onConflictDoUpdate({ target: composioAccounts.accountId, set: { needsReconnectAt: now, updatedAt: now }, setWhere: sql`${composioAccounts.userId} = ${userId}` })
 }
 
 /** A read through this account worked again: it no longer needs reconnection. */
-export async function clearComposioNeedsReconnect(userId: string, accountId: string) {
-  await db.update(composioAccounts).set({ needsReconnectAt: null, updatedAt: new Date() })
+export async function clearComposioNeedsReconnect(userId: string, accountId: string, executor: Pick<typeof db, 'update'> = db) {
+  await executor.update(composioAccounts).set({ needsReconnectAt: null, updatedAt: new Date() })
     .where(and(eq(composioAccounts.userId, userId), eq(composioAccounts.accountId, accountId), sql`${composioAccounts.needsReconnectAt} is not null`))
 }
 

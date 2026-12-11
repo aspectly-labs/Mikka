@@ -8,9 +8,12 @@ const people = ['person-revoked', 'person-ok']
 // A person whose connected-apps read never answers (a stalled provider call or database connection).
 const stalled = new Set<string>()
 const limits: unknown[] = []
-const peopleRows = () => Object.assign(Promise.resolve(people.map(userId => ({ userId }))), {
-  limit: async (count: number) => { limits.push(count); return people.map(userId => ({ userId })) },
-})
+const missingClaims = new Map<string, boolean>()
+const attemptedClaims: string[] = []
+const checkedExisting: string[] = []
+const lostLeases = new Set<string>()
+let expireDuring: 'notion-page' | 'clear' | 'account-page' | null = null
+const accountPages: string[] = []
 let failure: (userId: string) => string | null = () => null
 let githubSweep: (options: { deadline?: number }) => Promise<unknown> = async () => null
 let composioLookups = 0
@@ -27,29 +30,41 @@ const page = (id: string) => ({ object: 'page', id, url: `https://www.notion.so/
 let reconcile: typeof import('./reconcile')
 before(async () => {
   mock.module('./github-redelivery', { namedExports: { redeliverFailedGitHubWebhooks: (options: { deadline?: number }) => githubSweep(options) } })
-  mock.module('./sources', { namedExports: { ensureComposioTriggers: async () => undefined, linearWebhookNotifications: async () => [] } })
+  mock.module('./sources', { namedExports: { ensureComposioTriggers: async (owner: string) => { checkedExisting.push(owner) }, linearWebhookNotifications: async () => [] } })
+  mock.module('./reconcile-people', { namedExports: { dueReconcilePeople: async (_pool: unknown, _now: Date, _interval: number, count: number) => {
+    limits.push(count)
+    return people.map(userId => ({ userId, missing: missingClaims.has(userId) }))
+  }, claimReconcilePerson: async (_pool: unknown, owner: { userId: string; missing: boolean }) => {
+    attemptedClaims.push(owner.userId)
+    return owner.missing && !missingClaims.get(owner.userId) ? null : 'synthetic-test-lease'
+  }, holdsReconcilePerson: async (_pool: unknown, owner: string) => !lostLeases.has(owner), finishReconcilePerson: async (_pool: unknown, _id: string, _lease: string, success: boolean, now: Date) => {
+    stamps.push({ reconciledAt: success ? now : null }); return true
+  } } })
   mock.module('./store', { namedExports: { ingestNotifications: async (notifications: unknown[]) => { ingested.push(notifications) } } })
   mock.module('@/lib/composio-account-store', { namedExports: {
-    markComposioNeedsReconnect: async (...args: unknown[]) => { marked.push(args) },
-    clearComposioNeedsReconnect: async (...args: unknown[]) => { cleared.push(args) },
+    markComposioNeedsReconnect: async (u: string, provider: string, id: string) => { marked.push([u, provider, id]) },
+    clearComposioNeedsReconnect: async (u: string, id: string) => { cleared.push([u, id]); if (expireDuring === 'clear') lostLeases.add(u) },
   } })
-  // Two selects: the people to backfill, then (per person with pages) the suggestions already on file.
-  mock.module('@/lib/db', { namedExports: { db: { select: () => ({ from: () => ({
-    orderBy: peopleRows,
-    // where() must stay awaitable rows for the already-on-file read while still chaining orderBy for the people query.
-    where: () => Object.assign(Promise.resolve([]), { orderBy: peopleRows }),
-  }) }),
+  // The per-owner read of already-ingested Notion pages is distinct from the scheduled selector above.
+  mock.module('@/lib/db', { namedExports: { db: { transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({ execute: async () => ({ rowCount: 1 }) }), select: () => ({ from: () => ({ where: async () => [] }) }),
     update: () => ({ set: (value: unknown) => { stamps.push(value as { reconciledAt: unknown }); return { where: async () => [] } } }),
   }, pool: null } })
   mock.module('@/lib/composio', { namedExports: {
     getComposio: () => {
       composioLookups++
-      return { connectedAccounts: { list: async ({ userIds }: { userIds: string[] }) => stalled.has(userIds[0]) ? new Promise(() => {}) : ({ items: [{ id: `acct-${userIds[0]}`, status: 'ACTIVE', isDisabled: false, toolkit: { slug: 'notion' } }], nextCursor: null }) } }
+      return { connectedAccounts: { list: async ({ userIds, cursor }: { userIds: string[]; cursor?: string }) => {
+        const owner = userIds[0]
+        if (stalled.has(owner)) return new Promise(() => {})
+        if (expireDuring === 'account-page') { accountPages.push(owner); lostLeases.add(owner) }
+        return { items: [{ id: `acct-${owner}`, status: 'ACTIVE', isDisabled: false, toolkit: { slug: expireDuring === 'clear' ? 'gmail' : 'notion' } }],
+          nextCursor: expireDuring === 'account-page' && !cursor ? 'second' : null }
+      } } }
     },
     runComposioAction: async (userId: string, action?: string, input?: { page_size?: number; start_cursor?: string }) => {
       const error = failure(userId)
       if (action === 'list_recent_notion_pages') {
         notionCalls.push({ userId, input: input ?? {} })
+        if (expireDuring === 'notion-page') lostLeases.add(userId)
         const seen = (notionPages[userId] = (notionPages[userId] ?? 0) + 1)
         if (error && seen >= (failAfter[userId] ?? 1)) return { error, accountId: `acct-${userId}` }
         // The first answer says more pages exist; the follow-up must carry its cursor.
@@ -65,7 +80,8 @@ before(async () => {
 })
 beforeEach(() => {
   ingested.length = 0; marked.length = 0; cleared.length = 0; notionCalls.length = 0; stamps.length = 0; limits.length = 0
-  stalled.clear()
+  lostLeases.clear(); accountPages.length = 0; expireDuring = null
+  stalled.clear(); missingClaims.clear(); attemptedClaims.length = 0; checkedExisting.length = 0
   for (const key of Object.keys(notionPages)) delete notionPages[key]
   for (const key of Object.keys(failAfter)) delete failAfter[key]
   failure = () => null
@@ -167,6 +183,17 @@ test('the Notion read follows the cursor its first answer gave', async () => {
   assert.equal(okCalls[1].input.start_cursor, 'cursor-2')
 })
 
+test('scheduled discovery repairs a claimed missing owner, not a lost claim or a list read', async () => {
+  missingClaims.set('person-revoked', false)
+  missingClaims.set('person-ok', true)
+  const result = await reconcile.reconcileSuggestions()
+  assert.deepEqual([...attemptedClaims].sort(), [...people].sort())
+  assert.deepEqual(checkedExisting, ['person-ok'], 'only the winner runs the provider check')
+  assert.equal(result.people, 1)
+  assert.equal(stamps.length, 1)
+  assert.ok(notionCalls.length > 0 && notionCalls.every(call => call.userId === 'person-ok'))
+})
+
 test('one run reads a bounded number of people, least recently checked first', async () => {
   const result = await reconcile.reconcileSuggestions()
   assert.deepEqual(limits, [reconcile.PEOPLE_PER_RUN], 'the people read carries a LIMIT')
@@ -194,4 +221,24 @@ test('needsReconnect recognises refused authorization only', () => {
     assert.equal(reconcile.needsReconnect(message), true, message)
   for (const message of ['{"status":500,"code":"internal_server_error"}', 'fetch failed', 'integrationActionFailed', 'rate_limited', '{"status":429}'])
     assert.equal(reconcile.needsReconnect(message), false, message)
+})
+
+test('a lost claim cannot request another Notion or account-list page', async () => {
+  expireDuring = 'notion-page'
+  await reconcile.reconcileSuggestions()
+  assert.equal(notionCalls.length, people.length)
+  assert.ok(notionCalls.every(call => !call.input.start_cursor))
+  assert.equal(ingested.length, 0)
+  lostLeases.clear()
+  expireDuring = 'account-page'
+  await reconcile.reconcileSuggestions()
+  assert.deepEqual(accountPages.sort(), [...people].sort(), 'only the initial account page per owner was requested')
+})
+
+test('Gmail scoring does not start if ownership is lost while clearing a reconnect flag', async () => {
+  expireDuring = 'clear'
+  await reconcile.reconcileSuggestions()
+  assert.equal(cleared.length, people.length)
+  assert.equal(ingested.length, 0)
+  assert.ok(stamps.every(value => value.reconciledAt === null))
 })

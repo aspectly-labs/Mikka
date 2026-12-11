@@ -1,38 +1,75 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
 
-// The count on 收件箱 reads `count=1` on every page: it must write and wake nothing, and count what the list shows.
 const effects: string[] = []
-const items = [{ id: 'a', source: 'gmail' }, { id: 'b', source: 'gmail' }, { id: 'c', source: 'github' }]
+const listed: string[] = []
+let authenticated = true
+const items = [
+  { id: 'a', source: 'gmail' }, { id: 'b', source: 'gmail' },
+  { id: 'c', source: 'github' }, { id: 'd', source: 'github' },
+]
 const lib = (path: string) => new URL(`../../../lib/${path}`, import.meta.url).href
-mock.module(lib('api-auth.ts'), { namedExports: { auth: { api: { getSession: async () => ({ user: { id: 'owner' } }) } }, getApiSession: async () => ({ user: { id: 'owner' } }) } })
+mock.module(lib('api-auth.ts'), { namedExports: {
+  getApiSession: async () => authenticated ? { user: { id: 'owner' } } : null,
+} })
 mock.module(lib('background.ts'), { namedExports: { afterJob: (name: string) => { effects.push(name) } } })
-mock.module(lib('db/index.ts'), { namedExports: { pool: { query: async () => ({ rows: [{ suggestionId: 'b', status: 'running', runId: null, subagentId: null }] }) } } })
-mock.module(lib('suggestions/action-title.ts'), { namedExports: { ACTION_LOCALES: ['en', 'zh-CN'] } })
+mock.module(lib('db/index.ts'), { namedExports: { pool: { query: async (sql: string, [owner, ids]: [string, string[]]) => {
+  assert.match(sql, /^SELECT /)
+  assert.equal(owner, 'owner')
+  assert.deepEqual(ids, items.map(item => item.id))
+  return { rows: [
+    { suggestionId: 'b', status: 'running', runId: 'run', subagentId: null },
+    { suggestionId: 'd', status: 'finished', runId: null, subagentId: null },
+  ] }
+} } } })
 mock.module(lib('suggestions/action-title-server.ts'), { namedExports: { rememberLocale: async () => { effects.push('rememberLocale') } } })
 mock.module(lib('suggestions/sources.ts'), { namedExports: { ensureComposioTriggers: async () => { effects.push('ensureComposioTriggers') } } })
-mock.module(lib('coordinator/wake.ts'), { namedExports: { wakeCoordinator: async () => { effects.push('wakeCoordinator') } } })
 mock.module(lib('suggestions/store.ts'), { namedExports: {
-  listSuggestions: async () => items,
+  listSuggestions: async (userId: string) => { listed.push(userId); return items },
   recordTimeZone: async () => { effects.push('recordTimeZone') },
   todaysBriefing: async () => { effects.push('todaysBriefing') },
 } })
 mock.module(lib('suggestions/time-zone.ts'), { namedExports: { manualTimeZone: async () => null } })
 let GET: typeof import('./route')['GET']
 before(async () => { ({ GET } = await import('./route')) })
-beforeEach(() => { effects.length = 0 })
+beforeEach(() => { effects.length = 0; listed.length = 0; authenticated = true })
 
-test('count=1 counts the cards the list shows and has no side effect', async () => {
-  const response = await GET(new Request('https://mikka.example/api/suggestions?count=1&tz=Asia%2FShanghai&locale=en'))
-  assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { count: 2 })
+const base = 'https://mikka.example/api/suggestions'
+const url = base + '?tz=Asia%2FShanghai&locale=en'
+
+test('full GET, prefetch, repeated reads and count expose only the existing cards, without scheduling or writing', async () => {
+  for (const [target, headers] of [
+    [base, {}], [url, { purpose: 'prefetch' }], [url, { 'sec-purpose': 'prefetch;prerender' }],
+    [base, {}], [url, { 'sec-fetch-site': 'cross-site' }], [url, { origin: 'https://other.example' }],
+  ] as [string, HeadersInit][]) {
+    const response = await GET(new Request(target, { headers }))
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    const body = await response.json()
+    assert.deepEqual(body.groups.map((group: { source: string; items: { id: string }[] }) =>
+      [group.source, group.items.map(item => item.id)]), [['gmail', ['a']], ['github', ['c']]])
+    assert.deepEqual(body.inProgress.map((item: { id: string; state: string }) => [item.id, item.state]), [['b', 'running']])
+    assert.deepEqual(effects, [])
+  }
+  const count = await GET(new Request(url + '&count=1'))
+  assert.equal(count.status, 200)
+  assert.deepEqual(await count.json(), { count: 2 })
   assert.deepEqual(effects, [])
+  assert.deepEqual(listed, Array(7).fill('owner'))
 })
 
-test('the list read keeps its briefing write and its saves, and shows the same cards the count counted', async () => {
-  const response = await GET(new Request('https://mikka.example/api/suggestions?tz=Asia%2FShanghai&locale=en'))
-  const body = await response.json() as { groups: { items: { id: string }[] }[] }
-  assert.equal(body.groups.flatMap(group => group.items).length, 2)
-  assert.ok(effects.includes('todaysBriefing'))
-  assert.ok(effects.includes('after:composio-triggers'))
+test('legacy interactive clients can still report their own context, but cannot trigger a briefing or repair', async () => {
+  for (const headers of [{}, { 'sec-fetch-site': 'same-origin' }] as HeadersInit[]) {
+    effects.length = 0
+    const response = await GET(new Request(url, { headers }))
+    assert.equal(response.status, 200)
+    assert.deepEqual(effects, ['after:record-time-zone', 'after:remember-locale'])
+  }
+})
+
+test('a signed-out list or count request performs no read or maintenance', async () => {
+  authenticated = false
+  for (const suffix of ['', '&count=1']) assert.equal((await GET(new Request(url + suffix))).status, 401)
+  assert.deepEqual(listed, [])
+  assert.deepEqual(effects, [])
 })

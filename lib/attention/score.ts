@@ -12,10 +12,13 @@ export const UNCLEAR_REJUDGMENTS = 2
 export type Score = AttentionScore
 
 /** The Decisions API call for one notification, billed to the person's execution workspace. */
-const decisionsJudge: AttentionJudge = async (notification, state, questions) => {
+const decisionsJudge = (beforeRequest?: () => Promise<void>): AttentionJudge => async (notification, state, questions) => {
   const { hostedBillingScope } = await import('@/lib/abuse/context')
   const { executionWorkspace } = await import('@/lib/execution-settings')
-  const answers = await hostedBillingScope.run({ workspaceId: await executionWorkspace(notification.userId, null), ownerId: notification.userId }, () => decide('attention', decisionInput(state), questions))
+  const answers = await hostedBillingScope.run({ workspaceId: await executionWorkspace(notification.userId, null), ownerId: notification.userId }, async () => {
+    if (beforeRequest) await beforeRequest()
+    return decide('attention', decisionInput(state), questions)
+  })
   // A valid Decisions envelope may omit or refuse the required attention level.
   if (answers && !answers.has('level')) observeDecisionFailure('attention', 'invalid_response')
   return answers
@@ -29,5 +32,14 @@ const decisionsJudge: AttentionJudge = async (notification, state, questions) =>
  */
 export async function scoreNotification(notification: ExternalNotification, matters: readonly MatterContext[], same: MatterContext | null, now = new Date()): Promise<Score | null> {
   'use step'
-  return judgeAttention(notification, matters, same, now, decisionsJudge, current => fullSource(current, runComposioAction), UNCLEAR_REJUDGMENTS)
+  return scoreWithAdmission(notification, matters, same, now)
+}
+
+/** Scheduled ingestion can fence each outgoing decision and supplemental source read.
+ * Keep the ordinary workflow step's arguments serializable; the local guard is never a step argument. */
+export function scoreWithAdmission(notification: ExternalNotification, matters: readonly MatterContext[], same: MatterContext | null, now: Date, beforeRequest?: () => Promise<void>): Promise<Score | null> {
+  return judgeAttention(notification, matters, same, now, decisionsJudge(beforeRequest), current => fullSource(current, async (...args) => {
+    if (beforeRequest) await beforeRequest()
+    return runComposioAction(...args)
+  }), UNCLEAR_REJUDGMENTS)
 }
