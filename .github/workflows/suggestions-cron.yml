@@ -13,19 +13,6 @@ on:
       - 'scripts/release/cloudflare-promoted-web.mjs'
       - 'scripts/release/cloudflare-promoted-web.test.mjs'
       - '.github/workflows/suggestions-cron.yml'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'cloudflare/suggestions-cron/**'
-      - 'packages/protocol/package.json'
-      - 'packages/protocol/src/cron-schedule.mjs'
-      - 'scripts/suggestions-cron/**'
-      - 'scripts/device-gateway/deploy.mjs'
-      - 'scripts/release/ci-gate.mjs'
-      - 'scripts/device-gateway/select-release.mjs'
-      - 'scripts/release/cloudflare-promoted-web.mjs'
-      - 'scripts/release/cloudflare-promoted-web.test.mjs'
-      - '.github/workflows/suggestions-cron.yml'
   workflow_dispatch:
 permissions:
   contents: read
