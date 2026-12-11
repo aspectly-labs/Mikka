@@ -55,6 +55,7 @@ export const RULE_ALLOWLISTS = Object.freeze({
     '**/testing/**',
     'cloudflare/api/start.mjs',
     'services/credential-broker/server.mjs',
+    'services/credential-broker/src/env.ts',
     'playwright*.config.*',
     'next.config.*',
     'drizzle.config.*',

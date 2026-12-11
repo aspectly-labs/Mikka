@@ -1,16 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { verifyAppOidc } from '../../../lib/credentials/oidc'
+import { verifyAppOidc } from './app-oidc'
 import { assumeVercelRole, awsKms, open } from '../../../lib/credentials/kms'
 import { z } from 'zod'
 import { credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
-import { readEnv } from '../../../lib/env/server'
+import { readBrokerEnv } from './env'
 
 /** Protected Preview-only identity acceptance. Never returns JWTs or STS keys. */
 export default async function handler(request: IncomingMessage, response: ServerResponse) {
   let result: Response
   try {
-    if (readEnv('VERCEL_ENV') !== 'preview' || request.method !== 'POST') throw new CredentialError('credential_denied', 404)
+    if (readBrokerEnv('VERCEL_ENV') !== 'preview' || request.method !== 'POST') throw new CredentialError('credential_denied', 404)
     const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]
     if (!token) throw new CredentialError('credential_denied', 403)
     await verifyAppOidc(token)

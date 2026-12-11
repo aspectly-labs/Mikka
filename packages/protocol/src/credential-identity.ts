@@ -1,7 +1,8 @@
-import { boundedJson } from '../../cloudflare/bounded-json.mjs'
-import { runtimeEnv, type EnvMap } from '../env/runtime.mjs'
+import { boundedJson } from './bounded-json.mjs'
 
-export function credentialRuntimeEnvironment(env: EnvMap = runtimeEnv()) {
+export type EnvMap = Readonly<Record<string, string | undefined>>
+
+export function credentialRuntimeEnvironment(env: EnvMap) {
   if (env.CREDENTIAL_RUNTIME === undefined) return null
   const environment = env.CREDENTIAL_ENVIRONMENT
   if (env.CREDENTIAL_RUNTIME !== 'cloudflare' || typeof environment !== 'string' || !environment) {
@@ -11,8 +12,8 @@ export function credentialRuntimeEnvironment(env: EnvMap = runtimeEnv()) {
 }
 
 /** The container's outbound intercept fixes the signer entrypoint and workload. */
-export async function cloudflareCredentialToken() {
-  if (!credentialRuntimeEnvironment()) throw new Error('CREDENTIAL_RUNTIME_INVALID')
+export async function cloudflareCredentialToken(env: EnvMap) {
+  if (!credentialRuntimeEnvironment(env)) throw new Error('CREDENTIAL_RUNTIME_INVALID')
   const response = await fetch('https://identity.internal/token', {
     method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
   })
@@ -21,8 +22,8 @@ export async function cloudflareCredentialToken() {
     throw new Error('CREDENTIAL_IDENTITY_UNAVAILABLE')
   }
   const data = await boundedJson(response, 16_384)
-  if (!data || typeof data.token !== 'string' || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(data.token)) {
+  if (!data || typeof data !== 'object' || typeof (data as { token?: unknown }).token !== 'string' || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test((data as { token: string }).token)) {
     throw new Error('CREDENTIAL_IDENTITY_INVALID')
   }
-  return data.token
+  return (data as { token: string }).token
 }
