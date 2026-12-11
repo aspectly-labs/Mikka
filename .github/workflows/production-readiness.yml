@@ -31,6 +31,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - run: node --test scripts/acceptance/production-readiness.test.mjs
   readiness:
     needs: guards
@@ -48,6 +49,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Pin the public Web release and report actual worker publication
         id: attest
         run: node scripts/acceptance/production-readiness.mjs --attest

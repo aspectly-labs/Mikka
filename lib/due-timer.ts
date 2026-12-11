@@ -1,5 +1,6 @@
 import { afterDatabaseCommit } from './db/commit-effects'
-import { configuredDeploymentId, releaseBuiltAfter } from './deployment-id.mjs'
+import { releaseBuiltAfter } from '@mikka/protocol/deployment-id'
+import { configuredDeploymentId } from './deployment-id.mjs'
 import { wakeTokens, wakeTransport, workflowWakesEnabled } from './workflow-wake'
 import { readEnv } from '@/lib/env/server'
 

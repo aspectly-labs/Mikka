@@ -19,6 +19,7 @@
     "./task-secrets": "./src/task-secrets.ts",
     "./task-env": "./src/task-env.ts",
     "./credential-globs": "./src/credential-globs.ts",
+    "./deployment-id": "./src/deployment-id.mjs",
     "./host-constants": "./src/host-constants.mjs",
     "./hosted-call-id": "./src/hosted-call-id.mjs",
     "./model-gateway-generation-id": "./src/model-gateway-generation-id.mjs",

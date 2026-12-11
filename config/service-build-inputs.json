@@ -253,7 +253,7 @@
         "packages/eve-cloudflare-world/**",
         "scripts/build-cloudflare-world.mjs",
         "packages/protocol/src/node-session-control-delivery.mjs",
-        "lib/deployment-id.mjs"
+        "packages/protocol/src/deployment-id.mjs"
       ],
       "entrypoints": [
         "packages/eve-cloudflare-world/src/**",

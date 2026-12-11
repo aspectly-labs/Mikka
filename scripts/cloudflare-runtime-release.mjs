@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { childEnvironment } from './cloudflare-ci.mjs'
 import { command, releaseId, validateArtifacts } from './cloudflare-native-oci.mjs'
 import { actionsMikkaRepository, hasGitHubOrigin, officialMikkaRepository } from './cloudflare-source.mjs'
-import { isValidDeploymentId } from '../lib/deployment-id.mjs'
+import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const sha = /^[a-f0-9]{40}$/

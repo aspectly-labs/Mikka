@@ -409,14 +409,6 @@
       "file": "cloudflare/web/prepare.mjs",
       "importer": "cloudflare/web",
       "target": "<root>",
-      "spec": "../../lib/deployment-id.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "cloudflare/web/prepare.mjs",
-      "importer": "cloudflare/web",
-      "target": "<root>",
       "spec": "../../lib/renderer-actions.mjs",
       "access": "relative",
       "count": 1
@@ -434,14 +426,6 @@
       "importer": "cloudflare/web",
       "target": "<root>",
       "spec": "../../apps/api/runtime/http-policy.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "packages/eve-cloudflare-world/src/queue-transport.mjs",
-      "importer": "packages/eve-cloudflare-world",
-      "target": "<root>",
-      "spec": "../../../lib/deployment-id.mjs",
       "access": "relative",
       "count": 1
     },

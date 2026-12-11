@@ -65,6 +65,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Check out the source-bound official UI and install dependencies
         env:
           HOSTED_UI_READ_KEY: ${{ secrets.HOSTED_UI_READ_KEY }}
