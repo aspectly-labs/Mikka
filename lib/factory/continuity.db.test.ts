@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import type { UIMessageChunk } from 'ai'
 import { Pool, type PoolClient } from 'pg'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { threadPromptView } from '../thread-prompt'
@@ -270,11 +271,19 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     dispatch: async () => { dispatches++; throw new FactoryError('factoryCheckHarnessUnavailable') },
     wake: async () => { wakes++ },
   }
-  await t.test('online heartbeats do not count as progress; a stall emits one durable blocker', async () => {
+  async function oldActiveAttempt() {
     const task = await fixture()
     await pool.query(`UPDATE factory_tasks SET status='running',"updatedAt"='2000-01-01' WHERE id=$1`, [task.id])
     await pool.query(`UPDATE factory_attempts SET status='running',"createdAt"='2000-01-01',"finishedAt"=NULL WHERE id=$1`, [task.attemptId])
     await pool.query(`UPDATE agent_runs SET status='running',"updatedAt"=now(),"leaseExpiresAt"=now()+interval '1 hour' WHERE id=$1`, [task.runId])
+    return task
+  }
+  await t.test('online heartbeats and tool inputs do not count as progress; a stall emits one durable blocker', async () => {
+    const task = await oldActiveAttempt()
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES($1,$2,1,$3),($4,$2,2,$5)', [
+      randomUUID(), task.runId, { type: 'data-run-state', data: { state: 'running' }, transient: true },
+      randomUUID(), { type: 'tool-input-available', toolCallId: 'in-flight', toolName: 'bash', input: { command: 'pwd' } },
+    ])
     const first = await sweepFactoryWatchdog(pool, dependencies)
     assert.equal(first.failed, 0)
     assert.ok(first.blocked >= 1)
@@ -286,6 +295,35 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     assert.equal(wakes, 1)
     assert.equal(dispatches, 0)
   })
+  await t.test('persisted native tool results keep the current attempt alive without extending its stall window', async group => {
+    // Persist the native wire shapes. The translators that emit them are exercised in
+    // the daemon package's claude-chunks and codex-item-chunks contract tests.
+    const output = { type: 'tool-output-available', toolCallId: 'completed',
+      output: { exitCode: 0, output: '/fixture' } } satisfies UIMessageChunk
+    const error = { type: 'tool-output-error', toolCallId: 'completed', errorText: 'fixture tool failed' } satisfies UIMessageChunk
+    for (const [name, chunk] of [['native success', output], ['native error', error], ['historical result', { type: 'tool_output' }]] as const) {
+      await group.test(name, async () => {
+        const task = await oldActiveAttempt()
+        const at = new Date()
+        // A later heartbeat must neither become the recorded progress time nor postpone the original deadline.
+        await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,1,$3,$4),($5,$2,2,$6,$7)', [
+          randomUUID(), task.runId, chunk, at, randomUUID(), { type: 'data-run-state', data: { state: 'running' }, transient: true },
+          new Date(at.getTime() + 60_000),
+        ])
+        const sweepAt = (offset: number) => sweepFactoryWatchdog(pool, dependencies, new Date(at.getTime() + offset),
+          undefined, { userId: owner, runId: task.runId })
+        assert.equal((await sweepAt(44 * 60_000)).failed, 0)
+        const receipt = (await pool.query(`SELECT result FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_watchdog'`, [task.id])).rows[0]
+        assert.equal(receipt?.result.action, 'wait')
+        assert.equal(receipt.result.progressAt, at.toISOString())
+        assert.equal((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [task.runId])).rows[0].stopRequestedAt, null)
+        // The sweep checks again five minutes after its observation. It must still stop a now-quiet active run.
+        assert.equal((await sweepAt(49 * 60_000)).blocked, 1)
+        assert.ok((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [task.runId])).rows[0].stopRequestedAt)
+      })
+    }
+  })
+
   await t.test('an older uncertain receipt survives a full handoff window and blocks lease recovery', async t => {
     const task = await fixture()
     const pending = await advance(task, await followup(task, 'Continue the same work'))

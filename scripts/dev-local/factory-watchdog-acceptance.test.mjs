@@ -8,6 +8,8 @@ const baseline = { sourceEventId: 'epoch', runStatus: 'running', lastSeenAt: new
 
 test('online watchdog evidence requires a live heartbeat/lease and no new checkpoint or tool progress', () => {
   assertOnlineQuietSample(baseline, baseline, 'epoch', now)
+  const missing = { ...baseline, toolOutputAt: null }
+  assert.throws(() => assertOnlineQuietSample(missing, missing, 'epoch', now), /No persisted tool result/)
   for (const change of [
     { sourceEventId: 'old-epoch' }, { runStatus: 'waiting_input' }, { runStatus: 'paused' }, { runStatus: 'failed' },
     { lastSeenAt: new Date(now - 61_000) }, { leaseExpiresAt: new Date(now - 1) },
