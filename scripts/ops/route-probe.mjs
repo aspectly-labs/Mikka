@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { internalOnlyPath } from '../../cloudflare/api/ingress/internal-only.mjs'
+import { internalOnlyPath } from '@mikka/protocol/internal-api-routes'
 
 const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 const placeholder = '__mikka_route_probe__'
@@ -11,9 +11,9 @@ const placeholder = '__mikka_route_probe__'
  * An undeclared OPTIONS is answered by the API dispatcher with 204 + Allow.
  * Routes declaring OPTIONS use another undeclared method and require 405 +
  * Allow. Do not replace this with GET: several GET handlers start real work.
- * A route the public edge keeps internal (cloudflare/api/ingress/internal-only.mjs,
- * the same predicate the ingress worker uses) must answer 404 from the public
- * edge; any other status means it is publicly reachable and fails the probe.
+ * A route the public edge keeps internal must answer 404 from the public edge;
+ * any other status means it is publicly reachable and fails the probe. The
+ * exact internal-only predicate is owned by `@mikka/protocol/internal-api-routes`.
  * `publicEdge: false` probes the API dispatcher directly (no edge in front):
  * there an internal-only route must be registered like any other. */
 export function routeProbePlan(manifest, { publicEdge = true } = {}) {

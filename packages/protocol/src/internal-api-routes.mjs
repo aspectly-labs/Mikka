@@ -1,5 +1,5 @@
-import { subscriptionChatPath } from '@mikka/protocol/subscription-chat-route'
-import { releaseRoutePath } from '@mikka/protocol/route-path'
+import { subscriptionChatPath } from './subscription-chat-route.mjs'
+import { releaseRoutePath } from './route-path.mjs'
 
 /** API routes the public edge never forwards, whatever the method. They are
  * reached only over a service binding (subscription chat: LiteLLM's
