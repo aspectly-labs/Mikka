@@ -52,6 +52,17 @@ const f = createRequire(import.meta.url)('./f')
   ])
 })
 
+test('createRequire relative resolution follows only a proven local factory base', () => {
+  const found = importSpecifiers('apps/desktop/scripts/install.mjs', `
+const localFactory = createRequire(new URL('../package.json', import.meta.url))
+const local = localFactory('./package.json')
+const externalFactory = createRequire(require.resolve('electron/package.json'))
+const external = externalFactory('./package.json')
+`)
+  assert.equal(found.find(item => item.spec === './package.json' && item.baseFile !== null)?.baseFile, 'apps/desktop/package.json')
+  assert.equal(found.filter(item => item.spec === './package.json').at(-1)?.baseFile, null)
+})
+
 test('a createRequire alias cannot hide a cross-package require boundary violation', t => {
   const f = fixture(t)
   f.write('packages/consumer/src/index.ts', `

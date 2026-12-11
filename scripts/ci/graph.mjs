@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync, globSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import ts from 'typescript'
+import { importSpecifierScan } from '../import-specifiers.mjs'
 import { inventory, readTree, REQUIRED_SUITES } from '../run-db-tests.mjs'
 import { DELEGATED_SUBSCRIPTS, discoverLibUnitFiles } from './run-lib-units.mjs'
 import defaultTasks from './tasks.json' with { type: 'json' }
@@ -31,9 +32,9 @@ export function buildGraph(root = process.cwd(), tasks = defaultTasks) {
   const packages = files.filter(f => /^(apps|packages)\/[^/]+\/package.json$/.test(f)).map(file => ({
     ...JSON.parse(readFileSync(resolve(root, file))), root: posix.dirname(file),
   }))
-  function resolveImport(file, spec) {
+  function resolveImport(file, spec, { baseFile = file, recordUnresolved = true } = {}) {
     let base
-    if (spec.startsWith('.')) base = posix.normalize(posix.join(posix.dirname(file), spec))
+    if (spec.startsWith('.')) base = posix.normalize(posix.join(posix.dirname(baseFile), spec))
     else if (spec.startsWith('@/')) base = spec.slice(2)
     else {
       const pkg = packages.find(p => spec === p.name || spec.startsWith(`${p.name}/`))
@@ -50,7 +51,7 @@ export function buildGraph(root = process.cwd(), tasks = defaultTasks) {
     const bases = [base, base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx')]
     for (const path of bases.flatMap(b => [b, ...['.ts', '.tsx', '.mjs', '.js', '.json', '/index.ts', '/index.tsx', '/index.js'].map(ext => b + ext)])) if (present.has(path)) return [path]
     // Missing optional/platform/generated imports are recorded, never evaluated.
-    unresolved.push({ file, spec })
+    if (recordUnresolved) unresolved.push({ file, spec })
     return []
   }
   for (const file of files.filter(f => code.test(f) && present.has(f))) {
@@ -59,18 +60,15 @@ export function buildGraph(root = process.cwd(), tasks = defaultTasks) {
     const source = readFileSync(resolve(root, file), 'utf8')
     const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
     if (ast.parseDiagnostics.length) unresolved.push({ file, spec: '<parse error>' })
+    const scan = importSpecifierScan(file, source)
+    for (const specifier of scan.specifiers) {
+      if (outsideInventory && specifier.spec === 'pg' && !specifier.typeOnly) throw Error(`DB test outside inventory roots: ${file}`)
+      if (specifier.kind === 'require' && specifier.spec.startsWith('.') && specifier.baseFile === null) continue
+      const baseFile = specifier.kind === 'require' && specifier.baseFile ? specifier.baseFile : file
+      for (const target of resolveImport(file, specifier.spec, { baseFile })) edge(sourceId(file), sourceId(target))
+    }
+    scan.computed.forEach(() => unresolved.push({ file, spec: '<computed import>' }))
     function visit(node) {
-      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-        if (outsideInventory && node.moduleSpecifier.text === 'pg' && !node.importClause?.isTypeOnly) throw Error(`DB test outside inventory roots: ${file}`)
-        for (const target of resolveImport(file, node.moduleSpecifier.text)) edge(sourceId(file), sourceId(target))
-      }
-      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText(ast) === 'require')) {
-        if (node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-          if (outsideInventory && node.arguments[0].text === 'pg') throw Error(`DB test outside inventory roots: ${file}`)
-          for (const target of resolveImport(file, node.arguments[0].text)) edge(sourceId(file), sourceId(target))
-        }
-        else unresolved.push({ file, spec: '<computed import>' })
-      }
       // Source-contract and filesystem tests often name their input instead of importing it.
       if (ts.isStringLiteralLike(node)) {
         const value = node.text.replace(/^\.\//, '')

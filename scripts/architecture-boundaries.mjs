@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import { importSpecifiers } from './import-specifiers.mjs'
 
 export const ARCHITECTURE_BASELINE_PATH = 'scripts/architecture-boundary-baseline.json'
 export const architectureBoundaryMessage = 'Cross-package source must flow through the owning package manifest exports and declared dependencies. Do not bypass a package public interface with relative paths or aliases; extract a shared contract or use the exported API instead.'
@@ -23,8 +23,6 @@ function ownershipZone(root, targetPath = null, deploymentEntrypoints = new Set(
   if (/^(?:cloudflare|services)\//.test(root)) return 'deployment-unit'
   return 'application-core'
 }
-
-const scriptKind = file => file.endsWith('.tsx') ? ts.ScriptKind.TSX : file.endsWith('.jsx') ? ts.ScriptKind.JSX : file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS
 
 export function gitFiles(root = process.cwd(), patterns = []) {
   return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...patterns], {
@@ -142,43 +140,7 @@ function deploymentEntrypointPaths(root, packages) {
   return paths
 }
 
-export function importSpecifiers(file, source) {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind(file))
-  const found = []
-  const requireAliases = new Set(['require'])
-  const createRequireExpression = expression => {
-    const text = expression.getText(tree)
-    return text === 'createRequire' || text.endsWith('.createRequire')
-  }
-  const add = (node, spec, kind, typeOnly = false) => found.push({
-    spec, kind, typeOnly,
-    line: source.slice(0, node.getStart(tree)).split('\n').length,
-    column: node.getStart(tree) - source.lastIndexOf('\n', node.getStart(tree)),
-  })
-  function collectRequireAliases(node) {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
-        && ts.isCallExpression(node.initializer) && createRequireExpression(node.initializer.expression)) {
-      requireAliases.add(node.name.text)
-    }
-    ts.forEachChild(node, collectRequireAliases)
-  }
-  function visit(node) {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-      add(node.moduleSpecifier, node.moduleSpecifier.text, ts.isImportDeclaration(node) ? 'import' : 'export', ts.isImportDeclaration(node) ? !!node.importClause?.isTypeOnly : !!node.isTypeOnly)
-    }
-    if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], node.arguments[0].text, 'dynamic-import', false)
-      if ((ts.isIdentifier(node.expression) && requireAliases.has(node.expression.text))
-          || (ts.isCallExpression(node.expression) && createRequireExpression(node.expression.expression))) {
-        add(node.arguments[0], node.arguments[0].text, 'require', false)
-      }
-    }
-    ts.forEachChild(node, visit)
-  }
-  collectRequireAliases(tree)
-  visit(tree)
-  return found
-}
+export { importSpecifiers }
 
 function exportTarget(value, typeOnly = false) {
   if (typeof value === 'string') return value
@@ -315,7 +277,8 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
       let resolvedPath = null
       let exported = null
       if (item.spec.startsWith('.')) {
-        resolvedPath = posix.normalize(posix.join(posix.dirname(file), item.spec))
+        if (item.kind === 'require' && item.baseFile === null) continue
+        resolvedPath = posix.normalize(posix.join(posix.dirname(item.baseFile ?? file), item.spec))
         targetPackage = ownerFor(resolvedPath, packages)
         access = 'relative'
       } else if (item.spec.startsWith('@/')) {
