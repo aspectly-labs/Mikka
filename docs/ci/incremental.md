@@ -19,8 +19,12 @@ per runner. Commands retain Actions `bash -e -o pipefail` behavior and set
 machine parsing in real process-tree regressions. DB suites remain exclusively with `scripts/run-db-tests.mjs`.
 
 TypeScript's parser follows imports/exports, literal dynamic imports and requires,
+including direct `createRequire(...)` factories and aliases initialized from them,
 relative imports, root `@/`, Mobile's own `@/`, `@ui-slot/` and workspace package
-imports. Workspace package imports conservatively depend on the package sources.
+imports. A require factory rooted at `import.meta.url` or a literal local `new URL(..., import.meta.url)`
+resolves relative specifiers from that proven base; a factory whose base is external or unknown
+(for example one rooted in a dependency's `package.json`) is not treated as proof of a missing
+in-repo file. Workspace package imports conservatively depend on the package sources.
 Literal filesystem/source-contract paths and command globs add test edges.
 DB `REQUIRED_SUITES` markers add explicit source-to-suite edges independently of
 imports, so deleting a test cannot remove its enrollment requirement.
