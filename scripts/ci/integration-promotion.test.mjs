@@ -113,6 +113,7 @@ test('promotion workflow parses cleanly as YAML with four isolated jobs and stri
     /packages\/protocol\/src\/renderer-actions\.mjs/,
     /packages\/protocol\/src\/release-artifact-hygiene\.mjs/,
     /packages\/protocol\/src\/route-path\.mjs/,
+    /packages\/protocol\/src\/engineering-sandbox\.mjs/,
     /packages\/protocol\/src\/subscription-chat-route\.mjs/,
   ]) assert.match(stageProbe.with['sparse-checkout'], required)
   assert.match(linkProbe.run, /node \.trusted-probe\/scripts\/release\/zero-install-protocol\.mjs/)
@@ -128,6 +129,7 @@ test('promotion workflow parses cleanly as YAML with four isolated jobs and stri
     assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/renderer-actions\.mjs/)
     assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/release-artifact-hygiene\.mjs/)
     assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/route-path\.mjs/)
+    assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/engineering-sandbox\.mjs/)
     assert.match(checkout.with['sparse-checkout'], /packages\/protocol\/src\/subscription-chat-route\.mjs/)
     assert.match(link.run, /node scripts\/release\/zero-install-protocol\.mjs/)
   }
@@ -419,6 +421,7 @@ test('standalone planning probe starts with only the declared protocol runfiles'
       'packages/protocol/src/renderer-actions.mjs',
       'packages/protocol/src/release-artifact-hygiene.mjs',
       'packages/protocol/src/route-path.mjs',
+      'packages/protocol/src/engineering-sandbox.mjs',
       'packages/protocol/src/subscription-chat-route.mjs',
     ]) {
       const target = join(dir, file)

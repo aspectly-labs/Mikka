@@ -58,6 +58,7 @@ export function ensureZeroInstallProtocol(root) {
 async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') return import('@mikka/protocol/public-env-names')
   if (entry.package === '@mikka/protocol' && entry.export === './deployment-id') return import('@mikka/protocol/deployment-id')
+  if (entry.package === '@mikka/protocol' && entry.export === './engineering-sandbox') return import('@mikka/protocol/engineering-sandbox')
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') return import('@mikka/protocol/renderer-actions')
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') return import('@mikka/protocol/release-artifact-hygiene')
   if (entry.package === '@mikka/protocol' && entry.export === './route-path') return import('@mikka/protocol/route-path')
@@ -77,6 +78,14 @@ function validateZeroInstallSurface(entry, imported) {
     assert.equal(id, 'abcdef123456-123-2')
     assert.equal(imported.isValidDeploymentId(id), true)
     assert.equal(imported.releaseBuiltAfter('abcdef123456-124-1', id), true)
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './engineering-sandbox') {
+    assert.equal(imported.AUDIENCE, 'mikka-engineering-sandbox')
+    assert.equal(imported.REPOSITORY, 'alexj11324/Mikka')
+    assert.equal(typeof imported.githubRun, 'function')
+    assert.equal(imported.validJob({ workload: 'factory-handoff', sha: 'f'.repeat(40), issue: 1503 }), true)
+    assert.equal(imported.validJob({ workload: 'shell', sha: 'f'.repeat(40), issue: 1503 }), false)
     return
   }
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') {
