@@ -148,14 +148,6 @@
       "count": 1
     },
     {
-      "file": "lib/builtin-gateway/scheduler.ts",
-      "importer": "<root>",
-      "target": "cloudflare/suggestions-cron",
-      "spec": "../../cloudflare/suggestions-cron/src/schedule.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "lib/desktop-rpc/features.test.ts",
       "importer": "<root>",
       "target": "apps/desktop",
@@ -220,14 +212,6 @@
       "count": 1
     },
     {
-      "file": "scripts/dev-local/cron.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/suggestions-cron",
-      "spec": "../../cloudflare/suggestions-cron/src/schedule.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/e2b/publish-template-env.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
@@ -248,14 +232,6 @@
       "importer": "<root>",
       "target": "cloudflare/web",
       "spec": "../../cloudflare/web/prepare.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/suggestions-cron/deploy.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/suggestions-cron",
-      "spec": "../../cloudflare/suggestions-cron/src/schedule.mjs",
       "access": "relative",
       "count": 1
     },

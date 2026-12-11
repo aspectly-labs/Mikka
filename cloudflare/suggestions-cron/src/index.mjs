@@ -1,4 +1,4 @@
-import { runSchedule } from './schedule.mjs'
+import { runSchedule } from '@mikka/protocol/cron-schedule'
 
 export default {
   fetch: () => new Response(null, { status: 404 }),

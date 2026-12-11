@@ -4,7 +4,7 @@ Three schedules keep the 建议 page and each person's profile current (R-21, R-
 Hono/Nitro API. Community deployments can run the same schedule through the
 [built-in scheduler](self-hosting-realtime.md#scheduled-work).
 
-Wrangler configures one native Cloudflare Cron Trigger, `0,15,30,45 * * * *`, so the Worker wakes four times per hour. On each run it reads Cloudflare's `scheduledTime` and calls, in parallel (`src/index.mjs`):
+Wrangler configures one native Cloudflare Cron Trigger, `0,15,30,45 * * * *`, so the Worker wakes four times per hour. On each run it reads Cloudflare's `scheduledTime` and calls, in parallel, the endpoints selected by the shared `@mikka/protocol/cron-schedule` delivery contract (`src/index.mjs` composes that contract for Cloudflare):
 
 | When (UTC) | Endpoints |
 | --- | --- |
