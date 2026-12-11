@@ -1,4 +1,4 @@
-import { readRendererActions } from '../../lib/renderer-actions.mjs'
+import { readRendererActions } from '@mikka/protocol/renderer-actions'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'

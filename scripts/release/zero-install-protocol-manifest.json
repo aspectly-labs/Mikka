@@ -12,6 +12,12 @@
       "export": "./deployment-id",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./renderer-actions",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
     }
   ]
 }

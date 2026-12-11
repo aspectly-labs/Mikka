@@ -58,6 +58,7 @@ export function ensureZeroInstallProtocol(root) {
 async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') return import('@mikka/protocol/public-env-names')
   if (entry.package === '@mikka/protocol' && entry.export === './deployment-id') return import('@mikka/protocol/deployment-id')
+  if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') return import('@mikka/protocol/renderer-actions')
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
 }
 
@@ -73,6 +74,14 @@ function validateZeroInstallSurface(entry, imported) {
     assert.equal(id, 'abcdef123456-123-2')
     assert.equal(imported.isValidDeploymentId(id), true)
     assert.equal(imported.releaseBuiltAfter('abcdef123456-124-1', id), true)
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') {
+    for (const key of ['publishedActions', 'rendererActionContract', 'readRendererActions']) assert.equal(typeof imported[key], 'function')
+    const rendererBuild = 'a'.repeat(64)
+    const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions: ['issues.pollIssue'], modules: { issues: ['pollIssue'] } })
+    assert.deepEqual(contract.usedActions, ['issues.pollIssue'])
+    assert.deepEqual(contract.modules, { issues: ['pollIssue'] })
     return
   }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')

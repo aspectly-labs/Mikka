@@ -2484,7 +2484,7 @@
     "test": "lib/live/chat-preferences.db.test.ts",
     "suite": "test:live-db"
   },
-  "lib/renderer-actions.mjs": {
+  "packages/protocol/src/renderer-actions.mjs": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Read the published web action manifest for the selected deployment. When the legacy manifest returns HTTP 404, use the release action contract with the same deployment pin and validate its compiler inventory.",

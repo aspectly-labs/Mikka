@@ -415,7 +415,7 @@ export function verifyPairingInWorkspace({
     const contractScript = `
       import assert from 'node:assert/strict'
       import { readFile } from 'node:fs/promises'
-      import { rendererActionContract } from './lib/renderer-actions.mjs'
+      import { rendererActionContract } from '@mikka/protocol/renderer-actions'
       import { publishedReadActions } from './scripts/acceptance/read-action-transport.mjs'
       const manifest = JSON.parse(await readFile('apps/frontend/dist/web/renderer-manifest.json', 'utf8'))
       assert.notEqual(manifest.headless, true)

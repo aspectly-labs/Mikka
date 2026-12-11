@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { publishedActions, rendererActionName } from '../../lib/renderer-actions.mjs'
+import { publishedActions, rendererActionName } from '@mikka/protocol/renderer-actions'
 export { publishedActions }
 import { decode, DESKTOP_RPC_VERSION, encode } from '../../lib/desktop-rpc/wire.ts'
 

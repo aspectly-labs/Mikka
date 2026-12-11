@@ -22,6 +22,7 @@
     "lightningcss": "1.33.0",
     "typescript": "5.9.3",
     "vite": "8.3.6",
-    "@mikka/renderer-build": "workspace:*"
+    "@mikka/renderer-build": "workspace:*",
+    "@mikka/protocol": "workspace:*"
   }
 }
