@@ -28,6 +28,25 @@ export function legacyPublicName(name) {
 }
 
 /**
+ * A public setting from an explicitly supplied environment map: the new name
+ * when non-empty, otherwise its legacy NEXT_PUBLIC_* name when non-empty,
+ * otherwise `fallback`. This pure lookup is the shared compatibility policy;
+ * callers own how they read their runtime environment.
+ * @template {string | undefined} [F=undefined]
+ * @param {PublicEnvName} name
+ * @param {Readonly<Record<string, string | undefined>>} env
+ * @param {F} [fallback]
+ * @returns {string | F}
+ */
+export function publicEnvValue(name, env, fallback) {
+  const current = env[name]
+  if (current) return current
+  const legacy = legacyPublicName(name)
+  const previous = legacy === undefined ? undefined : env[legacy]
+  return previous ? previous : /** @type {F} */ (fallback)
+}
+
+/**
  * The same names with each one's legacy name added after it, for allowlists
  * that forward configuration to a child process or container.
  * @param {readonly string[]} names

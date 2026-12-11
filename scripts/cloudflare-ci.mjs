@@ -115,7 +115,7 @@ export async function runCi({ env = process.env, verify = false } = {}) {
   const definitions = [
     ['corepack', ['pnpm', 'install', '--frozen-lockfile']],
     ['corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile']],
-    ['node', ['--test', 'scripts/cloudflare-ci.test.mjs', 'scripts/cloudflare-native-oci.test.mjs', 'scripts/cloudflare-cloud-ci.test.mjs', 'scripts/cloudflare-runtime-release.test.mjs']],
+    ['node', ['--test', 'scripts/cloudflare-ci.test.mjs', 'scripts/cloudflare-native-oci.test.mjs', 'scripts/cloudflare-cloud-ci.test.mjs', 'scripts/cloudflare-runtime-release.test.mjs', 'scripts/release/zero-install-protocol.test.mjs']],
   ]
   const stages = []
   for (const [index, [bin, args]] of definitions.entries()) {

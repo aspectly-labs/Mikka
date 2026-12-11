@@ -326,7 +326,7 @@ jobs:
           node-version: 24
       - name: Verify egress collector contracts
         if: always()
-        run: node --test scripts/ops/egress-monitor.test.mjs scripts/ops/runtime-monitor-owner.test.mjs
+        run: node --test scripts/ops/egress-monitor.test.mjs scripts/ops/runtime-monitor-owner.test.mjs scripts/release/zero-install-protocol.test.mjs
       - name: Resolve the current runtime monitor owner
         id: runtime
         env:

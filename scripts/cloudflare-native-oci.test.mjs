@@ -9,7 +9,7 @@ import test from 'node:test'
 import { sourceContext } from './cloudflare-ci.mjs'
 import { privateMikkaRepository } from './cloudflare-source.mjs'
 import { buildEnvironment, digestFromRepoDigests, releaseDockerfile, releaseId, releaseSelection, validatePrepared, publicReceipt, verifyOverlayMain } from './cloudflare-native-oci.mjs'
-import { LEGACY_PUBLIC_ENV } from '../lib/public-env.mjs'
+import { LEGACY_PUBLIC_ENV } from './release/zero-install-protocol/public-env-names.mjs'
 
 const publicSha = 'a'.repeat(40)
 const privateSha = 'b'.repeat(40)
