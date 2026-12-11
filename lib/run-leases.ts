@@ -17,6 +17,7 @@ import type { RunCheckpoint } from '@mikka/protocol/device'
 import { db, pool } from '@/lib/db'
 import { agentRuns, agents, deviceRepos, devices, issues } from '@/lib/db/schema'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
+import { notifiesParentThreadOnEnd } from '@/lib/subagents/contract'
 import { runFinishedEvent, runRetriedEvent } from '@/lib/coordinator-events'
 import { wakeCoordinator } from '@/lib/coordinator/wake'
 import { revokeRunTokens } from '@/lib/mcp/worker'
@@ -490,8 +491,8 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
     // The terminal row changed even when its durable completion event already exists.
     await runListChanged(tx, ended.id)
     await runChanged(tx, ended.id)
-    if (ended.threadRelation === 'side' && ended.parentRunId) {
-      await threadChanged(tx, ended.parentRunId)
+    if (notifiesParentThreadOnEnd(ended.threadRelation, ended.parentRunId)) {
+      await threadChanged(tx, ended.parentRunId!)
     }
     return ended
   })
