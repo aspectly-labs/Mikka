@@ -234,6 +234,7 @@ test('the main push workflows watch every protocol release input', () => {
     assert.ok(covered, `${path} must trigger the suggestions cron workflow`)
   }
   assert.ok(/^  pull_request:$/m.test(cronWorkflow), 'minute Worker release inputs must be tested before merge')
+  assert.ok(cronWorkflow.includes('types: [opened, synchronize, reopened, ready_for_review]'), 'draft Ready transitions must rerun the minute Worker gate')
   assert.ok(cronWorkflow.includes('scripts/device-gateway/deploy.test.mjs'), 'the shared edge release selector tests must run in the minute Worker gate')
 })
 
