@@ -4,11 +4,12 @@ import { readFile } from 'node:fs/promises'
 import test, { mock } from 'node:test'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
-import { CredentialStore, hashNonce, type BrowserTarget } from '../credentials/store'
+import { CredentialStore } from '../credentials/store'
+import { hashNonce, type BrowserTarget } from '@mikka/credential-security/access'
 import { CredentialError, type EncryptionContext } from '@mikka/protocol/credential-contracts'
 import { credentialFailure } from '@mikka/protocol/credential-http'
 import { sealSession, type Kms } from '@mikka/credential-security/kms'
-import type { Cdp, BrowserGuard } from '../credentials/browser'
+import type { Cdp, BrowserGuard } from '@mikka/credential-security/browser'
 import type { LiveScope } from '../live/scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 
@@ -95,7 +96,7 @@ test('credential broker publishes only the committed session-resume event and ca
     return brokerReply(payload.lease)
   })
   try {
-    const { fillCredential } = await import('../credentials/broker')
+    const { fillCredential } = await import('@mikka/credential-security/fill')
     const { executeCredentialLease } = await import('../credentials/runtime')
     await pool.query(`
       CREATE TABLE "user"(id text PRIMARY KEY);

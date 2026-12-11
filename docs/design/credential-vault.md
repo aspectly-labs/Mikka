@@ -14,7 +14,7 @@ Infisical 密码存储、总钥匙、表结构和验收命令属于当时方案�
 [AWS KMS 配置](../operations/aws-kms-credential-setup.md)。
 
 `lib/credentials/store.ts` 将密文与 wrapped DEK 存在数据库，
-`@mikka/credential-security/kms` 实现共享 AWS KMS/本地信封加密；应用与独立 broker 分别注入自己的环境并保留各自角色权限。
+`@mikka/credential-security/kms` 实现共享 AWS KMS/本地信封加密；`@mikka/credential-security/fill` 拥有共享 guarded broker fill 事务，应用与独立 broker 分别注入自己的环境并保留各自角色权限。
 模型工具和 HTTP 响应不返回 credential ID。`guarded` 只表示受保护的填写完成，
 实际网站登录与完整浏览器集成仍需相应证据。下文「拿到 credential_id」、
 Infisical vault_ref 和默认已登录的描述不能作为当前 API 合同。

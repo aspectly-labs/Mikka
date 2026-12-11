@@ -146,7 +146,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/live/session-ticket.ts', file: 'lib/builtin-gateway/session-revocation.db.test.ts', script: 'test:live-db' },
   { marker: 'lib/cloud-computer/subagents.ts', file: 'lib/computer/event-writers.db.test.ts', script: 'test:live-db' },
   { marker: 'lib/computer/event-page.ts', file: 'lib/computer/event-session.db.test.ts', script: 'test:live-db' },
-  { marker: 'lib/credentials/broker.ts', file: 'lib/computer/event-broker.db.test.ts', script: 'test:live-db' },
+  { marker: 'packages/credential-security/src/fill.ts', file: 'lib/computer/event-broker.db.test.ts', script: 'test:live-db' },
   { marker: 'lib/captures/store.ts', file: 'lib/captures/store.db.test.ts', script: 'test:captures-db' },
   { marker: 'lib/captures/publication.ts', file: 'lib/captures/publication.db.test.ts', script: 'test:captures-db' },
   { marker: 'packages/daemon/src/agents/capture-video.mjs', file: 'lib/captures/video-evidence.db.test.ts', script: 'test:captures-db' },

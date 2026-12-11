@@ -115,7 +115,7 @@ dbTest('saved logins: account and last Bot only, usage per login, owner-scoped d
 
   // A lease taken before deletion, and any lease afterwards, can no longer fill.
   const { CredentialStore } = await import('../lib/credentials/store')
-  const { fillCredential } = await import('../lib/credentials/broker')
+  const { fillCredential } = await import('@mikka/credential-security/fill')
   const kms = { generate: async () => { throw new Error('unused') }, decrypt: async () => { throw new Error('must not decrypt a deleted login') } }
   const store = new CredentialStore(pool, kms)
   const caller = { userId: A, workspaceId, botId: botA, subagentId: subagentA }

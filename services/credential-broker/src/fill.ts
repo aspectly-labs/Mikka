@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Pool } from 'pg'
-import { fillCredential } from '../../../lib/credentials/broker'
+import { fillCredential } from '@mikka/credential-security/fill'
 import { verifyAppOidc } from './app-oidc'
 import { credentialBody, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { CredentialError } from '@mikka/protocol/credential-contracts'

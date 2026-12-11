@@ -1,5 +1,5 @@
 import { assertSameOrigin, CredentialError } from '@mikka/protocol/credential-contracts'
-import type { BrowserTarget } from './store'
+import type { BrowserTarget } from './access.ts'
 
 export interface BrowserGuard {
   begin(target: BrowserTarget): Promise<{ cdpUrl: string; targetId: string; guardToken: string }>
@@ -43,7 +43,9 @@ export class Cdp {
   private id = 0
   private sessionId?: string
   private pending = new Map<number, { resolve: (value: Record<string, any>) => void; reject: () => void; timer: ReturnType<typeof setTimeout> }>()
-  constructor(private socket: WebSocket) {
+  private socket: WebSocket
+  constructor(socket: WebSocket) {
+    this.socket = socket
     socket.addEventListener('message', event => {
       try {
         const message = JSON.parse(String(event.data)), task = this.pending.get(message.id)

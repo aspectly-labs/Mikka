@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 1243,
+  "count": 1241,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -276,7 +276,6 @@
     "export::lib/coordinator/tool-quote.ts::toolQuoteText",
     "export::lib/coordinator/user-attachments.ts::MAX_USER_IMAGE_BYTES",
     "export::lib/coordinator/user-attachments.ts::userImageInputSchema",
-    "export::lib/credentials/store.ts::nonce",
     "export::lib/db/token-schema.ts::mobileRefreshTokens",
     "export::lib/desktop-auth.ts::DESKTOP_AUTH_CHALLENGE_PATTERN",
     "export::lib/desktop-auth.ts::DESKTOP_AUTH_CODE_PATTERN",
@@ -976,7 +975,6 @@
     "type::lib/credentials/login-outcome.ts::CodeChannel",
     "type::lib/credentials/login-outcome.ts::LoginCopy",
     "type::lib/credentials/login-outcome.ts::OutcomeKey",
-    "type::lib/credentials/store.ts::ObservedCredentialInput",
     "type::lib/daemon-authorization.ts::DeviceClientInfo",
     "type::lib/db/audit-schema.ts::WorkspaceAuditEventRow",
     "type::lib/desktop-rpc/wire.ts::DesktopUser",

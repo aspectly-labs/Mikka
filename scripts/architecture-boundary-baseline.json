@@ -332,15 +332,6 @@
       "count": 1
     }
   ],
-  "forbiddenDependencyDirection": [
-    {
-      "file": "services/credential-broker/src/fill.ts",
-      "importer": "services/credential-broker",
-      "target": "<root>",
-      "spec": "../../../lib/credentials/broker",
-      "access": "relative",
-      "count": 1
-    }
-  ],
+  "forbiddenDependencyDirection": [],
   "cyclicPackageEdges": []
 }
