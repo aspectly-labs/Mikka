@@ -1084,6 +1084,10 @@ export const suggestionTriggerChecks = pgTable('suggestion_trigger_checks', {
   // Last suggestions-reconcile pass on this person; checkedAt tracks the real-time
   // trigger check instead, so the hourly sweep can walk each person on their own due.
   reconciledAt: timestamp('reconciledAt', { withTimezone: true }),
+  // The scheduler owns these two fields. A token plus future time means leased;
+  // a future time without a token is failure backoff. Neither is a successful reconciliation.
+  reconcileLeaseToken: uuid('reconcileLeaseToken'),
+  reconcileAfter: timestamp('reconcileAfter', { withTimezone: true }),
 })
 
 /**

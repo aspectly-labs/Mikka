@@ -80,7 +80,16 @@ test('authenticated Gmail backfill retains closed decision failures on the Cron 
   await pool.query('INSERT INTO suggestion_trigger_checks ("userId","checkedAt","reconciledAt") VALUES ($1,now(),NULL)', [userId])
   const path = '/api/cron/suggestions-reconcile'
   const app = createApiHandler([{ path, template: path, source: 'app/api/cron/suggestions-reconcile/route.ts', methods: ['GET'], load: async () => ({ GET }) }], beginRequestTrace)
+  let attempted = false
   async function expectFailure(...reasons: string[]) {
+    if (attempted) {
+      // Each case models a different hourly sweep, not an immediate second request.
+      // Verify the preceding failure really entered backoff before advancing this fixture's clock.
+      const retry = await pool.query(`UPDATE suggestion_trigger_checks SET "reconcileAfter"=clock_timestamp()-interval '1 second'
+        WHERE "userId"=$1 AND "reconcileLeaseToken" IS NULL AND "reconcileAfter">clock_timestamp() RETURNING "userId"`, [userId])
+      assert.equal(retry.rowCount, 1)
+    }
+    attempted = true
     memory.reset()
     const response = await app.fetch(new Request('http://127.0.0.1' + path, { headers: { authorization: 'Bearer synthetic-loopback-cron' } }))
     assert.equal(response.status, 502)

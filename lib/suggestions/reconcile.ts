@@ -2,13 +2,13 @@ import 'server-only'
 import { trace } from '@opentelemetry/api'
 import { and, eq, gte } from 'drizzle-orm'
 import { db, pool } from '@/lib/db'
-import { suggestions, suggestionTriggerChecks } from '@/lib/db/schema'
+import { suggestions } from '@/lib/db/schema'
 import { getComposio, runComposioAction } from '@/lib/composio'
 import { listComposioPages } from '@/lib/composio-pagination'
 import { redeliverFailedGitHubWebhooks, type RedeliveryResult } from './github-redelivery'
 import { gmailNotification, notionSearchNotification, type ExternalNotification } from './notification'
-import { enrollMissingComposioTriggers, ensureComposioTriggers } from './sources'
-import { dueReconcilePeople } from './reconcile-people'
+import { ensureComposioTriggers } from './sources'
+import { claimReconcilePerson, dueReconcilePeople, finishReconcilePerson, holdsReconcilePerson } from './reconcile-people'
 import { ingestNotifications } from './store'
 import { clearComposioNeedsReconnect, markComposioNeedsReconnect } from '@/lib/composio-account-store'
 import { decisionFailureScope, type DecisionBillingFailureCode, type ObservedDecisionFailure } from '@/lib/coordinator/decision-failure'
@@ -30,8 +30,7 @@ const NOTION_PAGE_LIMIT = 3
 const COMPOSIO_TOOLKITS = ['gmail', 'notion'] as const
 const PEOPLE_CONCURRENCY = 4
 /**
- * At most this many people are read per run, least recently checked first; the rest are next
- * run's. It bounds the sweep's read and its work, so one run never grows with the user count.
+ * At most this many owners enter a pass; each queue orders its eligible owners oldest first. It bounds selected owners and outbound work; candidate discovery can inspect more local metadata.
  */
 export const PEOPLE_PER_RUN = 100
 
@@ -136,7 +135,7 @@ async function ingestGmail(notifications: ExternalNotification[]): Promise<void>
 }
 
 /** Returns how many provider reads failed; the caller only stamps a clean pass as reconciled. */
-async function reconcilePerson(userId: string, toolkits: readonly string[], since: Date, result: ReconcileResult): Promise<number> {
+async function reconcilePerson(userId: string, toolkits: readonly string[], since: Date, result: ReconcileResult, stillHeld: () => Promise<boolean>): Promise<number> {
   let failedReads = 0
   let readThroughAccount: string | null = null
   const readThrough = (accountId: string) => { readThroughAccount = accountId }
@@ -145,9 +144,11 @@ async function reconcilePerson(userId: string, toolkits: readonly string[], sinc
     notion: () => recentNotion(userId, since, readThrough),
   }
   for (const toolkit of toolkits) {
+    if (!await stillHeld()) return failedReads + 1
     readThroughAccount = null
     try {
       const { notifications, partialError } = await readers[toolkit]()
+      if (!await stillHeld()) return failedReads + 1
       // It works again (or was reconnected in place): it no longer needs reconnection.
       if (readThroughAccount) await clearComposioNeedsReconnect(userId, readThroughAccount)
         .catch((error: unknown) => console.error('Could not clear a reconnect mark', error instanceof Error ? error.name : 'unknown'))
@@ -158,6 +159,7 @@ async function reconcilePerson(userId: string, toolkits: readonly string[], sinc
       if (partialError) throw partialError
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      if (!await stillHeld()) return failedReads + 1
       if (needsReconnect(message)) {
         // The provider's answer is not logged: it is about the person's credentials.
         result.reconnect[toolkit] = (result.reconnect[toolkit] ?? 0) + 1
@@ -197,25 +199,36 @@ export async function reconcileSuggestions({ now = new Date(), deadline = Infini
     if (Date.now() > deadline) { result.deferred = people.length - index; break }
     const batch = people.slice(index, index + PEOPLE_CONCURRENCY)
     let settled = 0
-    const passes = Promise.all(batch.map(async ({ userId, missing }) => {
+    const passes = Promise.all(batch.map(async owner => {
+      const { userId, missing } = owner
+      let token: string | null = null
+      let succeeded = false
       try {
-        // First discovery claims the owner's real check before touching its provider.
-        if (missing && !await enrollMissingComposioTriggers(userId)) return
+        token = await claimReconcilePerson(pool, owner, now, RECONCILE_DUE_MS)
+        if (!token) return
+        const heldToken = token
+        const stillHeld = () => holdsReconcilePerson(pool, userId, heldToken)
         const accounts = await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], toolkitSlugs: [...COMPOSIO_TOOLKITS], statuses: ['ACTIVE'], cursor }))
         const toolkits = [...new Set(accounts.filter(account => account.status === 'ACTIVE' && !account.isDisabled).map(account => account.toolkit.slug.toLowerCase()))]
           .filter(toolkit => (COMPOSIO_TOOLKITS as readonly string[]).includes(toolkit))
+        if (!await stillHeld()) return
         result.people++
         // A lost subscription is the likeliest reason deliveries stopped; re-create it (at most hourly).
         // It runs for everyone swept, so a person with nothing connected still advances their check.
-        if (!missing) await ensureComposioTriggers(userId).catch((error: unknown) => console.error('Composio trigger check failed', error instanceof Error ? error.name : 'unknown'))
-        const failedReads = toolkits.length ? await reconcilePerson(userId, toolkits, since, result) : 0
-        // A pass whose reads failed stays due whatever the other clock says — clearing the marker keeps it
-        // in the next sweep, so the retry lands before the window ages the missed edits out.
-        await db.update(suggestionTriggerChecks).set({ reconciledAt: failedReads ? null : now }).where(eq(suggestionTriggerChecks.userId, userId))
+        await ensureComposioTriggers(userId, { force: missing, leaseToken: token })
+        const failedReads = toolkits.length ? await reconcilePerson(userId, toolkits, since, result, stillHeld) : 0
+        succeeded = !failedReads
       } catch (error) {
         result.failed.composio = (result.failed.composio ?? 0) + 1
         console.error('Suggestions backfill could not list connected apps', error instanceof Error ? error.name : 'unknown')
-      } finally { settled++ }
+      } finally {
+        try {
+          if (token) await finishReconcilePerson(pool, userId, token, succeeded, now)
+        } catch (error) {
+          result.failed.composio = (result.failed.composio ?? 0) + 1
+          console.error('Could not finish suggestions reconcile claim', error instanceof Error ? error.name : 'unknown')
+        } finally { settled++ }
+      }
     }))
     // The deadline bounds the run, not only when the next batch starts: a pass stuck on a call
     // that never answers is left behind (and taken again next run) instead of holding the response.

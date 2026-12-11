@@ -1,11 +1,12 @@
 import 'server-only'
 import { causeFields } from '@mikka/protocol/coded-error'
-import { lt } from 'drizzle-orm'
+import { and, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import { db, pool } from '@/lib/db'
 import { suggestionTriggerChecks } from '@/lib/db/schema'
 import { getComposio, runComposioAction } from '@/lib/composio'
 import { listComposioPages } from '@/lib/composio-pagination'
 import { githubCandidateIds, githubNotification, gmailNotification, type ExternalNotification } from './notification'
+import { holdsReconcilePerson } from './reconcile-people'
 import { disabledSuggestionSources } from './source-settings'
 import { ingestNotifications, recordTimeZone, writeFirstBriefing } from './store'
 import { manualTimeZone } from './time-zone'
@@ -48,49 +49,53 @@ export async function githubWebhookNotifications(event: string, payload: Record<
  * again. Unless `force`, it runs at most once per TRIGGER_CHECK_INTERVAL_MS.
  * Returns the toolkits the person has connected.
  */
-export async function ensureComposioTriggers(userId: string, { force = false } = {}): Promise<string[]> {
-  return await checkComposioTriggers(userId, force ? 'force' : 'due') ?? []
-}
-
-/** Only a scheduler that wins the first-check insert handles newly discovered accounts.
- * A missed claim is not an empty account list: the caller leaves the owner to the winner. */
-export async function enrollMissingComposioTriggers(userId: string): Promise<boolean> {
-  return await checkComposioTriggers(userId, 'first') !== null
-}
-
-async function checkComposioTriggers(userId: string, mode: 'first' | 'due' | 'force'): Promise<string[] | null> {
+export async function ensureComposioTriggers(userId: string, { force = false, leaseToken }: { force?: boolean; leaseToken?: string } = {}): Promise<string[]> {
   const composio = getComposio()
-  if (!composio) return null
+  if (!composio) return []
   const now = new Date()
-  if (mode === 'first') {
-    const claimed = await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now })
-      .onConflictDoNothing({ target: suggestionTriggerChecks.userId }).returning({ userId: suggestionTriggerChecks.userId })
-    if (!claimed.length) return null
-  } else if (mode === 'due') {
-    // Claim before provider work; one owner can have several connected accounts.
-    const claimed = await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now })
-      .onConflictDoUpdate({ target: suggestionTriggerChecks.userId, set: { checkedAt: now }, setWhere: lt(suggestionTriggerChecks.checkedAt, new Date(now.getTime() - TRIGGER_CHECK_INTERVAL_MS)) })
+  const due = force ? undefined : lt(suggestionTriggerChecks.checkedAt, new Date(now.getTime() - TRIGGER_CHECK_INTERVAL_MS))
+  // A scheduled pass must still hold its own lease; a callback cannot start duplicate repair
+  // while that pass is active. A missing row is inserted only by the ordinary connection path.
+  const allowed = leaseToken
+    ? and(eq(suggestionTriggerChecks.reconcileLeaseToken, leaseToken), gt(suggestionTriggerChecks.reconcileAfter, sql`clock_timestamp()`))
+    : or(isNull(suggestionTriggerChecks.reconcileLeaseToken), lte(suggestionTriggerChecks.reconcileAfter, sql`clock_timestamp()`))
+  const owner = and(eq(suggestionTriggerChecks.userId, userId), allowed)
+  const claimed = leaseToken
+    ? await db.select({ userId: suggestionTriggerChecks.userId }).from(suggestionTriggerChecks).where(and(owner, due))
+    : await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now })
+      .onConflictDoUpdate({ target: suggestionTriggerChecks.userId, set: { checkedAt: now }, setWhere: and(allowed,due) })
       .returning({ userId: suggestionTriggerChecks.userId })
-    if (!claimed.length) return null
-  } else {
-    await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now }).onConflictDoUpdate({ target: suggestionTriggerChecks.userId, set: { checkedAt: now } })
+  // Connection bootstrap still needs to read the active sources for its first briefing:
+  // a scheduler-held repair lease is not evidence that the person has no Gmail account.
+  if (!claimed.length) return !leaseToken && force ? connectedComposioApps(userId) : []
+  // The cron already owns an exclusive lease. Its check time is a *success* clock:
+  // a failed/premature provider reply must not suppress the next trigger-repair attempt.
+  const stillHeld = () => leaseToken ? holdsReconcilePerson(pool, userId, leaseToken) : Promise.resolve(true)
+  const checked = async () => {
+    if (leaseToken) await db.update(suggestionTriggerChecks).set({ checkedAt: now }).where(owner)
   }
   const accounts = await activeComposioAccounts(composio, userId)
+  if (!await stillHeld()) return []
   const toolkits = [...new Set(accounts.map(account => account.toolkit.slug))]
   const watched = toolkits.filter(toolkit => TRIGGER_PATTERNS[toolkit])
-  if (!watched.length) return toolkits
+  if (!watched.length) { await checked(); return toolkits }
   const [catalog, active] = await Promise.all([
     listComposioPages(cursor => composio.triggers.listTypes({ toolkits: watched, cursor })),
     listComposioPages(cursor => composio.triggers.listActive({ connectedAccountIds: accounts.map(account => account.id), cursor })),
   ])
   const wanted = accounts.flatMap(account => triggerSlugs(account.toolkit.slug, catalog.filter(type => type.toolkit.slug.toLowerCase() === account.toolkit.slug.toLowerCase())).map(slug => ({ connectedAccountId: account.id, slug })))
+  let failed = false
   for (const { connectedAccountId, slug } of missingTriggers(wanted, active)) {
+    if (!await stillHeld()) return []
     try {
       await composio.triggers.create(userId, slug, { connectedAccountId })
     } catch (error) {
+      failed = true
       console.error('Composio trigger subscription failed', { trigger: slug, error: error instanceof Error ? error.name : 'unknown' })
     }
   }
+  if (leaseToken && failed) throw new Error('Composio trigger repair incomplete')
+  await checked()
   return toolkits
 }
 

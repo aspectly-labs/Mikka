@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isE2eTarget, E2E_DB_RULE } from '../tests/helpers/e2e-target.mjs'
 
 export const REQUIRED_SUITES = [
-  { marker: 'lib/suggestions/reconcile-people.ts', file: 'lib/suggestions/reconcile-people.db.test.ts', script: 'test:suggestions-reconcile-db' },
+  { marker: 'lib/suggestions/reconcile-people.ts', file: 'lib/suggestions/reconcile-people.db.test.ts', script: 'test:suggestion-artifact-db' },
   { marker: 'scripts/fixtures/seed.mjs', file: 'scripts/fixtures/seed.db.test.mjs', script: 'test:fixtures-db' },
   { marker: 'lib/github/official-relay-store.ts', file: 'tests/official-github-relay.db.test.ts', script: 'test:github-connections-db' },
   { marker: 'lib/slack/installation-store.ts', file: 'tests/slack-installation.db.test.ts', script: 'test:slack-installation-db' },

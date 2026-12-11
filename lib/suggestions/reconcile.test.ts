@@ -27,10 +27,15 @@ const page = (id: string) => ({ object: 'page', id, url: `https://www.notion.so/
 let reconcile: typeof import('./reconcile')
 before(async () => {
   mock.module('./github-redelivery', { namedExports: { redeliverFailedGitHubWebhooks: (options: { deadline?: number }) => githubSweep(options) } })
-  mock.module('./sources', { namedExports: { ensureComposioTriggers: async (owner: string) => { checkedExisting.push(owner) }, enrollMissingComposioTriggers: async (owner: string) => { attemptedClaims.push(owner); return missingClaims.get(owner) ?? false }, linearWebhookNotifications: async () => [] } })
+  mock.module('./sources', { namedExports: { ensureComposioTriggers: async (owner: string) => { checkedExisting.push(owner) }, linearWebhookNotifications: async () => [] } })
   mock.module('./reconcile-people', { namedExports: { dueReconcilePeople: async (_pool: unknown, _now: Date, _interval: number, count: number) => {
     limits.push(count)
     return people.map(userId => ({ userId, missing: missingClaims.has(userId) }))
+  }, claimReconcilePerson: async (_pool: unknown, owner: { userId: string; missing: boolean }) => {
+    attemptedClaims.push(owner.userId)
+    return owner.missing && !missingClaims.get(owner.userId) ? null : 'synthetic-test-lease'
+  }, holdsReconcilePerson: async () => true, finishReconcilePerson: async (_pool: unknown, _id: string, _lease: string, success: boolean, now: Date) => {
+    stamps.push({ reconciledAt: success ? now : null }); return true
   } } })
   mock.module('./store', { namedExports: { ingestNotifications: async (notifications: unknown[]) => { ingested.push(notifications) } } })
   mock.module('@/lib/composio-account-store', { namedExports: {
@@ -172,7 +177,7 @@ test('scheduled discovery repairs a claimed missing owner, not a lost claim or a
   missingClaims.set('person-ok', true)
   const result = await reconcile.reconcileSuggestions()
   assert.deepEqual([...attemptedClaims].sort(), [...people].sort())
-  assert.deepEqual(checkedExisting, [], 'do not repair an owner twice via the ordinary due path')
+  assert.deepEqual(checkedExisting, ['person-ok'], 'only the winner runs the provider check')
   assert.equal(result.people, 1)
   assert.equal(stamps.length, 1)
   assert.ok(notionCalls.length > 0 && notionCalls.every(call => call.userId === 'person-ok'))
