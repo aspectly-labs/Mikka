@@ -64,9 +64,6 @@ test('provider failure still clears the plaintext buffer and never returns cause
   assert.equal((await failure.text()).includes('test-secret'), false)
 })
 
-
-
-
 test('pushState/hash changes cannot resume screenshots while fields remain populated', async () => {
   const cdp = Object.create(Cdp.prototype) as Cdp
   cdp.call = async method => method === 'DOM.getDocument' ? { root: { nodeName: '#document' } } : { frameTree: { frame: { url: 'https://example.com/changed#hash' } } }
