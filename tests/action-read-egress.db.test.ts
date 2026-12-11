@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { Client, type QueryResult } from 'pg'
+import desktopQueryDiagnostics from '@mikka/desktop/test/query-diagnostics'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import { currentRoute } from '../lib/tracing/labels'
@@ -610,8 +611,7 @@ test('task-run visibility skips unused team metadata without weakening fresh wor
   const { tokenWorkspace } = await import('../lib/tokens/principal')
   const { enterprisePrincipal } = await import('../lib/enterprise/principal')
   const { bumpLiveRevisions } = await import('../lib/live/revisions')
-  const { createRequire } = await import('node:module')
-  const { statementStructure } = createRequire(import.meta.url)('@mikka/desktop/test/query-diagnostics') as {
+  const { statementStructure } = desktopQueryDiagnostics as {
     statementStructure(text: string): { value?: { status: string; normalizedStructureId: string; command: string; parameterCount: number } }
   }
   const owner = 'task-run-scope-' + randomUUID(), peer = 'task-run-other-' + randomUUID()
