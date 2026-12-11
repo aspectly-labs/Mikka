@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
-import { machineGrant } from './grant.mjs'
+import { machineGrant } from '@mikka/protocol/task-machine-grant'
 
 test('parking a native writer prunes archives once, after persisting its stop and releasing compute', async () => {
   const ports = {
@@ -236,7 +236,7 @@ test('each workspace runs up to WORKSPACE_MACHINES machines at once, with no pla
     return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
   } })
   let TaskCapacity, TaskMachine, WORKSPACE_MACHINES
-  try { ({ TaskCapacity, TaskMachine } = await import('./machine.mjs')); ({ WORKSPACE_MACHINES } = await import('./grant.mjs')) } finally { hooks.deregister() }
+  try { ({ TaskCapacity, TaskMachine } = await import('./machine.mjs')); ({ WORKSPACE_MACHINES } = await import('@mikka/protocol/task-machine-grant')) } finally { hooks.deregister() }
   assert.equal(WORKSPACE_MACHINES, 25)
   const objects = new Map()
   const capacity = name => {

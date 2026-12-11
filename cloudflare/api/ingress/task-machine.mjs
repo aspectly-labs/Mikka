@@ -1,6 +1,6 @@
 import { boundedJson } from '@mikka/protocol/bounded-json'
 import { timingSafeEqual } from 'node:crypto'
-import { handleTaskProcessSocket } from '../../task-sandbox/process-socket.mjs'
+import { handleTaskProcessSocket } from './process-socket.mjs'
 
 const HOST = 'task-machine.internal'
 const MAX_FILE_BYTES = 4 * 1024 * 1024

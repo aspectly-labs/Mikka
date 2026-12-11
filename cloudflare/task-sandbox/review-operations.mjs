@@ -1,4 +1,4 @@
-import { machineGrant } from './grant.mjs'
+import { machineGrant } from '@mikka/protocol/task-machine-grant'
 import { aliasInstance, guestControl, previewAlias, previewRequest, previewSuffix, reviewScope } from './review-access.mjs'
 import { DEFAULT_LOCAL_SYNTHETIC_ORIGIN } from '@mikka/protocol/host-constants'
 
