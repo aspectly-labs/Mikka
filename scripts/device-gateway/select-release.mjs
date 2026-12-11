@@ -14,12 +14,18 @@ export const gatewayInputs = new Set([
   'packages/protocol/src/live-presence.ts', 'packages/protocol/src/live-revocation.ts',
 ])
 
+export const cronInputs = new Set([
+  'packages/protocol/package.json',
+  'packages/protocol/src/cron-schedule.mjs',
+])
+
 export function affectsWorker(workload, path) {
   if (!['device', 'cron'].includes(workload)) throw Error('unknown_edge_workload')
   if (/(?:^|\/)(?:test|tests|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/.test(path)) return false
   const directory = workload === 'device' ? 'cloudflare/device-gateway/' : 'cloudflare/suggestions-cron/'
   return path.startsWith(directory + 'src/') || path === directory + 'wrangler.jsonc'
     || (workload === 'device' && gatewayInputs.has(path))
+    || (workload === 'cron' && cronInputs.has(path))
 }
 
 export async function selectRelease(workload, env = process.env, fetchImpl = fetch) {

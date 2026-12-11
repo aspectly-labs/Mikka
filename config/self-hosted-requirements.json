@@ -4804,5 +4804,15 @@
     ],
     "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
     "test": "packages/protocol/src/credential-identity.test.mjs"
+  },
+  "lib/builtin-gateway/scheduler.ts": {
+    "mode": "built-in",
+    "environment": [
+      "BETTER_AUTH_URL",
+      "CRON_SECRET"
+    ],
+    "behavior": "Run the existing quarter-hour cron delivery in-process only for a community self-hosted leader when no external scheduler, cloud edition or Vercel deployment owns it; idle minutes perform no leader read and endpoint failures are isolated until the minute completes.",
+    "test": "lib/builtin-gateway/scheduler.test.ts",
+    "suite": "test:device-gateway"
   }
 }

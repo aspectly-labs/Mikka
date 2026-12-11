@@ -118,11 +118,12 @@
     "./locale-cookie": "./src/locale-cookie.mjs",
     "./http-policy": "./src/http-policy.mjs",
     "./route-path": "./src/route-path.mjs",
-    "./subscription-chat-route": "./src/subscription-chat-route.mjs"
+    "./subscription-chat-route": "./src/subscription-chat-route.mjs",
+    "./cron-schedule": "./src/cron-schedule.mjs"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs src/credential-identity.test.mjs",
+    "test": "vitest run && node --test src/node-session-control-delivery.test.mjs src/credential-identity.test.mjs src/cron-schedule.test.mjs",
     "test:changed": "vitest run --changed origin/main --passWithNoTests"
   },
   "dependencies": {

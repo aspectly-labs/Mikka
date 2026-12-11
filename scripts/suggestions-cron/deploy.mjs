@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { QUARTER_HOUR } from '../../cloudflare/suggestions-cron/src/schedule.mjs'
+import { QUARTER_HOUR } from '@mikka/protocol/cron-schedule'
 import { readJson } from '../device-gateway/deploy.mjs'
 import { actionsMikkaRepository } from '../cloudflare-source.mjs'
 import { readCronPromotion } from './promotion.mjs'
@@ -12,6 +12,11 @@ import { affectsWorker } from '../device-gateway/select-release.mjs'
 export const WORKER = 'mikka-suggestions-cron'
 export const MIKKA_URL = 'https://app.aspectlylabs.com/mikka'
 const CONFIG = 'cloudflare/suggestions-cron/wrangler.jsonc'
+export const CRON_SOURCE_INPUTS = Object.freeze([
+  'cloudflare/suggestions-cron/src/index.mjs',
+  'packages/protocol/package.json',
+  'packages/protocol/src/cron-schedule.mjs',
+])
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const SHA = /^[a-f0-9]{40}$/
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
@@ -68,7 +73,7 @@ export function gitRepository(cwd = ROOT) {
     },
     async assertCheckout(sourceCommit) {
       if (await git(['rev-parse', 'HEAD']) !== sourceCommit || await git(['status', '--porcelain', '--untracked-files=no'])) fail('release_checkout_changed')
-      await git(['cat-file', '-e', sourceCommit + ':cloudflare/suggestions-cron/src/index.mjs'])
+      for (const file of CRON_SOURCE_INPUTS) await git(['cat-file', '-e', sourceCommit + ':' + file])
     },
   }
 }
@@ -149,8 +154,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const report = await deployCron({ sourceCommit: process.env.GITHUB_SHA, accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
       cloudflareToken: process.env.CLOUDFLARE_API_TOKEN, githubToken: process.env.GITHUB_TOKEN })
     const hash = createHash('sha256')
-    for (const file of ['index.mjs', 'schedule.mjs']) {
-      hash.update(file + '\0').update(readFileSync(new URL('../../cloudflare/suggestions-cron/src/' + file, import.meta.url)))
+    for (const file of CRON_SOURCE_INPUTS) {
+      hash.update(file + '\0').update(readFileSync(new URL('../../' + file, import.meta.url)))
     }
     const sourceHash = hash.digest('hex')
     console.log(JSON.stringify({ ...report, sourceHash }))
