@@ -15,6 +15,7 @@ export const gatewayInputs = new Set([
 ])
 
 export const cronInputs = new Set([
+  'cloudflare/suggestions-cron/package.json',
   'packages/protocol/package.json',
   'packages/protocol/src/cron-schedule.mjs',
 ])

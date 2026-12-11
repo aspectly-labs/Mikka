@@ -13,7 +13,9 @@ export const WORKER = 'mikka-suggestions-cron'
 export const MIKKA_URL = 'https://app.aspectlylabs.com/mikka'
 const CONFIG = 'cloudflare/suggestions-cron/wrangler.jsonc'
 export const CRON_SOURCE_INPUTS = Object.freeze([
+  'cloudflare/suggestions-cron/package.json',
   'cloudflare/suggestions-cron/src/index.mjs',
+  'cloudflare/suggestions-cron/wrangler.jsonc',
   'packages/protocol/package.json',
   'packages/protocol/src/cron-schedule.mjs',
 ])
