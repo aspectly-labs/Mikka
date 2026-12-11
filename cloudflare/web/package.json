@@ -4,5 +4,9 @@
   "type": "module",
   "devDependencies": {
     "@mikka/protocol": "file:../../packages/protocol"
+  },
+  "dependencies": {
+    "@formatjs/intl-localematcher": "0.8.14",
+    "negotiator": "1.1.0"
   }
 }

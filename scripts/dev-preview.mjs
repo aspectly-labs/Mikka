@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
-import { basePath as appBasePath } from '../lib/base-path-config.mjs'
+import { basePath as appBasePath } from '@mikka/protocol/app-paths'
 
 export const previewWarmupPaths = ['/', '/api/agent', '/api/agent/sessions', '/api/workspace']
 
