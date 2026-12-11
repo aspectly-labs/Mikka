@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, unlinkSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CommandInputHandle } from 'e2b'
@@ -142,7 +142,10 @@ for (const fault of ['resource_absent', 'resource_changed', 'capability_changed'
   test('unsupported selected release remains an explicit legacy result: ' + fault, async () => {
     const f = fixture(); let broker: Awaited<ReturnType<typeof openWorkerBootstrapBroker>> | undefined
     try {
-      if (fault === 'missing_worker_link') rmSync(join(f.config.runtimeRoot!, 'worker'))
+      if (fault === 'missing_worker_link') {
+        unlinkSync(join(f.config.runtimeRoot!, 'worker'))
+        assert.ok(existsSync(f.capability), 'removing the selected link must leave the release intact')
+      }
       if (fault === 'resource_absent') rmSync(f.resource)
       if (fault === 'resource_changed') { chmodSync(f.resource, 0o644); writeFileSync(f.resource, "throw Error('must not execute')") }
       if (fault === 'capability_changed') { chmodSync(f.capability, 0o644); writeFileSync(f.capability, JSON.stringify({ registrationNoticeVersion: 2, workerSha: 'a'.repeat(40) })) }
