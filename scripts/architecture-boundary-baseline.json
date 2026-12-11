@@ -244,14 +244,6 @@
       "count": 1
     },
     {
-      "file": "scripts/engineering-sandbox.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/engineering-sandbox",
-      "spec": "../cloudflare/engineering-sandbox/jobs.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/ops/route-probe.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",

@@ -91,6 +91,7 @@
     "./device": "node-only",
     "./device-gateway": "node-only",
     "./device-presence": "node-only",
+    "./engineering-sandbox": "desktop-or-server-only",
     "./host-constants": "desktop-or-server-only",
     "./hosted-call-id": "desktop-or-server-only",
     "./http-policy": "desktop-or-server-only",
