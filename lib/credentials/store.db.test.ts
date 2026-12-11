@@ -6,7 +6,7 @@ import { Pool } from 'pg'
 import { CredentialStore, hashNonce } from './store'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { fillCredential } from './broker'
-import type { Kms } from './kms'
+import type { Kms } from '@mikka/credential-security/kms'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const databaseURL = process.env.CREDENTIAL_TEST_DATABASE_URL ?? process.env.E2E_DATABASE_URL

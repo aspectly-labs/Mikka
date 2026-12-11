@@ -1,16 +1,16 @@
 import { lockSubagentEvents } from '@/lib/computer/event-lock'
 import type { Pool } from 'pg'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
-import { awsKms, open, type Kms } from './kms'
+import { open, type Kms } from '@mikka/credential-security/kms'
 import { CredentialStore, hashNonce, rowEnvelope, type BrowserTarget } from './store'
 import { Cdp, gatewayGuard, endCredentialGuardWhenSafe, type BrowserGuard } from './browser'
 import { assertCredentialPageBinding } from './page-binding'
 
 /** Imported only by services/credential-broker, which runs under the broker
  * project identity. No endpoint returns plaintext or arbitrary browser output. */
-export async function fillCredential(pool: Pool, lease: string, options: { kms?: Kms; guard?: BrowserGuard; connect?: typeof Cdp.connect } = {}) {
+export async function fillCredential(pool: Pool, lease: string, options: { kms: Kms; guard?: BrowserGuard; connect?: typeof Cdp.connect }) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(lease)) throw new CredentialError('credential_denied', 404)
-  const kms = options.kms ?? awsKms('broker'), guard = options.guard ?? gatewayGuard
+  const kms = options.kms, guard = options.guard ?? gatewayGuard
   // Consume durably before external effects. A crash cannot replay insertion.
   const claimed = (await pool.query(`WITH candidate AS MATERIALIZED (
     SELECT * FROM credential_fill_leases WHERE nonce_hash=$1 AND consumed_at IS NULL AND expires_at>now() FOR UPDATE

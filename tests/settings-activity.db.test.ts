@@ -323,8 +323,8 @@ dbTest('saved logins: added and re-passworded from settings, owner only, never e
   const sealed = (await pool.query('SELECT wrapped_dek,nonce,ciphertext FROM credential_secrets WHERE credential_id=$1', [saved.id])).rows[0]
   assert.ok(sealed.wrapped_dek.startsWith('local:v1:'))
   assert.ok(!JSON.stringify(sealed).includes(password))
-  const { localKms, open } = await import('../lib/credentials/kms')
-  const plaintext = await open(localKms('broker'), { userId: A, credentialId: saved.id, origin: saved.site }, { v: 1, wrappedDek: sealed.wrapped_dek, nonce: sealed.nonce, ciphertext: sealed.ciphertext })
+  const { localKms, open } = await import('@mikka/credential-security/kms')
+  const plaintext = await open(localKms('broker', process.env), { userId: A, credentialId: saved.id, origin: saved.site }, { v: 1, wrappedDek: sealed.wrapped_dek, nonce: sealed.nonce, ciphertext: sealed.ciphertext })
   try { assert.deepEqual(JSON.parse(plaintext.toString('utf8')), { username: 'alex@example.com', password }) } finally { plaintext.fill(0) }
   const listed = await actions.listSavedLogins()
   if (listed.error) throw new Error(listed.error)
