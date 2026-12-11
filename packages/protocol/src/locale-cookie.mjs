@@ -1,4 +1,4 @@
-import { basePath } from '../lib/base-path-config.mjs'
+import { basePath } from './app-paths.mjs'
 
 /**
  * The cookie that remembers a person's explicit language choice. It follows

@@ -1,6 +1,6 @@
 // Each deployment binds this Worker to the Vite assets and private services
 // built for the same release. The public gateway owns deployment pin selection.
-import { applySecurityHeaders, isMachinePath, isPagePath, pageResponse, pageRedirect } from '../../apps/api/runtime/http-policy.mjs'
+import { applySecurityHeaders, isMachinePath, isPagePath, pageResponse, pageRedirect } from './http-policy.mjs'
 
 import { releaseRoutePath, versionPath } from './route-path.mjs'
 import { publicVersion } from './version.mjs'
