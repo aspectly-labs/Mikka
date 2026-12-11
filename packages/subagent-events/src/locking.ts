@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import type { LiveScope } from '@/lib/live/scope'
+import type { LiveScope } from '@mikka/protocol/live-channel'
 
 /** Take after the writer's business-row locks and hold until COMMIT. Serializing
  * sequence allocation per stream prevents a later commit being skipped by after. */

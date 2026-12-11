@@ -10,7 +10,8 @@ import { canonicalOrigin, CredentialError } from '@mikka/protocol/credential-con
 import type { BrowserCaller } from './actors'
 import { credentialKms } from './kms'
 import { isCloudEdition } from '@/lib/edition'
-import { CredentialStore, type BrowserTarget } from './store'
+import { CredentialStore } from './store'
+import type { BrowserTarget } from '@mikka/credential-security/access'
 import { credentialVaultEnabled } from './feature'
 import { cloudflareCredentialToken, credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
@@ -63,7 +64,7 @@ async function brokerErrorCode(response: Response): Promise<unknown> {
 
 export async function executeCredentialLease(lease: string, origin: string, scope: LiveScope) {
   if (!isCloudEdition()) {
-    const { fillCredential } = await import('./broker')
+    const { fillCredential } = await import('@mikka/credential-security/fill')
     const result = await fillCredential(pool, lease, { kms: credentialKms('broker') })
     if (result.origin !== origin) throw new CredentialError('credential_outcome_unknown', 409)
     if (result.status !== 'guarded') notifySubagentEvents(scope)

@@ -1,17 +1,13 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { recordAudit } from '../audit/write'
-import { canonicalOrigin, CredentialError, secretText, type Envelope } from '@mikka/protocol/credential-contracts'
+import { canonicalOrigin, CredentialError, secretText } from '@mikka/protocol/credential-contracts'
 import type { Actor, BrowserCaller } from './actors'
 import { seal, type Kms } from '@mikka/credential-security/kms'
+import { authorizeCredentialCaller, credentialNonce, hashNonce, type BrowserTarget } from '@mikka/credential-security/access'
 import { fingerprint } from './fingerprint'
 
-/** Only the trusted host may attach these to an owner-bound broker grant. */
-export type ObservedCredentialInput = { loaderId: string; backendNodeId: number; credentialRole: 'username' | 'password'; epoch: number; permissionVersion: number }
-export type BrowserTarget = { targetId: string; origin: string; endpoint: string; expiresAt: number; observedInput?: ObservedCredentialInput; observedInputs?: ObservedCredentialInput[] }
-export const nonce = () => randomBytes(32).toString('base64url')
-export const hashNonce = (value: string) => createHash('sha256').update(value).digest('hex')
 const denied = () => new CredentialError('credential_denied', 404)
 const callerValues = (caller: BrowserCaller) => [caller.userId, caller.workspaceId, caller.botId, caller.subagentId ?? null, caller.runId ?? null]
 
@@ -19,21 +15,11 @@ export class CredentialStore {
   constructor(readonly pool: Pool, readonly kms: Kms) {}
   /** Resolve identity from authenticated caller ownership, never a model's user/id. */
   async authorize(caller: BrowserCaller, client: Pool | PoolClient = this.pool) {
-    if (Boolean(caller.subagentId) === Boolean(caller.runId)) throw denied()
-    const bot = (await client.query('SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [caller.botId, caller.userId, caller.workspaceId])).rows[0]
-    if (!bot) throw denied()
-    if (caller.runId) {
-      const run = (await client.query(`SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "botId"=$3 AND "stopRequestedAt" IS NULL AND status IN ('running','waiting_input','preparing') AND "leaseExpiresAt">now()`, [caller.runId, caller.userId, caller.botId])).rows[0]
-      if (!run) throw denied()
-    } else {
-      // #342 owns this additive table and its runtime. Fail closed until installed.
-      const subagent = (await client.query(`SELECT id FROM bot_subagents WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "botId"=$4 AND status IN ('running','needs_you')`, [caller.subagentId, caller.userId, caller.workspaceId, caller.botId])).rows[0]
-      if (!subagent) throw denied()
-    }
+    await authorizeCredentialCaller(caller, client)
   }
   async challenge(caller: BrowserCaller, origin: string) {
     await this.authorize(caller)
-    const value = nonce()
+    const value = credentialNonce()
     await this.pool.query(`INSERT INTO credential_challenges(nonce_hash,user_id,workspace_id,bot_id,subagent_id,run_id,origin,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '5 minutes')`, [hashNonce(value), ...callerValues(caller), canonicalOrigin(origin)])
     return { nonce: value, origin: canonicalOrigin(origin), expiresIn: 300 }
   }
@@ -103,7 +89,7 @@ export class CredentialStore {
     const rows = (await this.pool.query(`SELECT c.id,s.nonce FROM credentials c JOIN credential_secrets s ON s.credential_id=c.id WHERE c.user_id=$1 AND c.origin=$2 AND ($3::text IS NULL OR c.username=$3) AND c.revoked_at IS NULL ORDER BY c.last_used_at DESC NULLS LAST,c.created_at DESC LIMIT 2`, [caller.userId, origin, username ?? null])).rows
     // Never choose a different account silently when several logins exist.
     if (rows.length !== 1 || expected && (rows[0].id !== expected.credentialId || rows[0].nonce !== expected.revision)) return { status: 'needs_login' as const, origin }
-    const value = nonce()
+    const value = credentialNonce()
     await this.pool.query(`INSERT INTO credential_fill_leases(nonce_hash,credential_id,user_id,workspace_id,bot_id,subagent_id,run_id,origin,target,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '30 seconds')`, [hashNonce(value), rows[0].id, ...callerValues(caller), origin, { ...target, credentialRevision: rows[0].nonce, credentialMode: forcePassword ? 'password' : 'session-first' }])
     return { status: 'ready' as const, lease: value }
   }
@@ -121,7 +107,7 @@ export class CredentialStore {
       const rows = (await client.query('SELECT c.id,s.nonce FROM credentials c JOIN credential_secrets s ON s.credential_id=c.id WHERE c.user_id=$1 AND c.origin=$2 AND ($3::text IS NULL OR c.username=$3) AND c.revoked_at IS NULL LIMIT 2', [caller.userId, origin, input.username ?? null])).rows
       if (rows.length !== 1) throw denied()
       const envelope = await seal(this.kms, { userId: caller.userId, credentialId: rows[0].id, origin }, Buffer.from(input.code), 'otp')
-      const value = nonce()
+      const value = credentialNonce()
       await client.query(`INSERT INTO credential_fill_leases(nonce_hash,credential_id,user_id,workspace_id,bot_id,subagent_id,run_id,origin,target,expires_at,input_kind,input_envelope) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '30 seconds','otp',$10)`, [hashNonce(value), rows[0].id, ...callerValues(caller), origin, { ...target, credentialRevision: rows[0].nonce }, envelope])
       await client.query('COMMIT')
       return value
@@ -144,8 +130,4 @@ export class CredentialStore {
       return { status: 'revoked' as const }
     } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
   }
-}
-
-export function rowEnvelope(row: { wrapped_dek: string; nonce: string; ciphertext: string }): Envelope {
-  return { v: 1, wrappedDek: row.wrapped_dek, nonce: row.nonce, ciphertext: row.ciphertext }
 }

@@ -327,6 +327,7 @@
     "@internationalized/date": "^3.12.4",
     "@lobehub/streamdown": "1.4.6",
     "@mikka/credential-security": "workspace:*",
+    "@mikka/subagent-events": "workspace:*",
     "@mikka/protocol": "workspace:*",
     "@modelcontextprotocol/server": "^2.3.1",
     "@novnc/novnc": "1.6.0",
