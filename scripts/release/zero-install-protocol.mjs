@@ -59,6 +59,7 @@ async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') return import('@mikka/protocol/public-env-names')
   if (entry.package === '@mikka/protocol' && entry.export === './deployment-id') return import('@mikka/protocol/deployment-id')
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') return import('@mikka/protocol/renderer-actions')
+  if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') return import('@mikka/protocol/release-artifact-hygiene')
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
 }
 
@@ -84,6 +85,10 @@ function validateZeroInstallSurface(entry, imported) {
     assert.deepEqual(contract.usedActions, ['issues.pollIssue'])
     assert.deepEqual(contract.modules, { issues: ['pollIssue'] })
     assert.deepEqual(imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.readRpcActions) }), { ...imported.readRpcActions })
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') {
+    assert.equal(typeof imported.assertNoSourceMaps, 'function')
     return
   }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')

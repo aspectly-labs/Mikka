@@ -18,6 +18,12 @@
       "export": "./renderer-actions",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./release-artifact-hygiene",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
     }
   ]
 }

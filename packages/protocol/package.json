@@ -42,6 +42,7 @@
     "./auth": "./src/auth.ts",
     "./public-env-names": "./src/public-env-names.mjs",
     "./renderer-actions": "./src/renderer-actions.mjs",
+    "./release-artifact-hygiene": "./src/release-artifact-hygiene.mjs",
     "./relay": "./src/relay.ts",
     "./relay-client": "./src/relay-client.ts",
     "./run-transcript": "./src/run-transcript.ts",

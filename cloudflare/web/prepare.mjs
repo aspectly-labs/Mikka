@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rendererActionContract } from '@mikka/protocol/renderer-actions'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
-import { assertNoSourceMaps } from '../../scripts/release/hosted-ui.mjs'
+import { assertNoSourceMaps } from '@mikka/protocol/release-artifact-hygiene'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const serviceName = /^[a-z][a-z0-9-]{0,62}$/
