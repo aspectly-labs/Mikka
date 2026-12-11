@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { buildExecutionLegs, discoverLibUnitFiles } from './run-lib-units.mjs'
 
-const backend = /^(?:app\/(?:api|v1|actions)\/|apps\/(?:api|eve)\/|(?:packages\/)?core\/|lib\/|services\/|workflows\/).+\.(?:[cm]?[jt]s|tsx)$/
+const backend = /^(?:app\/(?:api|v1|actions)\/|apps\/(?:api|eve)\/|(?:packages\/)?core\/|packages\/credential-security\/|lib\/|services\/|workflows\/).+\.(?:[cm]?[jt]s|tsx)$/
 const migration = /^drizzle\/.+\.sql$/
 const production = path => !/\.(?:test|spec)\.[^.]+$|\/(?:test|tests|fixtures|__tests__)\//.test(path)
 export function isSelfHostedBackendInput(path) {

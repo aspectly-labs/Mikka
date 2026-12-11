@@ -109,6 +109,9 @@ importers:
       '@lobehub/streamdown':
         specifier: 1.4.6
         version: 1.4.6(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@mikka/credential-security':
+        specifier: workspace:*
+        version: link:packages/credential-security
       '@mikka/protocol':
         specifier: workspace:*
         version: link:packages/protocol
@@ -608,6 +611,22 @@ importers:
       typescript-eslint:
         specifier: 8.71.2
         version: 8.71.2(eslint@10.13.0(jiti@2.7.0))(typescript@6.0.3)
+
+  packages/credential-security:
+    dependencies:
+      '@mikka/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@vercel/oidc':
+        specifier: 4.0.2
+        version: 4.0.2
+      aws4fetch:
+        specifier: 1.0.20
+        version: 1.0.20
+    devDependencies:
+      '@mikka/config':
+        specifier: workspace:*
+        version: link:../config
 
   packages/daemon:
     dependencies:
@@ -16267,7 +16286,7 @@ snapshots:
 
   '@vercel/queue@0.8.0(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@vercel/oidc': 3.2.0
+      '@vercel/oidc': 3.8.10
       minimatch: 10.2.6
       mixpart: 0.0.6
       picocolors: 1.1.1

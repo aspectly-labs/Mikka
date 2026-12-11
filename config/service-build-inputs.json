@@ -38,6 +38,7 @@
     "application": [
       "lib/**",
       "packages/protocol/**",
+      "packages/credential-security/**",
       "messages/**",
       "types/**",
       "workflows/**",

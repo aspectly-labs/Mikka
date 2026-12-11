@@ -2,10 +2,10 @@ import { freshSessionRoute } from '@/lib/fresh-session'
 import { getVercelOidcToken } from '@vercel/oidc'
 import { randomUUID } from 'node:crypto'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
-import { assumeVercelRole, awsKms, seal } from '@/lib/credentials/kms'
+import { assumeVercelRole, awsKms, seal } from '@mikka/credential-security/kms'
 import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { readEnv } from '@/lib/env/server'
+import { readEnv, runtimeEnv } from '@/lib/env/server'
 
 export const maxDuration = 60
 /** Vercel deployment protection controls access to this Preview-only probe.
@@ -17,10 +17,11 @@ const POSTBody = defineRoute(
     try {
       if (readEnv('VERCEL_ENV') !== 'preview') throw new CredentialError('credential_denied', 404)
       checkCredentialRequest(request)
-      const ownRole = await assumeVercelRole('app').then(() => true, () => false)
-      const crossRole = await assumeVercelRole('broker').then(() => true, () => false)
+      const env = runtimeEnv()
+      const ownRole = await assumeVercelRole('app', env).then(() => true, () => false)
+      const crossRole = await assumeVercelRole('broker', env).then(() => true, () => false)
       const context = { userId: 'preview-kms-probe', credentialId: randomUUID(), origin: 'https://example.com' }
-      const envelope = await seal(awsKms('app'), context, Buffer.from('mikka-preview-kms-probe'))
+      const envelope = await seal(awsKms('app', env), context, Buffer.from('mikka-preview-kms-probe'))
       const brokerUrl = new URL(readEnv('CREDENTIAL_BROKER_URL') ?? '')
       if (brokerUrl.protocol !== 'https:' || !brokerUrl.hostname.endsWith('.vercel.app')) throw new CredentialError()
       const previewBypass = readEnv('CREDENTIAL_BROKER_PREVIEW_BYPASS')

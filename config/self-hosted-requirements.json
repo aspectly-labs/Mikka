@@ -4293,14 +4293,19 @@
     "test": "lib/tracing/tracing.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/credentials/kms.ts": {
+  "packages/credential-security/src/kms.ts": {
     "mode": "operator-configured",
     "environment": [
-      "CREDENTIAL_MASTER_KEY"
+      "CREDENTIAL_MASTER_KEY",
+      "CREDENTIAL_APP_ROLE_ARN",
+      "CREDENTIAL_BROKER_ROLE_ARN",
+      "AWS_REGION",
+      "CREDENTIAL_KMS_KEY_ARN",
+      "CREDENTIAL_RUNTIME",
+      "CREDENTIAL_ENVIRONMENT"
     ],
     "behavior": "Community credential storage wraps per-secret encryption keys with the installation master key; hosted AWS KMS role access uses the runtime-specific platform identity (Cloudflare workload identity or Vercel OIDC).",
-    "test": "lib/credentials/local-kms.test.ts",
-    "suite": "test:service-config"
+    "test": "packages/credential-security/src/kms.test.mjs"
   },
   "lib/due-timer-owner.ts": {
     "mode": "built-in",

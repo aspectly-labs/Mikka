@@ -1,0 +1,23 @@
+{
+  "name": "@mikka/credential-security",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "exports": {
+    "./kms": "./src/kms.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit -p tsconfig.json",
+    "test": "node --test src/kms.test.mjs"
+  },
+  "dependencies": {
+    "@mikka/protocol": "workspace:*",
+    "@vercel/oidc": "4.0.2",
+    "aws4fetch": "1.0.20"
+  },
+  "devDependencies": {
+    "@mikka/config": "workspace:*"
+  }
+}
