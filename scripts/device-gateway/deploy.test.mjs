@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { affectsWorker, gatewayInputs, selectRelease } from './select-release.mjs'
+import { affectsWorker, cronInputs, gatewayInputs, selectRelease } from './select-release.mjs'
 import { readWebAuthority } from '../release/cloudflare-promoted-web.mjs'
 import { ALIAS, PROJECT, TEAM, WORKER, deployGateway, gitRepository, readJson, validateConfig } from './deploy.mjs'
 
@@ -213,18 +213,33 @@ test('only production runtime and protocol changes qualify automatic publication
   for (const p of ['cloudflare/device-gateway/src/route.test.ts', 'cloudflare/device-gateway/test/runtime.test.mjs',
     'scripts/device-gateway/deploy.mjs', 'lib/db/commit-effects.ts', 'lib/db/commit-effects.test.ts',
     '.github/workflows/device-gateway.yml', 'cloudflare/suggestions-cron/src/index.mjs']) assert.equal(affectsWorker('device', p), false)
+  assert.ok(affectsWorker('cron', 'cloudflare/suggestions-cron/package.json'))
   assert.ok(affectsWorker('cron', 'cloudflare/suggestions-cron/src/index.mjs'))
   assert.ok(affectsWorker('cron', 'cloudflare/suggestions-cron/wrangler.jsonc'))
+  for (const path of cronInputs) assert.ok(affectsWorker('cron', path), `${path} must qualify cron publication`)
   assert.equal(affectsWorker('cron', 'cloudflare/suggestions-cron/src/index.test.mjs'), false)
   assert.throws(() => affectsWorker('unknown', 'any'), /unknown_edge_workload/)
 })
 
-test('the main push workflow watches every protocol release input', () => {
-  const workflow = readFileSync(new URL('../../.github/workflows/device-gateway.yml', import.meta.url), 'utf8')
+test('the main push workflows watch every protocol release input', () => {
+  const deviceWorkflow = readFileSync(new URL('../../.github/workflows/device-gateway.yml', import.meta.url), 'utf8')
   for (const path of gatewayInputs) {
     if (!path.startsWith('packages/protocol/')) continue
-    assert.ok(workflow.includes(`'${path}'`), `${path} must trigger the device gateway workflow`)
+    assert.ok(deviceWorkflow.includes(`'${path}'`), `${path} must trigger the device gateway workflow`)
   }
+  const cronWorkflow = readFileSync(new URL('../../.github/workflows/suggestions-cron.yml', import.meta.url), 'utf8')
+  const cronPackageCoverage = cronWorkflow.includes("'cloudflare/suggestions-cron/**'")
+  for (const path of cronInputs) {
+    const covered = cronWorkflow.includes(`'${path}'`) || (cronPackageCoverage && path.startsWith('cloudflare/suggestions-cron/'))
+    assert.ok(covered, `${path} must trigger the suggestions cron workflow`)
+  }
+  assert.ok(!/^  pull_request:$/m.test(cronWorkflow), 'minute Worker pre-merge coverage must use the existing CI workflow budget')
+  const scripts = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).scripts
+  for (const file of ['scripts/device-gateway/deploy.test.mjs', 'scripts/suggestions-cron/deploy.test.mjs',
+    'scripts/suggestions-cron/promotion.test.mjs', 'scripts/suggestions-cron/select-release.test.mjs']) {
+    assert.ok(scripts['test:suggestions'].includes(file), `${file} must run in the pre-merge suggestions lane`)
+  }
+  assert.ok(cronWorkflow.includes('scripts/device-gateway/deploy.test.mjs'), 'the shared edge release selector tests must run before the production write')
 })
 
 test('legacy credentials remain unavailable to ambiguous and Cloudflare origin observations', async () => {

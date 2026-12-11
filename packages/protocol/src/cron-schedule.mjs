@@ -43,12 +43,16 @@ async function runEndpoint(endpoint, env, fetcher) {
       signal: AbortSignal.timeout(90_000),
     })
   } catch {
+    // error-cause: transport errors are outside the audited cron log contract and may carry unreviewed detail
     throw new Error(`${endpoint} request failed`)
   }
   if (!response.ok) throw new Error(`${endpoint} answered ${response.status}`)
   let summary
   try { summary = await response.json() }
-  catch { throw new Error(`${endpoint} returned invalid JSON`) }
+  catch {
+    // error-cause: response parser detail is outside the audited cron log contract and may carry response content
+    throw new Error(`${endpoint} returned invalid JSON`)
+  }
   const counts = {}
   for (const key of ['zones', 'due', 'written', 'empty', 'skipped', 'failed', 'deferred', 'pushed', 'people', 'started', 'exhausted', 'materialized', 'executed', 'reported', 'owners']) {
     const value = summary?.[key]
