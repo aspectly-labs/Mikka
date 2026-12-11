@@ -177,6 +177,27 @@ test('an unavailable or invalid independent build input fails closed without fal
   }
 })
 
+
+function workflowJobSection(workflow, name) {
+  const start = workflow.indexOf(`  ${name}:
+`)
+  assert.notEqual(start, -1, `${name} job missing`)
+  const rest = workflow.slice(start + name.length + 4)
+  const next = rest.search(/^  [a-z][a-z0-9-]*:$/m)
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
+test('every zero-install service-build runner links protocol before loading the release CLI', async () => {
+  const workflow = await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8')
+  for (const name of ['service-plan', 'service-build', 'litellm-qualification', 'release-manifest']) {
+    const section = workflowJobSection(workflow, name)
+    const link = section.indexOf('run: node scripts/release/zero-install-protocol.mjs')
+    const consumer = section.indexOf('scripts/release/service-build-ci.mjs')
+    assert.notEqual(consumer, -1, `${name} must use the release CLI`)
+    assert.ok(link !== -1 && link < consumer, `${name} must link zero-install protocol runfiles first`)
+  }
+})
+
 function event(kind) {
   const ref = kind === 'push' ? 'refs/heads/main' : 'refs/pull/23/merge'
   const sha = kind === 'push' ? revision : merge
