@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { verifyBusinessWorld, verifyConfiguration, verifyImage } from '../../../cloudflare/api/start.mjs'
-import { internalOnlyPath, internalOnlyRoutes } from '../../../cloudflare/api/ingress/internal-only.mjs'
+import { internalOnlyPath, internalOnlyRoutes } from '@mikka/protocol/internal-api-routes'
 import { runRouteProbe } from '../../../scripts/ops/route-probe.mjs'
 
 const build = 'a'.repeat(40), overlay = 'b'.repeat(40), id = 'aaaaaaaaaaaa-1949-1'
