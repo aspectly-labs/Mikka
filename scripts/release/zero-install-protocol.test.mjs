@@ -50,6 +50,26 @@ test('zero-install protocol validation follows an existing node_modules symlink 
   rmSync(external, { recursive: true, force: true })
 })
 
+function workflowJobs(text) {
+  const lines = text.split('\n')
+  const start = lines.indexOf('jobs:')
+  assert.notEqual(start, -1, 'workflow must declare jobs')
+  const jobs = new Map()
+  let current = null
+  for (let index = start + 1; index < lines.length; index++) {
+    const line = lines[index]
+    if (line && !line.startsWith(' ')) break
+    const match = line.match(/^  ([A-Za-z0-9_-]+):\s*$/)
+    if (match) {
+      current = match[1]
+      jobs.set(current, [])
+      continue
+    }
+    if (current) jobs.get(current).push(line)
+  }
+  return jobs
+}
+
 test('zero-install workflows link runfiles before importing protocol-dependent release modules', () => {
   for (const [workflow, consumer] of [
     ['cloudflare-api-image.yml', 'scripts/cloudflare-native-oci'],
@@ -65,10 +85,19 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
     ['task-attachment-production.yml', 'scripts/acceptance/task-attachment-release.mjs'],
   ]) {
     const text = readFileSync(join(root, '.github/workflows', workflow), 'utf8')
-    const link = text.indexOf('uses: ./.github/actions/zero-install-protocol')
-    const use = text.indexOf(consumer)
-    assert.notEqual(use, -1, `${workflow} must still consume ${consumer}`)
-    assert.ok(link !== -1 && link < use, `${workflow} must link protocol runfiles before ${consumer}`)
+    const jobs = workflowJobs(text)
+    let consumers = 0
+    for (const [job, lines] of jobs) {
+      const use = lines.findIndex(line => line.includes(consumer))
+      if (use === -1) continue
+      consumers++
+      const before = lines.slice(0, use)
+      const linked = before.some(line => line.includes('uses: ./.github/actions/zero-install-protocol'))
+      const installed = before.some(line => line.includes('uses: ./.github/actions/pnpm-install') || line.includes('pnpm install --frozen-lockfile'))
+      const copiedVerifier = lines[use].includes('$RUNNER_TEMP/release-verifier') && before.some(line => line.includes('release-verifier/scripts/release/zero-install-protocol.mjs'))
+      assert.ok(linked || installed || copiedVerifier, `${workflow}:${job} must link protocol runfiles or install workspace dependencies before ${consumer}`)
+    }
+    assert.ok(consumers > 0, `${workflow} must still consume ${consumer}`)
   }
 })
 
