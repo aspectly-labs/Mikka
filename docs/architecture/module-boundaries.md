@@ -17,7 +17,7 @@ This document is the Tier 1 contract for the modular-monolith backend, workspace
 
 ## Executable rules
 
-`node scripts/architecture-boundaries.mjs` parses TypeScript AST static imports, re-exports, dynamic imports and `require()` calls, including direct `createRequire(...)` factories and identifiers initialized from them; an alias is not a visibility bypass. It covers relative paths, the `@/` alias, package subpath imports, workspace manifests and package cycles. The gate fails on:
+`node scripts/architecture-boundaries.mjs` parses TypeScript AST static imports, re-exports, dynamic imports and `require()` calls, including direct `createRequire(...)` factories and identifiers initialized from them; an alias is not a visibility bypass. Relative require specifiers resolve from a proven local factory base (`import.meta.url` or a literal local `new URL(..., import.meta.url)`); a factory whose base is external or unknown is not treated as proof of an in-repo relative target. The same scanner feeds CI dependency selection. It covers relative paths, the `@/` alias, package subpath imports, workspace manifests and package cycles. The gate fails on:
 
 1. an in-repo package import not declared in the importer's `package.json`;
 2. a package subpath missing from the owning package `exports` map or pointing at a missing file;
