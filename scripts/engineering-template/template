@@ -35,6 +35,34 @@ health() {
   cat "$cache/source" "$cache/dependencies"
 }
 
+# Strip Mikka's named PostgreSQL targets and libpq connection overrides, not
+# unrelated build settings. setup-e2e-db opts in explicitly on its own URL.
+clear_database_inputs() {
+  local name target
+  while IFS= read -r name; do
+    target="${name%_UNPOOLED}"
+    target="${target%_NON_POOLING}"
+    target="${target%_NO_SSL}"
+    case "$target" in
+      DATABASE_URL|*_DATABASE_URL|POSTGRES_URL|*_POSTGRES_URL|POSTGRES_PRISMA_URL|\
+      POSTGRES_HOST|POSTGRES_PORT|POSTGRES_DATABASE|POSTGRES_USER|POSTGRES_PASSWORD|\
+      PGHOST|PGHOSTADDR|PGPORT|PGDATABASE|PGUSER|PGPASSWORD|PGPASSFILE|PGSERVICE|PGSERVICEFILE|PGSYSCONFDIR|PGOPTIONS)
+        unset "$name"
+        ;;
+    esac
+  done < <(compgen -e)
+  export MIGRATE=0
+}
+
+# Preserve the release artifacts, not its migration step or database target.
+# Using a subshell keeps verify's explicitly provisioned target intact.
+compile_artifacts() (
+  clear_database_inputs
+  node scripts/build-subscription-worker.mjs
+  pnpm build:installation
+  pnpm typecheck
+)
+
 case "${1:-}" in
   warm)
     [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]]
@@ -62,7 +90,12 @@ case "${1:-}" in
     health
     sha256sum --check "$cache/capture-assets"
     ;;
+  compile)
+    [[ "$#" -eq 1 ]] || exit 2
+    compile_artifacts
+    ;;
   verify)
+    clear_database_inputs
     health
     [[ "$(id -u)" != 0 ]]
     scratch="$(mktemp -d)"
@@ -78,12 +111,12 @@ case "${1:-}" in
     export BETTER_AUTH_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
     time pnpm test:e2e:setup
     time pnpm test:pat-api-db
-    time pnpm build
+    time compile_artifacts
     time pnpm check
     pg_ctl -D "$scratch/data" -m fast -w stop
     ;;
   *)
-    echo 'Usage: mikka-template {install|health|verify}' >&2
+    echo 'Usage: mikka-template {install|health|compile|verify}' >&2
     exit 2
     ;;
 esac
