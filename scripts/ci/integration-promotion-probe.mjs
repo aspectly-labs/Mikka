@@ -1,7 +1,10 @@
+import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { rendererActionContract } from '@mikka/protocol/renderer-actions'
+import { publishedReadActions } from '../acceptance/read-action-transport.mjs'
 
 export const SHA40 = /^[0-9a-f]{40}$/
 export const REQUIRED_UI_POLICY_CHECKS = new Set(['Cloudflare UI Policy', 'UI policy'])
@@ -412,19 +415,19 @@ export function verifyPairingInWorkspace({
   let actionContractOk = false
   let auditOk = false
   if (webBuild.ok) {
-    const contractScript = `
-      import assert from 'node:assert/strict'
-      import { readFile } from 'node:fs/promises'
-      import { rendererActionContract } from '@mikka/protocol/renderer-actions'
-      import { publishedReadActions } from './scripts/acceptance/read-action-transport.mjs'
-      const manifest = JSON.parse(await readFile('apps/frontend/dist/web/renderer-manifest.json', 'utf8'))
+    // The promotion verdict is owned by the verifier revision, not by the
+    // candidate branch being built. Validate the emitted wire artifact with
+    // this revision's contract so older candidate source layouts do not false-fail.
+    try {
+      const manifest = JSON.parse(readFileSync(resolve(absIntegration, 'apps/frontend/dist/web/renderer-manifest.json'), 'utf8'))
       assert.notEqual(manifest.headless, true)
       const contract = rendererActionContract(manifest)
       assert.ok(contract.usedActions.length > 0)
       publishedReadActions(manifest)
-    `
-    const contractCheck = runOnIntegration(nodeBin, ['--import', 'tsx', '--input-type=module', '-e', contractScript], 60_000)
-    actionContractOk = contractCheck.ok
+      actionContractOk = true
+    } catch {
+      actionContractOk = false
+    }
 
     const auditCheck = runOnIntegration(nodeBin, ['scripts/release/hosted-ui.mjs', 'audit', 'apps/frontend/dist/web'], 60_000)
     auditOk = auditCheck.ok

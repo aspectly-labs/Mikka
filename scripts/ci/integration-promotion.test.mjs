@@ -385,7 +385,6 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
     const writeFixture = (dir, tsrsErrors) => {
       mkdirSync(join(dir, 'apps/frontend/scripts'), { recursive: true })
       mkdirSync(join(dir, 'apps/frontend/dist/web'), { recursive: true })
-      mkdirSync(join(dir, 'node_modules/@mikka/protocol'), { recursive: true })
       mkdirSync(join(dir, 'scripts/acceptance'), { recursive: true })
       mkdirSync(join(dir, 'scripts/release'), { recursive: true })
       mkdirSync(join(dir, 'node_modules/.bin'), { recursive: true })
@@ -397,11 +396,26 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
       writeFileSync(join(dir, 'apps/frontend/scripts/build.mjs'), `
         import { writeFileSync } from 'node:fs'
         if (process.env.GITHUB_STEP_SUMMARY || process.env.GH_TOKEN) process.exit(99)
-        writeFileSync('apps/frontend/dist/web/renderer-manifest.json', JSON.stringify({ headless: false, usedActions: ['ping'] }))
+        const usedActions = [
+          'coordinator.syncCoordinatorChat',
+          'issues.syncIssueList',
+          'task-runs.syncThreadList',
+          'issues.pollIssue',
+          'issues.pollIssueActivityPage',
+          'issues.loadEarlierIssueActivity',
+        ]
+        writeFileSync('apps/frontend/dist/web/renderer-manifest.json', JSON.stringify({
+          version: 1,
+          target: 'web',
+          rendererBuild: 'a'.repeat(64),
+          usedActions,
+          modules: {
+            coordinator: ['syncCoordinatorChat'],
+            issues: ['syncIssueList', 'pollIssue', 'pollIssueActivityPage', 'loadEarlierIssueActivity'],
+            'task-runs': ['syncThreadList'],
+          },
+        }))
       `)
-      writeFileSync(join(dir, 'node_modules/@mikka/protocol/package.json'), '{"name":"@mikka/protocol","type":"module","exports":{"./renderer-actions":"./renderer-actions.mjs"}}\n')
-      writeFileSync(join(dir, 'node_modules/@mikka/protocol/renderer-actions.mjs'), 'export const rendererActionContract = m => ({ usedActions: m.usedActions })\n')
-      writeFileSync(join(dir, 'scripts/acceptance/read-action-transport.mjs'), 'export const publishedReadActions = () => true\n')
       writeFileSync(join(dir, 'scripts/release/hosted-ui.mjs'), 'process.exit(0)\n')
       const tsrsPath = join(dir, 'node_modules/.bin/tsrs')
       writeFileSync(tsrsPath, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(tsrsErrors.join('\n'))})\nprocess.exit(${tsrsErrors.length ? 1 : 0})\n`)
