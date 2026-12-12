@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { withoutRequestScope } from '@/apps/api/src/context'
 import { withWorkspaceFactorJob } from './enterprise/workspace-factor-job'
 
 export type MergeWake = { mergeRun: string | null; ownerId: string | null; workspaceId: string | null }
@@ -10,8 +11,10 @@ export async function resumeMerges(database: Pick<Pool, 'query'>, rows: MergeWak
     try {
       const { withTaskWorkspace } = await import('./task-workspace')
       const { drainThreadPullMergeIntents } = await import('./thread-pulls')
-      await withWorkspaceFactorJob(ownerId, workspaceId, () => withTaskWorkspace(ownerId, workspaceId,
-        () => drainThreadPullMergeIntents(database, ownerId, [mergeRun], budget)))
+      // Cron and verified webhook deliveries carry no human session. Check
+      // the saved owner's current membership and enrollment as a job.
+      await withoutRequestScope(() => withWorkspaceFactorJob(ownerId, workspaceId, () =>
+        withTaskWorkspace(ownerId, workspaceId, () => drainThreadPullMergeIntents(database, ownerId, [mergeRun], budget))))
     } catch (error) {
       console.error('Thread merge recheck failed', error instanceof Error ? error.name : 'unknown')
     }
