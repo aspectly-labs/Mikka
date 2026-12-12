@@ -350,6 +350,8 @@ async function build(service, planFile, directory) {
     run('node', ['scripts/release/hosted-ui.mjs', 'audit', 'apps/frontend/dist/web'], 'WEB_AUDIT')
   }
   if (service === 'api') {
+    const ingressTests = (await readdir(join(root, 'cloudflare/api/ingress'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/api/ingress/' + file)
+    run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')
     run('node', ['apps/api/scripts/build.mjs'], 'API')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--build-context', 'release=' + join(root, '.output'),
       '--build-arg', 'MIKKA_BUILD_REVISION=' + revision, '--build-arg', 'MIKKA_UI_OVERLAY_SHA=' + context.overlayCommit,
@@ -404,7 +406,8 @@ async function build(service, planFile, directory) {
     await bundle(directory, 'cloudflare/task-sandbox/wrangler.jsonc', 'workers/task-sandbox.mjs', env)
     await artifact('worker', 'workers/task-sandbox.mjs')
   } else if (service === 'litellm') {
-    run('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], 'LITELLM_WORKER_TESTS')
+    const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+    run('node', ['--test', ...litellmTests], 'LITELLM_TESTS')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
       '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, 'deploy/litellm'], 'LITELLM_IMAGE')
     run('bash', ['deploy/litellm/offline-check.sh', tag], 'LITELLM_OFFLINE')
@@ -527,7 +530,8 @@ async function qualifyCachedLiteLlm(planDirectory, pull) {
     } finally { await rm(directory, { recursive: true, force: true }) }
     return
   }
-  command('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], { env, stage: 'LITELLM_WORKER_TESTS' })
+  const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+  command('node', ['--test', ...litellmTests], { env, stage: 'LITELLM_TESTS' })
   command('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], { env, stage: 'QUALIFICATION_INSTALL' })
   command('bash', ['deploy/litellm/offline-check.sh', receipt.image], { env, stage: 'LITELLM_OFFLINE' })
   command('bash', ['deploy/litellm/conversion-check.sh', receipt.image], { env, stage: 'LITELLM_PROTOCOLS' })
