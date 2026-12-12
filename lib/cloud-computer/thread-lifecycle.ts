@@ -344,7 +344,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     // Stop/closure/revocation clears the lease and takes the normal path.
     if (threadMachineLifecycleDecision(row, null, now).reason === 'human_review_resume')
       return await finish({ phase: 'review_resume_requested', reason: 'human_review_resume', failures: 0 }, at(row.reviewExpiresAt!))
-    if (row.status === 'queued' && row.stopRequestedAt && !row.issueId && row.sandboxId && row.deviceId && row.workerLeaseId) {
+    if (row.status === 'queued' && row.stopRequestedAt && !row.issueId && row.sandboxId && row.workerLeaseId) {
       // Registration owns the bootstrap until its failure handler releases it.
       // Forced suspension would wait for a native exit from an unclaimed run.
       if (live(row.workerLeaseUntil, now)) return await finish(observed, at(row.workerLeaseUntil) + 1)

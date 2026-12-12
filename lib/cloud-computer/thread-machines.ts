@@ -32,7 +32,7 @@ import { computerTemplate, sizedTaskTemplate, withE2BErrors } from '@/lib/secret
 import { bootstrapOfficialInstance, isOfficialE2BTemplate, stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import type { Actor } from './subagents'
 import { afterRunEnded } from '@/lib/run-completion-effects'
-import { standaloneRunBound } from '../tenant-data/thread-bindings'
+import { standaloneRunBinding, standaloneRunBound } from '../tenant-data/thread-bindings'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { afterDatabaseCommit } from '@/lib/db/commit-effects'
 import { logThreadLifecycle } from './thread-lifecycle-log'
@@ -410,6 +410,20 @@ async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: stri
   return (m?.sandboxId as string | null) ?? null
 }
 
+// A fresh allocation can fail after recording the sandbox but before binding
+// the dedicated device. The run still points at its coordinator in this window.
+function unboundAllocation(actor: Actor, runId: string) {
+  return sql`m."deviceId" IS NULL AND m."repoId" IS NULL AND m."sandboxId" IS NOT NULL
+    AND m."issueId" IS NULL AND m."snapshotId" NOT IN ('pending',${hostedSnapshot})
+    AND m."operationId" IS NOT NULL AND m."filesystemSnapshotId" IS NULL
+    AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, runId)})
+    AND NOT EXISTS (SELECT 1 FROM ${agentRuns} prior WHERE prior.thread_id=r.thread_id
+      AND prior."userId"=r."userId" AND prior."workspaceId"=r."workspaceId"
+      AND (prior."startedAt" IS NOT NULL OR prior."sessionId" IS NOT NULL OR prior."deviceTokenId" IS NOT NULL
+        OR prior."worktreePath" IS NOT NULL OR prior.status='succeeded'
+        OR EXISTS (SELECT 1 FROM byos_native_runs native WHERE native."runId"=prior.id)))`
+}
+
 /** Shared by explicit Stop and a queued wake that observes Stop before any
  * provider work. A never-claimed continuation may still own its task's native
  * history, so checking only the current run's status is not enough to kill. */
@@ -422,6 +436,11 @@ async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, 
     machine.workerLeaseId || (machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now()) ||
     machine.lifecycle?.requiresNativeExit === true)) return false
   if (machine && legacyMachine) {
+    if (!machine.deviceId && machine.sandboxId && !run.issueId) {
+      const fresh = new PgDialect().sqlToQuery(sql`SELECT 1 FROM ${agentRuns} r
+        JOIN thread_machines m ON m."runId"=r.id WHERE r.id=${run.id} AND ${unboundAllocation(actor, run.id)}`)
+      return Boolean((await client.query(fresh.sql, fresh.params)).rowCount)
+    }
     // The task-machine migration added a nullable column without backfilling
     // old machines. A verified never-claimed binding may still be stopped;
     // this does not assign a Task or authorize a wake, adoption or credential.
@@ -456,7 +475,7 @@ export async function acknowledgeQueuedThreadStop(pool: Pool, actor: Actor, runI
     WHERE r.id=${runId} AND r."userId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND r."workspaceId"=b."workspaceId" AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL
       AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."leaseExpiresAt" IS NULL AND r."worktreePath" IS NULL AND r."questionContinuation" IS NULL
       AND m."sandboxId" IS NOT NULL AND m.state<>'ended' AND m."botId"=b."botId"
-      AND ((m."issueId" IS NOT NULL AND m."issueId"=r."issueId") OR (m."issueId" IS NULL
+      AND ((${unboundAllocation(actor, runId)}) OR (m."issueId" IS NOT NULL AND m."issueId"=r."issueId") OR (m."issueId" IS NULL
         AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
         AND EXISTS(SELECT 1 FROM devices d JOIN device_repos repo ON repo."deviceId"=d.id AND repo."userId"=d."ownerId"
           WHERE d.id=m."deviceId" AND d."ownerId"=r."userId" AND d.kind='cloud' AND repo.id=m."repoId")))
@@ -485,7 +504,8 @@ export async function acknowledgeQueuedThreadStop(pool: Pool, actor: Actor, runI
     // An adopted machine may retain the same task's native history without
     // retryOf/continuesRunId. Protect actual history on this task/device; a
     // frozen Profile or lineage id without a claim is not such history.
-    if (!machine?.sandboxId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine)) {
+    if (!machine?.sandboxId || machine.sandboxId !== candidate.rows[0].sandboxId ||
+      machine.operationId !== candidate.rows[0].operationId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine)) {
       await client.query('ROLLBACK'); return false
     }
     // The persisted stop blocks claims; these same run/machine locks fence
@@ -662,6 +682,13 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
   const explicit = typeof request === 'object'
     ? sql`EXISTS (SELECT 1 FROM ${agentRuns} child WHERE child.id=${request.runId} AND child."continuesRunId"=r.id)`
     : sql`${request === 'followup'}`
+  // Completion can wake the queue while provider.info is in flight. A
+  // successful exit lets the successor supersede observation/parking only.
+  // Park takes the same run and machine locks before issuing a provider pause.
+  const completedTurn = sql`${explicit} AND r.status='succeeded' AND r."stopRequestedAt" IS NULL
+    AND r."leaseExpiresAt" IS NULL AND ${exited} AND m."workerLeaseId" IS NULL
+    AND m.state IN ('running','paused') AND m."snapshotState" IS DISTINCT FROM 'creating'
+    AND m.lifecycle->>'owner'='run-recovery'`
   const stoppedUnclaimed = sql`${explicit} AND r.status='stopped' AND r."stopRequestedAt" IS NOT NULL
     AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL
     AND r."leaseExpiresAt" IS NULL AND r."worktreePath" IS NULL
@@ -691,10 +718,12 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
       AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
       AND m."issueId" IS NULL AND m."snapshotId"<>${hostedSnapshot}
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())
-      AND COALESCE(${jsonbSafeDouble(sql`m.lifecycle`, 'reconcileUntil')},0)<=extract(epoch FROM clock_timestamp())*1000
+      AND (COALESCE(${jsonbSafeDouble(sql`m.lifecycle`, 'reconcileUntil')},0)<=extract(epoch FROM clock_timestamp())*1000
+        OR (${completedTurn}))
       AND ((${restart}) OR (d."removedAt" IS NULL AND m."sandboxId" IS NOT NULL
         AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
         AND (m.state='paused' OR (m.state='running' AND COALESCE(m.lifecycle->>'phase','') IN ('','created','resumed','active'))
+          OR ((${completedTurn}) AND m.lifecycle->>'phase'='pause_requested')
           OR (m.state='error' AND ${retained}))
         AND ((${retained}) OR (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
           AND NOT ${sql.raw(unconfirmedNativeExitSql)})))
@@ -729,7 +758,7 @@ async function transferMachine(client: PoolClient, actor: Actor, runId: string,
   run: { issueId: string | null; runtimeBotId: string }, previous: TransferMachine) {
   const { rows: [transfer] } = await client.query<{ transferredAt: string }>(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"sandboxId"=NULL,"lifecycleAt"=NULL,
     "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
-    lifecycle=lifecycle||jsonb_build_object('phase','transferred','transferredAt',GREATEST(clock_timestamp(),"runningSince"))
+    lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','transferred','transferredAt',GREATEST(clock_timestamp(),"runningSince"))
     WHERE "runId"=$1 RETURNING lifecycle->>'transferredAt' AS "transferredAt"`, [previous.runId])
   taskActivityChanged(client, previous.runId)
   taskActivityChanged(client, runId)
@@ -1163,11 +1192,16 @@ async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, actor: A
 export async function releaseStoppedRegistration(pool: Pool, actor: Actor, runId: string, leaseId: string, expired: boolean) {
   const statement = new PgDialect().sqlToQuery(sql`
     UPDATE thread_machines m SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
-    FROM ${agentRuns} r WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+    FROM ${agentRuns} r JOIN computer_run_bindings b ON b."runId"=r.id AND b."workspaceId"=r."workspaceId" AND b."ownerId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
       AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL AND r.thread_id IS NOT NULL AND r."issueId" IS NULL
       AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."leaseExpiresAt" IS NULL
+      AND r."worktreePath" IS NULL AND r."questionContinuation" IS NULL AND m."botId"=b."botId"
+      AND NOT EXISTS (SELECT 1 FROM byos_native_runs n WHERE n."runId"=r.id)
+      AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
       AND m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."issueId" IS NULL
-      AND m."sandboxId" IS NOT NULL AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
+      AND m."sandboxId" IS NOT NULL AND ((m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
+        AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, runId)})) OR (${unboundAllocation(actor, runId)}))
       AND m."workerLeaseId"=${leaseId} AND (NOT ${expired} OR m."workerLeaseUntil"<=now()) AND m.state<>'ended'`)
   return Boolean((await pool.query(statement.sql, statement.params)).rowCount)
 }

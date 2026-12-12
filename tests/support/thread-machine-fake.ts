@@ -32,13 +32,19 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   }
   const real = { ...machines.threadMachineProvider }
   let beforeRegistration: (() => Promise<void>) | undefined
+  let beforeWorkerRead: (() => Promise<void>) | undefined
   const credentials = new Map<string, string>()
   const sandbox = (sandboxId: string) => {
     let handoff: { deviceId: string; credential: string } | undefined
     return {
       sandboxId,
       files: {
-        read: async () => catalogue.sha,
+        read: async () => {
+          const onRead = beforeWorkerRead
+          beforeWorkerRead = undefined
+          await onRead?.()
+          return catalogue.sha
+        },
         write: async (path: string | { path: string; data: string }[], body?: unknown) => {
           // The handoff alone cannot register a worker that has not started.
           const files = typeof path === 'string' ? [{ path, data: body }] : path
@@ -77,6 +83,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   })
   return {
     beforeNextRegistration(callback: () => Promise<void>) { beforeRegistration = callback },
+    beforeNextWorkerRead(callback: () => Promise<void>) { beforeWorkerRead = callback },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
     park: (actor: { userId: string; workspaceId: string }, runId: string) => park(pool, actor, runId),
