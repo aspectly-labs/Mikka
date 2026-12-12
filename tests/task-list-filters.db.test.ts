@@ -50,7 +50,11 @@ test('task list views and filters apply before the page limit', { skip: !enabled
     assert.deepEqual(await ids(filters), new Set(expected), message ?? JSON.stringify(filters))
 
   // Unfiltered, the fixtures sit below the first page; every view below still finds them.
+  const tombstone = await task('Deleted before numbering', {})
+  await pool.query(`update issues set "updatedAt"='2026-02-01', content=$2 where id=$1`,
+    [tombstone, { type: 'doc', attrs: { mikka: { deletedAt: null }, orvilo: { deletedAt: new Date().toISOString() } } }])
   const unfiltered = await ids({})
+  assert.equal(unfiltered.has(tombstone), false)
   assert.equal(unfiltered.size, 100)
   assert.equal(unfiltered.has(assigned), false)
   await same({ view: 'assigned' }, [assigned, assignedDone])
