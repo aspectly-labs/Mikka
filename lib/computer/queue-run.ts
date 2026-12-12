@@ -1,4 +1,5 @@
 import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
+import { admitWorkThread } from '../threads/store'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
 import { personalMailboxEnabled } from '../personal-mailbox-config'
 import 'server-only'
@@ -41,6 +42,8 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
   botId: string; issueId: string; agentId: string; deviceRepoId: string; title: string; body: string; note?: string
   /** A fork already contains a bounded, authorized transcript. */
   forkPrompt?: string
+  /** Spawn copies the source configuration but starts an independent history. */
+  spawnThread?: true
   /** Host recovery guidance belongs to execution instructions, never the person's run note. */
   executionNote?: string
   /** The run keeps no bot of its own, like the run it continues (an MCP client's): it still runs on `botId`'s computer. */
@@ -194,7 +197,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     const frozen = freezeWorkerDefinition({ harness:target.harness,instructions,prompt,parent:input.execution?.snapshot ?? null,executionId:input.execution?.id ?? null,subscription,apiKey,credits,model,modelDispatch:input.modelDispatch,agentProfile:input.agentProfile,policyCeiling:input.policyCeiling,allowLocalRecovery,mailboxEnabled:personalMailboxEnabled(),mailboxScope:{botId:runBotId,workspaceId:actor.workspaceId},readOnly:input.readOnly })
     if (input.followUpControl) frozen.followUpControl = input.followUpControl
     const sourceId = input.frozenSourceRunId ?? input.threadRunId
-    const prior = sourceId ? (await client.query('select "agentDefinition","baseBranch" from agent_runs where id=$1 and "userId"=$2 and "workspaceId"=$3 and "issueId"=$4 FOR SHARE', [sourceId, actor.userId, actor.workspaceId, input.issueId])).rows[0] : undefined
+    const prior = sourceId ? (await client.query('select "agentDefinition","baseBranch",thread_id AS "threadId" from agent_runs where id=$1 and "userId"=$2 and "workspaceId"=$3 and "issueId"=$4 FOR SHARE', [sourceId, actor.userId, actor.workspaceId, input.issueId])).rows[0] : undefined
     if (sourceId && !prior) throw new ComputerError(409, 'Original task execution is unavailable')
     const { resolveContinuationEnvironment } = await import('@/lib/project-resources/continuation-environment')
     const retainSource = prior ? resolveContinuationEnvironment({
@@ -266,12 +269,17 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     const github = input.readOnly ? false : (await client.query('SELECT 1 FROM device_repos WHERE id=$1 AND "userId"=$2 AND "repoPath" LIKE \'v2/github.com/%\'', [input.deviceRepoId, actor.userId])).rowCount === 1
     const push = !github ? null : await (await import('./cloud-push')).admitCloudPush(client, { userId: actor.userId, issueId: input.issueId, agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, baseBranch: effectiveBaseBranch, workspaceId: actor.workspaceId, now: new Date() })
     const agentDefinition = push ? { ...frozen, repositoryAdmission: push.admission } : frozen
-    const traceContext = captureTraceContext({ runId, threadId: input.threadRunId ?? runId, taskId: input.issueId, posthogDistinctId: actor.userId, ...(push?.publication.identifier ? { taskNumber: push.publication.identifier } : {}) })
+    const { db, withDatabaseClient } = await import('@/lib/db')
+    const threadId = await withDatabaseClient(client, () => admitWorkThread(db, {
+      workspaceId: actor.workspaceId, ownerId: actor.userId, issueId: input.issueId, botId: runBotId,
+      environmentId: effectiveExecution?.environment?.id ?? null, source: input.spawnThread ? undefined : prior,
+    }))
+    const traceContext = captureTraceContext({ runId, threadId: threadId ?? undefined, taskId: input.issueId, posthogDistinctId: actor.userId, ...(push?.publication.identifier ? { taskNumber: push.publication.identifier } : {}) })
     if (traceContext) agentDefinition.traceContext = traceContext
     // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
     scheduleThreadTitle(client, runId, actor.userId, 'created')
-    await client.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","dispatchFingerprint","promptTaskStart","promptTaskLength","workspaceId",origin,"originRef")
-      VALUES ($1,$2,$3,$4,$5,$6,'queued','implement',$7,$8,$9,$10,$11,0,$12,$13,$14,$15)`, [runId, actor.userId, input.issueId, input.agentId, target.deviceId, input.deviceRepoId, effectiveBaseBranch, prompt, runBotId,JSON.stringify(agentDefinition), digest ? selectionFingerprint : null, promptTaskLength, actor.workspaceId, entry.origin, entry.originRef ? JSON.stringify(entry.originRef) : null])
+    await client.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","dispatchFingerprint","promptTaskStart","promptTaskLength","workspaceId",origin,"originRef",thread_id)
+      VALUES ($1,$2,$3,$4,$5,$6,'queued','implement',$7,$8,$9,$10,$11,0,$12,$13,$14,$15,$16)`, [runId, actor.userId, input.issueId, input.agentId, target.deviceId, input.deviceRepoId, effectiveBaseBranch, prompt, runBotId,JSON.stringify(agentDefinition), digest ? selectionFingerprint : null, promptTaskLength, actor.workspaceId, entry.origin, entry.originRef ? JSON.stringify(entry.originRef) : null, threadId])
     // Recovery/continuation callers link this row after queueing. Their source
     // arguments, not the not-yet-linked row, identify the existing thread.
     if (!sourceId) await initializeWorkVisibility(client, actor, { kind: 'thread', id: runId, visibility: settings.visibility })

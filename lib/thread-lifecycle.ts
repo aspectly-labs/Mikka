@@ -1,6 +1,7 @@
 import 'server-only'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { pool } from '@/lib/db'
+import { db, pool, withDatabaseClient } from '@/lib/db'
+import { admitWorkThread, attachRunToThread } from './threads/store'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { readRunChain, RUN_CHAIN_MAX_DEPTH, selectedChainSql } from '@/lib/run-chain'
 import { THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
@@ -126,7 +127,7 @@ async function queueCloudThreadChild(client: PoolClient, ownerId: string, source
     ...model,
     botId: binding.botId, issueId: source.issueId, agentId: runtime.agentId, deviceRepoId: repo.id,
     title: '', body: '', forkPrompt: input.prompt, readOnly: source.agentDefinition?.readOnly,
-    withoutBot: source.botId === null, threadRunId: source.id, origin: 'web',
+    withoutBot: source.botId === null, threadRunId: source.id, spawnThread: true, origin: 'web',
   }, client)
   const { rows: [run] } = await client.query(`UPDATE agent_runs SET kind=$2,"parentRunId"=$3,"threadRelation"=$4,"sourceMessageId"=$5,
     "dispatchKey"=$6,"dispatchFingerprint"=$7 WHERE id=$1 RETURNING *`,
@@ -226,6 +227,20 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
         await client.query('ROLLBACK')
         inTx = false
         return null
+      }
+      // Allocate only for the winner of the dispatch key, inside the copy transaction.
+      if (!replayed && !cloudChild && run.workspaceId) {
+        const child = run
+        await withDatabaseClient(client, async () => {
+          const threadId = await admitWorkThread(db, {
+            ownerId: user.id, workspaceId: child.workspaceId, issueId: child.issueId, botId: child.botId,
+            environmentId: child.agentDefinition?.projectExecution?.environment?.id ?? null,
+          })
+          if (!threadId) return
+          const attached = await attachRunToThread(db, { runId: child.id, workspaceId: child.workspaceId, threadId })
+          if (!attached) throw new ThreadSpawnConflictError()
+          child.thread_id = threadId
+        })
       }
       // A terminal cloud thread can be explicitly moved to a local device.
       // Its old provider remains historical evidence. The new local child has no cloud SKU.

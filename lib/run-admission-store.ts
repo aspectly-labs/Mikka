@@ -1,4 +1,5 @@
 import { workerDefinitionDigest } from './agent-kit/worker-digest'
+import { admitWorkThread } from './threads/store'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
@@ -145,9 +146,8 @@ export async function acceptLocalRun(input: {
     const profileOriginRunId = await admitProfileSelection(client, { ownerId: input.userId, workspaceId: executionIdentity.workspaceId ?? '', issueId: task.id, harness: input.definition.harness, model: input.definition.model, apiKeyId: input.definition.apiKey?.keyId, subscriptionBindingId: input.definition.subscription?.bindingId, selection: input.definition.agentProfile, sourceRunId: questionSource ?? input.profileSourceRunId, factoryContext: input.factoryContext })
     // A question's host receipt grants the same native execution. Its origin,
     // child and wake receipt must keep the exact original definition digest.
-    const traceContext = captureTraceContext({ runId: input.id, threadId: input.sourceRunId ?? input.id, taskId: task.id, posthogDistinctId: input.userId })
     const sourceId = input.frozenSourceRunId ?? input.sourceRunId ?? input.profileSourceRunId
-    const [source] = sourceId ? await tx.select({ definition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch }).from(agentRuns)
+    const [source] = sourceId ? await tx.select({ definition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch, threadId: agentRuns.threadId }).from(agentRuns)
       .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), eq(agentRuns.workspaceId, task.workspaceId!), isNull(agentRuns.deletedAt))).for('share') : []
     if (sourceId && !source) throw invalid('sourceRunMismatch')
     const { resolveContinuationEnvironment } = await import('./project-resources/continuation-environment')
@@ -164,7 +164,7 @@ export async function acceptLocalRun(input: {
     const effectiveExecution = input.definition.projectExecution ?? (retainSource ? source.definition?.projectExecution : projectExecution)
     if (effectiveExecution) assertFrozenProjectExecution(effectiveExecution, projectExecution)
     const effectiveBaseBranch = effectiveExecution ? effectiveExecution.baseBranch : retainSource ? source.baseBranch : projectExecution.baseBranch
-    const definition = { ...input.definition, ...(effectiveExecution ? { projectExecution: structuredClone(effectiveExecution) } : {}), ...(traceContext ? { traceContext } : {}), executionIdentity, ...(profileOriginRunId && !questionSource ? { profileOriginRunId } : {}) }
+    const definition = { ...input.definition, ...(effectiveExecution ? { projectExecution: structuredClone(effectiveExecution) } : {}), executionIdentity, ...(profileOriginRunId && !questionSource ? { profileOriginRunId } : {}) }
     if (!questionSource) definition.definitionDigest = workerDefinitionDigest(definition)
     const context = { workspaceId: task.workspaceId!, ...(input.requestEventId ? { requestEventId: input.requestEventId } : {}) }
     const replayMatches = async (prior: typeof agentRuns.$inferSelect) => {
@@ -231,6 +231,12 @@ export async function acceptLocalRun(input: {
     const conflict = input.fork ? undefined : input.delegation ? actives.find(run => run.id !== input.delegation!.parentRunId) : actives[0]
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
     const isNewRootAdmission = !sourceId
+    const threadId = await admitWorkThread(tx, {
+      ownerId: input.userId, workspaceId: task.workspaceId, issueId: task.id, botId: input.botId,
+      environmentId: effectiveExecution?.environment?.id ?? null, source,
+    })
+    const traceContext = captureTraceContext({ runId: input.id, threadId: threadId ?? undefined, taskId: task.id, posthogDistinctId: input.userId })
+    if (traceContext) definition.traceContext = traceContext
     const initializeRootVisibility = async () => {
       const settings = await requestedRunSettings(client, input.userId, input.factoryContext?.sourceEventId ?? input.requestEventId)
       await initializeWorkVisibility(client, { userId: input.userId, workspaceId: task.workspaceId! },
@@ -239,7 +245,7 @@ export async function acceptLocalRun(input: {
     if (readOnly) {
       // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
       scheduleThreadTitle(tx, input.id, input.userId, 'created')
-      await tx.insert(agentRuns).values({ id: input.id, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
+      await tx.insert(agentRuns).values({ id: input.id, threadId, workspaceId: task.workspaceId, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
       if (isNewRootAdmission) await initializeRootVisibility()
       await runListChanged(tx, input.id)
       await runChanged(tx, input.id)
@@ -260,7 +266,7 @@ export async function acceptLocalRun(input: {
     if (collision) throw invalid('branchInUse')
     // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
     scheduleThreadTitle(tx, input.id, input.userId, 'created')
-    await tx.insert(agentRuns).values({ id: input.id, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, repositoryAdmission: admission, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
+    await tx.insert(agentRuns).values({ id: input.id, threadId, workspaceId: task.workspaceId, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, repositoryAdmission: admission, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
     if (isNewRootAdmission) await initializeRootVisibility()
     await tx.insert(runPublications).values({ runId: input.id, userId: input.userId, issueId: task.id, scopeVersion: task.scopeVersion, issueTitle: task.title, remoteUrl: repo.remoteUrl, remoteKey: repo.repoPath, identifier, branch, baseBranch: effectiveBaseBranch, pushApproved: true,
       titlePrefix: defaults.titlePrefix, autoMerge: defaults.autoMerge, defaultDraft: defaults.draft })

@@ -90,10 +90,17 @@ test('a failed rollback discards the connection without hiding the dispatch erro
   assert.deepEqual(releases, [true])
 })
 
-// One task, one thread (decision 2026-11-01-1330, Alex 2026-11-02): later work on a task goes to its thread.
+// Ordinary follow-ups use the primary thread.
 const run = (status: string) => ({ id: 'thread-1', status, stopRequestedAt: null, agentId: 'agent', deviceRepoId: null, botId: null, stopReason: null, error: null, summary: 'Added the README', lastReply: null, remoteUrl: 'https://github.com/alexj11324/Mikka_test', harness: 'claude_code', readOnly: false, cloudWorkspaceId: null, cloudBotId: null })
 const starts: unknown[] = []
 const start = async (previous: unknown) => { starts.push(previous); return { runId: 'run-2' } }
+
+test('dispatch returns the persisted thread while steering the active execution by run ID', async () => {
+  latest = { ...run('running'), threadId: 'persisted' }
+  const result = await dispatchToTask('owner', 'task', { note: 'follow up', start })
+  assert.deepEqual(result, { thread: 'message', runId: 'thread-1', threadId: 'persisted', status: 'messageSent' })
+  assert.deepEqual(messages, [{ runId: 'thread-1', text: 'follow up' }])
+})
 
 test('a follow-up on a working thread goes to it as a message; no new thread starts', async () => {
   latest = run('running'); starts.length = 0

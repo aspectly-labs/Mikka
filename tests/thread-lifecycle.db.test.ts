@@ -78,6 +78,9 @@ test('spawnThread honors idempotencyKey replays without duplicating history and 
   const replay = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
   assert.ok(replay)
   assert.equal(replay.id, first.id)
+  assert.ok(first.thread_id)
+  assert.notEqual(first.thread_id, first.id)
+  assert.equal(replay.thread_id, first.thread_id)
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [first.id])).rows[0].n, 1)
   await assert.rejects(
     () => spawnThread(owner, rootId, { relation: 'fork', mode: 'summary', idempotencyKey: key }),
@@ -629,5 +632,4 @@ test('deviceWork correlates run_messages to owner coordinator_events without dro
   const chains = await listIssueRunChains(pool, issueId, [owner.id], 20)
   assert.deepEqual(chains.map(c => c.rootRunId), [rootId], 'listIssueRunChains must exclude side threads from task conversation roots')
 })
-
 

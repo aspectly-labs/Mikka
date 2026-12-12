@@ -562,8 +562,8 @@ async function queueNextSideRun(
     }
     if (dispatchKey) {
       const { rows: [inserted] } = await client.query<{ id: string }>(
-        `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-         SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web',$5,$6
+        `INSERT INTO agent_runs (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
+         SELECT $1,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web',$5,$6
          FROM agent_runs WHERE id=$2 AND "userId"=$7
          ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
          RETURNING id`,
@@ -583,8 +583,8 @@ async function queueNextSideRun(
       }
     } else {
       const { rows: [inserted] } = await client.query<{ id: string }>(
-        `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin)
-         SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web'
+        `INSERT INTO agent_runs (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin)
+         SELECT $1,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web'
          FROM agent_runs WHERE id=$2 AND "userId"=$5
          RETURNING id`,
         [nextId, run.id, JSON.stringify(nextDef), promptText, userId],
@@ -707,7 +707,7 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   const { forkNote } = await import('./thread-fork-context')
   const note = await forkNote(pool, userId, chain, { runId: parsed.data.runId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
   if (!note) throw new ActionFailureError('runNotFound')
-  const { readTaskThreadRun } = await import('@/lib/thread-dispatch')
+  const { readTaskThreadRun, admittedThreadId } = await import('@/lib/thread-dispatch')
   const sourceRun = await readTaskThreadRun(pool, userId, run.id)
   if (!sourceRun) throw new ActionFailureError('runNotFound')
   const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, parsed.data.runId)
@@ -724,5 +724,5 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   await db.insert(runMessages).values({ id: messageId, runId: queued.runId, userId, text: parsed.data.text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() }).onConflictDoNothing({ target: runMessages.id })
   await runChanged(db, queued.runId)
   await (await import('@/lib/live/lists')).runListChanged(db, queued.runId)
-  return { runId: queued.runId, threadId: queued.runId, replacedThreadId: null }
+  return { runId: queued.runId, threadId: await admittedThreadId(userId, run.issueId, queued.runId), replacedThreadId: null }
 }
