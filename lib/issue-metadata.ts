@@ -96,11 +96,26 @@ export function readIssueMetadata(content: JSONContent): IssueMetadata {
   // Preserve its fields on restore, including explicit modern clears.
   const { mikka, orvilo } = content.attrs ?? {}
   const metadata = orvilo && mikka ? { ...orvilo, ...mikka, deletedAt: mikka.deletedAt ?? orvilo.deletedAt } : mikka ?? orvilo
-  const parsed = metadataSchema.safeParse(canonicalMetadata(metadata))
+  const canonical = canonicalMetadata(metadata)
+  const parsed = metadataSchema.safeParse(canonical)
   if (parsed.success) return parsed.data
-  // A stale label or assignment must not hide a valid restore deadline.
-  const deletedAt = metadataSchema.shape.deletedAt.safeParse(metadata?.deletedAt)
-  return metadataSchema.parse({ deletedAt: deletedAt.data })
+  if (!canonical || typeof canonical !== 'object' || Array.isArray(canonical)) return metadataSchema.parse({})
+  // Default only invalid fields. A stale label must not clear an assignment or deadline.
+  const valid = { ...canonical } as Record<string, unknown>
+  for (const issue of parsed.error.issues) {
+    const field = issue.path[0]
+    if (typeof field === 'string') delete valid[field]
+  }
+  return metadataSchema.parse(valid)
+}
+
+/** A deletion change is not a label edit. Moving legacy labels into the
+ * numbered document would make the registry trigger validate them as new. */
+export function withIssueDeletion(content: JSONContent, deletedAt: string | null): JSONContent {
+  const { mikka, orvilo, ...attrs } = content.attrs ?? {}
+  const { deletedAt: _previous, ...legacy } = orvilo ?? {}
+  if (Object.keys(legacy).length) attrs.orvilo = legacy
+  return { ...content, attrs: { ...attrs, mikka: { ...mikka, deletedAt } } }
 }
 
 export function withIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {
