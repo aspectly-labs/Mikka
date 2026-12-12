@@ -862,7 +862,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         return run
       }))
     const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
-    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string) => {
+    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string, fresh = false) => {
       const response = await claim(worker.deviceId, run.id, worker.token, true, true, 'https://mikka.test', true,
         { 'x-mikka-standalone-thread': '1', [RECOVERY_WORKTREE_HEADER]: '1' })
       assert.equal(response.status, 200)
@@ -876,7 +876,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(assignment.expectedRepoRemote, undefined)
       assert.equal(assignment.baseBranch, undefined)
       assert.equal(assignment.remoteUrl, undefined)
-      assert.equal(assignment.continuesRunId, run.retryOf ?? run.continuesRunId ?? undefined)
+      assert.equal(assignment.continuesRunId, fresh ? undefined : run.retryOf ?? run.continuesRunId ?? undefined)
       assert.equal(assignment.resumeSessionId, resumeSessionId)
       if (run.retryOf) assert.equal(assignment.requireWorktreeContinuation, true)
       assert.equal(assignment.model, 'key-model-a')
@@ -896,7 +896,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
 
     await assert.rejects(enqueue({ model: 'missing-model' }), { code: 'threadModelUnavailable' })
     assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [userId])).rowCount, 0)
+    await pool.query(`INSERT INTO model_order_settings ("ownerId","workspaceId",customized,"preferredHarness")
+      VALUES ($1,$2,true,'codex') ON CONFLICT ("ownerId","workspaceId") DO UPDATE SET customized=true,"preferredHarness"='codex'`,
+      [userId, workspaceId])
     const first = await enqueue({ model: 'key-model-a' })
+    assert.equal(first.agentDefinition?.harness, 'claude_code')
+    await pool.query('DELETE FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2', [userId, workspaceId])
     assert.equal(first.origin, 'web')
     assert.equal(first.kind, 'implement')
     assert.equal(first.agentDefinition?.projectExecution?.repositoryKey, null)
@@ -1001,7 +1006,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(followup.threadId, failed.threadId)
       assert.equal(followup.deviceRepoId, failed.deviceRepoId)
       assert.deepEqual(followup.agentDefinition?.modelDispatch, failed.agentDefinition?.modelDispatch)
-      await take(followup, await machines.start(actor, followup.id))
+      assert.equal(followup.continuesRunId, failed.id)
+      await take(followup, await machines.start(actor, followup.id), undefined, true)
       assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'followup'), false)
     })
 
@@ -1030,7 +1036,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await machines.start(actor, subscribed.id)
       const original = await machine(subscribed.id)
       await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',
-        "stopReason"='quota_exhausted',"startedAt"=now() WHERE id=$1`, [subscribed.id])
+        "stopReason"='quota_exhausted',"startedAt"=now(),"sessionId"=$2 WHERE id=$1`, [subscribed.id, randomUUID()])
       assert.equal(await canReuseStandaloneMachine(pool, actor, subscribed.id, 'quota'), false)
       await pool.query(`UPDATE agent_runs SET report='{"safePoint":{"session":"exited"}}' WHERE id=$1`, [subscribed.id])
       assert.equal(await canReuseStandaloneMachine(pool, actor, subscribed.id, 'quota'), true)

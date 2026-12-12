@@ -25,8 +25,8 @@ import { threadRunModel, type RunModel } from '@/lib/computer/run-model'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudReady } from '@/lib/rule-dispatch'
 import { bindAgentToConnection, resolveModelDispatch } from '@/lib/model-dispatch'
-import { readOrder } from '@/lib/model-order'
-import { effectiveAgentHarness } from '@/lib/model-order-plan'
+import { orderCandidates, readOrder } from '@/lib/model-order'
+import { threadModelHarness } from '@/lib/model-order-plan'
 import { withRequestedEffort } from '@/lib/task-run-settings'
 import { selectTaskProvider, taskComputeSku, taskMachinePlanLimit } from '@/lib/cloud-computer/task-provider-admission'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
@@ -66,8 +66,9 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   const model = input.model?.id
   let asked = null
   if (model) {
-    const order = await readOrder(client, scope)
-    const harness = effectiveAgentHarness(order.entries.filter(entry => entry.model === model), order.preferredHarness)
+    const candidates = await orderCandidates(client, scope)
+    const order = await readOrder(client, scope, candidates)
+    const harness = threadModelHarness(order, model, candidates)
     asked = { harness, model }
   }
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {

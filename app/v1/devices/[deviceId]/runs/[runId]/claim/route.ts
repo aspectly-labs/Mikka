@@ -9,7 +9,9 @@ import { withDeviceRoute } from '@/lib/device-route'
 import { runListChanged } from '@/lib/live/lists'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { afterJob } from '@/lib/background'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNotNull, isNull, ne, or } from 'drizzle-orm'
+import { isDeepStrictEqual } from 'node:util'
+import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { readOnlyRunPolicy } from '@mikka/protocol/agent-policy'
 import { readRepositorySettings } from '@/lib/device-repositories'
@@ -185,20 +187,43 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   const version = !run.retryOf && run.continuesRunId && (await pool.query(
     'SELECT 1 FROM thread_reply_versions WHERE "resultRunId"=$1 AND "userId"=$2 AND "workspaceId"=$3',
     [run.id,caller.userId,run.workspaceId])).rowCount
-  const [source] = !version && !run.retryOf && run.continuesRunId
-    ? await db.select({ baseBranch: agentRuns.baseBranch, sessionId: agentRuns.sessionId, deviceId: agentRuns.deviceId, agentId: agentRuns.agentId, agentDefinition: agentRuns.agentDefinition }).from(agentRuns).where(and(eq(agentRuns.id, run.continuesRunId), eq(agentRuns.userId, caller.userId), sourceScope)).limit(1)
+  const sourceFields = {
+    id: agentRuns.id, baseBranch: agentRuns.baseBranch, sessionId: agentRuns.sessionId, deviceId: agentRuns.deviceId,
+    agentId: agentRuns.agentId, agentDefinition: agentRuns.agentDefinition, deviceRepoId: agentRuns.deviceRepoId,
+    startedAt: agentRuns.startedAt, deviceTokenId: agentRuns.deviceTokenId, worktreePath: agentRuns.worktreePath,
+    status: agentRuns.status,
+  }
+  const [parent] = !version && !run.retryOf && run.continuesRunId
+    ? await db.select(sourceFields).from(agentRuns).where(and(eq(agentRuns.id, run.continuesRunId), eq(agentRuns.userId, caller.userId), sourceScope)).limit(1)
     : []
-  if (standalone && !run.retryOf && run.continuesRunId && !source)
+  if (standalone && !run.retryOf && run.continuesRunId && !parent)
     return RouteResponse.json({ error: 'Thread source unavailable.' }, { status: 409 })
+  // A cancelled queue entry or failed provisioning never reached a daemon.
+  // Keep its history, but resume only the last workspace that actually ran.
+  const unclaimed = standalone && parent && (parent.status === 'failed' || parent.status === 'stopped' || parent.status === 'cancelled') &&
+    !parent.startedAt && !parent.deviceTokenId && !parent.sessionId && !parent.worktreePath
+  const [source] = unclaimed
+    ? await db.select(sourceFields).from(agentRuns).where(and(sourceScope, eq(agentRuns.userId, caller.userId),
+      ne(agentRuns.id, run.id), or(isNotNull(agentRuns.startedAt), isNotNull(agentRuns.deviceTokenId),
+        isNotNull(agentRuns.sessionId), isNotNull(agentRuns.worktreePath), eq(agentRuns.status, 'succeeded'))))
+      .orderBy(desc(agentRuns.createdAt), desc(agentRuns.id)).limit(1)
+    : [parent]
+  const canResume = (previous: typeof run.agentDefinition) => standalone
+    ? Boolean(previous?.executionIdentity && definition?.executionIdentity &&
+      isDeepStrictEqual(previous.executionIdentity, definition.executionIdentity) &&
+      workerDefinitionDigest(previous) === workerDefinitionDigest(definition))
+    : profileNativeSessionMatches(previous, definition)
   // Keep the recorded thread ancestry. A different environment or base needs its
   // own checkout and setup; an earlier worktree can still contain uncommitted work.
   const previousEnvironment = source?.agentDefinition?.projectExecution?.environment
   const freshEnvironmentCheckout = Boolean(source && (source.baseBranch !== run.baseBranch ||
     previousEnvironment?.id !== projectEnvironment?.id || previousEnvironment?.revision !== projectEnvironment?.revision))
+  if (standalone && source && (freshEnvironmentCheckout || source.deviceId !== deviceId || source.deviceRepoId !== run.deviceRepoId))
+    return RouteResponse.json({ error: 'Original thread workspace unavailable.', code: 'checkpointRecoveryUnavailable' }, { status: 409 })
   const earlier = freshEnvironmentCheckout ? undefined : source
   const earlierHarness = earlier?.agentDefinition?.harness ?? (earlier?.agentDefinition == null && earlier?.agentId === run.agentId ? agent.harness : undefined)
   const resumeSessionId = earlier?.sessionId && earlier.deviceId === deviceId && earlierHarness === harness &&
-    profileNativeSessionMatches(earlier.agentDefinition, run.agentDefinition) ? earlier.sessionId : undefined
+    canResume(earlier.agentDefinition) ? earlier.sessionId : undefined
   if (goal && run.continuesRunId && !resumeSessionId) {
     return RouteResponse.json({ error: 'The original Codex Goal session is unavailable.', code: 'runInvalid' }, { status: 409 })
   }
@@ -250,7 +275,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // a fresh execution, even when their Factory attempt is no longer present.
   if (run.retryOf && issueId && await blockQuestionRetry(pool, caller.userId, issueId, runId) && (await afterRunEnded(caller.userId, runId), true)) return RouteResponse.json({ error: 'Generic retry cannot replay an original-session question answer; explicit recovery required.' }, { status: 409 })
   const [lost] = run.retryOf
-    ? await db.select({ sessionId: agentRuns.sessionId, deviceId: agentRuns.deviceId, agentId: agentRuns.agentId, stopReason: agentRuns.stopReason, agentDefinition: agentRuns.agentDefinition, report: agentRuns.report }).from(agentRuns)
+    ? await db.select({ ...sourceFields, stopReason: agentRuns.stopReason, report: agentRuns.report }).from(agentRuns)
       .where(and(eq(agentRuns.id, run.retryOf), eq(agentRuns.userId, caller.userId), sourceScope)).limit(1)
     : []
   if (standalone && run.retryOf && !lost) return RouteResponse.json({ error: 'Retry source unavailable.' }, { status: 409 })
@@ -264,7 +289,10 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ? providerCheckpointUnavailable ? 'A usable final recovery snapshot is unavailable. Continue in the original worktree.'
       : checkpointRecoveryError(resumeFrom) ?? (!resumeFrom ? 'No uploaded recovery snapshot is available.' : null)
     : null
-  const requireWorktreeContinuation = Boolean(recoveryError && lost?.deviceId === deviceId && request.headers.get(RECOVERY_WORKTREE_HEADER) === '1')
+  const sameWorkspace = lost?.deviceId === deviceId && (!standalone ||
+    (lost.deviceRepoId === run.deviceRepoId && lost.baseBranch === run.baseBranch &&
+      isDeepStrictEqual(lost.agentDefinition?.projectExecution, definition?.projectExecution)))
+  const requireWorktreeContinuation = Boolean(recoveryError && sameWorkspace && request.headers.get(RECOVERY_WORKTREE_HEADER) === '1')
   if (recoveryError && !requireWorktreeContinuation) {
     const { persistRunCompletion } = await import('@/lib/run-publications')
     await persistRunCompletion(caller.userId, runId, { stopReason: 'blocked', report: { summary: recoveryError, filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null } }, caller.scopeDeviceId)
@@ -620,7 +648,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       continuesRunId: run.retryOf, followUp: planControl?.task ?? (lost?.stopReason === 'provider_failure' ? providerContinuationNote() : lost?.stopReason === 'quota_exhausted' ? quotaContinuationNote() : retryNote(run.attempt)),
       // A fallback keeps the worktree across harnesses, but native session
       // identifiers belong only to the harness that created them.
-      ...(lost?.sessionId && lost.deviceId === deviceId && retryHarness === harness && profileNativeSessionMatches(lost.agentDefinition, run.agentDefinition) ? { resumeSessionId: lost.sessionId } : {}),
+      ...(lost?.sessionId && sameWorkspace && retryHarness === harness && canResume(lost.agentDefinition) ? { resumeSessionId: lost.sessionId } : {}),
       ...(resumeFrom && !requireWorktreeContinuation ? { resumeFrom } : {}),
       ...(requireWorktreeContinuation ? { requireWorktreeContinuation: true as const } : {}),
     }
@@ -635,7 +663,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     : continuationFollowUp(run.prompt) : null
   const threadContinuation = earlier && run.continuesRunId
     ? {
-      continuesRunId: run.continuesRunId,
+      continuesRunId: standalone ? earlier.id : run.continuesRunId,
       ...(followUp ? { followUp } : {}),
       ...(run.agentDefinition?.followUpControl ? { followUpControl: run.agentDefinition.followUpControl } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),

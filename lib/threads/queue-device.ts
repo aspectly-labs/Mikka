@@ -18,7 +18,8 @@ import { runCredentialSource } from '../run-credential-source'
 import { initializeWorkVisibility } from '../settings/work-creation'
 import { withRequestedEffort } from '../task-run-settings'
 import { captureTraceContext } from '../tracing/context'
-import { deviceThreadHarness, deviceThreadRepository, lockDeviceThread } from './queue-device-target'
+import { threadModelHarness } from '../model-order-plan'
+import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
 import type { StandaloneAdmission } from './standalone-input'
 
 async function deviceAgent(client: PoolClient, input: StandaloneAdmission, deviceId: string, agentId?: string) {
@@ -37,7 +38,7 @@ async function deviceAgent(client: PoolClient, input: StandaloneAdmission, devic
     const scope = { ownerId: input.userId, workspaceId: input.workspaceId }
     const candidates = input.model ? await orderCandidates(client, scope) : undefined
     const order = await readOrder(client, scope, candidates)
-    const harness = deviceThreadHarness(order, input.model?.id, candidates)
+    const harness = threadModelHarness(order, input.model?.id, candidates)
     agent = available.find(row => row.harness === harness)
   }
   if (!agent || (agent.harness !== 'codex' && agent.harness !== 'claude_code')) throw new ActionFailureError('agentHarnessMissing')

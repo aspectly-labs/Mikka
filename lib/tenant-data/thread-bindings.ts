@@ -5,7 +5,12 @@ import { agentRuns, threads } from '../db/schema'
 /** A retired task can leave a run with a null issue. Only a thread with
  * its own standalone admission receipt can authorize task-free execution. */
 export async function standaloneRunBound(q: Query, userId: string, workspaceId: string, id: string, lock = false) {
-  const statement = dialect.sqlToQuery(sql`
+  const statement = dialect.sqlToQuery(standaloneRunBinding(userId, workspaceId, id, lock))
+  return (await q.query(statement.sql, statement.params)).rows[0]?.id as string | undefined
+}
+
+export function standaloneRunBinding(userId: string, workspaceId: string, id: string, lock = false) {
+  return sql`
     SELECT t.id FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id
     WHERE r.id=${id} AND r."userId"=${userId} AND r."workspaceId"=${workspaceId}
       AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.kind='work'
@@ -20,8 +25,7 @@ export async function standaloneRunBound(q: Query, userId: string, workspaceId: 
         AND root."userId"=r."userId" AND root."workspaceId"=t.workspace_id
         AND root."issueId" IS NULL AND root."botId" IS NULL AND root."deletedAt" IS NULL
         AND root."dispatchKey" LIKE 'standalone:%' AND root."dispatchFingerprint" IS NOT NULL)
-    ${lock ? sql`FOR SHARE OF t` : sql``}`)
-  return (await q.query(statement.sql, statement.params)).rows[0]?.id as string | undefined
+    ${lock ? sql`FOR SHARE OF t` : sql``}`
 }
 
 const dialect = new PgDialect()
