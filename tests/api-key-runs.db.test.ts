@@ -1035,32 +1035,56 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       'SELECT state,"sandboxId","deviceId","repoId","botId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
       [runId, userId, workspaceId])).rows[0]
 
-    await t.test('cloud provisioning commits the operation account before provider create', async () => {
+    await t.test('cloud recovery retries an unsent create with the original operation', async () => {
       const savedEdition = process.env.MIKKA_EDITION
       process.env.MIKKA_EDITION = 'cloud'
       try {
         const initial = await enqueue({ model: 'key-model-a' })
+        const registrations: { deviceId: string; token: string }[] = []
+        machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
         machines.beforeNextCreate(async () => {
-          const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])).rows[0].operationId
+          const { rows: [starting] } = await pool.query('SELECT "operationId",state,"sandboxId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+          assert.ok(starting.operationId)
+          assert.equal(starting.sandboxId, null)
           const account = await pool.query('SELECT scope FROM e2b_resource_accounts WHERE kind=$1 AND id=$2 AND "ownerId"=$3',
-            ['operation', operationId, userId])
+            ['operation', starting.operationId, userId])
           assert.equal(account.rowCount, 1)
           assert.notEqual(account.rows[0].scope, 'personal')
+          await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',"lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
+          const { reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+          await reconcileThreadMachine(pool, actor, initial.id)
+          assert.equal(registrations.length, 1)
+          const { rows: [recovered] } = await pool.query('SELECT "operationId",state,"sandboxId","deviceId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+          assert.equal(recovered.operationId, starting.operationId)
+          assert.equal(recovered.state, 'running')
+          assert.ok(recovered.sandboxId)
+          assert.ok(recovered.deviceId)
         })
-        await machines.start(actor, initial.id)
+        await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+        assert.equal(registrations.length, 1)
+        await take(await read(initial.id), registrations[0])
       } finally {
         if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
       }
     })
 
-    await t.test('cloud recovery proves an accountless and unleased create was never sent', async () => {
+    await t.test('cloud creation proof distinguishes unattempted and attempted leases', async () => {
       const savedEdition = process.env.MIKKA_EDITION
       process.env.MIKKA_EDITION = 'cloud'
       try {
         const initial = await enqueue({ model: 'key-model-a' })
         const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])).rows[0].operationId
-        const { threadLifecycleProvider } = await import('../lib/cloud-computer/thread-lifecycle-provider')
-        assert.equal(await threadLifecycleProvider.findCreated(initial.id, workspaceId, operationId, userId), null)
+        const { e2bCreateOperationUnstarted } = await import('../lib/cloud-computer/e2b-compute-billing')
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), false)
+        await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"creationProof":"lease_v1"}'::jsonb WHERE "runId"=$1`, [initial.id])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), true)
+        await pool.query(`INSERT INTO e2b_compute_leases ("operationId","workspaceId","ownerId","providerScope","templateId",size,"cpuCount","memoryMB","hourlyMicroUsd","pricingVersion")
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [operationId, workspaceId, userId, 'key:test', 'claude', 'medium', 2, 2048, 100000, 'test'])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), true)
+        await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle-'creationProof' WHERE "runId"=$1`, [initial.id])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), true)
+        await pool.query('UPDATE e2b_compute_leases SET "creationAttempts"=1 WHERE "operationId"=$1', [operationId])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), false)
       } finally {
         if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
       }
