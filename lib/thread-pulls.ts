@@ -2,6 +2,7 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
+import { THREAD_PULL_PAGE_SIZE } from './thread-pull-limits'
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
  * plus whether the owner armed a "merge when ready" intent on it. */
@@ -54,8 +55,8 @@ export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: st
      LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId" AND i.repo=(regexp_match(p."pullRequest"->>'url','^https://github\\.com/([^/]+/[^/]+)/pull/[0-9]+'))[1]
        AND i.number=(regexp_match(p."pullRequest"->>'url','/pull/([0-9]+)'))[1]::integer AND i."ownerId"=$2
      WHERE p."runId"=ANY($1::uuid[]) AND p."userId"=$2 AND p."pullRequest"->>'url' IS NOT NULL
-     ORDER BY p."updatedAt" DESC`,
-    [[...runIds], ownerId])
+     ORDER BY p."updatedAt" DESC,p."runId" LIMIT $3`,
+    [[...runIds], ownerId, THREAD_PULL_PAGE_SIZE])
   const pulls: ThreadPullRef[] = []
   for (const row of rows) {
     const url = typeof row.pullRequest?.url === 'string' ? row.pullRequest.url : null

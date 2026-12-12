@@ -1,6 +1,7 @@
 'use server'
 
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import { THREAD_PULL_PAGE_SIZE } from '@/lib/thread-pull-limits'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
 
@@ -1677,7 +1678,7 @@ export async function syncThreadPullMerges(issueId: string | null, runId: string
     if (row.userId !== user.id) return null
     const chain = await readRunChain(pool, row.userId, row.id)
     const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
-    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds)
+    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds.slice(-THREAD_PULL_PAGE_SIZE))
   })
 }
 

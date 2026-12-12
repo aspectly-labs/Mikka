@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 59,
-  "schemaDigest": "564069c274494ec75742cf5bcb0285d0e7832aab158e8cfad5c4c22bc2ea2264",
+  "frozenActionCount": 66,
+  "schemaDigest": "de324f307928f06d93e61e2a049a01160c6275fa7ea39cc80704b63afbd889e4",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -198,6 +198,3712 @@
         "type": "object"
       }
     },
+    "agents.getIssueThread": {
+      "schemaDigest": "23a125a64295cc33fa9aebe86b2375906ab05894f980e9608fe11f70e1ba42c9",
+      "outputSchema": {
+        "$defs": {
+          "__schema0": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "chunkCursor": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "chain": {
+                    "type": "string"
+                  },
+                  "count": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "runId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "runs": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "seq": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "chain",
+                  "runId",
+                  "seq",
+                  "runs",
+                  "count"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chunks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$mikka": {
+                      "const": "date"
+                    },
+                    "value": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$mikka",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "chunk": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "at",
+                "chunk"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "chunksAppend": {
+            "type": "boolean"
+          },
+          "codexPlanEnabled": {
+            "type": "boolean"
+          },
+          "composerModel": {
+            "additionalProperties": false,
+            "properties": {
+              "selected": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "served": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "selected",
+              "served"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "ffb807bbb8b7326fcec0782d27d70f954e0f129f613babb3d982583d579c9448"
+              }
+            ]
+          },
+          "context": {
+            "additionalProperties": false,
+            "properties": {
+              "compactAtTokens": {
+                "type": "null"
+              },
+              "composerModel": {
+                "additionalProperties": false,
+                "properties": {
+                  "selected": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "served": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "selected",
+                  "served"
+                ],
+                "type": "object",
+                "x-mikka-producer-refinements": [
+                  {
+                    "digest": "ffb807bbb8b7326fcec0782d27d70f954e0f129f613babb3d982583d579c9448"
+                  }
+                ]
+              },
+              "estimated": {
+                "const": true,
+                "type": "boolean"
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "promptBudget": {
+                "const": 25000,
+                "type": "number"
+              },
+              "promptUsed": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "segments": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "enum": [
+                        "system",
+                        "tools",
+                        "rules",
+                        "skills",
+                        "mcp",
+                        "environment",
+                        "conversation"
+                      ],
+                      "type": "string"
+                    },
+                    "tokens": {
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "tokens"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 7,
+                "type": "array"
+              },
+              "unmeasured": {
+                "items": {
+                  "enum": [
+                    "system",
+                    "tools",
+                    "rules",
+                    "skills",
+                    "mcp",
+                    "environment",
+                    "conversation"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "type": "array"
+              },
+              "used": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "windowTokens": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "estimated",
+              "used",
+              "segments",
+              "unmeasured",
+              "promptUsed",
+              "promptBudget",
+              "model",
+              "compactAtTokens",
+              "windowTokens"
+            ],
+            "type": "object",
+            "x-mikka-producer-refinements": [
+              {
+                "digest": "a1a52d1c41b4efcd23a4c8968525ba264a1bc13bffb247d867bb2e1b97c892e9"
+              }
+            ]
+          },
+          "delivery": {
+            "additionalProperties": false,
+            "properties": {
+              "modes": {
+                "items": {
+                  "enum": [
+                    "queue",
+                    "steer",
+                    "interrupt"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              "queued": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "canSendNow": {
+                      "type": "boolean"
+                    },
+                    "failureCode": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "failed",
+                        "cancelled",
+                        "queued",
+                        "delivering",
+                        "sent"
+                      ],
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "text",
+                    "status",
+                    "failureCode",
+                    "requestId"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "modes",
+              "queued"
+            ],
+            "type": "object"
+          },
+          "goal": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "objective": {
+                "type": "string"
+              },
+              "runId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "complete",
+                  "paused",
+                  "stopped",
+                  "blocked",
+                  "active",
+                  "usageLimited",
+                  "budgetLimited",
+                  "starting",
+                  "pausing"
+                ],
+                "type": "string"
+              },
+              "tokenBudget": {
+                "anyOf": [
+                  {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "usage": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "timeUsedSeconds": {
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "tokensUsed": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "tokensUsed",
+                      "timeUsedSeconds"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "objective",
+              "tokenBudget",
+              "runId",
+              "status",
+              "usage"
+            ],
+            "type": "object"
+          },
+          "goalActions": {
+            "additionalProperties": false,
+            "properties": {
+              "claude": {
+                "const": true,
+                "type": "boolean"
+              },
+              "resume": {
+                "type": "boolean"
+              },
+              "start": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "start",
+              "resume"
+            ],
+            "type": "object"
+          },
+          "historyPage": {
+            "additionalProperties": false,
+            "properties": {
+              "append": {
+                "type": "boolean"
+              },
+              "before": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at": {
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                        "type": "string"
+                      },
+                      "id": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "lane": {
+                        "anyOf": [
+                          {
+                            "const": 0,
+                            "type": "number"
+                          },
+                          {
+                            "const": 1,
+                            "type": "number"
+                          }
+                        ]
+                      },
+                      "runId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "seq": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "lane",
+                      "runId",
+                      "seq",
+                      "id"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "chain": {
+                "type": "string"
+              },
+              "count": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "latest": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "at": {
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                        "type": "string"
+                      },
+                      "id": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "lane": {
+                        "anyOf": [
+                          {
+                            "const": 0,
+                            "type": "number"
+                          },
+                          {
+                            "const": 1,
+                            "type": "number"
+                          }
+                        ]
+                      },
+                      "runId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "seq": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "lane",
+                      "runId",
+                      "seq",
+                      "id"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "chain",
+              "before",
+              "count",
+              "latest",
+              "append"
+            ],
+            "type": "object"
+          },
+          "live": {
+            "additionalProperties": false,
+            "properties": {
+              "issueWorkspaceId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "questionDeadline": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "afterMs": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "afterMs"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "revisions": {
+                "additionalProperties": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "runs": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "workspaceId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "workspaceId"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "viewerId": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "runs",
+              "issueWorkspaceId",
+              "questionDeadline"
+            ],
+            "type": "object"
+          },
+          "messageUpdates": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "answer": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "question": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "question"
+                  ],
+                  "type": "object"
+                },
+                "at": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$mikka": {
+                      "const": "date"
+                    },
+                    "value": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$mikka",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "editable": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "image": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "mine": {
+                  "type": "boolean"
+                },
+                "sourceRunId": {
+                  "anyOf": [
+                    {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "submissionId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "systemEvent": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "event": {
+                          "enum": [
+                            "ci_completed",
+                            "ci_failed",
+                            "review",
+                            "conflict",
+                            "merged",
+                            "closed"
+                          ],
+                          "type": "string"
+                        },
+                        "headSha": {
+                          "pattern": "^[a-f0-9]{40}$",
+                          "type": "string"
+                        },
+                        "id": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "github_event",
+                          "type": "string"
+                        },
+                        "occurredAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "pullNumber": {
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991,
+                          "type": "integer"
+                        },
+                        "pullUrl": {
+                          "format": "uri",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "id",
+                        "pullNumber",
+                        "pullUrl",
+                        "headSha",
+                        "event",
+                        "occurredAt"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "maxLength": 160,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "local_command_output",
+                          "type": "string"
+                        },
+                        "text": {
+                          "maxLength": 50000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "text"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "compactError": {
+                          "maxLength": 2000,
+                          "type": "string"
+                        },
+                        "compactResult": {
+                          "enum": [
+                            "success",
+                            "failed"
+                          ],
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "status",
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "compacting",
+                            "requesting",
+                            "idle"
+                          ],
+                          "type": "string"
+                        },
+                        "text": {
+                          "maxLength": 1000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "durationMs": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "harness": {
+                          "maxLength": 40,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "compact_boundary",
+                          "type": "string"
+                        },
+                        "postTokens": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "preTokens": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "trigger": {
+                          "enum": [
+                            "manual",
+                            "auto"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "maxLength": 160,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "command_blocked",
+                          "type": "string"
+                        },
+                        "originalText": {
+                          "maxLength": 10000,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "reason": {
+                          "enum": [
+                            "dangerous_passthrough",
+                            "terminal_only",
+                            "host_owned"
+                          ],
+                          "type": "string"
+                        },
+                        "validCommands": {
+                          "items": {
+                            "maxLength": 160,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "maxItems": 500,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "command",
+                        "originalText",
+                        "validCommands",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "answer": {
+                          "maxLength": 50000,
+                          "type": "string"
+                        },
+                        "error": {
+                          "maxLength": 2000,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "side_note",
+                          "type": "string"
+                        },
+                        "question": {
+                          "maxLength": 10000,
+                          "type": "string"
+                        },
+                        "sideRunId": {
+                          "maxLength": 64,
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "answered",
+                            "failed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "question",
+                        "status"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "text",
+                "author",
+                "image",
+                "mine",
+                "at"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "messages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "answer": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "question": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "question"
+                  ],
+                  "type": "object"
+                },
+                "at": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$mikka": {
+                      "const": "date"
+                    },
+                    "value": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$mikka",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "editable": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "image": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "mine": {
+                  "type": "boolean"
+                },
+                "sourceRunId": {
+                  "anyOf": [
+                    {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "submissionId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "systemEvent": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "event": {
+                          "enum": [
+                            "ci_completed",
+                            "ci_failed",
+                            "review",
+                            "conflict",
+                            "merged",
+                            "closed"
+                          ],
+                          "type": "string"
+                        },
+                        "headSha": {
+                          "pattern": "^[a-f0-9]{40}$",
+                          "type": "string"
+                        },
+                        "id": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "github_event",
+                          "type": "string"
+                        },
+                        "occurredAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "pullNumber": {
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991,
+                          "type": "integer"
+                        },
+                        "pullUrl": {
+                          "format": "uri",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "id",
+                        "pullNumber",
+                        "pullUrl",
+                        "headSha",
+                        "event",
+                        "occurredAt"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "maxLength": 160,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "local_command_output",
+                          "type": "string"
+                        },
+                        "text": {
+                          "maxLength": 50000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "text"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "compactError": {
+                          "maxLength": 2000,
+                          "type": "string"
+                        },
+                        "compactResult": {
+                          "enum": [
+                            "success",
+                            "failed"
+                          ],
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "status",
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "compacting",
+                            "requesting",
+                            "idle"
+                          ],
+                          "type": "string"
+                        },
+                        "text": {
+                          "maxLength": 1000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "durationMs": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "harness": {
+                          "maxLength": 40,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "compact_boundary",
+                          "type": "string"
+                        },
+                        "postTokens": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "preTokens": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "trigger": {
+                          "enum": [
+                            "manual",
+                            "auto"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "maxLength": 160,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "command_blocked",
+                          "type": "string"
+                        },
+                        "originalText": {
+                          "maxLength": 10000,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "reason": {
+                          "enum": [
+                            "dangerous_passthrough",
+                            "terminal_only",
+                            "host_owned"
+                          ],
+                          "type": "string"
+                        },
+                        "validCommands": {
+                          "items": {
+                            "maxLength": 160,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "maxItems": 500,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "command",
+                        "originalText",
+                        "validCommands",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "answer": {
+                          "maxLength": 50000,
+                          "type": "string"
+                        },
+                        "error": {
+                          "maxLength": 2000,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "side_note",
+                          "type": "string"
+                        },
+                        "question": {
+                          "maxLength": 10000,
+                          "type": "string"
+                        },
+                        "sideRunId": {
+                          "maxLength": 64,
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "answered",
+                            "failed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "question",
+                        "status"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "text",
+                "author",
+                "image",
+                "mine",
+                "at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "completed",
+                        "in_progress"
+                      ],
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "text",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "planAvailable": {
+            "type": "boolean"
+          },
+          "promptOmitted": {
+            "const": true,
+            "type": "boolean"
+          },
+          "readReceipts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "revision": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "through": {
+                  "anyOf": [
+                    {
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "unread": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "through",
+                "revision",
+                "unread"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "runtimeCommands": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "commands": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "_meta": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "aliases": {
+                              "items": {
+                                "maxLength": 80,
+                                "minLength": 1,
+                                "type": "string",
+                                "x-mikka-producer-refinements": [
+                                  {
+                                    "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                                  }
+                                ]
+                              },
+                              "maxItems": 10,
+                              "type": "array"
+                            },
+                            "server": {
+                              "maxLength": 120,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-mikka-producer-refinements": [
+                                {
+                                  "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                                }
+                              ]
+                            },
+                            "source": {
+                              "enum": [
+                                "mikka",
+                                "eve",
+                                "claude-code",
+                                "codex",
+                                "skill",
+                                "mcp"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "source"
+                          ],
+                          "type": "object"
+                        },
+                        "description": {
+                          "maxLength": 500,
+                          "type": "string"
+                        },
+                        "input": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "hint": {
+                              "maxLength": 200,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "hint"
+                          ],
+                          "type": "object"
+                        },
+                        "name": {
+                          "maxLength": 160,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-mikka-producer-refinements": [
+                            {
+                              "digest": "afccc00d608c636c7329374ce0f38ab432899de2b791796063cedb03b6af18a9"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "description",
+                        "_meta"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 500,
+                    "type": "array"
+                  },
+                  "harness": {
+                    "enum": [
+                      "codex",
+                      "claude_code",
+                      "mock",
+                      "eve"
+                    ],
+                    "type": "string"
+                  },
+                  "terminalSlashCommands": {
+                    "items": {
+                      "maxLength": 160,
+                      "type": "string"
+                    },
+                    "maxItems": 200,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "harness",
+                  "commands"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thread": {
+            "additionalProperties": false,
+            "properties": {
+              "attempts": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "attempt": {
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
+                    },
+                    "createdAt": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "$mikka": {
+                          "const": "date"
+                        },
+                        "value": {
+                          "format": "date-time",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "$mikka",
+                        "value"
+                      ],
+                      "type": "object"
+                    },
+                    "failureDetails": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "appVersion": {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "pattern": "^[A-Za-z0-9_.+-]+$",
+                              "type": "string"
+                            },
+                            "category": {
+                              "enum": [
+                                "subscription",
+                                "api_key",
+                                "quota",
+                                "rate_limit",
+                                "invalid_request",
+                                "access_denied",
+                                "model_unavailable",
+                                "context_length",
+                                "timeout",
+                                "network",
+                                "provider",
+                                "internal"
+                              ],
+                              "type": "string"
+                            },
+                            "code": {
+                              "enum": [
+                                "review_auth_required",
+                                "review_not_found",
+                                "not_owner_terminal",
+                                "review_machine_gone",
+                                "review_binding_changed",
+                                "review_checkout_unavailable",
+                                "review_preview_unavailable",
+                                "terminal_unsupported",
+                                "terminal_already_controlled",
+                                "terminal_binding_changed",
+                                "terminal_ended",
+                                "terminal_input_too_large",
+                                "terminal_invalid_request",
+                                "terminal_request_conflict",
+                                "terminal_input_uncertain",
+                                "terminal_limit",
+                                "terminal_unavailable",
+                                "terminal_control_unavailable",
+                                "review_scope_denied",
+                                "workspace_not_found",
+                                "workspace_snapshot_unavailable",
+                                "workspace_snapshot_outdated",
+                                "workspace_review_conflict",
+                                "workspace_review_anchor_invalid",
+                                "workspace_review_unavailable",
+                                "workspace_review_delivery_uncertain",
+                                "workspace_review_github_unavailable",
+                                "workspace_review_github_forbidden",
+                                "workspace_machine_unavailable",
+                                "workspace_checkout_unavailable",
+                                "workspace_path_unavailable",
+                                "workspace_version_conflict",
+                                "workspace_limit_exceeded",
+                                "workspace_request_expired",
+                                "workspace_unsupported",
+                                "workspace_invalid_request",
+                                "run_subscription_expired",
+                                "run_api_key_invalid",
+                                "run_quota_exceeded",
+                                "run_rate_limited",
+                                "run_invalid_request",
+                                "run_access_denied",
+                                "run_model_unavailable",
+                                "run_context_length_exceeded",
+                                "run_timeout",
+                                "run_network_error",
+                                "run_provider_error",
+                                "run_mcp_unavailable",
+                                "run_failed",
+                                "run_credentials_unavailable",
+                                "task_secret_unavailable",
+                                "governance_denied",
+                                "installer_failed",
+                                "model_tool_unavailable",
+                                "cloud_not_connected",
+                                "cloud_scope_missing",
+                                "cloud_server_revoked",
+                                "cloud_invalid_request",
+                                "cloud_rate_limited",
+                                "cloud_access_denied",
+                                "cloud_unavailable",
+                                "cloud_quota_exhausted",
+                                "github_app_setup_failed",
+                                "desktop_client_update_required",
+                                "desktop_session_expired",
+                                "desktop_session_changed",
+                                "desktop_account_limit_reached",
+                                "desktop_request_failed",
+                                "desktop_backend_unreachable",
+                                "desktop_rpc_request_invalid",
+                                "desktop_rpc_action_unknown",
+                                "desktop_rpc_failed",
+                                "desktop_rpc_request_rejected",
+                                "desktop_rpc_response_invalid",
+                                "desktop_rpc_value_invalid",
+                                "web_connection_account_conflict",
+                                "web_connection_app_invalid",
+                                "web_connection_auth_unavailable",
+                                "web_connection_cloud_selected",
+                                "web_connection_disabled",
+                                "web_connection_download_failed",
+                                "web_connection_handoff_expired",
+                                "web_connection_handoff_rejected",
+                                "web_connection_https_required",
+                                "web_connection_method_refused",
+                                "web_connection_origin_refused",
+                                "web_connection_popup_blocked",
+                                "web_connection_preflight_refused",
+                                "web_connection_probe_required",
+                                "web_connection_revoke_unconfirmed",
+                                "web_connection_route_refused",
+                                "web_connection_server_limit",
+                                "web_connection_session_changed",
+                                "web_connection_session_expired",
+                                "web_connection_session_invalid",
+                                "web_connection_session_unavailable",
+                                "web_connection_sign_in_required",
+                                "web_auth_invalid_request",
+                                "web_auth_forbidden",
+                                "web_auth_state_unavailable",
+                                "web_auth_exchange_rejected",
+                                "web_auth_session_expired",
+                                "factory_spec_approval_required",
+                                "factory_visual_evidence_required",
+                                "factory_public_evidence_required",
+                                "map_invalid_request",
+                                "map_not_found",
+                                "map_snapshot_changed",
+                                "map_snapshot_expired",
+                                "map_too_large",
+                                "map_source_too_large",
+                                "map_scope_conflict",
+                                "map_unavailable",
+                                "map_auth_required",
+                                "subscription_local_runtime_unavailable",
+                                "subscription_hosted_runtime_unavailable",
+                                "interop_not_found",
+                                "interop_invalid_request",
+                                "interop_scope_required",
+                                "interop_send_unavailable",
+                                "interop_diff_unavailable",
+                                "interop_drive_conflict",
+                                "interop_drive_unavailable",
+                                "cloud_machine_unfunded"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "configuration",
+                                "runtime",
+                                "protocol",
+                                "scope_changed",
+                                "limit",
+                                "local_device",
+                                "runtime_version",
+                                "installation",
+                                "lease",
+                                "fence_unavailable",
+                                "fence_lost",
+                                "sponsored_placement",
+                                "claim_requeue_limit",
+                                "claim_receipt_bound",
+                                "device_unavailable",
+                                "native_credentials",
+                                "credential_missing",
+                                "credential_expired",
+                                "quota_exhausted",
+                                "github_credentials",
+                                "invalid_capability",
+                                "expired_capability",
+                                "binding_mismatch",
+                                "invalid_request",
+                                "destination_denied",
+                                "upstream_unavailable",
+                                "response_blocked",
+                                "limit_exceeded",
+                                "access_denied",
+                                "seat_limit",
+                                "feature_unavailable",
+                                "last_owner",
+                                "workspace_attached",
+                                "billing_account_attached",
+                                "personal_workspace",
+                                "template_limit",
+                                "not_found",
+                                "plan_changed",
+                                "service_identity_changed",
+                                "service_identity_request_reused",
+                                "service_projects_changed",
+                                "service_identity_disabled",
+                                "service_projects_confirmation",
+                                "project_visibility_changed",
+                                "project_selection_changed",
+                                "node_required",
+                                "unsupported_os",
+                                "npm_permission",
+                                "npm_cache_permission",
+                                "cancelled",
+                                "timeout",
+                                "service_failed",
+                                "connection_failed",
+                                "command_failed",
+                                "state",
+                                "origin",
+                                "administrator",
+                                "network",
+                                "response",
+                                "storage",
+                                "refresh_uncertain",
+                                "admin",
+                                "encryption",
+                                "configured",
+                                "request",
+                                "template",
+                                "invalid_query",
+                                "invalid_token",
+                                "source_changed",
+                                "database",
+                                "signing_key",
+                                "assignment_invalid",
+                                "run_closed",
+                                "lease_refused",
+                                "lease_invalid",
+                                "model_mismatch",
+                                "account_changed",
+                                "env_not_clean",
+                                "cli_missing",
+                                "cli_version_mismatch",
+                                "adapter_start_failed",
+                                "runner_missing",
+                                "host_unsupported",
+                                "resume_mismatch",
+                                "context_changed",
+                                "workspace_invalid",
+                                "ledger_mismatch",
+                                "computer_unavailable",
+                                "credential_mismatch",
+                                "session_mismatch",
+                                "cleanup_failed",
+                                "run_not_active",
+                                "thread_replaced",
+                                "thread_cannot_continue",
+                                "delivery_unavailable",
+                                "delivery_uncertain",
+                                "bot_unavailable",
+                                "continuation_requires_grant",
+                                "no_checkpoint",
+                                "masked",
+                                "file_too_large",
+                                "storage_full",
+                                "daily_quota_exceeded"
+                              ],
+                              "type": "string"
+                            },
+                            "occurredAt": {
+                              "format": "date-time",
+                              "maxLength": 40,
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                              "type": "string"
+                            },
+                            "provider": {
+                              "enum": [
+                                "openai",
+                                "anthropic",
+                                "google",
+                                "google-vertex",
+                                "azure",
+                                "bedrock",
+                                "openrouter",
+                                "deepseek",
+                                "groq",
+                                "mistral",
+                                "xai",
+                                "cohere",
+                                "perplexity",
+                                "together",
+                                "fireworks",
+                                "cerebras",
+                                "ollama",
+                                "lmstudio",
+                                "codex",
+                                "claude",
+                                "claude-code",
+                                "gemini",
+                                "gemini-cli",
+                                "github-copilot",
+                                "copilot",
+                                "custom"
+                              ],
+                              "type": "string"
+                            },
+                            "recovery": {
+                              "enum": [
+                                "reconnect_subscription",
+                                "configure_api_key",
+                                "view_usage",
+                                "change_model",
+                                "retry"
+                              ],
+                              "type": "string"
+                            },
+                            "runId": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "pattern": "^[A-Za-z0-9_-]+$",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "schemaVersion": {
+                              "const": 1,
+                              "type": "number"
+                            },
+                            "status": {
+                              "maximum": 599,
+                              "minimum": 400,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "schemaVersion",
+                            "code",
+                            "category",
+                            "runId",
+                            "occurredAt",
+                            "appVersion"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "finishedAt": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "$mikka": {
+                              "const": "date"
+                            },
+                            "value": {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "$mikka",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "outcome": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pauseReason": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human_control",
+                            "quota_exhausted"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "runId": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "stage": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "review",
+                            "clarify",
+                            "spec",
+                            "execute",
+                            "verify",
+                            "approval",
+                            "publish",
+                            "monitor"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "stopping": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "stopping",
+                    "createdAt",
+                    "finishedAt",
+                    "runId",
+                    "attempt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "continuation": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "pauseReason": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "human_control",
+                              "quota_exhausted"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "stopping": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "stopping",
+                      "id"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "createdAt": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "date"
+                  },
+                  "value": {
+                    "format": "date-time",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "$mikka",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "detail": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "agentId": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "agentName": {
+                        "type": "string"
+                      },
+                      "bot": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "color": {
+                                "type": "string"
+                              },
+                              "shape": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "color",
+                              "shape"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "botId": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "harness": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "observedModel": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "profile": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "color": {
+                                "enum": [
+                                  "blue",
+                                  "teal",
+                                  "emerald",
+                                  "violet",
+                                  "pink"
+                                ],
+                                "type": "string"
+                              },
+                              "icon": {
+                                "enum": [
+                                  "check",
+                                  "square",
+                                  "chevrons",
+                                  "lens",
+                                  "lines",
+                                  "stairs",
+                                  "diamond",
+                                  "arrow"
+                                ],
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "name",
+                              "icon",
+                              "color"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "summary": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "summarySource": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "error",
+                              "report"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "agentName",
+                      "harness",
+                      "summary"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "failureDetails": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "appVersion": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9_.+-]+$",
+                        "type": "string"
+                      },
+                      "category": {
+                        "enum": [
+                          "subscription",
+                          "api_key",
+                          "quota",
+                          "rate_limit",
+                          "invalid_request",
+                          "access_denied",
+                          "model_unavailable",
+                          "context_length",
+                          "timeout",
+                          "network",
+                          "provider",
+                          "internal"
+                        ],
+                        "type": "string"
+                      },
+                      "causes": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "code": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "review_auth_required",
+                                    "review_not_found",
+                                    "not_owner_terminal",
+                                    "review_machine_gone",
+                                    "review_binding_changed",
+                                    "review_checkout_unavailable",
+                                    "review_preview_unavailable",
+                                    "terminal_unsupported",
+                                    "terminal_already_controlled",
+                                    "terminal_binding_changed",
+                                    "terminal_ended",
+                                    "terminal_input_too_large",
+                                    "terminal_invalid_request",
+                                    "terminal_request_conflict",
+                                    "terminal_input_uncertain",
+                                    "terminal_limit",
+                                    "terminal_unavailable",
+                                    "terminal_control_unavailable",
+                                    "review_scope_denied",
+                                    "workspace_not_found",
+                                    "workspace_snapshot_unavailable",
+                                    "workspace_snapshot_outdated",
+                                    "workspace_review_conflict",
+                                    "workspace_review_anchor_invalid",
+                                    "workspace_review_unavailable",
+                                    "workspace_review_delivery_uncertain",
+                                    "workspace_review_github_unavailable",
+                                    "workspace_review_github_forbidden",
+                                    "workspace_machine_unavailable",
+                                    "workspace_checkout_unavailable",
+                                    "workspace_path_unavailable",
+                                    "workspace_version_conflict",
+                                    "workspace_limit_exceeded",
+                                    "workspace_request_expired",
+                                    "workspace_unsupported",
+                                    "workspace_invalid_request",
+                                    "run_subscription_expired",
+                                    "run_api_key_invalid",
+                                    "run_quota_exceeded",
+                                    "run_rate_limited",
+                                    "run_invalid_request",
+                                    "run_access_denied",
+                                    "run_model_unavailable",
+                                    "run_context_length_exceeded",
+                                    "run_timeout",
+                                    "run_network_error",
+                                    "run_provider_error",
+                                    "run_mcp_unavailable",
+                                    "run_failed",
+                                    "run_credentials_unavailable",
+                                    "task_secret_unavailable",
+                                    "governance_denied",
+                                    "installer_failed",
+                                    "model_tool_unavailable",
+                                    "cloud_not_connected",
+                                    "cloud_scope_missing",
+                                    "cloud_server_revoked",
+                                    "cloud_invalid_request",
+                                    "cloud_rate_limited",
+                                    "cloud_access_denied",
+                                    "cloud_unavailable",
+                                    "cloud_quota_exhausted",
+                                    "github_app_setup_failed",
+                                    "desktop_client_update_required",
+                                    "desktop_session_expired",
+                                    "desktop_session_changed",
+                                    "desktop_account_limit_reached",
+                                    "desktop_request_failed",
+                                    "desktop_backend_unreachable",
+                                    "desktop_rpc_request_invalid",
+                                    "desktop_rpc_action_unknown",
+                                    "desktop_rpc_failed",
+                                    "desktop_rpc_request_rejected",
+                                    "desktop_rpc_response_invalid",
+                                    "desktop_rpc_value_invalid",
+                                    "web_connection_account_conflict",
+                                    "web_connection_app_invalid",
+                                    "web_connection_auth_unavailable",
+                                    "web_connection_cloud_selected",
+                                    "web_connection_disabled",
+                                    "web_connection_download_failed",
+                                    "web_connection_handoff_expired",
+                                    "web_connection_handoff_rejected",
+                                    "web_connection_https_required",
+                                    "web_connection_method_refused",
+                                    "web_connection_origin_refused",
+                                    "web_connection_popup_blocked",
+                                    "web_connection_preflight_refused",
+                                    "web_connection_probe_required",
+                                    "web_connection_revoke_unconfirmed",
+                                    "web_connection_route_refused",
+                                    "web_connection_server_limit",
+                                    "web_connection_session_changed",
+                                    "web_connection_session_expired",
+                                    "web_connection_session_invalid",
+                                    "web_connection_session_unavailable",
+                                    "web_connection_sign_in_required",
+                                    "web_auth_invalid_request",
+                                    "web_auth_forbidden",
+                                    "web_auth_state_unavailable",
+                                    "web_auth_exchange_rejected",
+                                    "web_auth_session_expired",
+                                    "factory_spec_approval_required",
+                                    "factory_visual_evidence_required",
+                                    "factory_public_evidence_required",
+                                    "map_invalid_request",
+                                    "map_not_found",
+                                    "map_snapshot_changed",
+                                    "map_snapshot_expired",
+                                    "map_too_large",
+                                    "map_source_too_large",
+                                    "map_scope_conflict",
+                                    "map_unavailable",
+                                    "map_auth_required",
+                                    "subscription_local_runtime_unavailable",
+                                    "subscription_hosted_runtime_unavailable",
+                                    "interop_not_found",
+                                    "interop_invalid_request",
+                                    "interop_scope_required",
+                                    "interop_send_unavailable",
+                                    "interop_diff_unavailable",
+                                    "interop_drive_conflict",
+                                    "interop_drive_unavailable",
+                                    "cloud_machine_unfunded",
+                                    "unknown",
+                                    "invalid_request_error",
+                                    "invalid_request",
+                                    "bad_request",
+                                    "authentication_error",
+                                    "authentication_failed",
+                                    "invalid_api_key",
+                                    "invalid_authentication",
+                                    "unauthorized",
+                                    "permission_error",
+                                    "permission_denied",
+                                    "access_denied",
+                                    "forbidden",
+                                    "insufficient_quota",
+                                    "quota_exceeded",
+                                    "usage_limit_reached",
+                                    "usage_limit_exceeded",
+                                    "credit_balance_too_low",
+                                    "insufficient_balance",
+                                    "billing_hard_limit",
+                                    "billing_hard_limit_reached",
+                                    "billing_not_active",
+                                    "billing_error",
+                                    "payment_required",
+                                    "resource_exhausted",
+                                    "rate_limit",
+                                    "rate_limit_error",
+                                    "rate_limit_exceeded",
+                                    "too_many_requests",
+                                    "overloaded",
+                                    "overloaded_error",
+                                    "server_error",
+                                    "internal_server_error",
+                                    "api_error",
+                                    "provider_error",
+                                    "model_not_found",
+                                    "model_not_available",
+                                    "model_unavailable",
+                                    "model_deprecated",
+                                    "model_retired",
+                                    "not_found_error",
+                                    "context_length_exceeded",
+                                    "context_window_exceeded",
+                                    "max_tokens_exceeded",
+                                    "prompt_too_long",
+                                    "request_too_large",
+                                    "timeout",
+                                    "timeout_error",
+                                    "request_timeout",
+                                    "connection_error",
+                                    "network_error",
+                                    "ECONNRESET",
+                                    "ECONNREFUSED",
+                                    "ECONNABORTED",
+                                    "ENOTFOUND",
+                                    "EAI_AGAIN",
+                                    "ENETUNREACH",
+                                    "EHOSTUNREACH",
+                                    "EPIPE",
+                                    "ETIMEDOUT",
+                                    "ESOCKETTIMEDOUT",
+                                    "UND_ERR_CONNECT_TIMEOUT",
+                                    "UND_ERR_HEADERS_TIMEOUT",
+                                    "UND_ERR_BODY_TIMEOUT",
+                                    "UND_ERR_SOCKET",
+                                    "ABORT_ERR",
+                                    "binding_required",
+                                    "account_unavailable",
+                                    "binding_mismatch",
+                                    "stale_binding",
+                                    "pending_auth",
+                                    "reconnect_required",
+                                    "disconnected",
+                                    "quota_unknown",
+                                    "quota_exhausted",
+                                    "provider_approval_required",
+                                    "backend_unavailable",
+                                    "isolation_required",
+                                    "billing_unverified",
+                                    "subscription_rate_limited",
+                                    "provider_access_denied",
+                                    "provider_request_rejected",
+                                    "provider_temporarily_unavailable",
+                                    "provider_route_unavailable",
+                                    "invalid_credential_bundle",
+                                    "subscription_timeout",
+                                    "provider_operation_failed",
+                                    "subscription_generation_failed",
+                                    "subscription_model_not_reported",
+                                    "subscription_worker_unavailable",
+                                    "subscription_cancelled",
+                                    "stale_operation",
+                                    "credential_busy",
+                                    "metadata_unavailable",
+                                    "secret_store_unavailable",
+                                    "secret_create_outcome_unknown",
+                                    "secret_not_found",
+                                    "credential_integrity_failed"
+                                  ],
+                                  "type": "string"
+                                },
+                                {
+                                  "maximum": 2147483647,
+                                  "minimum": -2147483648,
+                                  "type": "integer"
+                                }
+                              ]
+                            },
+                            "detail": {
+                              "enum": [
+                                "configuration",
+                                "runtime",
+                                "protocol",
+                                "scope_changed",
+                                "limit",
+                                "local_device",
+                                "runtime_version",
+                                "installation",
+                                "lease",
+                                "fence_unavailable",
+                                "fence_lost",
+                                "sponsored_placement",
+                                "claim_requeue_limit",
+                                "claim_receipt_bound",
+                                "device_unavailable",
+                                "native_credentials",
+                                "credential_missing",
+                                "credential_expired",
+                                "quota_exhausted",
+                                "github_credentials",
+                                "invalid_capability",
+                                "expired_capability",
+                                "binding_mismatch",
+                                "invalid_request",
+                                "destination_denied",
+                                "upstream_unavailable",
+                                "response_blocked",
+                                "limit_exceeded",
+                                "access_denied",
+                                "seat_limit",
+                                "feature_unavailable",
+                                "last_owner",
+                                "workspace_attached",
+                                "billing_account_attached",
+                                "personal_workspace",
+                                "template_limit",
+                                "not_found",
+                                "plan_changed",
+                                "service_identity_changed",
+                                "service_identity_request_reused",
+                                "service_projects_changed",
+                                "service_identity_disabled",
+                                "service_projects_confirmation",
+                                "project_visibility_changed",
+                                "project_selection_changed",
+                                "node_required",
+                                "unsupported_os",
+                                "npm_permission",
+                                "npm_cache_permission",
+                                "cancelled",
+                                "timeout",
+                                "service_failed",
+                                "connection_failed",
+                                "command_failed",
+                                "state",
+                                "origin",
+                                "administrator",
+                                "network",
+                                "response",
+                                "storage",
+                                "refresh_uncertain",
+                                "admin",
+                                "encryption",
+                                "configured",
+                                "request",
+                                "template",
+                                "invalid_query",
+                                "invalid_token",
+                                "source_changed",
+                                "database",
+                                "signing_key",
+                                "assignment_invalid",
+                                "run_closed",
+                                "lease_refused",
+                                "lease_invalid",
+                                "model_mismatch",
+                                "account_changed",
+                                "env_not_clean",
+                                "cli_missing",
+                                "cli_version_mismatch",
+                                "adapter_start_failed",
+                                "runner_missing",
+                                "host_unsupported",
+                                "resume_mismatch",
+                                "context_changed",
+                                "workspace_invalid",
+                                "ledger_mismatch",
+                                "computer_unavailable",
+                                "credential_mismatch",
+                                "session_mismatch",
+                                "cleanup_failed",
+                                "run_not_active",
+                                "thread_replaced",
+                                "thread_cannot_continue",
+                                "delivery_unavailable",
+                                "delivery_uncertain",
+                                "bot_unavailable",
+                                "continuation_requires_grant",
+                                "no_checkpoint",
+                                "masked",
+                                "file_too_large",
+                                "storage_full",
+                                "daily_quota_exceeded"
+                              ],
+                              "type": "string"
+                            },
+                            "name": {
+                              "enum": [
+                                "Error",
+                                "TypeError",
+                                "CodedError",
+                                "RunFailureError",
+                                "WorkflowRunFailureError",
+                                "ProviderError",
+                                "WorkerRefusal",
+                                "SubscriptionRefusal",
+                                "AI_APICallError",
+                                "APICallError",
+                                "AI_RetryError",
+                                "RetryError",
+                                "AI_NoSuchModelError",
+                                "NoSuchModelError",
+                                "AI_NoOutputGeneratedError",
+                                "AI_NoObjectGeneratedError",
+                                "AI_InvalidResponseDataError",
+                                "AI_LoadAPIKeyError",
+                                "AI_LoadSettingError",
+                                "APIError",
+                                "APIConnectionError",
+                                "APIConnectionTimeoutError",
+                                "AuthenticationError",
+                                "PermissionDeniedError",
+                                "RateLimitError",
+                                "BadRequestError",
+                                "NotFoundError",
+                                "InternalServerError",
+                                "TimeoutError",
+                                "AbortError",
+                                "FetchError",
+                                "NetworkError",
+                                "AggregateError"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ],
+                          "type": "object"
+                        },
+                        "maxItems": 8,
+                        "type": "array"
+                      },
+                      "code": {
+                        "enum": [
+                          "review_auth_required",
+                          "review_not_found",
+                          "not_owner_terminal",
+                          "review_machine_gone",
+                          "review_binding_changed",
+                          "review_checkout_unavailable",
+                          "review_preview_unavailable",
+                          "terminal_unsupported",
+                          "terminal_already_controlled",
+                          "terminal_binding_changed",
+                          "terminal_ended",
+                          "terminal_input_too_large",
+                          "terminal_invalid_request",
+                          "terminal_request_conflict",
+                          "terminal_input_uncertain",
+                          "terminal_limit",
+                          "terminal_unavailable",
+                          "terminal_control_unavailable",
+                          "review_scope_denied",
+                          "workspace_not_found",
+                          "workspace_snapshot_unavailable",
+                          "workspace_snapshot_outdated",
+                          "workspace_review_conflict",
+                          "workspace_review_anchor_invalid",
+                          "workspace_review_unavailable",
+                          "workspace_review_delivery_uncertain",
+                          "workspace_review_github_unavailable",
+                          "workspace_review_github_forbidden",
+                          "workspace_machine_unavailable",
+                          "workspace_checkout_unavailable",
+                          "workspace_path_unavailable",
+                          "workspace_version_conflict",
+                          "workspace_limit_exceeded",
+                          "workspace_request_expired",
+                          "workspace_unsupported",
+                          "workspace_invalid_request",
+                          "run_subscription_expired",
+                          "run_api_key_invalid",
+                          "run_quota_exceeded",
+                          "run_rate_limited",
+                          "run_invalid_request",
+                          "run_access_denied",
+                          "run_model_unavailable",
+                          "run_context_length_exceeded",
+                          "run_timeout",
+                          "run_network_error",
+                          "run_provider_error",
+                          "run_mcp_unavailable",
+                          "run_failed",
+                          "run_credentials_unavailable",
+                          "task_secret_unavailable",
+                          "governance_denied",
+                          "installer_failed",
+                          "model_tool_unavailable",
+                          "cloud_not_connected",
+                          "cloud_scope_missing",
+                          "cloud_server_revoked",
+                          "cloud_invalid_request",
+                          "cloud_rate_limited",
+                          "cloud_access_denied",
+                          "cloud_unavailable",
+                          "cloud_quota_exhausted",
+                          "github_app_setup_failed",
+                          "desktop_client_update_required",
+                          "desktop_session_expired",
+                          "desktop_session_changed",
+                          "desktop_account_limit_reached",
+                          "desktop_request_failed",
+                          "desktop_backend_unreachable",
+                          "desktop_rpc_request_invalid",
+                          "desktop_rpc_action_unknown",
+                          "desktop_rpc_failed",
+                          "desktop_rpc_request_rejected",
+                          "desktop_rpc_response_invalid",
+                          "desktop_rpc_value_invalid",
+                          "web_connection_account_conflict",
+                          "web_connection_app_invalid",
+                          "web_connection_auth_unavailable",
+                          "web_connection_cloud_selected",
+                          "web_connection_disabled",
+                          "web_connection_download_failed",
+                          "web_connection_handoff_expired",
+                          "web_connection_handoff_rejected",
+                          "web_connection_https_required",
+                          "web_connection_method_refused",
+                          "web_connection_origin_refused",
+                          "web_connection_popup_blocked",
+                          "web_connection_preflight_refused",
+                          "web_connection_probe_required",
+                          "web_connection_revoke_unconfirmed",
+                          "web_connection_route_refused",
+                          "web_connection_server_limit",
+                          "web_connection_session_changed",
+                          "web_connection_session_expired",
+                          "web_connection_session_invalid",
+                          "web_connection_session_unavailable",
+                          "web_connection_sign_in_required",
+                          "web_auth_invalid_request",
+                          "web_auth_forbidden",
+                          "web_auth_state_unavailable",
+                          "web_auth_exchange_rejected",
+                          "web_auth_session_expired",
+                          "factory_spec_approval_required",
+                          "factory_visual_evidence_required",
+                          "factory_public_evidence_required",
+                          "map_invalid_request",
+                          "map_not_found",
+                          "map_snapshot_changed",
+                          "map_snapshot_expired",
+                          "map_too_large",
+                          "map_source_too_large",
+                          "map_scope_conflict",
+                          "map_unavailable",
+                          "map_auth_required",
+                          "subscription_local_runtime_unavailable",
+                          "subscription_hosted_runtime_unavailable",
+                          "interop_not_found",
+                          "interop_invalid_request",
+                          "interop_scope_required",
+                          "interop_send_unavailable",
+                          "interop_diff_unavailable",
+                          "interop_drive_conflict",
+                          "interop_drive_unavailable",
+                          "cloud_machine_unfunded"
+                        ],
+                        "type": "string"
+                      },
+                      "detail": {
+                        "enum": [
+                          "configuration",
+                          "runtime",
+                          "protocol",
+                          "scope_changed",
+                          "limit",
+                          "local_device",
+                          "runtime_version",
+                          "installation",
+                          "lease",
+                          "fence_unavailable",
+                          "fence_lost",
+                          "sponsored_placement",
+                          "claim_requeue_limit",
+                          "claim_receipt_bound",
+                          "device_unavailable",
+                          "native_credentials",
+                          "credential_missing",
+                          "credential_expired",
+                          "quota_exhausted",
+                          "github_credentials",
+                          "invalid_capability",
+                          "expired_capability",
+                          "binding_mismatch",
+                          "invalid_request",
+                          "destination_denied",
+                          "upstream_unavailable",
+                          "response_blocked",
+                          "limit_exceeded",
+                          "access_denied",
+                          "seat_limit",
+                          "feature_unavailable",
+                          "last_owner",
+                          "workspace_attached",
+                          "billing_account_attached",
+                          "personal_workspace",
+                          "template_limit",
+                          "not_found",
+                          "plan_changed",
+                          "service_identity_changed",
+                          "service_identity_request_reused",
+                          "service_projects_changed",
+                          "service_identity_disabled",
+                          "service_projects_confirmation",
+                          "project_visibility_changed",
+                          "project_selection_changed",
+                          "node_required",
+                          "unsupported_os",
+                          "npm_permission",
+                          "npm_cache_permission",
+                          "cancelled",
+                          "timeout",
+                          "service_failed",
+                          "connection_failed",
+                          "command_failed",
+                          "state",
+                          "origin",
+                          "administrator",
+                          "network",
+                          "response",
+                          "storage",
+                          "refresh_uncertain",
+                          "admin",
+                          "encryption",
+                          "configured",
+                          "request",
+                          "template",
+                          "invalid_query",
+                          "invalid_token",
+                          "source_changed",
+                          "database",
+                          "signing_key",
+                          "assignment_invalid",
+                          "run_closed",
+                          "lease_refused",
+                          "lease_invalid",
+                          "model_mismatch",
+                          "account_changed",
+                          "env_not_clean",
+                          "cli_missing",
+                          "cli_version_mismatch",
+                          "adapter_start_failed",
+                          "runner_missing",
+                          "host_unsupported",
+                          "resume_mismatch",
+                          "context_changed",
+                          "workspace_invalid",
+                          "ledger_mismatch",
+                          "computer_unavailable",
+                          "credential_mismatch",
+                          "session_mismatch",
+                          "cleanup_failed",
+                          "run_not_active",
+                          "thread_replaced",
+                          "thread_cannot_continue",
+                          "delivery_unavailable",
+                          "delivery_uncertain",
+                          "bot_unavailable",
+                          "continuation_requires_grant",
+                          "no_checkpoint",
+                          "masked",
+                          "file_too_large",
+                          "storage_full",
+                          "daily_quota_exceeded"
+                        ],
+                        "type": "string"
+                      },
+                      "occurredAt": {
+                        "format": "date-time",
+                        "maxLength": 40,
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                        "type": "string"
+                      },
+                      "provider": {
+                        "enum": [
+                          "openai",
+                          "anthropic",
+                          "google",
+                          "google-vertex",
+                          "azure",
+                          "bedrock",
+                          "openrouter",
+                          "deepseek",
+                          "groq",
+                          "mistral",
+                          "xai",
+                          "cohere",
+                          "perplexity",
+                          "together",
+                          "fireworks",
+                          "cerebras",
+                          "ollama",
+                          "lmstudio",
+                          "codex",
+                          "claude",
+                          "claude-code",
+                          "gemini",
+                          "gemini-cli",
+                          "github-copilot",
+                          "copilot",
+                          "custom"
+                        ],
+                        "type": "string"
+                      },
+                      "providerMessage": {
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "enum": [
+                          "reconnect_subscription",
+                          "configure_api_key",
+                          "view_usage",
+                          "change_model",
+                          "retry"
+                        ],
+                        "type": "string"
+                      },
+                      "runId": {
+                        "anyOf": [
+                          {
+                            "maxLength": 128,
+                            "minLength": 1,
+                            "pattern": "^[A-Za-z0-9_-]+$",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "schemaVersion": {
+                        "const": 1,
+                        "type": "number"
+                      },
+                      "status": {
+                        "maximum": 599,
+                        "minimum": 400,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "code",
+                      "category",
+                      "causes",
+                      "runId",
+                      "occurredAt",
+                      "appVersion"
+                    ],
+                    "type": "object",
+                    "x-mikka-producer-refinements": [
+                      {
+                        "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "feedbackEligible": {
+                "type": "boolean"
+              },
+              "finishedAt": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$mikka": {
+                        "const": "date"
+                      },
+                      "value": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "$mikka",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "folder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hasInstructions": {
+                "const": true,
+                "type": "boolean"
+              },
+              "id": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "latestRunId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "modelFallback": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "card": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "description": {
+                                  "type": "string"
+                                },
+                                "options": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "action": {
+                                        "enum": [
+                                          "modelSettings",
+                                          "e2bKey",
+                                          "connectServer"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "type": "string"
+                                      },
+                                      "value": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "value",
+                                      "label",
+                                      "action"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "title": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "title",
+                                "description",
+                                "options"
+                              ],
+                              "type": "object"
+                            },
+                            "continuationRunId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
+                            },
+                            "failure": {
+                              "enum": [
+                                "model",
+                                "unavailable",
+                                "balance",
+                                "auth"
+                              ],
+                              "type": "string"
+                            },
+                            "from": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "harness": {
+                                  "enum": [
+                                    "codex",
+                                    "claude_code"
+                                  ],
+                                  "type": "string"
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "enum": [
+                                    "subscription",
+                                    "api_key",
+                                    "credits"
+                                  ],
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "harness",
+                                "model",
+                                "source"
+                              ],
+                              "type": "object"
+                            },
+                            "reasons": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "choice": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "harness": {
+                                        "enum": [
+                                          "codex",
+                                          "claude_code"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "model": {
+                                        "type": "string"
+                                      },
+                                      "source": {
+                                        "enum": [
+                                          "subscription",
+                                          "api_key",
+                                          "credits"
+                                        ],
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "harness",
+                                      "model",
+                                      "source"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "reason": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "choice",
+                                  "reason"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "runId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
+                            },
+                            "state": {
+                              "const": "switched",
+                              "type": "string"
+                            },
+                            "to": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "harness": {
+                                  "enum": [
+                                    "codex",
+                                    "claude_code"
+                                  ],
+                                  "type": "string"
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "enum": [
+                                    "subscription",
+                                    "api_key",
+                                    "credits"
+                                  ],
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "harness",
+                                "model",
+                                "source"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "runId",
+                            "from",
+                            "failure",
+                            "state",
+                            "to",
+                            "continuationRunId"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "card": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "description": {
+                                  "type": "string"
+                                },
+                                "options": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "action": {
+                                        "enum": [
+                                          "modelSettings",
+                                          "e2bKey",
+                                          "connectServer"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "type": "string"
+                                      },
+                                      "value": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "value",
+                                      "label",
+                                      "action"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "title": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "title",
+                                "description",
+                                "options"
+                              ],
+                              "type": "object"
+                            },
+                            "failure": {
+                              "enum": [
+                                "model",
+                                "unavailable",
+                                "balance",
+                                "auth"
+                              ],
+                              "type": "string"
+                            },
+                            "from": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "harness": {
+                                  "enum": [
+                                    "codex",
+                                    "claude_code"
+                                  ],
+                                  "type": "string"
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "enum": [
+                                    "subscription",
+                                    "api_key",
+                                    "credits"
+                                  ],
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "harness",
+                                "model",
+                                "source"
+                              ],
+                              "type": "object"
+                            },
+                            "reasons": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "choice": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "harness": {
+                                        "enum": [
+                                          "codex",
+                                          "claude_code"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "model": {
+                                        "type": "string"
+                                      },
+                                      "source": {
+                                        "enum": [
+                                          "subscription",
+                                          "api_key",
+                                          "credits"
+                                        ],
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "harness",
+                                      "model",
+                                      "source"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "reason": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "choice",
+                                  "reason"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "runId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
+                            },
+                            "state": {
+                              "enum": [
+                                "blocked",
+                                "picked"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "runId",
+                            "from",
+                            "failure",
+                            "state"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "modelFallbackPending": {
+                "type": "boolean"
+              },
+              "outcome": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ownedByCurrentUser": {
+                "type": "boolean"
+              },
+              "ownerName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pauseReason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "human_control",
+                      "quota_exhausted"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "question": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "waiting",
+                      "resuming"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "questionWake": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "error": {
+                        "type": "string"
+                      },
+                      "generation": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "error"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "quota": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "paused": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "keyReady": {
+                                "type": "boolean"
+                              },
+                              "plan": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "resetsAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "runId": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                                "type": "string"
+                              },
+                              "subscription": {
+                                "enum": [
+                                  "codex",
+                                  "claude"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "runId",
+                              "subscription",
+                              "plan",
+                              "resetsAt",
+                              "keyReady"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "switched": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "model": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "provider": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "provider",
+                                "name",
+                                "model"
+                              ],
+                              "type": "object"
+                            },
+                            "plan": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "runId": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                              "type": "string"
+                            },
+                            "subscription": {
+                              "enum": [
+                                "codex",
+                                "claude"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "runId",
+                            "subscription",
+                            "plan",
+                            "key"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "switched",
+                      "paused"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "replyAvailable": {
+                "type": "boolean"
+              },
+              "retryAvailable": {
+                "type": "boolean"
+              },
+              "rootRunId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "startedAt": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$mikka": {
+                        "const": "date"
+                      },
+                      "value": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "$mikka",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "stopRequestedAt": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "$mikka": {
+                        "const": "date"
+                      },
+                      "value": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "$mikka",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "stopping": {
+                "type": "boolean"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "threadId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "threadRelation": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "fork",
+                      "side",
+                      "subagent"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "stopping",
+              "createdAt",
+              "finishedAt",
+              "id",
+              "ownedByCurrentUser",
+              "ownerName",
+              "detail",
+              "rootRunId",
+              "latestRunId",
+              "attempts",
+              "question",
+              "continuation",
+              "failureDetails",
+              "prompt",
+              "stopRequestedAt",
+              "replyAvailable",
+              "retryAvailable",
+              "feedbackEligible",
+              "error",
+              "quota"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "thread",
+          "chunks",
+          "messages",
+          "chunkCursor",
+          "chunksAppend"
+        ],
+        "type": "object",
+        "x-mikka-producer-refinements": [
+          {
+            "digest": "92dfff62e5eb9f3f2158318a15c31be0e247a4210f56e9420326064b7e7dbb24"
+          }
+        ]
+      }
+    },
     "agents.getIssueThreadContext": {
       "schemaDigest": "dd55f033835f46c519c1c1a523584869212bd11764d65549c4ffb14490ef9366",
       "outputSchema": {
@@ -324,6 +4030,486 @@
         "x-mikka-producer-refinements": [
           {
             "digest": "a1a52d1c41b4efcd23a4c8968525ba264a1bc13bffb247d867bb2e1b97c892e9"
+          }
+        ]
+      }
+    },
+    "agents.getOlderIssueThread": {
+      "schemaDigest": "bcad1b0afc52881168f72e443660768be4a4eafde9b9b93e92d0d36799ac422f",
+      "outputSchema": {
+        "$defs": {
+          "__schema0": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "at": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "lane": {
+                    "anyOf": [
+                      {
+                        "const": 0,
+                        "type": "number"
+                      },
+                      {
+                        "const": 1,
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "runId": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "seq": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "lane",
+                  "runId",
+                  "seq",
+                  "id"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "chain": {
+            "type": "string"
+          },
+          "chunks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$mikka": {
+                      "const": "date"
+                    },
+                    "value": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$mikka",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "chunk": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "at",
+                "chunk"
+              ],
+              "type": "object"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "messages": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "answer": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    "question": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "question"
+                  ],
+                  "type": "object"
+                },
+                "at": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "$mikka": {
+                      "const": "date"
+                    },
+                    "value": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$mikka",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "editable": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "image": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "mine": {
+                  "type": "boolean"
+                },
+                "sourceRunId": {
+                  "anyOf": [
+                    {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "submissionId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "systemEvent": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "event": {
+                          "enum": [
+                            "ci_completed",
+                            "ci_failed",
+                            "review",
+                            "conflict",
+                            "merged",
+                            "closed"
+                          ],
+                          "type": "string"
+                        },
+                        "headSha": {
+                          "pattern": "^[a-f0-9]{40}$",
+                          "type": "string"
+                        },
+                        "id": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "github_event",
+                          "type": "string"
+                        },
+                        "occurredAt": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        "pullNumber": {
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991,
+                          "type": "integer"
+                        },
+                        "pullUrl": {
+                          "format": "uri",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "id",
+                        "pullNumber",
+                        "pullUrl",
+                        "headSha",
+                        "event",
+                        "occurredAt"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "maxLength": 160,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "local_command_output",
+                          "type": "string"
+                        },
+                        "text": {
+                          "maxLength": 50000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "text"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "compactError": {
+                          "maxLength": 2000,
+                          "type": "string"
+                        },
+                        "compactResult": {
+                          "enum": [
+                            "success",
+                            "failed"
+                          ],
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "status",
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "compacting",
+                            "requesting",
+                            "idle"
+                          ],
+                          "type": "string"
+                        },
+                        "text": {
+                          "maxLength": 1000,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "durationMs": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "harness": {
+                          "maxLength": 40,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "compact_boundary",
+                          "type": "string"
+                        },
+                        "postTokens": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "preTokens": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "trigger": {
+                          "enum": [
+                            "manual",
+                            "auto"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "command": {
+                          "maxLength": 160,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "command_blocked",
+                          "type": "string"
+                        },
+                        "originalText": {
+                          "maxLength": 10000,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "reason": {
+                          "enum": [
+                            "dangerous_passthrough",
+                            "terminal_only",
+                            "host_owned"
+                          ],
+                          "type": "string"
+                        },
+                        "validCommands": {
+                          "items": {
+                            "maxLength": 160,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "maxItems": 500,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "command",
+                        "originalText",
+                        "validCommands",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "answer": {
+                          "maxLength": 50000,
+                          "type": "string"
+                        },
+                        "error": {
+                          "maxLength": 2000,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "const": "side_note",
+                          "type": "string"
+                        },
+                        "question": {
+                          "maxLength": 10000,
+                          "type": "string"
+                        },
+                        "sideRunId": {
+                          "maxLength": 64,
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "answered",
+                            "failed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "question",
+                        "status"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "text",
+                "author",
+                "image",
+                "mine",
+                "at"
+              ],
+              "type": "object"
+            },
+            "maxItems": 500,
+            "type": "array"
+          }
+        },
+        "required": [
+          "chain",
+          "before",
+          "chunks",
+          "messages"
+        ],
+        "type": "object",
+        "x-mikka-producer-refinements": [
+          {
+            "digest": "63ef1fc6630ced55c4ba377c090a20d79fd55ddd209c00839b8f6479a0baf14e"
           }
         ]
       }
@@ -2172,6 +6358,102 @@
         ]
       }
     },
+    "agents.listThreadPulls": {
+      "schemaDigest": "ce19507526ef6175a898aeb1aef7cdb6be8023a3d4d54a20df6af6b91191e725",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "autoMerge": {
+                  "type": "boolean"
+                },
+                "headSha": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "issueId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "mergeIntentState": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "armed",
+                        "cancelled",
+                        "merged",
+                        "failed"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "number": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "type": "integer"
+                },
+                "repo": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "open",
+                    "draft",
+                    "merged",
+                    "closed"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "url": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "number",
+                "runId",
+                "issueId",
+                "url",
+                "title",
+                "state",
+                "headSha",
+                "autoMerge",
+                "mergeIntentState"
+              ],
+              "type": "object"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
     "agents.sendIssueThreadReply": {
       "schemaDigest": "35160a901e74f6ac737fad1f92c6caedd92a262225dc7f841e80b8bf23183e1e",
       "outputSchema": {
@@ -2316,6 +6598,84 @@
         ]
       }
     },
+    "agents.setThreadPullMergeWhenReady": {
+      "schemaDigest": "a0fe8486b26dd8985c0a361e3776b3d937eab15daa8b6debb655926b2a581ed7",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "outcome": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "code": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "number": {
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991,
+                        "type": "integer"
+                      },
+                      "outcome": {
+                        "enum": [
+                          "armed",
+                          "refused",
+                          "merged",
+                          "failed"
+                        ],
+                        "type": "string"
+                      },
+                      "repo": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "repo",
+                      "number",
+                      "outcome",
+                      "code"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "armed",
+                      "cancelled"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
     "agents.startThread": {
       "schemaDigest": "cf719ead09d90506aa4c17a0b3a00f2627132d9703da8af95962d6f3d17e4d3a",
       "outputSchema": {
@@ -2358,6 +6718,57 @@
           "stoppedRunIds"
         ],
         "type": "object"
+      }
+    },
+    "agents.syncThreadPullMerges": {
+      "schemaDigest": "17cd923d6b7a5d08b8c9733800f051ca786b8e937182fd6d95fd17dfbc8d5666",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "number": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "type": "integer"
+                },
+                "outcome": {
+                  "enum": [
+                    "armed",
+                    "refused",
+                    "merged",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "repo": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "number",
+                "outcome",
+                "code"
+              ],
+              "type": "object"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "app-policy.getAppPolicy": {
@@ -6390,6 +10801,304 @@
           "type": "string"
         },
         "type": "array"
+      }
+    },
+    "task-runs.findThreadReferences": {
+      "schemaDigest": "2b85ee952f4fd931f9d8f30a801779651f6287d4b4315eefa4134bd3f6f70eba",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "conversationKind": {
+              "const": "chat",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "thread",
+                "task",
+                "pr",
+                "device",
+                "bot",
+                "plugin",
+                "subagent"
+              ],
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "title"
+          ],
+          "type": "object"
+        },
+        "maxItems": 56,
+        "type": "array"
+      }
+    },
+    "task-runs.listConversations": {
+      "schemaDigest": "895a54c3b990b280da199b1d606c05c94a7dc2a913dae2c9635306f93aea70d1",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "at": {
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "type": "string"
+                  },
+                  "id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "run",
+                      "chat"
+                    ],
+                    "type": "string"
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "pinned",
+                  "at",
+                  "id"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                  "type": "string"
+                },
+                "botId": {
+                  "anyOf": [
+                    {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "folder": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "identifier": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "issueId": {
+                  "anyOf": [
+                    {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "run",
+                    "chat"
+                  ],
+                  "type": "string"
+                },
+                "linkedTasks": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                        "type": "string"
+                      },
+                      "identifier": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "identifier",
+                      "title"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "pinned": {
+                  "type": "boolean"
+                },
+                "pulls": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "additions": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "author": {
+                        "maxLength": 100,
+                        "type": "string"
+                      },
+                      "createdAt": {
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                        "type": "string"
+                      },
+                      "deletions": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "head": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "headSha": {
+                        "pattern": "^[a-f0-9]{40,64}$",
+                        "type": "string"
+                      },
+                      "state": {
+                        "enum": [
+                          "open",
+                          "draft",
+                          "merged",
+                          "closed"
+                        ],
+                        "type": "string"
+                      },
+                      "title": {
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "url": {
+                        "format": "uri",
+                        "maxLength": 500,
+                        "type": "string",
+                        "x-mikka-producer-refinements": [
+                          {
+                            "digest": "1362a2006e04d1fc8aa51394fea4a4657053cfb975d2ede99eedad048ed02ed4"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "state": {
+                  "enum": [
+                    "working",
+                    "waiting",
+                    "idle",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "taskTitle": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "threadId": {
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "unread": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "issueId",
+                "title",
+                "identifier",
+                "taskTitle",
+                "pulls",
+                "state",
+                "at",
+                "pinned"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "cursor"
+        ],
+        "type": "object"
       }
     },
     "task-runs.readThreadCost": {
