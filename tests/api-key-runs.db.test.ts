@@ -1235,10 +1235,13 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         assert.equal((await read(initial.id)).status, 'queued')
         await reconcileThreadMachine(pool, actor, initial.id, { provider, now: () => next + 1 })
         assert.equal((await read(initial.id)).status, 'failed')
+        assert.equal(await canReuseStandaloneMachine(pool, actor, initial.id, 'followup'), true)
       })
       await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
       assert.equal((await machine(initial.id)).sandboxId, null)
       assert.equal((await read(initial.id)).stopReason, 'device_lost')
+      const restarted = await enqueue({ sourceRun: await read(initial.id) })
+      await take(restarted, await machines.start(actor, restarted.id), undefined, null)
     })
 
     await t.test('a lost worker read reconnects the recorded allocation before the old worker returns', async () => {
@@ -1259,6 +1262,39 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       })
       await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
       await take(await read(initial.id), registrations[0])
+    })
+
+    await t.test('a late upload cannot publish over the worker that claimed the run', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const before = machines.publications
+      machines.afterNextUpload(async () => {
+        const workers: { deviceId: string; token: string }[] = []
+        machines.beforeNextRegistrationAck(async worker => { workers.push(worker) })
+        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',
+          "lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
+        await reconcileThreadMachine(pool, actor, initial.id, {
+          provider: { info: async () => ({ state: 'paused', endAt: null }) },
+        })
+        assert.equal(workers.length, 1)
+        await take(await read(initial.id), workers[0])
+      })
+      await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+      assert.equal(machines.publications, before + 1)
+      assert.equal((await read(initial.id)).status, 'preparing')
+    })
+
+    for (const state of ['paused', 'running'] as const) await t.test(`reconnect a ${state} VM disconnected after registration before claim`, async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const worker = await machines.start(actor, initial.id)
+      const allocation = await machine(initial.id)
+      await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [worker.deviceId])
+      const workers: { deviceId: string; token: string }[] = []
+      machines.beforeNextRegistrationAck(async next => { workers.push(next) })
+      await reconcileThreadMachine(pool, actor, initial.id, { provider: { info: async () => ({ state, endAt: null }) } })
+      assert.equal(workers.length, 1)
+      assert.equal(workers[0].deviceId, worker.deviceId)
+      assert.equal((await machine(initial.id)).sandboxId, allocation.sandboxId)
+      await take(await read(initial.id), workers[0])
     })
 
     await t.test('a stop racing a failed worker read retires only the fresh, unbound sandbox', async () => {
