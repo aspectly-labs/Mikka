@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -9,6 +10,7 @@ import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
 import type { AgentAdapter, StartOptions } from '../src/adapters/types'
 import { checkoutEnvironmentRepositories } from '../src/environment-repositories'
 import { createLogger } from '../src/log'
+import { headCommit } from '../src/agents/checkpoint'
 import type { OutboxItem } from '../src/outbox'
 import { RepositoryCache } from '../src/repositories'
 import { createRunMailbox } from '../src/run-mailbox'
@@ -425,6 +427,59 @@ it.each(['unknown', 'lost', 'release failed'] as const)('rejects pre-launch evid
   expect(completion?.report.safePoint).toBeUndefined()
 })
 
+it.each(['complete', 'failed add', 'setup pending', 'include pending', 'clone pending'] as const)(
+  'stops during the first repository-less git worktree add (%s)', async mode => {
+    const f = await fixture(), threadId = randomUUID()
+    const { runId, deviceId, repoId } = f.assignment
+    const cache = new RepositoryCache(join(f.root, 'cache'))
+    const path = cache.threadPath(deviceId, threadId)
+    const socket = join(f.root, 'checkout.sock'), entered = deferred<Socket>()
+    const barrier = createServer(connection => entered.resolve(connection))
+    await new Promise<void>(resolve => barrier.listen(socket, resolve))
+    f.deps.repository = () => ({ repoId, path, name: 'Workspace' })
+    f.deps.baseRef = async () => 'HEAD'
+    f.deps.prepareRepository = async (_assignment, signal) => {
+      await cache.prepareThread(deviceId, threadId, signal)
+      if (mode === 'include pending') writeFileSync(join(path, '.worktreeinclude'), '.env.local\n')
+      // Hold real Git inside worktree add, before its exit status is known.
+      const hooks = join(path, '.git', 'hooks')
+      mkdirSync(hooks, { recursive: true })
+      writeFileSync(join(hooks, 'post-checkout'), `#!/usr/bin/env node
+const connection = require('node:net').connect(${JSON.stringify(socket)})
+connection.on('end', () => process.exit(${mode === 'failed add' ? 1 : 0}))
+connection.setTimeout(15000, () => process.exit(1))
+connection.resume()
+`, { mode: 0o700 })
+    }
+    const bootstrap = vi.spyOn(f.deps.worktrees, 'bootstrap')
+    f.handshakeRelease.resolve()
+    try {
+      f.supervisor.start({ ...f.assignment, issueId: null, threadId, acceptsPrelaunchCancellation: true,
+        remoteUrl: undefined, baseBranch: undefined, projectEnvironment: { id: randomUUID(), revision: 1,
+          setup: mode === 'setup pending' ? { approved: true, copyFiles: [], command: 'exit 1' } : undefined,
+          startupRepositories: mode === 'clone pending' ? [{ key: 'v2/github.com/owner/repo', baseBranch: null }] : undefined } })
+      const connection = await entered.promise
+      const cancelling = f.supervisor.cancel(runId)
+      expect(f.records.some(item => item.kind === 'complete')).toBe(false)
+      connection.end()
+      await cancelling
+      expect(f.start).not.toHaveBeenCalled()
+      expect(bootstrap).not.toHaveBeenCalled()
+      const completion = f.records.find(item => item.kind === 'complete')?.completion
+      const saved = new RunJournal(join(f.root, 'journal.json')).get(runId)
+      expect(completion?.stopReason).toBe('cancelled')
+      expect(saved?.sessionId).toBeNull()
+      if (mode === 'complete') {
+        const worktree = f.deps.worktrees.pathFor(runId)
+        expect(saved).toMatchObject({ worktree, baseCommit: await headCommit(path, worktree) })
+        expect(completion?.report.safePoint).toMatchObject({ session: 'not_started', workspace: 'ready' })
+      } else {
+        expect(saved?.worktree).toBeNull()
+        expect(completion?.report.safePoint).toBeUndefined()
+      }
+    } finally { barrier.close() }
+  })
+
 it.each(['continued', 'first', 'cleanup failed', 'lease lost'] as const)('drains auxiliary checkout before completing a %s preparation', async mode => {
   const f = await fixture()
   const environment = { id: randomUUID(), revision: 1 }
@@ -446,7 +501,13 @@ it.each(['continued', 'first', 'cleanup failed', 'lease lost'] as const)('drains
   // Like the policy-repository fixture, keep a real Git transport in flight.
   // Allow only the local SSH helper, even if Git rejects the URL rewrite.
   writeFileSync(helper, `const fs = require('node:fs')
-process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(stopped)}, 'term'); process.exit(0) })
+process.once('SIGTERM', () => {
+  for (const fd of [0, 1, 2]) fs.closeSync(fd)
+  setTimeout(() => {
+    fs.writeFileSync(${JSON.stringify(stopped)}, fs.existsSync(process.argv[2]) ? 'retained' : 'removed')
+    process.exit(0)
+  }, 200)
+})
 fs.writeFileSync(${JSON.stringify(started)}, String(process.pid))
 setTimeout(() => process.exit(1), 30000)`)
   f.deps.prepareEnvironmentRepositories = async (_assignment, root, signal) => {
@@ -455,7 +516,7 @@ setTimeout(() => process.exit(1), 30000)`)
     vi.stubEnv('GIT_CONFIG_KEY_0', 'url.ssh://git@fixture.invalid/.insteadOf')
     vi.stubEnv('GIT_CONFIG_VALUE_0', 'https://github.com/')
     vi.stubEnv('GIT_ALLOW_PROTOCOL', 'ssh')
-    vi.stubEnv('GIT_SSH_COMMAND', `exec "${process.execPath}" "${helper}"`)
+    vi.stubEnv('GIT_SSH_COMMAND', `exec "${process.execPath}" "${helper}" "${root}"`)
     vi.stubEnv('GIT_SSH_VARIANT', 'ssh')
     entered.resolve(root)
     try {
@@ -482,6 +543,7 @@ setTimeout(() => process.exit(1), 30000)`)
     }
     const stopping = mode === 'lease lost' ? loseDeviceSession(f.supervisor) : f.supervisor.cancel(runId)
     await waitFor(() => existsSync(stopped) && !existsSync(temporary))
+    expect(readFileSync(stopped, 'utf8')).toBe('retained')
     expect(() => process.kill(pid, 0)).toThrow()
     expect(f.records.some(item => item.kind === 'complete')).toBe(false)
     drain.resolve()

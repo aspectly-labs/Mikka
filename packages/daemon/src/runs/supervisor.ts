@@ -107,7 +107,8 @@ import {
   type DeviceRepo,
   type RunAssignment,
 } from "../server-link"
-import type { WorktreeManager } from "../worktrees"
+import { existsSync } from 'node:fs'
+import { WORKTREE_INCLUDE_FILE, type WorktreeManager } from "../worktrees"
 import type { JournalEntry, RunJournal } from "./journal"
 import type { ToolApprovalGate } from "../agents/tool-approval"
 import type { PreparedRunGitHub } from '../agents/local-github'
@@ -1564,8 +1565,9 @@ export class RunSupervisor {
       entry = this.deps.journal.update(runId, { worktree, baseCommit })
       run.prelaunch = 'ready'
     }
-    if (this.stopping || (run.prelaunch && run.cancelRequested)) return
+    if (this.stopping) return
     if (startupDirectory) {
+      if (run.prelaunch && run.cancelRequested) return
       if (!this.deps.prepareEnvironmentRepositories) throw new Error('Environment repository checkout unavailable')
       try {
         run.removeEnvironmentRepositories = await this.deps.prepareEnvironmentRepositories(assignment, join(worktree, startupDirectory), preparationSignal)
@@ -1576,13 +1578,23 @@ export class RunSupervisor {
           run.prelaunch = 'initializing'
         throw error
       }
-      if (this.stopping || (run.prelaunch && run.cancelRequested)) return
+      if (this.stopping) return
     }
     if (!entry.worktree) {
       // A continued worktree was bootstrapped by the run that made it.
       // The commit checkpoints diff against: a continued worktree keeps the
       // earlier run's, so its checkpoints still carry everything since.
       const baseCommit = inheritedBase ?? await headCommit(repo.path, worktree)
+      // git worktree add can finish successfully after Stop. A fresh tree
+      // needs no further writes only if no restoration or setup is pending.
+      // Check after reading HEAD too, since cancellation can race that read.
+      if (run.prelaunch && run.cancelRequested) {
+        if (assignment.resumeFrom || restoredPortable || repo.setup || assignment.projectEnvironment?.setup ||
+          existsSync(join(repo.path, WORKTREE_INCLUDE_FILE)) || existsSync(join(worktree, WORKTREE_INCLUDE_FILE))) return
+        this.deps.journal.update(runId, { worktree, baseCommit })
+        run.prelaunch = 'ready'
+        return
+      }
       // Taking over from a machine that went offline: its saved work goes
       // on as uncommitted changes, before setup sees the tree.
       if (!continued && !restoredPortable && assignment.resumeFrom) {
@@ -1598,10 +1610,12 @@ export class RunSupervisor {
         )
       }
       const policy = runPolicy(assignment.policy)
+      if (run.prelaunch && run.cancelRequested) return
       // The repository's and the project's setup recipes run as configured
       // (ADR 2026-11-27-1615); only a read-only check skips them.
       const setup = policy.readOnly === true ? 'read-only' : continued ? 'continued' : this.deps.bootstrap ? await this.deps.bootstrap(worktree, repo) : await this.deps.worktrees.bootstrap(worktree, repo.path, repo.setup)
       if (!continued && !policy.readOnly && assignment.projectEnvironment?.setup) {
+        if (run.prelaunch && run.cancelRequested) return
         const { setup } = assignment.projectEnvironment
         const recipe = usedEnvironmentSnapshot ? { ...setup, command: setup.maintenance } : setup
         await this.deps.worktrees.bootstrap(worktree, repo.path, recipe, taskEnv, { includeWorktreeFile: false })
