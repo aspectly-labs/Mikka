@@ -287,7 +287,10 @@ async function completionTransaction(userId: string, runId: string, completion: 
       ;[run] = await tx.update(agentRuns).set({ status, pauseReason: paused ? 'quota_exhausted' : null, resumeStatus: null, stopReason: completion.stopReason, report: persistedReport ?? null,
         failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(run.stopRequestedAt), sensitiveText: [run.prompt, run.agentDefinition?.instructions ?? ''] }),
         ...(quota ? { quotaResetsAt: resetsAt ? new Date(resetsAt) : null } : {}),
-        ...(paused ? { leaseExpiresAt: null, finishedAt: null } : { finishedAt: sql`clock_timestamp()` }), updatedAt: new Date() })
+        // A confirmed exit ends the execution lease. The machine keeps its
+        // independent worker lease until the host has finished reconciliation.
+        ...(paused || (!run.issueId && run.threadId && report?.safePoint?.session === 'exited') ? { leaseExpiresAt: null } : {}),
+        finishedAt: paused ? null : sql`clock_timestamp()`, updatedAt: new Date() })
         .where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
       if (!run) return null
       // The daemon's first terminal completion has a report even when PR publication is still pending.
