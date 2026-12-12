@@ -108,6 +108,36 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     }
   })
 
+  await t.test('thread artifact filters span attempts while run filters stay exact', async () => {
+    const threadId = randomUUID(), followUp = randomUUID(), secondArtifact = randomUUID()
+    const asOwner = { kind: 'account' as const, userId: owner, workspaceId: team.id }
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES($1,$2,$3,$4)', [threadId, team.id, owner, issue])
+    try {
+      await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, thread])
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",status,"continuesRunId",thread_id)
+        VALUES($1,$2,$3,$4,$5,'succeeded',$6,$7)`, [followUp, owner, agent, team.id, issue, thread, threadId])
+      await pool.query(`INSERT INTO artifacts(id,"userId","workspaceId","runId","issueId",kind,title,"latestVersion")
+        VALUES($1,$2,$3,$4,$5,'markdown','Follow-up',1)`, [secondArtifact, owner, team.id, followUp, issue])
+      const ids = async (filter: Record<string, string>) => {
+        const result = await runInteropTool(asOwner, 'list_artifacts', filter) as { artifacts: { id: string }[] }
+        return result.artifacts.map(row => row.id).sort()
+      }
+      assert.deepEqual(await ids({ threadId }), [artifact, secondArtifact].sort())
+      assert.deepEqual(await ids({ runId: followUp }), [secondArtifact])
+      assert.deepEqual(await ids({ threadId, issueId: randomUUID() }), [])
+      assert.deepEqual(await runInteropTool(asOutsiderBot, 'list_artifacts', { threadId }), notFound)
+      assert.deepEqual(await runInteropTool(asTeammateBot, 'list_artifacts', { threadId }), { artifacts: [] })
+      const { listInteropDrive } = await import('./drive')
+      const byRun = await listInteropDrive(asOwner, { scope: 'thread', scopeId: followUp })
+      assert.equal(byRun.scopeId, threadId)
+      assert.deepEqual(await listInteropDrive(asOwner, { scope: 'thread', scopeId: threadId }), byRun)
+    } finally {
+      await pool.query('DELETE FROM artifacts WHERE id=$1', [secondArtifact])
+      await pool.query('DELETE FROM agent_runs WHERE id=$1', [followUp])
+      await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
+    }
+  })
+
   await t.test('send_to_bot needs canSteer, wakes the Bot owner once and is idempotent', async () => {
     const send = { botId: ownerBot, text: 'Please review the parser', key: 'review-1' }
     assert.deepEqual(await runInteropTool(asTeammateBot, 'send_to_bot', send), notFound)
@@ -269,10 +299,11 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=ANY($1::uuid[])`, [[live, thread]])
     try {
       const receipt = { threadId, runId: live, continued: false }
+      assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { threadId, text: 'heads up', key: 'gate-live-1' }), receipt)
       for (const runId of [threadId, live]) {
         assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { runId, text: 'heads up', key: 'gate-live-1' }), receipt)
       }
-      const read = await runInteropTool(asTeammate, 'read_thread_messages', { runId: threadId }) as { threadId: string; rootRunId: string }
+      const read = await runInteropTool(asTeammate, 'read_thread_messages', { threadId }) as { threadId: string; rootRunId: string }
       assert.equal(read.threadId, threadId)
       assert.equal(read.rootRunId, live)
       assert.deepEqual(await runInteropTool(asOutsiderBot, 'read_thread_messages', { runId: threadId }), notFound)

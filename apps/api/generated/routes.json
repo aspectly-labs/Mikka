@@ -3743,7 +3743,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "48b6b9a6de1e8831cb136e04333ea634e4273d91900b340394631b9430ee7eba"
+      "sourceHash": "f1d8bb2cccb5fc0370ac7415f1feae1e40a1e8a7dadd5e2044c3e4fc7aff64f5"
     },
     {
       "path": "/mikka/api/v1/artifacts/[artifactId]",
