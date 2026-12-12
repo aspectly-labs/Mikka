@@ -506,12 +506,12 @@ export async function revokeThreadShare(runId: string): Promise<ActionResult<{ r
   return revoked === null ? { error: 'runNotFound' } : { revoked }
 }
 
-export async function forkThread(runId: string, mode?: 'full' | 'summary'): Promise<ActionResult<{ runId: string }, 'runNotFound'>> {
+export async function forkThread(runId: string, mode?: 'full' | 'summary'): Promise<ActionResult<{ runId: string; threadId?: string }, 'runNotFound'>> {
   const { reader } = await conversationActor()
   const lc = await import('@/lib/thread-lifecycle')
   if (!lc.isRunId(runId) || (mode !== undefined && mode !== 'full' && mode !== 'summary')) return { error: 'runNotFound' }
   const run = await lc.spawnThread(reader, runId, { relation: 'fork', mode: mode ?? 'full' })
-  return run ? { runId: run.id } : { error: 'runNotFound' }
+  return run ? { runId: run.id, ...(run.thread_id ? { threadId: run.thread_id } : {}) } : { error: 'runNotFound' }
 }
 
 export async function updateThread(runId: string, input: { taskId?: string | null; tags?: string[]; folder?: string | null }): Promise<ActionResult<{ updated: true }, 'runNotFound' | 'taskNotFound' | 'validationGeneric'>> {

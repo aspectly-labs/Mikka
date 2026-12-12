@@ -240,6 +240,7 @@ before(async () => {
   mock.module('@/lib/db', {
     namedExports: {
       pool: { query: async (sql: string, params?: unknown[]) => fakeQuery(sql, params) },
+      withDatabaseClient: async (_client: unknown, work: () => unknown) => work(),
       db: {
         select: () => {
           const rows = dbSelectRows.shift() ?? []

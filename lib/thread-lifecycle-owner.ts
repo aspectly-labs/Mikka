@@ -63,15 +63,6 @@ export async function readOwnedThread(q: RunChainQueryable, actor: Actor): Promi
   return { ...chain, threadId: typeof row.id === 'string' ? row.id : chain.rootRunId }
 }
 
-/** The owner's execution chain when every attempt is in this workspace. */
-export async function ownedThreadChain(q: RunChainQueryable, { ownerId, workspaceId, runId }: Actor): Promise<RunChain | null> {
-  const chain = await readRunChain(q, ownerId, runId)
-  if (!chain) return null
-  const ids = chain.attempts.map(attempt => attempt.runId)
-  const { rows: [row] } = await q.query('SELECT count(*)::int AS n FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3', [ids, ownerId, workspaceId])
-  return Number(row?.n) === ids.length ? chain : null
-}
-
 export type ThreadDeletion = { threadId: string; deletedAt: Date | null; restorableUntil: Date | null }
 
 function deletion(threadId: string, deletedAt: Date | null): ThreadDeletion {
@@ -173,7 +164,7 @@ export async function listWorkspaceThreadFolders(q: RunChainQueryable, ownerId: 
  * it through createAutomation, which checks the thread again. A thread with no task cannot run again, so it has none.
  */
 export async function threadAutomationSeed(q: RunChainQueryable, actor: Actor): Promise<{ singleThreadId: string; title: string; prompt: string } | 'noTask' | null> {
-  const chain = await ownedThreadChain(q, actor)
+  const chain = await readOwnedThread(q, actor)
   if (!chain) return null
   const { rows: [root] } = await q.query(`SELECT r."issueId",coalesce(r.title,i.title,'') AS title,
       CASE WHEN r."promptTaskStart">=0 AND r."promptTaskLength" BETWEEN 0 AND length(r.prompt)-r."promptTaskStart"::bigint

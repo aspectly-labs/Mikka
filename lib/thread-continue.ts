@@ -698,23 +698,25 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
 export async function forkThread(userId: string, workspaceId: string, input: { runId: string; itemId?: string | null; mode: import('./thread-fork-context').ForkMode; text: string; requestId: string }): Promise<{ runId: string; threadId: string; replacedThreadId: string | null }> {
   const parsed = z.object({ runId: z.uuid(), itemId: z.string().min(1).max(200).nullish(), mode: z.enum(['full', 'summary']), text: z.string().trim().min(1).max(4_000), requestId: z.uuid() }).safeParse(input)
   if (!parsed.success) throw new ActionFailureError(typeof input?.text === 'string' && !input.text.trim() ? 'messageRequired' : 'validationGeneric')
-  const { ownedThreadChain } = await import('./thread-lifecycle-owner')
-  const chain = await ownedThreadChain(pool, { ownerId: userId, workspaceId, runId: parsed.data.runId })
+  const { readOwnedThread } = await import('./thread-lifecycle-owner')
+  const chain = await readOwnedThread(pool, { ownerId: userId, workspaceId, runId: parsed.data.runId })
   if (!chain) throw new ActionFailureError('runNotFound')
+  const reference = parsed.data.runId.toLowerCase()
+  const sourceRunId = chain.attempts.some(attempt => attempt.runId === reference) ? reference : chain.latestRunId
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, chain.latestRunId), eq(agentRuns.userId, userId))).limit(1)
   if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
   if (!run.issueId) throw new ActionFailureError('threadCannotContinue')
   const { forkNote } = await import('./thread-fork-context')
-  const note = await forkNote(pool, userId, chain, { runId: parsed.data.runId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
+  const note = await forkNote(pool, userId, chain, { runId: sourceRunId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
   if (!note) throw new ActionFailureError('runNotFound')
   const { readTaskThreadRun, admittedThreadId } = await import('@/lib/thread-dispatch')
   const sourceRun = await readTaskThreadRun(pool, userId, run.id)
   if (!sourceRun) throw new ActionFailureError('runNotFound')
-  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, parsed.data.runId)
+  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, sourceRunId)
   if ('error' in queued) throw new ActionFailureError(isActionErrorCode(queued.error) ? queued.error : 'runInvalid')
   // The fork's edge to its source (#2936, #4073): preserves the source thread untouched.
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
-    [queued.runId, userId, parsed.data.runId])
+    [queued.runId, userId, sourceRunId])
   // The instruction is already in the run's brief; this row shows it in the new thread as the person's message, as a
   // continuation shows its words, and is never delivered again. Derive a deterministic ID from requestId so replays
   // are idempotent and never insert duplicate instruction messages.
