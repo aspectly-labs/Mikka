@@ -136,7 +136,7 @@ test('RPC accepts its own switch acknowledgement and refuses a previous response
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { pathname: '/mikka/en' }, dispatchEvent: () => true } })
   globalThis.fetch = f.directory.fetch
   try {
-    const { callRemoteAction } = await import('../../apps/desktop/src/renderer/rpc')
+    const { callRemoteAction } = await import('@/lib/client-runtime/rpc')
     const invoke = (action: string, args: unknown[]) => {
       const account = f.directory.getVersion(), workspace = f.directory.getWorkspaceVersion()
       return callRemoteAction(action, args, { endpoint: '/api/rpc', credentials: 'same-origin', header: 'x-mikka-rpc',
