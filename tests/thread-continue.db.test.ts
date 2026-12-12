@@ -170,7 +170,106 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(requestRunStop(id, next.runId, 'exact'), { code: 'threadReplaced' })
     assert.equal((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [retry.runId])).rows[0].stopRequestedAt, null)
     assert.deepEqual(await requestRunStop(id, retry.runId, 'exact'), { stoppedRunIds: [retry.runId] })
+    const held = await pool.query(`SELECT status,"failureCode",text,"sentRunId" FROM thread_queued_messages
+      WHERE "userId"=$1 AND "requestId"=$2`, [id, queueId])
+    assert.deepEqual(held.rows, [{ status: 'failed', failureCode: 'threadDeliveryUnavailable', text: 'When ready', sentRunId: null }])
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [ws.id])).rowCount, 1)
+  })
+
+  async function standaloneQueue() {
+    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    const { threadReplyTarget } = await import('../lib/thread-submission')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, ws, deviceId } = await person()
+    const { threadId } = await startStandaloneThread({ id }, ws.id, {
+      expectedOwnerId: id, expectedWorkspaceId: ws.id, requestId: randomUUID(), message: 'Inspect the workspace',
+      environmentId: null, machine: { kind: 'device', deviceId },
+    })
+    const chain = async () => {
+      const current = await readOwnedThread(appPool, { ownerId: id, workspaceId: ws.id, threadId })
+      assert.ok(current)
+      return current
+    }
+    const run = (await chain()).rootRunId
+    const start = (runId: string) => pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '1 minute'
+      WHERE id=$1 AND status='queued'`, [runId])
+    const finish = (runId: string) => persistRunCompletion(id, runId, { stopReason: 'submitted', report: {
+      summary: 'Inspected', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null,
+    } }, deviceId)
+    const enqueue = async (text: string, requestId = randomUUID()) =>
+      sendThreadMessage(id, await threadReplyTarget(appPool, id, await chain(), requestId), text, 'user', requestId, 'queue')
+    const messages = async () => (await pool.query(`SELECT text,status,"claimRunId","sentRunId" FROM thread_queued_messages
+      WHERE "rootRunId"=$1 ORDER BY "createdAt",id`, [run])).rows
+    await start(run)
+    return { id, run, deviceId, start, finish, chain, enqueue, messages }
+  }
+
+  await t.test('a delayed success after stop cannot launch queued input, including after an explicit restart', async () => {
+    const { requestRunStop } = await import('../lib/agent-runs')
+    const { id, run, start, finish, chain, enqueue, messages } = await standaloneQueue()
+    await enqueue('Old input')
+    await requestRunStop(id, run, 'exact')
+    await finish(run)
+    assert.equal((await chain()).latestRunId, run)
+    assert.deepEqual(await messages(), [{ text: 'Old input', status: 'failed', claimRunId: null, sentRunId: null }])
+    await assert.rejects(enqueue('Late queue'), { code: 'threadDeliveryUnavailable' })
+    const restart = await sendThreadMessage(id, run, 'Restart explicitly', 'user', randomUUID())
+    await start(restart.runId)
+    await enqueue('New input')
+    await finish(restart.runId)
+    const latest = await chain()
+    assert.equal(latest.attempts.length, 3)
+    assert.deepEqual(await messages(), [
+      { text: 'Old input', status: 'failed', claimRunId: null, sentRunId: null },
+      { text: 'New input', status: 'sent', claimRunId: restart.runId, sentRunId: latest.latestRunId },
+    ])
+  })
+
+  await t.test('quota retry delivers the original standalone queue once and preserves its acknowledgement', async () => {
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { retryQuotaPausedRun } = await import('../lib/run-quota')
+    const { id, run, deviceId, start, finish, chain, enqueue, messages } = await standaloneQueue()
+    const key = randomUUID()
+    const receipt = await enqueue('After quota', key)
+    await persistRunCompletion(id, run, { stopReason: 'quota_exhausted' }, deviceId)
+    const retry = await retryQuotaPausedRun(id, run)
+    await start(retry.runId)
+    await finish(retry.runId)
+    await finish(retry.runId)
+    assert.deepEqual(await enqueue('After quota', key), receipt)
+    const latest = await chain()
+    assert.equal(latest.attempts.length, 3)
+    assert.deepEqual(await messages(), [{ text: 'After quota', status: 'sent', claimRunId: retry.runId, sentRunId: latest.latestRunId }])
+  })
+
+  await t.test('queue replay after completion follows the original continuation receipt while its child runs', async () => {
+    const { id, run, finish, chain, enqueue, messages } = await standaloneQueue()
+    await finish(run)
+    const key = randomUUID()
+    const next = await enqueue('At completion', key)
+    assert.equal(next.continued, true)
+    assert.deepEqual(await enqueue('At completion', key.toUpperCase()), next)
+    await assert.rejects(enqueue('Different', key), { code: 'submissionConflict' })
+    await assert.rejects(sendThreadMessage(id, run, 'At completion', 'user', key, 'queue', undefined, { kind: 'client_composed' }),
+      { code: 'submissionConflict' })
+    assert.deepEqual((await chain()).attempts.map(row => row.runId), [run, next.runId])
+    assert.deepEqual(await messages(), [])
+  })
+
+  await t.test('standalone queue rejects native compaction at admission and edit but accepts literal text', async () => {
+    const { editQueuedThreadReply, threadDeliveryView } = await import('../lib/thread-delivery-queue')
+    const { id, run, enqueue, messages } = await standaloneQueue()
+    for (const mode of ['queue', 'steer'] as const) {
+      await assert.rejects(sendThreadMessage(id, run, '/compact', 'user', randomUUID(), mode, undefined, { kind: 'compact' }),
+        { code: 'threadDeliveryUnavailable' })
+    }
+    assert.deepEqual(await messages(), [])
+    await enqueue('Plain text')
+    const [pending] = (await threadDeliveryView(appPool, id, run, run)).queued
+    assert.equal(await editQueuedThreadReply(appPool, id, run, pending.id, '/compact'), 'invalid')
+    await sendThreadMessage(id, run, '/compact', 'user', randomUUID(), 'queue', undefined, { kind: 'client_composed' })
+    assert.deepEqual((await messages()).map(row => row.text), ['Plain text', '/compact'])
   })
 
   await t.test('a stale composer cannot change the execution mode of its submitted message', async () => {

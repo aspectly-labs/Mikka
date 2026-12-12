@@ -11,6 +11,8 @@ import type { CodexGoalIntent } from '@mikka/protocol/run'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import { agentRuns, runMessages } from './db/schema'
 import type { OwnedThread } from './thread-lifecycle-owner'
+import type { ThreadMessageControl } from './thread-continue'
+import { sameQueuedControl } from './thread-delivery-queue'
 
 export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
@@ -18,6 +20,7 @@ type Input = {
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
   expectedCodexPlan?: boolean
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
+  queueControl?: ThreadMessageControl
   codexGoal?: CodexGoalIntent
   mode: 'message' | 'continuation'
   systemEvent?: GitHubThreadEvent
@@ -57,6 +60,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   const id = factoryEventId('thread-submission', JSON.stringify([input.userId, requestId]))
   const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
   const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
+    ...(input.delivery === 'queue' ? { queueControl: input.queueControl ?? null } : {}),
     ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget, resume: input.codexGoal.resume } } : {}) }
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
@@ -87,6 +91,8 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || event.payload?.threadSystemEvent?.id !== input.systemEvent?.id
     || event.payload?.text !== input.text || recorded?.requestId !== binding.requestId
     || recorded?.delivery !== binding.delivery
+    // Older continuation receipts predate the native/literal distinction.
+    || (recorded?.queueControl !== undefined && !sameQueuedControl(recorded.queueControl ?? undefined, input.queueControl))
     || recorded?.modelKey !== binding.modelKey
     || recorded?.codexGoal?.id !== binding.codexGoal?.id || recorded?.codexGoal?.tokenBudget !== binding.codexGoal?.tokenBudget
     || recorded?.codexGoal?.resume !== binding.codexGoal?.resume
