@@ -44,6 +44,11 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(json.loads(journal.read_text()),{'version':1,'runs':{}})
         self.assertEqual(journal.stat().st_mode & 0o777,0o600);self.assertEqual(journal.stat().st_uid,os.getuid())
         self.assertEqual(data.stat().st_mode & 0o777,0o700)
+        result=self.initialize();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(journal.read_text(),'{"version":1,"runs":{}}\n')
+        journal.write_text('{"version":1,')
+        result=self.initialize();self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(journal.read_text(),'{"version":1,"runs":{}}\n')
         # Registration happens later; a rejected claim never reaches put().
         (data/'device.json').write_text(json.dumps({'deviceId':'device','workspaceId':'workspace'}))
         old=self.process(self.old)
