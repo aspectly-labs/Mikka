@@ -5,6 +5,7 @@ import type { UsableApiKey } from './model-api-keys'
 import { ActionFailureError } from './action-error'
 import type { ProjectExecutionSnapshot } from './project-resources/contracts'
 import type { ProjectExecutionInput } from './project-resources/store'
+import { cloudCheckout, cloudRunInsert, legacyThreadBot, queueSql, type QueueQuery } from '../tests/support/cloud-queue-sql'
 
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const key = (n: number, models: string[], provider: UsableApiKey['provider'] = 'anthropic'): UsableApiKey => ({ id: id(n), ownerId: 'alice', mine: true, provider, name: null, last4: '1234', baseUrl: null, protocol: 'anthropic', responsesApi: true, models, modelsError: null })
@@ -23,7 +24,7 @@ mock.module(new URL('./settings/work-creation.ts', import.meta.url).href, { name
 } })
 mock.module(new URL('./project-resources/store.ts', import.meta.url).href, { namedExports: {
   withProjectExecution: async (input: ProjectExecutionInput, operation: (snapshot: ProjectExecutionSnapshot) => Promise<unknown>, requireExisting: boolean) => {
-    assert.deepEqual(input, { userId: 'alice', botId: id(1), workspaceId: id(2), issueId: id(20), repositoryKey: repository.repoPath, baseBranch: repository.baseBranch, runtime: 'cloud', harness: 'claude_code' })
+    assert.deepEqual(input, { userId: 'alice', botId: id(1), workspaceId: id(2), issueId: id(20), repositoryKey: repository.repoPath, baseBranch: repository.baseBranch, runtime: 'cloud', harness: 'claude_code', frozenCheckout: false })
     assert.equal(requireExisting, false)
     assert.equal(projectLeaseActive, false)
     if (projectDenied) throw new ActionFailureError('projectRepositoryDenied')
@@ -185,12 +186,24 @@ test('an exhausted shared subscription respects disabled paid fallback', async (
 /** Real queue admission and credential selection; only storage reads/writes are replaced. */
 function cloudQueueFixture() {
   const calls: { sql: string; args: unknown[] }[] = []
+  let definition: string | undefined
   let released = false
   const client = {
     release() { released = true },
-    async query(sql: string, args: unknown[] = []) {
+    async query(raw: QueueQuery, args: unknown[] = []) {
+      const sql = queueSql(raw)
       calls.push({ sql, args })
       requireFixtureProjectLease(scope.ownerId, id(2))
+      const bot = legacyThreadBot(raw, args, scope.botId, id(2))
+      if (bot) return bot
+      const run = cloudRunInsert(sql, args)
+      if (run) {
+        assert.deepEqual([run.userId, run.workspaceId, run.issueId, run.botId], [scope.ownerId, id(2), id(20), scope.botId])
+        assert.equal(definition, undefined)
+        assert.ok(typeof run.agentDefinition === 'string')
+        definition = run.agentDefinition
+        return { rows: [], rowCount: 1 }
+      }
       if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql) || sql.startsWith('SELECT pg_advisory_xact_lock') || sql.startsWith('INSERT INTO ')) return { rows: [], rowCount: 0 }
       if (sql.startsWith('SELECT m.')) {
         assert.deepEqual(args, [scope.botId, scope.ownerId, id(2), id(21), id(22)])
@@ -224,15 +237,12 @@ function cloudQueueFixture() {
     },
   }
   return {
-    calls, released: () => released,
+    calls, released: () => released, snapshot: () => JSON.parse(definition!),
     queue: (selection: { apiKeyId?: string; subscriptionBindingId?: string }) => queueCloudRun(
-      { connect: async () => { requireFixtureProjectLease(scope.ownerId, id(2)); return client }, query: async (sql: string, args: unknown[]) => {
-        calls.push({ sql, args })
+      { connect: async () => { requireFixtureProjectLease(scope.ownerId, id(2)); return client }, query: async (raw: QueueQuery, args: unknown[]) => {
+        calls.push({ sql: queueSql(raw), args })
         assert.equal(projectLeaseActive, false)
-        assert.ok(sql.startsWith('SELECT repo."repoPath",repo."remoteUrl",a.harness,'))
-        assert.ok(sql.includes('i."workspaceId"=$5') && sql.includes('i."ownershipState"=\'bound\'') && sql.includes('repo."userId"=$3'))
-        assert.deepEqual(args, [id(22), id(21), scope.ownerId, id(20), id(2), null, false])
-        return { rows: [{ ...repository, harness: 'claude_code' }], rowCount: 1 }
+        return cloudCheckout(raw, args, { owner: scope.ownerId, workspaceId: id(2), issueId: id(20), agentId: id(21), repoId: id(22), repository, harness: scope.harness })
       } } as unknown as Pool,
       { userId: scope.ownerId, workspaceId: id(2) },
       { botId: scope.botId, issueId: id(20), agentId: id(21), deviceRepoId: id(22), title: 'Keep selected source', body: '', model: subscription.modelId, readOnly: true, ...selection },
@@ -251,7 +261,7 @@ test('cloud queue rejects a selected key removed after preflight instead of free
   assert.deepEqual(await runCredentialSource(query, input), { subscription: null, apiKey: { keyId: other.id, model: subscription.modelId } }, 'the existing selector can fall back, so queue admission must enforce an explicit choice')
   const fixture = cloudQueueFixture()
   await assert.rejects(fixture.queue({ apiKeyId: selected.id }), { status: 409 })
-  assert.equal(fixture.calls.some(call => call.sql.startsWith('INSERT INTO ')), false)
+  assert.equal(fixture.calls.some(call => /^insert into /i.test(call.sql)), false)
   assert.equal(fixture.calls.at(-1)?.sql, 'ROLLBACK')
   assert.equal(fixture.released(), true)
 })
@@ -261,8 +271,7 @@ test('cloud queue freezes the explicitly selected key when another key also offe
   keys = [key(6, [subscription.modelId]), selected]
   const fixture = cloudQueueFixture()
   await fixture.queue({ apiKeyId: selected.id })
-  const inserted = fixture.calls.find(call => call.sql.startsWith('INSERT INTO agent_runs'))!
-  const frozen = JSON.parse(inserted.args[9] as string)
+  const frozen = fixture.snapshot()
   assert.deepEqual(frozen.apiKey, { keyId: selected.id, model: subscription.modelId })
   assert.equal(frozen.executionIdentity.billingAccount.model.resourceId, selected.id)
   assert.equal(frozen.subscription, undefined)
@@ -276,7 +285,7 @@ test('cloud queue cannot select credentials or write a Run after Project resourc
   projectDenied = true
   await assert.rejects(fixture.queue({ apiKeyId: id(4) }), { code: 'projectRepositoryDenied' })
   assert.equal(fixture.calls.length, 1, 'only the exact repository/Task preflight runs before resource admission')
-  assert.equal(fixture.calls.some(call => call.sql === 'BEGIN' || call.sql.startsWith('INSERT INTO ')), false)
+  assert.equal(fixture.calls.some(call => call.sql === 'BEGIN' || /^insert into /i.test(call.sql)), false)
   assert.deepEqual(catalogReads, [])
   assert.equal(fixture.released(), false, 'a denied resource never checks out the APP write client')
   assert.equal(projectLeaseActive, false)
@@ -286,8 +295,7 @@ test('cloud queue still permits an explicitly selected subscription to use its a
   quota = { ...(quota as object), windows: [{ kind: 'five_hour', used: 1, resetsAt: '2099-01-01T00:00:00.000Z' }] }
   const fixture = cloudQueueFixture()
   await fixture.queue({ subscriptionBindingId: subscription.id })
-  const inserted = fixture.calls.find(call => call.sql.startsWith('INSERT INTO agent_runs'))!
-  const frozen = JSON.parse(inserted.args[9] as string)
+  const frozen = fixture.snapshot()
   assert.deepEqual(frozen.apiKey, { keyId: id(4), model: subscription.modelId })
   assert.equal(frozen.executionIdentity.billingAccount.model.resourceId, id(4))
   assert.equal(frozen.subscription, undefined)
