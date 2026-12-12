@@ -993,11 +993,16 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(sourceRun.startedAt, null)
       assert.equal((await machine(failed.id)).state, 'ended')
       assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'lease_lost'), false)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'followup'), true)
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle || '{"phase":"retire_requested"}' WHERE "runId"=$1`, [failed.id])
+      await assert.rejects(enqueue({ sourceRun }), { code: 'threadCannotContinue' })
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle || '{"phase":"retired"}' WHERE "runId"=$1`, [failed.id])
       const followup = await enqueue({ sourceRun })
       assert.equal(followup.threadId, failed.threadId)
       assert.equal(followup.deviceRepoId, failed.deviceRepoId)
       assert.deepEqual(followup.agentDefinition?.modelDispatch, failed.agentDefinition?.modelDispatch)
       await take(followup, await machines.start(actor, followup.id))
+      assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'followup'), false)
     })
 
     const repositoryKey = normalizeRepository(`https://github.com/mikka-ci/cloud-${randomUUID()}.git`).key
