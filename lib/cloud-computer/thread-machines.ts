@@ -569,13 +569,18 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
   const terminal = sql`r.status IN ('succeeded','failed','stopped','cancelled')`
   const lost = sql`r.status='failed' AND r."stopReason"='device_lost'`
   const exhausted = sql`r.status='failed' AND r."stopReason" IN ('quota_exhausted','provider_failure')`
+  const exited = sql`r.report->'safePoint'->>'session'='exited'`
   let eligible = terminal
   if (request === 'quota') {
-    eligible = sql`r."stopRequestedAt" IS NULL AND ((r.status='paused' AND r."pauseReason"='quota_exhausted') OR (${exhausted}))`
+    eligible = sql`r."stopRequestedAt" IS NULL AND ${exited}
+      AND ((r.status='paused' AND r."pauseReason"='quota_exhausted') OR (${exhausted}))`
   } else if (request === 'lease_lost') {
     eligible = sql`r."stopRequestedAt" IS NULL AND ((${lost}) OR
       (r.status::text = ANY(${sql.param(LEASED_RUN_STATUSES)}::text[]) AND r."leaseExpiresAt"<=now()))`
   } else if (typeof request === 'object') {
+    const sameModel = sql`n."agentDefinition"->>'model'=r."agentDefinition"->>'model'
+      AND n."agentDefinition"->'modelDispatch' IS NOT DISTINCT FROM r."agentDefinition"->'modelDispatch'
+      AND n."agentDefinition"->'executionIdentity'=r."agentDefinition"->'executionIdentity'`
     eligible = sql`c."botId"=${request.botId} AND ${terminal} AND EXISTS (
       SELECT 1 FROM ${agentRuns} n WHERE n.id=${request.runId} AND n.thread_id=t.id
         AND n."userId"=r."userId" AND n."workspaceId"=r."workspaceId" AND n."agentId"=r."agentId"
@@ -586,9 +591,10 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
         AND n."agentDefinition"->'taskCompute' IS NOT DISTINCT FROM r."agentDefinition"->'taskCompute'
         AND n.status='queued' AND n."stopRequestedAt" IS NULL
         AND n."issueId" IS NULL AND n."botId" IS NULL AND n."deletedAt" IS NULL
-        AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL)
+        AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ${sameModel})
           OR (n."retryOf"=r.id AND n."continuesRunId" IS NULL AND r."stopRequestedAt" IS NULL
-            AND ((${lost}) OR (${exhausted})))))`
+            AND ((${lost} AND n.attempt=r.attempt+1 AND ${sameModel})
+              OR (${exhausted} AND n.attempt=r.attempt AND ${exited})))))`
   }
   // The only fresh start is an explicit follow-up after failed provisioning.
   // Require confirmed retirement and no worktree or native history to lose.
@@ -600,7 +606,7 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
     AND NOT EXISTS (SELECT 1 FROM ${agentRuns} prior WHERE prior.thread_id=t.id
       AND prior."workspaceId"=t.workspace_id AND prior."userId"=t.owner_id
       AND (prior."startedAt" IS NOT NULL OR prior."sessionId" IS NOT NULL OR prior."deviceTokenId" IS NOT NULL
-        OR prior.status='succeeded' OR prior."retryOf" IS NOT NULL))`
+        OR prior."worktreePath" IS NOT NULL OR prior.status='succeeded' OR prior."retryOf" IS NOT NULL))`
   const statement = new PgDialect().sqlToQuery(sql`
     SELECT m.*,repo."remoteUrl",r."agentDefinition"->>'harness' AS harness FROM ${agentRuns} r
     JOIN ${threads} t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
@@ -621,8 +627,7 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
       AND ((${restart}) OR (d."removedAt" IS NULL AND m."sandboxId" IS NOT NULL
         AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
         AND (m.state='paused' OR (m.state='running' AND COALESCE(m.lifecycle->>'phase','') IN ('','created','resumed','active')))
-        AND (r.report->'safePoint'->>'session'='exited' OR
-          (r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))))
+        AND (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))))
       AND NOT ${sql.raw(unconfirmedNativeExitSql)}
       AND NOT EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s."runId"=r.id)
     ${typeof request === 'object' ? sql`FOR UPDATE OF r,m` : sql`FOR SHARE OF r,m`} FOR SHARE OF t,c,b,d,repo`)
