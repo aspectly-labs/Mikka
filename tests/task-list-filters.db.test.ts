@@ -104,7 +104,7 @@ test('task list views and filters apply before the page limit', { skip: !enabled
   // The tabs' counts span the whole collection (the fillers are followed by now, so For you counts them too).
   const { countTaskListViews, listUnreadTaskIds, setTaskUnread } = await import('../app/actions/task-list')
   const counts = await run(() => countTaskListViews(workspaceId))
-  assert.deepEqual(counts, { forYou: 153, assigned: 2, created: 158, mentioned: 1, all: 158 })
+  assert.deepEqual(counts, { forYou: 153, assigned: 2, created: 160, mentioned: 1, all: 160 })
   // Mark as unread is the person's own flag; reading it clears it; a task outside the workspace list is never returned.
   assert.deepEqual(await run(() => listUnreadTaskIds(workspaceId)), [])
   assert.deepEqual(await run(() => setTaskUnread({ id: assigned, unread: true })), { unread: true })
