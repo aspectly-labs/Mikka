@@ -22,7 +22,8 @@ export function nativeLocalModelAnswer(request) {
     return c.call('submit', { summary: `Read README.md and handled ${worker} through actual mailbox tools.`, criteria: [{ text: 'Read-only mailbox exchange', passed: true, evidence: JSON.stringify({ inspections: inspect, acknowledgements: c.results('mailbox_ack', true) }) }] })
   }
   if (factory || readOnly) {
-    if (!inspect.length) return c.call('inspect_artifact', { path: 'README.md' })
+    const recordInspection = readOnly && !factory
+    if (!inspect.length) return c.call('inspect_artifact', { path: 'README.md', ...(recordInspection ? { renderInspection: true } : {}) })
     const contents = inspect[0]?.contentUtf8
     if (typeof contents !== 'string') return { status: 422, code: 'fixture_artifact_content_missing' }
     if (marker && !contents.includes(`local acceptance ${marker}`)) return { status: 422, code: 'fixture_candidate_marker_missing' }
@@ -34,11 +35,22 @@ export function nativeLocalModelAnswer(request) {
       const observed = c.results('verify_command', true).at(-1)
       if (observed?.exitCode !== 0) return { status: 422, code: 'fixture_verification_failed' }
     }
+    const { inspectionPath, ...artifact } = inspect[0]
+    let visualEvidence
+    if (recordInspection) {
+      if (!c.has('submit_capture')) return { status: 422, code: 'fixture_capture_tool_missing' }
+      if (!inspectionPath || artifact.path !== 'README.md' || !artifact.contentMatchesGit) return { status: 422, code: 'fixture_inspection_missing' }
+      const capture = c.results('submit_capture', true).at(-1)
+      if (!capture) return c.call('submit_capture', { path: inspectionPath, title: 'README.md comparison with Git HEAD' })
+      if (capture.status !== 'queued' || !capture.captureId) return { status: 422, code: 'fixture_capture_id_missing' }
+      visualEvidence = [{ captureId: capture.captureId, publicSafe: true }]
+    }
     return c.call('submit', {
       summary: `Inspected actual README.md bytes${factory ? ` during independent ${factory}` : ''}.`,
+      ...(visualEvidence ? { visualEvidence } : {}),
       ...(factory === 'review' ? { reviewVerdict: 'passed' } : {}),
       ...(factory === 'verify' && c.has('verify_command') ? { verificationCommand: { command: 'npm test', basis: 'package.json scripts.test' } } : {}),
-      criteria: [{ text: marker ? `README.md contains local acceptance ${marker}` : 'Read README.md without changing the repository', passed: true, evidence: JSON.stringify({ artifact: inspect[0], command: c.results('verify_command', true).at(-1) }) }],
+      criteria: [{ text: marker ? `README.md contains local acceptance ${marker}` : 'Read README.md without changing the repository', passed: true, evidence: JSON.stringify({ artifact, command: c.results('verify_command', true).at(-1) }) }],
     })
   }
   if (!c.has('Bash')) return { status: 422, code: 'fixture_native_shell_missing' }

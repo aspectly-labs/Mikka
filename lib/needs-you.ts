@@ -49,7 +49,7 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
   const targets = questions.flatMap(row => row.runId ? [row.runId] : [])
   const { rows: runs } = await db.execute<{
     id: string; threadId: string | null; root: string; issueId: string | null
-    updatedAt: Date; paused: boolean
+    updatedAt: string | Date; paused: boolean
   }>(sql`SELECT p.id, p."issueId", p."updatedAt", root.id AS root, root."threadId",
       p.status='paused' AND p."pauseReason"='quota_exhausted' AS paused
     FROM ${agentRuns} p
@@ -84,7 +84,7 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
     const threadId = run.threadId ?? run.root
     if (seen.has(threadId)) continue
     seen.add(threadId)
-    items.push({ kind: 'limit', issueId: run.issueId, threadId, createdAt: run.updatedAt.toISOString(), detail: 'quota_exhausted' })
+    items.push({ kind: 'limit', issueId: run.issueId, threadId, createdAt: new Date(run.updatedAt).toISOString(), detail: 'quota_exhausted' })
   }
   return items.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 }

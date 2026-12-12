@@ -331,7 +331,9 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         const metadata = readIssueMetadata(latest.content)
         if (input.restore && metadata.deletedAt && Date.now() > issueRestoreDeadline(metadata.deletedAt)) return { error: 'issueRestoreWindow' }
         const [saved] = await tx.update(issues).set({ content: withIssueMetadata(latest.content, { ...metadata, deletedAt: input.restore ? null : new Date().toISOString() }), revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
-        if (!input.restore) {
+        // Imported tombstones can predate cancellation on delete. Restoring
+        // one must not reactivate an earlier decision to merge.
+        if (!input.restore || metadata.deletedAt) {
           await tx.execute(sql`UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
             WHERE "taskId"=${saved.id} AND "workspaceId"=${saved.workspaceId} AND state='armed'`)
         }

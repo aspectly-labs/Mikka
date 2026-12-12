@@ -405,6 +405,11 @@ async function accept(device) {
     assert.equal(execFileSync('git', ['--git-dir', runtime.scenario.barePath, 'show-ref'], { encoding: 'utf8' }), refs, 'Read-only run changed remote refs')
     assert.equal((await observations()).pullRequests.length, before.pullRequests.length)
     const checked = await factoryApproval(id,signal)
+    const captureId = done.report?.visualEvidence?.[0]?.captureId
+    assert.ok(captureId, 'Read-only inspection did not submit its comparison')
+    const captures = await query(`SELECT id FROM run_captures WHERE id=$1 AND "runId"=$2 AND "userId"=$3
+      AND status='ready' AND "contentType"='image/png'`, [captureId, id, accounts.owner.userId])
+    assert.equal(captures.length, 1, 'Expected the current read-only run’s ready comparison image')
     const ledger = await json(accounts.owner,`/api/factory/tasks/${checked.id}/approval?view=ledger`)
     const accepted = await json(accounts.owner,`/api/factory/tasks/${checked.id}/approval`,{operation:'accept',input:{binding:ledger.binding,eventId:randomUUID()}})
     assert.equal(accepted.status,'accepted','human accepts a report without a merge')

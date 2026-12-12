@@ -108,7 +108,19 @@ const VERIFY_TOOL = { name: 'verify_command', description: 'Run this Factory che
 const REPOSITORY_TOOL = { name: 'switch_repository', description: 'When this checkout does not match the task, choose the correct owner/repo after inspecting the task, Git origin and repository files. The host rechecks your owner’s live GitHub authorization, preserves this checkout, clones the selected repository into a new bound execution, and continues with the same model and credential. End your turn only if the response confirms a repository selection was recorded. If it reports already_active, continue the task in this checkout. Do not change origin or clone a nested delivery in the wrong worktree. Independent checks cannot switch their fixed candidate.', inputSchema: { type: 'object', properties: { repository: { type: 'string', description: 'Exact GitHub owner/repo or GitHub clone URL.' }, reason: { type: 'string', description: 'Task and repository evidence explaining the mismatch and chosen target.' } }, required: ['repository', 'reason'], additionalProperties: false } }
 
 const ARTIFACT_TEXT_LIMIT = 64 * 1024
-const ARTIFACT_TOOL = { name: 'inspect_artifact', description: 'Read a file in this fixed worktree: byte count, SHA256, Git HEAD, committed file SHA256, Git comparison and complete UTF8 text up to 64 KiB. Optionally compare exact expected UTF8 bytes, including every newline. Binary or larger files return no text. No shell commands, changes, submission or acceptance.', inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'File path relative to this worktree.' }, expectedUtf8: { type: 'string', maxLength: ARTIFACT_TEXT_LIMIT, description: 'Optional exact expected text, including all whitespace and the final newline; at most 64 KiB as UTF8.' } }, required: ['path'], additionalProperties: false } }
+const ARTIFACT_TOOL = {
+  name: 'inspect_artifact',
+  description: 'Read a file in this fixed worktree: byte count, SHA256, Git HEAD, committed file SHA256, Git comparison and complete UTF8 text up to 64 KiB. Optionally compare exact expected UTF8 bytes, including every newline. Binary or larger files return no text. No shell commands, repository changes, submission or acceptance.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'File path relative to this worktree.' },
+      expectedUtf8: { type: 'string', maxLength: ARTIFACT_TEXT_LIMIT, description: 'Optional exact expected text, including all whitespace and the final newline; at most 64 KiB as UTF8.' },
+      renderInspection: { type: 'boolean', description: 'For read-only inspection evidence, render the actual file comparison (path, size and hashes, no file contents) in run temp storage with FFmpeg. Pass the returned inspectionPath to submit_capture.' },
+    },
+    required: ['path'], additionalProperties: false,
+  },
+}
 const INSPECT_REPOSITORY_TOOL = { name: 'inspect_repository', description: 'Read this fixed worktree’s actual Git HEAD, sanitized GitHub origin, working-tree status and one directory’s files. Supply baseCommit to observe committed changes from that exact baseline to HEAD across the whole worktree. Start with path ".", then inspect a listed directory or read a file with inspect_artifact. Listings, status and comparison are bounded and mark truncation; truncated observations cannot establish the complete change scope. Symlinks and .git are not listed. No shell commands, changes, repository selection, submission or acceptance.', inputSchema: { type: 'object', properties: { path: { type: 'string', maxLength: 2000, description: 'Directory relative to this worktree; defaults to ".".' }, baseCommit: { type: 'string', pattern: '^[a-f0-9]{40}$', description: 'Optional exact baseline commit SHA for committed change scope; full 40-character lowercase hex, never a branch or revision expression.' } }, additionalProperties: false } }
 
 // Tools the host-bound worker endpoint owns: the daemon advertises their fixed
@@ -650,10 +662,38 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         else contentUtf8 = text
       } catch { textUnavailable = 'binary' }
     }
-    return { content: [{ type: 'text', text: JSON.stringify({ path, bytes: bytes.length, sha256: hash(bytes),
+    const observation = { path, bytes: bytes.length, sha256: hash(bytes),
       head: head.stdout.toString().trim(), committedSha256: committed.status === 0 ? hash(committed.stdout) : null,
       contentMatchesGit: committed.status === 0 && bytes.equals(committed.stdout), contentUtf8, textUnavailable,
-      ...(expectedBytes === undefined ? {} : { matchesExpectedUtf8: bytes.equals(expectedBytes) }) }) }] }
+      ...(expectedBytes === undefined ? {} : { matchesExpectedUtf8: bytes.equals(expectedBytes) }) }
+    if (args.renderInspection === true) observation.inspectionPath = renderInspection(observation)
+    return { content: [{ type: 'text', text: JSON.stringify(observation) }] }
+  }
+
+  // Read-only workers cannot run shell commands. Render only the observed
+  // comparison, keeping the worktree untouched and publication a separate call.
+  const inspectionDirs = []
+  function renderInspection(result) {
+    const temp = captureRoots.find(root => root !== artifactRoot && !root.startsWith(artifactRoot + sep))
+    if (!capturesDir || !temp || inspectionDirs.length >= MAX_QUEUED_CAPTURES) throw new Error('inspection_capture_unavailable')
+    const dir = mkdtempSync(join(temp, 'inspection-'))
+    inspectionDirs.push(dir)
+    const lines = [
+      'inspect_artifact',
+      'Path   ' + JSON.stringify(result.path).slice(0, 68),
+      'Bytes  ' + result.bytes,
+      'HEAD   ' + result.head,
+      'Worktree SHA256', result.sha256,
+      'Committed SHA256', result.committedSha256 ?? 'Unavailable',
+      'Matches HEAD   ' + result.contentMatchesGit,
+    ]
+    writeFileSync(join(dir, 'comparison.txt'), lines.join('\n'))
+    execFileSync('ffmpeg', [
+      '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x111827:s=1280x600',
+      '-vf', 'drawtext=font=monospace:textfile=comparison.txt:expansion=none:fontcolor=white:fontsize=25:x=40:y=40:line_spacing=18',
+      '-frames:v', '1', '-threads', '1', 'comparison.png',
+    ], { cwd: dir, env: { PATH: environment.PATH, HOME: dir, LANG: 'C.UTF-8' }, timeout: 10000, stdio: 'ignore' })
+    return join(dir, 'comparison.png')
   }
 
   function verifyCommand(args) {
@@ -979,6 +1019,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
     return closing ??= Promise.allSettled(pending).then(() => {
       signal?.removeEventListener('abort', onAbort)
       decisionObserver.close()
+      for (const dir of inspectionDirs) rmSync(dir, { recursive: true, force: true })
     })
   }
   // Validation above can fail before a backend exists to drain. Start observation only after it succeeds.
