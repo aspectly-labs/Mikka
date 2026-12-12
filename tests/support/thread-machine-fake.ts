@@ -31,6 +31,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     await park(database, actor, runId, existing)
   }
   const real = { ...machines.threadMachineProvider }
+  let beforeRegistration: (() => Promise<void>) | undefined
   const credentials = new Map<string, string>()
   const sandbox = (sandboxId: string) => {
     let handoff: { deviceId: string; credential: string } | undefined
@@ -56,6 +57,9 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
         const registering = command.includes(REGISTRATION_COMPLETE)
         if (registering || command.includes(CLOUD_WORKER_COMMAND)) {
           if (!handoff) throw new Error('Fixture worker started without a bootstrap')
+          const onStart = beforeRegistration
+          beforeRegistration = undefined
+          await onStart?.()
           const { deviceId, credential } = handoff
           const used = await pool.query('UPDATE device_tokens SET "lastUsedAt"=clock_timestamp() WHERE "boundDeviceId"=$1 AND "tokenHash"=$2 AND "revokedAt" IS NULL RETURNING id', [deviceId, createHash('sha256').update(credential).digest('hex')])
           if (used.rowCount !== 1) throw new Error('Fixture worker credential unavailable')
@@ -68,9 +72,11 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   Object.assign(machines.threadMachineProvider, {
     connect: async (sandboxId: string) => sandbox(sandboxId),
     create: async (_snapshot: string, operationId: string) => sandbox(`sandbox-${operationId}`),
+    prepareKill: undefined,
     kill: async () => {},
   })
   return {
+    beforeNextRegistration(callback: () => Promise<void>) { beforeRegistration = callback },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
     park: (actor: { userId: string; workspaceId: string }, runId: string) => park(pool, actor, runId),

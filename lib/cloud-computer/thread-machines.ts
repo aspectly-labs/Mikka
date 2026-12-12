@@ -57,7 +57,9 @@ import { factoryEventId } from '../factory/event-id'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
 import type { FactoryTask } from '../factory/store'
-import type { agentRuns } from '../db/schema'
+import { agentRuns, coordinatorBots, threads } from '../db/schema'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 /** Resolve the account that allocated this owner's sandbox. */
@@ -413,7 +415,7 @@ async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: stri
  * history, so checking only the current run's status is not enough to kill. */
 async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, run: Record<string, any>, machine: Record<string, any> | undefined) {
   if (run.workspaceId !== actor.workspaceId || run.status !== 'queued' || !run.stopRequestedAt || run.startedAt != null || run.sessionId != null ||
-    run.deviceTokenId != null || run.leaseExpiresAt != null || run.questionContinuation != null) return false
+    run.deviceTokenId != null || run.leaseExpiresAt != null || run.worktreePath != null || run.questionContinuation != null) return false
   const legacyMachine = machine?.issueId === null
   if (machine && (machine.runId !== run.id || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
     machine.state === 'ended' || machine.botId !== run.runtimeBotId || (!legacyMachine && machine.issueId !== run.issueId) ||
@@ -430,12 +432,13 @@ async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, 
     [machine.deviceId, actor.userId, machine.repoId])
     if (!target.rowCount) return false
   }
-  const native = await client.query(`SELECT 1 FROM byos_native_runs WHERE "runId"=$1
-    UNION ALL SELECT 1 FROM agent_runs source WHERE source.id<>$1
-      AND ($5::boolean OR (source."userId"=$2 AND source."issueId" IS NOT DISTINCT FROM $3::uuid))
-      AND source."deviceId"=$4 AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL
-        OR source."deviceTokenId" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
-    LIMIT 1`, [run.id, actor.userId, run.issueId, machine?.deviceId ?? null, legacyMachine])
+  const statement = new PgDialect().sqlToQuery(sql`SELECT 1 FROM byos_native_runs WHERE "runId"=${run.id}
+    UNION ALL SELECT 1 FROM ${agentRuns} source WHERE source.id<>${run.id}
+      AND (${legacyMachine}::boolean OR (source."userId"=${actor.userId} AND source."issueId" IS NOT DISTINCT FROM ${run.issueId}::uuid))
+      AND source."deviceId"=${machine?.deviceId ?? null} AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL
+        OR source."deviceTokenId" IS NOT NULL OR source."worktreePath" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
+    LIMIT 1`)
+  const native = await client.query(statement.sql, statement.params)
   return native.rowCount === 0
 }
 
@@ -447,11 +450,11 @@ async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, 
 export async function acknowledgeQueuedThreadStop(pool: Pool, actor: Actor, runId: string, provider: Pick<typeof threadMachineProvider, 'kill' | 'prepareKill'> = threadMachineProvider): Promise<boolean> {
   // This read releases its pool client before credential preparation. It is
   // only a preflight: every authority/native check is repeated under locks.
-  const candidate = await pool.query(`SELECT m."snapshotId",m."operationId",m."sandboxId" FROM agent_runs r
+  const statement = new PgDialect().sqlToQuery(sql`SELECT m."snapshotId",m."operationId",m."sandboxId" FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=b."workspaceId"
-    WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL
-      AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."leaseExpiresAt" IS NULL AND r."questionContinuation" IS NULL
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND r."workspaceId"=b."workspaceId" AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL
+      AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."leaseExpiresAt" IS NULL AND r."worktreePath" IS NULL AND r."questionContinuation" IS NULL
       AND m."sandboxId" IS NOT NULL AND m.state<>'ended' AND m."botId"=b."botId"
       AND ((m."issueId" IS NOT NULL AND m."issueId"=r."issueId") OR (m."issueId" IS NULL
         AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
@@ -460,10 +463,11 @@ export async function acknowledgeQueuedThreadStop(pool: Pool, actor: Actor, runI
       AND m."workerLeaseId" IS NULL AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())
       AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
       AND NOT EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=r.id)
-      AND NOT EXISTS(SELECT 1 FROM agent_runs source WHERE source.id<>r.id
+      AND NOT EXISTS(SELECT 1 FROM ${agentRuns} source WHERE source.id<>r.id
         AND (m."issueId" IS NULL OR (source."userId"=r."userId" AND source."issueId" IS NOT DISTINCT FROM r."issueId")) AND source."deviceId"=m."deviceId"
-        AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL OR source."deviceTokenId" IS NOT NULL
-          OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id)))`, [runId, actor.userId, actor.workspaceId])
+        AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL OR source."deviceTokenId" IS NOT NULL OR source."worktreePath" IS NOT NULL
+          OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id)))`)
+  const candidate = await pool.query(statement.sql, statement.params)
   if (!candidate.rowCount) return acknowledgeStandaloneStop(pool, actor, runId)
   const sponsored = candidate.rows[0]?.snapshotId === hostedSnapshot
   const kill = sponsored ? undefined : provider.prepareKill ? await provider.prepareKill(actor.userId, candidate.rows[0].sandboxId) : (sandboxId: string) => provider.kill(sandboxId, actor.userId)
@@ -505,9 +509,6 @@ async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
-    const { sql } = await import('drizzle-orm')
-    const { PgDialect } = await import('drizzle-orm/pg-core')
-    const { agentRuns } = await import('../db/schema')
     const statement = new PgDialect().sqlToQuery(sql`
       SELECT m."botId",m."sandboxId",COALESCE(r."retryOf",r."continuesRunId") AS source
       FROM ${agentRuns} r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
@@ -527,7 +528,7 @@ async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string
               WHERE p.id=COALESCE(r."retryOf",r."continuesRunId") AND p.thread_id=r.thread_id
                 AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
                 AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
-                AND old.state='ended' AND old.lifecycle->>'phase'='transferred'
+                AND old.state='ended' AND old."sandboxId" IS NULL AND old.lifecycle->>'transferredAt' IS NOT NULL
                 AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'))))
       FOR UPDATE OF r,m`)
     const { rows: [row] } = await client.query(statement.sql, statement.params)
@@ -624,9 +625,6 @@ type StandaloneReuse = 'quota' | 'lease_lost' | 'followup'
  * may change its model credential, never its placement or harness. */
 async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string,
   request: StandaloneReuse | { runId: string; botId: string; stopping?: boolean }) {
-  const { sql } = await import('drizzle-orm')
-  const { PgDialect } = await import('drizzle-orm/pg-core')
-  const { agentRuns, coordinatorBots, threads } = await import('../db/schema')
   const { jsonbSafeDouble } = await import('../primitives/jsonb-predicates')
   const { LEASED_RUN_STATUSES } = await import('../run-retry')
   const terminal = sql`r.status IN ('succeeded','failed','stopped','cancelled')`
@@ -675,7 +673,8 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
     AND NOT EXISTS (SELECT 1 FROM ${agentRuns} prior WHERE prior.thread_id=t.id
       AND prior."workspaceId"=t.workspace_id AND prior."userId"=t.owner_id
       AND (prior."startedAt" IS NOT NULL OR prior."sessionId" IS NOT NULL OR prior."deviceTokenId" IS NOT NULL
-        OR prior."worktreePath" IS NOT NULL OR prior.status='succeeded' OR prior."retryOf" IS NOT NULL))`
+        OR prior."worktreePath" IS NOT NULL OR prior.status='succeeded' OR prior."retryOf" IS NOT NULL
+        OR EXISTS (SELECT 1 FROM byos_native_runs native WHERE native."runId"=prior.id)))`
   const statement = new PgDialect().sqlToQuery(sql`
     SELECT m.*,repo."remoteUrl",r."agentDefinition"->>'harness' AS harness FROM ${agentRuns} r
     JOIN ${threads} t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
@@ -1158,6 +1157,21 @@ async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, actor: A
   return current
 }
 
+/** Registration rejects a concurrent Stop. Release only the failed worker's
+ * bound allocation, or an expired lease after a lost registration response.
+ * The ordinary Stop path still owns every native-history and provider check. */
+export async function releaseStoppedRegistration(pool: Pool, actor: Actor, runId: string, leaseId: string, expired: boolean) {
+  const statement = new PgDialect().sqlToQuery(sql`
+    UPDATE thread_machines m SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
+    FROM ${agentRuns} r WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+      AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL AND r.thread_id IS NOT NULL AND r."issueId" IS NULL
+      AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."leaseExpiresAt" IS NULL
+      AND m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."issueId" IS NULL
+      AND m."sandboxId" IS NOT NULL AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
+      AND m."workerLeaseId"=${leaseId} AND (NOT ${expired} OR m."workerLeaseUntil"<=now()) AND m.state<>'ended'`)
+  return Boolean((await pool.query(statement.sql, statement.params)).rowCount)
+}
+
 /** The queued run is moved to a dedicated device before any worker can claim
  * it. Bot workers are denied these runs by claimCloudRun. */
 export async function ensureThreadMachine(...args: Parameters<typeof ensureThreadMachineInternal>) {
@@ -1183,6 +1197,9 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
       })
     } catch (error) {
       resourceRefused = isProjectExecutionRefusal(error)
+      const failedStart = threadMachineStartFailure(error)
+      if (failedStart && !run.issueId && await releaseStoppedRegistration(pool, actor, runId, failedStart.leaseId, false))
+        await acknowledgeQueuedThreadStop(pool, actor, runId, args[3])
       if (compute?.sku && !resourceRefused) {
         const { CloudflareTaskProviderError } = await import('../eve/cloudflare-task-bridge')
         const unavailable = compute.provider === 'cloudflare'

@@ -220,7 +220,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
     LEFT JOIN issues i ON i.id=m."issueId" LEFT JOIN run_checkpoints c ON c."runId"=r.id AND c."userId"=r."userId"
     WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
-  if (!row) return false
+  if (!row || (row.state === 'ended' && !row.sandboxId && row.lifecycle.phase === 'transferred')) return false
   // A replay of the legacy monitor is not new task demand. Share the stored
   // deadline with recovery so two sequential callbacks cannot both renew a
   // VM, and provider failures respect their persisted backoff.
@@ -344,6 +344,13 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     // Stop/closure/revocation clears the lease and takes the normal path.
     if (threadMachineLifecycleDecision(row, null, now).reason === 'human_review_resume')
       return await finish({ phase: 'review_resume_requested', reason: 'human_review_resume', failures: 0 }, at(row.reviewExpiresAt!))
+    if (row.status === 'queued' && row.stopRequestedAt && !row.issueId && row.sandboxId && row.deviceId && row.workerLeaseId) {
+      // Registration owns the bootstrap until its failure handler releases it.
+      // Forced suspension would wait for a native exit from an unclaimed run.
+      if (live(row.workerLeaseUntil, now)) return await finish(observed, at(row.workerLeaseUntil) + 1)
+      const { releaseStoppedRegistration } = await import('./thread-machines')
+      await releaseStoppedRegistration(pool, actor, runId, row.workerLeaseId, true)
+    }
     if (row.status === 'queued' && row.stopRequestedAt && await deps.acknowledgeStop(pool, actor, runId)) {
       // The host ended this attempt. A retained Thread machine is due for
       // parking under its new terminal state.
