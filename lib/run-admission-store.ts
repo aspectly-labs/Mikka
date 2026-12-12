@@ -233,8 +233,9 @@ export async function acceptLocalRun(input: {
     // Non-destructive user Fork (#4073) is an independent sibling thread and never conflicts with an active primary run.
     const conflict = input.fork ? undefined : input.delegation ? actives.find(run => run.id !== input.delegation!.parentRunId) : actives[0]
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
-    const threadSource = input.factoryContext?.repositoryThread ?? source
-    const isNewRootAdmission = !threadSource
+    // A delegate inherits the parent's execution policy but owns a distinct history.
+    const threadSource = input.delegation || input.fork ? undefined : input.factoryContext?.repositoryThread ?? source
+    const isNewRootAdmission = !sourceId && !input.factoryContext?.repositoryThread
     const threadId = await admitWorkThread(tx, {
       ownerId: input.userId, workspaceId: task.workspaceId, issueId: task.id, botId: input.botId,
       environmentId: effectiveExecution?.environment?.id ?? null, source: threadSource,
