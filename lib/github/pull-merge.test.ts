@@ -73,10 +73,10 @@ test("deferred merges wait for a live ready verdict and recheck the intent immed
     assert.equal(merges.length, 0);
   }
   const { deps, merges } = harness();
-  const cancelled = await mergePullRequest("owner", input, deps, async () => false);
+  const cancelled = await mergePullRequest("owner", input, deps, async () => ({ kind: "refused", code: "githubMergeBlocked" }));
   assert.equal(cancelled.kind, "refused");
   assert.equal(merges.length, 0);
-  const ready = await mergePullRequest("owner", input, deps, async () => true);
+  const ready = await mergePullRequest("owner", input, deps, async submit => submit());
   assert.equal(ready.kind, "merged");
   assert.equal(merges.length, 1);
 });

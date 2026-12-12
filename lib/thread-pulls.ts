@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
 import { threadChanged } from '@/lib/live/panels'
+import { writeTransaction } from '@/lib/operations/write-transaction'
+import type { PullMergeResult } from '@/lib/pull-directory'
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
  * plus whether the owner armed a "merge when ready" intent on it. */
@@ -109,25 +111,21 @@ export async function setThreadPullMergeIntent(database: Pick<Pool, 'query'>,
       [randomUUID(), ownerId, workspaceId ?? '00000000-0000-0000-0000-000000000000', taskId, runId, input.repo, input.number, input.headSha, !!input.confirmFailedChecks, chain])
     return saved.rowCount ? 'armed' : null
   }
-  await database.query(
+  const cancelled = await database.query<{ runId: string }>(
     `UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
-      WHERE "runId"=ANY($1::uuid[]) AND "ownerId"=$2 AND repo=$3 AND number=$4 AND state='armed'`,
+      WHERE "runId"=ANY($1::uuid[]) AND "ownerId"=$2 AND repo=$3 AND number=$4 AND state='armed'
+      RETURNING "runId"`,
     [chain, ownerId, input.repo, input.number])
+  if (!cancelled.rowCount) return null
+  for (const row of cancelled.rows) await threadChanged(database, row.runId)
   return 'cancelled'
 }
 
-/** Try every armed intent on these runs once. Still-blocked pulls stay armed;
- * merged pulls record their commit; terminal refusals close the intent. The
- * merge runs as the person with their own GitHub token — same gate as the
- * pull directory's merge endpoint. */
-export async function drainThreadPullMergeIntents(database: Pick<Pool, 'query'>,
-  ownerId: string, runIds: readonly string[], budget = { deadline: Date.now() + 50_000 }): Promise<ThreadPullMergeResult[]> {
-  if (!runIds.length) return []
-  const { rows } = await database.query<{
-    id: string; runId: string; repo: string; number: number; headSha: string; confirmFailedChecks: boolean; version: string
-  }>(
-    `SELECT i.id,i."runId",i.repo,i.number,i."headSha",i."confirmFailedChecks",i.xmin::text AS version
-      FROM thread_pull_merge_intents i
+type Intent = {
+  id: string; runId: string; repo: string; number: number; headSha: string; confirmFailedChecks: boolean; version: string
+}
+
+const eligibleIntents = `FROM thread_pull_merge_intents i
       JOIN agent_runs r ON r.id=i."runId" AND r."userId"=i."ownerId" AND r."workspaceId"=i."workspaceId"
       JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId" AND p.status='published'
         AND p."issueId"=r."issueId" AND p."issueId"=i."taskId"
@@ -135,50 +133,71 @@ export async function drainThreadPullMergeIntents(database: Pick<Pool, 'query'>,
       JOIN issues task ON task.id=p."issueId" AND task."workspaceId"=r."workspaceId" AND ${activeTask}
       WHERE i."ownerId"=$1 AND i."runId"=ANY($2::uuid[]) AND i.state='armed'
         AND (r."botId" IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=r."botId" AND b."workspaceId"=r."workspaceId" AND b."ownerId"=r."userId"))
-        AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL ORDER BY i."createdAt"`,
-    [ownerId, [...runIds]])
+        AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL`
+
+async function settle(database: Pick<Pool, 'query'>, ownerId: string, intent: Intent, outcome: PullMergeResult) {
+  const merged = outcome.kind === 'merged'
+  const failure = outcome.kind === 'refused' && TERMINAL_REFUSALS.has(outcome.code) ? outcome.code : null
+  if (!merged && !failure) return false
+  const saved = await database.query(
+    `UPDATE thread_pull_merge_intents SET state=$4,"mergeCommitSha"=$5,"failCode"=$6,"updatedAt"=now()
+     WHERE id=$1 AND "ownerId"=$2 AND state='armed' AND xmin::text=$3`,
+    [intent.id, ownerId, intent.version, merged ? 'merged' : 'failed', merged ? outcome.mergeCommitSha : null, failure])
+  return Boolean(saved.rowCount)
+}
+
+/** Hold the same row that cancellation updates until GitHub answers and
+ * settlement commits. All slow readiness reads happen before this lock. */
+async function submitIfArmed(database: Pick<Pool, 'connect'>, ownerId: string, intent: Intent,
+  submit: () => Promise<PullMergeResult>): Promise<PullMergeResult> {
+  return writeTransaction<PullMergeResult>(database, async client => {
+    const locked = await client.query(
+      `SELECT i.id ${eligibleIntents} AND i.id=$3 AND i.xmin::text=$4
+       FOR UPDATE OF i SKIP LOCKED FOR SHARE OF task,r,p SKIP LOCKED`,
+      [ownerId, [intent.runId], intent.id, intent.version])
+    if (!locked.rowCount) return { kind: 'refused', code: 'githubMergeBlocked' }
+    const outcome = await submit()
+    await settle(client, ownerId, intent, outcome)
+    return outcome
+  })
+}
+
+/** Try every armed intent on these runs once. Still-blocked pulls stay armed;
+ * merged pulls record their commit; terminal refusals close the intent. */
+export async function drainThreadPullMergeIntents(database: Pick<Pool, 'query' | 'connect'>,
+  ownerId: string, runIds: readonly string[], budget = { deadline: Date.now() + 50_000 }): Promise<ThreadPullMergeResult[]> {
+  if (!runIds.length) return []
+  const { rows } = await database.query<Intent>(
+    `SELECT i.id,i."runId",i.repo,i.number,i."headSha",i."confirmFailedChecks",i.xmin::text AS version
+     ${eligibleIntents} ORDER BY i."createdAt"`, [ownerId, [...runIds]])
   const deps = pullMergeDependencies(budget)
   const results: ThreadPullMergeResult[] = []
   for (const intent of rows) {
     if (Date.now() >= budget.deadline) break
-    // Compare the exact row version after the GitHub reads and again at
-    // settlement. A cancellation or re-arm invalidates the older attempt.
-    let version = intent.version
-    const claim = async () => {
-      const { rows: [claimed] } = await database.query<{ version: string }>(
-        `UPDATE thread_pull_merge_intents SET "updatedAt"=now()
-         WHERE id=$1 AND "ownerId"=$2 AND state='armed' AND xmin::text=$3 RETURNING xmin::text AS version`,
-        [intent.id, ownerId, version])
-      if (!claimed) return false
-      version = claimed.version
-      return true
-    }
+    const pull = { repo: intent.repo, number: intent.number }
+    let submitted = false
     let outcome
     try {
       outcome = await mergePullRequest(ownerId, {
-        repo: intent.repo, number: intent.number,
-        expectedHeadSha: intent.headSha, confirmFailedChecks: intent.confirmFailedChecks,
-      }, deps, claim)
+        ...pull, expectedHeadSha: intent.headSha, confirmFailedChecks: intent.confirmFailedChecks,
+      }, deps, async submit => {
+        const result = await submitIfArmed(database, ownerId, intent, submit)
+        submitted = true
+        return result
+      })
     } catch {
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'armed', code: null })
+      results.push({ ...pull, outcome: 'armed', code: null })
       continue
     }
-    if (outcome.kind === 'merged') {
-      const saved = await database.query(
-        `UPDATE thread_pull_merge_intents SET state='merged',"mergeCommitSha"=$3,"updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed' AND xmin::text=$4`,
-        [intent.id, ownerId, outcome.mergeCommitSha, version])
-      if (!saved.rowCount) continue
+    if (outcome.kind === 'merged' || (outcome.kind === 'refused' && TERMINAL_REFUSALS.has(outcome.code))) {
+      // GitHub may already have merged or closed the PR before submission.
+      if (!submitted && !await settle(database, ownerId, intent, outcome)) continue
       await threadChanged(database, intent.runId)
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'merged', code: outcome.mergeCommitSha })
-    } else if (outcome.kind === 'refused' && TERMINAL_REFUSALS.has(outcome.code)) {
-      const saved = await database.query(
-        `UPDATE thread_pull_merge_intents SET state='failed',"failCode"=$3,"updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed' AND xmin::text=$4`,
-        [intent.id, ownerId, outcome.code, version])
-      if (!saved.rowCount) continue
-      await threadChanged(database, intent.runId)
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'failed', code: outcome.code })
+      results.push(outcome.kind === 'merged'
+        ? { ...pull, outcome: 'merged', code: outcome.mergeCommitSha }
+        : { ...pull, outcome: 'failed', code: outcome.code })
     } else {
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'armed', code: outcome.kind === 'refused' ? outcome.code : null })
+      results.push({ ...pull, outcome: 'armed', code: outcome.kind === 'refused' ? outcome.code : null })
     }
   }
   return results

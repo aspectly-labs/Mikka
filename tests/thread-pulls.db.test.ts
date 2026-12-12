@@ -1,10 +1,17 @@
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { pool } from '../lib/db'
-import { drainThreadPullMergeIntents, listThreadPulls, setThreadPullMergeIntent } from '../lib/thread-pulls'
+import type { PullMergeResult } from '../lib/pull-directory'
 import { seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 const PULL = 'https://github.com/example/one/pull/42'
+let submit: () => Promise<PullMergeResult> = async () => assert.fail('unexpected GitHub write')
+mock.module('@/lib/github/pull-merge', { namedExports: {
+  pullMergeDependencies: () => ({}),
+  mergePullRequest: async (_owner: string, _input: unknown, _deps: unknown,
+    claim: (send: typeof submit) => Promise<PullMergeResult>) => claim(submit),
+} })
+const { drainThreadPullMergeIntents, listThreadPulls, setThreadPullMergeIntent } = await import('../lib/thread-pulls')
 
 async function runWithPull() {
   const userId = await seedUser(pool, 'thread-pulls')
@@ -60,6 +67,23 @@ test('cancelling from a later publication clears the earlier intent on the same 
   await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, later, { ...input, enabled: false }, [runId, later])
   assert.equal((await listThreadPulls(pool, userId, [runId]))[0]!.mergeIntentState, 'cancelled')
   assert.deepEqual(await drainThreadPullMergeIntents(pool, userId, [runId, later]), [])
+})
+
+test('cancellation cannot report success during or after a committed GitHub merge', async t => {
+  const { userId, workspaceId, issueId, runId } = await runWithPull()
+  const input = { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: true }
+  assert.equal(await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId, input), 'armed')
+  const previous = submit
+  t.after(() => { submit = previous })
+  submit = async () => {
+    await assert.rejects(pool.query('SELECT id FROM thread_pull_merge_intents WHERE "runId"=$1 FOR UPDATE NOWAIT', [runId]),
+      { code: '55P03' })
+    return { kind: 'merged', mergeCommitSha: 'b'.repeat(40) }
+  }
+  const [result] = await drainThreadPullMergeIntents(pool, userId, [runId])
+  assert.equal(result.outcome, 'merged')
+  assert.equal(await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId, { ...input, enabled: false }), null)
+  assert.equal((await listThreadPulls(pool, userId, [runId]))[0]!.mergeIntentState, 'merged')
 })
 
 test('a deleted task blocks recovery and cannot be rearmed through a saved publication', async () => {

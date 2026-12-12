@@ -4,7 +4,14 @@ import { withWorkspaceFactorJob } from './enterprise/workspace-factor-job'
 
 export type MergeWake = { mergeRun: string | null; ownerId: string | null; workspaceId: string | null }
 
+function canStartTransaction(database: Pick<Pool, 'query'>): database is Pick<Pool, 'query' | 'connect'> {
+  return 'connect' in database && typeof database.connect === 'function' && !('release' in database)
+}
+
 export async function resumeMerges(database: Pick<Pool, 'query'>, rows: MergeWake[], budget = { deadline: Date.now() + 20_000 }) {
+  // A caller holding an uncommitted publication cannot submit to GitHub.
+  // The sweep revisits the intent after commit on its own connection.
+  if (!canStartTransaction(database)) return
   for (const { mergeRun, ownerId, workspaceId } of rows) {
     if (Date.now() >= budget.deadline) break
     if (!mergeRun || !ownerId || !workspaceId) continue
