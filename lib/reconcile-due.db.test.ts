@@ -4,6 +4,7 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import { isE2eTarget } from '../tests/helpers/e2e-target.mjs'
 import { reconcileDue } from './reconcile-due'
+import { runRecoveryDueSweeps } from './run-recovery-due'
 import { nextScheduleDue } from './schedules/store'
 import { cleanupWorkspaceEphemera } from './coding-workspace/retention'
 import { COORDINATOR_WAKE_SCOPES_SQL, MAX_WAKE_ATTEMPTS } from './coordinator/wake-recovery'
@@ -46,6 +47,24 @@ test('the safety-net check names exactly the jobs with work already due', { skip
 
   await t.test('idle: nothing is due, so the sweep does nothing else', async () => {
     assert.deepEqual(await due(), none)
+  })
+
+  await t.test('a lost standalone reply wake alone makes recovery due after park', async () => {
+    const id = randomUUID()
+    const workspaceId = randomUUID()
+    await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId",thread_id,kind,status,outcome)
+      VALUES ($1,'owner',$2,$3,$4,'implement','succeeded','resolved')`, [id, randomUUID(), workspaceId, randomUUID()])
+    await pool.query(`INSERT INTO thread_machines ("runId","ownerId","workspaceId",state,"sandboxId","snapshotId","operationId",lifecycle,"lifecycleAt")
+      VALUES ($1,'owner',$2,'paused','retained','snapshot',$3,
+        '{"observedStatus":"succeeded","observedStop":false,"observedClosed":false}',now()+interval '7 days')`, [id, workspaceId, randomUUID()])
+    assert.deepEqual(await due(), none)
+    await pool.query(`INSERT INTO thread_queued_messages (id,"requestId","requestedRunId","userId","workspaceId","rootRunId","runId",text)
+      VALUES ($1,$2,$3,'owner',$4,$3,$3,'Follow up')`, [randomUUID(), randomUUID(), id, workspaceId])
+    assert.deepEqual(await due(), { ...none, recovery: true })
+    assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['standaloneReplies']))
+    await pool.query(`UPDATE thread_queued_messages SET status='sent' WHERE "rootRunId"=$1`, [id])
+    assert.deepEqual(await due(), none)
+    await clear()
   })
 
   await t.test('expired upload receipts wake account cleanup if its timer was lost', async () => {

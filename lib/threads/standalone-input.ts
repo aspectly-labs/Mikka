@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ActionFailureError } from '@/lib/action-error'
 import type { agentRuns } from '@/lib/db/schema'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
@@ -17,6 +18,10 @@ export const startThreadInput = z.strictObject({
 })
 
 export type StartThreadInput = z.infer<typeof startThreadInput>
+
+export class StandaloneMachineBusy extends ActionFailureError {
+  constructor() { super('threadCannotContinue') }
+}
 
 export type StandaloneAdmission = {
   userId: string

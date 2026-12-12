@@ -269,10 +269,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await messages(), [{ text: 'After quota', status: 'sent', claimRunId: retry.runId, sentRunId: latest.latestRunId }])
   })
 
-  await t.test('recovery resumes a claimed standalone reply after intent commit but before dispatch', async () => {
+  async function interruptedStandaloneReply() {
     const { submitThreadOnce } = await import('../lib/thread-submission')
-    const { recoverStandaloneReplies, deliverQueuedThreadReply } = await import('../lib/thread-delivery-queue')
-    const { id, run, chain, enqueue, messages } = await standaloneQueue()
+    const thread = await standaloneQueue()
+    const { id, run, enqueue } = thread
     const text = 'Resume the original claim'
     await enqueue(text)
     await end(run, 'succeeded')
@@ -282,11 +282,55 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       userId: id, requestId: claim.id, rootRunId: run, requestedRunId: run, previousRunId: run,
       issueId: null, botId: null, text, delivery: 'afterRun', mode: 'continuation',
     }, async () => { throw new Error('Interrupted before dispatch') }), /Interrupted before dispatch/)
+    return { ...thread, text }
+  }
+
+  await t.test('recovery resumes a claimed standalone reply after intent commit but before dispatch', async () => {
+    const { recoverStandaloneReplies, deliverQueuedThreadReply } = await import('../lib/thread-delivery-queue')
+    const { id, run, chain, messages, text } = await interruptedStandaloneReply()
     await recoverStandaloneReplies(appPool)
+    const sent = await chain()
+    assert.equal(sent.attempts.length, 2)
+    assert.deepEqual(await messages(), [{ text, status: 'sent', claimRunId: run, sentRunId: sent.latestRunId }])
     await deliverQueuedThreadReply(appPool, id, run)
     const latest = await chain()
     assert.equal(latest.attempts.length, 2)
     assert.deepEqual(await messages(), [{ text, status: 'sent', claimRunId: run, sentRunId: latest.latestRunId }])
+  })
+
+  await t.test('a manual continuation supersedes an interrupted claim without blocking new input', async () => {
+    const { recoverStandaloneReplies } = await import('../lib/thread-delivery-queue')
+    const { id, run, chain, enqueue, messages, start, finish, text } = await interruptedStandaloneReply()
+    const manual = await sendThreadMessage(id, run, 'Manual continuation', 'user', randomUUID())
+    await start(manual.runId)
+    await enqueue('Next')
+    await recoverStandaloneReplies(appPool)
+    await finish(manual.runId)
+    const latest = await chain()
+    assert.equal(latest.attempts.length, 3)
+    assert.deepEqual(await messages(), [
+      { text, status: 'failed', claimRunId: run, sentRunId: null },
+      { text: 'Next', status: 'sent', claimRunId: manual.runId, sentRunId: latest.latestRunId },
+    ])
+  })
+
+  await t.test('a missing legacy sent receipt can be repaired after the successor already finished locally', async () => {
+    const { recoverStandaloneReplies } = await import('../lib/thread-delivery-queue')
+    const { run, chain, enqueue, messages, finish } = await standaloneQueue()
+    await enqueue('First')
+    await enqueue('Second')
+    await finish(run)
+    const child = (await chain()).latestRunId
+    await pool.query(`UPDATE thread_queued_messages SET status='delivering',"sentRunId"=NULL
+      WHERE "rootRunId"=$1 AND "sentRunId"=$2`, [run, child])
+    await end(child, 'succeeded')
+    await recoverStandaloneReplies(appPool)
+    assert.deepEqual((await messages())[0], { text: 'First', status: 'sent', claimRunId: run, sentRunId: child })
+    await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"=now() WHERE "rootRunId"=$1`, [run])
+    await recoverStandaloneReplies(appPool)
+    const latest = await chain()
+    assert.equal(latest.attempts.length, 3)
+    assert.deepEqual((await messages())[1], { text: 'Second', status: 'sent', claimRunId: child, sentRunId: latest.latestRunId })
   })
 
   await t.test('queue replay after completion follows the original continuation receipt while its child runs', async () => {

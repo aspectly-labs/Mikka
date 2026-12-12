@@ -14,6 +14,8 @@ import { withFactoryBackgroundWorkspace } from './factory/background-workspace'
 import { jsonbSafeUuidSql, jsonbTextSql } from './primitives/jsonb-predicates'
 import { agentRuns } from './db/schema'
 import { standaloneRunBound } from './tenant-data/thread-bindings'
+import { standaloneReplyCandidates } from './tenant-data/standalone-replies'
+import { StandaloneMachineBusy } from './threads/standalone-input'
 
 type QueueRow = {
   id: string
@@ -329,23 +331,13 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
 }
 
 /** A crash after registration or park can lose the after-commit wake. The
- * queue itself is the durable intent. Rotate roots on the slow recovery
+ * queue itself is the durable intent. Rotate roots on the recovery
  * sweep so a temporarily unavailable machine cannot starve other threads. */
 export async function recoverStandaloneReplies(pool: Pool) {
   const { rows } = await drizzle(pool).execute<{ userId: string; rootRunId: string; claimRunId: string | null }>(sql`
     WITH candidates AS (
-      SELECT q."userId",q."rootRunId" FROM thread_queued_messages q
-      JOIN ${agentRuns} root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
-      WHERE q."systemEvent" IS NULL AND root."issueId" IS NULL AND root.thread_id IS NOT NULL
-        AND root."botId" IS NULL AND root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL
-        AND (q.status='queued' OR (q.status='delivering' AND q."claimMode"='afterRun'))
+      SELECT q."userId",q."rootRunId" ${standaloneReplyCandidates}
         AND coalesce(q."nextSystemAttemptAt",'-infinity')<=now()
-        AND EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r.thread_id=root.thread_id
-          AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId" AND r."issueId" IS NULL
-          AND r.status='succeeded' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL
-          AND (r.id=q."claimRunId" OR EXISTS (SELECT 1 FROM thread_machines m
-            WHERE m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
-              AND m.state IN ('paused','running') AND m."workerLeaseId" IS NULL)))
       GROUP BY q."userId",q."rootRunId"
       ORDER BY min(coalesce(q."nextSystemAttemptAt",q."createdAt")),q."rootRunId" LIMIT 40
     ), deferred AS (
@@ -410,7 +402,7 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
           AND (m."workerLeaseId" IS NOT NULL OR m."workerLeaseUntil">now() OR m.state='starting'
             OR (m.state='running' AND m.lifecycle->>'phase' IN ('pause_failed','needs_reconciliation','provisioning')))))
     AND (q."claimRunId"=${runId} OR q."runId"=${runId} OR (q."systemEvent" IS NOT NULL AND q."rootRunId"=${systemRoot ?? null})
-      OR (q."systemEvent" IS NULL AND r."retryOf" IS NOT NULL AND r."issueId" IS NULL AND EXISTS (
+      OR (q."systemEvent" IS NULL AND r."issueId" IS NULL AND EXISTS (
         SELECT 1 FROM ${agentRuns} root WHERE root.id=q."rootRunId" AND root.thread_id=r.thread_id
           AND root."userId"=r."userId" AND root."workspaceId"=r."workspaceId" AND root."issueId" IS NULL))
       OR EXISTS (SELECT 1 FROM thread_queued_messages previous WHERE previous."rootRunId"=q."rootRunId"
@@ -487,7 +479,10 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       // Another replay can be between admission and writing its outcome.
       // Preserve that in-flight claim until its host receipt can be recovered.
       if (error instanceof Error && error.message === 'threadSubmissionOutcomeUnconfirmed') return false
-      if (claimed.systemEvent && !(error instanceof ActionFailureError)) throw error
+      if (error instanceof StandaloneMachineBusy) return false
+      // A write failure may follow a successful dispatch. Leave the claim
+      // recoverable until its immutable submission outcome can be checked.
+      if (!(error instanceof ActionFailureError) && (claimed.systemEvent || claimed.claimMode === 'afterRun')) throw error
       if (claimed.systemEvent && error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
         // Keep the claim and its admission key. Another worker can be about
         // to confirm this same claim after the owner deselects Plan.
@@ -507,6 +502,7 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       const failure = error instanceof ActionFailureError ? error.code : 'threadRecoveryUnavailable'
       await pool.query(`UPDATE thread_queued_messages SET status='failed',"failureCode"=$2 WHERE id=$1 AND status='delivering'`,
         [claimed.id, failure])
+      if (failure === 'threadReplaced' && claimed.claimMode === 'afterRun' && !claimed.systemEvent) return false
       throw error
     } finally { await runChanged(pool, chain.latestRunId) }
     return true
