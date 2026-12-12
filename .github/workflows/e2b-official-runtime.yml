@@ -50,6 +50,8 @@ jobs:
           mkdir -p node_modules/@mikka
           ln -sT "$GITHUB_WORKSPACE/packages/daemon" node_modules/@mikka/daemon
       - uses: ./.github/actions/zero-install-protocol
+      - name: Link the ingress environment contract for the offline gate
+        run: ln -s "$GITHUB_WORKSPACE/cloudflare/api/ingress" node_modules/@mikka/cloudflare-api-ingress
       - run: node --import tsx --test scripts/e2b/runtime-inputs.test.mjs scripts/e2b/runtime-report.test.mjs scripts/e2b/publish-template-env.test.mjs scripts/e2b/cloud-acceptance-release.test.mjs scripts/release/web-deploy.test.mjs scripts/release/cloudflare-promoted-web.test.mjs scripts/acceptance/cloud-startup.test.mjs scripts/acceptance/cloud-startup-report.test.mjs scripts/e2b/offline-gate-deps.test.mjs
       - run: python3 scripts/e2b/build-template.test.py
       - run: python3 packages/daemon/scripts/prepare-worker-install.test.py

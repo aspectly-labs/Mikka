@@ -10,7 +10,7 @@ import { assertConservation, assertReleaseEvidence, currentWorkerSha, pairEnv, p
 import { reportDigest, templateModelsDigest } from './runtime-report.mjs'
 import * as webRelease from '../release/web-deploy.mjs'
 import { cloudflareRuntimeConfiguration } from './cloudflare-runtime-config.mjs'
-import { applicationEnvironment } from '../../cloudflare/api/ingress/environment.mjs'
+import { applicationEnvironment } from '@mikka/cloudflare-api-ingress/environment'
 
 const SHA = 'a'.repeat(40), COMMIT = 'b'.repeat(40), OTHER = 'c'.repeat(40)
 const report = harness => ({ harness, installed: true, version: null, models: ['fixture-model'] })
