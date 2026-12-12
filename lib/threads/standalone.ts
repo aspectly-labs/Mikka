@@ -17,7 +17,7 @@ import { unavailableReferences } from '@/lib/message-references'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { withProjectResourceLease } from '@/lib/project-resources/store'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
-import { startThreadInput, type StandaloneAdmission, type StartThreadInput } from './standalone-input'
+import { StandaloneMachineBusy, startThreadInput, type StandaloneAdmission, type StartThreadInput } from './standalone-input'
 import { createThread } from './store'
 
 type Run = typeof agentRuns.$inferSelect
@@ -84,7 +84,7 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
   return { threadId: result.threadId, duplicate: result.duplicate }
 }
 
-export async function continueStandaloneThread(previous: Run, text: string, message: string, eventId: string = randomUUID()) {
+export async function continueStandaloneThread(previous: Run, text: string, message: string, eventId: string = randomUUID(), afterRun = false) {
   const { userId, workspaceId, threadId } = previous
   if (!workspaceId || !threadId) throw new ActionFailureError('threadCannotContinue')
   const result = await withProjectResourceLease(userId, workspaceId, () => writeTransaction(pool, async client => {
@@ -108,12 +108,34 @@ export async function continueStandaloneThread(previous: Run, text: string, mess
         eq(agentRuns.threadId, threadId), isNull(agentRuns.deletedAt))).for('share')
     if (!root?.key?.startsWith('standalone:')) throw new ActionFailureError('threadCannotContinue')
     const cloud = current.kind === 'cloud'
+    if (afterRun) {
+      if (current.run.status !== 'succeeded' || current.run.stopRequestedAt) throw new ActionFailureError('threadDeliveryUnavailable')
+      // A lifecycle observation can complete after the wake's preflight.
+      // Hold the machine through admission so its phase cannot change again.
+      if (cloud) {
+        const { rows: [machine] } = await client.query(`SELECT "workerLeaseId" IS NOT NULL OR "workerLeaseUntil">now()
+          OR state='starting' OR (state='running' AND lifecycle->>'phase' IN ('pause_failed','needs_reconciliation','provisioning')) AS busy
+          FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
+            AND "issueId" IS NULL AND state<>'ended' FOR UPDATE`, [previous.id, userId, workspaceId])
+        if (machine?.busy) throw new StandaloneMachineBusy()
+      }
+    }
     const key = `thread:${previous.id}:${eventId}`
     const runId = await enqueue(client, {
       userId, workspaceId, threadId, message, sourceRun: current.run, environmentId: thread.environmentId,
       machine: cloud ? { kind: 'cloud' } : { kind: 'device', deviceId: current.run.deviceId, agentId: current.run.agentId },
     }, key, createHash('sha256').update(text).digest('hex'))
     await tx.insert(runMessages).values({ id: eventId, runId, userId, text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() })
+    // The claim, successor and display row commit together. Losing or
+    // replacing the claim rolls back the new turn before any device wake.
+    if (afterRun) {
+      const confirmed = await client.query(`UPDATE thread_queued_messages q SET status='sent',"sentRunId"=$1
+        FROM coordinator_events e WHERE e.id=$2 AND e."userId"=$3 AND e.payload#>>'{threadSubmission,requestId}'=q.id::text
+          AND q."userId"=$3 AND q."workspaceId"=$4 AND q."rootRunId"=$5 AND q."claimRunId"=$6
+          AND q.text=$7 AND q.status='delivering' AND q."claimMode"='afterRun' AND q."systemEvent" IS NULL`,
+      [runId, eventId, userId, workspaceId, chain.rootRunId, previous.id, text])
+      if (!confirmed.rowCount) throw new ActionFailureError('threadDeliveryUnavailable')
+    }
     return { deviceId: cloud ? null : current.run.deviceId, runId }
   }))
   await wake(userId, workspaceId, result.runId, result.deviceId)

@@ -308,7 +308,7 @@ async function continueThread(userId: string, text: string, source: Source,
       throw new ActionFailureError('threadCannotContinue')
     const { continueStandaloneThread } = await import('@/lib/threads/standalone')
     const message = await withReferenceNote(userId, run.workspaceId, text, text, source)
-    return continueStandaloneThread(run, text, message ?? text, sourceEventId)
+    return continueStandaloneThread(run, text, message ?? text, sourceEventId, delivery === 'afterRun')
   }
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
