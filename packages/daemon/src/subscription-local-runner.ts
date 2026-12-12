@@ -60,8 +60,10 @@ export function createLocalSubscriptionRunner(host: LocalSubscriptionHost) {
         if (Object.entries(options.env).some(([name, value]) => clean[name] !== value)) throw unavailable("env_not_clean")
         const adapter = kind === "codex" ? new CodexAdapter(host.codex) : new ClaudeAdapter(host.claude)
         let session: AgentSession
-        try { session = await adapter.start({ ...options, credential }) }
-        catch (error) { throw startFailed(error) }
+        try {
+          session = await adapter.start({ ...options, credential,
+            ...(options.continueSession ? { requireSessionResume: true } : {}) })
+        } catch (error) { throw startFailed(error) }
         const finish = () => { offRevoke(); close() }
         return {
           sessionId: session.sessionId,

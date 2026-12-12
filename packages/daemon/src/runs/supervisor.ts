@@ -1674,7 +1674,7 @@ export class RunSupervisor {
             ...options,
             prompt,
             continueSession,
-            requireSessionResume: assignment.requireSessionResume,
+            requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume,
           })
         })(), undefined, preparedSession)
     } catch (error) {

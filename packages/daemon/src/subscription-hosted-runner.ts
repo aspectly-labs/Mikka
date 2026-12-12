@@ -290,7 +290,7 @@ export async function createHostedBotRunner(host: {
           })
         const runtimeOptions = { ...options, env, cwd, machineEnvironment: true as const,
           mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl,
-          credential: apiKey, ...(assignment.requireSessionResume ? { requireSessionResume: true } : {}) }
+          credential: apiKey, ...(assignment.requireSessionResume || threadResume ? { requireSessionResume: true } : {}) }
         let session: AgentSession
         if (preparation) {
           if (!(adapter instanceof ClaudeAdapter) || !scope || !subscription || continuation || assignment.requireSessionResume)
@@ -308,7 +308,7 @@ export async function createHostedBotRunner(host: {
           }, { ...preparation, finalOptions }, async () => { await Promise.all([...children].map(child => stopGroup(child))); await anonymous?.close() })
         } else session = previous && !continuation
           ? await adapter.resume(previous.sessionId, runtimeOptions) : await adapter.start(runtimeOptions)
-        if (assignment.requireSessionResume && session.sessionId !== assignment.resumeSessionId) {
+        if ((assignment.requireSessionResume || threadResume) && session.sessionId !== assignment.resumeSessionId) {
           await session.cancel(); throw unavailable('session_mismatch')
         }
         if (scope) await record(session.sessionId)
