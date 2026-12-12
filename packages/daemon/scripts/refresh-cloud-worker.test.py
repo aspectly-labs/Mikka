@@ -175,10 +175,14 @@ class StageTest(unittest.TestCase):
         (preview/'__init__.py').write_text("__version__='3.14.0'\n")
         self.executable(self.bin/'corepack','#!/bin/sh\ntest ! -e "$STAGE_FAIL_INSTALL"\n')
         self.executable(self.bin/'git',"""#!/usr/bin/env python3
-import os,sys
+import os,sys,time
 args=sys.argv[1:]
 if 'fetch' in args:
  if os.path.exists(os.environ['STAGE_FAIL_FETCH']):sys.exit(7)
+ hold=os.environ.get('STAGE_FETCH_HOLD')
+ if hold and os.path.exists(hold):
+  open(os.environ['STAGE_FETCH_ENTERED'],'w').write('entered')
+  while os.path.exists(hold):time.sleep(.02)
  args[args.index('origin')]=os.environ['STAGE_FIXTURE_REPO']
 os.execv('/usr/bin/git',['git',*args])
 """)
@@ -205,21 +209,31 @@ else exec /usr/bin/stat "$@"; fi
         process=self.start_stage(sha);out,err=process.communicate();return subprocess.CompletedProcess(process.args,process.returncode,out,err)
     def test_shared_runtime_mutation_waits_for_the_machine_bootstrap_lock(self):
         lock=self.runtime/'.official-instance-bootstrap.lock'
+        hold=self.root/'fetch-hold';hold.touch()
+        entered=self.root/'fetch-entered'
+        env={**self.env,'STAGE_FETCH_HOLD':str(hold),'STAGE_FETCH_ENTERED':str(entered)}
         descriptor=os.open(lock,os.O_RDWR|os.O_CREAT,0o600)
         process=None
         try:
             fcntl.flock(descriptor,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            process=self.start_stage()
+            process=self.start_stage(env=env)
             deadline=time.monotonic()+5
             while not self.flocklog.exists() and time.monotonic()<deadline:
                 if process.poll() is not None:break
                 time.sleep(.02)
             self.assertTrue(self.flocklog.exists(),'bootstrap never attempted the machine lock')
             time.sleep(.2)
+            self.assertFalse(entered.exists())
             self.assertIsNone(process.poll())
             self.assertFalse(self.destination.exists())
             self.assertEqual(list((self.runtime/'releases').glob('.stage-*')),[])
             fcntl.flock(descriptor,fcntl.LOCK_UN)
+            deadline=time.monotonic()+5
+            while not entered.exists() and time.monotonic()<deadline:
+                if process.poll() is not None:break
+                time.sleep(.02)
+            self.assertTrue(entered.exists(),'bootstrap did not resume after the machine lock')
+            hold.unlink()
             out,err=process.communicate(timeout=20)
             self.assertEqual(process.returncode,0,err)
             self.assertIn('mikka-official-instance-staged '+self.source,out)
