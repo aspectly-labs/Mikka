@@ -897,7 +897,13 @@ function safeHttpUrl(value: string) {
   try { const url = new URL(value); return url.protocol === 'https:' ? url.toString() : null } catch { return null }
 }
 
-/** Something a person says in a running thread; the daemon delivers it to the agent. */
+export async function startThread(input: import('@/lib/threads/standalone-input').StartThreadInput) {
+  const reader = await getWorkspaceReader()
+  await requireThreadHumanSession(reader.id)
+  const { startStandaloneThread } = await import('@/lib/threads/standalone')
+  return actAs(reader, () => startStandaloneThread(reader, reader[tokenWorkspace], input))
+}
+
 async function requireThreadHumanSession(userId: string) {
   const requestHeaders = await headers()
   if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))

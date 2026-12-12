@@ -15,6 +15,7 @@
     "agents.getThreadSummary",
     "agents.getThreadTurnChanges",
     "agents.sendIssueThreadReply",
+    "agents.startThread",
     "agents.stopRun",
     "app-policy.getAppPolicy",
     "artifacts.getArtifact",

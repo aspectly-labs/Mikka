@@ -1,6 +1,27 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns } from '../db/schema'
+import { agentRuns, threads } from '../db/schema'
+
+/** A retired task can leave a run with a null issue. Only a thread with
+ * its own standalone admission receipt can authorize task-free execution. */
+export async function standaloneRunBound(q: Query, userId: string, workspaceId: string, id: string, lock = false) {
+  const statement = dialect.sqlToQuery(sql`
+    SELECT t.id FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id
+    WHERE r.id=${id} AND r."userId"=${userId} AND r."workspaceId"=${workspaceId}
+      AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.kind='work'
+      AND t.bot_id IS NULL AND t.issue_id IS NULL AND t.archived_at IS NULL
+      AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL
+      AND r.kind='implement' AND r."threadRelation" IS NULL
+      AND r."agentDefinition"#>>'{executionIdentity,workspaceId}'=t.workspace_id::text
+      AND r."agentDefinition"#>>'{projectExecution,workspaceId}'=t.workspace_id::text
+      AND r."agentDefinition"#>>'{projectExecution,environment,id}' IS NOT DISTINCT FROM t.environment_id::text
+      AND EXISTS (SELECT 1 FROM ${agentRuns} root WHERE root.thread_id=t.id
+        AND root."userId"=r."userId" AND root."workspaceId"=t.workspace_id
+        AND root."issueId" IS NULL AND root."botId" IS NULL AND root."deletedAt" IS NULL
+        AND root."dispatchKey" LIKE 'standalone:%' AND root."dispatchFingerprint" IS NOT NULL)
+    ${lock ? sql`FOR SHARE OF t` : sql``}`)
+  return (await q.query(statement.sql, statement.params)).rows[0]?.id as string | undefined
+}
 
 const dialect = new PgDialect()
 type Owner = { ownerId: string; workspaceId: string }

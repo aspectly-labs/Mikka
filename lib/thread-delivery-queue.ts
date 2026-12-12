@@ -31,7 +31,13 @@ type QueueRow = {
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 
-const queueSupported = `(r."issueId" IS NOT NULL AND r."deviceRepoId" IS NOT NULL AND NOT EXISTS (
+const queueSupported = `((r."issueId" IS NOT NULL OR EXISTS (
+  SELECT 1 FROM threads t JOIN agent_runs first_run ON first_run.thread_id=t.id
+  WHERE t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
+    AND t.issue_id IS NULL AND t.kind='work' AND t.bot_id IS NULL AND t.archived_at IS NULL
+    AND first_run."userId"=r."userId" AND first_run."workspaceId"=r."workspaceId"
+    AND first_run."dispatchKey" LIKE 'standalone:%' AND first_run."deletedAt" IS NULL
+)) AND r."deviceRepoId" IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id AND f.stage IN ('review','verify','monitor')))`
 
 const queueControlKey = (queueId: string) => `thread-queue-control:${queueId}`

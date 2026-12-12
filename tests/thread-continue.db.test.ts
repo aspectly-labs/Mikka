@@ -103,6 +103,48 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   const first = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId: a.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, a.botId) as unknown as { runId: string; thread: string }
   assert.equal(first.thread, 'new', JSON.stringify(first))
 
+  await t.test('a standalone submission survives concurrent replay and continues without allocating a task', async () => {
+    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { standaloneRunBound } = await import('../lib/tenant-data/thread-bindings')
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    const { id, ws, deviceId, issueId } = await person()
+    const reader = { id }
+    const input = { expectedOwnerId: id, expectedWorkspaceId: ws.id, requestId: randomUUID(), message: 'Inspect the workspace',
+      environmentId: null, machine: { kind: 'device' as const, deviceId } }
+    const submit = () => startStandaloneThread(reader, ws.id, input)
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, expectedOwnerId: a.id }), { code: 'authRequired' })
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, expectedWorkspaceId: a.ws.id }), { code: 'workspaceAccessDenied' })
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, machine: { kind: 'device', deviceId: a.deviceId } }))
+    const receipts = await Promise.all([submit(), submit()])
+    const threadId = receipts[0].threadId
+    assert.equal(receipts[1].threadId, threadId)
+    assert.deepEqual(receipts.map(r => r.duplicate).sort(), [false, true])
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, message: 'Changed' }), { code: 'submissionConflict' })
+    const actor = { ownerId: id, workspaceId: ws.id, runId: threadId }
+    const firstTurn = await readOwnedThread(appPool, actor)
+    assert.ok(firstTurn)
+    assert.equal(firstTurn.attempts.length, 1)
+    assert.notEqual(firstTurn.rootRunId, threadId)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, firstTurn.rootRunId), threadId)
+    assert.equal(await standaloneRunBound(appPool, id, a.ws.id, firstTurn.rootRunId), undefined)
+    assert.equal(await readOwnedThread(appPool, { ...actor, ownerId: a.id }), null)
+    await end(firstTurn.rootRunId, 'succeeded')
+    const requestId = randomUUID()
+    const reply = () => sendThreadMessage(id, firstTurn.rootRunId, 'Continue', 'user', requestId)
+    const next = await reply()
+    assert.equal(next.continued, true)
+    assert.deepEqual(await reply(), next)
+    assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, next.runId)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, next.runId), threadId)
+    assert.deepEqual(await submit(), { threadId, duplicate: true })
+    assert.deepEqual((await pool.query('SELECT id FROM issues WHERE "workspaceId"=$1', [ws.id])).rows, [{ id: issueId }])
+    assert.deepEqual((await pool.query('SELECT id, issue_id, bot_id FROM threads WHERE workspace_id=$1 AND kind=\'work\'', [ws.id])).rows,
+      [{ id: threadId, issue_id: null, bot_id: null }])
+    const runs = await pool.query('SELECT thread_id,"issueId","botId" FROM agent_runs WHERE "userId"=$1', [id])
+    assert.equal(runs.rowCount, 2)
+    for (const row of runs.rows) assert.deepEqual(row, { thread_id: threadId, issueId: null, botId: null })
+  })
+
   await t.test('a stale composer cannot change the execution mode of its submitted message', async () => {
     const owner = await person()
     const thread = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
