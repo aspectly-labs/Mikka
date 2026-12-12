@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve, sep } from "node:path"
 import { request as httpRequest } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { copyCaptureFd } from './capture-copy.mjs'
+import { captureVideoBinaries } from './capture-video.mjs'
 
 // Acceptance-only, best-effort observation of the two business fetch paths
 // below. The receiver is the host's existing loopback OTLP server, not an
@@ -623,7 +624,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       entries, truncated: entries.length < directoryEntries.length }) }] }
   }
 
-  function inspectArtifact(args) {
+  async function inspectArtifact(args) {
     const path = args.path
     let expectedBytes
     if (args.expectedUtf8 !== undefined) {
@@ -666,36 +667,54 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       head: head.stdout.toString().trim(), committedSha256: committed.status === 0 ? hash(committed.stdout) : null,
       contentMatchesGit: committed.status === 0 && bytes.equals(committed.stdout), contentUtf8, textUnavailable,
       ...(expectedBytes === undefined ? {} : { matchesExpectedUtf8: bytes.equals(expectedBytes) }) }
-    if (args.renderInspection === true) observation.inspectionPath = renderInspection(observation)
+    if (args.renderInspection === true) observation.inspectionPath = await renderInspection(observation)
     return { content: [{ type: 'text', text: JSON.stringify(observation) }] }
   }
 
   // Read-only workers cannot run shell commands. Render only the observed
   // comparison, keeping the worktree untouched and publication a separate call.
   const inspectionDirs = []
-  function renderInspection(result) {
+  async function renderInspection(result) {
     const temp = captureRoots.find(root => root !== artifactRoot && !root.startsWith(artifactRoot + sep))
     // The worktree's PATH must not choose the renderer for a read-only inspection.
     const installations = process.platform === 'darwin'
       ? ['/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg', '/usr/local/opt/ffmpeg-full/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']
       : ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg']
-    const ffmpeg = installations.find(existsSync)
+    const tools = await captureVideoBinaries()
+    const pinned = isAbsolute(tools.ffmpeg)
+    const ffmpeg = pinned ? tools.ffmpeg : installations.find(existsSync)
     if (!ffmpeg || !capturesDir || !temp || inspectionDirs.length >= MAX_QUEUED_CAPTURES) throw new Error('inspection_capture_unavailable')
     const dir = mkdtempSync(join(temp, 'inspection-'))
     inspectionDirs.push(dir)
     const lines = [
       'inspect_artifact',
-      'Path   ' + JSON.stringify(result.path).slice(0, 68),
+      ...('Path   ' + encodeURI(result.path)).match(/.{1,66}/g),
       'Bytes  ' + result.bytes,
       'HEAD   ' + result.head,
       'Worktree SHA256', result.sha256,
       'Committed SHA256', result.committedSha256 ?? 'Unavailable',
       'Matches HEAD   ' + result.contentMatchesGit,
     ]
-    writeFileSync(join(dir, 'comparison.txt'), lines.join('\n'))
+    const height = Math.max(600, 80 + lines.length * 48)
+    let filter = 'drawtext=font=monospace:textfile=comparison.txt:expansion=none:fontcolor=white:fontsize=25:x=40:y=40:line_spacing=18'
+    if (pinned) {
+      // The static capture build supports libass but lacks drawtext. URI
+      // encoding keeps braces, backslashes and newlines out of subtitle syntax.
+      writeFileSync(join(dir, 'comparison.ass'), [
+        '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1280', 'PlayResY: ' + height,
+        '[V4+ Styles]',
+        'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+        'Style: Default,DejaVu Sans Mono,28,&H00FFFFFF,0,0,0,0,0,0,0,100,100,0,0,1,0,0,7,40,40,40,1',
+        '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+        'Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,' + lines.join('\\N'),
+      ].join('\n') + '\n')
+      filter = 'ass=comparison.ass'
+    } else {
+      writeFileSync(join(dir, 'comparison.txt'), lines.join('\n'))
+    }
     execFileSync(ffmpeg, [
-      '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x111827:s=1280x600',
-      '-vf', 'drawtext=font=monospace:textfile=comparison.txt:expansion=none:fontcolor=white:fontsize=25:x=40:y=40:line_spacing=18',
+      '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x111827:s=1280x' + height,
+      '-vf', filter,
       '-frames:v', '1', '-threads', '1', 'comparison.png',
     ], { cwd: dir, env: { HOME: dir, LANG: 'C.UTF-8' }, timeout: 10000, stdio: 'ignore' })
     return join(dir, 'comparison.png')
@@ -950,7 +969,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
           catch { return reply(id, { isError: true, content: [{ type: 'text', text: 'Repository selection could not be recorded.' }] }) }
         }
         if (artifactRoot && params?.name === ARTIFACT_TOOL.name) {
-          try { return reply(id, inspectArtifact(params.arguments ?? {})) }
+          try { return reply(id, await inspectArtifact(params.arguments ?? {})) }
           catch { return reply(id, { isError: true, content: [{ type: 'text', text: 'Artifact inspection refused or unavailable.' }] }) }
         }
         if (artifactRoot && params?.name === INSPECT_REPOSITORY_TOOL.name) {

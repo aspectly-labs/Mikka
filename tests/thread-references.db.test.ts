@@ -58,6 +58,7 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     const outsider = await coordinatorBot(other, foreign)
     for (const runId of [threadId, run]) {
       const detail = await getRun(owner, { runId }, undefined, host.botId)
+      assert.ok('id' in detail)
       assert.equal(detail.id, run)
       assert.equal(detail.status, 'running')
       assert.deepEqual(await getRun(other, { runId }, undefined, outsider.botId), { error: 'runNotFound' })
