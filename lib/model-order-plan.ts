@@ -107,15 +107,16 @@ export function deviceSupport(device: Pick<PoolDevice, 'harnesses'>, entry: Orde
 
 /**
  * How far a device is from taking a run of this list, for the 运行位置 chain: its best
- * step over the runnable entries. With no entry it is judged on the preferred Agent alone.
+ * step over the selected Agent's runnable entries, or its installation when none are usable.
  */
 export function placeStage(device: PoolDevice, entries: readonly OrderEntry[], harness: OrderHarness): DeviceStage {
-  if (!entries.length) {
+  const selected = entriesForAgent(entries, harness)
+  if (!selected.length) {
     if (!device.enabled) return 'off'
     if (!device.online) return 'offline'
     return device.harnesses.some(info => info.harness === harness && info.installed) ? 'ready' : 'notInstalled'
   }
-  return entries.map(entry => deviceStage(device, entry)).reduce((best, stage) => DEVICE_STAGES.indexOf(stage) > DEVICE_STAGES.indexOf(best) ? stage : best)
+  return selected.map(entry => deviceStage(device, entry)).reduce((best, stage) => DEVICE_STAGES.indexOf(stage) > DEVICE_STAGES.indexOf(best) ? stage : best)
 }
 
 export function deviceStage(device: PoolDevice, entry: OrderEntry): DeviceStage {

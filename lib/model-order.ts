@@ -539,7 +539,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
       devices: [...devices].sort((a, b) => Number(b.server) - Number(a.server)).map(device => {
         const lastSeenAt = device.lastSeenAt instanceof Date ? device.lastSeenAt.getTime() : typeof device.lastSeenAt === 'number' ? device.lastSeenAt : Date.parse(device.lastSeenAt ?? '')
         return { id: device.id, name: device.name, server: device.server,
-          stage: placeStage(device, runnable.filter(entry => credential(entry).usable), order.preferredHarness), lastSeenAt: Number.isFinite(lastSeenAt) ? lastSeenAt : null }
+          stage: placeStage(device, runnable.filter(entry => credential(entry).usable), viewHarness), lastSeenAt: Number.isFinite(lastSeenAt) ? lastSeenAt : null }
       }),
     },
     first: plan.kind === 'cloud' ? { kind: 'cloud' } : firstDevice ? { kind: 'device', id: firstDevice.id, name: firstDevice.name, server: firstDevice.server } : null,
