@@ -408,7 +408,7 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
       if (!rootRow.workspaceId) return 'forbidden'
       const access = new PgDialect().sqlToQuery(sql`SELECT id FROM ${issues}
         WHERE id=${id} AND "workspaceId"=${rootRow.workspaceId} AND "ownershipState"='bound'
-          AND coalesce(content #> '{attrs,mikka,deletedAt}', content #> '{attrs,orvilo,deletedAt}', 'null'::jsonb)='null'::jsonb
+          AND coalesce(content #>> '{attrs,mikka,deletedAt}', content #>> '{attrs,orvilo,deletedAt}') IS NULL
           AND mikka_resource_acl_allowed('account',${user.id},"workspaceId",'task',id,'canSteer')`)
       const { rows: [issue] } = await pool.query(access.sql, access.params)
       if (!issue) return 'forbidden'
