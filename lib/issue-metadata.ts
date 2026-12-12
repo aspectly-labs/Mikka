@@ -120,6 +120,12 @@ export function withIssueDeletion(content: JSONContent, deletedAt: string | null
   return { ...content, attrs: { ...attrs, mikka: { ...legacy, ...mikka, deletedAt } } }
 }
 
+/** Inserts, including copies, must send labels through the workspace registry trigger. */
+export function withNewIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {
+  const { orvilo: _legacy, ...attrs } = content.attrs ?? {}
+  return { ...content, attrs: { ...attrs, mikka: canonicalMetadata(metadata) } }
+}
+
 export function withIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {
   const { orvilo, ...attrs } = content.attrs ?? {}
   // The registry trigger compares only the numbered namespace. Preserve an
@@ -132,7 +138,7 @@ export function withIssueMetadata(content: JSONContent, metadata: IssueMetadata)
       return { ...content, attrs: { ...attrs, orvilo: snapshot, mikka: canonicalMetadata(rest) } }
     }
   }
-  return { ...content, attrs: { ...attrs, mikka: canonicalMetadata(metadata) } }
+  return withNewIssueMetadata(content, metadata)
 }
 
 export function issueWithMetadata<T extends { content: JSONContent }>(issue: T) {
