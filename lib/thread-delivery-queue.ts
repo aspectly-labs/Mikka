@@ -328,6 +328,39 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
   })
 }
 
+/** A crash after registration or park can lose the after-commit wake. The
+ * queue itself is the durable intent. Rotate roots on the slow recovery
+ * sweep so a temporarily unavailable machine cannot starve other threads. */
+export async function recoverStandaloneReplies(pool: Pool) {
+  const { rows } = await drizzle(pool).execute<{ userId: string; rootRunId: string; claimRunId: string | null }>(sql`
+    WITH candidates AS (
+      SELECT q."userId",q."rootRunId" FROM thread_queued_messages q
+      JOIN ${agentRuns} root ON root.id=q."rootRunId" AND root."userId"=q."userId" AND root."workspaceId"=q."workspaceId"
+      WHERE q."systemEvent" IS NULL AND root."issueId" IS NULL AND root.thread_id IS NOT NULL
+        AND root."botId" IS NULL AND root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL
+        AND (q.status='queued' OR (q.status='delivering' AND q."claimMode"='afterRun'))
+        AND coalesce(q."nextSystemAttemptAt",'-infinity')<=now()
+        AND EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r.thread_id=root.thread_id
+          AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId" AND r."issueId" IS NULL
+          AND r.status='succeeded' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL
+          AND (r.id=q."claimRunId" OR EXISTS (SELECT 1 FROM thread_machines m
+            WHERE m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
+              AND m.state IN ('paused','running') AND m."workerLeaseId" IS NULL)))
+      GROUP BY q."userId",q."rootRunId"
+      ORDER BY min(coalesce(q."nextSystemAttemptAt",q."createdAt")),q."rootRunId" LIMIT 40
+    ), deferred AS (
+      UPDATE thread_queued_messages q SET "nextSystemAttemptAt"=now()+interval '60 seconds'
+      FROM candidates c WHERE q."rootRunId"=c."rootRunId" AND q."userId"=c."userId"
+        AND q."systemEvent" IS NULL AND (q.status='queued' OR (q.status='delivering' AND q."claimMode"='afterRun'))
+      RETURNING q."userId",q."rootRunId",q."claimRunId"
+    ) SELECT DISTINCT ON ("rootRunId") * FROM deferred ORDER BY "rootRunId","claimRunId" NULLS LAST`)
+  for (const row of rows) {
+    const target = row.claimRunId ?? (await readRunChain(pool, row.userId, row.rootRunId))?.latestRunId
+    if (target) await deliverQueuedThreadReply(pool, row.userId, target)
+  }
+  return rows.length
+}
+
 /** Retry an admitted event after a host crash using the existing run-recovery wake. */
 export async function recoverGitHubThreadEvents(pool: Pool) {
   const { rows } = await drizzle(pool).execute<{ userId: string; rootRunId: string }>(sql`SELECT DISTINCT q."userId",q."rootRunId"

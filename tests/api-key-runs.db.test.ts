@@ -1072,13 +1072,49 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await take(retry, recovered)
     })
 
-    await t.test('a fast turn finishing before worker registration returns keeps its original queued reply', async () => {
+    await t.test('registration invalidates a provisioning observation before it can renew the worker', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const observed = Promise.withResolvers<void>()
+      const registered = Promise.withResolvers<void>()
+      let observation: Promise<false | number> | undefined
+      let renewals = 0
+      machines.beforeNextRegistrationAck(async device => {
+        await take(initial, device)
+        await persistRunCompletion(userId, initial.id, {
+          stopReason: 'turn_ended', report: { ...emptyRunReport('Short turn'),
+            safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+        }, device.deviceId)
+        observation = reconcileThreadMachine(pool, actor, initial.id, {
+          provider: {
+            info: async () => {
+              observed.resolve()
+              await registered.promise
+              return { state: 'running', endAt: null }
+            },
+            keepAlive: async () => { renewals++; return Date.now() + 60_000 },
+          },
+        })
+        await Promise.race([observed.promise, observation.then(() => assert.fail('Provider not observed'))])
+      })
+      try { await machines.start(actor, initial.id) }
+      finally { registered.resolve() }
+      await observation
+      assert.equal(renewals, 0)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, initial.id, 'followup'), true)
+    })
+
+    const registrationCases = {
+      registered: 'a fast turn finishing before worker registration returns keeps its original queued reply',
+      expired: 'a park after worker registration expires wakes the queued reply',
+      interrupted: 'recovery delivers the original reply after a committed park loses its wake',
+    }
+    for (const [scenario, name] of Object.entries(registrationCases)) await t.test(name, async () => {
       const { sendThreadMessage } = await import('../lib/thread-continue')
       const initial = await enqueue({ model: 'key-model-a' })
       const requestId = randomUUID()
-      const queued = async () => (await pool.query(`SELECT status,text,"requestId","claimRunId","sentRunId"
+      const queued = async () => (await pool.query(`SELECT status,text,"requestId","requestedRunId","claimRunId","sentRunId"
         FROM thread_queued_messages WHERE "rootRunId"=$1`, [initial.id])).rows
-      const reply = { text: 'Follow up after registration', requestId }
+      const reply = { text: 'Follow up after registration', requestId, requestedRunId: initial.id }
       const finish = () => persistRunCompletion(userId, initial.id, {
         stopReason: 'turn_ended',
         report: { ...emptyRunReport('Fast turn complete'),
@@ -1090,13 +1126,35 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         await finish()
         assert.equal((await read(initial.id)).status, 'succeeded')
         assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])
+        if (scenario !== 'registered') throw new Error('Registration acknowledgement lost')
       })
-      await machines.start(actor, initial.id)
+      if (scenario === 'registered') await machines.start(actor, initial.id)
+      else {
+        await assert.rejects(machines.start(actor, initial.id), /Registration acknowledgement lost/)
+        const expired = await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second'
+          WHERE "runId"=$1 AND "workerLeaseId" IS NOT NULL`, [initial.id])
+        assert.equal(expired.rowCount, 1)
+        if (scenario === 'expired') {
+          await reconcileThreadMachine(pool, actor, initial.id, {
+            provider: { info: async () => ({ state: 'running', endAt: null }) },
+            park: async () => machines.park(actor, initial.id),
+          })
+        } else {
+          await machines.park(actor, initial.id)
+          const parked = await pool.query(`SELECT state,"workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1`, [initial.id])
+          assert.deepEqual(parked.rows, [{ state: 'paused', workerLeaseId: null, workerLeaseUntil: null }])
+          assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])
+          const { recoverStandaloneReplies } = await import('../lib/thread-delivery-queue')
+          await recoverStandaloneReplies(pool)
+          await recoverStandaloneReplies(pool)
+        }
+      }
       const [sent] = await queued()
       assert.ok(sent?.sentRunId)
       await finish()
       assert.deepEqual(await queued(), [{ ...reply, status: 'sent', claimRunId: initial.id, sentRunId: sent.sentRunId }])
       assert.equal((await read(sent.sentRunId)).continuesRunId, initial.id)
+      assert.equal((await read(sent.sentRunId)).threadId, initial.threadId)
       assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1', [initial.threadId])).rowCount, 2)
     })
 
