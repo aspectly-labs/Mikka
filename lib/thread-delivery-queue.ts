@@ -354,10 +354,17 @@ export async function recoverStandaloneReplies(pool: Pool) {
         AND q."systemEvent" IS NULL AND (q.status='queued' OR (q.status='delivering' AND q."claimMode"='afterRun'))
       RETURNING q."userId",q."rootRunId",q."claimRunId"
     ) SELECT DISTINCT ON ("rootRunId") * FROM deferred ORDER BY "rootRunId","claimRunId" NULLS LAST`)
+  const failures: unknown[] = []
   for (const row of rows) {
-    const target = row.claimRunId ?? (await readRunChain(pool, row.userId, row.rootRunId))?.latestRunId
-    if (target) await deliverQueuedThreadReply(pool, row.userId, target)
+    try {
+      const target = row.claimRunId ?? (await readRunChain(pool, row.userId, row.rootRunId))?.latestRunId
+      if (target) await deliverQueuedThreadReply(pool, row.userId, target)
+    } catch (error) {
+      // All selected roots were deferred together. Give every root its turn.
+      failures.push(error)
+    }
   }
+  if (failures.length) throw new AggregateError(failures, 'Standalone reply recovery failed')
   return rows.length
 }
 
