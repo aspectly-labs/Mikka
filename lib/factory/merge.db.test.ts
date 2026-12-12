@@ -677,7 +677,9 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       // Real PG, lifecycle/park and merge writers; only provider I/O and live
       // transport are fixtures. Signature admission has its own route tests.
       await pool.query(`
-        ALTER TABLE agent_runs ADD COLUMN "pauseReason" text, ADD COLUMN "deviceTokenId" uuid,
+        CREATE TABLE threads (id uuid PRIMARY KEY,workspace_id uuid,owner_id text);
+        ALTER TABLE agent_runs ADD COLUMN thread_id uuid REFERENCES threads(id), ADD COLUMN "parentRunId" uuid,
+          ADD COLUMN "pauseReason" text, ADD COLUMN "deviceTokenId" uuid,
           ADD COLUMN "retryOf" uuid, ADD COLUMN "continuesRunId" uuid, ADD COLUMN "agentId" uuid,
           ADD COLUMN "createdAt" timestamptz NOT NULL DEFAULT now();
         ALTER TABLE run_publications ADD COLUMN "updatedAt" timestamptz DEFAULT now();
