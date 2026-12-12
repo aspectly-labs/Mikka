@@ -1,4 +1,6 @@
 import 'server-only'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { githubPullRequestKey } from '@/lib/issue-metadata'
@@ -7,6 +9,9 @@ import { factoryCommitted } from '@/lib/live/factory'
 import { pullRequestStatusChanged } from '@/lib/live/pull-requests'
 import { runListChanged } from '@/lib/live/lists'
 import { reviewCheckEvent } from './review-checks'
+import type { CompletedCiSuite } from './ci-suite-event'
+import { resumeMerges, type MergeWake } from '../thread-pull-recovery'
+import { publishedThreadPull } from '../thread-pull-scope'
 import { jsonbFlagIsTrueSql, jsonbSafeNumericExprSql, jsonbSafeNumericSql } from '../primitives/jsonb-predicates'
 
 const pullRequestEvent = z.object({
@@ -29,6 +34,23 @@ const pullRequestEvent = z.object({
 const reviewEvent = z.object({ repository: z.object({ full_name: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }),
   pull_request: z.object({ number: z.number().int().positive(), html_url: z.url() }) })
 
+// Keep the normal webhook path to one lookup. Only a matching, already armed
+// publication can trigger the more expensive membership and GitHub reads.
+const mergeColumns = 'm."runId" AS "mergeRun", m."ownerId", m."workspaceId"'
+const mergeJoin = `LEFT JOIN thread_pull_merge_intents m ON m."runId"=p."runId"
+  AND m."ownerId"=p."userId" AND m.state='armed'
+  AND p."pullRequest"->>'url'='https://github.com/'||m.repo||'/pull/'||m.number`
+
+/** A suite may use a synthetic merge SHA. Prefer its linked PRs when present. */
+export async function resumeSuiteMerges(suite: CompletedCiSuite, database: Pick<Pool, 'query'> = pool) {
+  const { rows } = await database.query<MergeWake>(`SELECT ${mergeColumns} FROM run_publications p
+    ${mergeJoin} WHERE m.id IS NOT NULL AND lower(m.repo)=$1 AND p.status='published'
+      AND (m.number=ANY($2::int[]) OR (cardinality($2::int[])=0 AND m."headSha"=$3))
+      AND coalesce($4::jsonb->>m.number::text, m."headSha")=m."headSha"`,
+  [suite.repository, suite.numbers, suite.headSha, JSON.stringify(suite.heads)])
+  await resumeMerges(database, rows)
+}
+
 /** The already verified review webhook names an existing delivery. It never
  * copies a review body or changes approval/merge state from event contents. */
 export async function invalidatePublishedPullReview(payload: unknown, database: Pick<Pool, 'query'> = pool) {
@@ -37,11 +59,15 @@ export async function invalidatePublishedPullReview(payload: unknown, database: 
   const { repository, pull_request: pull } = parsed.data
   const url = `https://github.com/${repository.full_name}/pull/${pull.number}`
   if (pull.html_url !== url) return
-  const { rows } = await database.query<{ issueId: string }>(`SELECT DISTINCT p."issueId" FROM run_publications p
-    JOIN agent_runs r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
-    WHERE p.status='published' AND p."remoteKey"=$1 AND lower(rtrim(p."pullRequest"->>'url','/'))=$2 AND p."issueId" IS NOT NULL LIMIT 50`,
-  [`v2/github.com/${repository.full_name.toLowerCase()}`, githubPullRequestKey(url)])
+  const remoteKey = `v2/github.com/${repository.full_name.toLowerCase()}`
+  const query = new PgDialect().sqlToQuery(sql`SELECT DISTINCT p."issueId", ${sql.raw(mergeColumns)}
+    ${publishedThreadPull}
+    ${sql.raw(mergeJoin)} AND m."workspaceId"=r."workspaceId" AND m."taskId"=task.id
+    WHERE p."remoteKey"=${remoteKey} AND lower(rtrim(p."pullRequest"->>'url','/'))=${githubPullRequestKey(url)}
+    LIMIT 50`)
+  const { rows } = await database.query<{ issueId: string } & MergeWake>(query.sql, query.params)
   await pullRequestStatusChanged(database, rows.map(row => row.issueId))
+  await resumeMerges(database, rows)
 }
 
 /**
@@ -89,7 +115,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     // One atomic update prevents concurrent runs/statuses from losing each
     // other's entries. IDs order reruns, and terminal states never regress on
     // redelivery. Only the exact repository and current PR head can change.
-    const { rows } = await database.query<{ id: string }>(`WITH saved AS (
+    const { rows } = await database.query<{ id: string | null } & MergeWake>(`WITH saved AS (
       UPDATE run_publications p SET "pullRequest"=jsonb_set(p."pullRequest",'{reviewChecks}',jsonb_build_object(
         'headSha',$2::text,'complete',CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN ${jsonbFlagIsTrueSql(`p."pullRequest"->'reviewChecks'`, 'complete')} ELSE false END,
         'updatedAt',greatest(coalesce(p."pullRequest"#>>'{reviewChecks,updatedAt}',''),$4::jsonb->>'at'),
@@ -102,10 +128,15 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
             AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'state']='pending'
               OR ($4::jsonb->>'state'<>'pending' AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'at'])<($4::jsonb->>'at')))))
       RETURNING p."runId",p."userId"
-    ) SELECT DISTINCT t.id FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
-      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
+    ) SELECT DISTINCT t.id, NULL::uuid AS "mergeRun", NULL::text AS "ownerId", NULL::uuid AS "workspaceId"
+      FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
+      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"
+      UNION ALL SELECT NULL::uuid, ${mergeColumns} FROM run_publications p ${mergeJoin}
+      WHERE m.id IS NOT NULL AND $4::jsonb->>'state'<>'pending'
+        AND starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2`,
     [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check)])
-    await Promise.all(rows.map(task => factoryCommitted(task.id)))
+    await Promise.all(rows.flatMap(task => task.id ? [factoryCommitted(task.id)] : []))
+    await resumeMerges(database, rows)
     return
   }
   const parsed = pullRequestEvent.safeParse(payload)
@@ -125,8 +156,8 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     ...(pr.head ? { headSha: pr.head.sha.toLowerCase(), ...(pr.head.ref ? { branch: pr.head.ref } : {}) } : {}),
     ...(pr.updated_at ? { githubUpdatedAt: new Date(pr.updated_at).toISOString() } : {}),
     ...(pr.user?.login ? { author: pr.user.login } : {}), ...(pr.created_at ? { createdAt: new Date(pr.created_at).toISOString() } : {}) })
-  const { rows } = await database.query<{ id: string | null; issueId: string | null; runId: string; changed: boolean }>(`WITH matched AS (
-      SELECT "runId","userId","issueId" FROM run_publications WHERE lower(rtrim("pullRequest"->>'url','/'))=$1
+  const { rows } = await database.query<{ id: string | null; issueId: string | null; runId: string; changed: boolean } & MergeWake>(`WITH matched AS (
+      SELECT "runId","userId","issueId","pullRequest" FROM run_publications WHERE lower(rtrim("pullRequest"->>'url','/'))=$1
         AND (NOT $2::jsonb ? 'githubUpdatedAt' OR coalesce("pullRequest"->>'githubUpdatedAt','')<=$2::jsonb->>'githubUpdatedAt')
         AND ($3::text IS NULL OR "pullRequest"->>'headSha' IS NULL OR "pullRequest"->>'headSha' IN ($3,$2::jsonb->>'headSha'))
         AND ($3::text IS NOT NULL OR "pullRequest"->>'headSha' IS NULL OR NOT $2::jsonb ? 'headSha' OR "pullRequest"->>'headSha'=$2::jsonb->>'headSha'
@@ -142,7 +173,8 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
         AND ($3::text IS NULL OR "pullRequest"->>'headSha' IS NULL OR "pullRequest"->>'headSha' IN ($3,$2::jsonb->>'headSha'))
         AND ($3::text IS NOT NULL OR "pullRequest"->>'headSha' IS NULL OR NOT $2::jsonb ? 'headSha' OR "pullRequest"->>'headSha'=$2::jsonb->>'headSha'
           OR coalesce("pullRequest"->>'githubUpdatedAt','')<coalesce($2::jsonb->>'githubUpdatedAt','~')) RETURNING "runId"
-    ) SELECT DISTINCT t.id,p."issueId",p."runId",(s."runId" IS NOT NULL) AS changed FROM matched p
+    ) SELECT DISTINCT t.id,p."issueId",p."runId",(s."runId" IS NOT NULL) AS changed, ${mergeColumns} FROM matched p
+      ${mergeJoin}
       LEFT JOIN saved s ON s."runId"=p."runId"
       LEFT JOIN factory_candidates c ON c."runId"=p."runId"
       LEFT JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
@@ -192,4 +224,5 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     // sync fails, the delivery's title/state is committed and its open view must refresh.
     await Promise.all(tasks.map(task => factoryCommitted(task.id)))
   }
+  await resumeMerges(database, rows)
 }

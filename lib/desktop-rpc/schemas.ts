@@ -7,6 +7,7 @@ import { deviceConcurrencyInput } from '@/lib/settings/device-input'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
 import { deletePasskeyInputSchema, renamePasskeyInputSchema } from '@/lib/account/passkeys-contract'
 import { threadModelChoice } from '@/lib/thread-model-choice'
+import { threadPullMergeInput } from '@/lib/pull-directory'
 import { archiveIdleDays, conversationTargetInput, directoryInput } from '@/lib/conversation-directory-input'
 import { projectPullAuthorInput, listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput, environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput, saveEnvironmentInstructionsInput, listDependencyRepositoriesInput, replaceDependencyRepositoriesInput, projectDefaultEnvironmentInput, projectResourcesInput, workspaceRepositoryPolicyInput } from '@/lib/project-resources/contracts'
 import { createOnlyCommand, dispatchReceiptInput } from '@/lib/task-create-command'
@@ -223,7 +224,7 @@ export const desktopActionSchemas = {
   'agents.setThreadMachineKeepAwake': tuple(uuid.nullable(), uuid, bool),
   'agents.moveThreadToTarget': tuple(uuid.nullable(), uuid, object({ deviceId: z.union([uuid, z.literal('cloud')]) })),
   'agents.retryAllQuotaPausedRuns': none,
-  'agents.setThreadPullMergeWhenReady': tuple(uuid.nullable(), uuid, object({ repo: text(200).min(1), number: z.number().int().positive(), headSha: text(64).min(40).max(64), enabled: bool, confirmFailedChecks: bool.optional() })),
+  'agents.setThreadPullMergeWhenReady': tuple(uuid.nullable(), uuid, threadPullMergeInput),
   'agents.syncThreadPullMerges': tuple(uuid.nullable(), uuid),
   'agents.getThreadGitStatus': tuple(uuid.nullable(), uuid),
   'agents.getThreadGitHistory': tuple(uuid.nullable(), uuid, object({ cursor: text(256).optional(), limit: z.number().int().min(1).max(50).optional() }).optional()),
