@@ -258,6 +258,12 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       if (client === pool) emit()
       else committedTransition = emit
     }
+    // The registering host can disappear before its queue wake. A committed
+    // park has also released the bootstrap lease and can replay the same receipt.
+    if (result.rowCount && client === pool && metadata.phase === 'paused' && !row.issueId &&
+      row.status === 'succeeded' && row.safeExit && !row.stopRequestedAt) {
+      await (await import('../run-completion-effects')).wakeThreadDelivery(actor.userId, runId)
+    }
     return result.rowCount ? due ?? false : now + 1
   }
   const keepAlive = async (due: number, reason: string, observedDeadline: number | null) => {

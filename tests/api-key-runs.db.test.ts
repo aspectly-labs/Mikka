@@ -1016,6 +1016,34 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await take(retry, recovered)
     })
 
+    await t.test('a fast turn finishing before worker registration returns keeps its original queued reply', async () => {
+      const { sendThreadMessage } = await import('../lib/thread-continue')
+      const initial = await enqueue({ model: 'key-model-a' })
+      const requestId = randomUUID()
+      const queued = async () => (await pool.query(`SELECT status,text,"requestId","claimRunId","sentRunId"
+        FROM thread_queued_messages WHERE "rootRunId"=$1`, [initial.id])).rows
+      const reply = { text: 'Follow up after registration', requestId }
+      const finish = () => persistRunCompletion(userId, initial.id, {
+        stopReason: 'turn_ended',
+        report: { ...emptyRunReport('Fast turn complete'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+      })
+      machines.beforeNextRegistrationAck(async device => {
+        await take(initial, device)
+        await sendThreadMessage(userId, initial.id, reply.text, 'user', requestId, 'queue')
+        await finish()
+        assert.equal((await read(initial.id)).status, 'succeeded')
+        assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])
+      })
+      await machines.start(actor, initial.id)
+      const [sent] = await queued()
+      assert.ok(sent?.sentRunId)
+      await finish()
+      assert.deepEqual(await queued(), [{ ...reply, status: 'sent', claimRunId: initial.id, sentRunId: sent.sentRunId }])
+      assert.equal((await read(sent.sentRunId)).continuesRunId, initial.id)
+      assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1', [initial.threadId])).rowCount, 2)
+    })
+
     await t.test('a queued reply takes custody exactly once while the previous lifecycle observes the provider', async () => {
       const { sendThreadMessage } = await import('../lib/thread-continue')
       const initial = await enqueue({ model: 'key-model-a' })
