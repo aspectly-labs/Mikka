@@ -15,7 +15,7 @@ import { createPrepaidE2B, e2bCanReplaceOperation, e2bCreationTimeout, settleE2B
 import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/secrets/e2b-resource'
 import { runListChanged } from '../live/lists'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
-import { botWorkspacePath, initializeBotWorkspace } from '@/lib/computer/bot-workspace'
+import { botWorkspacePath, initializeBotWorkspace, initializeStandaloneWorkspace } from '@/lib/computer/bot-workspace'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
@@ -547,6 +547,54 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
     if (busy.rowCount) throw new ComputerError(409,'Task runtime maintenance in progress')
     return null
   }
+  return transferMachine(client, actor, runId, run, previous)
+}
+
+type TransferMachine = ThreadSnapshotRow & {
+  runId: string; deviceId: string; repoId: string; state: string; snapshotId: string; snapshotTakenAt: Date | null
+}
+
+/** A standalone continuation names one exact execution and one exact VM.
+ * Null task ids are never a join key. A running worker must have acknowledged
+ * native exit before the next run can rotate its token and take custody. */
+async function adoptStandaloneMachine(client: PoolClient, actor: Actor, runId: string, botId: string, kind: CloudTemplateKind) {
+  const { sql } = await import('drizzle-orm')
+  const { drizzle } = await import('drizzle-orm/node-postgres')
+  const { agentRuns, coordinatorBots, threads } = await import('../db/schema')
+  const { jsonbSafeDouble } = await import('../primitives/jsonb-predicates')
+  const { rows: [previous] } = await drizzle(client).execute<TransferMachine>(sql`
+    SELECT m.* FROM ${agentRuns} n
+    JOIN ${threads} t ON t.id=n.thread_id AND t.workspace_id=n."workspaceId" AND t.owner_id=n."userId"
+    JOIN ${agentRuns} r ON r.id=n."continuesRunId" AND r.thread_id=t.id
+      AND r."userId"=n."userId" AND r."workspaceId"=n."workspaceId" AND r."agentId"=n."agentId"
+      AND r."deviceId"=n."deviceId" AND r."deviceRepoId"=n."deviceRepoId"
+    JOIN ${coordinatorBots} c ON c."ownerId"=r."userId" AND c."workspaceId"=r."workspaceId"
+    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
+      AND b."workspaceId"=r."workspaceId" AND b."botId"=c."botId"
+    JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
+      AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m."botId"=b."botId"
+    WHERE n.id=${runId} AND n."userId"=${actor.userId} AND n."workspaceId"=${actor.workspaceId}
+      AND c."botId"=${botId} AND n.status='queued' AND n."stopRequestedAt" IS NULL
+      AND n."issueId" IS NULL AND n."botId" IS NULL AND n."deletedAt" IS NULL
+      AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id IS NULL AND t.archived_at IS NULL
+      AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+      AND r.status IN ('succeeded','failed','stopped','cancelled') AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
+      AND m."issueId" IS NULL AND m."sandboxId" IS NOT NULL AND m."snapshotId"<>${hostedSnapshot}
+      AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())
+      AND COALESCE(${jsonbSafeDouble(sql`m.lifecycle`, 'reconcileUntil')},0)<=extract(epoch FROM clock_timestamp())*1000
+      AND (m.state='paused' OR (m.state='running' AND r.report->'safePoint'->>'session'='exited'
+        AND COALESCE(m.lifecycle->>'phase','') IN ('','created','resumed','active')))
+      AND NOT ${sql.raw(unconfirmedNativeExitSql)}
+      AND NOT EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s."runId"=r.id)
+    FOR UPDATE OF r,m FOR SHARE OF t,c,b`)
+  if (!previous || threadMachineTemplateKind(previous) !== kind) throw new RetainedTaskMachineUnavailable()
+  await client.query('UPDATE device_tokens SET "revokedAt"=now() WHERE "boundDeviceId"=$1 AND "userId"=$2 AND "revokedAt" IS NULL',
+    [previous.deviceId, actor.userId])
+  return transferMachine(client, actor, runId, { issueId: null, runtimeBotId: botId }, previous)
+}
+
+async function transferMachine(client: PoolClient, actor: Actor, runId: string,
+  run: { issueId: string | null; runtimeBotId: string }, previous: TransferMachine) {
   const { rows: [transfer] } = await client.query<{ transferredAt: string }>(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"sandboxId"=NULL,"lifecycleAt"=NULL,
     "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
     lifecycle=lifecycle||jsonb_build_object('phase','transferred','transferredAt',GREATEST(clock_timestamp(),"runningSince"))
@@ -1103,6 +1151,11 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       throw new TaskWorkspaceArchiveUnavailable()
     const freshTemplate = () => repositoryTask ? sizedTaskTemplate(run.runHarness, machineSize, runtimeEnv(), requireVerifiedHardware) : computerTemplate()
     let machine = (await client.query('SELECT * FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [runId])).rows[0]
+    const standalone = run.issueId === null && run.thread_id != null
+    if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
+      machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== null ||
+      (machine.deviceId && (machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)) ||
+      (!repositoryTask && run.repoPath !== `thread:${run.thread_id}`))) throw new ComputerError(409, 'Thread placement unavailable')
     if (machine?.snapshotId === hostedSnapshot || run.agentDefinition?.taskMachine) throw new ComputerError(409,'Task machine provider changed')
     // Stop check 1 shares the explicit Stop path's native-history and lease
     // fence. A never-started bootstrap can end; an adopted task's filesystem
@@ -1124,7 +1177,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (machine?.sandboxId && (machine.lifecycle?.requiresNativeExit === true || run.stopRequestedAt ||
       (run.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null))) && run.report?.safePoint?.session !== 'exited')
       throw new ComputerError(409, 'Task runtime is busy')
-    if (!refreshRuntime && !exactQuestionMachine && run.issueId && machine?.sandboxId && machine.deviceId &&
+    if (!refreshRuntime && !exactQuestionMachine && (run.issueId || standalone) && machine?.sandboxId && machine.deviceId &&
       machine.ownerId === actor.userId && machine.workspaceId === actor.workspaceId && machine.issueId === run.issueId &&
       (['paused','error'].includes(machine.state) || (machine.state === 'running' && run.status === 'queued'))) retainedSandboxId = machine.sandboxId
     if (exactQuestionMachine && run.stopRequestedAt) throw new ComputerError(409, 'Thread stopped')
@@ -1209,7 +1262,13 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       // Non-repository work starts from the official desktop template too.
       const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
       const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
-      const adopted = !newThread && !requiresPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind) : null
+      let adopted
+      if (standalone && run.continuesRunId) {
+        if (!kind || newThread) throw new RetainedTaskMachineUnavailable()
+        adopted = await adoptStandaloneMachine(client, actor, runId, run.runtimeBotId, kind)
+      } else if (!newThread && !requiresPortableSource && run.issueId && kind) {
+        adopted = await adoptTaskMachine(client, actor, runId, run, kind)
+      }
       if (adopted) { machine = adopted; retainedSandboxId = adopted.sandboxId }
       else {
         if (run.issueId) {
@@ -1435,7 +1494,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       [runId, leaseId, machine.operationId, sandbox.sandboxId, JSON.stringify(receipt)])
       if (!staged.rowCount) throw new ComputerError(409, 'Portable task workspace provisioning changed')
     }
-    if (!machine.sandboxId && !repositoryTask && threadMachineTemplateKind(machine) && run.repoPath === botWorkspacePath(run.runtimeBotId)) {
+    if (fresh && standalone && !repositoryTask) {
+      await initializeStandaloneWorkspace(sandbox, run.thread_id)
+    } else if (!machine.sandboxId && !repositoryTask && threadMachineTemplateKind(machine) && run.repoPath === botWorkspacePath(run.runtimeBotId)) {
       // A fresh official instance never inherits the parent Bot's files. Give
       // its registered private workspace a Git base before the daemon starts.
       await initializeBotWorkspace(sandbox, run.runtimeBotId)
@@ -1884,4 +1945,3 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
   }
   return { runId, state: action === 'pause' ? 'paused' : machine.state }
 }
-

@@ -802,6 +802,120 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(await snapshot(), before, 'a refused credential creates no run, binding, task machine or publication')
   })
 
+  await t.test('standalone cloud claim keeps the thread, gateway identity and private machine across turns', async t => {
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const { eq } = await import('drizzle-orm')
+    const { agentRuns } = await import('../lib/db/schema')
+    const { writeTransaction } = await import('../lib/operations/write-transaction')
+    const { withProjectResourceLease, saveEnvironment } = await import('../lib/project-resources/store')
+    const { createThread } = await import('../lib/threads/store')
+    const { queueStandaloneCloud } = await import('../lib/threads/queue-cloud')
+    const { claimCloudRun } = await import('../lib/computer/claim')
+    const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
+    resetModelCatalogForTests()
+    await modelCatalog(async () => Response.json({
+      data: [{ id: 'fixture/gateway-model', type: 'language', tags: ['tool-use'] }],
+    }))
+    t.after(resetModelCatalogForTests)
+    const userId = await seedUser(pool, 'standalone-cloud')
+    users.push(userId)
+    const { id: workspaceId } = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
+    workspaces.push(workspaceId)
+    const actor = { userId, workspaceId }
+    await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId])
+    const secret = `sk-ant-${randomBytes(16).toString('hex')}`
+    const key = await addKey(userId, 'anthropic', secret, ['key-model-a'])
+    const machines = await fakeThreadMachines(pool, desktopMachine)
+    const catalogue = templateModelsFixture(['key-model-a'], { hostedSizes: true })
+    t.after(() => {
+      catalogue.restore()
+      machines.restore()
+    })
+
+    // Supply the caller's existing thread and receipt in one transaction. Start
+    // through the real machine boundary without scheduling a lifecycle workflow.
+    type Run = typeof agentRuns.$inferSelect
+    const enqueue = (options: { model?: string; sourceRun?: Run; environmentId?: string; threadId?: string }) =>
+      withProjectResourceLease(userId, workspaceId, () => writeTransaction(pool, async client => {
+        const tx = drizzle(client)
+        const environmentId = options.environmentId ?? null
+        const threadId = options.threadId ?? options.sourceRun?.threadId ??
+          (await createThread(tx, { workspaceId, ownerId: userId, environmentId })).id
+        const { runId } = await queueStandaloneCloud(client, {
+          ...actor, threadId, environmentId, machine: { kind: 'cloud' }, sourceRun: options.sourceRun,
+          message: options.sourceRun ? 'Continue' : 'Inspect', model: options.model ? { id: options.model } : undefined,
+        })
+        const [run] = await tx.update(agentRuns).set({
+          dispatchKey: options.sourceRun ? `thread:${options.sourceRun.id}:${randomUUID()}` : `standalone:${randomUUID()}`,
+          dispatchFingerprint: createHash('sha256').update(runId).digest('hex'), continuesRunId: options.sourceRun?.id ?? null,
+        }).where(eq(agentRuns.id, runId)).returning()
+        return run
+      }))
+    const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
+    const take = async (run: Run, worker: { deviceId: string; token: string }) => {
+      const response = await claim(worker.deviceId, run.id, worker.token, true, true, 'https://mikka.test', true,
+        { 'x-mikka-standalone-thread': '1' })
+      assert.equal(response.status, 200)
+      const assignment = await response.json()
+      assert.equal(assignment.threadId, run.threadId)
+      assert.equal(assignment.issueId, null)
+      assert.equal(assignment.remoteUrl, undefined)
+      assert.equal(assignment.model, 'key-model-a')
+      const grant = await assertGatewayCredential(assignment, 'anthropic', secret)
+      assert.equal(grant?.ownerId, userId)
+      assert.equal(grant?.workspaceId, workspaceId)
+      assert.deepEqual(grant?.source, { kind: 'api_key', keyId: key.id })
+      const saved = await read(run.id)
+      assert.equal(saved.status, 'preparing')
+      assert.equal(saved.botId, null)
+      assert.equal(saved.issueId, null)
+      assert.equal(saved.threadId, run.threadId)
+      assert.equal(saved.agentDefinition?.executionIdentity?.workspaceId, workspaceId)
+      assert.ok(saved.agentDefinition?.executionIdentity?.resourceBindings.some(item => item.kind === 'device' && item.id === worker.deviceId))
+      return saved
+    }
+
+    await assert.rejects(enqueue({ model: 'missing-model' }), { code: 'threadModelUnavailable' })
+    assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [userId])).rowCount, 0)
+    const first = await enqueue({ model: 'key-model-a' })
+    assert.equal(first.origin, 'web')
+    assert.equal(first.kind, 'implement')
+    assert.equal(first.agentDefinition?.projectExecution?.repositoryKey, null)
+    const worker = await machines.start(actor, first.id)
+    assert.notEqual(first.deviceId, worker.deviceId)
+    const repo = (await pool.query('SELECT "repoPath" FROM device_repos WHERE "deviceId"=$1', [worker.deviceId])).rows[0]
+    assert.equal(repo.repoPath, `thread:${first.threadId}`)
+    for (const foreign of [{ ...actor, workspaceId: randomUUID() }, { ...actor, userId: randomUUID() }]) {
+      assert.equal(await claimCloudRun(pool, foreign, first.id, worker.deviceId, new Date(Date.now() + 60_000), null), null)
+    }
+    const claimed = await take(first, worker)
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL,
+      report='{"safePoint":{"session":"exited"}}' WHERE id=$1`, [first.id])
+    const sourceRun = await read(first.id)
+    const next = await enqueue({ sourceRun })
+    assert.equal(next.deviceId, worker.deviceId)
+    assert.equal(next.deviceRepoId, claimed.deviceRepoId)
+    assert.equal(next.agentId, claimed.agentId)
+    assert.deepEqual(next.agentDefinition?.modelDispatch, claimed.agentDefinition?.modelDispatch)
+    assert.deepEqual(next.agentDefinition?.executionIdentity, claimed.agentDefinition?.executionIdentity)
+    assert.deepEqual(next.agentDefinition?.projectExecution, claimed.agentDefinition?.projectExecution)
+    const resumed = await machines.start(actor, next.id)
+    assert.equal(resumed.deviceId, worker.deviceId)
+    assert.notEqual(resumed.token, worker.token)
+    await take(next, resumed)
+
+    const repositoryKey = normalizeRepository(`https://github.com/mikka-ci/cloud-${randomUUID()}.git`).key
+    const environment = await saveEnvironment(userId, { workspaceId, name: 'Cloud checkout',
+      configuration: { runtime: 'cloud', harness: 'claude_code', repositoryKeys: [repositoryKey] },
+      repositories: [{ key: repositoryKey, clone: 'start', primary: true, baseBranch: 'release' }] })
+    const checkout = await enqueue({ environmentId: environment.id })
+    assert.equal(checkout.agentDefinition?.projectExecution?.repositoryKey, repositoryKey)
+    assert.equal(checkout.baseBranch, 'release')
+    assert.equal(checkout.agentDefinition?.modelDispatch?.mode, 'preference')
+    await assert.rejects(enqueue({ sourceRun, threadId: checkout.threadId!, environmentId: environment.id }), { code: 'threadCannotContinue' })
+    assert.equal((await pool.query('SELECT id FROM issues WHERE "userId"=$1', [userId])).rowCount, 0)
+  })
+
   await t.test('cloud computer: queued with no subscription, the claim returns a gateway token', async () => {
     const p = await person('key-cloud')
     const secret = `sk-ant-${randomBytes(16).toString('hex')}`
