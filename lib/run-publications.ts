@@ -6,17 +6,18 @@ import { factoryPullRequestText } from './captures/publication-contract'
 import type { PoolClient } from 'pg'
 import { completionFailureDetails } from './run-failure-details'
 import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
+import { standaloneRunBound } from './tenant-data/thread-bindings'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
 import { issueListChanged, runListChanged } from './live/lists'
 import { and, asc, eq, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import { runStateForStop } from '@mikka/protocol/daemon'
-import { reachesReview, runReport, type RunReport, type RunCompleteRequest } from '@mikka/protocol/run'
+import { reachesReview, runReport, runSafePoint, type RunReport, type RunCompleteRequest } from '@mikka/protocol/run'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { remoteKey } from '@mikka/protocol/repository'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
-import { agentRuns, devices, issues, issueVersions, runPublications, runTokens, type RunStatus } from '@/lib/db/schema'
+import { agentRuns, devices, deviceTokens, issues, issueVersions, runPublications, runTokens, type RunStatus } from '@/lib/db/schema'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
 import { readIssueMetadata, withIssueMetadata, pullRequestSchema } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
@@ -32,7 +33,7 @@ import { publicationDefaults } from '@/lib/code-review/settings-storage'
 import { automaticMergeReadiness } from '@/lib/code-review/auto-merge'
 import { openRunPullRequest, PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/github/run-pull-request'
 import { matchesRepositoryAdmission } from './repository-admission'
-import { mayCompleteIssue, withRunWorkspace } from './run-completion'
+import { mayCompleteIssue, submittedStandalone, withRunWorkspace } from './run-completion'
 import type { QuotaPlan } from './run-quota'
 import { lockFactoryCompletionTasks, lockCompletionSkillScopes, prepareRunCompletionEffects, reconcileFactoryAfterCompletion, settleRunCompletionEffects, wakeThreadDelivery } from './run-completion-effects'
 import { launchProviderContinuation, pendingProviderFallback, providerCompletion, recoverProviderFailure } from './run-provider-fallback'
@@ -188,6 +189,30 @@ export async function persistRunCompletion(userId: string, runId: string, comple
   }
 }
 
+/** Called with the run locked, before any late outcome can be rewritten to cancelled. */
+async function acceptsPrelaunchStop(tx: Transaction, client: PoolClient, run: Run, completion: RunCompleteRequest,
+  claim: GoalDeviceClaim | undefined, cloud: boolean) {
+  const point = runSafePoint.safeParse(completion.report?.safePoint)
+  if (!point.success || point.data.session !== 'not_started' || completion.stopReason !== 'cancelled' ||
+    completion.report?.awaitingCi || run.status !== 'preparing' || !run.startedAt || !run.stopRequestedAt ||
+    run.sessionId !== null || run.questionContinuation || run.agentDefinition?.codexGoal ||
+    (point.data.workspace === 'absent' && run.worktreePath !== null) ||
+    !run.deviceId || !run.threadId || !run.workspaceId || run.issueId !== null || run.botId !== null ||
+    !claim || !run.deviceTokenId || claim.tokenId !== run.deviceTokenId ||
+    ((cloud || claim.scopeDeviceId) && claim.scopeDeviceId !== run.deviceId) ||
+    ((cloud || claim.scopeWorkspaceId) && claim.scopeWorkspaceId !== run.workspaceId) ||
+    !run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now()) return false
+  const unexpired = sql`${deviceTokens.expiresAt} > clock_timestamp()`
+  const [credential] = await tx.select({ id: deviceTokens.id }).from(deviceTokens)
+    .innerJoin(devices, and(eq(devices.id, run.deviceId), eq(devices.ownerId, run.userId),
+      eq(devices.enabled, true), isNull(devices.removedAt)))
+    .where(and(eq(deviceTokens.id, run.deviceTokenId), eq(deviceTokens.userId, run.userId), isNull(deviceTokens.revokedAt),
+      cloud ? and(unexpired, eq(deviceTokens.boundDeviceId, run.deviceId), eq(deviceTokens.boundWorkspaceId, run.workspaceId))
+        : and(or(isNull(deviceTokens.expiresAt), unexpired), isNull(deviceTokens.boundDeviceId), isNull(deviceTokens.boundWorkspaceId))))
+    .for('share')
+  return Boolean(credential) && await standaloneRunBound(client, run.userId, run.workspaceId, run.id, true) === run.threadId
+}
+
 async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
   deviceGoalClaim?: GoalDeviceClaim) {
   const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
@@ -226,6 +251,14 @@ async function completionTransaction(userId: string, runId: string, completion: 
     const [publication] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, runId), eq(runPublications.userId, userId))).for('update')
     let quotaCloud: { run: Run; plan: QuotaPlan; resetsAt: string | null } | undefined
     if (firstCompletion) {
+      const prelaunch = completion.report?.safePoint?.session === 'not_started'
+      if (prelaunch && !await acceptsPrelaunchStop(tx, client, run, completion, deviceGoalClaim, owned.deviceKind === 'cloud')) return null
+      // The stop committed under this same run lock. Keep the exit evidence,
+      // but do not turn a late result into success or a new quota attempt.
+      if (run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
+        (completion.stopReason === 'submitted' || completion.stopReason === 'turn_ended' || completion.stopReason === 'quota_exhausted') &&
+        await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
+        completion = { ...completion, stopReason: 'cancelled' }
       // A replacement fences the old lease and sends Stop in the same epoch.
       // The daemon can receive the heartbeat revocation first. Only an actual
       // owner-epoch receipt for this cancelled attempt explains that loss.
@@ -269,10 +302,15 @@ async function completionTransaction(userId: string, runId: string, completion: 
       const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure' && !run.agentDefinition?.codexGoal
         ? { ...report, modelFallback: pendingProviderFallback(run, report.providerFailure) } : report
       let status: RunStatus = paused ? 'paused' : runStateForStop(completion.stopReason)
+      // An ordinary chat reply completes a turn without a task hand-in.
+      // Keep the native reason so a replay never implies publication.
+      if (completion.stopReason === 'turn_ended' && !run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
+        await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
+        status = report?.verify.status === 'failed' ? 'failed' : 'succeeded'
       // A read-only run reports; it has nothing to publish, like a plan.
       if (completion.stopReason === 'submitted' && run.kind !== 'plan' && !run.agentDefinition?.readOnly) {
         if (report?.verify.status === 'failed') status = 'failed'
-        else if (report?.verify.status !== 'passed') {
+        else if (report?.verify.status !== 'passed' && !await submittedStandalone(client, run, report)) {
           // Match the host's claim purpose. A desktop delivery has no repository
           // build or publication; its independent checks still gate acceptance.
           if (!factoryBound || !await isCurrentFactoryDeliverable(client, userId, runId)) {
@@ -287,7 +325,10 @@ async function completionTransaction(userId: string, runId: string, completion: 
       ;[run] = await tx.update(agentRuns).set({ status, pauseReason: paused ? 'quota_exhausted' : null, resumeStatus: null, stopReason: completion.stopReason, report: persistedReport ?? null,
         failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(run.stopRequestedAt), sensitiveText: [run.prompt, run.agentDefinition?.instructions ?? ''] }),
         ...(quota ? { quotaResetsAt: resetsAt ? new Date(resetsAt) : null } : {}),
-        ...(paused ? { leaseExpiresAt: null, finishedAt: null } : { finishedAt: sql`clock_timestamp()` }), updatedAt: new Date() })
+        // A confirmed exit or drained pre-launch stop ends the execution lease. The machine keeps its
+        // independent worker lease until the host has finished reconciliation.
+        ...(paused || prelaunch || (!run.issueId && run.threadId && report?.safePoint?.session === 'exited') ? { leaseExpiresAt: null } : {}),
+        finishedAt: paused ? null : sql`clock_timestamp()`, updatedAt: new Date() })
         .where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
       if (!run) return null
       // The daemon's first terminal completion has a report even when PR publication is still pending.

@@ -89,6 +89,10 @@ test('POST /api/v1/threads input validation is strict and supports Idempotency-K
 
   // Header fallback + mismatch refusal
   const fromHeader = extractCreateThreadInput({ message: 'hello' }, reqId.toUpperCase())
+  assert.deepEqual(extractCreateThreadInput({ message: 'hello', botId: null, environmentId: null }, reqId),
+    { message: 'hello', botId: null, environmentId: null, requestId: reqId })
+  assert.throws(() => extractCreateThreadInput({ message: 'hello', botId: null }))
+  assert.throws(() => extractCreateThreadInput({ message: 'hello', botId: null, issueId: envId }, reqId))
   assert.equal(fromHeader.requestId, reqId)
   assert.throws(
     () => extractCreateThreadInput({ message: 'hello', requestId: reqId }, '55555555-5555-4555-8555-555555555555'),

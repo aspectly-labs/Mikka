@@ -3,7 +3,7 @@
 // decoding with the packages/protocol schemas.
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { CLIENT_VERSION_HEADER, RUN_CREDENTIALS_HEADER, SUBSCRIPTION_MODEL_CATALOGUE_HEADER, emptyRunReport } from "@mikka/protocol"
+import { CLIENT_VERSION_HEADER, RUN_CREDENTIALS_HEADER, RUN_LEASE_MS, SUBSCRIPTION_MODEL_CATALOGUE_HEADER, emptyRunReport } from "@mikka/protocol"
 import { defaultRunPolicy } from "@mikka/protocol/agent-policy"
 import { TEAM_SKILL_HEADER } from '@mikka/protocol/skill'
 import { RECOVERY_WORKTREE_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, CUSTOM_TASK_BRANCH_HEADER } from "@mikka/protocol/device"
@@ -22,6 +22,7 @@ import { HttpServerLink, SessionRejectedError } from "../src/server-link-http"
 import { Daemon } from "../src/main"
 import { readJson, writeJsonAtomic } from "../src/fs-util"
 import { createLogger } from "../src/log"
+import { Outbox } from "../src/outbox"
 import { DAEMON_VERSION } from "../src/paths"
 import { cleanupTempDirs, tempDir } from "./helpers"
 
@@ -92,6 +93,19 @@ const assignment = (runId: string) => ({
 })
 
 describe("HttpServerLink", () => {
+  it('negotiates standalone claims and rejects an assignment for a different device', async () => {
+    const threadId = crypto.randomUUID()
+    const modelCredential = { kind: 'provider', protocol: 'openai', baseUrl: 'https://fixture.invalid/api/model-gateway/openai/v1',
+      key: 'mkg_' + 'g'.repeat(43) }
+    const link = new HttpServerLink('https://fixture.invalid', (async (_url, init) => {
+      expect(new Headers(init?.headers).get('x-mikka-standalone-thread')).toBe('1')
+      expect(new Headers(init?.headers).get('x-mikka-standalone-prelaunch')).toBe('1')
+      return json({ ...assignment('run-1'), issueId: null, threadId, baseBranch: undefined,
+        harness: 'codex', model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
+    }) as typeof fetch)
+    await expect(link.claimRun('dev-1', 'run-1')).resolves.toMatchObject({ issueId: null, threadId, model: 'fixture-model', modelCredential, acceptsPrelaunchCancellation: true })
+    await expect(link.claimRun('dev-2', 'run-1')).rejects.toThrow(/standalone thread/)
+  })
   it.each(['begin', 'resume', 'send', 'complete'] as const)('cancels the capture %s transport with the final flush deadline', async stage => {
     let entered!: () => void, release!: (response: Response) => void
     const started = new Promise<void>(resolve => { entered = resolve })
@@ -370,6 +384,37 @@ describe("HttpServerLink", () => {
       const { fetch } = scripted(() => json(body, 409))
       const error = await new HttpServerLink("http://server.test", fetch).claimRun("d", "r").catch((e: unknown) => e)
       expect(error).toBeInstanceOf(kind)
+    }
+  })
+
+  it("replays the same prelaunch receipt if an older replica rejected it during rollout", async () => {
+    let upgraded = false
+    const { fetch, calls } = scripted(() => upgraded
+      ? new Response(null, { status: 204 })
+      : json({ error: "Invalid completion." }, 400))
+    const link = new HttpServerLink("http://server.test", fetch)
+    const outbox = new Outbox(tempDir(), link, createLogger())
+    const cancelled = (observedAt: string) => ({
+      stopReason: "cancelled",
+      report: { ...emptyRunReport(), safePoint: {
+        session: "not_started", workspace: "absent", checkpoint: "unavailable", observedAt,
+      } },
+    } as const)
+    try {
+      await expect(link.completeRun("expired", cancelled(new Date(Date.now() - RUN_LEASE_MS).toISOString())))
+        .rejects.toMatchObject({ code: 400 })
+      await expect(link.completeRun("other", { stopReason: "cancelled", report: emptyRunReport() }))
+        .rejects.toMatchObject({ code: 400 })
+      const completion = cancelled(new Date().toISOString())
+      outbox.push("run-1", { kind: "complete", completion })
+      await outbox.flushAll()
+      expect(outbox.pending()).toBe(1)
+      upgraded = true
+      await outbox.flushAll()
+      expect(outbox.pending()).toBe(0)
+      expect(calls.at(-1)?.body).toEqual(completion)
+    } finally {
+      await outbox.close()
     }
   })
 

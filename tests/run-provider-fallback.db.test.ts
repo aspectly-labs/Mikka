@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, MIN_DAEMON_VERSION } from '@mikka/protocol/device'
+import { runAssignmentSchema, STANDALONE_THREAD_HEADER, MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, MIN_DAEMON_VERSION } from '@mikka/protocol/device'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import type { ProviderFailure } from '@mikka/protocol/provider-failure'
 import { normalizeRepository } from '@mikka/protocol/repository'
@@ -67,7 +67,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       await pool.query('DELETE FROM byos_native_runs n USING agent_runs r WHERE r.id=n."runId" AND r."userId" = ANY($1)', [users])
       await pool.query('DELETE FROM run_publications WHERE "userId" = ANY($1)', [users])
       await pool.query('DELETE FROM run_tokens t USING agent_runs r WHERE r.id=t."runId" AND r."userId" = ANY($1)', [users])
-      await pool.query('UPDATE agent_runs SET "retryOf"=NULL WHERE "userId" = ANY($1)', [users])
+      await pool.query('DELETE FROM run_messages WHERE "userId" = ANY($1)', [users])
+      await pool.query('UPDATE agent_runs SET "retryOf"=NULL,"continuesRunId"=NULL WHERE "userId" = ANY($1)', [users])
       await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
       await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
       await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
@@ -162,15 +163,16 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   const end = (p: Person, runId: string, failure: ProviderFailure) => persistRunCompletion(p.id, runId, {
     stopReason: 'provider_failure', report: { ...emptyRunReport('The model provider could not serve the request.'), providerFailure: failure },
   })
-  const claim = async (p: Person, runId: string, options: { snapshot?: boolean } = {}) => {
+  const claim = async (p: Person, runId: string, options: { snapshot?: boolean; standalone?: boolean } = {}) => {
     const response = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${p.deviceId}/runs/${runId}/claim`, {
       method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, authorization: `Bearer ${p.token}`,
         [REPO_ORIGIN_HEADER]: '1', [MODEL_CREDENTIAL_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RECOVERY_WORKTREE_HEADER]: '1',
+        ...(options.standalone ? { [STANDALONE_THREAD_HEADER]: '1' } : {}),
         ...(options.snapshot ? { [POLICY_SNAPSHOT_HEADER]: POLICY_SNAPSHOT_VERSION } : {}) },
     }), { params: Promise.resolve({ deviceId: p.deviceId, runId }) })
     const body = await response.text()
     assert.equal(response.status, 200, body)
-    return JSON.parse(body)
+    return options.standalone ? runAssignmentSchema.parse(JSON.parse(body)) : JSON.parse(body)
   }
   const balance: ProviderFailure = { kind: 'balance', retryable: false, status: 402, code: 'payment_required' }
   const twoModels = async (label: string, sameHarness = false) => {
@@ -182,6 +184,81 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const entries = [entry('claude_code', 'fixture-claude-a', first.id), entry(sameHarness ? 'claude_code' : 'codex', 'fixture-model-b', second.id)]
     await preferences(p, entries)
     return { p, first, second, entries }
+  }
+
+  for (const harness of ['codex', 'claude_code'] as const) {
+    await t.test(`standalone ${harness} claims, submits and resumes an isolated workspace without a publication`, async () => {
+      const { p, entries } = await twoModels('standalone-device')
+      const { startStandaloneThread } = await import('../lib/threads/standalone')
+      const { sendThreadMessage } = await import('../lib/thread-continue')
+      const { requestRunStop } = await import('../lib/agent-runs')
+      const { threadId } = await startStandaloneThread({ id: p.id }, p.workspaceId, {
+        expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
+        message: 'Inspect this workspace', machine: { kind: 'device', deviceId: p.deviceId, agentId: p.agents[harness] },
+        model: { id: entries.find(item => item.harness === harness)!.model },
+      })
+      const { rows: [root] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2', [threadId, p.id])
+      const first = await claim(p, root.id, { standalone: true })
+      assert.equal(first.harness, harness)
+      assert.equal(first.threadId, threadId)
+      assert.equal(first.issueId, null)
+      assert.equal(first.pushBranch, undefined)
+      assert.equal(first.remoteUrl, undefined)
+      const sessionId = randomUUID()
+      const { PATCH } = await import('../app/v1/runs/[runId]/route')
+      const started = await PATCH(new Request(`https://mikka.test/v1/runs/${root.id}`, {
+        method: 'PATCH', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION,
+          authorization: `Bearer ${p.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ state: 'running', sessionId }),
+      }), { params: Promise.resolve({ runId: root.id }) })
+      assert.equal(started.ok, true)
+      const requestId = randomUUID()
+      const addNote = () => sendThreadMessage(p.id, root.id, 'Also check the output', 'user', requestId)
+      assert.deepEqual(await addNote(), { runId: root.id, continued: false })
+      assert.deepEqual(await addNote(), { runId: root.id, continued: false })
+      assert.equal((await pool.query('SELECT id FROM run_messages WHERE "runId"=$1 AND text=$2',
+        [root.id, 'Also check the output'])).rowCount, 1)
+      if (harness === 'codex') {
+        await pool.query(`UPDATE devices SET harnesses=jsonb_set(harnesses,'{1,activeTurnSteer}','true') WHERE id=$1`, [p.deviceId])
+        const steer = await sendThreadMessage(p.id, root.id, 'Use the existing output', 'user', randomUUID(), 'steer')
+        assert.deepEqual(steer, { runId: root.id, continued: false })
+      }
+      const completed = await persistRunCompletion(p.id, root.id, {
+        stopReason: 'submitted', report: { ...emptyRunReport('Inspected'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+      }, p.deviceId)
+      assert.equal(completed?.publicationPending, false)
+      assert.equal((await row(root.id)).status, 'succeeded')
+      assert.equal((await row(root.id)).leaseExpiresAt, null)
+      const message = 'Continue\n\n## More work in this thread\n\nQuoted text\n\n---\n\nKeep this too'
+      const second = await sendThreadMessage(p.id, root.id, message, 'user', randomUUID())
+      const resumed = await claim(p, second.runId, { standalone: true })
+      assert.equal(resumed.threadId, threadId)
+      assert.equal(resumed.repoId, first.repoId)
+      assert.equal(resumed.harness, harness)
+      assert.equal(resumed.continuesRunId, root.id)
+      assert.equal(resumed.resumeSessionId, sessionId)
+      assert.equal(resumed.followUp, message)
+      const { reclaimLostRuns } = await import('../lib/run-leases')
+      await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [second.runId])
+      await Promise.all([reclaimLostRuns(p.id), reclaimLostRuns(p.id)])
+      const retries = await children(second.runId)
+      assert.equal(retries.length, 1)
+      const retry = retries[0]
+      assert.equal(retry.thread_id, threadId)
+      assert.equal(retry.deviceId, p.deviceId)
+      assert.equal(retry.issueId, null)
+      assert.equal(retry.botId, null)
+      const recovered = await claim(p, retry.id, { standalone: true })
+      assert.equal(recovered.continuesRunId, second.runId)
+      assert.equal(recovered.repoId, first.repoId)
+      assert.equal(recovered.requireWorktreeContinuation, true)
+      assert.deepEqual((await requestRunStop(p.id, root.id)).stoppedRunIds, [retry.id])
+      await persistRunCompletion(p.id, retry.id, { stopReason: 'cancelled' }, p.deviceId)
+      assert.equal((await row(retry.id)).status, 'cancelled')
+      assert.equal((await pool.query('SELECT 1 FROM run_publications WHERE "userId"=$1', [p.id])).rowCount, 0)
+      assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [p.workspaceId])).rowCount, 0)
+    })
   }
 
   await t.test('a real Factory review keeps its candidate checkout SHA and frozen Project Environment across provider fallback', async () => {

@@ -72,6 +72,7 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
     const { reportOrphanSandboxes } = await import('@/lib/cloud-computer/orphan-sandboxes')
     await reportOrphanSandboxes(pool)
   })(), failures)
+  if (runs('standaloneReplies')) await swept('standaloneReplies', (await import('./thread-delivery-queue')).recoverStandaloneReplies(pool), failures)
   if (runs('threadEvents') && eveEventSubscriptionsEnabled()) {
     await swept('threadEvents', (await import('./thread-delivery-queue')).recoverGitHubThreadEvents(pool), failures)
   }

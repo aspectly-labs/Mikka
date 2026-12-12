@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
-import { AVAILABLE_COMMAND_SOURCES } from '@mikka/protocol/slash-commands'
+import { AVAILABLE_COMMAND_SOURCES, systemEventDataSchema } from '@mikka/protocol/slash-commands'
+import { runFailureSchema } from '@mikka/protocol/run-failure'
+import { THREAD_HISTORY_PAGE_SIZE, threadHistoryPosition } from '@/lib/thread-history'
+import { THREAD_PULL_PAGE_SIZE } from '@/lib/thread-pull-limits'
 import { BOT_DEFAULT_AGENTS, BOT_INSTRUCTIONS_MAX, botRunsOnSchema } from '@/lib/bot-settings'
 import { CONTEXT_SEGMENT_KEYS, PROMPT_BUDGET_TOKENS } from '@/lib/context-usage'
 import { MODEL_ROUTING_EFFORTS } from '@/lib/model-routing'
@@ -11,7 +14,7 @@ import { MACHINE_SIZES, machineHourlyUsd, machineSkuGeometry, type MachineSize }
 import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 import { cloudTemplateKindSchema } from '@/lib/cloud-template-models'
 import { TOOLKIT_SLUG } from '@/lib/composio-accounts'
-import { archiveIdleDays } from '@/lib/conversation-directory-input'
+import { archiveIdleDays, directoryPullSchema } from '@/lib/conversation-directory-input'
 import { SEND_KEYS } from '@/lib/send-key'
 import { THREAD_TITLE_TRIGGERS, type ThreadTitleTriggers } from '@/lib/thread-title'
 import { API_SCOPES, PAT_NAME_MAX } from '@/lib/tokens/format'
@@ -211,6 +214,136 @@ const threadContextUsageOutput = threadContextUsageBase.refine(validContextUsage
 const threadContextStatsOutput = object({
   usage: threadContextUsageOutput,
 })
+
+const conversationKind = z.enum(['run', 'chat'])
+const conversationOutput = object({
+  id: uuid, kind: conversationKind, threadId: uuid.optional(), issueId: uuid.nullable(), botId: uuid.nullish(),
+  title: z.string(), identifier: z.string().nullable(), taskTitle: z.string().nullable(),
+  linkedTasks: z.array(object({ id: uuid, identifier: z.string().nullable(), title: z.string() })).optional(),
+  pulls: z.array(directoryPullSchema.strict()), state: z.enum(['working', 'waiting', 'idle', 'failed']),
+  at: isoDateTime, pinned: z.boolean(), unread: z.boolean().optional(), folder: z.string().nullish(),
+  tags: z.array(z.string()).optional(),
+})
+const conversationPage = object({
+  items: z.array(conversationOutput).max(100),
+  cursor: object({ pinned: z.boolean(), at: isoDateTime, id: uuid, kind: conversationKind.optional() }).nullable(),
+})
+const referenceOutput = object({
+  kind: z.enum(['thread', 'task', 'pr', 'device', 'bot', 'plugin', 'subagent']),
+  id: z.string().min(1), title: z.string(), detail: z.string().optional(), conversationKind: z.literal('chat').optional(),
+})
+const pullIdentity = object({ repo: z.string().min(1), number: count.positive() })
+const pullOutput = pullIdentity.extend({
+  runId: uuid, issueId: uuid, url: z.string().min(1), title: z.string().nullable(),
+  state: z.enum(['open', 'draft', 'merged', 'closed']), headSha: z.string().nullable(),
+  autoMerge: z.boolean(), mergeIntentState: z.enum(['armed', 'cancelled', 'merged', 'failed']).nullable(),
+})
+const pullOutcome = pullIdentity.extend({
+  outcome: z.enum(['armed', 'refused', 'merged', 'failed']), code: z.string().nullable(),
+})
+const pullIntentOutput = object({
+  state: z.enum(['armed', 'cancelled']).nullable(), outcome: pullOutcome.nullable(),
+}).nullable()
+
+const systemEvent = z.union(systemEventDataSchema.options.map(option => option.strict()))
+const messageOutput = object({
+  id: uuid, sourceRunId: uuid.nullish(), editable: z.boolean().optional(), submissionId: uuid.optional(),
+  text: z.string(), author: z.string(), image: z.string().nullable(), mine: z.boolean(), at: z.date(),
+  answer: object({ id: uuid, question: z.string() }).optional(), systemEvent: systemEvent.optional(),
+})
+// Agent chunk payloads are provider-defined JSON. The envelope belongs to Mikka.
+const chunkOutput = object({ at: z.date(), chunk: z.record(z.string(), z.json()) })
+const pageBoundary = { chain: z.string(), before: threadHistoryPosition.nullable() }
+const withinPage = (page: { chunks: unknown[]; messages: unknown[] }) =>
+  page.chunks.length + page.messages.length <= THREAD_HISTORY_PAGE_SIZE
+const olderThreadOutput = object({
+  ...pageBoundary, chunks: z.array(chunkOutput).max(THREAD_HISTORY_PAGE_SIZE),
+  messages: z.array(messageOutput).max(THREAD_HISTORY_PAGE_SIZE),
+}).refine(withinPage)
+
+const turnStatus = object({
+  status: z.string(), stopping: z.boolean(), outcome: z.string().nullish(),
+  pauseReason: z.enum(['human_control', 'quota_exhausted']).nullish(),
+})
+const turnOutput = turnStatus.extend({ createdAt: z.date(), finishedAt: z.date().nullable() })
+const compactFailure = object(runFailureSchema.shape).omit({ causes: true, providerMessage: true })
+const attemptOutput = turnOutput.extend({
+  runId: uuid, attempt: count.positive(), failureDetails: compactFailure.nullish(),
+  stage: z.enum(['review', 'clarify', 'spec', 'execute', 'verify', 'approval', 'publish', 'monitor']).nullish(),
+})
+const executionDetail = object({
+  name: z.string(), agentName: z.string(), harness: z.string(), agentId: uuid.optional(),
+  observedModel: z.string().nullish(), summary: z.string().nullable(), summarySource: z.enum(['error', 'report']).nullish(),
+  bot: object({ color: z.string(), shape: z.string() }).nullish(), botId: uuid.nullish(),
+  profile: object({
+    id: z.string(), name: z.string(), icon: z.enum(['check', 'square', 'chevrons', 'lens', 'lines', 'stairs', 'diamond', 'arrow']),
+    color: z.enum(['blue', 'teal', 'emerald', 'violet', 'pink']),
+  }).nullish(),
+})
+const quotaTurn = object({ runId: uuid, subscription: z.enum(['codex', 'claude']), plan: z.string().nullable() })
+const quotaOutput = object({
+  switched: z.array(quotaTurn.extend({ key: object({ provider: z.string(), name: z.string().nullable(), model: z.string() }) })),
+  paused: quotaTurn.extend({ resetsAt: z.string().nullable(), keyReady: z.boolean() }).nullable(),
+})
+const modelSource = object({
+  harness: z.enum(['codex', 'claude_code']), model: z.string(), source: z.enum(['subscription', 'api_key', 'credits']),
+})
+const fallbackBase = object({
+  runId: uuid, from: modelSource, failure: z.enum(['model', 'unavailable', 'balance', 'auth']),
+  reasons: z.array(object({ choice: modelSource, reason: z.string() })).optional(),
+  card: object({
+    title: z.string(), description: z.string(),
+    options: z.array(object({ value: z.string(), label: z.string(), action: z.enum(['modelSettings', 'e2bKey', 'connectServer']) })),
+  }).optional(),
+})
+const fallbackOutput = z.union([
+  fallbackBase.extend({ state: z.literal('switched'), to: modelSource, continuationRunId: uuid }),
+  fallbackBase.extend({ state: z.enum(['blocked', 'picked']) }),
+])
+const issueThreadOutput = turnOutput.extend({
+  id: uuid, threadId: uuid.optional(), kind: z.string().optional(), startedAt: z.date().nullish(),
+  threadRelation: z.enum(['fork', 'side', 'subagent']).nullish(), tags: z.array(z.string()).optional(), folder: z.string().nullish(),
+  ownedByCurrentUser: z.boolean(), ownerName: z.string().nullable(), detail: executionDetail.nullable(),
+  rootRunId: uuid, latestRunId: uuid, attempts: z.array(attemptOutput),
+  question: z.enum(['waiting', 'resuming']).nullable(), questionWake: object({ generation: uuid, error: z.string() }).nullish(),
+  continuation: turnStatus.extend({ id: uuid }).nullable(), failureDetails: runFailureSchema.nullable(),
+  prompt: z.string(), hasInstructions: z.literal(true).optional(), stopRequestedAt: z.date().nullable(),
+  replyAvailable: z.boolean(), retryAvailable: z.boolean(), feedbackEligible: z.boolean(), error: z.string().nullable(),
+  quota: quotaOutput.nullable(), modelFallback: z.array(fallbackOutput).nullish(), modelFallbackPending: z.boolean().optional(),
+})
+const threadDetailOutput = object({
+  thread: issueThreadOutput,
+  readReceipts: z.array(object({ id: uuid, through: isoDateTime.nullable(), revision: count, unread: z.boolean() })).optional(),
+  delivery: object({
+    modes: z.array(z.enum(['queue', 'steer', 'interrupt'])).max(3),
+    queued: z.array(object({
+      id: uuid, text: z.string(), status: z.enum(['failed', 'cancelled', 'queued', 'delivering', 'sent']),
+      failureCode: z.string().nullable(), requestId: uuid, canSendNow: z.boolean().optional(),
+    })),
+  }).optional(),
+  live: object({
+    viewerId: actorId.optional(), runs: z.array(object({ id: uuid, workspaceId: uuid.nullable() })),
+    issueWorkspaceId: uuid.nullable(), questionDeadline: object({ at: z.string(), afterMs: count }).nullable(),
+    revisions: z.record(z.string(), count).optional(),
+  }).optional(),
+  historyPage: object({ ...pageBoundary, count, latest: threadHistoryPosition.nullable(), append: z.boolean() }).optional(),
+  messageUpdates: z.array(messageOutput).max(32).optional(), chunks: z.array(chunkOutput), messages: z.array(messageOutput),
+  chunkCursor: object({ chain: z.string(), runId: uuid.nullable(), seq: z.number().int(), runs: count, count }).nullable(),
+  chunksAppend: z.boolean(), promptOmitted: z.literal(true).optional(),
+  context: threadContextUsageOutput.optional(), composerModel: contextComposerModelOutput.optional(),
+  plan: z.array(object({ id: z.string(), text: z.string(), status: z.enum(['pending', 'completed', 'in_progress']) })).nullish(),
+  goal: object({
+    id: uuid, objective: z.string(), tokenBudget: count.nullable(), runId: uuid,
+    status: z.enum(['complete', 'paused', 'stopped', 'blocked', 'active', 'usageLimited', 'budgetLimited', 'starting', 'pausing']),
+    usage: object({ tokensUsed: count, timeUsedSeconds: z.number().nonnegative() }).nullable(),
+  }).optional(),
+  goalActions: object({ start: z.boolean(), resume: z.boolean(), claude: z.literal(true).optional() }).optional(),
+  runtimeCommands: object({
+    harness: z.enum(['codex', 'claude_code', 'mock', 'eve']), commands: z.array(availableCommandOutput).max(500),
+    terminalSlashCommands: z.array(z.string().max(160)).max(200).optional(),
+  }).nullish(),
+  planAvailable: z.boolean().optional(), codexPlanEnabled: z.boolean().optional(),
+}).refine(page => !page.historyPage || withinPage(page))
 
 const threadDiffLine = z.union([
   object({ kind: z.literal('context'), old: count, new: count, text: z.string() }),
@@ -934,8 +1067,18 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'list-views.listPullPins': z.array(z.string().min(1).max(500)).max(200),
   'task-runs.readThreadCost': readThreadCostOutput,
   'team-relations.getIssueTeam': uuid.nullable(),
+  'agents.replyToThread': sendIssueThreadReplyOutput,
   'agents.sendIssueThreadReply': sendIssueThreadReplyOutput,
+  'agents.startThread': object({ threadId: uuid, duplicate: z.boolean() }),
+  'agents.getIssueThread': threadDetailOutput,
+  'agents.getOlderIssueThread': olderThreadOutput,
+  'agents.listThreadPulls': z.array(pullOutput).max(THREAD_PULL_PAGE_SIZE).nullable(),
+  'agents.setThreadPullMergeWhenReady': pullIntentOutput,
+  'agents.syncThreadPullMerges': z.array(pullOutcome).max(THREAD_PULL_PAGE_SIZE).nullable(),
+  'task-runs.findThreadReferences': z.array(referenceOutput).max(56),
+  'task-runs.listConversations': conversationPage,
   'agents.stopRun': object({ stoppedRunIds: z.array(uuid).max(500) }),
+  'agents.stopThread': object({ stoppedRunIds: z.array(uuid).length(1) }),
   'agents.compactThread': compactThreadOutput,
   'agents.getIssueThreadContext': threadContextUsageOutput,
   'agents.getThreadContextStats': threadContextStatsOutput,

@@ -565,7 +565,7 @@ export async function rollbackProjectSetup(reader: Reader, raw: z.input<typeof r
 
 /** `environmentId`: an Environment the run's request chose (or an existing Thread's immutable Environment; `null` pins no Environment), used instead of the task's 「环境」. */
 export type ProjectExecutionInput = {
-  userId: string; workspaceId: string; issueId: string; repositoryKey: string | null
+  userId: string; workspaceId: string; issueId: string | null; repositoryKey: string | null
   baseBranch: string | null; runtime: 'local' | 'cloud'; harness: string
   environmentId?: string | null; preserveChosen?: boolean; botId?: string | null
   /** baseBranch comes from the existing execution, not a new repository selection. */

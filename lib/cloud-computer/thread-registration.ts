@@ -51,6 +51,14 @@ export async function finishThreadRegistration(client: Pick<PoolClient, 'query'>
       return { rowCount: 0, rows: [] }
     }
     const result = await client.query(maintenance ? maintenanceFinish : FINISH_THREAD_REGISTRATION, [runId, leaseId, deviceId, tokenSha256, startedAt, ...maintenanceValues])
+    if (result.rowCount) await client.query(`UPDATE thread_machines SET lifecycle=lifecycle-'startFailures' WHERE "runId"=$1`, [runId])
+    // Invalidate a provider observation begun under the bootstrap lease
+    // before releasing the machine lock. Its keepAlive must see a stale ID.
+    const observation = result.rows[0]?.lifecycle?.reconcileId
+    if (observation) {
+      await client.query(`UPDATE thread_machines SET lifecycle=lifecycle-'reconcileId'-'reconcileUntil'
+        WHERE "runId"=$1 AND lifecycle->>'reconcileId'=$2`, [runId, observation])
+    }
     await client.query('COMMIT')
     return result
   } catch (error) {

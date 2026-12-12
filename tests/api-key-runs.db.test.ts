@@ -11,7 +11,8 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
+import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
+import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { apiKeyHarnesses } from '../lib/model-api-key-providers'
 import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
@@ -39,7 +40,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse, after: () => {} } })
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
-  const { pool: appPool } = await import('../lib/db')
+  const { pool: appPool, db } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const keys = await import('../lib/model-api-keys')
   const { queueRun } = await import('../lib/agent-runs')
@@ -126,7 +127,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   }
   const recorded = async (runId: string) => (await pool.query('SELECT "keyId" FROM model_api_key_runs WHERE "runId"=$1', [runId])).rows[0]?.keyId ?? null
   /** A connected Claude subscription bound to the person's Claude Code Agent. */
-  const subscribe = async (p: Awaited<ReturnType<typeof person>>) => {
+  const subscribe = async (p: { id: string; workspaceId: string; agents: { claude_code: string } }) => {
     const connection = randomUUID()
     await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES ($1,$2,$3,'claude','connected',1,$5,$4,'synthetic-subject')`, [connection, p.id, p.workspaceId, 'a'.repeat(64), `synthetic-${connection}`])
     const binding = randomUUID()
@@ -800,6 +801,737 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       botId: p.botId, issueId: p.issueId, agentId, deviceRepoId: repoId, title: 'Keep selected key', body: '', model: 'key-model-a', apiKeyId: selected.id, readOnly: true,
     }), { status: 409 })
     assert.deepEqual(await snapshot(), before, 'a refused credential creates no run, binding, task machine or publication')
+  })
+
+  await t.test('standalone cloud claim keeps the thread, gateway identity and private machine across turns', async t => {
+    const workflow = await import('workflow/api')
+    const scheduler = mock.module('workflow/api', { namedExports: {
+      ...workflow, start: async () => ({ runId: 'synthetic-thread-lifecycle' }),
+    } })
+    t.after(() => scheduler.restore())
+    const { canReuseStandaloneMachine, acknowledgeQueuedThreadStop, recordCancelledSandbox } = await import('../lib/cloud-computer/thread-machines')
+    const { stopOwnedRun } = await import('../lib/run-control')
+    const { failUnclaimedCloudStart, reclaimLostRuns } = await import('../lib/run-leases')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { PATCH } = await import('../app/v1/runs/[runId]/route')
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const { eq } = await import('drizzle-orm')
+    const { agentRuns } = await import('../lib/db/schema')
+    const { writeTransaction } = await import('../lib/operations/write-transaction')
+    const { withProjectResourceLease, saveEnvironment } = await import('../lib/project-resources/store')
+    const { createThread } = await import('../lib/threads/store')
+    const { queueStandaloneCloud } = await import('../lib/threads/queue-cloud')
+    const { claimCloudRun } = await import('../lib/computer/claim')
+    const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
+    resetModelCatalogForTests()
+    await modelCatalog(async () => Response.json({
+      data: [{ id: 'fixture/gateway-model', type: 'language', tags: ['tool-use'] }],
+    }))
+    t.after(resetModelCatalogForTests)
+    const userId = await seedUser(pool, 'standalone-cloud')
+    users.push(userId)
+    const { id: workspaceId } = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
+    workspaces.push(workspaceId)
+    const actor = { userId, workspaceId }
+    await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId])
+    const secret = `sk-ant-${randomBytes(16).toString('hex')}`
+    const key = await addKey(userId, 'anthropic', secret, ['key-model-a'])
+    const machines = await fakeThreadMachines(pool, desktopMachine)
+    const catalogue = templateModelsFixture(['key-model-a'], { hostedSizes: true })
+    t.after(() => {
+      catalogue.restore()
+      machines.restore()
+    })
+
+    // Supply the caller's existing thread and receipt in one transaction. Start
+    // through the real machine boundary without scheduling a lifecycle workflow.
+    type Run = typeof agentRuns.$inferSelect
+    const enqueue = (options: { model?: string; sourceRun?: Run; environmentId?: string; threadId?: string }) =>
+      withProjectResourceLease(userId, workspaceId, () => writeTransaction(pool, async client => {
+        const tx = drizzle(client)
+        const environmentId = options.environmentId ?? null
+        const threadId = options.threadId ?? options.sourceRun?.threadId ??
+          (await createThread(tx, { workspaceId, ownerId: userId, environmentId })).id
+        const { runId } = await queueStandaloneCloud(client, {
+          ...actor, threadId, environmentId, machine: { kind: 'cloud' }, sourceRun: options.sourceRun,
+          message: options.sourceRun ? 'Continue' : 'Inspect', model: options.model ? { id: options.model } : undefined,
+        })
+        const [run] = await tx.update(agentRuns).set({
+          dispatchKey: options.sourceRun ? `thread:${options.sourceRun.id}:${randomUUID()}` : `standalone:${randomUUID()}`,
+          dispatchFingerprint: createHash('sha256').update(runId).digest('hex'), continuesRunId: options.sourceRun?.id ?? null,
+        }).where(eq(agentRuns.id, runId)).returning()
+        return run
+      }))
+    const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
+    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string,
+      sourceId: string | null = run.retryOf ?? run.continuesRunId, prelaunch = false) => {
+      const response = await claim(worker.deviceId, run.id, worker.token, true, true, 'https://mikka.test', true,
+        { [STANDALONE_THREAD_HEADER]: '1', [RECOVERY_WORKTREE_HEADER]: '1',
+          ...(prelaunch ? { [STANDALONE_PRELAUNCH_HEADER]: '1' } : {}) })
+      assert.equal(response.status, 200)
+      const assignment = runAssignmentSchema.parse(await response.json())
+      assert.equal(assignment.acceptsPrelaunchCancellation, prelaunch || undefined)
+      assert.equal(assignment.threadId, run.threadId)
+      assert.equal(assignment.issueId, null)
+      assert.equal(assignment.computer, undefined)
+      assert.equal(assignment.localComputer, undefined)
+      assert.equal(assignment.repo, undefined)
+      assert.equal(assignment.github, undefined)
+      assert.equal(assignment.expectedRepoRemote, undefined)
+      assert.equal(assignment.baseBranch, undefined)
+      assert.equal(assignment.remoteUrl, undefined)
+      assert.equal(assignment.continuesRunId, sourceId ?? undefined)
+      assert.equal(assignment.resumeSessionId, resumeSessionId)
+      if (run.retryOf) assert.equal(assignment.requireWorktreeContinuation, true)
+      assert.equal(assignment.model, 'key-model-a')
+      const grant = await assertGatewayCredential(assignment, 'anthropic', secret)
+      assert.equal(grant?.ownerId, userId)
+      assert.equal(grant?.workspaceId, workspaceId)
+      assert.deepEqual(grant?.source, { kind: 'api_key', keyId: key.id })
+      const saved = await read(run.id)
+      assert.equal(saved.status, 'preparing')
+      assert.equal(saved.botId, null)
+      assert.equal(saved.issueId, null)
+      assert.equal(saved.threadId, run.threadId)
+      assert.equal(saved.agentDefinition?.executionIdentity?.workspaceId, workspaceId)
+      assert.ok(saved.agentDefinition?.executionIdentity?.resourceBindings.some(item => item.kind === 'device' && item.id === worker.deviceId))
+      return saved
+    }
+
+    await assert.rejects(enqueue({ model: 'missing-model' }), { code: 'threadModelUnavailable' })
+    assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [userId])).rowCount, 0)
+    await pool.query(`INSERT INTO model_order_settings ("ownerId","workspaceId",customized,"preferredHarness")
+      VALUES ($1,$2,true,'codex') ON CONFLICT ("ownerId","workspaceId") DO UPDATE SET customized=true,"preferredHarness"='codex'`,
+      [userId, workspaceId])
+    const first = await enqueue({ model: 'key-model-a' })
+    assert.equal(first.agentDefinition?.harness, 'claude_code')
+    await pool.query('DELETE FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2', [userId, workspaceId])
+    assert.equal(first.origin, 'web')
+    assert.equal(first.kind, 'implement')
+    assert.equal(first.agentDefinition?.projectExecution?.repositoryKey, null)
+    const worker = await machines.start(actor, first.id)
+    assert.notEqual(first.deviceId, worker.deviceId)
+    const repo = (await pool.query('SELECT "repoPath" FROM device_repos WHERE "deviceId"=$1', [worker.deviceId])).rows[0]
+    assert.equal(repo.repoPath, `thread:${first.threadId}`)
+    for (const foreign of [{ ...actor, workspaceId: randomUUID() }, { ...actor, userId: randomUUID() }]) {
+      assert.equal(await claimCloudRun(pool, foreign, first.id, worker.deviceId, new Date(Date.now() + 60_000), null), null)
+    }
+    const beforeClaim = Date.now()
+    const claimed = await take(first, worker)
+    assert.ok(claimed.leaseExpiresAt && claimed.leaseExpiresAt.getTime() >= beforeClaim + SESSION_LEASE_MS)
+    const sessionId = randomUUID()
+    const running = await PATCH(new Request(`https://mikka.test/v1/runs/${first.id}`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${worker.token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456' },
+      body: JSON.stringify({ state: 'running', sessionId }),
+    }), { params: Promise.resolve({ runId: first.id }) })
+    assert.equal(running.status, 204)
+    assert.ok(await persistRunCompletion(userId, first.id, {
+      stopReason: 'turn_ended',
+      report: { ...emptyRunReport('First turn complete'),
+        safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+    }, worker.deviceId))
+    const sourceRun = await read(first.id)
+    assert.equal(sourceRun.status, 'succeeded')
+    assert.equal(sourceRun.stopReason, 'turn_ended')
+    assert.equal(sourceRun.sessionId, sessionId)
+    assert.equal(sourceRun.leaseExpiresAt, null)
+    const stopBeforeClaim = async (run: Run, expectKill: boolean) => {
+      assert.equal(await stopOwnedRun(db, userId, run.id, true), false)
+      const killed: string[] = []
+      const provider = { kill: async (id: string) => { killed.push(id) } }
+      assert.equal(await acknowledgeQueuedThreadStop(pool, actor, run.id, provider), true)
+      assert.equal(await acknowledgeQueuedThreadStop(pool, actor, run.id, provider), false)
+      assert.equal(killed.length, expectKill ? 1 : 0)
+      const stopped = await read(run.id)
+      assert.equal(stopped.status, 'stopped')
+      assert.equal(stopped.startedAt, null)
+      assert.equal(stopped.sessionId, null)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'lease_lost'), false)
+      return stopped
+    }
+    const cancelBeforeLaunch = async (run: Run, workspace: 'absent' | 'ready', sourceId: string | null, resumeId?: string) => {
+      const { POST } = await import('../app/v1/runs/[runId]/complete/route')
+      const device = await machines.start(actor, run.id)
+      const preparing = await take(run, device, resumeId, sourceId, true)
+      assert.ok(preparing.startedAt && preparing.deviceTokenId && preparing.leaseExpiresAt)
+      const safePoint = { session: 'not_started', workspace, checkpoint: 'unavailable', observedAt: new Date().toISOString() } as const
+      const completion = { stopReason: 'cancelled' as const, report: { ...emptyRunReport('Cancelled before launch'), safePoint } }
+      const complete = () => POST(new Request(`https://mikka.test/v1/runs/${run.id}/complete`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${device.token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456' },
+        body: JSON.stringify(completion),
+      }), { params: Promise.resolve({ runId: run.id }) })
+      assert.equal((await complete()).status, 404)
+      assert.equal((await read(run.id)).leaseExpiresAt?.getTime(), preparing.leaseExpiresAt.getTime())
+      assert.equal(await stopOwnedRun(db, userId, run.id, true), false)
+      const caller = { tokenId: preparing.deviceTokenId, scopeDeviceId: device.deviceId, scopeWorkspaceId: workspaceId }
+      for (const invalid of [undefined, { ...caller, tokenId: randomUUID() }, { ...caller, scopeDeviceId: randomUUID() },
+        { ...caller, scopeWorkspaceId: randomUUID() }]) {
+        assert.equal(await persistRunCompletion(userId, run.id, completion, device.deviceId, invalid), null)
+      }
+      assert.equal((await read(run.id)).leaseExpiresAt?.getTime(), preparing.leaseExpiresAt.getTime())
+      assert.equal((await complete()).status, 204)
+      assert.equal((await complete()).status, 204)
+      const cancelled = await read(run.id)
+      assert.equal(cancelled.status, 'cancelled')
+      assert.equal(cancelled.sessionId, null)
+      assert.equal(cancelled.leaseExpiresAt, null)
+      assert.deepEqual(cancelled.report?.safePoint, safePoint)
+      await machines.park(actor, run.id)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'quota'), false)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'lease_lost'), false)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'followup'), true)
+      return cancelled
+    }
+
+    for (const workspace of ['absent', 'ready'] as const) {
+      await t.test(`prelaunch cancellation with workspace ${workspace} retains only the original machine`, async () => {
+        const initial = await enqueue({ model: 'key-model-a' })
+        const cancelled = await cancelBeforeLaunch(initial, workspace, null)
+        const skipped = await enqueue({ sourceRun: cancelled })
+        const allocated = await machines.start(actor, skipped.id)
+        assert.equal(allocated.deviceId, cancelled.deviceId)
+        const followup = await enqueue({ sourceRun: await stopBeforeClaim(skipped, false) })
+        const device = await machines.start(actor, followup.id)
+        assert.equal(device.deviceId, cancelled.deviceId)
+        await take(followup, device, undefined, workspace === 'ready' ? initial.id : null)
+      })
+    }
+
+    // Cancelling while reopening an existing workspace must preserve the
+    // original session and worktree together through successive skipped turns.
+    const reopened = await cancelBeforeLaunch(await enqueue({ sourceRun }), 'ready', first.id, sessionId)
+    const skipped = await cancelBeforeLaunch(await enqueue({ sourceRun: reopened }), 'absent', first.id, sessionId)
+    const pending = await enqueue({ sourceRun: skipped })
+    const transferred = await enqueue({ sourceRun: await stopBeforeClaim(pending, false) })
+    const unclaimedWorker = await machines.start(actor, transferred.id)
+    assert.equal(unclaimedWorker.deviceId, worker.deviceId)
+    const { reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+    assert.equal(await reconcileThreadMachine(pool, actor, pending.id), false)
+    const previous = await pool.query(`SELECT lifecycle->>'phase' AS phase FROM thread_machines WHERE "runId"=$1`, [pending.id])
+    assert.equal(previous.rows[0].phase, 'transferred')
+    const stopped = await stopBeforeClaim(transferred, false)
+    await machines.park(actor, stopped.id)
+    const next = await enqueue({ sourceRun: stopped })
+    assert.equal(next.deviceId, worker.deviceId)
+    assert.equal(next.deviceRepoId, claimed.deviceRepoId)
+    assert.equal(next.agentId, claimed.agentId)
+    assert.deepEqual(next.agentDefinition?.modelDispatch, claimed.agentDefinition?.modelDispatch)
+    assert.deepEqual(next.agentDefinition?.executionIdentity, claimed.agentDefinition?.executionIdentity)
+    assert.deepEqual(next.agentDefinition?.projectExecution, claimed.agentDefinition?.projectExecution)
+    machines.beforeNextConnect(async () => { throw new Error('synthetic original machine connection failure') })
+    await assert.rejects(machines.start(actor, next.id), /Retained task machine unavailable/)
+    const backoff = await pool.query(`SELECT "lifecycleAt">now()+interval '3 seconds' AS deferred,lifecycle->>'startFailures' AS failures
+      FROM thread_machines WHERE "runId"=$1`, [next.id])
+    assert.deepEqual(backoff.rows, [{ deferred: true, failures: '1' }])
+    const resumed = await machines.start(actor, next.id)
+    assert.equal((await pool.query(`SELECT lifecycle->>'startFailures' AS failures FROM thread_machines WHERE "runId"=$1`, [next.id])).rows[0].failures, null)
+    assert.equal(resumed.deviceId, worker.deviceId)
+    assert.notEqual(resumed.token, worker.token)
+    assert.notEqual(resumed.token, unclaimedWorker.token)
+    const active = await take(next, resumed, sessionId, first.id)
+    const machine = async (runId: string) => (await pool.query(
+      'SELECT state,"sandboxId","deviceId","repoId","botId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+      [runId, userId, workspaceId])).rows[0]
+
+    await t.test('cloud recovery retries an unsent create with the original operation', async () => {
+      const savedEdition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      try {
+        const initial = await enqueue({ model: 'key-model-a' })
+        const registrations: { deviceId: string; token: string }[] = []
+        machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
+        machines.beforeNextCreate(async () => {
+          const { rows: [starting] } = await pool.query('SELECT "operationId",state,"sandboxId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+          assert.ok(starting.operationId)
+          assert.equal(starting.sandboxId, null)
+          const account = await pool.query('SELECT scope FROM e2b_resource_accounts WHERE kind=$1 AND id=$2 AND "ownerId"=$3',
+            ['operation', starting.operationId, userId])
+          assert.equal(account.rowCount, 1)
+          assert.notEqual(account.rows[0].scope, 'personal')
+          await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',"lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
+          const { reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+          await reconcileThreadMachine(pool, actor, initial.id)
+          assert.equal(registrations.length, 1)
+          const { rows: [recovered] } = await pool.query('SELECT "operationId",state,"sandboxId","deviceId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+          assert.equal(recovered.operationId, starting.operationId)
+          assert.equal(recovered.state, 'running')
+          assert.ok(recovered.sandboxId)
+          assert.ok(recovered.deviceId)
+        })
+        await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+        assert.equal(registrations.length, 1)
+        await take(await read(initial.id), registrations[0])
+      } finally {
+        if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
+      }
+    })
+
+    await t.test('cloud creation proof distinguishes unattempted and attempted leases', async () => {
+      const savedEdition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      try {
+        const initial = await enqueue({ model: 'key-model-a' })
+        const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])).rows[0].operationId
+        const { e2bCreateOperationUnstarted } = await import('../lib/cloud-computer/e2b-compute-billing')
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), false)
+        await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"creationProof":"lease_v1"}'::jsonb WHERE "runId"=$1`, [initial.id])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), true)
+        await pool.query(`INSERT INTO e2b_compute_leases ("operationId","workspaceId","ownerId","providerScope","templateId",size,"cpuCount","memoryMB","hourlyMicroUsd","pricingVersion")
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [operationId, workspaceId, userId, 'key:test', 'claude', 'medium', 2, 2048, 100000, 'test'])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), true)
+        await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle-'creationProof' WHERE "runId"=$1`, [initial.id])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), true)
+        await pool.query('UPDATE e2b_compute_leases SET "creationAttempts"=1 WHERE "operationId"=$1', [operationId])
+        assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), false)
+      } finally {
+        if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
+      }
+    })
+
+    await t.test('reconciliation starts a committed standalone binding after a lost wake only once', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const original = await machines.start(actor, initial.id)
+      await take(initial, original)
+      await persistRunCompletion(userId, initial.id, {
+        stopReason: 'turn_ended',
+        report: { ...emptyRunReport('Ready for a follow-up'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+      }, original.deviceId)
+      const source = await read(initial.id)
+      assert.equal(source.status, 'succeeded')
+      const next = await enqueue({ sourceRun: source })
+      assert.equal((await machine(next.id)).state, 'starting')
+      await reconcileThreadMachine(pool, actor, next.id)
+      const recovered = await machine(next.id)
+      assert.equal(recovered.state, 'running')
+      assert.equal(recovered.deviceId, original.deviceId)
+      // A delayed create response still carries the original operation ID.
+      // It cannot acquire permission to kill the VM now running the successor.
+      const { rows: [prior] } = await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+      assert.ok(prior.operationId && recovered.sandboxId)
+      assert.equal(await recordCancelledSandbox(pool, initial.id, recovered.sandboxId, prior.operationId), false)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      const { startThreadMachine } = await import('../lib/run-leases')
+      const epoch = async () => (await pool.query('SELECT epoch FROM thread_machines WHERE "runId"=$1', [next.id])).rows[0].epoch
+      const registered = await epoch()
+      await startThreadMachine(actor, next.id, false, 'standalonePending')
+      assert.equal(await epoch(), registered)
+      assert.deepEqual(await machine(next.id), recovered)
+    })
+
+    await t.test('lease loss needs a native exit receipt and reclaims the original thread machine exactly once', async () => {
+      const original = await machine(active.id)
+      assert.ok(original.sandboxId)
+      await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [active.id])
+      assert.equal(await canReuseStandaloneMachine(pool, actor, active.id, 'lease_lost'), false)
+      await pool.query(`UPDATE agent_runs SET report='{"safePoint":{"session":"exited"}}',
+        "leaseExpiresAt"=now()+interval '1 minute' WHERE id=$1`, [active.id])
+      assert.equal(await canReuseStandaloneMachine(pool, actor, active.id, 'lease_lost'), false)
+      await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [active.id])
+      await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '1 minute' WHERE "runId"=$1`, [active.id])
+      assert.equal(await canReuseStandaloneMachine(pool, actor, active.id, 'lease_lost'), false)
+      await pool.query('UPDATE thread_machines SET "workerLeaseUntil"=NULL WHERE "runId"=$1', [active.id])
+      assert.equal(await canReuseStandaloneMachine(pool, actor, active.id, 'lease_lost'), true)
+      for (const foreign of [{ ...actor, workspaceId: randomUUID() }, { ...actor, userId: randomUUID() }]) {
+        assert.equal(await canReuseStandaloneMachine(pool, foreign, active.id, 'lease_lost'), false)
+      }
+      await reclaimLostRuns(userId)
+      await reclaimLostRuns(userId)
+      const lost = await read(active.id)
+      assert.equal(lost.status, 'failed')
+      assert.equal(lost.stopReason, 'device_lost')
+      const retries = await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.retryOf, active.id))
+      assert.equal(retries.length, 1)
+      const [retry] = retries
+      assert.equal(retry.status, 'queued')
+      assert.equal(retry.attempt, active.attempt + 1)
+      assert.equal(retry.threadId, first.threadId)
+      assert.equal(retry.continuesRunId, null)
+      assert.equal(retry.deviceId, worker.deviceId)
+      assert.equal(retry.deviceRepoId, active.deviceRepoId)
+      assert.equal(retry.agentId, active.agentId)
+      assert.deepEqual(retry.agentDefinition?.executionIdentity, active.agentDefinition?.executionIdentity)
+      assert.deepEqual(retry.agentDefinition?.modelDispatch, active.agentDefinition?.modelDispatch)
+      assert.deepEqual(retry.agentDefinition?.projectExecution, active.agentDefinition?.projectExecution)
+      assert.equal((await machine(active.id)).sandboxId, null)
+      assert.deepEqual(await machine(retry.id), original)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, active.id, 'lease_lost'), false)
+      // Replay the wake to retrieve the fake daemon's latest registration token.
+      const recovered = await machines.start(actor, retry.id)
+      assert.notEqual(recovered.token, resumed.token)
+      await take(retry, recovered)
+    })
+
+    await t.test('registration invalidates a provisioning observation before it can renew the worker', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const observed = Promise.withResolvers<void>()
+      const registered = Promise.withResolvers<void>()
+      let observation: Promise<false | number> | undefined
+      let renewals = 0
+      machines.beforeNextRegistrationAck(async device => {
+        await take(initial, device)
+        await persistRunCompletion(userId, initial.id, {
+          stopReason: 'turn_ended', report: { ...emptyRunReport('Short turn'),
+            safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+        }, device.deviceId)
+        observation = reconcileThreadMachine(pool, actor, initial.id, {
+          provider: {
+            info: async () => {
+              observed.resolve()
+              await registered.promise
+              return { state: 'running', endAt: null }
+            },
+            keepAlive: async () => { renewals++; return Date.now() + 60_000 },
+          },
+        })
+        await Promise.race([observed.promise, observation.then(() => assert.fail('Provider not observed'))])
+      })
+      try { await machines.start(actor, initial.id) }
+      finally { registered.resolve() }
+      await observation
+      assert.equal(renewals, 0)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, initial.id, 'followup'), true)
+    })
+
+    const registrationCases = {
+      registered: 'a fast turn finishing before worker registration returns keeps its original queued reply',
+      expired: 'a park after worker registration expires wakes the queued reply',
+      paused: 'an interrupted park retries cleanup after the provider was already observed paused',
+      interrupted: 'recovery delivers the original reply after a committed park loses its wake',
+    }
+    for (const [scenario, name] of Object.entries(registrationCases)) await t.test(name, async () => {
+      const { sendThreadMessage } = await import('../lib/thread-continue')
+      const initial = await enqueue({ model: 'key-model-a' })
+      const requestId = randomUUID()
+      const queued = async () => (await pool.query(`SELECT status,text,"requestId","requestedRunId","claimRunId","sentRunId"
+        FROM thread_queued_messages WHERE "rootRunId"=$1`, [initial.id])).rows
+      const reply = { text: 'Follow up after registration', requestId, requestedRunId: initial.id }
+      const finish = () => persistRunCompletion(userId, initial.id, {
+        stopReason: 'turn_ended',
+        report: { ...emptyRunReport('Fast turn complete'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+      })
+      machines.beforeNextRegistrationAck(async device => {
+        await take(initial, device)
+        await sendThreadMessage(userId, initial.id, reply.text, 'user', requestId, 'queue')
+        await finish()
+        assert.equal((await read(initial.id)).status, 'succeeded')
+        assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])
+        if (scenario !== 'registered') throw new Error('Registration acknowledgement lost')
+      })
+      if (scenario === 'registered') await machines.start(actor, initial.id)
+      else {
+        await assert.rejects(machines.start(actor, initial.id), /Registration acknowledgement lost/)
+        const expired = await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second'
+          WHERE "runId"=$1 AND "workerLeaseId" IS NOT NULL`, [initial.id])
+        assert.equal(expired.rowCount, 1)
+        if (scenario === 'paused') {
+          const provider = { info: async () => ({ state: 'paused' as const, endAt: null }) }
+          const retryAt = await reconcileThreadMachine(pool, actor, initial.id, {
+            provider, park: async () => { throw new Error('Interrupted before park') },
+          })
+          assert.ok(retryAt)
+          assert.equal((await machine(initial.id)).state, 'paused')
+          assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])
+          await reconcileThreadMachine(pool, actor, initial.id, { provider, now: () => retryAt + 1 })
+          const parked = await pool.query(`SELECT "workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1`, [initial.id])
+          assert.deepEqual(parked.rows, [{ workerLeaseId: null, workerLeaseUntil: null }])
+        } else if (scenario === 'expired') {
+          await reconcileThreadMachine(pool, actor, initial.id, {
+            provider: { info: async () => ({ state: 'running', endAt: null }) },
+            park: async () => machines.park(actor, initial.id),
+          })
+        } else {
+          await machines.park(actor, initial.id)
+          const parked = await pool.query(`SELECT state,"workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1`, [initial.id])
+          assert.deepEqual(parked.rows, [{ state: 'paused', workerLeaseId: null, workerLeaseUntil: null }])
+          assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])
+          const { recoverStandaloneReplies } = await import('../lib/thread-delivery-queue')
+          await recoverStandaloneReplies(pool)
+          await recoverStandaloneReplies(pool)
+        }
+      }
+      const [sent] = await queued()
+      assert.ok(sent?.sentRunId)
+      await finish()
+      assert.deepEqual(await queued(), [{ ...reply, status: 'sent', claimRunId: initial.id, sentRunId: sent.sentRunId }])
+      assert.equal((await read(sent.sentRunId)).continuesRunId, initial.id)
+      assert.equal((await read(sent.sentRunId)).threadId, initial.threadId)
+      assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1', [initial.threadId])).rowCount, 2)
+    })
+
+    await t.test('a queued reply takes custody exactly once while the previous lifecycle observes the provider', async () => {
+      const { sendThreadMessage } = await import('../lib/thread-continue')
+      const initial = await enqueue({ model: 'key-model-a' })
+      const device = await machines.start(actor, initial.id)
+      await take(initial, device)
+      const original = await machine(initial.id)
+      await sendThreadMessage(userId, initial.id, 'Queued during provisioning', 'user', randomUUID(), 'queue')
+      const finish = () => persistRunCompletion(userId, initial.id, {
+        stopReason: 'turn_ended',
+        report: { ...emptyRunReport('Finished'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+      }, device.deviceId)
+      await reconcileThreadMachine(pool, actor, initial.id, {
+        provider: { info: async () => {
+          await finish()
+          return { state: 'running', endAt: null }
+        } },
+      })
+      assert.equal((await read(initial.id)).status, 'succeeded')
+      await finish()
+      const { rows } = await pool.query('SELECT status,"claimRunId","sentRunId" FROM thread_queued_messages WHERE "rootRunId"=$1', [initial.id])
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0].status, 'sent')
+      assert.equal(rows[0].claimRunId, initial.id)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      assert.equal((await machine(rows[0].sentRunId)).sandboxId, original.sandboxId)
+      assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1', [initial.threadId])).rowCount, 2)
+    })
+
+    await t.test('two empty allocation lookups fail the unclaimed run and fence a late create', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      machines.beforeNextCreate(async () => {
+        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',
+          "lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
+        const provider = { info: async () => assert.fail('No sandbox recorded'), findCreated: async () => null }
+        const next = await reconcileThreadMachine(pool, actor, initial.id, { provider })
+        assert.ok(next)
+        assert.equal((await read(initial.id)).status, 'queued')
+        await reconcileThreadMachine(pool, actor, initial.id, { provider, now: () => next + 1 })
+        assert.equal((await read(initial.id)).status, 'failed')
+        assert.equal(await canReuseStandaloneMachine(pool, actor, initial.id, 'followup'), true)
+      })
+      await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      assert.equal((await read(initial.id)).stopReason, 'device_lost')
+      const restarted = await enqueue({ sourceRun: await read(initial.id) })
+      await take(restarted, await machines.start(actor, restarted.id), undefined, null)
+    })
+
+    await t.test('a lost first install reinstalls the worker on the recorded allocation before the old worker returns', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const bootstraps = machines.workerBootstraps
+      const registrations: { deviceId: string; token: string }[] = []
+      machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
+      machines.beforeNextWorkerRead(async () => {
+        const allocation = await machine(initial.id)
+        assert.ok(allocation.sandboxId)
+        assert.equal(allocation.deviceId, null)
+        machines.uninstallWorker(allocation.sandboxId)
+        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',
+          "lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
+        await reconcileThreadMachine(pool, actor, initial.id, {
+          provider: { info: async () => ({ state: 'paused', endAt: null }) },
+        })
+        assert.equal((await machine(initial.id)).sandboxId, allocation.sandboxId)
+        assert.equal(registrations.length, 1)
+        assert.equal(machines.workerBootstraps, bootstraps + 1)
+      })
+      await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+      await take(await read(initial.id), registrations[0])
+    })
+
+    await t.test('a late upload cannot publish over the worker that claimed the run', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const before = machines.publications
+      machines.afterNextUpload(async () => {
+        const workers: { deviceId: string; token: string }[] = []
+        machines.beforeNextRegistrationAck(async worker => { workers.push(worker) })
+        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',
+          "lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
+        await reconcileThreadMachine(pool, actor, initial.id, {
+          provider: { info: async () => ({ state: 'paused', endAt: null }) },
+        })
+        assert.equal(workers.length, 1)
+        await take(await read(initial.id), workers[0])
+      })
+      await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+      assert.equal(machines.publications, before + 1)
+      assert.equal((await read(initial.id)).status, 'preparing')
+    })
+
+    for (const state of ['paused', 'running'] as const) await t.test(`reconnect a ${state} VM disconnected after registration before claim`, async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const worker = await machines.start(actor, initial.id)
+      const allocation = await machine(initial.id)
+      await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [worker.deviceId])
+      const workers: { deviceId: string; token: string }[] = []
+      machines.beforeNextRegistrationAck(async next => { workers.push(next) })
+      await reconcileThreadMachine(pool, actor, initial.id, { provider: { info: async () => ({ state, endAt: null }) } })
+      assert.equal(workers.length, 1)
+      assert.equal(workers[0].deviceId, worker.deviceId)
+      assert.equal((await machine(initial.id)).sandboxId, allocation.sandboxId)
+      await take(await read(initial.id), workers[0])
+    })
+
+    await t.test('a stop racing a failed worker read retires only the fresh, unbound sandbox', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      machines.beforeNextWorkerRead(async () => {
+        const allocating = await machine(initial.id)
+        assert.ok(allocating.sandboxId)
+        assert.equal(allocating.deviceId, null)
+        assert.equal(await stopOwnedRun(db, userId, initial.id, true), false)
+        assert.equal(await acknowledgeQueuedThreadStop(pool, actor, initial.id), false)
+        const { releaseStoppedRegistration } = await import('../lib/cloud-computer/thread-machines')
+        assert.equal(await releaseStoppedRegistration(pool, actor, initial.id, randomUUID(), false), false)
+        throw new Error('worker read interrupted')
+      })
+      await assert.rejects(machines.start(actor, initial.id), /worker read interrupted/)
+      const stopped = await read(initial.id)
+      assert.equal(stopped.status, 'stopped')
+      assert.equal(stopped.deviceId, initial.deviceId)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      const restarted = await enqueue({ sourceRun: stopped })
+      await take(restarted, await machines.start(actor, restarted.id), undefined, null)
+    })
+
+    await t.test('a stop during first worker registration releases the bootstrap and permits a fresh start', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      machines.beforeNextRegistration(async () => {
+        assert.equal(await stopOwnedRun(db, userId, initial.id, true), false)
+        assert.equal(await acknowledgeQueuedThreadStop(pool, actor, initial.id), false)
+      })
+      await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+      const stopped = await read(initial.id)
+      assert.equal(stopped.status, 'stopped')
+      assert.equal(stopped.startedAt, null)
+      const retired = await pool.query(`SELECT state,"sandboxId","workerLeaseId","workerLeaseUntil",lifecycle->>'phase' AS phase
+        FROM thread_machines WHERE "runId"=$1`, [initial.id])
+      assert.deepEqual(retired.rows, [{ state: 'ended', sandboxId: null, workerLeaseId: null, workerLeaseUntil: null, phase: 'retired' }])
+      const restarted = await enqueue({ sourceRun: stopped })
+      assert.equal(restarted.threadId, initial.threadId)
+      await take(restarted, await machines.start(actor, restarted.id), undefined, null)
+    })
+
+    await t.test('explicit follow-up restarts a stopped first allocation only after retirement', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const allocated = await machines.start(actor, initial.id)
+      const stopped = await stopBeforeClaim(initial, true)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      const restarted = await enqueue({ sourceRun: stopped })
+      assert.equal(restarted.threadId, initial.threadId)
+      const replacement = await machines.start(actor, restarted.id)
+      assert.notEqual(replacement.deviceId, allocated.deviceId)
+      await take(restarted, replacement, undefined, null)
+    })
+
+    await t.test('explicit follow-up retries an unclaimed first start after retirement on the same thread', async () => {
+      const failed = await enqueue({ model: 'key-model-a' })
+      assert.equal(await failUnclaimedCloudStart(actor, failed.id, new Error('Synthetic startup refusal')), true)
+      const sourceRun = await read(failed.id)
+      assert.equal(sourceRun.status, 'failed')
+      assert.equal(sourceRun.startedAt, null)
+      assert.equal((await machine(failed.id)).state, 'ended')
+      assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'lease_lost'), false)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'followup'), true)
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle || '{"phase":"retire_requested"}' WHERE "runId"=$1`, [failed.id])
+      await assert.rejects(enqueue({ sourceRun }), { code: 'threadCannotContinue' })
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle || '{"phase":"retired"}' WHERE "runId"=$1`, [failed.id])
+      const followup = await enqueue({ sourceRun })
+      assert.equal(followup.threadId, failed.threadId)
+      assert.equal(followup.deviceRepoId, failed.deviceRepoId)
+      assert.deepEqual(followup.agentDefinition?.modelDispatch, failed.agentDefinition?.modelDispatch)
+      assert.equal(followup.continuesRunId, failed.id)
+      await take(followup, await machines.start(actor, followup.id), undefined, null)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'followup'), false)
+    })
+
+    const repositoryKey = normalizeRepository(`https://github.com/mikka-ci/cloud-${randomUUID()}.git`).key
+    const environment = await saveEnvironment(userId, { workspaceId, name: 'Cloud checkout',
+      configuration: { runtime: 'cloud', harness: 'claude_code', repositoryKeys: [repositoryKey] },
+      repositories: [{ key: repositoryKey, clone: 'start', primary: true, baseBranch: 'release' }] })
+    const checkout = await enqueue({ environmentId: environment.id })
+    assert.equal(checkout.agentDefinition?.projectExecution?.repositoryKey, repositoryKey)
+    assert.equal(checkout.baseBranch, 'release')
+    assert.equal(checkout.agentDefinition?.modelDispatch?.mode, 'preference')
+    await assert.rejects(enqueue({ sourceRun, threadId: checkout.threadId!, environmentId: environment.id }), { code: 'threadCannotContinue' })
+
+    await t.test('quota fallback protects the connecting worker on the same private machine', async t => {
+      const { planQuotaExhausted, continueCloudQuotaRun } = await import('../lib/run-quota')
+      const { connection, binding } = await subscribe({ id: userId, workspaceId, agents: { claude_code: first.agentId } })
+      const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null,
+        observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: 0.2, resetsAt: null }] }
+      await pool.query('UPDATE byos_connections SET "modelCatalog"=$2,quota=$3 WHERE id=$1',
+        [connection, JSON.stringify({ revision: '1', models: ['key-model-a'] }), JSON.stringify(quota)])
+      await pool.query('UPDATE byos_bindings SET "modelId"=$2 WHERE id=$1', [binding, 'key-model-a'])
+      await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+        VALUES ($1,$2,$3,$4,$5,1,'claude_cpa','key-model-a')`, [randomUUID(), userId, workspaceId, randomUUID(), connection])
+      for (const outcome of ['stop', 'missing', 'resume']) await t.test(outcome, async () => {
+        const subscribed = await enqueue({ model: 'key-model-a' })
+        assert.equal(subscribed.agentDefinition?.subscription?.bindingId, binding)
+        await machines.start(actor, subscribed.id)
+        const original = await machine(subscribed.id)
+        await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',
+          "stopReason"='quota_exhausted',"startedAt"=now(),"sessionId"=$2 WHERE id=$1`, [subscribed.id, randomUUID()])
+        assert.equal(await canReuseStandaloneMachine(pool, actor, subscribed.id, 'quota'), false)
+        await pool.query(`UPDATE agent_runs SET report='{"safePoint":{"session":"exited"}}' WHERE id=$1`, [subscribed.id])
+        assert.equal(await canReuseStandaloneMachine(pool, actor, subscribed.id, 'quota'), true)
+        const paused = await read(subscribed.id)
+        const plan = await planQuotaExhausted(pool, paused)
+        assert.ok(plan?.cloud && plan.key)
+        assert.equal(plan.key.keyId, key.id)
+        await machines.park(actor, paused.id)
+        await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [original.deviceId])
+        const connecting = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        machines.beforeNextConnect(async () => {
+          connecting.resolve()
+          await release.promise
+        })
+        const registrations: { deviceId: string; token: string }[] = []
+        if (outcome === 'resume') machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
+        const launching = continueCloudQuotaRun(paused, plan, null)
+        try {
+          await Promise.race([connecting.promise, launching.then(() => assert.fail('Expected original VM connection'))])
+          const [child] = await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.retryOf, paused.id))
+          assert.equal((await machine(child.id)).state, 'paused')
+          if (outcome === 'stop') await (await import('../lib/agent-runs')).requestRunStop(userId, child.id, 'exact')
+          await reclaimLostRuns(userId)
+          assert.equal((await read(child.id)).status, 'queued')
+          assert.equal(registrations.length, 0)
+          if (outcome === 'stop') {
+            release.resolve()
+            await launching
+            await reconcileThreadMachine(pool, actor, child.id, { provider: { info: async () => ({ state: 'paused', endAt: null }) } })
+            assert.equal((await read(child.id)).status, 'stopped')
+            assert.equal(await canReuseStandaloneMachine(pool, actor, child.id, 'followup'), true)
+            return
+          }
+          const expired = await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second'
+            WHERE "runId"=$1 AND "workerLeaseId" IS NOT NULL AND "workerLeaseUntil">now()`, [child.id])
+          assert.equal(expired.rowCount, 1)
+          if (outcome === 'missing') {
+            const provider = { info: async () => ({ state: 'missing' as const, endAt: null }) }
+            const next = await reconcileThreadMachine(pool, actor, child.id, { provider })
+            assert.ok(next)
+            assert.equal((await read(child.id)).status, 'queued')
+            await reconcileThreadMachine(pool, actor, child.id, { provider, now: () => next + 1 })
+            assert.equal((await read(child.id)).status, 'failed')
+            assert.equal((await machine(child.id)).state, 'ended')
+            return
+          }
+          await reconcileThreadMachine(pool, actor, child.id, {
+            provider: { info: async () => ({ state: 'paused', endAt: null }) },
+          })
+          assert.equal(registrations.length, 1)
+        } finally {
+          release.resolve()
+          await launching
+        }
+        const [retry] = await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.retryOf, paused.id))
+        assert.ok(retry)
+        assert.equal(retry.threadId, paused.threadId)
+        assert.equal(retry.attempt, paused.attempt)
+        assert.equal(retry.agentDefinition?.subscription, undefined)
+        assert.equal(retry.agentDefinition?.apiKey?.keyId, key.id)
+        assert.deepEqual(await machine(retry.id), original)
+        await take(retry, registrations[0])
+      })
+    })
+    assert.equal((await pool.query('SELECT id FROM issues WHERE "userId"=$1', [userId])).rowCount, 0)
   })
 
   await t.test('cloud computer: queued with no subscription, the claim returns a gateway token', async () => {

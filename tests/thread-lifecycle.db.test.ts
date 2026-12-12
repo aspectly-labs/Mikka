@@ -467,6 +467,8 @@ test('queued /compact preserves replay across jsonb key order, blocks Send Now w
   const viewAfter = await threadDeliveryView(pool, owner.id, chain.rootRunId, chain.latestRunId)
   assert.equal(viewAfter.queued[0]!.text, 'Summarize open questions')
   assert.equal(viewAfter.queued[0]!.canSendNow, true)
+  assert.deepEqual(await readQueuedReplyReceipt(pool, owner.id, chain, '/compact Keep API decisions', reqId, rootId, reordered), receipt)
+  await assert.rejects(readQueuedReplyReceipt(pool, owner.id, chain, 'Summarize open questions', reqId, rootId), { code: 'submissionConflict' })
 
   // Editing a reply queued with Send as text (`client_composed`) preserves literal delivery even if text starts with `/compact`.
   const literalReqId = randomUUID()

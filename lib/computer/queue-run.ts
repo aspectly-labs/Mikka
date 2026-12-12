@@ -175,18 +175,8 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     }
     // Every cloud run freezes its definition (Agent, model, credential source) when it is created (orchestration.md § 5):
     // the Agent's subscription bound here, else the person's API key. The key is opened only when the run is claimed.
-    const binding = await (await import('./native-run-binding')).nativeRunBinding(client, actor.userId, input.agentId, target.harness, actor.workspaceId, input.subscriptionBindingId)
-    if (input.subscriptionBindingId && (!binding || model !== binding.modelId)) throw new ComputerError(409, 'Bot subscription unavailable')
     const runBotId = input.withoutBot ? null : input.botId
-    const { subscription, apiKey, credits } = input.apiKey ? { subscription: null, apiKey: input.apiKey, credits: undefined }
-      : input.credits ? { subscription: null, apiKey: undefined, credits: input.credits }
-      : await runCredentialSource(client, { ownerId: actor.userId, botId: runBotId, harness: target.harness, model, keyId: input.apiKeyId,
-      botWorkspaceId: runBotId ? actor.workspaceId : null, choiceWorkspaceId: actor.workspaceId, subscription: binding })
-    // A key selected before runtime preparation can be withdrawn during wake.
-    if (input.apiKeyId && apiKey?.keyId !== input.apiKeyId) throw new ComputerError(409, 'Bot subscription unavailable')
-    if (!subscription && !apiKey && !credits) throw new ComputerError(409,'Bot subscription unavailable')
-    // The hosted runner starts a subscription run only on that subscription's own model: a different one is refused here, not at startup.
-    if (subscription && subscription.modelId !== model) throw new ComputerError(409, 'Bot subscription unavailable')
+    const { subscription, apiKey, credits } = await cloudRunCredentials(client, actor, input, runBotId, target.harness, model)
     const frozen = freezeWorkerDefinition({ harness:target.harness,instructions,prompt,parent:input.execution?.snapshot ?? null,executionId:input.execution?.id ?? null,subscription,apiKey,credits,model,modelDispatch:input.modelDispatch,agentProfile:input.agentProfile,policyCeiling:input.policyCeiling,allowLocalRecovery,mailboxEnabled:personalMailboxEnabled(),mailboxScope:{botId:runBotId,workspaceId:actor.workspaceId},readOnly:input.readOnly })
     if (input.followUpControl) frozen.followUpControl = input.followUpControl
     const sourceId = input.frozenSourceRunId ?? input.threadRunId
@@ -244,17 +234,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
           ...(provision && provision.requested !== compute.size
             ? { requestedSize: provision.requested, sizeReason: compute.size !== provision.size ? 'plan_limit' : provision.adjusted ?? undefined } : {}) }
       } else {
-        if (planLimit && compute.provider === 'e2b') {
-          const { sizedTaskTemplate } = await import('../secrets/e2b-runtime')
-          const { E2BKeyError } = await import('../secrets/flag')
-          try { sizedTaskTemplate(target.harness, compute.size, runtimeEnv(), true) }
-          catch (error) {
-            if (!(error instanceof E2BKeyError)) throw error
-            throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true, { cause: error })
-          }
-          frozen.taskCompute = { ...compute, requireVerifiedHardware: true }
-        }
-        if (!await hasE2BRuntimeCredential(client, actor.userId)) throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true)
+        await admitE2BCompute(client, actor.userId, frozen, compute, planLimit)
       }
     } else if (sponsored) {
       throw new ComputerError(409, 'Cloudflare coding task requires a repository.')
@@ -288,11 +268,51 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     if (push) await client.query(`INSERT INTO run_publications ("runId","userId","issueId","scopeVersion","issueTitle","remoteUrl","remoteKey",identifier,branch,"baseBranch","pushApproved")
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true)`, [runId, push.publication.userId, push.publication.issueId, push.publication.scopeVersion, push.publication.issueTitle, push.publication.remoteUrl, push.publication.remoteKey, push.publication.identifier, push.publication.branch, push.publication.baseBranch])
     if (settings.pin) await client.query('UPDATE agent_runs SET "conversationPinnedAt"=clock_timestamp() WHERE id=$1', [runId])
-    await client.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, input.botId, actor.workspaceId, actor.userId])
-    await client.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","snapshotId","operationId",state,"issueId") VALUES ($1,$2,$3,$4,$5,$6,'starting',$7) ON CONFLICT DO NOTHING`, [runId, actor.workspaceId, actor.userId, input.botId, frozen.taskMachine ? 'cloudflare-task-v1' : 'pending', randomUUID(), frozen.taskMachine ? input.issueId : null])
+    await bindCloudMachine(client, actor, runId, input.botId, frozen.taskMachine ? input.issueId : null)
     await runListChanged(client, runId)
     await runChanged(client, runId)
     if (!existing) await client.query('COMMIT')
     return { runId }
   } catch (error) { if (!existing) await client.query('ROLLBACK'); if (error instanceof ExecutionIdentityError) throw Object.assign(new ComputerError(409, 'Execution identity or resource unavailable'), { cause: error }); throw error } finally { if (!existing) client.release() }
+}
+
+type CloudActor = { userId: string; workspaceId: string }
+
+export async function cloudRunCredentials(client: PoolClient, actor: CloudActor, input: {
+  agentId: string; subscriptionBindingId?: string; apiKeyId?: string; apiKey?: RunApiKey; credits?: { model: string }
+}, runBotId: string | null, harness: WorkerHarness, model: string) {
+  const binding = await (await import('./native-run-binding')).nativeRunBinding(client, actor.userId, input.agentId, harness, actor.workspaceId, input.subscriptionBindingId)
+  if (input.subscriptionBindingId && (!binding || model !== binding.modelId)) throw new ComputerError(409, 'Bot subscription unavailable')
+  const { subscription, apiKey, credits } = input.apiKey ? { subscription: null, apiKey: input.apiKey, credits: undefined }
+    : input.credits ? { subscription: null, apiKey: undefined, credits: input.credits }
+    : await runCredentialSource(client, { ownerId: actor.userId, botId: runBotId, harness, model, keyId: input.apiKeyId,
+    botWorkspaceId: runBotId ? actor.workspaceId : null, choiceWorkspaceId: actor.workspaceId, subscription: binding })
+  // A key selected before runtime preparation can be withdrawn during wake.
+  if (input.apiKeyId && apiKey?.keyId !== input.apiKeyId) throw new ComputerError(409, 'Bot subscription unavailable')
+  if (!subscription && !apiKey && !credits) throw new ComputerError(409,'Bot subscription unavailable')
+  // The hosted runner starts a subscription run only on that subscription's own model: a different one is refused here, not at startup.
+  if (subscription && subscription.modelId !== model) throw new ComputerError(409, 'Bot subscription unavailable')
+  return { subscription, apiKey, credits }
+}
+
+type WorkerHarness = Parameters<typeof freezeWorkerDefinition>[0]['harness']
+
+export async function admitE2BCompute(client: PoolClient, userId: string, frozen: ReturnType<typeof freezeWorkerDefinition>,
+  compute: import('../cloud-computer/machine-pricing').MachineSku, planLimit: import('../cloud-computer/machine-pricing').MachineGeometry | undefined) {
+  if (planLimit && compute.provider === 'e2b') {
+    const { sizedTaskTemplate } = await import('../secrets/e2b-runtime')
+    const { E2BKeyError } = await import('../secrets/flag')
+    try { sizedTaskTemplate(frozen.harness, compute.size, runtimeEnv(), true) }
+    catch (error) {
+      if (!(error instanceof E2BKeyError)) throw error
+      throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true, { cause: error })
+    }
+    frozen.taskCompute = { ...compute, requireVerifiedHardware: true }
+  }
+  if (!await hasE2BRuntimeCredential(client, userId)) throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true)
+}
+
+export async function bindCloudMachine(client: PoolClient, actor: CloudActor, runId: string, botId: string, sponsoredIssueId: string | null) {
+  await client.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, botId, actor.workspaceId, actor.userId])
+  await client.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","snapshotId","operationId",state,"issueId") VALUES ($1,$2,$3,$4,$5,$6,'starting',$7) ON CONFLICT DO NOTHING`, [runId, actor.workspaceId, actor.userId, botId, sponsoredIssueId ? 'cloudflare-task-v1' : 'pending', randomUUID(), sponsoredIssueId])
 }

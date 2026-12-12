@@ -72,7 +72,10 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     const receipt = await readQueuedReplyReceipt(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
     if (receipt) return receipt
     assertPlanSelection(planSelection)
-    if (active && !planSelection?.enabled) return queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
+    if (active && !planSelection?.enabled) {
+      const queued = await queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
+      if (queued) return queued
+    }
   }
   if (effectiveDelivery && !requestId) throw new ActionFailureError('validationGeneric')
   if (parsed.data.requestId) {
@@ -86,6 +89,7 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
       requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery: effectiveDelivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan, systemEvent, codexGoal,
+      queueControl: effectiveDelivery === 'queue' ? control : undefined,
       mode: !systemEvent && active ? 'message' : 'continuation', orchestrated },
     sourceEventId => {
       // Resolve an exact prior receipt first; only new work checks the current turn.
@@ -274,7 +278,7 @@ async function continueThread(userId: string, text: string, source: Source,
   if (peerAdmission) throw new ActionFailureError('runNotActive')
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
-  if ((systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
+  if (((delivery === 'queue' || delivery === 'afterRun') && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
     (automatic && run.agentDefinition?.codexGoal && !run.agentDefinition.codexGoalClearedAt))
     throw new ActionFailureError('threadDeliveryUnavailable')
   // An ended run that asked a Factory question is answered there, as before.
@@ -296,8 +300,16 @@ async function continueThread(userId: string, text: string, source: Source,
   // Ordinary text must not cancel that task and create a fresh request epoch;
   // only the explicit owner recovery path can resume its retained session.
   if (run.status === 'failed' && run.questionContinuation?.requireSessionResume === true) throw new ActionFailureError('threadCannotContinue')
-  // The next run is the task's (one task, one thread); a thread with no task has nothing to run again.
-  if (!run.issueId || !run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.issueId) {
+    if (systemEvent || codexGoal || modelChoice || planSelection?.enabled || delivery === 'version' ||
+      (control && control.kind !== 'client_composed') ||
+      (source !== 'user' && (typeof source !== 'object' || source.source !== 'human')))
+      throw new ActionFailureError('threadCannotContinue')
+    const { continueStandaloneThread } = await import('@/lib/threads/standalone')
+    const message = await withReferenceNote(userId, run.workspaceId, text, text, source)
+    return continueStandaloneThread(run, text, message ?? text, sourceEventId, delivery === 'afterRun')
+  }
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
   const isSideThread = run.threadRelation === 'side'

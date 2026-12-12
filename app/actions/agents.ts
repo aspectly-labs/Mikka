@@ -1,6 +1,7 @@
 'use server'
 
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import { THREAD_PULL_PAGE_SIZE } from '@/lib/thread-pull-limits'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
 
@@ -70,10 +71,9 @@ async function getWorkspaceReader() {
   return { id: session.user.id, [tokenWorkspace]: context.workspace.id, [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id } }
 }
 
-async function linkedThread(ownerId: string, workspaceId: string, runId: string) {
+async function linkedThread(ownerId: string, workspaceId: string, threadId: string) {
   const { readOwnedThread } = await import('@/lib/thread-lifecycle-owner')
-  const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId })
-  return chain?.threadId === runId.toLowerCase() ? chain : null
+  return readOwnedThread(pool, { ownerId, workspaceId, threadId })
 }
 
 async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string, target: string) => Promise<T>): Promise<T> {
@@ -897,7 +897,13 @@ function safeHttpUrl(value: string) {
   try { const url = new URL(value); return url.protocol === 'https:' ? url.toString() : null } catch { return null }
 }
 
-/** Something a person says in a running thread; the daemon delivers it to the agent. */
+export async function startThread(input: import('@/lib/threads/standalone-input').StartThreadInput) {
+  const reader = await getWorkspaceReader()
+  await requireThreadHumanSession(reader.id)
+  const { startStandaloneThread } = await import('@/lib/threads/standalone')
+  return actAs(reader, () => startStandaloneThread(reader, reader[tokenWorkspace], input))
+}
+
 async function requireThreadHumanSession(userId: string) {
   const requestHeaders = await headers()
   if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
@@ -1317,6 +1323,20 @@ export async function clearThreadGoal(input: GoalActionTarget) {
  * dispatch with no machine or model) returned as its code, so the thread says
  * why instead of 「发送失败」. Other failures still throw.
  */
+type ThreadReplyInput = Omit<Parameters<typeof sendIssueThreadMessage>[0], 'issueId' | 'runId'> & { threadId: string }
+
+export async function replyToThread({ threadId, ...reply }: ThreadReplyInput) {
+  return runAction(async () => {
+    const reader = await getWorkspaceReader()
+    const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
+    if (!chain) throw new ActionFailureError('runNotFound')
+    const { threadReplyTarget } = await import('@/lib/thread-submission')
+    const runId = await threadReplyTarget(pool, reader.id, chain, reply.requestId)
+    const result = await sendIssueThreadMessage({ ...reply, issueId: null, runId })
+    return { sent: true as const, ...result }
+  })
+}
+
 export async function sendIssueThreadReply(input: Parameters<typeof sendIssueThreadMessage>[0]): Promise<ActionResult<{
   sent: true
   runId: string
@@ -1671,7 +1691,7 @@ export async function syncThreadPullMerges(issueId: string | null, runId: string
     if (row.userId !== user.id) return null
     const chain = await readRunChain(pool, row.userId, row.id)
     const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
-    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds)
+    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds.slice(-THREAD_PULL_PAGE_SIZE))
   })
 }
 
@@ -1774,6 +1794,14 @@ export async function listThreadGitCheckpoints(issueId: string | null, runId: st
 /** Asks the daemon to stop the run; it repeats until the run has ended. */
 export async function stopRun(runId: string): Promise<{ stoppedRunIds: string[] }> {
   return withOwnWorkspaceRun(runId, requestRunStop)
+}
+
+export async function stopThread({ threadId, expectedLatestRunId }: { threadId: string; expectedLatestRunId: string }) {
+  const reader = await getWorkspaceReader()
+  const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
+  if (!chain) throw new ActionFailureError('runNotFound')
+  if (chain.latestRunId !== expectedLatestRunId.toLowerCase()) throw new ActionFailureError('threadReplaced')
+  return actAs(reader, () => requestRunStop(reader.id, chain.latestRunId, 'exact'))
 }
 
 /** A run paused because its subscription's quota ran out goes on with the person's API key. Owner only; a repeat returns the same run. */
