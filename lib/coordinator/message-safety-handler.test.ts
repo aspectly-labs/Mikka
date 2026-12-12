@@ -210,6 +210,22 @@ async function result(response: Response) {
 }
 const value = (reply: { content: Array<{ text: string }> }) => JSON.parse(reply.content[0].text)
 
+test('the OAuth tools/list catalogue discloses the scope of stop_run without changing its inputs', async () => {
+  const catalogue = await result(await POST(new Request('http://localhost/mikka/api/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer ' + syntheticBearer },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/list', params: {} }),
+  })))
+  const stop = catalogue.tools.find((tool: { name: string }) => tool.name === 'stop_run')
+  assert.ok(stop, 'the OAuth catalogue must still expose the existing tool')
+  assert.match(stop.description, /later unfinished attempts in the same run chain/i)
+  assert.match(stop.description, /sibling branches/i)
+  assert.match(stop.description, /PR monitoring/i)
+  assert.deepEqual(Object.keys(stop.inputSchema.properties).sort(), ['runId', 'workspaceId'])
+  assert.deepEqual(stop.inputSchema.required, ['runId'])
+  assert.equal(stop.annotations.destructiveHint, true)
+})
+
 test('real MCP schema rejects an unsupported human assignee before any write', async () => {
   events = []; inserted = []
   const reply = await result(await request('create_issue', { title: 'Must not create', assigneeUserId: 'foreign-person' }))

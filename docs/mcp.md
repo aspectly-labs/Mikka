@@ -27,6 +27,29 @@ Writes run the app's own server actions inside `actAs` (`lib/acting-user.ts`),
 so an agent gets the same validation and access checks as the UI; a refused
 write returns the action's error code (`issueNotFound`, `issueParentCycle`…).
 
+### What `stop_run` stops
+
+`runId` selects a starting point, not a single run or a branch. In the
+authorized owner's run chain, the root comes first; later attempts are ordered
+by creation time, then by ID on ties. The tool requests a stop for each
+unfinished attempt from that point onward. If two attempts share a parent,
+selecting the earlier one can stop the later sibling too. An independent chain
+is not included.
+
+The returned `stoppedRunIds` lists the attempts whose stop was requested; it
+does not certify that every running agent has already ended. If nothing
+unfinished remains from the selected attempt, the tool returns
+`runChainEnded`. When the chain has an active Eve PR subscription and its
+integration is enabled, a successful stop can also end PR monitoring and
+cancel queued system messages for the root.
+
+There is no branch-only or explicit whole-Thread stop mode in this tool.
+Adding either would need a separate scope contract: keep the existing
+`runId` behavior compatible, use authorized parent/child links for a branch
+or the stable Thread identity for a whole Thread, and decide which scope owns
+PR monitoring. In particular, stopping one branch must not silently end a
+sibling's notifications. See the [lifecycle audit](https://github.com/aspectly-labs/Mikka/issues/4066#issuecomment-7609213677).
+
 ## Dispatch transactions
 
 The shared `queueRun` path accepts an optional `requestKey` (1–200 characters).

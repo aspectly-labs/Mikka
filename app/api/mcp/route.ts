@@ -244,8 +244,8 @@ const handler = createMcpHandler(instance => {
   }, async (input, ctx) => outcome(await withMcpWorkspace(ctx.http?.authInfo, input.workspaceId, userId => actions.sendToRun(userId, input))))
 
   server.registerTool('stop_run', {
-    title: 'Stop a run',
-    description: 'Ask a run to stop. The agent stops on its next poll and the run ends as stopped.',
+    title: 'Stop unfinished attempts from this run onward',
+    description: 'Request a stop for this attempt if unfinished and all later unfinished attempts in the same run chain, including attempts on sibling branches. This can also stop PR monitoring for the whole chain. A stop request does not confirm that a running agent has ended.',
     inputSchema: z.object({ workspaceId: id.optional(), runId: id }),
     annotations: { destructiveHint: true, idempotentHint: true },
   }, async ({ runId, workspaceId }, ctx) => outcome(await withMcpWorkspace(ctx.http?.authInfo, workspaceId, userId => actions.stopRun(userId, runId))))
