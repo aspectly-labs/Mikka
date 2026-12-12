@@ -86,3 +86,25 @@ test('reads the release-bound action contract only after a legacy manifest 404',
   assert.equal(legacy.status, 200)
   assert.deepEqual(legacyCalls, ['/renderer-manifest.json'])
 })
+
+test('published actions retain the compiler evidence and use the same deployment pin on the private-manifest 404', async () => {
+  const compiled = { version: 1, target: 'web', rendererBuild: 'b'.repeat(64),
+    usedActions: ['issues.pollIssue'], modules: { issues: ['pollIssue', 'unused'] } }
+  const contract = rendererActionContract(compiled)
+  for (const changed of [{ rendererBuild: 'wrong' }, { modules: {} },
+    { modules: { issues: ['pollIssue', 'pollIssue'] } }, { usedActions: ['issues.unregistered'] }]) {
+    assert.throws(() => rendererActionContract({ ...compiled, ...changed }))
+  }
+  const calls = []
+  const result = await readRendererActions(async path => {
+    calls.push(path)
+    return path.includes('renderer-manifest') ? new Response(null, { status: 404 }) : Response.json(contract)
+  }, '/mikka', 'abcdef0-1-1')
+  assert.deepEqual(calls, ['/mikka/renderer-manifest.json?dpl=abcdef0-1-1', '/mikka/renderer-actions.json?dpl=abcdef0-1-1'])
+  assert.deepEqual(await result.json(), contract)
+  for (const status of [200, 401, 403, 500]) {
+    let count = 0
+    assert.equal((await readRendererActions(async () => { count++; return new Response(null, { status }) })).status, status)
+    assert.equal(count, 1)
+  }
+})

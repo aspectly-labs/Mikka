@@ -20,22 +20,6 @@
       "count": 1
     },
     {
-      "file": "apps/api/scripts/cloudflare-web.test.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/web",
-      "spec": "../../../cloudflare/web/prepare.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "apps/api/scripts/cloudflare-web.test.mjs",
-      "importer": "<root>",
-      "target": "cloudflare/web",
-      "spec": "../../../cloudflare/web/release.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "apps/api/scripts/github-redelivery-http.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",

@@ -366,6 +366,8 @@ async function build(service, planFile, directory) {
     await cp(join(root, 'apps/api/generated/routes.json'), join(directory, 'routes.json'))
     await artifact('routes', 'routes.json')
   } else if (service === 'web') {
+    const webTests = (await readdir(join(root, 'cloudflare/web'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/web/' + file)
+    run('node', ['--test', ...webTests], 'WEB_TESTS')
     const { prepareRelease, gatewayConfig } = await import('../../cloudflare/web/prepare.mjs')
     const prepared = await prepareRelease({ id: release, assets: join(root, 'apps/frontend/dist/web'), api: 'mikka-build-api', cloud: 'mikka-build-cloud', sourceSha: revision, overlaySha: context.overlayCommit }, directory)
     const configFile = join(directory, 'web-config.json')
