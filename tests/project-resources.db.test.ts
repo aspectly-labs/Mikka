@@ -72,6 +72,11 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     const switched = await resources.withProjectExecution({ ...request, botId, environmentId, preserveChosen: false }, async snapshot => snapshot)
     assert.equal(switched.baseBranch, 'release', 'a repository switch inherits the environment but keeps the target repository branch')
     await withRunProjectExecution({ ...request, botId, baseBranch: 'release' }, switched, async () => undefined)
+    const paused = { ...switched, baseBranch: 'develop' }
+    assert.equal(await withRunProjectExecution({ ...request, botId }, paused, async () => 'resumed'), 'resumed',
+      'a quota retry keeps its original environment branch despite a different migrated task branch')
+    await rejects(withRunProjectExecution({ ...request, botId }, { ...paused, baseBranch: 'obsolete' },
+      async () => assert.fail('claimed an unrecognized branch')), 'projectRepositoryDenied')
     const chosen = await resources.withProjectExecution({ ...request, botId, environmentId }, async snapshot => snapshot)
     assert.equal(chosen.baseBranch, 'develop', 'an explicit environment choice overrides the migrated branch')
     await withRunProjectExecution({ ...request, botId, baseBranch: 'develop' }, chosen, async () => undefined)

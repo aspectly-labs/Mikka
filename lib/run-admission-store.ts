@@ -68,6 +68,7 @@ export async function acceptLocalRun(input: {
     const { withProjectExecution } = await import('./project-resources/store')
     let environmentId: string | null | undefined
     let preserveChosen: boolean | undefined
+    let frozenCheckout = false
     if (sourceId) {
       const { resolveContinuationEnvironment } = await import('./project-resources/continuation-environment')
       const [sourceRow] = await (existing ? withDatabaseClient(existing, () => db.select({ definition: agentRuns.agentDefinition }).from(agentRuns).where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, input.issueId), eq(agentRuns.workspaceId, target.workspaceId))).limit(1)) : db.select({ definition: agentRuns.agentDefinition }).from(agentRuns).where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, input.issueId), eq(agentRuns.workspaceId, target.workspaceId))).limit(1))
@@ -80,6 +81,7 @@ export async function acceptLocalRun(input: {
       })
       environmentId = resolved.pinnedEnvironmentId
       preserveChosen = Boolean(sourceExec?.environment?.chosen)
+      frozenCheckout = resolved.retainSourceSnapshot
     } else if (input.factoryContext?.repositoryThread) {
       environmentId = input.factoryContext.repositoryThread.environmentId
       preserveChosen = false
@@ -89,7 +91,7 @@ export async function acceptLocalRun(input: {
     } else if (!input.continuation) {
       environmentId = (await requestedRunSettings(existing ?? pool, input.userId, input.requestEventId)).environmentId
     }
-    return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'local', harness: input.definition.harness, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
+    return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'local', harness: input.definition.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
       snapshot => acceptLocalRun(input, existing, snapshot), Boolean(existing))
   }
   requireProjectResourceLease(input.userId, projectExecution.workspaceId)

@@ -112,6 +112,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     const sourceRunId = input.frozenSourceRunId ?? input.threadRunId
     let environmentId: string | null | undefined
     let preserveChosen: boolean | undefined
+    let frozenCheckout = false
     if (sourceRunId) {
       const [{ resolveContinuationEnvironment }, { and, eq }, { db, withDatabaseClient }, { agentRuns }] = await Promise.all([
         import('@/lib/project-resources/continuation-environment'),
@@ -132,6 +133,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
       })
       environmentId = resolved.pinnedEnvironmentId
       preserveChosen = Boolean(sourceExec?.environment?.chosen)
+      frozenCheckout = resolved.retainSourceSnapshot
     } else if (factoryContext?.repositoryThread) {
       environmentId = factoryContext.repositoryThread.environmentId
       preserveChosen = false
@@ -141,7 +143,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     } else {
       environmentId = (await requestedRunSettings(existing ?? pool, actor.userId, input.sourceEventId)).environmentId
     }
-    return withProjectExecution({ userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
+    return withProjectExecution({ userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
       snapshot => queueCloudRun(pool, actor, input, existing, factoryContext, snapshot), Boolean(existing))
   }
   requireProjectResourceLease(actor.userId, actor.workspaceId)
