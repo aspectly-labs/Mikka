@@ -1020,7 +1020,13 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(next.agentDefinition?.modelDispatch, claimed.agentDefinition?.modelDispatch)
     assert.deepEqual(next.agentDefinition?.executionIdentity, claimed.agentDefinition?.executionIdentity)
     assert.deepEqual(next.agentDefinition?.projectExecution, claimed.agentDefinition?.projectExecution)
+    machines.beforeNextConnect(async () => { throw new Error('synthetic original machine connection failure') })
+    await assert.rejects(machines.start(actor, next.id), /Retained task machine unavailable/)
+    const backoff = await pool.query(`SELECT "lifecycleAt">now()+interval '3 seconds' AS deferred,lifecycle->>'failures' AS failures
+      FROM thread_machines WHERE "runId"=$1`, [next.id])
+    assert.deepEqual(backoff.rows, [{ deferred: true, failures: '1' }])
     const resumed = await machines.start(actor, next.id)
+    assert.equal((await pool.query(`SELECT lifecycle->>'failures' AS failures FROM thread_machines WHERE "runId"=$1`, [next.id])).rows[0].failures, '0')
     assert.equal(resumed.deviceId, worker.deviceId)
     assert.notEqual(resumed.token, worker.token)
     assert.notEqual(resumed.token, unclaimedWorker.token)
@@ -1028,6 +1034,37 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const machine = async (runId: string) => (await pool.query(
       'SELECT state,"sandboxId","deviceId","repoId","botId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
       [runId, userId, workspaceId])).rows[0]
+
+    await t.test('cloud provisioning commits the operation account before provider create', async () => {
+      const savedEdition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      try {
+        const initial = await enqueue({ model: 'key-model-a' })
+        machines.beforeNextCreate(async () => {
+          const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])).rows[0].operationId
+          const account = await pool.query('SELECT scope FROM e2b_resource_accounts WHERE kind=$1 AND id=$2 AND "ownerId"=$3',
+            ['operation', operationId, userId])
+          assert.equal(account.rowCount, 1)
+          assert.notEqual(account.rows[0].scope, 'personal')
+        })
+        await machines.start(actor, initial.id)
+      } finally {
+        if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
+      }
+    })
+
+    await t.test('cloud recovery proves an accountless and unleased create was never sent', async () => {
+      const savedEdition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      try {
+        const initial = await enqueue({ model: 'key-model-a' })
+        const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])).rows[0].operationId
+        const { threadLifecycleProvider } = await import('../lib/cloud-computer/thread-lifecycle-provider')
+        assert.equal(await threadLifecycleProvider.findCreated(initial.id, workspaceId, operationId, userId), null)
+      } finally {
+        if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
+      }
+    })
 
     await t.test('reconciliation starts a committed standalone binding after a lost wake only once', async () => {
       const initial = await enqueue({ model: 'key-model-a' })
@@ -1250,14 +1287,16 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await take(restarted, await machines.start(actor, restarted.id), undefined, null)
     })
 
-    await t.test('a lost worker read reconnects the recorded allocation before the old worker returns', async () => {
+    await t.test('a lost first install reinstalls the worker on the recorded allocation before the old worker returns', async () => {
       const initial = await enqueue({ model: 'key-model-a' })
+      const bootstraps = machines.workerBootstraps
       const registrations: { deviceId: string; token: string }[] = []
       machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
       machines.beforeNextWorkerRead(async () => {
         const allocation = await machine(initial.id)
         assert.ok(allocation.sandboxId)
         assert.equal(allocation.deviceId, null)
+        machines.uninstallWorker(allocation.sandboxId)
         await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',
           "lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
         await reconcileThreadMachine(pool, actor, initial.id, {
@@ -1265,6 +1304,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         })
         assert.equal((await machine(initial.id)).sandboxId, allocation.sandboxId)
         assert.equal(registrations.length, 1)
+        assert.equal(machines.workerBootstraps, bootstraps + 1)
       })
       await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
       await take(await read(initial.id), registrations[0])

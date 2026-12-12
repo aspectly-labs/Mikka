@@ -3,7 +3,7 @@ import { runChanged } from '../live/panels'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
-import { jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
+import { jsonbSafeDoubleSql, jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 import { recordCancelledThreadSessionEnd } from './thread-machine-sessions'
 import { cloudStartupSpan, cloudStartupPhases, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
 import { captureTraceContext, withRunSpan } from '@/lib/tracing/context'
@@ -14,6 +14,7 @@ import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource }
 import { createPrepaidE2B, e2bCanReplaceOperation, e2bCreationTimeout, settleE2BAwakeInterval, verifyE2BAllocation, e2bSnapshotFallbackSafe } from './e2b-compute-billing'
 import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/secrets/e2b-resource'
 import { runListChanged } from '../live/lists'
+import { isCloudEdition } from '@/lib/edition'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
 import { botWorkspacePath, initializeBotWorkspace } from '@/lib/computer/bot-workspace'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -1282,7 +1283,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
       // leaves the existing durable timer responsible if its request disappears.
       // The provisioning transaction already stored a deadline before E2B I/O.
       if (!resourceRefused) {
-        await pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()
+        await pool.query(`UPDATE thread_machines SET "lifecycleAt"=CASE WHEN "lifecycleAt">now() THEN "lifecycleAt" ELSE now() END
           WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
             AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)`, [runId, actor.userId, actor.workspaceId])
           .catch(() => { /* The previous durable deadline and recovery sweep remain. */ })
@@ -1551,9 +1552,12 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       refreshDeadline = Date.now() + 240_000
       refreshBudget = budgetUntil(refreshDeadline)
     }
+    // Cloud recovery must know which provider account owns this exact operation
+    // even if the process exits immediately after the provisioning lease commits.
+    if (isCloudEdition() && !machine.sandboxId) await e2bCreateAccount(actor.userId, machine.operationId, undefined, client)
     // Persist the official template and operation ID before provider requests.
     const reservation = await client.query<{ epoch: number }>(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
-      lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
+      lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',CASE WHEN lifecycle->>'phase'='start_failed' THEN COALESCE(${jsonbSafeIntSql('lifecycle','failures')},0) ELSE 0 END),
       state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1 RETURNING epoch`, [runId, leaseId, Boolean(retainedSandboxId)])
     armDueTimerAfterCommit(client, 'run-recovery')
     await client.query('COMMIT')
@@ -1746,6 +1750,13 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       throw new ComputerError(409, 'Thread stopped')
     }
     await client.query('COMMIT')
+    // A fresh bare official image recovered before registration may never have
+    // received its worker. Re-run the receipt-verified installer only for that
+    // narrow unbound allocation; additive images already carry a pinned worker.
+    if (reconnectAllocation && !machine.environmentSnapshotId && isOfficialE2BTemplate(machine.snapshotId)) {
+      refreshPhase = timings.next('bootstrap_worker')
+      await bootstrapOfficialInstance(sandbox, machine.snapshotId)
+    }
     if (portableWorkspace) {
       const receipt = await stageE2BTaskWorkspace(sandbox, runId, portableWorkspace, AbortSignal.timeout(120_000))
       const staged = await client.query(`UPDATE thread_machines SET lifecycle=(lifecycle-'portableWorkspaceRestorePending')||jsonb_build_object('portableWorkspaceRestore',$5::jsonb)
@@ -2084,9 +2095,14 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (refreshRuntime) await pool.query(`UPDATE thread_machines SET state='error',"workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,[runId,actor.userId,leaseId]).catch(()=>undefined)
     else if (exactQuestionMachine) await pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "workerLeaseId"=$2',[runId,leaseId]).catch(()=>undefined)
     else if (retainedSandboxId || (typeof startMode === 'object' && reservedStartLease)) {
+      const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','failures')},0)+1,16)`
+      const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
       await pool.query(`UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs r WHERE r.id=m."runId" AND r.status='queued'
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
-        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND state<>'ended'`,
+        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
+        lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','failures',${startFailures}),
+        "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
+        WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND state<>'ended'`,
         [runId,actor.userId,actor.workspaceId,retainedSandboxId ?? (typeof startMode === 'object' && startMode.sandboxId),leaseId]).catch(()=>undefined)
       throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
     }

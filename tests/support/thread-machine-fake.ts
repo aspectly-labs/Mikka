@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { FileNotFoundError } from 'e2b'
 import { REGISTRATION_COMPLETE } from '../../lib/computer/registration-command'
 import { CLOUD_WORKER_COMMAND } from '../../lib/computer/worker-command'
 import { templateModelsFixture } from './template-models'
@@ -13,9 +14,10 @@ type Harness = Record<string, unknown>
 
 export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   const catalogue = templateModelsFixture(undefined, { hostedSizes: true })
-  const saved = { url: process.env.MIKKA_CLOUD_WORKER_URL, sha: process.env.MIKKA_CLOUD_WORKER_SHA, claude: process.env.E2B_CLAUDE_TEMPLATE, codex: process.env.E2B_CODEX_TEMPLATE }
+  const saved = { url: process.env.MIKKA_CLOUD_WORKER_URL, sha: process.env.MIKKA_CLOUD_WORKER_SHA, commit: process.env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT, claude: process.env.E2B_CLAUDE_TEMPLATE, codex: process.env.E2B_CODEX_TEMPLATE }
   process.env.MIKKA_CLOUD_WORKER_URL = 'https://worker.invalid/mikka'
   process.env.MIKKA_CLOUD_WORKER_SHA = catalogue.sha
+  process.env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT = 'a'.repeat(40)
   process.env.E2B_CLAUDE_TEMPLATE = 'claude'
   process.env.E2B_CODEX_TEMPLATE = 'codex'
   const machines = await import('../../lib/cloud-computer/thread-machines')
@@ -39,6 +41,8 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   let beforeConnect: (() => Promise<void>) | undefined
   let beforeCreate: (() => Promise<void>) | undefined
   const credentials = new Map<string, string>()
+  const missingWorkers = new Set<string>()
+  let workerBootstraps = 0
   const sandbox = (sandboxId: string) => {
     let handoff: { deviceId: string; credential: string } | undefined
     return {
@@ -48,6 +52,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
           const onRead = beforeWorkerRead
           beforeWorkerRead = undefined
           await onRead?.()
+          if (missingWorkers.has(sandboxId)) throw new FileNotFoundError('worker source receipt unavailable')
           return catalogue.sha
         },
         write: async (path: string | { path: string; data: string }[], body?: unknown) => {
@@ -67,6 +72,13 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
         },
       },
       commands: { run: async (command: string) => {
+        if (command.includes('MIKKA_OFFICIAL_INSTANCE_BOOTSTRAP')) {
+          workerBootstraps++
+          missingWorkers.delete(sandboxId)
+          return { stdout: `mikka-official-instance-ready ${process.env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT} ${catalogue.sha}\n`, stderr: '', exitCode: 0 }
+        }
+        if (command.includes('cat /opt/mikka/worker-source-sha'))
+          return { stdout: missingWorkers.has(sandboxId) ? '' : catalogue.sha + '\n', stderr: '', exitCode: missingWorkers.has(sandboxId) ? 1 : 0 }
         // Desktop/Git/runtime commands cannot impersonate an authenticated worker.
         const registering = command.includes(REGISTRATION_COMPLETE)
         if (registering || command.includes(CLOUD_WORKER_COMMAND)) {
@@ -111,6 +123,8 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     get publications() { return publications },
     beforeNextConnect(callback: () => Promise<void>) { beforeConnect = callback },
     beforeNextCreate(callback: () => Promise<void>) { beforeCreate = callback },
+    uninstallWorker(sandboxId: string) { missingWorkers.add(sandboxId) },
+    get workerBootstraps() { return workerBootstraps },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
     park: (actor: { userId: string; workspaceId: string }, runId: string) => park(pool, actor, runId),
@@ -124,7 +138,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
       factoryAutomaticRuntime.park = realPark
       factoryAutomaticRuntime.enqueue = realEnqueue
       Object.assign(machines.threadMachineProvider, real)
-      for (const [name, value] of [['MIKKA_CLOUD_WORKER_URL', saved.url], ['MIKKA_CLOUD_WORKER_SHA', saved.sha], ['E2B_CLAUDE_TEMPLATE', saved.claude], ['E2B_CODEX_TEMPLATE', saved.codex]] as const) {
+      for (const [name, value] of [['MIKKA_CLOUD_WORKER_URL', saved.url], ['MIKKA_CLOUD_WORKER_SHA', saved.sha], ['MIKKA_CLOUD_WORKER_SOURCE_COMMIT', saved.commit], ['E2B_CLAUDE_TEMPLATE', saved.claude], ['E2B_CODEX_TEMPLATE', saved.codex]] as const) {
         if (value === undefined) delete process.env[name]; else process.env[name] = value
       }
       catalogue.restore()
