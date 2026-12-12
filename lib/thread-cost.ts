@@ -1,4 +1,5 @@
-import { readRunChain, type RunChainQueryable } from './run-chain'
+import type { RunChainQueryable } from './run-chain'
+import { readOwnedThread } from './thread-lifecycle-owner'
 import { CLOUDFLARE_LEGACY_PRICE_VERSION, machineHourlyMicroUsd, machineSkuGeometry, machineSkuListPrice, parseMachineLedgerLabel, parseMachineSku, type MachineProvider, type MachineSku, type MachineListPrice } from './cloud-computer/machine-pricing'
 import { THREAD_COST_GROUPINGS, type ThreadCostGrouping } from './thread-cost-grouping'
 
@@ -137,20 +138,20 @@ const fundingOf = (cost: number | null, platform: unknown): Funding => {
  * own that run in `workspaceId`. Ownership is the run chain's own fence
  * (readRunChain), so another member of the workspace reads nothing.
  */
-export async function readThreadCost(
-  q: RunChainQueryable,
-  input: { ownerId: string; workspaceId: string; runId: string; groupBy: ThreadCostGrouping },
-): Promise<ThreadCost | null> {
+export async function readThreadCost(q: RunChainQueryable, input: ThreadCostInput): Promise<ThreadCost | null> {
+  const result = await readThreadCostWithChain(q, input)
+  return result?.cost ?? null
+}
+
+type ThreadCostInput = { ownerId: string; workspaceId: string; runId: string; groupBy: ThreadCostGrouping }
+
+/** Build the summary and its cost from exactly the same authorized attempts. */
+export async function readThreadCostWithChain(q: RunChainQueryable, input: ThreadCostInput) {
   if (!(THREAD_COST_GROUPINGS as readonly string[]).includes(input.groupBy)) return null
   // A corrupt chain (cycle or over the depth cap) throws runChainDepthExceeded, like every other chain read.
-  const chain = await readRunChain(q, input.ownerId, input.runId)
+  const chain = await readOwnedThread(q, input)
   if (!chain) return null
   const runIds = chain.attempts.map(attempt => attempt.runId)
-  const { rows: fenced } = await q.query(
-    'SELECT count(*)::int AS n FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3',
-    [runIds, input.ownerId, input.workspaceId],
-  )
-  if (Number(fenced[0]?.n) !== runIds.length) return null
 
   // Failed receipts were released and charged nothing; every other state is real usage.
   const { rows: receipts } = await q.query(
@@ -270,8 +271,8 @@ export async function readThreadCost(
 
   }
 
-  const result: ThreadCost = { threadId: chain.rootRunId, groupBy: input.groupBy, totals: { credits, included, covered, fundingUnknown } }
+  const result: ThreadCost = { threadId: chain.threadId, groupBy: input.groupBy, totals: { credits, included, covered, fundingUnknown } }
   if (input.groupBy === 'model') result.models = [...models.values()].sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model))
   if (input.groupBy === 'machine') result.machines = [...machines.values()].sort((a, b) => b.seconds - a.seconds || b.chargedMicroUsd - a.chargedMicroUsd)
-  return result
+  return { cost: result, chain }
 }

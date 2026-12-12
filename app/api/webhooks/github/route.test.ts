@@ -12,6 +12,7 @@ const deliverToEve = mock.fn(async (_request: Request, _path?: string) => new Re
 mock.module(new URL('../../../../lib/eve-service-proxy.ts', import.meta.url).href, { namedExports: { proxyEveRequest: deliverToEve } })
 const callbacks: Array<() => Promise<void>> = []
 const refresh = mock.fn(async (_event: string, _payload: unknown) => {})
+const resumeSuiteMerges = mock.fn(async (_suite: unknown) => {})
 const wakeSuite = mock.fn(async (_suite: unknown) => 1)
 const wakePull = mock.fn(async (_event: unknown, _deliveryKey: string) => false)
 const notifications = [{ userId: 'owner', source: 'github', externalId: 'comment:7' }]
@@ -19,7 +20,7 @@ const readNotifications = mock.fn(async (_event: string, _payload: unknown) => n
 const ingest = mock.fn(async (_notifications: unknown[]) => {})
 mock.module('@/lib/server-runtime/server', { namedExports: { after: (callback: () => Promise<void>) => callbacks.push(callback) } })
 const heavyModules = ['lib/github/publication-webhook.ts', 'lib/github/ci-suite-wake.ts', 'lib/github/pull-request-wake.ts', 'lib/suggestions/sources.ts', 'lib/suggestions/store.ts']
-mock.module(new URL('../../../../lib/github/publication-webhook.ts', import.meta.url).href, { namedExports: { refreshPublishedPullRequest: refresh } })
+mock.module(new URL('../../../../lib/github/publication-webhook.ts', import.meta.url).href, { namedExports: { refreshPublishedPullRequest: refresh, resumeSuiteMerges } })
 mock.module(new URL('../../../../lib/github/ci-suite-wake.ts', import.meta.url).href, { namedExports: { wakeLinkedCiSuite: wakeSuite } })
 mock.module(new URL('../../../../lib/github/pull-request-wake.ts', import.meta.url).href, { namedExports: { wakePullRequestThreads: wakePull } })
 mock.module(new URL('../../../../lib/suggestions/sources.ts', import.meta.url).href, { namedExports: { githubWebhookNotifications: readNotifications } })
@@ -46,6 +47,7 @@ beforeEach(() => {
   deliverToEve.mock.mockImplementation(async () => new Response(null, { status: 202 }))
   callbacks.length = 0
   refresh.mock.resetCalls()
+  resumeSuiteMerges.mock.resetCalls()
   refresh.mock.mockImplementation(async () => {})
   wakeSuite.mock.resetCalls()
   wakeSuite.mock.mockImplementation(async () => 1)
@@ -221,6 +223,24 @@ test('signed completed suite is durably enqueued before webhook ACK, without per
   assert.equal(refresh.mock.callCount(), 0)
   assert.equal(readNotifications.mock.callCount(), 0)
   assert.equal(wakeSuite.mock.callCount(), 1)
+})
+
+test('a successful suite rechecks saved merge intents even when Eve handles agent wakeups', async () => {
+  process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = '1'
+  const sha = 'a'.repeat(40)
+  const body = JSON.stringify({
+    action: 'completed', installation: { id: 7 }, repository: { id: 8, full_name: 'Owner/Repo' },
+    check_suite: { id: 9, status: 'completed', conclusion: 'success', head_sha: sha, pull_requests: [{ number: 42 }] },
+  })
+  assert.equal((await POST(rawRequest('check_suite', body, 'sha256=invalid'))).status, 401)
+  assert.equal(callbacks.length, 0)
+  assert.equal((await POST(rawRequest('check_suite', body, undefined, 'eve-merge-delivery'))).status, 202)
+  await callbacks.shift()!()
+  assert.equal(wakeSuite.mock.callCount(), 0)
+  assert.deepEqual(resumeSuiteMerges.mock.calls.map(call => call.arguments[0]), [{
+    installationId: 7, repositoryId: 8, repository: 'owner/repo', suiteId: 9,
+    headSha: sha, conclusion: 'success', numbers: [42], heads: {},
+  }])
 })
 
 test('suite persistence failure fails the webhook and can be retried by GitHub', async () => {

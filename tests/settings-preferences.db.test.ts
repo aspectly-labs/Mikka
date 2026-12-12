@@ -70,6 +70,7 @@ dbTest('every action needs a session', async () => {
   assert.deepEqual(await preferences.updatePreferences({ sendKey: 'modEnter' }), { error: 'authRequired', params: undefined })
   for (const result of [
     await preferences.getTimeZoneSetting(), await preferences.setTimeZone('UTC'), await preferences.getAttentionToday(),
+    await preferences.reportTimeZone('UTC'),
     await preferences.listSuggestionSources(), await preferences.setSuggestionSource('gmail', false), await memory.clearMemory(),
   ]) assert.equal(result.error, 'authRequired')
   await assert.rejects(memory.getMemory(), { code: 'authRequired' })
@@ -273,11 +274,12 @@ dbTest('time zone: a picked zone survives browser and IP reports until 自动', 
   as(people.alex)
   const { preferences, suggestionsStore: { recordTimeZone }, timeZone: { manualTimeZone } } = m
   assert.deepEqual(await preferences.getTimeZoneSetting(), { timeZone: null, source: 'auto', detected: null })
-  await recordTimeZone(people.alex, 'Asia/Shanghai')
+  assert.equal((await preferences.reportTimeZone('Mars/Base')).error, 'timeZoneInvalid')
+  assert.deepEqual(await preferences.reportTimeZone('Asia/Shanghai'), { timeZone: 'Asia/Shanghai', source: 'auto', detected: 'Asia/Shanghai' })
   assert.deepEqual(await preferences.getTimeZoneSetting(), { timeZone: 'Asia/Shanghai', source: 'auto', detected: 'Asia/Shanghai' })
   for (const bad of ['Mars/Base', 'asia/shanghai', '', 42, null]) assert.equal((await preferences.setTimeZone(bad)).error, 'timeZoneInvalid', String(bad))
   assert.deepEqual(await preferences.setTimeZone('America/New_York'), { timeZone: 'America/New_York', source: 'manual', detected: 'Asia/Shanghai' })
-  await recordTimeZone(people.alex, 'Europe/Paris')
+  assert.deepEqual(await preferences.reportTimeZone('Europe/Paris'), { timeZone: 'America/New_York', source: 'manual', detected: 'Europe/Paris' })
   await recordTimeZone(people.alex, 'Asia/Tokyo', { replace: false })
   assert.deepEqual(await preferences.getTimeZoneSetting(), { timeZone: 'America/New_York', source: 'manual', detected: 'Europe/Paris' })
   assert.equal(await manualTimeZone(people.alex), 'America/New_York')

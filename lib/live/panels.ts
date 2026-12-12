@@ -91,8 +91,10 @@ export async function documentLiveWorkspace(database: Database, workspaceDatabas
 }
 
 export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, kind: 'run' | 'thread') {
-  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; retryOf: string | null; continuesRunId: string | null; origin: string | null; parentRunId: string | null }>(
-    `SELECT "userId","workspaceId","issueId","retryOf","continuesRunId","questionContinuation"->>'originRunId' AS origin,"parentRunId" FROM agent_runs WHERE id=$1`, [runId],
+  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; retryOf: string | null; continuesRunId: string | null; origin: string | null; parentRunId: string | null; threadId: string | null }>(
+    `SELECT "userId","workspaceId","issueId","retryOf","continuesRunId","questionContinuation"->>'originRunId' AS origin,"parentRunId",
+       (SELECT t.id FROM threads t WHERE t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId") AS "threadId"
+     FROM agent_runs r WHERE r.id=$1`, [runId],
   )
   if (!run) return []
   const ids = [runId]
@@ -129,6 +131,10 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
       targets.set(reference.workspaceId, target)
     }
     target.events.push({ kind, id: reference.id })
+    // Existing panels subscribe to execution keys. A Thread opened on a
+    // different attempt also needs the change on its durable key.
+    if (kind === 'thread' && run.threadId && run.threadId !== reference.id && run.workspaceId === reference.workspaceId)
+      target.events.push({ kind, id: run.threadId })
   }
   return [...targets.values()]
 }

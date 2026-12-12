@@ -60,6 +60,31 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     assert.deepEqual(first.value.context?.composerModel, { selected: 'selected-fixture', served: 'observed-fixture' })
     assert.ok(first.bytes < prompt.length + JSON.stringify(report).length / 4, `the report's other fields stay in the database: ${first.bytes} B`)
 
+    await t.test('a persisted Thread link opens the same history with or without a Task hint', async () => {
+      const threadId = randomUUID()
+      const { findThreadIssue, listThreadPulls, setThreadPullMergeWhenReady, syncThreadPullMerges } = await import('../app/actions/agents')
+      await pool.query(`insert into threads(id,workspace_id,owner_id,issue_id)
+        select $1,"workspaceId","userId","issueId" from agent_runs where id=$2`, [threadId, run])
+      try {
+        await pool.query('update agent_runs set thread_id=$1 where id=$2', [threadId, run])
+        assert.deepEqual(await as(() => findThreadIssue(threadId)), { issueId: issue })
+        assert.deepEqual(await as(() => listThreadPulls(null, threadId)), [])
+        assert.deepEqual(await as(() => syncThreadPullMerges(null, threadId)), [])
+        assert.deepEqual(await as(() => setThreadPullMergeWhenReady(null, threadId, {
+          repo: 'example/missing', number: 7, headSha: 'a'.repeat(40), enabled: false,
+        })), { state: null, outcome: null })
+        for (const task of [issue, null]) {
+          const detail = await as(() => getIssueThread(task, threadId))
+          assert.equal(detail.thread.threadId, threadId)
+          assert.equal(detail.thread.rootRunId, run)
+          assert.deepEqual(detail.chunkCursor, first.value.chunkCursor)
+          assert.deepEqual(detail.live?.runs, first.value.live?.runs)
+        }
+      } finally {
+        await pool.query('delete from threads where id=$1', [threadId])
+      }
+    })
+
     await chunk(4)
     const later = await measured(() => as(() => getIssueThread(issue, run, first.value.chunkCursor)))
     assert.equal(later.value.chunksAppend, true)
@@ -101,6 +126,18 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       assert.equal(desktopActionOutputSchemas['agents.getThreadName']!.safeParse(threadName).success, true)
       assert.ok(initial.historyPage?.before)
       assert.ok(initial.historyPage.latest)
+      const threadId = randomUUID()
+      await pool.query(`insert into threads(id,workspace_id,owner_id,issue_id)
+        select $1,"workspaceId","userId","issueId" from agent_runs where id=$2`, [threadId, run])
+      try {
+        await pool.query('update agent_runs set thread_id=$1 where id=$2', [threadId, run])
+        const linked = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
+        assert.deepEqual(linked.historyPage, initial.historyPage)
+        assert.deepEqual(await as(() => getOlderIssueThread(null, threadId, linked.historyPage!.before!)),
+          await as(() => getOlderIssueThread(issue, run, initial.historyPage!.before!)))
+      } finally {
+        await pool.query('delete from threads where id=$1', [threadId])
+      }
       const history = [initial.chunks]
       let before: import('../lib/thread-history').ThreadHistoryPosition | null = initial.historyPage.before
       while (before) {

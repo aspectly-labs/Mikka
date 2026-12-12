@@ -78,6 +78,9 @@ test('spawnThread honors idempotencyKey replays without duplicating history and 
   const replay = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
   assert.ok(replay)
   assert.equal(replay.id, first.id)
+  assert.ok(first.thread_id)
+  assert.notEqual(first.thread_id, first.id)
+  assert.equal(replay.thread_id, first.thread_id)
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [first.id])).rows[0].n, 1)
   await assert.rejects(
     () => spawnThread(owner, rootId, { relation: 'fork', mode: 'summary', idempotencyKey: key }),
@@ -135,15 +138,21 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   const crossWorkspaceIssue = await seedIssue(pool, owner.id, otherWorkspace.id)
   assert.equal(await patchThread(owner, rootId, { taskId: crossWorkspaceIssue }), 'forbidden')
   const next = await seedIssue(pool, owner.id, workspace.id)
-  const patched = await patchThread(owner, rootId, { taskId: next, tags: ['a', 'b'] })
+  const threadId = randomUUID()
+  await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) SELECT $1,"workspaceId","userId","issueId" FROM agent_runs WHERE id=$2', [threadId, rootId])
+  await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, rootId])
+  const linkedTask = async () => (await pool.query('SELECT issue_id FROM threads WHERE id=$1', [threadId])).rows[0]?.issue_id
+  const patched = await patchThread(owner, threadId, { taskId: next, tags: ['a', 'b'] })
   assert.ok(patched && patched !== 'forbidden')
   assert.equal(patched.issueId, next)
+  assert.equal(await linkedTask(), next)
   assert.deepEqual(patched.tags, ['a', 'b'])
   assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: 'task', parentId: next })
   // Unlinking sets issueId to null and clears the root thread's task ACL parent.
   const unlinked = await patchThread(owner, rootId, { taskId: null })
   assert.ok(unlinked && unlinked !== 'forbidden')
   assert.equal(unlinked.issueId, null)
+  assert.equal(await linkedTask(), null)
   assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: null, parentId: null })
   // Re-link back to next alongside a retry descendant; the recursive UPDATE moves both.
   const retryId = randomUUID()
@@ -629,5 +638,3 @@ test('deviceWork correlates run_messages to owner coordinator_events without dro
   const chains = await listIssueRunChains(pool, issueId, [owner.id], 20)
   assert.deepEqual(chains.map(c => c.rootRunId), [rootId], 'listIssueRunChains must exclude side threads from task conversation roots')
 })
-
-

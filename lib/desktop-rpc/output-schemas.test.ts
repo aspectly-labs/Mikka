@@ -574,6 +574,19 @@ test('thread summary, name, instructions, and compact output schemas reject addi
   assert.equal(schema('agents.compactThread').safeParse({ requested: true, runId: run, continued: false, extra: true }).success, false)
 })
 
+test('time zone RPCs keep the account session-scoped and distinguish detection from a manual choice', () => {
+  const get = 'preferences.getTimeZoneSetting'
+  assert.equal(desktopActionSchemas[get].safeParse([]).success, true)
+  assert.equal(schema(get).safeParse({ timeZone: null, source: 'auto', detected: null }).success, true)
+  for (const action of ['preferences.setTimeZone', 'preferences.reportTimeZone'] as const) {
+    assert.equal(desktopActionSchemas[action].safeParse(['Asia/Shanghai']).success, true)
+    assert.equal(desktopActionSchemas[action].safeParse(['Asia/Shanghai', owner]).success, false)
+    assert.equal(schema(action).safeParse({ timeZone: 'UTC', source: 'manual', detected: 'Asia/Shanghai' }).success, true)
+    assert.equal(schema(action).safeParse({ error: 'timeZoneInvalid', params: undefined }).success, true)
+    assert.equal(schema(action).safeParse({ timeZone: 'UTC', source: 'auto' }).success, false)
+  }
+})
+
 test('mega-wave account, auth, policy, and preference read schemas accept valid fixtures and refusals', () => {
   assert.equal(schema('account.getPasswordStatus').safeParse({ hasPassword: true }).success, true)
   assert.equal(schema('account.getPasswordStatus').safeParse({ error: 'authRequired', params: undefined }).success, true)

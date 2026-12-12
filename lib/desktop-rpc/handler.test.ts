@@ -37,6 +37,19 @@ function fixture() {
   return { handle, calls: () => calls }
 }
 
+test('thread pull RPCs accept a thread alone and only require a mergeable SHA when enabling', () => {
+  const thread = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const pull = { repo: 'example/one', number: 42 }
+  const set = desktopActionSchemas['agents.setThreadPullMergeWhenReady']
+  for (const key of ['agents.listThreadPulls', 'agents.syncThreadPullMerges'] as const)
+    assert.ok(desktopActionSchemas[key].safeParse([null, thread]).success)
+  for (const sha of [{}, { headSha: null }, { headSha: 'z'.repeat(40) }, { headSha: 'a'.repeat(64) }])
+    assert.equal(set.safeParse([null, thread, { ...pull, enabled: true, ...sha }]).success, false)
+  assert.ok(set.safeParse([null, thread, { ...pull, enabled: true, headSha: 'a'.repeat(40) }]).success)
+  for (const sha of [{}, { headSha: null }, { headSha: 'a'.repeat(40) }])
+    assert.ok(set.safeParse([null, thread, { ...pull, enabled: false, ...sha }]).success)
+})
+
 test('RPC never authenticates a cookie-only, revoked, invalid or delegated token', async () => {
   const f = fixture()
   for (const authorization of ['', 'Basic invalid', 'Bearer missing_12345678901234567890', `Bearer mkp_${'a'.repeat(43)}`, `Bearer mka_${'a'.repeat(43)}`, `Bearer mkr_${'a'.repeat(43)}`, `Bearer mkmr_${'a'.repeat(43)}`]) {

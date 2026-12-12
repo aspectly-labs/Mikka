@@ -108,6 +108,81 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     }
   })
 
+  await t.test('thread artifact filters span attempts while run filters stay exact', async () => {
+    const threadId = randomUUID(), followUp = randomUUID(), secondArtifact = randomUUID()
+    const asOwner = { kind: 'account' as const, userId: owner, workspaceId: team.id }
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES($1,$2,$3,$4)', [threadId, team.id, owner, issue])
+    try {
+      await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, thread])
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",status,"continuesRunId",thread_id)
+        VALUES($1,$2,$3,$4,$5,'succeeded',$6,$7)`, [followUp, owner, agent, team.id, issue, thread, threadId])
+      await pool.query(`INSERT INTO artifacts(id,"userId","workspaceId","runId","issueId",kind,title,"latestVersion")
+        VALUES($1,$2,$3,$4,$5,'markdown','Follow-up',1)`, [secondArtifact, owner, team.id, followUp, issue])
+      const ids = async (filter: Record<string, string>) => {
+        const result = await runInteropTool(asOwner, 'list_artifacts', filter) as { artifacts: { id: string }[] }
+        return result.artifacts.map(row => row.id).sort()
+      }
+      assert.deepEqual(await ids({ threadId }), [artifact, secondArtifact].sort())
+      assert.deepEqual(await ids({ runId: followUp }), [secondArtifact])
+      assert.deepEqual(await ids({ threadId, issueId: randomUUID() }), [])
+      assert.deepEqual(await runInteropTool(asOutsiderBot, 'list_artifacts', { threadId }), notFound)
+      assert.deepEqual(await runInteropTool(asTeammateBot, 'list_artifacts', { threadId }), { artifacts: [] })
+      const { listInteropDrive } = await import('./drive')
+      const byRun = await listInteropDrive(asOwner, { scope: 'thread', scopeId: followUp })
+      assert.equal(byRun.scopeId, threadId)
+      assert.deepEqual(await listInteropDrive(asOwner, { scope: 'thread', scopeId: threadId }), byRun)
+      const write = { scope: 'thread', scopeId: threadId, path: 'report.md', content: 'done', mutationId: 'report-001' }
+      const conflict = await runInteropTool(asOwner, 'drive_write', { ...write, expectedDigest: 'f'.repeat(64) }) as { error: string; headDigest: string }
+      assert.equal(conflict.error, 'interop_drive_conflict')
+      const saved = await runInteropTool(asOwner, 'drive_write', { ...write, mutationId: 'report-002', expectedDigest: conflict.headDigest }) as { scopeId: string; volumeId: string }
+      assert.equal(saved.scopeId, threadId)
+      const file = await runInteropTool(asOwner, 'drive_read', { scope: 'thread', scopeId: followUp, path: write.path }) as { scopeId: string; volumeId: string; content: string }
+      assert.deepEqual([file.scopeId, file.volumeId, file.content], [threadId, saved.volumeId, write.content])
+      assert.deepEqual(await runInteropTool(asOwner, 'read_run_diff', { threadId }), { error: 'interop_diff_unavailable', detail: 'no_checkpoint' })
+    } finally {
+      await pool.query('DELETE FROM artifacts WHERE id=$1', [secondArtifact])
+      await pool.query('DELETE FROM agent_runs WHERE id=$1', [followUp])
+      await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
+    }
+  })
+
+  await t.test('direct submissions commit the Bot home and message together and claim a request key once', async () => {
+    const { createDirectThread } = await import('./create-thread')
+    const { saveEnvironment } = await import('../project-resources/store')
+    const bound = await saveEnvironment(owner, { workspaceId: team.id, name: 'Direct', configuration: {} })
+    const different = await saveEnvironment(owner, { workspaceId: team.id, name: 'Other', configuration: {} })
+    const botIds = [randomUUID(), randomUUID()]
+    for (const botId of botIds) {
+      await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name,"environmentId") VALUES ($1,$2,$3,$4,$5)',
+        [botId, owner, team.id, 'Direct ' + botId.slice(0, 6), bound.id])
+    }
+    const requestId = randomUUID()
+    const principal = { kind: 'account' as const, userId: owner, workspaceId: team.id }
+    let wakeCount = 0
+    const send = (botId: string, environmentId = bound.id) => createDirectThread(principal, {
+      message: 'Review the changes', botId, requestId, environmentId,
+    }, { wake: async () => { wakeCount++ } })
+    const events = () => pool.query(`SELECT id,"botId" FROM coordinator_events
+      WHERE "userId"=$1 AND payload->>'submissionId'=$2`, [owner, requestId])
+    const homes = () => pool.query(`SELECT bot_id, environment_id FROM threads
+      WHERE kind='bot_home' AND bot_id=ANY($1::uuid[])`, [botIds])
+    await assert.rejects(send(botIds[0]!, different.id), { code: 'interop_invalid_request' })
+    assert.equal((await events()).rowCount, 0)
+    assert.equal((await homes()).rowCount, 0)
+    assert.equal(wakeCount, 0)
+    const results = await Promise.allSettled(botIds.map(botId => send(botId)))
+    const [winner] = results.filter(result => result.status === 'fulfilled')
+    assert.ok(winner)
+    const [loser] = results.filter(result => result.status === 'rejected')
+    assert.equal(loser?.reason.code, 'interop_invalid_request')
+    const receipt = winner.value
+    assert.equal(receipt.duplicate, false)
+    assert.deepEqual(await send(receipt.botId), { ...receipt, duplicate: true })
+    assert.equal(wakeCount, 1)
+    assert.deepEqual((await events()).rows, [{ id: receipt.eventId, botId: receipt.botId }])
+    assert.deepEqual((await homes()).rows, [{ bot_id: receipt.botId, environment_id: bound.id }])
+  })
+
   await t.test('send_to_bot needs canSteer, wakes the Bot owner once and is idempotent', async () => {
     const send = { botId: ownerBot, text: 'Please review the parser', key: 'review-1' }
     assert.deepEqual(await runInteropTool(asTeammateBot, 'send_to_bot', send), notFound)
@@ -260,12 +335,23 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   })
 
   await t.test('continuing an ended thread needs the owner\'s explicit grant; a working thread does not', async () => {
-    const live = randomUUID()
+    const live = randomUUID(), threadId = randomUUID()
     await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status) VALUES($1,$2,$3,$4,'running')`, [live, owner, agent, team.id])
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)', [threadId, team.id, owner])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, live])
+    assert.deepEqual(await runInteropTool(asTeammate, 'read_thread_messages', { runId: threadId }), notFound)
     // Shared visibility gives the teammate canSteer on both threads, but no explicit grant.
     await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=ANY($1::uuid[])`, [[live, thread]])
     try {
-      assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { runId: live, text: 'heads up', key: 'gate-live-1' }), { runId: live, continued: false })
+      const receipt = { threadId, runId: live, continued: false }
+      assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { threadId, text: 'heads up', key: 'gate-live-1' }), receipt)
+      for (const runId of [threadId, live]) {
+        assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { runId, text: 'heads up', key: 'gate-live-1' }), receipt)
+      }
+      const read = await runInteropTool(asTeammate, 'read_thread_messages', { threadId }) as { threadId: string; rootRunId: string }
+      assert.equal(read.threadId, threadId)
+      assert.equal(read.rootRunId, live)
+      assert.deepEqual(await runInteropTool(asOutsiderBot, 'read_thread_messages', { runId: threadId }), notFound)
       const refused = await runInteropTool(asTeammate, 'send_to_thread', { runId: thread, text: 'wake up', key: 'gate-ended-1' })
       assert.deepEqual(refused, { error: 'interop_send_unavailable', detail: 'continuation_requires_grant' })
       const { sendToThread } = await import('./threads')
@@ -283,6 +369,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       assert.deepEqual(await runInteropTool(asTeammateBot, 'send_to_thread', { runId: thread, text: 'wake up', key: 'gate-ended-4' }),
         { error: 'interop_send_unavailable', detail: 'thread_cannot_continue' }, 'the member account behind a Bot may hold the grant')
     } finally {
+      await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
       await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='thread' AND id=ANY($1::uuid[])`, [[live, thread]])
       await pool.query(`UPDATE resource_access_grants SET capabilities='{canReadContent}' WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='account' AND "subjectId"=$2`, [thread, teammate])
     }

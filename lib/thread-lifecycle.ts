@@ -1,9 +1,12 @@
 import 'server-only'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { pool } from '@/lib/db'
+import { db, pool, withDatabaseClient } from '@/lib/db'
+import { admitWorkThread, attachRunToThread } from './threads/store'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { readRunChain, RUN_CHAIN_MAX_DEPTH, selectedChainSql } from '@/lib/run-chain'
-import { THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
+import { readOwnedThread, THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
+import { threadHistorySql } from './threads/history-sql'
+import { tokenWorkspace } from '@/lib/tokens/principal'
 import { runOutsideToken } from '@/lib/tokens/scope'
 import { runListChanged } from '@/lib/live/lists'
 import { issueThreadsChanged, runChanged } from '@/lib/live/panels'
@@ -18,10 +21,8 @@ import { ComputerError, TaskWorkspaceArchiveUnavailable } from './computer/store
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
 import { workerDefinitionDigest } from './agent-kit/worker-digest'
 
-// #2936 thread lifecycle. A "thread" is its run chain rooted at the root run:
-// every relation column (`parentRunId`, `threadRelation`) anchors to that root so
-// forks, side threads and subagents read as one tree, and soft-delete/patch tags
-// live on the root the lists render.
+// #2936: relation edges, shares and organization metadata use execution roots.
+// Resolve persisted Thread links before using those storage keys.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHARE_PREFIX = 'mkt_'
@@ -42,11 +43,18 @@ export function isRunId(value: unknown): value is string { return typeof value =
 /** The run only its owner may touch, inside their token's pinned workspace and a bound Task — revoked Task access ends lifecycle writes too. */
 async function ownedRun(user: ApiUser, runId: string, { includeDeleted = false } = {}): Promise<Run | null> {
   if (!isRunId(runId)) return null
-  const { rows: [run] } = await pool.query(
+  const select = (id: string) => pool.query(
     `SELECT * FROM agent_runs WHERE id=$1${includeDeleted ? '' : ` AND "deletedAt" IS NULL`}
-       AND ("issueId" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.id=agent_runs."issueId" AND i."workspaceId"=agent_runs."workspaceId" AND i."ownershipState"='bound'))`, [runId])
+       AND ("issueId" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.id=agent_runs."issueId" AND i."workspaceId"=agent_runs."workspaceId" AND i."ownershipState"='bound'))`, [id])
+  let [run] = (await select(runId)).rows
+  const workspaceId = user[tokenWorkspace]
+  if (!run && workspaceId) {
+    const chain = await readOwnedThread(pool, { ownerId: user.id, workspaceId, runId })
+    if (chain?.threadId !== runId.toLowerCase()) return null
+    run = (await select(chain.rootRunId)).rows[0]
+  }
   if (!run || run.userId !== user.id) return null
-  if (await runOutsideToken(user, runId)) return null
+  if (await runOutsideToken(user, run.id)) return null
   return run
 }
 
@@ -61,8 +69,11 @@ const RUN_COPY_VALUES = RUN_COPY_COLUMNS.replace('"agentDefinition"', `"agentDef
 export type ThreadRelation = 'fork' | 'side' | 'subagent'
 
 /** Every run id of the thread rooted at $1 (the root plus all continuations). */
-const CHAIN_SQL = `WITH RECURSIVE chain AS (SELECT id FROM agent_runs WHERE id=$1
-  UNION ALL SELECT r.id FROM agent_runs r JOIN chain ON r."continuesRunId"=chain.id OR r."retryOf"=chain.id)`
+const CHAIN_SQL = `WITH chain AS (
+  SELECT members.id FROM agent_runs root
+  CROSS JOIN LATERAL (${threadHistorySql} SELECT DISTINCT id FROM history) members
+  WHERE root.id=$1
+)`
 
 async function transcriptExcerpt(sourceRootId: string, limit = 20, cutoff?: string | null): Promise<string> {
   const { rows } = await pool.query(
@@ -126,7 +137,7 @@ async function queueCloudThreadChild(client: PoolClient, ownerId: string, source
     ...model,
     botId: binding.botId, issueId: source.issueId, agentId: runtime.agentId, deviceRepoId: repo.id,
     title: '', body: '', forkPrompt: input.prompt, readOnly: source.agentDefinition?.readOnly,
-    withoutBot: source.botId === null, threadRunId: source.id, origin: 'web',
+    withoutBot: source.botId === null, threadRunId: source.id, spawnThread: true, origin: 'web',
   }, client)
   const { rows: [run] } = await client.query(`UPDATE agent_runs SET kind=$2,"parentRunId"=$3,"threadRelation"=$4,"sourceMessageId"=$5,
     "dispatchKey"=$6,"dispatchFingerprint"=$7 WHERE id=$1 RETURNING *`,
@@ -144,7 +155,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
 }): Promise<Run | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
+  const root = await rootRunId(user, source.id)
   if (!root) return null
   const relation = input.relation
   const normalizedKey = input.idempotencyKey?.trim() || null
@@ -226,6 +237,20 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
         await client.query('ROLLBACK')
         inTx = false
         return null
+      }
+      // Allocate only for the winner of the dispatch key, inside the copy transaction.
+      if (!replayed && !cloudChild && run.workspaceId) {
+        const child = run
+        await withDatabaseClient(client, async () => {
+          const threadId = await admitWorkThread(db, {
+            ownerId: user.id, workspaceId: child.workspaceId, issueId: child.issueId, botId: child.botId,
+            environmentId: child.agentDefinition?.projectExecution?.environment?.id ?? null,
+          })
+          if (!threadId) return
+          const attached = await attachRunToThread(db, { runId: child.id, workspaceId: child.workspaceId, threadId })
+          if (!attached) throw new ThreadSpawnConflictError()
+          child.thread_id = threadId
+        })
       }
       // A terminal cloud thread can be explicitly moved to a local device.
       // Its old provider remains historical evidence. The new local child has no cloud SKU.
@@ -311,7 +336,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
 export async function listThreadChildren(user: ApiUser, runId: string): Promise<Run[] | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
+  const root = await rootRunId(user, source.id)
   if (!root) return null
   const { rows } = await pool.query(
     `SELECT id,"threadRelation",kind,status,outcome,title,"sourceMessageId","createdAt","finishedAt" FROM agent_runs WHERE "parentRunId"=$1 AND "deletedAt" IS NULL ORDER BY "createdAt"`, [root])
@@ -322,7 +347,7 @@ export async function listThreadChildren(user: ApiUser, runId: string): Promise<
 export async function createThreadShare(user: ApiUser, runId: string): Promise<{ shareId: string; token: string } | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
+  const root = await rootRunId(user, source.id)
   if (!root) return null
   const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
   const shareId = randomUUID()
@@ -333,7 +358,7 @@ export async function createThreadShare(user: ApiUser, runId: string): Promise<{
 export async function revokeThreadShares(user: ApiUser, runId: string): Promise<number | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
+  const root = await rootRunId(user, source.id)
   if (!root) return null
   const { rowCount } = await pool.query(`UPDATE run_thread_shares SET "revokedAt"=now() WHERE "runId"=$1 AND "createdBy"=$2 AND "revokedAt" IS NULL`, [root, user.id])
   return rowCount ?? 0
@@ -358,7 +383,7 @@ const LOCKED_FACTORY_PREDICATE = `(a.stage IN ('review','verify','monitor') OR (
 export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const chain = await readRunChain(pool, user.id, runId)
+  const chain = await readRunChain(pool, user.id, source.id)
   if (!chain) return null
   const root = String(chain.rootRunId)
   const chainIds = chain.attempts.map(attempt => String(attempt.runId))
@@ -431,7 +456,10 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
        ), moved AS (
          UPDATE agent_runs SET "issueId"=$2
          WHERE id IN (SELECT id FROM eligible) AND "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
-         RETURNING id
+         RETURNING id, thread_id
+       ), synced_thread AS (
+         UPDATE threads SET issue_id=$2, updated_at=now()
+         WHERE workspace_id=$4 AND id IN (SELECT thread_id FROM moved)
        ), synced_policy AS (
          UPDATE resource_access_policies SET "parentKind"=$5,"parentId"=$2::uuid
          WHERE kind='thread' AND id=$1 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
@@ -474,7 +502,7 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', user.id, source.issueId])])
     }
     const { rows: [current] } = await client.query<{ workspaceId: string | null; issueId: string | null }>(
-      'SELECT "workspaceId","issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL', [runId, user.id])
+      'SELECT "workspaceId","issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL', [source.id, user.id])
     if (current?.workspaceId === source.workspaceId && current.issueId === source.issueId) {
       const { rows: [row] } = await client.query<{ root: string; depthExceeded: boolean; deleted: boolean }>(
         `WITH RECURSIVE ${selectedChainSql()}, target AS (
@@ -487,7 +515,7 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
              AND "userId"=$2 AND "workspaceId"=$4 AND "issueId" IS NOT DISTINCT FROM $5::uuid AND "deletedAt" IS NULL
            RETURNING id
          ) SELECT root::text,"depthExceeded",EXISTS(SELECT 1 FROM tombstones) AS deleted FROM target`,
-        [runId, user.id, RUN_CHAIN_MAX_DEPTH, source.workspaceId, source.issueId])
+        [source.id, user.id, RUN_CHAIN_MAX_DEPTH, source.workspaceId, source.issueId])
       removed = row
     }
     await client.query('COMMIT')
@@ -504,7 +532,7 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
 export async function restoreThread(user: ApiUser, runId: string): Promise<boolean | null> {
   const source = await ownedRun(user, runId, { includeDeleted: true })
   if (!source) return null
-  const chain = await readRunChain(pool, user.id, runId)
+  const chain = await readRunChain(pool, user.id, source.id)
   if (!chain) return null
   const { rowCount } = await pool.query(
     `UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL
@@ -519,7 +547,7 @@ export async function restoreThread(user: ApiUser, runId: string): Promise<boole
 export async function bindSlackThread(user: ApiUser, runId: string, input: { linkId: string, channelId: string, threadTs: string }): Promise<boolean | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
+  const root = await rootRunId(user, source.id)
   if (!root || !isRunId(input.linkId) || !input.channelId || !input.threadTs) return null
   const { rowCount } = await pool.query(
     `UPDATE slack_thread_bots SET "boundRunId"=$4 WHERE "linkId"=$1 AND "channelId"=$2 AND "threadTs"=$3 AND "ownerId"=$5`,
@@ -531,7 +559,7 @@ export async function bindSlackThread(user: ApiUser, runId: string, input: { lin
 export async function threadToAutomation(user: ApiUser, runId: string, definition: Record<string, unknown>): Promise<Record<string, unknown> | null | 'forbidden'> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
+  const root = await rootRunId(user, source.id)
   if (!root) return null
   const store = schedules()
   const result = await store.command({ ownerId: user.id, workspaceId: source.workspaceId ?? null, botId: source.botId ?? null, direct: true },
@@ -546,7 +574,7 @@ export async function threadToAutomation(user: ApiUser, runId: string, definitio
 export async function moveThread(user: ApiUser, runId: string, target: { deviceId: string | 'cloud' }): Promise<boolean | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, runId)
+  const root = await rootRunId(user, source.id)
   if (!root) return null
   const client = await pool.connect()
   try {

@@ -56,6 +56,9 @@ export function createRequestScope(request: Request): RequestScope {
     locale: requestLocale(request, cookies), after: new AfterQueue(), memo: new Map() }
 }
 export function runRequestScope<T>(scope: RequestScope, work: () => T): T { return storage.run(scope, work) }
+/** Background jobs own their identity. Keep DB routing and tracing, but never
+ * use the triggering HTTP request's cookies, headers or memoized session. */
+export function withoutRequestScope<T>(work: () => T): T { return storage.exit(work) }
 export function bindRequestCallback<T>(work: () => T): () => T {
   requireRequestScope()
   // Capture all ALS, including tracing and a retained database request scope.

@@ -1,5 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { db, pool } from '@/lib/db'
@@ -70,6 +71,14 @@ type QueryExecutor = {
   query: (text: string, values?: readonly unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>
 }
 
+type DirectSubmissionOptions = {
+  botId: string
+  submissionId: string
+  filesValidated: true
+  taskDestination?: TaskDestination
+  threadRunSettings?: TaskRunSettings
+}
+
 export type CreateDirectThreadDeps = {
   admit?: (principal: InteropPrincipal) => Promise<void>
   pool?: QueryExecutor
@@ -77,20 +86,38 @@ export type CreateDirectThreadDeps = {
   resolveOwnedBotId?: (principal: Extract<InteropPrincipal, { kind: 'account' }>, botId: string) => Promise<string>
   resolveDefaultBotId?: (userId: string, workspaceId: string) => Promise<string>
   assertCredentialSafe?: (ownerId: string, text: string) => Promise<void>
-  recordSubmission?: (
-    userId: string,
-    text: string,
-    options: {
-      botId: string
-      submissionId: string
-      filesValidated: true
-      taskDestination?: TaskDestination
-      threadRunSettings?: TaskRunSettings
-    },
-  ) => Promise<{ eventId: string; duplicate: boolean }>
+  recordSubmission?: typeof recordDirectSubmission
   wake?: (userId: string) => Promise<void>
-  ensureBotHomeThread?: (input: { workspaceId: string; ownerId: string; botId: string }) => Promise<{ id: string }>
   generateRequestId?: () => string
+}
+
+async function recordDirectSubmission(
+  userId: string,
+  message: string,
+  options: DirectSubmissionOptions,
+  workspaceId: string,
+) {
+  const { ensureDirectThreadHome } = await import('@/lib/threads/runtime-wiring')
+  const { submissionId, botId } = options
+  return db.transaction(async tx => {
+    // The coordinator deduplicates per Bot. Serialize the API's account-wide
+    // request key before checking whether a different Bot already claimed it.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'direct-thread:' + userId + ':' + submissionId}, 0))`)
+    const crossBot = await tx.execute(sql`SELECT 1 FROM coordinator_events
+      WHERE "userId"=${userId} AND kind='user_message' AND payload->>'submissionId'=${submissionId}
+      AND "botId" IS DISTINCT FROM ${botId}::uuid LIMIT 1`)
+    if (crossBot.rows.length) throw new InteropError('interop_invalid_request')
+
+    const receipt = await recordPersonalSubmission(tx, userId, message, options)
+    if (!receipt.duplicate) {
+      const home = await ensureDirectThreadHome(tx, { workspaceId, ownerId: userId, botId })
+      const requested = options.threadRunSettings?.environmentId
+      if (requested && home.environmentId && requested !== home.environmentId) {
+        throw new InteropError('interop_invalid_request')
+      }
+    }
+    return receipt
+  })
 }
 
 /**
@@ -139,15 +166,6 @@ export async function createDirectThread(
     botId = await resolveDefault(userId, workspaceId)
   }
 
-  // Prevent cross-Bot replay of the same requestId: recordPersonalSubmission keys on (userId, botId, submissionId).
-  if (parsed.data.requestId) {
-    const crossBot = await dbPool.query(
-      'SELECT id FROM coordinator_events WHERE "userId"=$1 AND kind=\'user_message\' AND payload->>\'submissionId\'=$2 AND "botId" IS DISTINCT FROM $3::uuid LIMIT 1',
-      [userId, requestId, botId],
-    )
-    if (crossBot.rowCount || crossBot.rows.length > 0) throw new InteropError('interop_invalid_request')
-  }
-
   // Authorize optional Environment within the principal's workspace (workspace-scoped or owned personal).
   if (environmentId) {
     const envCheck = await envPool.query(
@@ -188,7 +206,7 @@ export async function createDirectThread(
     ? { ...(environmentId ? { environmentId } : {}), ...(model ? { model } : {}) }
     : undefined
 
-  const record = deps.recordSubmission ?? ((uid, text, options) => recordPersonalSubmission(db, uid, text, options))
+  const record = deps.recordSubmission ?? recordDirectSubmission
   let recorded: { eventId: string; duplicate: boolean }
   try {
     recorded = await record(userId, message, {
@@ -197,7 +215,7 @@ export async function createDirectThread(
       filesValidated: true,
       ...(machine ? { taskDestination: machine } : {}),
       ...(threadRunSettings ? { threadRunSettings } : {}),
-    })
+    }, workspaceId)
   } catch (error) {
     if (error instanceof SubmissionConflictError || error instanceof ActionFailureError) {
       throw new InteropError('interop_invalid_request', { cause: error })
@@ -206,12 +224,6 @@ export async function createDirectThread(
   }
 
   if (!recorded.duplicate) {
-    const ensureBotHome = deps.ensureBotHomeThread ?? (async (input: { workspaceId: string; ownerId: string; botId: string }) => {
-      const { ensureDirectThreadHome } = await import('@/lib/threads/runtime-wiring')
-      return ensureDirectThreadHome(db, input)
-    })
-    await ensureBotHome({ workspaceId, ownerId: userId, botId })
-
     const wake = deps.wake ?? (async (uid: string) => {
       const { wakeCoordinator } = await import('@/lib/coordinator/wake')
       await wakeCoordinator(uid)

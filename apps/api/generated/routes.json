@@ -812,7 +812,7 @@
         "GET"
       ],
       "maxDuration": 300,
-      "sourceHash": "d7051a54d2a4347d1ff8b27050b8be0ae7832c76adafcc868206a1263a973a15"
+      "sourceHash": "7b48c214a7ad909e7e9fd06cc9d27d035b5b2c78bf906644a49b8e447fd58499"
     },
     {
       "path": "/mikka/api/cron/run-recovery",
@@ -3272,9 +3272,10 @@
       "template": "/api/suggestions",
       "source": "app/api/suggestions/route.ts",
       "methods": [
-        "GET"
+        "GET",
+        "POST"
       ],
-      "sourceHash": "3950ed0810118aa2af80c7afefcc4c84e2917fbdca4949d37a5d08b8b15247ca"
+      "sourceHash": "db42168b98905267dda4cba750541d9896cd5025e4832612085786c00b7d3fd1"
     },
     {
       "path": "/mikka/api/suggestions/[id]",
@@ -3743,7 +3744,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "48b6b9a6de1e8831cb136e04333ea634e4273d91900b340394631b9430ee7eba"
+      "sourceHash": "f1d8bb2cccb5fc0370ac7415f1feae1e40a1e8a7dadd5e2044c3e4fc7aff64f5"
     },
     {
       "path": "/mikka/api/v1/artifacts/[artifactId]",

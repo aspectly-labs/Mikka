@@ -1,10 +1,17 @@
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { pool } from '../lib/db'
-import { drainThreadPullMergeIntents, listThreadPulls, setThreadPullMergeIntent } from '../lib/thread-pulls'
+import type { PullMergeResult } from '../lib/pull-directory'
 import { seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 const PULL = 'https://github.com/example/one/pull/42'
+let submit: () => Promise<PullMergeResult> = async () => assert.fail('unexpected GitHub write')
+mock.module('@/lib/github/pull-merge', { namedExports: {
+  pullMergeDependencies: () => ({}),
+  mergePullRequest: async (_owner: string, _input: unknown, _deps: unknown,
+    claim: (send: typeof submit) => Promise<PullMergeResult>) => claim(submit),
+} })
+const { drainThreadPullMergeIntents, listThreadPulls, setThreadPullMergeIntent } = await import('../lib/thread-pulls')
 
 async function runWithPull() {
   const userId = await seedUser(pool, 'thread-pulls')
@@ -42,11 +49,54 @@ test('arm and clear the merge intent on a published pull', async () => {
   assert.equal(pulls[0]!.autoMerge, true)
   assert.equal(pulls[0]!.mergeIntentState, 'armed')
   const cleared = await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId,
-    { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: false })
+    { repo: 'example/one', number: 42, enabled: false })
   assert.equal(cleared, 'cancelled')
   pulls = await listThreadPulls(pool, userId, [runId])
   assert.equal(pulls[0]!.autoMerge, false)
   assert.equal(pulls[0]!.mergeIntentState, 'cancelled')
+})
+
+test('cancelling from a later publication clears the earlier intent on the same thread', async () => {
+  const { userId, workspaceId, issueId, runId } = await runWithPull()
+  const input = { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: true } as const
+  await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId, input)
+  const agentId = await seedAgent(pool, userId)
+  const later = await seedRun(pool, { userId, agentId, workspaceId, issueId })
+  await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
+    SELECT $2,"userId","issueId","remoteUrl","remoteKey",status,"pullRequest" FROM run_publications WHERE "runId"=$1`, [runId, later])
+  await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, later, { ...input, enabled: false, headSha: null }, [runId, later])
+  assert.equal((await listThreadPulls(pool, userId, [runId]))[0]!.mergeIntentState, 'cancelled')
+  assert.deepEqual(await drainThreadPullMergeIntents(pool, userId, [runId, later]), [])
+})
+
+test('cancellation cannot report success during or after a committed GitHub merge', async t => {
+  const { userId, workspaceId, issueId, runId } = await runWithPull()
+  const input = { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: true } as const
+  assert.equal(await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId, input), 'armed')
+  const previous = submit
+  t.after(() => { submit = previous })
+  submit = async () => {
+    await assert.rejects(pool.query('SELECT id FROM thread_pull_merge_intents WHERE "runId"=$1 FOR UPDATE NOWAIT', [runId]),
+      { code: '55P03' })
+    return { kind: 'merged', mergeCommitSha: 'b'.repeat(40) }
+  }
+  const [result] = await drainThreadPullMergeIntents(pool, userId, [runId])
+  assert.equal(result?.outcome, 'merged')
+  assert.equal(await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId, { ...input, enabled: false }), null)
+  assert.equal((await listThreadPulls(pool, userId, [runId]))[0]!.mergeIntentState, 'merged')
+})
+
+test('a deleted task blocks recovery and cannot be rearmed through a saved publication', async () => {
+  const { userId, workspaceId, issueId, runId } = await runWithPull()
+  const arm = () => setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId,
+    { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: true })
+  assert.equal(await arm(), 'armed')
+  for (const key of ['mikka', 'orvilo']) {
+    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId,
+      JSON.stringify({ type: 'doc', attrs: { [key]: { deletedAt: new Date().toISOString() } } })])
+    assert.deepEqual(await drainThreadPullMergeIntents(pool, userId, [runId]), [])
+    assert.equal(await arm(), null)
+  }
 })
 
 test('an intent cannot be planted on a pull the thread never published', async () => {

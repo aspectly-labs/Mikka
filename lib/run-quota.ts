@@ -191,7 +191,7 @@ async function queueDeviceContinuation(tx: Tx, query: Query, run: Run, key: RunA
   // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
   scheduleThreadTitle(tx, id, run.userId, 'created')
   await tx.insert(agentRuns).values({
-    id, userId: run.userId, workspaceId: run.workspaceId, issueId: run.issueId, agentId: run.agentId, botId: run.botId, source: run.source,
+    id, userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId, issueId: run.issueId, agentId: run.agentId, botId: run.botId, source: run.source,
     // The continuation keeps the paused run's entry; a legacy run keeps the
     // host's automatic recovery as its origin rather than guessing 'web'.
     ...resolveRunOrigin({ sourceRun: run, defaultOrigin: run.source === 'mcp' ? 'api' : 'automation' }),

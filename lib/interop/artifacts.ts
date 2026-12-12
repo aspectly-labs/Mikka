@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { pool } from '@/lib/db'
 import { getArtifactObject } from '@/lib/artifacts/storage'
 import { InteropError } from './errors'
+import { authorizedThread } from './threads'
 import { aclParams, aclPredicate, admitPrincipal, requireInterop, type InteropPrincipal } from './principal'
 
 const CONTENT_LIMIT = 256 * 1024
@@ -11,17 +12,25 @@ const uuid = z.uuid()
 export interface InteropArtifact { id: string; kind: string; title: string; runId: string | null; issueId: string | null; latestVersion: number; updatedAt: string }
 
 /** Artifacts of the principal's tenant it may read, newest first. */
-export async function listInteropArtifacts(principal: InteropPrincipal, input: { runId?: string; issueId?: string; limit?: number } = {}): Promise<InteropArtifact[]> {
-  if ((input.runId !== undefined && !uuid.safeParse(input.runId).success) || (input.issueId !== undefined && !uuid.safeParse(input.issueId).success))
+export async function listInteropArtifacts(principal: InteropPrincipal, input: { threadId?: string; runId?: string; issueId?: string; limit?: number } = {}): Promise<InteropArtifact[]> {
+  if ((input.threadId !== undefined && input.runId !== undefined) ||
+    [input.threadId, input.runId, input.issueId].some(value => value !== undefined && !uuid.safeParse(value).success))
     throw new InteropError('interop_invalid_request')
-  await admitPrincipal(principal)
+  let runIds: string[] | null = null
+  if (input.threadId) {
+    const { chain } = await authorizedThread(principal, input.threadId, 'canReadContent')
+    runIds = chain.attempts.map(attempt => attempt.runId)
+  } else {
+    await admitPrincipal(principal)
+    if (input.runId) runIds = [input.runId]
+  }
   const limit = Math.max(1, Math.min(input.limit ?? 20, 100))
   const { rows } = await pool.query<{ id: string; kind: string; title: string; runId: string | null; issueId: string | null; latestVersion: number; updatedAt: Date }>(
     `SELECT a.id,a.kind,a.title,a."runId",a."issueId",a."latestVersion",a."updatedAt" FROM artifacts a
-     WHERE a."workspaceId"=$1 AND ($2::uuid IS NULL OR a."runId"=$2) AND ($3::uuid IS NULL OR a."issueId"=$3)
+     WHERE a."workspaceId"=$1 AND ($2::uuid[] IS NULL OR a."runId"=ANY($2)) AND ($3::uuid IS NULL OR a."issueId"=$3)
        AND ${aclPredicate(5, '$1', 'artifact', 'a.id', 'canReadContent')}
      ORDER BY a."updatedAt" DESC, a.id DESC LIMIT $4`,
-    [principal.workspaceId, input.runId ?? null, input.issueId ?? null, limit, ...aclParams(principal)])
+    [principal.workspaceId, runIds, input.issueId ?? null, limit, ...aclParams(principal)])
   return rows.map(row => ({ ...row, updatedAt: row.updatedAt.toISOString() }))
 }
 
