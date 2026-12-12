@@ -14,7 +14,7 @@ import { requireIssueAccess, requireIssueAccessWithoutBody } from '@/lib/issue-a
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { issueView, syncWorkspaceTaskPrefix, taskIdentifiers } from '@/lib/task-identifier-server'
-import { issueRestoreDeadline, readIssueMetadata, withIssueMetadata, type IssueMetadata } from '@/lib/issue-metadata'
+import { issueRestoreDeadline, readIssueMetadata, withIssueDeletion, withIssueMetadata, type IssueMetadata } from '@/lib/issue-metadata'
 import { allocateIssueNumbers } from '@/lib/issue-numbering'
 import { createsIssueCycle } from '@/lib/issue-relations'
 import { activityActor } from '@/lib/activity-actor'
@@ -330,7 +330,8 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         if (!latest || (!input.restore && latest.revision !== input.revision)) return { error: 'issueOutdated' }
         const metadata = readIssueMetadata(latest.content)
         if (input.restore && metadata.deletedAt && Date.now() > issueRestoreDeadline(metadata.deletedAt)) return { error: 'issueRestoreWindow' }
-        const [saved] = await tx.update(issues).set({ content: withIssueMetadata(latest.content, { ...metadata, deletedAt: input.restore ? null : new Date().toISOString() }), revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
+        const content = withIssueDeletion(latest.content, input.restore ? null : new Date().toISOString())
+        const [saved] = await tx.update(issues).set({ content, revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
         reviewTaskChanged(tx, latest, saved)
         await issueListChanged(tx, saved.id, true)
         await issueRelationsChanged(tx, [saved.id])
