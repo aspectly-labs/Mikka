@@ -1016,6 +1016,56 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await take(retry, recovered)
     })
 
+    await t.test('a queued reply takes custody exactly once while the previous lifecycle observes the provider', async () => {
+      const { sendThreadMessage } = await import('../lib/thread-continue')
+      const initial = await enqueue({ model: 'key-model-a' })
+      const device = await machines.start(actor, initial.id)
+      await take(initial, device)
+      const original = await machine(initial.id)
+      await sendThreadMessage(userId, initial.id, 'Queued during provisioning', 'user', randomUUID(), 'queue')
+      const finish = () => persistRunCompletion(userId, initial.id, {
+        stopReason: 'turn_ended',
+        report: { ...emptyRunReport('Finished'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+      }, device.deviceId)
+      await reconcileThreadMachine(pool, actor, initial.id, {
+        provider: { info: async () => {
+          await finish()
+          return { state: 'running', endAt: null }
+        } },
+      })
+      assert.equal((await read(initial.id)).status, 'succeeded')
+      await finish()
+      const { rows } = await pool.query('SELECT status,"claimRunId","sentRunId" FROM thread_queued_messages WHERE "rootRunId"=$1', [initial.id])
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0].status, 'sent')
+      assert.equal(rows[0].claimRunId, initial.id)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      assert.equal((await machine(rows[0].sentRunId)).sandboxId, original.sandboxId)
+      assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1', [initial.threadId])).rowCount, 2)
+    })
+
+    await t.test('a stop racing a failed worker read retires only the fresh, unbound sandbox', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      machines.beforeNextWorkerRead(async () => {
+        const allocating = await machine(initial.id)
+        assert.ok(allocating.sandboxId)
+        assert.equal(allocating.deviceId, null)
+        assert.equal(await stopOwnedRun(db, userId, initial.id, true), false)
+        assert.equal(await acknowledgeQueuedThreadStop(pool, actor, initial.id), false)
+        const { releaseStoppedRegistration } = await import('../lib/cloud-computer/thread-machines')
+        assert.equal(await releaseStoppedRegistration(pool, actor, initial.id, randomUUID(), false), false)
+        throw new Error('worker read interrupted')
+      })
+      await assert.rejects(machines.start(actor, initial.id), /worker read interrupted/)
+      const stopped = await read(initial.id)
+      assert.equal(stopped.status, 'stopped')
+      assert.equal(stopped.deviceId, initial.deviceId)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      const restarted = await enqueue({ sourceRun: stopped })
+      await take(restarted, await machines.start(actor, restarted.id), undefined, null)
+    })
+
     await t.test('a stop during first worker registration releases the bootstrap and permits a fresh start', async () => {
       const initial = await enqueue({ model: 'key-model-a' })
       machines.beforeNextRegistration(async () => {
