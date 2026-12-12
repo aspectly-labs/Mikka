@@ -12,6 +12,7 @@ import { isCloudEdition } from '@/lib/edition'
 import { runtimeEnv } from '@/lib/env/server'
 import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
 import { readExecutionThreadId } from '@/lib/thread-lifecycle-owner'
+import { executionBillingScope } from '@/lib/billing/execution-scope'
 import { claimSubscriptionUsage, finishSubscriptionUsage, recordExternalModelUsage, type ModelReceipt } from './ledger'
 import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol-fields'
 import { liteLLMResponseCost } from './litellm-client'
@@ -170,9 +171,9 @@ export function modelGatewayDependencies(): GatewayDependencies {
       const [{ hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
         import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context')])
       const workspaceId = grant.workspaceId
-      const threadId = await readExecutionThreadId(pool, { ...grant, workspaceId })
-      if (!threadId) throw new PaidResourceError('billing_authorization_revoked')
-      await hostedBillingScope.run({ workspaceId, ownerId: grant.ownerId, runId: grant.runId, actorId: grant.ownerId, threadId, billingSource: 'credits' },
+      const scope = await executionBillingScope(pool, { ...grant, workspaceId })
+      if (!scope) throw new PaidResourceError('billing_authorization_revoked')
+      await hostedBillingScope.run(scope,
         () => withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, grant.model, id, runtimeEnv())))
     },
     async settle(id, cost, usage, generationId, messageId) {

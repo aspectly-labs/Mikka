@@ -217,9 +217,19 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
       [...calls, first.id, owned, bound])
       const cap = (await readResourceBudgets(pool, [first.id])).find(row => row.scopeId === owned)
       assert.equal(cap?.spentPoints, 20)
-      const attribution = { workspaceId: first.id, ownerId: owner, threadId: bound, attributionComplete: true }
+      const { executionBillingScope } = await import('../lib/billing/execution-scope')
+      const actor = { workspaceId: first.id, ownerId: owner, runId: continuation }
+      const attribution = await executionBillingScope(pool, actor)
+      assert.ok(attribution)
+      assert.equal(attribution.threadId, bound)
+      assert.equal(attribution.runId, continuation)
+      assert.equal(attribution.attributionComplete, true)
+      assert.equal(await executionBillingScope(pool, { ...actor, workspaceId: second.id }), null)
+      assert.equal(await executionBillingScope(pool, { ...actor, ownerId: member }), null)
       assert.equal(await resourceBudgetAdmission(pool, first.id, attribution, 1), false)
-      assert.equal(await resourceBudgetAdmission(pool, first.id, { ...attribution, threadId: fork }, 1), true)
+      const separate = await executionBillingScope(pool, { ...actor, runId: fork })
+      assert.ok(separate)
+      assert.equal(await resourceBudgetAdmission(pool, first.id, separate, 1), true)
     } finally {
       await pool.query('delete from hosted_usage where id=any($1::text[])', [calls])
       await pool.query('delete from threads where id=$1', [bound])
