@@ -32,7 +32,7 @@ import { cloudTemplateOrigin, threadMachineTemplateKind, type CloudTemplateKind 
 import { computerTemplate, sizedTaskTemplate, withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { bootstrapOfficialInstance, isOfficialE2BTemplate, stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import type { Actor } from './subagents'
-import { afterRunEnded } from '@/lib/run-completion-effects'
+import { afterRunEnded, wakeThreadDelivery } from '@/lib/run-completion-effects'
 import { standaloneRunBinding, standaloneRunBound } from '../tenant-data/thread-bindings'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { afterDatabaseCommit } from '@/lib/db/commit-effects'
@@ -1228,7 +1228,11 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
           if (args[5]) throw new ComputerError(409,'Cloudflare task images are release-bound')
           return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool,actor,runId)
         }
-        return ensureThreadMachineInternal(...args)
+        const result = await ensureThreadMachineInternal(...args)
+        // Do this after the bootstrap client is released. A queued reply may
+        // immediately provision a successor on this very machine.
+        if ('registeredStandalone' in result && result.registeredStandalone) await wakeThreadDelivery(actor.userId, runId)
+        return { runId: result.runId, state: result.state }
       })
     } catch (error) {
       resourceRefused = isProjectExecutionRefusal(error)
@@ -1973,7 +1977,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     taskActivityChanged(pool, runId)
     await runChanged(pool, runId)
     logThreadLifecycle(finished.rows[0], { phase: finished.rows[0].lifecycle.phase, reason: finished.rows[0].lifecycle.phase, provider: 'running', deadline: Date.now(), computeSeconds: finished.rows[0].computeSeconds })
-    return { runId, state: 'running' }
+    return { runId, state: 'running', registeredStandalone: standalone && !refreshRuntime }
     }, run.agentDefinition?.traceContext)
   } catch (error) {
     // Capture the rejecting branch before cleanup and the start wrapper hide

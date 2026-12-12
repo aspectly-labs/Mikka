@@ -358,9 +358,17 @@ export async function recoverGitHubThreadEvents(pool: Pool) {
 export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId: string, sendNowId?: string, systemRoot?: string) {
   // A quota or lease retry has no sent queue receipt of its own. Wake the
   // same standalone Thread without rewriting the original reply's anchor.
+  // A fast worker may finish before the host commits registration. Leave
+  // the reply editable until registration or lifecycle recovery wakes it.
   const possible = await drizzle(pool).execute<{ hasClaim: boolean }>(sql`SELECT bool_or(q.status='delivering') AS "hasClaim"
     FROM thread_queued_messages q JOIN ${agentRuns} r ON r.id=${runId}
     AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId" WHERE q."userId"=${userId} AND q.status IN ('queued','delivering')
+    AND NOT (q.status='queued' AND q."systemEvent" IS NULL AND r."issueId" IS NULL AND r.thread_id IS NOT NULL
+      AND r.status='succeeded' AND r."stopRequestedAt" IS NULL AND EXISTS (
+        SELECT 1 FROM thread_machines m WHERE m."runId"=r.id AND m."ownerId"=r."userId"
+          AND m."workspaceId"=r."workspaceId" AND m."issueId" IS NULL AND m.state<>'ended'
+          AND (m."workerLeaseId" IS NOT NULL OR m."workerLeaseUntil">now() OR m.state='starting'
+            OR (m.state='running' AND m.lifecycle->>'phase' IN ('pause_failed','needs_reconciliation','provisioning')))))
     AND (q."claimRunId"=${runId} OR q."runId"=${runId} OR (q."systemEvent" IS NOT NULL AND q."rootRunId"=${systemRoot ?? null})
       OR (q."systemEvent" IS NULL AND r."retryOf" IS NOT NULL AND r."issueId" IS NULL AND EXISTS (
         SELECT 1 FROM ${agentRuns} root WHERE root.id=q."rootRunId" AND root.thread_id=r.thread_id

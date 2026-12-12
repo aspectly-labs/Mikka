@@ -32,6 +32,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   }
   const real = { ...machines.threadMachineProvider }
   let beforeRegistration: (() => Promise<void>) | undefined
+  let beforeRegistrationAck: ((worker: { deviceId: string; token: string }) => Promise<void>) | undefined
   let beforeWorkerRead: (() => Promise<void>) | undefined
   const credentials = new Map<string, string>()
   const sandbox = (sandboxId: string) => {
@@ -70,6 +71,9 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
           const used = await pool.query('UPDATE device_tokens SET "lastUsedAt"=clock_timestamp() WHERE "boundDeviceId"=$1 AND "tokenHash"=$2 AND "revokedAt" IS NULL RETURNING id', [deviceId, createHash('sha256').update(credential).digest('hex')])
           if (used.rowCount !== 1) throw new Error('Fixture worker credential unavailable')
           await pool.query('UPDATE devices SET "lastSeenAt"=clock_timestamp(),"sessionOpenedAt"=clock_timestamp(),"sessionClosedAt"=NULL,enabled=true,harnesses=$2 WHERE id=$1', [deviceId, JSON.stringify(harnesses)])
+          const onRegistered = beforeRegistrationAck
+          beforeRegistrationAck = undefined
+          await onRegistered?.({ deviceId, token: credential })
         }
         return { stdout: registering ? REGISTRATION_COMPLETE + '\n' : '', stderr: '', exitCode: 0 }
       } },
@@ -83,6 +87,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   })
   return {
     beforeNextRegistration(callback: () => Promise<void>) { beforeRegistration = callback },
+    beforeNextRegistrationAck(callback: NonNullable<typeof beforeRegistrationAck>) { beforeRegistrationAck = callback },
     beforeNextWorkerRead(callback: () => Promise<void>) { beforeWorkerRead = callback },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
