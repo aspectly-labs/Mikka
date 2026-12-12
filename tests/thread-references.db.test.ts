@@ -52,6 +52,16 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
     const items = await searchThreadReferences(owner, workspace, 'checkout')
     assert.deepEqual(items.map(item => [item.kind, item.id]), [['task', issue], ['thread', threadId], ['pr', url]])
+    const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
+    const { getRun } = await import('../workflows/coordinator/steps')
+    const host = await coordinatorBot(owner, workspace)
+    const outsider = await coordinatorBot(other, foreign)
+    for (const runId of [threadId, run]) {
+      const detail = await getRun(owner, { runId }, undefined, host.botId)
+      assert.equal(detail.id, run)
+      assert.equal(detail.status, 'running')
+      assert.deepEqual(await getRun(other, { runId }, undefined, outsider.botId), { error: 'runNotFound' })
+    }
     const { handleGroup } = await import('../lib/group-conversations-store')
     const request = { resource: 'messages' as const, id: chat, origin: 'https://mikka.test', host: 'mikka.test' }
     const membership = async (workspaceId: string, userId: string) => Boolean((await pool.query(
