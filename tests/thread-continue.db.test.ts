@@ -269,6 +269,26 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await messages(), [{ text: 'After quota', status: 'sent', claimRunId: retry.runId, sentRunId: latest.latestRunId }])
   })
 
+  await t.test('recovery resumes a claimed standalone reply after intent commit but before dispatch', async () => {
+    const { submitThreadOnce } = await import('../lib/thread-submission')
+    const { recoverStandaloneReplies, deliverQueuedThreadReply } = await import('../lib/thread-delivery-queue')
+    const { id, run, chain, enqueue, messages } = await standaloneQueue()
+    const text = 'Resume the original claim'
+    await enqueue(text)
+    await end(run, 'succeeded')
+    const { rows: [claim] } = await pool.query(`UPDATE thread_queued_messages SET status='delivering',
+      "claimRunId"=$1,"claimMode"='afterRun' WHERE "rootRunId"=$1 RETURNING id`, [run])
+    await assert.rejects(submitThreadOnce(appPool, {
+      userId: id, requestId: claim.id, rootRunId: run, requestedRunId: run, previousRunId: run,
+      issueId: null, botId: null, text, delivery: 'afterRun', mode: 'continuation',
+    }, async () => { throw new Error('Interrupted before dispatch') }), /Interrupted before dispatch/)
+    await recoverStandaloneReplies(appPool)
+    await deliverQueuedThreadReply(appPool, id, run)
+    const latest = await chain()
+    assert.equal(latest.attempts.length, 2)
+    assert.deepEqual(await messages(), [{ text, status: 'sent', claimRunId: run, sentRunId: latest.latestRunId }])
+  })
+
   await t.test('queue replay after completion follows the original continuation receipt while its child runs', async () => {
     const { id, run, finish, chain, enqueue, messages } = await standaloneQueue()
     await finish(run)
