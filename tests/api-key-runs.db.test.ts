@@ -951,6 +951,10 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const transferred = await enqueue({ sourceRun: await stopBeforeClaim(pending, false) })
     const unclaimedWorker = await machines.start(actor, transferred.id)
     assert.equal(unclaimedWorker.deviceId, worker.deviceId)
+    const { reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+    assert.equal(await reconcileThreadMachine(pool, actor, pending.id), false)
+    const previous = await pool.query(`SELECT lifecycle->>'phase' AS phase FROM thread_machines WHERE "runId"=$1`, [pending.id])
+    assert.equal(previous.rows[0].phase, 'transferred')
     const stopped = await stopBeforeClaim(transferred, false)
     await machines.park(actor, stopped.id)
     const next = await enqueue({ sourceRun: stopped })
@@ -1010,6 +1014,24 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       const recovered = await machines.start(actor, retry.id)
       assert.notEqual(recovered.token, resumed.token)
       await take(retry, recovered)
+    })
+
+    await t.test('a stop during first worker registration releases the bootstrap and permits a fresh start', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      machines.beforeNextRegistration(async () => {
+        assert.equal(await stopOwnedRun(db, userId, initial.id, true), false)
+        assert.equal(await acknowledgeQueuedThreadStop(pool, actor, initial.id), false)
+      })
+      await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+      const stopped = await read(initial.id)
+      assert.equal(stopped.status, 'stopped')
+      assert.equal(stopped.startedAt, null)
+      const retired = await pool.query(`SELECT state,"sandboxId","workerLeaseId","workerLeaseUntil",lifecycle->>'phase' AS phase
+        FROM thread_machines WHERE "runId"=$1`, [initial.id])
+      assert.deepEqual(retired.rows, [{ state: 'ended', sandboxId: null, workerLeaseId: null, workerLeaseUntil: null, phase: 'retired' }])
+      const restarted = await enqueue({ sourceRun: stopped })
+      assert.equal(restarted.threadId, initial.threadId)
+      await take(restarted, await machines.start(actor, restarted.id), undefined, null)
     })
 
     await t.test('explicit follow-up restarts a stopped first allocation only after retirement', async () => {
