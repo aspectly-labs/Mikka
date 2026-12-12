@@ -138,6 +138,9 @@ test('task list views and filters apply before the page limit', { skip: !enabled
   assert.ok('issue' in cleared, JSON.stringify(cleared))
   await same({ view: 'assigned' }, [assigned, assignedDone])
   await same({ labels: ['Historical'] }, [tombstone])
+  const mixed = { labels: [...legacy.labels, { name: 'Obsolete', color: 'unsupported' }] }
+  await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [tombstone, { type: 'doc', attrs: { mikka: {}, orvilo: mixed } }])
+  await same({ labels: ['Obsolete', 'Historical'] }, [], 'invalid legacy snapshots are hidden as a whole')
   assert.equal((await run(() => countTaskListViews(workspaceId))).assigned, 2)
   assert.equal((await run(() => countAssignedWorkspaceTasks(workspaceId))).count, 2)
 })
