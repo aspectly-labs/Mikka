@@ -32,7 +32,7 @@ import { publicationDefaults } from '@/lib/code-review/settings-storage'
 import { automaticMergeReadiness } from '@/lib/code-review/auto-merge'
 import { openRunPullRequest, PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/github/run-pull-request'
 import { matchesRepositoryAdmission } from './repository-admission'
-import { mayCompleteIssue, withRunWorkspace } from './run-completion'
+import { mayCompleteIssue, submittedStandalone, withRunWorkspace } from './run-completion'
 import type { QuotaPlan } from './run-quota'
 import { lockFactoryCompletionTasks, lockCompletionSkillScopes, prepareRunCompletionEffects, reconcileFactoryAfterCompletion, settleRunCompletionEffects, wakeThreadDelivery } from './run-completion-effects'
 import { launchProviderContinuation, pendingProviderFallback, providerCompletion, recoverProviderFailure } from './run-provider-fallback'
@@ -272,7 +272,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
       // A read-only run reports; it has nothing to publish, like a plan.
       if (completion.stopReason === 'submitted' && run.kind !== 'plan' && !run.agentDefinition?.readOnly) {
         if (report?.verify.status === 'failed') status = 'failed'
-        else if (report?.verify.status !== 'passed') {
+        else if (report?.verify.status !== 'passed' && !await submittedStandalone(client, run, report)) {
           // Match the host's claim purpose. A desktop delivery has no repository
           // build or publication; its independent checks still gate acceptance.
           if (!factoryBound || !await isCurrentFactoryDeliverable(client, userId, runId)) {

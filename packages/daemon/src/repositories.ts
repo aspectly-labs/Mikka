@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { execa } from 'execa'
 import lockfile from 'proper-lockfile'
+import { z } from 'zod'
 import { daemonTestMode, normalizeRepository } from '@mikka/protocol/repository'
 import type { Harness } from '@mikka/protocol'
 import { daemonTracer } from './tracing'
@@ -29,6 +30,38 @@ export class EmptyRepositoryError extends Error {
 /** A standard clone owned by the daemon, shared only through per-run worktrees. */
 export class RepositoryCache {
   constructor(private readonly root: string, private readonly allowFile = daemonTestMode(process.env), private readonly retainResources = false) {}
+
+  /** A private empty Git base keeps normal worktree, setup and checkpoint
+   * semantics without consulting a registered checkout or attaching a remote. */
+  threadPath(deviceId: string, threadId: string | undefined): string {
+    const id = z.uuid().parse(threadId)
+    const key = createHash('sha256').update(JSON.stringify([deviceId, id])).digest('hex')
+    return resolve(this.root, 'threads', key)
+  }
+
+  async prepareThread(deviceId: string, threadId: string | undefined, signal: AbortSignal) {
+    const path = this.threadPath(deviceId, threadId)
+    this.ensureParents(dirname(path))
+    const release = await this.lock(path, signal)
+    try {
+      await withRepoConfig(path, async () => {
+        signal.throwIfAborted()
+        if (!existsSync(path)) {
+          const staging = path + '.clone-' + randomUUID()
+          mkdirSync(staging, { mode: 0o700 })
+          try {
+            const options = { cwd: staging, stdin: 'ignore' as const, cancelSignal: signal }
+            await execa('git', [...FETCH_GIT, 'init', '--initial-branch=main', '.'], options)
+            await execa('git', [...FETCH_GIT, 'update-ref', 'HEAD', await this.initialCommit(staging), ''], options)
+            renameSync(staging, path)
+          } finally { rmSync(staging, { recursive: true, force: true }) }
+        }
+        this.assertClone(path)
+        const remotes = await execa('git', [...FETCH_GIT, 'remote'], { cwd: path, stdin: 'ignore', cancelSignal: signal })
+        if (remotes.stdout.trim()) throw new Error('Unexpected remote in standalone workspace')
+      })
+    } finally { await release() }
+  }
 
   pathFor(remoteUrl: string): string {
     const { key } = normalizeRepository(remoteUrl, { allowFile: this.allowFile })

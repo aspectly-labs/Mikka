@@ -1,6 +1,7 @@
 'use server'
 
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import { THREAD_PULL_PAGE_SIZE } from '@/lib/thread-pull-limits'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
 
@@ -897,7 +898,13 @@ function safeHttpUrl(value: string) {
   try { const url = new URL(value); return url.protocol === 'https:' ? url.toString() : null } catch { return null }
 }
 
-/** Something a person says in a running thread; the daemon delivers it to the agent. */
+export async function startThread(input: import('@/lib/threads/standalone-input').StartThreadInput) {
+  const reader = await getWorkspaceReader()
+  await requireThreadHumanSession(reader.id)
+  const { startStandaloneThread } = await import('@/lib/threads/standalone')
+  return actAs(reader, () => startStandaloneThread(reader, reader[tokenWorkspace], input))
+}
+
 async function requireThreadHumanSession(userId: string) {
   const requestHeaders = await headers()
   if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
@@ -1666,7 +1673,7 @@ export async function syncThreadPullMerges(issueId: string | null, runId: string
     if (row.userId !== user.id) return null
     const chain = await readRunChain(pool, row.userId, row.id)
     const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
-    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds)
+    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds.slice(-THREAD_PULL_PAGE_SIZE))
   })
 }
 

@@ -38,6 +38,7 @@ import {
   HOSTED_API_HEADERS,
   hostedApiUpgrade,
   REPO_ORIGIN_HEADER,
+  STANDALONE_THREAD_HEADER,
   PROJECT_ENVIRONMENT_HEADER,
   CODEX_GOAL_HEADER,
   CODEX_GOAL_RESUME_HEADER,
@@ -340,6 +341,7 @@ export class HttpServerLink implements ServerLink {
           [SKILL_ARTIFACT_HEADER]: '1',
           [TEAM_SKILL_HEADER]: '1',
           [REPO_ORIGIN_HEADER]: '1',
+          [STANDALONE_THREAD_HEADER]: '1',
           [PROJECT_ENVIRONMENT_HEADER]: '1',
           [CODEX_GOAL_HEADER]: '1',
           [CODEX_GOAL_RESUME_HEADER]: '1',
@@ -493,6 +495,8 @@ export class HttpServerLink implements ServerLink {
       devicePaths.claim(checkId(deviceId), checkId(runId)),
       { schema: runAssignmentSchema, claimOf: runId, signal, initialRepository: options?.initialRepository }
     )
+    if (assignment.issueId === null && (assignment.runId !== runId || assignment.deviceId !== deviceId))
+      throw new Error('Unexpected standalone thread assignment')
     const model = assignment.modelCredential
     if (model?.kind === 'provider' && new URL(model.baseUrl).protocol === 'http:'
       && new URL(model.baseUrl).origin !== new URL(this.baseUrl).origin) throw new Error('Loopback model gateway unavailable')

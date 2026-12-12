@@ -366,7 +366,7 @@ export class MemoryServer {
         if (run.state === "queued") return false
         if (!isTerminalRunState(run.state))
           return (run.leaseExpiresAt ?? 0) < now
-        return !run.completion || !this.issueOwner.has(run.assignment.issueId)
+        return !run.completion || (run.assignment.issueId !== null && !this.issueOwner.has(run.assignment.issueId))
       })
       .map(([runId]) => runId)
   }
@@ -378,15 +378,15 @@ export class MemoryServer {
   queueRun(deviceId: string, run: QueueRunInput): string {
     const runId = run.runId ?? randomUUID()
     // Memory fixtures may identify an isolated source repo by path. The real
-    // HTTP server always supplies remoteUrl and never sends checkout paths.
-    const fixturePath = this.repos.get(deviceId)?.find(repo => repo.repoId === run.repoId)?.path
+    // HTTP server never supplies checkout paths for empty thread workspaces.
+    const fixturePath = run.issueId !== null && this.repos.get(deviceId)?.find(repo => repo.repoId === run.repoId)?.path
     this.runs.set(runId, {
       assignment: { ...run, runId, remoteUrl: run.remoteUrl ?? (fixturePath ? pathToFileURL(fixturePath).href : undefined) },
       deviceId,
       state: "queued",
       patches: [],
     })
-    this.issueStatus.set(run.issueId, "in_progress")
+    if (run.issueId !== null) this.issueStatus.set(run.issueId, "in_progress")
     this.pushWork(deviceId)
     return runId
   }
@@ -545,6 +545,7 @@ export class MemoryServer {
         if (!run || run.completion) return // idempotent
         run.completion = completion
         const { issueId } = run.assignment
+        if (issueId === null) return
         const owner = this.nextOwner(issueId, completion)
         this.issueOwner.set(issueId, owner)
         // This stand-in only records the review wait. People and agents can

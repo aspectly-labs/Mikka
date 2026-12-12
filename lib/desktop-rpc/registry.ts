@@ -137,6 +137,7 @@ const functions = {
   'agents.getThreadTurnChanges': actions1.getThreadTurnChanges,
   'agents.getThreadInstructions': actions1.getThreadInstructions,
   'agents.sendIssueThreadReply': actions1.sendIssueThreadReply,
+  'agents.startThread': actions1.startThread,
   'agents.pauseThreadGoal': actions1.pauseThreadGoal,
   'agents.resumeThreadGoal': actions1.resumeThreadGoal,
   'agents.clearThreadGoal': actions1.clearThreadGoal,

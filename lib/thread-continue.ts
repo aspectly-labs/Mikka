@@ -296,8 +296,16 @@ async function continueThread(userId: string, text: string, source: Source,
   // Ordinary text must not cancel that task and create a fresh request epoch;
   // only the explicit owner recovery path can resume its retained session.
   if (run.status === 'failed' && run.questionContinuation?.requireSessionResume === true) throw new ActionFailureError('threadCannotContinue')
-  // The next run is the task's (one task, one thread); a thread with no task has nothing to run again.
-  if (!run.issueId || !run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.issueId) {
+    if (systemEvent || codexGoal || modelChoice || planSelection?.enabled || delivery === 'version' ||
+      (control && control.kind !== 'client_composed') ||
+      (source !== 'user' && (typeof source !== 'object' || source.source !== 'human')))
+      throw new ActionFailureError('threadCannotContinue')
+    const { continueStandaloneThread } = await import('@/lib/threads/standalone')
+    const message = await withReferenceNote(userId, run.workspaceId, text, text, source)
+    return continueStandaloneThread(run, text, message ?? text, sourceEventId)
+  }
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
   const isSideThread = run.threadRelation === 'side'

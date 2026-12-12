@@ -1,0 +1,31 @@
+import { z } from 'zod'
+import type { agentRuns } from '@/lib/db/schema'
+import { projectRepositoryKey } from '@/lib/project-resources/contracts'
+import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
+import { taskRunSettingsSchema } from '@/lib/task-run-settings-schema'
+
+export const startThreadInput = z.strictObject({
+  expectedOwnerId: z.string().min(1).max(256),
+  expectedWorkspaceId: z.uuid(),
+  requestId: z.uuid(),
+  botId: z.null().optional(),
+  message: z.string().trim().min(1).max(10_000),
+  environmentId: z.uuid().nullable().optional(),
+  machine: taskDestinationSchema.optional(),
+  model: taskRunSettingsSchema.shape.model,
+  repositoryKey: projectRepositoryKey.optional(),
+})
+
+export type StartThreadInput = z.infer<typeof startThreadInput>
+
+export type StandaloneAdmission = {
+  userId: string
+  workspaceId: string
+  threadId: string
+  message: string
+  environmentId: string | null
+  machine: TaskDestination
+  model?: StartThreadInput['model']
+  repositoryKey?: string
+  sourceRun?: typeof agentRuns.$inferSelect
+}

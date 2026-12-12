@@ -1,5 +1,5 @@
 import { accountApi, interopApi, interopBody, limitParam, param } from '@/lib/interop/http'
-import { createDirectThread, extractCreateThreadInput } from '@/lib/interop/create-thread'
+import { createDirectThread, extractCreateThreadInput, startAccountThread } from '@/lib/interop/create-thread'
 import { listThreads } from '@/lib/interop/threads'
 import { defineRoute } from '@/lib/primitives/define-route'
 
@@ -11,6 +11,7 @@ const handleGET = (request: Request) => interopApi(request, 'threads:read', asyn
 const handlePOST = (request: Request) => accountApi(request, 'threads:write', async manager => {
   const body = await interopBody(request)
   const input = extractCreateThreadInput(body, request.headers.get('idempotency-key'))
+  if (input.botId === null) return startAccountThread({ kind: 'account', ...manager }, input)
   return createDirectThread({ kind: 'account', ...manager }, input)
 }, 202)
 

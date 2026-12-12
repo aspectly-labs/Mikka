@@ -542,6 +542,7 @@ export class CodexAdapter implements AgentAdapter {
       mailboxEnabled: Boolean(options.mailbox),
       harness: "codex",
       kind: options.kind,
+      standaloneThread: options.standaloneThread,
       factoryCheck: options.factoryCheck,
       verifyCommand: options.verifyCommand,
       worktree: options.cwd,
