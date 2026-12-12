@@ -56,17 +56,20 @@ test('the private API receives its sign-in and product bindings without inheriti
   for (const log of logs) assert.equal(log.mock.callCount(), 0)
 })
 
-test('an empty public binding is not forwarded, so the API falls back to the legacy name as publicEnv does', async () => {
+test('an empty public binding is not forwarded, so the shared public-environment contract falls back to the legacy name', async () => {
   for (const name of ['MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'MIKKA_PUBLIC_POSTHOG_KEY']) {
     const legacy = LEGACY_PUBLIC_ENV[name]
     const forwarded = applicationEnvironment({ PUBLIC_ORIGIN: 'https://app.example', [name]: '', [legacy]: 'legacy-fixture' })
     assert.equal(Object.hasOwn(forwarded, name), false)
     assert.equal(forwarded[legacy], 'legacy-fixture')
     assert.equal(publicEnvValue(name, forwarded), 'legacy-fixture')
-    // Unsetting both names turns the setting off at the edge and in the runtime.
+    // Unsetting both names turns the setting off at the edge and through the shared runtime compatibility contract.
     const off = applicationEnvironment({ PUBLIC_ORIGIN: 'https://app.example', [name]: '', [legacy]: '' })
+    assert.equal(Object.hasOwn(off, name), false)
+    assert.equal(Object.hasOwn(off, legacy), false)
     assert.equal(publicEnvValue(name, off), undefined)
     const current = applicationEnvironment({ PUBLIC_ORIGIN: 'https://app.example', [name]: 'current-fixture', [legacy]: 'legacy-fixture' })
+    assert.equal(current[name], 'current-fixture')
     assert.equal(publicEnvValue(name, current), 'current-fixture')
   }
 })
