@@ -212,6 +212,17 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         body: JSON.stringify({ state: 'running', sessionId }),
       }), { params: Promise.resolve({ runId: root.id }) })
       assert.equal(started.ok, true)
+      const requestId = randomUUID()
+      const addNote = () => sendThreadMessage(p.id, root.id, 'Also check the output', 'user', requestId)
+      assert.deepEqual(await addNote(), { runId: root.id, continued: false })
+      assert.deepEqual(await addNote(), { runId: root.id, continued: false })
+      assert.equal((await pool.query('SELECT id FROM run_messages WHERE "runId"=$1 AND text=$2',
+        [root.id, 'Also check the output'])).rowCount, 1)
+      if (harness === 'codex') {
+        await pool.query(`UPDATE devices SET harnesses=jsonb_set(harnesses,'{1,activeTurnSteer}','true') WHERE id=$1`, [p.deviceId])
+        const steer = await sendThreadMessage(p.id, root.id, 'Use the existing output', 'user', randomUUID(), 'steer')
+        assert.deepEqual(steer, { runId: root.id, continued: false })
+      }
       const completed = await persistRunCompletion(p.id, root.id, {
         stopReason: 'submitted', report: { ...emptyRunReport('Inspected'),
           safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
