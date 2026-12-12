@@ -14,7 +14,8 @@ import { requireIssueAccess, requireIssueAccessWithoutBody } from '@/lib/issue-a
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { issueView, syncWorkspaceTaskPrefix, taskIdentifiers } from '@/lib/task-identifier-server'
-import { issueRestoreDeadline, readIssueMetadata, withIssueDeletion, withIssueMetadata, type IssueMetadata } from '@/lib/issue-metadata'
+import { issueRestoreDeadline, readIssueMetadata, withIssueDeletion, withIssueMetadata, withNewIssueMetadata, type IssueMetadata } from '@/lib/issue-metadata'
+import { invalidTaskLabelReference } from '@/lib/task-labels/references'
 import { allocateIssueNumbers } from '@/lib/issue-numbering'
 import { createsIssueCycle } from '@/lib/issue-relations'
 import { activityActor } from '@/lib/activity-actor'
@@ -227,7 +228,8 @@ export async function createLinkedIssue(input: { id: string; revision: number; k
         if (ownership.scope === 'workspace') await syncWorkspaceTaskPrefix(workspace.id, tx)
         const number = await allocateIssueNumbers(tx, ownerId, originals.length + 1)
         const newMetadata = { ...metadata, number, parentId: child ? source.id : null, blockedByIds: [], relatedIds: [], duplicateOfId: null, favoriteUserIds: [], subscriberUserIds: [], deletedAt: null, assignee: child || source.userId === user.id ? metadata.assignee : null, delegate: child || source.userId === user.id ? metadata.delegate : null }
-        const [created] = await tx.insert(issues).values({ id: crypto.randomUUID(), userId: ownerId, ...ownership, title: parsed.data.title ?? t('defaultDuplicateTitle', { title: source.title.slice(0, 195) }), content: withIssueMetadata(child ? { type: 'doc', content: [{ type: 'paragraph' }] } : source.content, newMetadata), status: 'todo', priority: source.priority, revision: 1 }).returning()
+        const body = child ? { type: 'doc', content: [{ type: 'paragraph' }] } : source.content
+        const [created] = await tx.insert(issues).values({ id: crypto.randomUUID(), userId: ownerId, ...ownership, title: parsed.data.title ?? t('defaultDuplicateTitle', { title: source.title.slice(0, 195) }), content: withNewIssueMetadata(body, newMetadata), status: 'todo', priority: source.priority, revision: 1 }).returning()
         const versions: typeof issueVersions.$inferInsert[] = [{ id: crypto.randomUUID(), issueId: created.id, userId: ownerId, revision: 1, title: created.title, content: created.content, status: created.status, priority: created.priority, ...activityActor(user.id) }]
         const policies: Array<{ id: string; parentId: string | null }> = [{ id: created.id, parentId: child ? source.id : null }]
         await issueListChanged(tx, created.id)
@@ -244,7 +246,7 @@ export async function createLinkedIssue(input: { id: string; revision: number; k
             const id = crypto.randomUUID()
             const mappedParentId = mapping.get(parentId)!
             const copyMetadata = { ...currentMetadata, number: number + index + 1, parentId: mappedParentId, blockedByIds: [], relatedIds: [], duplicateOfId: null, favoriteUserIds: [], subscriberUserIds: [], deletedAt: null, assignee: source.userId === user.id ? currentMetadata.assignee : null, delegate: source.userId === user.id ? currentMetadata.delegate : null }
-            copyValues.push({ id, userId: ownerId, ...ownership, title: original.title, content: withIssueMetadata(original.content, copyMetadata), status: 'todo', priority: original.priority, revision: 1 })
+            copyValues.push({ id, userId: ownerId, ...ownership, title: original.title, content: withNewIssueMetadata(original.content, copyMetadata), status: 'todo', priority: original.priority, revision: 1 })
             policies.push({ id, parentId: mappedParentId })
             mapping.set(original.id, id)
           }
@@ -270,6 +272,7 @@ export async function createLinkedIssue(input: { id: string; revision: number; k
       return result
     } catch (error) {
       if (error instanceof ActionFailureError) throw error
+      if (invalidTaskLabelReference(error)) return { error: 'issueMetadataInvalid' }
       return { error: 'issueCreateFailed' }
     }
   })
