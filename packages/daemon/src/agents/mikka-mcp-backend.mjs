@@ -1,7 +1,7 @@
 // Shared real Mikka MCP catalogue and business handlers. No CLI or provider proxy.
 import { createHash, randomUUID } from "node:crypto"
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { closeSync, fstatSync, openSync, readSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, constants } from "node:fs"
 import { isAbsolute, join, resolve, sep } from "node:path"
@@ -675,7 +675,12 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
   const inspectionDirs = []
   function renderInspection(result) {
     const temp = captureRoots.find(root => root !== artifactRoot && !root.startsWith(artifactRoot + sep))
-    if (!capturesDir || !temp || inspectionDirs.length >= MAX_QUEUED_CAPTURES) throw new Error('inspection_capture_unavailable')
+    // The worktree's PATH must not choose the renderer for a read-only inspection.
+    const installations = process.platform === 'darwin'
+      ? ['/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg', '/usr/local/opt/ffmpeg-full/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']
+      : ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg']
+    const ffmpeg = installations.find(existsSync)
+    if (!ffmpeg || !capturesDir || !temp || inspectionDirs.length >= MAX_QUEUED_CAPTURES) throw new Error('inspection_capture_unavailable')
     const dir = mkdtempSync(join(temp, 'inspection-'))
     inspectionDirs.push(dir)
     const lines = [
@@ -688,11 +693,11 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       'Matches HEAD   ' + result.contentMatchesGit,
     ]
     writeFileSync(join(dir, 'comparison.txt'), lines.join('\n'))
-    execFileSync('ffmpeg', [
+    execFileSync(ffmpeg, [
       '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x111827:s=1280x600',
       '-vf', 'drawtext=font=monospace:textfile=comparison.txt:expansion=none:fontcolor=white:fontsize=25:x=40:y=40:line_spacing=18',
       '-frames:v', '1', '-threads', '1', 'comparison.png',
-    ], { cwd: dir, env: { PATH: environment.PATH, HOME: dir, LANG: 'C.UTF-8' }, timeout: 10000, stdio: 'ignore' })
+    ], { cwd: dir, env: { HOME: dir, LANG: 'C.UTF-8' }, timeout: 10000, stdio: 'ignore' })
     return join(dir, 'comparison.png')
   }
 
