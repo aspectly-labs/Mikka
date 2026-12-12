@@ -40,7 +40,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse, after: () => {} } })
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
-  const { pool: appPool } = await import('../lib/db')
+  const { pool: appPool, db } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const keys = await import('../lib/model-api-keys')
   const { queueRun } = await import('../lib/agent-runs')
@@ -809,7 +809,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       ...workflow, start: async () => ({ runId: 'synthetic-thread-lifecycle' }),
     } })
     t.after(() => scheduler.restore())
-    const { canReuseStandaloneMachine } = await import('../lib/cloud-computer/thread-machines')
+    const { canReuseStandaloneMachine, acknowledgeQueuedThreadStop } = await import('../lib/cloud-computer/thread-machines')
+    const { stopOwnedRun } = await import('../lib/run-control')
     const { failUnclaimedCloudStart, reclaimLostRuns } = await import('../lib/run-leases')
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { PATCH } = await import('../app/v1/runs/[runId]/route')
@@ -862,7 +863,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         return run
       }))
     const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
-    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string, fresh = false) => {
+    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string, sourceId: string | null = run.retryOf ?? run.continuesRunId) => {
       const response = await claim(worker.deviceId, run.id, worker.token, true, true, 'https://mikka.test', true,
         { 'x-mikka-standalone-thread': '1', [RECOVERY_WORKTREE_HEADER]: '1' })
       assert.equal(response.status, 200)
@@ -876,7 +877,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(assignment.expectedRepoRemote, undefined)
       assert.equal(assignment.baseBranch, undefined)
       assert.equal(assignment.remoteUrl, undefined)
-      assert.equal(assignment.continuesRunId, fresh ? undefined : run.retryOf ?? run.continuesRunId ?? undefined)
+      assert.equal(assignment.continuesRunId, sourceId ?? undefined)
       assert.equal(assignment.resumeSessionId, resumeSessionId)
       if (run.retryOf) assert.equal(assignment.requireWorktreeContinuation, true)
       assert.equal(assignment.model, 'key-model-a')
@@ -932,7 +933,27 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(sourceRun.stopReason, 'turn_ended')
     assert.equal(sourceRun.sessionId, sessionId)
     assert.equal(sourceRun.leaseExpiresAt, null)
-    const next = await enqueue({ sourceRun })
+    const stopBeforeClaim = async (run: Run, expectKill: boolean) => {
+      assert.equal(await stopOwnedRun(db, userId, run.id, true), false)
+      const killed: string[] = []
+      const provider = { kill: async (id: string) => { killed.push(id) } }
+      assert.equal(await acknowledgeQueuedThreadStop(pool, actor, run.id, provider), true)
+      assert.equal(await acknowledgeQueuedThreadStop(pool, actor, run.id, provider), false)
+      assert.equal(killed.length, expectKill ? 1 : 0)
+      const stopped = await read(run.id)
+      assert.equal(stopped.status, 'stopped')
+      assert.equal(stopped.startedAt, null)
+      assert.equal(stopped.sessionId, null)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'lease_lost'), false)
+      return stopped
+    }
+    const pending = await enqueue({ sourceRun })
+    const transferred = await enqueue({ sourceRun: await stopBeforeClaim(pending, false) })
+    const unclaimedWorker = await machines.start(actor, transferred.id)
+    assert.equal(unclaimedWorker.deviceId, worker.deviceId)
+    const stopped = await stopBeforeClaim(transferred, false)
+    await machines.park(actor, stopped.id)
+    const next = await enqueue({ sourceRun: stopped })
     assert.equal(next.deviceId, worker.deviceId)
     assert.equal(next.deviceRepoId, claimed.deviceRepoId)
     assert.equal(next.agentId, claimed.agentId)
@@ -942,7 +963,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const resumed = await machines.start(actor, next.id)
     assert.equal(resumed.deviceId, worker.deviceId)
     assert.notEqual(resumed.token, worker.token)
-    const active = await take(next, resumed, sessionId)
+    assert.notEqual(resumed.token, unclaimedWorker.token)
+    const active = await take(next, resumed, sessionId, first.id)
     const machine = async (runId: string) => (await pool.query(
       'SELECT state,"sandboxId","deviceId","repoId","botId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
       [runId, userId, workspaceId])).rows[0]
@@ -990,6 +1012,18 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await take(retry, recovered)
     })
 
+    await t.test('explicit follow-up restarts a stopped first allocation only after retirement', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const allocated = await machines.start(actor, initial.id)
+      const stopped = await stopBeforeClaim(initial, true)
+      assert.equal((await machine(initial.id)).sandboxId, null)
+      const restarted = await enqueue({ sourceRun: stopped })
+      assert.equal(restarted.threadId, initial.threadId)
+      const replacement = await machines.start(actor, restarted.id)
+      assert.notEqual(replacement.deviceId, allocated.deviceId)
+      await take(restarted, replacement, undefined, null)
+    })
+
     await t.test('explicit follow-up retries an unclaimed first start after retirement on the same thread', async () => {
       const failed = await enqueue({ model: 'key-model-a' })
       assert.equal(await failUnclaimedCloudStart(actor, failed.id, new Error('Synthetic startup refusal')), true)
@@ -1007,7 +1041,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(followup.deviceRepoId, failed.deviceRepoId)
       assert.deepEqual(followup.agentDefinition?.modelDispatch, failed.agentDefinition?.modelDispatch)
       assert.equal(followup.continuesRunId, failed.id)
-      await take(followup, await machines.start(actor, followup.id), undefined, true)
+      await take(followup, await machines.start(actor, followup.id), undefined, null)
       assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'followup'), false)
     })
 

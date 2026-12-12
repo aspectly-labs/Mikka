@@ -32,6 +32,7 @@ import { computerTemplate, sizedTaskTemplate, withE2BErrors } from '@/lib/secret
 import { bootstrapOfficialInstance, isOfficialE2BTemplate, stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import type { Actor } from './subagents'
 import { afterRunEnded } from '@/lib/run-completion-effects'
+import { standaloneRunBound } from '../tenant-data/thread-bindings'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { afterDatabaseCommit } from '@/lib/db/commit-effects'
 import { logThreadLifecycle } from './thread-lifecycle-log'
@@ -377,11 +378,21 @@ export const threadMachineProvider = {
  * still holds keeps workerLeaseUntil so that worker cleans up its own sandbox). Commits and
  * returns the sandbox to kill, if any.
  */
-async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, confirmedKilledSandboxId?: string) {
+async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, confirmedKilledSandboxId?: string, retain = false) {
   const m = (await client.query('SELECT "sandboxId","deviceId","workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
   const pending = Boolean(m && !m.sandboxId && (m.workerLeaseId || m.workerLeaseUntil))
   const stopped = await client.query(`UPDATE agent_runs SET status='stopped',"finishedAt"=COALESCE("finishedAt",now()),"updatedAt"=now() WHERE id=$1 AND "userId"=$2 AND status='queued' RETURNING id`, [runId, actor.userId])
   if (stopped.rowCount) { await runListChanged(client, runId); await runChanged(client, runId) }
+  if (retain) {
+    // No native process existed for this attempt. Keep the transferred
+    // filesystem and schedule normal parking without forging a daemon exit.
+    await client.query(`UPDATE thread_machines SET "lifecycleAt"=now(),
+      lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')||'{"stoppedBeforeClaim":true}'::jsonb
+      WHERE "runId"=$1`, [runId])
+    armDueTimerAfterCommit(client, 'run-recovery')
+    await client.query('COMMIT')
+    return null
+  }
   if (m) await client.query(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
     "workerLeaseId"=NULL,"workerLeaseUntil"=CASE WHEN $2 THEN COALESCE("workerLeaseUntil",now()) ELSE NULL END,
     "lifecycleAt"=CASE WHEN "sandboxId"=$3 OR ("sandboxId" IS NULL AND NOT $2) THEN NULL ELSE now() END,
@@ -453,7 +464,7 @@ export async function acknowledgeQueuedThreadStop(pool: Pool, actor: Actor, runI
         AND (m."issueId" IS NULL OR (source."userId"=r."userId" AND source."issueId" IS NOT DISTINCT FROM r."issueId")) AND source."deviceId"=m."deviceId"
         AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL OR source."deviceTokenId" IS NOT NULL
           OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id)))`, [runId, actor.userId, actor.workspaceId])
-  if (!candidate.rowCount) return false
+  if (!candidate.rowCount) return acknowledgeStandaloneStop(pool, actor, runId)
   const sponsored = candidate.rows[0]?.snapshotId === hostedSnapshot
   const kill = sponsored ? undefined : provider.prepareKill ? await provider.prepareKill(actor.userId, candidate.rows[0].sandboxId) : (sandboxId: string) => provider.kill(sandboxId, actor.userId)
   const client = await connectForCommitEffects(pool)
@@ -482,6 +493,58 @@ export async function acknowledgeQueuedThreadStop(pool: Pool, actor: Actor, runI
     }
     else { await client.query('ROLLBACK'); return false }
     await endStopRequestedRun(client, actor, runId, machine.sandboxId)
+  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  await afterRunEnded(actor.userId, runId)
+  return true
+}
+
+/** A pending allocation has nothing to kill. A transferred machine already
+ * contains the Thread's previous work, so only the unclaimed attempt ends. */
+async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string) {
+  const client = await connectForCommitEffects(pool)
+  try {
+    await client.query('BEGIN')
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
+    const { sql } = await import('drizzle-orm')
+    const { PgDialect } = await import('drizzle-orm/pg-core')
+    const { agentRuns } = await import('../db/schema')
+    const statement = new PgDialect().sqlToQuery(sql`
+      SELECT m."botId",m."sandboxId",COALESCE(r."retryOf",r."continuesRunId") AS source
+      FROM ${agentRuns} r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
+      JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
+      WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+        AND r."issueId" IS NULL AND r.thread_id IS NOT NULL AND m."issueId" IS NULL
+        AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL AND r."questionContinuation" IS NULL
+        AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."leaseExpiresAt" IS NULL
+        AND r."deviceTokenId" IS NULL AND r."worktreePath" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM byos_native_runs n WHERE n."runId"=r.id)
+        AND m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL
+        AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
+        AND ((m.state='starting' AND m."snapshotId"='pending' AND m."sandboxId" IS NULL AND m."deviceId" IS NULL)
+          OR (m."sandboxId" IS NOT NULL AND m.state IN ('running','paused','error')
+            AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
+            AND EXISTS (SELECT 1 FROM ${agentRuns} p JOIN thread_machines old ON old."runId"=p.id
+              WHERE p.id=COALESCE(r."retryOf",r."continuesRunId") AND p.thread_id=r.thread_id
+                AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
+                AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
+                AND old.state='ended' AND old.lifecycle->>'phase'='transferred'
+                AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'))))
+      FOR UPDATE OF r,m`)
+    const { rows: [row] } = await client.query(statement.sql, statement.params)
+    if (!row || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId)) {
+      await client.query('ROLLBACK')
+      return false
+    }
+    let retain = Boolean(row.sandboxId)
+    if (!retain && row.source) {
+      const previous = await standaloneMachineSource(client, actor, row.source, { runId, botId: row.botId, stopping: true })
+      if (!previous) { await client.query('ROLLBACK'); return false }
+      if (previous.state !== 'ended') {
+        await transferStandaloneMachine(client, actor, runId, row.botId, previous)
+        retain = true
+      }
+    }
+    await endStopRequestedRun(client, actor, runId, undefined, retain)
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
   await afterRunEnded(actor.userId, runId)
   return true
@@ -560,7 +623,7 @@ type StandaloneReuse = 'quota' | 'lease_lost' | 'followup'
  * with the exact persisted successor before moving custody. A quota fallback
  * may change its model credential, never its placement or harness. */
 async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor: Actor, sourceId: string,
-  request: StandaloneReuse | { runId: string; botId: string }) {
+  request: StandaloneReuse | { runId: string; botId: string; stopping?: boolean }) {
   const { sql } = await import('drizzle-orm')
   const { PgDialect } = await import('drizzle-orm/pg-core')
   const { agentRuns, coordinatorBots, threads } = await import('../db/schema')
@@ -589,19 +652,25 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
         AND n."agentDefinition"->>'harness'=r."agentDefinition"->>'harness'
         AND n."agentDefinition"->'projectExecution'=r."agentDefinition"->'projectExecution'
         AND n."agentDefinition"->'taskCompute' IS NOT DISTINCT FROM r."agentDefinition"->'taskCompute'
-        AND n.status='queued' AND n."stopRequestedAt" IS NULL
+        AND n.status='queued' AND (n."stopRequestedAt" IS NOT NULL)=${request.stopping === true}
         AND n."issueId" IS NULL AND n."botId" IS NULL AND n."deletedAt" IS NULL
         AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ${sameModel})
           OR (n."retryOf"=r.id AND n."continuesRunId" IS NULL AND r."stopRequestedAt" IS NULL
             AND ((${lost} AND n.attempt=r.attempt+1 AND ${sameModel})
               OR (${exhausted} AND n.attempt=r.attempt AND ${exited})))))`
   }
-  // The only fresh start is an explicit follow-up after failed provisioning.
+  // Only explicit follow-ups can restart a failed or stopped first allocation.
   // Require confirmed retirement and no worktree or native history to lose.
   const explicit = typeof request === 'object'
     ? sql`EXISTS (SELECT 1 FROM ${agentRuns} child WHERE child.id=${request.runId} AND child."continuesRunId"=r.id)`
     : sql`${request === 'followup'}`
-  const restart = sql`${explicit} AND ${lost} AND r."stopRequestedAt" IS NULL
+  const stoppedUnclaimed = sql`${explicit} AND r.status='stopped' AND r."stopRequestedAt" IS NOT NULL
+    AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL
+    AND r."leaseExpiresAt" IS NULL AND r."worktreePath" IS NULL
+    AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
+    AND NOT EXISTS (SELECT 1 FROM byos_native_runs n WHERE n."runId"=r.id)`
+  const retained = sql`(${stoppedUnclaimed}) AND m.lifecycle->>'stoppedBeforeClaim'='true'`
+  const restart = sql`((${explicit} AND ${lost} AND r."stopRequestedAt" IS NULL) OR (${stoppedUnclaimed}))
     AND m.state='ended' AND m."sandboxId" IS NULL AND m.lifecycle->>'phase'='retired'
     AND NOT EXISTS (SELECT 1 FROM ${agentRuns} prior WHERE prior.thread_id=t.id
       AND prior."workspaceId"=t.workspace_id AND prior."userId"=t.owner_id
@@ -626,9 +695,10 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
       AND COALESCE(${jsonbSafeDouble(sql`m.lifecycle`, 'reconcileUntil')},0)<=extract(epoch FROM clock_timestamp())*1000
       AND ((${restart}) OR (d."removedAt" IS NULL AND m."sandboxId" IS NOT NULL
         AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
-        AND (m.state='paused' OR (m.state='running' AND COALESCE(m.lifecycle->>'phase','') IN ('','created','resumed','active')))
-        AND (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))))
-      AND NOT ${sql.raw(unconfirmedNativeExitSql)}
+        AND (m.state='paused' OR (m.state='running' AND COALESCE(m.lifecycle->>'phase','') IN ('','created','resumed','active'))
+          OR (m.state='error' AND ${retained}))
+        AND ((${retained}) OR (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
+          AND NOT ${sql.raw(unconfirmedNativeExitSql)})))
       AND NOT EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s."runId"=r.id)
     ${typeof request === 'object' ? sql`FOR UPDATE OF r,m` : sql`FOR SHARE OF r,m`} FOR SHARE OF t,c,b,d,repo`)
   const { rows: [previous] } = await client.query<TransferMachine & { remoteUrl: string | null; harness: string }>(
@@ -647,6 +717,10 @@ async function adoptStandaloneMachine(client: PoolClient, actor: Actor, runId: s
   const previous = await standaloneMachineSource(client, actor, sourceId, { runId, botId })
   if (!previous) throw new RetainedTaskMachineUnavailable()
   if (previous.state === 'ended') return null
+  return transferStandaloneMachine(client, actor, runId, botId, previous)
+}
+
+async function transferStandaloneMachine(client: PoolClient, actor: Actor, runId: string, botId: string, previous: TransferMachine) {
   await client.query('UPDATE device_tokens SET "revokedAt"=now() WHERE "boundDeviceId"=$1 AND "userId"=$2 AND "revokedAt" IS NULL',
     [previous.deviceId, actor.userId])
   return transferMachine(client, actor, runId, { issueId: null, runtimeBotId: botId }, previous)
@@ -788,7 +862,7 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
     // native process. A host-only terminal transition must never unfreeze it.
     const hostEndedNative = run?.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null)
     return { ...machine, workspaceReady: run?.report?.safePoint?.session === 'exited' && run?.startedAt != null && !run?.agentDefinition?.readOnly,
-      requiresNativeExit: Boolean(stopExpired || run?.stopRequestedAt || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true }
+      requiresNativeExit: Boolean(stopExpired || (run?.stopRequestedAt && !machine.lifecycle?.stoppedBeforeClaim) || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true }
   }
   try {
     if (!existing) await client.query('BEGIN')
