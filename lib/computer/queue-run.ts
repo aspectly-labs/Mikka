@@ -99,41 +99,25 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
   const entry = resolveRunOrigin({ explicit: input.origin ? { origin: input.origin, originRef: input.originRef } : null, defaultOrigin: 'web' })
   if (!projectExecution) {
     const { rows: [target] } = await (existing ?? pool).query(`SELECT repo."repoPath",repo."remoteUrl",a.harness,
-        CASE WHEN source.id IS NULL OR ($7::boolean AND source."agentDefinition"#>>'{projectExecution,environment,chosen}' IS DISTINCT FROM 'true') THEN repo."baseBranch"
-          WHEN source."agentDefinition"->'projectExecution' IS NOT NULL THEN source."agentDefinition"->'projectExecution'->>'baseBranch'
-          ELSE source."baseBranch" END AS "baseBranch",
-        CASE WHEN source."agentDefinition"#>>'{projectExecution,environment,chosen}'='true' THEN source."agentDefinition"#>>'{projectExecution,environment,id}' END AS "chosenEnvironmentId"
+        repo."baseBranch", source."baseBranch" AS "sourceBranch", source."agentDefinition"->'projectExecution' AS "sourceExecution"
       FROM device_repos repo JOIN agents a ON a.id=$2 AND a."userId"=$3
       JOIN issues i ON i.id=$4 AND i."workspaceId"=$5 AND i."ownershipState"='bound'
       LEFT JOIN agent_runs source ON source.id=$6 AND source."userId"=$3 AND source."issueId"=i.id AND source."workspaceId"=i."workspaceId"
-      WHERE repo.id=$1 AND repo."userId"=$3`, [input.deviceRepoId, input.agentId, actor.userId, input.issueId, actor.workspaceId, input.frozenSourceRunId ?? input.threadRunId ?? null, input.refreshTaskEnvironment === true])
+      WHERE repo.id=$1 AND repo."userId"=$3`, [input.deviceRepoId, input.agentId, actor.userId, input.issueId, actor.workspaceId, input.frozenSourceRunId ?? input.threadRunId ?? null])
     if (!target) throw new ComputerError(409, 'Bot computer task is unavailable')
     const { withProjectExecution } = await import('@/lib/project-resources/store')
     const sourceRunId = input.frozenSourceRunId ?? input.threadRunId
     let environmentId: string | null | undefined
     let preserveChosen: boolean | undefined
     let frozenCheckout = false
+    let baseBranch = target.baseBranch
     if (sourceRunId) {
-      const [{ resolveContinuationEnvironment }, { and, eq }, { db, withDatabaseClient }, { agentRuns }] = await Promise.all([
-        import('@/lib/project-resources/continuation-environment'),
-        import('drizzle-orm'),
-        import('@/lib/db'),
-        import('@/lib/db/schema'),
-      ])
-      const readSource = () => db.select({ definition: agentRuns.agentDefinition }).from(agentRuns)
-        .where(and(eq(agentRuns.id, sourceRunId), eq(agentRuns.userId, actor.userId), eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId)))
-        .limit(1)
-      const [sourceRow] = await (existing ? withDatabaseClient(existing, readSource) : readSource())
-      const sourceExec = sourceRow?.definition?.projectExecution
-      const resolved = resolveContinuationEnvironment({
-        sourceEnvironmentId: sourceExec?.environment?.id ?? null,
-        sourceHasExecution: Boolean(sourceExec),
-        sourceEnvironmentChosen: Boolean(sourceExec?.environment?.chosen),
-        refreshTaskEnvironment: input.refreshTaskEnvironment === true,
-      })
-      environmentId = resolved.pinnedEnvironmentId
-      preserveChosen = Boolean(sourceExec?.environment?.chosen)
-      frozenCheckout = resolved.retainSourceSnapshot
+      const { continuationCheckout } = await import('@/lib/project-resources/continuation-environment')
+      const checkout = continuationCheckout(target, input.refreshTaskEnvironment === true)
+      environmentId = checkout.environmentId
+      preserveChosen = checkout.preserveChosen
+      frozenCheckout = checkout.frozenCheckout
+      baseBranch = checkout.baseBranch
     } else if (factoryContext?.repositoryThread) {
       environmentId = factoryContext.repositoryThread.environmentId
       preserveChosen = false
@@ -143,7 +127,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     } else {
       environmentId = (await requestedRunSettings(existing ?? pool, actor.userId, input.sourceEventId)).environmentId
     }
-    return withProjectExecution({ userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
+    return withProjectExecution({ userId: actor.userId, botId: input.withoutBot ? null : input.botId, workspaceId: actor.workspaceId, issueId: input.issueId, repositoryKey: target.remoteUrl ? target.repoPath : null, baseBranch, runtime: 'cloud', harness: target.harness, frozenCheckout, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
       snapshot => queueCloudRun(pool, actor, input, existing, factoryContext, snapshot), Boolean(existing))
   }
   requireProjectResourceLease(actor.userId, actor.workspaceId)
