@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import type { PoolClient } from 'pg'
 import { withDatabaseClient } from '../db'
-import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
+import { deviceThreadHarness, deviceThreadRepository, lockDeviceThread } from './queue-device-target'
 import type { StandaloneAdmission } from './standalone-input'
 
 const deviceId = randomUUID()
@@ -43,6 +43,18 @@ function admission(request: StandaloneAdmission, rows: unknown[][][]) {
     return deviceThreadRepository(client, request, deviceId, source)
   })
 }
+
+test('a named model selects the matching local CLI before the general preference', () => {
+  const entries = [{ harness: 'codex', model: 'first' }, { harness: 'claude_code', model: 'second' }] as const
+  const order = { preferredHarness: 'codex', entries } as const
+  assert.equal(deviceThreadHarness(order), 'codex')
+  assert.equal(deviceThreadHarness(order, 'second'), 'claude_code')
+  assert.equal(deviceThreadHarness({ ...order, preferredHarness: 'claude_code' }, 'first'), 'codex')
+  assert.equal(deviceThreadHarness(order, 'extra', [{ harness: 'claude_code', model: 'extra' }]), 'claude_code')
+  assert.equal(deviceThreadHarness(order, 'shared', [
+    { harness: 'claude_code', model: 'shared' }, { harness: 'codex', model: 'shared' },
+  ]), 'codex')
+})
 
 test('first admission reserves an empty logical workspace for this device and thread', async () => {
   assert.deepEqual(await admission(input, [[[threadId]], [], [], [[repoId, null, null, null]]]),

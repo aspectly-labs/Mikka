@@ -12,14 +12,13 @@ import { agentRuns, agents, devices } from '../db/schema'
 import { localExecutionHarnesses } from '../device-agents'
 import { ExecutionIdentityError, freezeExecutionIdentity, revalidateExecutionIdentity } from '../execution-identity'
 import { resolveModelDispatch } from '../model-dispatch'
-import { readOrder } from '../model-order'
-import { effectiveAgentHarness } from '../model-order-plan'
+import { orderCandidates, readOrder } from '../model-order'
 import { assertFrozenProjectExecution, assertProjectExecutionTarget, requireProjectResourceLease, withProjectExecution } from '../project-resources/store'
 import { runCredentialSource } from '../run-credential-source'
 import { initializeWorkVisibility } from '../settings/work-creation'
 import { withRequestedEffort } from '../task-run-settings'
 import { captureTraceContext } from '../tracing/context'
-import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
+import { deviceThreadHarness, deviceThreadRepository, lockDeviceThread } from './queue-device-target'
 import type { StandaloneAdmission } from './standalone-input'
 
 async function deviceAgent(client: PoolClient, input: StandaloneAdmission, deviceId: string, agentId?: string) {
@@ -35,8 +34,10 @@ async function deviceAgent(client: PoolClient, input: StandaloneAdmission, devic
   const available = rows.filter(row => installed.includes(row.harness) && (row.harness === 'codex' || row.harness === 'claude_code'))
   let agent = available.at(0)
   if (!agentId && new Set(available.map(row => row.harness)).size > 1) {
-    const order = await readOrder(client, { ownerId: input.userId, workspaceId: input.workspaceId })
-    const harness = effectiveAgentHarness(order.entries, order.preferredHarness)
+    const scope = { ownerId: input.userId, workspaceId: input.workspaceId }
+    const candidates = input.model ? await orderCandidates(client, scope) : undefined
+    const order = await readOrder(client, scope, candidates)
+    const harness = deviceThreadHarness(order, input.model?.id, candidates)
     agent = available.find(row => row.harness === harness)
   }
   if (!agent || (agent.harness !== 'codex' && agent.harness !== 'claude_code')) throw new ActionFailureError('agentHarnessMissing')
