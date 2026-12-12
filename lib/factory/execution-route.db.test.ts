@@ -5,6 +5,8 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { Pool, type PoolClient } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { createThread } from '../threads/store'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { createFactoryStore } from './store'
 import { createFactoryDispatch, factoryBinding, type FactoryQueue } from './dispatch'
@@ -80,6 +82,13 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     assert.equal(execution.attemptId, task.attemptId)
     assert.equal(execution.runId, result.runId)
     assert.equal(execution.threadId, result.runId, 'a single-run chain roots at itself')
+    assert.equal(execution.persistentThreadId, null)
+    const workspaceId = (await pool.query('SELECT "workspaceId" FROM issues WHERE id=$1', [task.issueId])).rows[0].workspaceId
+    const thread = await createThread(drizzle(pool), { workspaceId, ownerId: 'owner', issueId: task.issueId })
+    await pool.query('UPDATE agent_runs SET "workspaceId"=$2,thread_id=$3 WHERE id=$1', [result.runId, workspaceId, thread.id])
+    const [bound] = (await readFactoryExecutionView(pool, store, 'owner', task.id)).executions
+    assert.equal(bound.threadId, result.runId)
+    assert.equal(bound.persistentThreadId, thread.id)
     assert.equal(execution.routeSource, 'recorded')
     assert.equal(execution.route?.routeId, 'device.codex')
     assert.equal(execution.executor, 'local_daemon')
