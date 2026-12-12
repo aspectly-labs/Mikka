@@ -73,6 +73,17 @@ test('task list views and filters apply before the page limit', { skip: !enabled
   await same({ relation: 'parent' }, [parent])
   await same({ relation: 'child' }, [child, openChild])
   await same({ relation: 'child', hideClosedChildren: true }, [openChild])
+  const legacyParent = await task('Numbered parent', {})
+  const numbered = await task('Numbered child', {})
+  const setParent = (mikka: Record<string, unknown>) => pool.query('UPDATE issues SET content=$2 WHERE id=$1',
+    [numbered, { type: 'doc', attrs: { mikka, orvilo: { parentId: legacyParent } } }])
+  await setParent({})
+  await same({ relation: 'parent' }, [parent, legacyParent])
+  await same({ parentId: legacyParent }, [numbered])
+  await same({ relation: 'child' }, [child, openChild, numbered])
+  await setParent({ parentId: null })
+  await same({ relation: 'parent' }, [parent])
+  await same({ parentId: legacyParent }, [])
   // Match any joins the property filters; match all (the default) needs every one.
   await same({ labels: ['bug'], hasPr: true }, [])
   await same({ labels: ['bug'], hasPr: true, match: 'any' }, [assigned, followed])
