@@ -25,6 +25,8 @@ const TERMINAL = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
 type Actor = { userId: string; workspaceId: string }
 export type ThreadLifecycleMetadata = {
   owner?: 'run-recovery'; phase?: string; reason?: string; failures?: number
+  /** Start/connect retry backoff is separate from lifecycle operation retry backoff. */
+  startFailures?: number
   sponsoredUntil?: string
   pausedAt?: number; executionDeadline?: number; providerDeadline?: number | null
   observedStatus?: string; observedStop?: boolean; observedClosed?: boolean
