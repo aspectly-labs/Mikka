@@ -1,9 +1,13 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import { and, eq, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
+import { agentRuns } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
-import { readRunChain, readRunChainCheckpoint, type RunChain } from '@/lib/run-chain'
+import { isRunChainRootSql, readRunChainCheckpoint, type RunChain } from '@/lib/run-chain'
+import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
+import { threadHistorySql } from '@/lib/threads/history-sql'
 import { readThreadMetadataByRunIds } from '@/lib/threads/runtime-wiring'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
@@ -24,7 +28,7 @@ const MESSAGE_LIMIT = 50
 const DIFF_LIMIT = 512 * 1024
 const uuid = z.uuid()
 
-export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunChain }
+export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunChain & { threadId: string } }
 
 /**
  * The thread `runId` belongs to, after the principal passes the ACL on its root
@@ -34,13 +38,16 @@ export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunCha
 export async function authorizedThread(principal: InteropPrincipal, runId: string, action: 'canReadContent' | 'canSteer'): Promise<ThreadTarget> {
   if (!uuid.safeParse(runId).success) throw new InteropError('interop_not_found')
   await admitPrincipal(principal)
-  const { rows: [run] } = await pool.query<{ userId: string; workspaceId: string | null }>(
-    'SELECT "userId","workspaceId" FROM agent_runs WHERE id=$1', [runId])
-  if (!run || run.workspaceId !== principal.workspaceId) throw new InteropError('interop_not_found')
-  const chain = await readRunChain(pool, run.userId, runId)
+  const rows = await db.selectDistinct({ userId: agentRuns.userId }).from(agentRuns)
+    .where(and(eq(agentRuns.workspaceId, principal.workspaceId),
+      or(eq(agentRuns.id, runId), eq(agentRuns.threadId, runId))))
+    .limit(2)
+  const [run] = rows
+  if (!run || rows.length !== 1) throw new InteropError('interop_not_found')
+  const chain = await readOwnedThread(pool, { ownerId: run.userId, workspaceId: principal.workspaceId, runId })
   if (!chain) throw new InteropError('interop_not_found')
   await requireInterop(principal, { kind: 'thread', id: chain.rootRunId }, action)
-  return { ownerId: run.userId, workspaceId: run.workspaceId, chain }
+  return { ownerId: run.userId, workspaceId: principal.workspaceId, chain }
 }
 
 export interface ThreadSummary {
@@ -64,27 +71,26 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
   const owner = principal.kind === 'service' ? null : principal.kind === 'account' ? principal.userId : principal.ownerId
   const subject = principal.kind === 'account' ? null : { kind: principal.kind, id: principal.kind === 'bot' ? principal.botId : principal.kind === 'run' ? principal.runId : principal.serviceId }
   // A root run is one that continues nothing; its thread ACL decides the whole chain.
-  const { rows } = await pool.query<{ rootRunId: string; runId: string; issueId: string | null; status: string; title: string | null; ownerId: string; updatedAt: Date }>(
-    `SELECT root.id AS "rootRunId", latest.id AS "runId", root."issueId", latest.status, i.title, root."userId" AS "ownerId", latest."createdAt" AS "updatedAt"
+  const { rows } = await pool.query<{ rootRunId: string; runId: string; boundRunId: string | null; issueId: string | null; status: string; title: string | null; ownerId: string; updatedAt: Date }>(
+    `SELECT root.id AS "rootRunId", latest.id AS "runId", latest."boundRunId", root."issueId", latest.status, i.title, root."userId" AS "ownerId", latest."createdAt" AS "updatedAt"
      FROM agent_runs root
      LEFT JOIN issues i ON i.id=root."issueId"
      CROSS JOIN LATERAL (
-       WITH RECURSIVE chain AS (
-         SELECT r.id,r."createdAt",r.status,0 AS depth FROM agent_runs r WHERE r.id=root.id
-         UNION ALL SELECT c.id,c."createdAt",c.status,chain.depth+1 FROM chain JOIN agent_runs c
-           ON chain.id IN (c."continuesRunId",c."retryOf") AND c."userId"=root."userId" AND c."workspaceId"=root."workspaceId"
-           AND c."issueId" IS NOT DISTINCT FROM root."issueId" WHERE chain.depth<64
-       ) SELECT id,status,"createdAt" FROM chain ORDER BY "createdAt" DESC, id DESC LIMIT 1
+       ${threadHistorySql}
+       SELECT id,status,"createdAt",
+         (SELECT min(id::text)::uuid FROM history WHERE thread_id IS NOT NULL) AS "boundRunId"
+       FROM history WHERE (SELECT count(DISTINCT thread_id) FROM history)<=1
+       ORDER BY "createdAt" DESC, id DESC LIMIT 1
      ) latest
-     WHERE root."workspaceId"=$1 AND root."continuesRunId" IS NULL AND root."retryOf" IS NULL AND root.kind<>'group_review'
+     WHERE root."workspaceId"=$1 AND ${isRunChainRootSql('root')} AND root.kind<>'group_review'
        AND ($2::uuid IS NULL OR root."issueId"=$2)
        AND (($3::text IS NOT NULL AND mikka_resource_acl_allowed('account',$3,$1,'thread',root.id,'canReadContent'))
          OR ($4::text IS NOT NULL AND mikka_resource_acl_allowed($5,$4,$1,'thread',root.id,'canReadContent')))
      ORDER BY latest."createdAt" DESC, root.id DESC LIMIT $6`,
     [principal.workspaceId, input.issueId ?? null, owner, subject?.id ?? null, subject?.kind ?? 'account', limit])
-  const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.map(row => row.rootRunId))
+  const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.flatMap(row => row.boundRunId ? [row.boundRunId] : []))
   return rows.map(row => {
-    const meta = metadataByRun.get(row.rootRunId)
+    const meta = row.boundRunId ? metadataByRun.get(row.boundRunId) : null
     return {
       runId: row.runId,
       rootRunId: row.rootRunId,
@@ -108,7 +114,7 @@ export function agentTextFromChunks(chunks: readonly Record<string, unknown>[], 
 }
 
 /** The thread's attempts with what was sent to it and what its agent said, masked with the owner's Secrets. */
-export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
+export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
   const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [{ rows: reports }, { rows: messages }, { rows: chunks }] = await Promise.all([
@@ -127,7 +133,11 @@ export async function readThreadMessages(principal: InteropPrincipal, runId: str
     messages: messages.filter(row => row.runId === attempt.runId).reverse().map(row => ({ text: row.text, createdAt: row.createdAt.toISOString() })),
   }))
   const mask = await secretMaskerFor({ workspaceId, ownerId })
-  return maskDeep({ rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts }, mask)
+  return maskDeep({ ...threadReference(chain), rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts }, mask)
+}
+
+function threadReference(chain: ThreadTarget['chain']) {
+  return chain.threadId === chain.rootRunId ? {} : { threadId: chain.threadId }
 }
 
 /**
@@ -135,7 +145,7 @@ export async function readThreadMessages(principal: InteropPrincipal, runId: str
  * working tree. Refused, not partially shown, when the owner's Secret masker
  * would change any byte (the same rule as the live diff route).
  */
-export async function readRunDiff(principal: InteropPrincipal, runId: string): Promise<{ rootRunId: string; patch: string; truncated: boolean }> {
+export async function readRunDiff(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; patch: string; truncated: boolean }> {
   const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
   const { checkpoint } = await readRunChainCheckpoint(pool, ownerId, chain.latestRunId)
   if (!checkpoint || checkpoint.unavailableReason) throw new InteropError('interop_diff_unavailable', { detail: 'no_checkpoint' })
@@ -143,7 +153,7 @@ export async function readRunDiff(principal: InteropPrincipal, runId: string): P
   const patch = full.slice(0, DIFF_LIMIT)
   const mask = await secretMaskerFor({ workspaceId, ownerId })
   if (mask(patch) !== patch) throw new InteropError('interop_diff_unavailable', { detail: 'masked' })
-  return { rootRunId: chain.rootRunId, patch, truncated: full.length > patch.length }
+  return { ...threadReference(chain), rootRunId: chain.rootRunId, patch, truncated: full.length > patch.length }
 }
 
 const SEND_FAILURES: Record<string, InteropErrorDetail> = {
@@ -165,7 +175,7 @@ const sendResult = z.object({ runId: z.uuid(), continued: z.boolean() }).strict(
  * key makes it idempotent per sender and thread: a retry returns the first
  * result and never starts a second continuation.
  */
-export async function sendToThread(principal: InteropPrincipal, input: { runId: string; text: string; key: string; delivery?: 'queue' | 'steer' }): Promise<{ runId: string; continued: boolean }> {
+export async function sendToThread(principal: InteropPrincipal, input: { runId: string; text: string; key: string; delivery?: 'queue' | 'steer' }): Promise<{ threadId?: string; runId: string; continued: boolean }> {
   const parsed = z.object({ runId: z.uuid(), text: z.string().trim().min(1).max(10_000), key: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
     delivery: z.enum(['queue', 'steer']).optional() }).safeParse(input)
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
@@ -186,7 +196,7 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
       WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4`, receipt)
     if (prior && prior.requestDigest !== digest) throw new InteropError('interop_invalid_request')
     const replay = sendResult.safeParse(prior?.result)
-    if (replay.success) return replay.data
+    if (replay.success) return { ...threadReference(chain), ...replay.data }
     // An intent without an outcome is never delivered a second time.
     throw new InteropError('interop_send_unavailable', { detail: 'delivery_uncertain' })
   }
@@ -210,5 +220,5 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
     throw error
   }
   await pool.query(`UPDATE interop_thread_sends SET result=$5 WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4`, [...receipt, JSON.stringify(result)])
-  return result
+  return { ...threadReference(chain), ...result }
 }

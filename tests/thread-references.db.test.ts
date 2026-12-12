@@ -45,8 +45,24 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     await pool.query(`INSERT INTO conversations(id,"workspaceId",kind,title,"createdBy","creationPurpose") VALUES($1,$2,'group','Named citation',$3,'conversation')`, [chat,workspace,owner])
     await pool.query(`INSERT INTO conversation_members("conversationId","memberId","memberType",role) VALUES($1,$2,'user','owner')`, [chat,owner])
     assert.deepEqual(await searchThreadReferences(owner, workspace, 'Named citation', 'thread'), [{ kind: 'thread', conversationKind: 'chat', id: chat, title: 'Named citation' }])
+    const legacy = await searchThreadReferences(owner, workspace, 'checkout')
+    assert.deepEqual(legacy.map(item => [item.kind, item.id]), [['task', issue], ['thread', run], ['pr', url]])
+    const threadId = randomUUID()
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspace, owner, issue])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
     const items = await searchThreadReferences(owner, workspace, 'checkout')
-    assert.deepEqual(items.map(item => [item.kind, item.id]), [['task', issue], ['thread', run], ['pr', url]])
+    assert.deepEqual(items.map(item => [item.kind, item.id]), [['task', issue], ['thread', threadId], ['pr', url]])
+    const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
+    const { getRun } = await import('../workflows/coordinator/steps')
+    const host = await coordinatorBot(owner, workspace)
+    const outsider = await coordinatorBot(other, foreign)
+    for (const runId of [threadId, run]) {
+      const detail = await getRun(owner, { runId }, undefined, host.botId)
+      assert.ok('id' in detail)
+      assert.equal(detail.id, run)
+      assert.equal(detail.status, 'running')
+      assert.deepEqual(await getRun(other, { runId }, undefined, outsider.botId), { error: 'runNotFound' })
+    }
     const { handleGroup } = await import('../lib/group-conversations-store')
     const request = { resource: 'messages' as const, id: chat, origin: 'https://mikka.test', host: 'mikka.test' }
     const membership = async (workspaceId: string, userId: string) => Boolean((await pool.query(
@@ -84,6 +100,7 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     await pool.query('DELETE FROM bots WHERE "workspaceId"=$1', [workspace])
     await pool.query('DELETE FROM conversations WHERE id=$1', [chat])
     await pool.query('DELETE FROM agent_runs WHERE id=$1', [run])
+    await pool.query('DELETE FROM threads WHERE workspace_id=$1 AND owner_id=$2', [workspace, owner])
     await pool.query('DELETE FROM issues WHERE id=$1', [issue])
     await pool.query('DELETE FROM agents WHERE id=$1', [agent])
     await pool.query('DELETE FROM mikka_workspace_members WHERE "userId"=ANY($1)', [[owner, other]])

@@ -13,9 +13,18 @@ import type { createFactoryStore, FactoryTask, FactorySnapshot } from './store';
 import { factoryDispatchSchema, type FactoryDispatchInput } from './dispatch-schema';
 export { factoryDispatchSchema, type FactoryDispatchInput };
 export type QueueFactoryRun = (tx: PoolClient, userId: string, input: DispatchInput, sourceRunId?: string) => Promise<DispatchResult>;
+export type FactoryQueueContext = {
+  sourceEventId: string
+  attemptId: string
+  stage?: FactoryStage
+  questionOriginRunId?: string
+  questionHistoryRunId?: string
+  /** Locked source binding only. A repository switch needs a fresh checkout snapshot. */
+  repositoryThread?: { threadId: string | null; environmentId: string | null }
+}
 export type FactoryQueue = (tx: PoolClient, userId: string, input: {
   issueId: string; agentId: string; deviceRepoId: string; note?: string; profileId?: string;
-}, botId: string | null, context: { sourceEventId: string; attemptId: string; stage?: FactoryStage; questionOriginRunId?: string; questionHistoryRunId?: string }) => Promise<{ runId: string }>;
+}, botId: string | null, context: FactoryQueueContext) => Promise<{ runId: string }>;
 /** Installed by the owning consumer; no model may select a callback or gate. */
 export interface FactoryDispatchAdapters {
   lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput) => Promise<void>;

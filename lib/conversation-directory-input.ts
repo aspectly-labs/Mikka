@@ -48,6 +48,9 @@ export type DirectoryPull = z.infer<typeof directoryPullSchema>
 export interface ConversationDirectoryPage {
   items: {
     pulls: DirectoryPull[]; taskTitle: string | null; kind: 'run' | 'chat'; id: string; issueId: string | null; identifier: string | null; title: string
+    /** Persisted identity when available. id remains the legacy cursor and organization key. */
+    threadId?: string
+    botId?: string | null
     linkedTasks?: DirectoryTaskLink[]
     state: DirectoryState; at: string; pinned: boolean; unread?: boolean
     folder?: string | null; tags?: string[]

@@ -1,7 +1,7 @@
 import 'server-only'
 import { PaidResourceError } from '@/lib/abuse/policy'
 import { machineChunkMicroUsd, machineLedgerLabel, prepaidMachineMicroUsd, type MachineSize, type E2BMachineSize } from './machine-pricing'
-import { readRunChain } from '@/lib/run-chain'
+import { executionBillingScope } from '@/lib/billing/execution-scope'
 import { runtimeEnv } from '@/lib/env/server'
 
 const FUNDING_REFUSALS = new Set(['verification_required', 'free_allowance_used', 'points_exhausted', 'usage_budget_exhausted', 'billing_authorization_revoked', 'platform_paused', 'billing_scope_missing', 'billing_owner_missing'])
@@ -61,11 +61,13 @@ const runtime: MachineBillingDependencies = {
     return row?.state ?? null
   },
   async charge(chunk, id, cost) {
-    const [{ hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
-      import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context'),
+    const [{ pool }, { hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
+      import('@/lib/db'), import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context'),
     ])
+    const scope = await executionBillingScope(pool, chunk)
+    if (!scope) throw new PaidResourceError('billing_authorization_revoked')
     const label = machineLedgerLabel(chunk)
-    await hostedBillingScope.run({ workspaceId: chunk.workspaceId, ownerId: chunk.ownerId, runId: chunk.runId, actorId: chunk.ownerId },
+    await hostedBillingScope.run(scope,
       () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, label, id, runtimeEnv(), cost)))
     // Prepaid: the chunk is charged in full when it starts, as Capy holds machine time ahead.
     await hostedUsage.settle(id, cost)
@@ -93,17 +95,13 @@ async function fundE2BChunk(chunk: E2BMachineChunk): Promise<boolean> {
     const prior = await receipt()
     if (prior === 'settled') return true
     if (prior) return false
-    const run = chunk.runId ? (await pool.query<{ projectId: string | null }>(
-      `SELECT r."agentDefinition"#>>'{projectExecution,projectId}' AS "projectId"
-      FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND r."stopRequestedAt" IS NULL`,
-      [chunk.runId, chunk.ownerId, chunk.workspaceId])).rows[0] : null
-    if (chunk.runId && !run) return false
-    const threadId = chunk.runId ? (await readRunChain(pool, chunk.ownerId, chunk.runId))?.rootRunId : null
-    if (chunk.runId && !threadId) return false
+    const scope = chunk.runId
+      ? await executionBillingScope(pool, { ...chunk, runId: chunk.runId })
+      : { workspaceId: chunk.workspaceId, ownerId: chunk.ownerId, actorId: chunk.ownerId,
+          billingSource: 'credits' as const, attributionComplete: true }
+    if (!scope) return false
     try {
-      await hostedBillingScope.run({ workspaceId: chunk.workspaceId, ownerId: chunk.ownerId,
-        runId: chunk.runId, actorId: chunk.ownerId, billingSource: 'credits', projectId: run?.projectId ?? null,
-        threadId, attributionComplete: true },
+      await hostedBillingScope.run(scope,
       () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, model, id, runtimeEnv(), cost, true)))
     } catch (error) {
       if (!(error instanceof PaidResourceError) || error.code !== 'usage_in_progress') throw error

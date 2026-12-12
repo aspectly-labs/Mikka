@@ -1,6 +1,7 @@
 import { queueTaskRun } from '@/lib/factory/queue-local'
 import 'server-only'
 import { and, eq, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { agentRuns, runMessages } from '@/lib/db/schema'
@@ -560,37 +561,33 @@ async function queueNextSideRun(
         throw error
       }
     }
-    if (dispatchKey) {
-      const { rows: [inserted] } = await client.query<{ id: string }>(
-        `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-         SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web',$5,$6
-         FROM agent_runs WHERE id=$2 AND "userId"=$7
-         ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
-         RETURNING id`,
-        [nextId, run.id, JSON.stringify(nextDef), promptText, dispatchKey, dispatchFingerprint, userId],
-      )
-      if (inserted) {
-        createdRunId = inserted.id
-      } else {
-        const { rows: [existing] } = await client.query<{ id: string; dispatchFingerprint: string | null }>(
-          `SELECT id,"dispatchFingerprint" FROM agent_runs WHERE "userId"=$1 AND "dispatchKey"=$2 LIMIT 1`,
-          [userId, dispatchKey],
-        )
-        if (!existing) throw new ActionFailureError('threadCannotContinue')
-        if (existing.dispatchFingerprint !== dispatchFingerprint) throw new ActionFailureError('submissionConflict')
-        createdRunId = existing.id
-        replayed = true
-      }
-    } else {
-      const { rows: [inserted] } = await client.query<{ id: string }>(
-        `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin)
-         SELECT $1,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web'
-         FROM agent_runs WHERE id=$2 AND "userId"=$5
-         RETURNING id`,
-        [nextId, run.id, JSON.stringify(nextDef), promptText, userId],
-      )
-      if (!inserted) throw new ActionFailureError('runNotFound')
+    const tx = drizzle(client)
+    const scope = and(
+      eq(agentRuns.userId, userId), eq(agentRuns.issueId, issueId),
+      sql`${agentRuns.workspaceId} is not distinct from ${run.workspaceId}::uuid`,
+    )
+    // Copy the current thread binding in the insert itself. Unkeyed sends
+    // fall outside the partial unique index, even on the same source run.
+    const { rows: [inserted] } = await tx.execute<{ id: string }>(sql`
+      INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
+        "agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation",
+        "startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
+      SELECT ${nextId},${agentRuns.threadId},"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
+        ${JSON.stringify(nextDef)}::jsonb,kind,"baseBranch","machineAuthority",source,'queued',${promptText},${agentRuns.id},'side',
+        now(),now()+interval '60 seconds','web',${dispatchKey},${dispatchFingerprint}
+      FROM ${agentRuns} WHERE ${and(scope, eq(agentRuns.id, run.id))}
+      ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
+      RETURNING id`)
+    if (inserted) {
       createdRunId = inserted.id
+    } else {
+      if (!dispatchKey) throw new ActionFailureError('runNotFound')
+      const [existing] = await tx.select({ id: agentRuns.id, dispatchFingerprint: agentRuns.dispatchFingerprint })
+        .from(agentRuns).where(and(scope, eq(agentRuns.dispatchKey, dispatchKey), eq(agentRuns.continuesRunId, run.id))).limit(1)
+      if (!existing) throw new ActionFailureError('threadCannotContinue')
+      if (existing.dispatchFingerprint !== dispatchFingerprint) throw new ActionFailureError('submissionConflict')
+      createdRunId = existing.id
+      replayed = true
     }
     if (isReplyVersion && sourceEventId) {
       await linkReplyVersionResult(client, { sourceEventId, admissionRunId: run.id, userId, resultRunId: createdRunId, issueId })
@@ -698,23 +695,25 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
 export async function forkThread(userId: string, workspaceId: string, input: { runId: string; itemId?: string | null; mode: import('./thread-fork-context').ForkMode; text: string; requestId: string }): Promise<{ runId: string; threadId: string; replacedThreadId: string | null }> {
   const parsed = z.object({ runId: z.uuid(), itemId: z.string().min(1).max(200).nullish(), mode: z.enum(['full', 'summary']), text: z.string().trim().min(1).max(4_000), requestId: z.uuid() }).safeParse(input)
   if (!parsed.success) throw new ActionFailureError(typeof input?.text === 'string' && !input.text.trim() ? 'messageRequired' : 'validationGeneric')
-  const { ownedThreadChain } = await import('./thread-lifecycle-owner')
-  const chain = await ownedThreadChain(pool, { ownerId: userId, workspaceId, runId: parsed.data.runId })
+  const { readOwnedThread } = await import('./thread-lifecycle-owner')
+  const chain = await readOwnedThread(pool, { ownerId: userId, workspaceId, runId: parsed.data.runId })
   if (!chain) throw new ActionFailureError('runNotFound')
+  const reference = parsed.data.runId.toLowerCase()
+  const sourceRunId = chain.attempts.some(attempt => attempt.runId === reference) ? reference : chain.latestRunId
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, chain.latestRunId), eq(agentRuns.userId, userId))).limit(1)
   if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
   if (!run.issueId) throw new ActionFailureError('threadCannotContinue')
   const { forkNote } = await import('./thread-fork-context')
-  const note = await forkNote(pool, userId, chain, { runId: parsed.data.runId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
+  const note = await forkNote(pool, userId, chain, { runId: sourceRunId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
   if (!note) throw new ActionFailureError('runNotFound')
-  const { readTaskThreadRun } = await import('@/lib/thread-dispatch')
+  const { readTaskThreadRun, admittedThreadId } = await import('@/lib/thread-dispatch')
   const sourceRun = await readTaskThreadRun(pool, userId, run.id)
   if (!sourceRun) throw new ActionFailureError('runNotFound')
-  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, parsed.data.runId)
+  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, sourceRunId)
   if ('error' in queued) throw new ActionFailureError(isActionErrorCode(queued.error) ? queued.error : 'runInvalid')
   // The fork's edge to its source (#2936, #4073): preserves the source thread untouched.
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
-    [queued.runId, userId, parsed.data.runId])
+    [queued.runId, userId, sourceRunId])
   // The instruction is already in the run's brief; this row shows it in the new thread as the person's message, as a
   // continuation shows its words, and is never delivered again. Derive a deterministic ID from requestId so replays
   // are idempotent and never insert duplicate instruction messages.
@@ -724,5 +723,5 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   await db.insert(runMessages).values({ id: messageId, runId: queued.runId, userId, text: parsed.data.text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() }).onConflictDoNothing({ target: runMessages.id })
   await runChanged(db, queued.runId)
   await (await import('@/lib/live/lists')).runListChanged(db, queued.runId)
-  return { runId: queued.runId, threadId: queued.runId, replacedThreadId: null }
+  return { runId: queued.runId, threadId: await admittedThreadId(userId, run.issueId, queued.runId), replacedThreadId: null }
 }
