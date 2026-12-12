@@ -47,6 +47,10 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     assert.deepEqual(await searchThreadReferences(owner, workspace, 'Named citation', 'thread'), [{ kind: 'thread', conversationKind: 'chat', id: chat, title: 'Named citation' }])
     const items = await searchThreadReferences(owner, workspace, 'checkout')
     assert.deepEqual(items.map(item => [item.kind, item.id]), [['task', issue], ['thread', run], ['pr', url]])
+    const threadId = randomUUID()
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspace, owner, issue])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
+    assert.deepEqual((await searchThreadReferences(owner, workspace, 'checkout', 'thread')).map(item => item.id), [threadId])
     const { handleGroup } = await import('../lib/group-conversations-store')
     const request = { resource: 'messages' as const, id: chat, origin: 'https://mikka.test', host: 'mikka.test' }
     const membership = async (workspaceId: string, userId: string) => Boolean((await pool.query(

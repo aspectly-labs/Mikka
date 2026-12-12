@@ -66,6 +66,27 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
     assert.deepEqual(resolved.filter(item => !item.unavailable).map(item => item.type), ['pr'])
   })
 
+  await t.test('thread markers keep their ID and read the latest turn across a partial backfill', async () => {
+    const threadId = randomUUID()
+    const next = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task, status: 'running' })
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspace.id, owner, task])
+    await pool.query('UPDATE agent_runs SET thread_id=$1,"continuesRunId"=$2 WHERE id=$3', [threadId, run, next])
+    const reader = { userId: owner, workspaceId: workspace.id }
+    const marker = `[[run:${threadId}]]`
+    const both = await resolveMessageReferences(reader, `${marker} [[run:${run}]]`)
+    assert.deepEqual(both.map(ref => [ref.id, ref.status]), [[threadId, 'running'], [run, 'running']])
+    assert.equal((await unavailableReferences({ ...reader, workspaceId: other.id }, marker)).length, 1)
+    const { resolveThreadReferences } = await import('../lib/thread-references-server')
+    const reference = { type: 'thread' as const, id: threadId }
+    const [resolved] = await resolveThreadReferences(pool, owner, workspace.id, [reference])
+    assert.equal(resolved.state, 'ok')
+    assert.equal(resolved.detail, 'running')
+    assert.equal((await resolveThreadReferences(pool, teammate, workspace.id, [reference]))[0].state, 'broken')
+    const split = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task })
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, split])
+    assert.equal((await unavailableReferences(reader, marker)).length, 1)
+  })
+
   await t.test('a deleted task becomes unavailable', async () => {
     await pool.query(`UPDATE issues SET content=jsonb_set(content,'{attrs}','{"mikka":{}}'::jsonb) WHERE id=$1`, [task])
     await pool.query(`UPDATE issues SET content=jsonb_set(content,'{attrs,mikka,deletedAt}',to_jsonb(now())) WHERE id=$1`, [task])
