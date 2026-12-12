@@ -2479,7 +2479,7 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Own the published web action manifest contract, compiler inventory validation, six measured read-action publication rule and deployment-pinned legacy fallback.",
-    "test": "apps/api/scripts/cloudflare-web.test.mjs"
+    "test": "packages/protocol/src/renderer-actions.test.mjs"
   },
   "lib/replay-readiness.ts": {
     "mode": "built-in",
