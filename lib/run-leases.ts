@@ -280,9 +280,12 @@ async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<ty
   if (!run.issueId && run.deviceId) {
     const [device] = await db.select({ kind: devices.kind, online: deviceSessionOpen }).from(devices).where(and(
       eq(devices.id, run.deviceId), eq(devices.ownerId, run.userId), eq(devices.enabled, true), isNull(devices.removedAt)))
-    retained = bound ? Boolean(device?.kind === 'cloud' && bound.workspaceId === run.workspaceId && bound.sandboxId &&
-      bound.deviceId === run.deviceId && bound.repoId === run.deviceRepoId)
-      : Boolean(device?.kind === 'local' && device.online && run.agentDefinition?.pinnedDeviceId === run.deviceId)
+    if (bound && device?.kind === 'cloud' && bound.workspaceId === run.workspaceId) {
+      const { canReuseStandaloneMachine } = await import('./cloud-computer/thread-machines')
+      retained = await canReuseStandaloneMachine(pool, { userId: run.userId, workspaceId: bound.workspaceId }, run.id, 'lease_lost')
+    } else if (!bound) {
+      retained = Boolean(device?.kind === 'local' && device.online && run.agentDefinition?.pinnedDeviceId === run.deviceId)
+    }
   }
   if (run.issueId ? !bound && !cloud && !target : !retained) {
     const ended = await endRun(run.id, LEASED_RUN_STATUSES, { status: 'failed', error: DEVICE_STAYED_OFFLINE }, now, true, await noMachineCard())
