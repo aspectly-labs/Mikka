@@ -210,7 +210,7 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   await pool.query('DELETE FROM issues WHERE id = $1', [foreignIssue])
 })
 
-test('a persisted standalone Thread opens, targets the current turn and stops after 65 continuations', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('a persisted standalone Thread opens, targets the current turn and stops after 65 continuations', { skip: !dbUrl }, async t => {
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { getIssueThread, stopThread } = await import('../app/actions/agents')
   const { conversationDirectory, directoryThreadReferences } = await import('../lib/conversation-directory')
