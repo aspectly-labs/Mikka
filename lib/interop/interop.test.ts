@@ -27,11 +27,17 @@ test('every interop refusal is a registered user error with copy in both languag
 test('tool inputs are strict: ids are uuids, sends need a key, Drive writes need the head they read', () => {
   for (const tool of [INTEROP_TOOLS.read_thread_messages, INTEROP_TOOLS.read_run_diff, INTEROP_TOOLS.send_to_thread]) {
     const fields = tool === INTEROP_TOOLS.send_to_thread ? { text: 'continue', key: 'test-1' } : {}
+    const discovery = tool.inputSchema['~standard'].jsonSchema.input({ target: 'draft-2020-12' })
+    assert.deepEqual(discovery.oneOf, [{ required: ['threadId'] }, { required: ['runId'] }])
     assert.ok(tool.inputSchema.safeParse({ ...fields, threadId: uuid }).success)
+    assert.ok(tool.inputSchema.safeParse({ ...fields, runId: uuid }).success)
     assert.ok(!tool.inputSchema.safeParse(fields).success)
     assert.ok(!tool.inputSchema.safeParse({ ...fields, threadId: uuid, runId: uuid }).success)
   }
-  assert.ok(INTEROP_TOOLS.list_artifacts.inputSchema.safeParse({ threadId: uuid }).success)
+  const artifacts = INTEROP_TOOLS.list_artifacts.inputSchema
+  assert.deepEqual(artifacts['~standard'].jsonSchema.input({ target: 'draft-2020-12' }).not, { required: ['threadId', 'runId'] })
+  assert.ok(artifacts.safeParse({}).success)
+  assert.ok(artifacts.safeParse({ threadId: uuid }).success)
   assert.ok(!INTEROP_TOOLS.list_artifacts.inputSchema.safeParse({ threadId: uuid, runId: uuid }).success)
   assert.ok(INTEROP_TOOLS.read_thread_messages.inputSchema.safeParse({ runId: uuid }).success)
   assert.ok(!INTEROP_TOOLS.read_thread_messages.inputSchema.safeParse({ runId: 'run-1' }).success)
