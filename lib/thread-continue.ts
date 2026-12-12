@@ -1,6 +1,7 @@
 import { queueTaskRun } from '@/lib/factory/queue-local'
 import 'server-only'
 import { and, eq, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { agentRuns, runMessages } from '@/lib/db/schema'
@@ -560,37 +561,33 @@ async function queueNextSideRun(
         throw error
       }
     }
-    if (dispatchKey) {
-      const { rows: [inserted] } = await client.query<{ id: string }>(
-        `INSERT INTO agent_runs (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-         SELECT $1,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web',$5,$6
-         FROM agent_runs WHERE id=$2 AND "userId"=$7
-         ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
-         RETURNING id`,
-        [nextId, run.id, JSON.stringify(nextDef), promptText, dispatchKey, dispatchFingerprint, userId],
-      )
-      if (inserted) {
-        createdRunId = inserted.id
-      } else {
-        const { rows: [existing] } = await client.query<{ id: string; dispatchFingerprint: string | null }>(
-          `SELECT id,"dispatchFingerprint" FROM agent_runs WHERE "userId"=$1 AND "dispatchKey"=$2 LIMIT 1`,
-          [userId, dispatchKey],
-        )
-        if (!existing) throw new ActionFailureError('threadCannotContinue')
-        if (existing.dispatchFingerprint !== dispatchFingerprint) throw new ActionFailureError('submissionConflict')
-        createdRunId = existing.id
-        replayed = true
-      }
-    } else {
-      const { rows: [inserted] } = await client.query<{ id: string }>(
-        `INSERT INTO agent_runs (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation","startedAt","leaseExpiresAt",origin)
-         SELECT $1,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",$3::jsonb,kind,"baseBranch","machineAuthority",source,'queued',$4,$2,'side',now(),now()+interval '60 seconds','web'
-         FROM agent_runs WHERE id=$2 AND "userId"=$5
-         RETURNING id`,
-        [nextId, run.id, JSON.stringify(nextDef), promptText, userId],
-      )
-      if (!inserted) throw new ActionFailureError('runNotFound')
+    const tx = drizzle(client)
+    const scope = and(
+      eq(agentRuns.userId, userId), eq(agentRuns.issueId, issueId),
+      sql`${agentRuns.workspaceId} is not distinct from ${run.workspaceId}::uuid`,
+    )
+    // Copy the current thread binding in the insert itself. Unkeyed sends
+    // fall outside the partial unique index, even on the same source run.
+    const { rows: [inserted] } = await tx.execute<{ id: string }>(sql`
+      INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
+        "agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"continuesRunId","threadRelation",
+        "startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
+      SELECT ${nextId},${agentRuns.threadId},"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
+        ${JSON.stringify(nextDef)}::jsonb,kind,"baseBranch","machineAuthority",source,'queued',${promptText},${agentRuns.id},'side',
+        now(),now()+interval '60 seconds','web',${dispatchKey},${dispatchFingerprint}
+      FROM ${agentRuns} WHERE ${and(scope, eq(agentRuns.id, run.id))}
+      ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
+      RETURNING id`)
+    if (inserted) {
       createdRunId = inserted.id
+    } else {
+      if (!dispatchKey) throw new ActionFailureError('runNotFound')
+      const [existing] = await tx.select({ id: agentRuns.id, dispatchFingerprint: agentRuns.dispatchFingerprint })
+        .from(agentRuns).where(and(scope, eq(agentRuns.dispatchKey, dispatchKey), eq(agentRuns.continuesRunId, run.id))).limit(1)
+      if (!existing) throw new ActionFailureError('threadCannotContinue')
+      if (existing.dispatchFingerprint !== dispatchFingerprint) throw new ActionFailureError('submissionConflict')
+      createdRunId = existing.id
+      replayed = true
     }
     if (isReplyVersion && sourceEventId) {
       await linkReplyVersionResult(client, { sourceEventId, admissionRunId: run.id, userId, resultRunId: createdRunId, issueId })
