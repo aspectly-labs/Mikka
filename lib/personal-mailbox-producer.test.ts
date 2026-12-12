@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, mock, test } from 'node:test'
 import { captureFixtureLiveEffects } from '../tests/support/live-runtime'
+import { cloudCheckout, cloudRunInsert, legacyThreadBot, queueSql, type QueueQuery } from '../tests/support/cloud-queue-sql'
 import type { PoolClient } from 'pg'
 import { observeCommitEffects } from './db/commit-effects'
 import { agentRuns, agents, bots, devices } from './db/schema'
@@ -41,7 +42,7 @@ mock.module(new URL('./settings/work-creation.ts', import.meta.url).href, { name
 } })
 mock.module(new URL('./project-resources/store.ts', import.meta.url).href, { namedExports: {
   withProjectExecution: async (input: ProjectExecutionInput, operation: (snapshot: ProjectExecutionSnapshot) => Promise<unknown>, requireExisting: boolean) => {
-    assert.deepEqual(input, { userId: owner, botId, workspaceId, issueId, repositoryKey: null, baseBranch: 'main', runtime: 'cloud', harness: 'codex' })
+    assert.deepEqual(input, { userId: owner, botId, workspaceId, issueId, repositoryKey: null, baseBranch: 'main', runtime: 'cloud', harness: 'codex', frozenCheckout: false })
     assert.equal(requireExisting, false)
     assert.equal(projectLeaseActive, false)
     if (projectDenied) throw new ActionFailureError('projectRepositoryDenied')
@@ -125,9 +126,12 @@ test('actual cloud producer pins the existing host-authorized Bot/workspace with
   overrideDeploymentSwitch('personalMailbox', true)
   let snapshot: unknown
   const queries: string[] = []
-  const client = { release() {}, async query(sql: string, params: unknown[] = []) {
+  const client = { release() {}, async query(raw: QueueQuery, params: unknown[] = []) {
+    const sql = queueSql(raw)
     queries.push(sql)
     requireFixtureProjectLease(owner, workspaceId)
+    const bot = legacyThreadBot(raw, params, botId, workspaceId)
+    if (bot) return bot
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { command: sql, rows: [] }
     if (sql.startsWith('SELECT pg_advisory_xact_lock')) {
       assert.deepEqual(params, [`computer-policy:${workspaceId}`])
@@ -167,22 +171,20 @@ test('actual cloud producer pins the existing host-authorized Bot/workspace with
       assert.ok(sql.includes('"repoPath" LIKE \'v2/github.com/%\''))
       return { rows: [], rowCount: 0 }
     }
-    if (sql.startsWith('INSERT INTO agent_runs')) {
-      assert.deepEqual([params[1], params[2], params[3], params[5], params[8], params[12]], [owner, issueId, agentId, repoId, botId, workspaceId])
-      snapshot = JSON.parse(params[9] as string)
-      return { rows: [] }
+    const run = cloudRunInsert(sql, params)
+    if (run) {
+      assert.deepEqual([run.userId, run.issueId, run.agentId, run.deviceRepoId, run.botId, run.workspaceId], [owner, issueId, agentId, repoId, botId, workspaceId])
+      snapshot = JSON.parse(run.agentDefinition as string)
+      return { rows: [], rowCount: 1 }
     }
     if (sql.startsWith('INSERT INTO computer_run_bindings')) { assert.deepEqual(params.slice(1), [botId, workspaceId, owner]); return { rows: [] } }
     if (sql.startsWith('INSERT INTO thread_machines')) { assert.deepEqual(params.slice(1, 4), [workspaceId, owner, botId]); return { rows: [] } }
     throw new Error(`Unexpected mailbox producer query: ${sql}`)
   } }
-  const queuePool = { connect: async () => { requireFixtureProjectLease(owner, workspaceId); return client }, query: async (sql: string, params: unknown[]) => {
-    queries.push(sql)
+  const queuePool = { connect: async () => { requireFixtureProjectLease(owner, workspaceId); return client }, query: async (raw: QueueQuery, params: unknown[]) => {
+    queries.push(queueSql(raw))
     assert.equal(projectLeaseActive, false)
-    assert.ok(sql.startsWith('SELECT repo."repoPath",repo."remoteUrl",a.harness,'))
-    assert.ok(sql.includes('i."workspaceId"=$5') && sql.includes('i."ownershipState"=\'bound\'') && sql.includes('repo."userId"=$3'))
-    assert.deepEqual(params, [repoId, agentId, owner, issueId, workspaceId, null, false])
-    return { rows: [{ ...cloudRepository, harness: 'codex' }] }
+    return cloudCheckout(raw, params, { owner, workspaceId, issueId, agentId, repoId, repository: cloudRepository, harness: 'codex' })
   } } as unknown as Parameters<typeof queueCloudRun>[0]
   observeCommitEffects(client as unknown as PoolClient, queuePool)
   const scheduledBefore = scheduledAfter.length
