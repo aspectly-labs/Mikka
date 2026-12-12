@@ -1,5 +1,6 @@
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { execa } from 'execa'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { assertBranchName } from './agents/publish'
@@ -14,14 +15,19 @@ export class EnvironmentCheckoutCancelled extends Error {}
 
 // Execa waits for Git and its streams. A transport that closed its pipes
 // early can still be in the POSIX process group created by killDescendants.
-function checkoutStopped(pid: number | undefined) {
+async function checkoutStopped(pid: number | undefined) {
   if (!pid || process.platform === 'win32') return true
-  try {
-    process.kill(-pid, 0)
-    return false
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  // Allow up to 1.27s for a signalled transport to exit and be reaped.
+  // The checkout signal is already aborted and must not interrupt this join.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (attempt) await delay(10 * 2 ** (attempt - 1))
+    try {
+      process.kill(-pid, 0)
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ESRCH'
+    }
   }
+  return false
 }
 
 /** Only this invocation owns the new directory. Never reuse credential or Git configuration from a previous checkout. */
@@ -29,7 +35,7 @@ export async function checkoutEnvironmentRepositories(root: string, repositories
   readToken: (key: string) => Promise<string>, signal: AbortSignal) {
   signal.throwIfAborted()
   await mkdir(root, { mode: 0o700 })
-  let checkoutPid: number | undefined
+  let stopped = true
   try {
     for (const { key, baseBranch } of repositories) {
       signal.throwIfAborted()
@@ -47,18 +53,17 @@ export async function checkoutEnvironmentRepositories(root: string, repositories
         const checkout = execa('git', [...FETCH_GIT, '-c', 'protocol.file.allow=never', 'clone', '--depth=1', '--no-tags',
           '--no-recurse-submodules', ...(baseBranch ? ['--branch', baseBranch] : []), '--', repo.remoteUrl, join(ownerDirectory, name!)],
         { env: preparedTokenEnvironment(token), stdin: 'ignore', cancelSignal: signal, killDescendants: true, timeout: FETCH_TIMEOUT_MS })
-        checkoutPid = checkout.pid
-        await checkout
+        try { await checkout }
+        finally { stopped = await checkoutStopped(checkout.pid) }
       } catch {
         // error-cause: a Git transport error can carry credential diagnostics.
         throw new Error('Environment repository checkout failed')
       }
-      if (!checkoutStopped(checkoutPid)) throw new Error('Environment repository checkout still active')
-      checkoutPid = undefined
+      if (!stopped) throw new Error('Environment repository checkout still active')
     }
   } catch (error) {
     await rm(root, { recursive: true, force: true })
-    if (signal.aborted && checkoutStopped(checkoutPid))
+    if (signal.aborted && stopped)
       throw new EnvironmentCheckoutCancelled('Environment checkout cancelled', { cause: error })
     throw error
   }
