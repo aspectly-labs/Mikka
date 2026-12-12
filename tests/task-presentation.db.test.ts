@@ -209,7 +209,7 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       const foreign = await makeTask(other), hidden = await makeTask(shared, {}, 'doing', peer)
       const deleted = await makeTask(shared, { deletedAt: new Date().toISOString() })
       const tombstone = { deletedAt: new Date().toISOString() }
-      const legacyDeleted = await makeTask(shared, {}, 'doing', owner, { type: 'doc', attrs: { mikka: tombstone, orvilo: tombstone } })
+      const legacyDeleted = await makeTask(shared, {}, 'doing', owner, { type: 'doc', attrs: { orvilo: tombstone } })
       const malformed = await makeTask(), team = randomUUID(), unrelated = await makeTask()
       await workspace.query(`INSERT INTO mikka_teams(id,"workspaceId","userId",name,identifier) VALUES($1,$2,$3,'Other team','MAL')`, [team,other,owner])
       await workspace.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [malformed,team,other,owner])
@@ -257,6 +257,16 @@ test('Task presentation batches keep current tenant authority and one Factory pr
         const expected = (await client.query('SELECT id,"issuedIdentifier" AS identifier,title FROM issues WHERE id=ANY($1::uuid[]) ORDER BY "createdAt" DESC,id', [visible])).rows
         const [entry] = await directory()
         assert.deepEqual(entry?.linkedTasks, expected)
+        const inScope = async (projectIssueIds: string[]) => {
+          const page = await conversationDirectory(application, owner, shared, {
+            search: 'Bound chat', projectId: randomUUID(),
+          }, { projectIssueIds })
+          return page.items.map(item => item.id)
+        }
+        assert.deepEqual(await inScope([expected[1].id]), [chat])
+        assert.deepEqual(await inScope(visible), [chat])
+        assert.deepEqual(await inScope([]), [])
+        assert.deepEqual(await inScope([foreign, hidden, deleted, legacyDeleted, malformed, unrelated]), [])
         assert.equal(entry.issueId, expected[0].id)
         assert.equal(entry.identifier, expected[0].identifier)
         assert.equal(entry.taskTitle, expected[0].title)

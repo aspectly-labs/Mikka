@@ -92,14 +92,53 @@ export function issueRestoreDeadline(deletedAt: string): number {
 }
 
 export function readIssueMetadata(content: JSONContent): IssueMetadata {
-  // `orvilo` is the pre-rename key; drizzle/0005 moves stored issues to `mikka`.
-  const parsed = metadataSchema.safeParse(canonicalMetadata(content.attrs?.mikka ?? content.attrs?.orvilo))
-  return parsed.success ? parsed.data : metadataSchema.parse({})
+  // The numbering trigger can add mikka.number to a pre-rename document.
+  // Preserve its fields on restore, including explicit modern clears.
+  const { mikka, orvilo } = content.attrs ?? {}
+  const metadata = orvilo && mikka ? { ...orvilo, ...mikka, deletedAt: mikka.deletedAt ?? orvilo.deletedAt } : mikka ?? orvilo
+  const canonical = canonicalMetadata(metadata)
+  const parsed = metadataSchema.safeParse(canonical)
+  if (parsed.success) return parsed.data
+  if (!canonical || typeof canonical !== 'object' || Array.isArray(canonical)) return metadataSchema.parse({})
+  // Default only invalid fields. A stale label must not clear an assignment or deadline.
+  const valid = { ...canonical } as Record<string, unknown>
+  for (const issue of parsed.error.issues) {
+    const field = issue.path[0]
+    if (typeof field === 'string') delete valid[field]
+  }
+  return metadataSchema.parse(valid)
+}
+
+/** A deletion change is not a label edit. Moving legacy labels into the
+ * numbered document would make the registry trigger validate them as new. */
+export function withIssueDeletion(content: JSONContent, deletedAt: string | null): JSONContent {
+  const { mikka, orvilo, ...attrs } = content.attrs ?? {}
+  // Indexed list filters read the numbered namespace. Promote missing fields
+  // there, with explicit modern nulls taking priority over old values.
+  const { labels, labelIds, ...legacy } = orvilo ?? {}
+  if (labels !== undefined || labelIds !== undefined) attrs.orvilo = { labels, labelIds }
+  return { ...content, attrs: { ...attrs, mikka: { ...legacy, ...mikka, deletedAt } } }
+}
+
+/** Inserts, including copies, must send labels through the workspace registry trigger. */
+export function withNewIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {
+  const { orvilo: _legacy, ...attrs } = content.attrs ?? {}
+  return { ...content, attrs: { ...attrs, mikka: canonicalMetadata(metadata) } }
 }
 
 export function withIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {
-  const { orvilo: _legacy, ...attrs } = content.attrs ?? {}
-  return { ...content, attrs: { ...attrs, mikka: canonicalMetadata(metadata) } }
+  const { orvilo, ...attrs } = content.attrs ?? {}
+  // The registry trigger compares only the numbered namespace. Preserve an
+  // unchanged historical snapshot there as absent until an explicit label edit.
+  if (attrs.mikka && orvilo?.labels && !Object.hasOwn(attrs.mikka, 'labels') && !Object.hasOwn(attrs.mikka, 'labelIds')) {
+    const previous = readIssueMetadata(content)
+    const { labels, labelIds, ...rest } = metadata
+    if (JSON.stringify([labels, labelIds]) === JSON.stringify([previous.labels, previous.labelIds])) {
+      const snapshot = { labels: orvilo.labels, ...(orvilo.labelIds !== undefined ? { labelIds: orvilo.labelIds } : {}) }
+      return { ...content, attrs: { ...attrs, orvilo: snapshot, mikka: canonicalMetadata(rest) } }
+    }
+  }
+  return withNewIssueMetadata(content, metadata)
 }
 
 export function issueWithMetadata<T extends { content: JSONContent }>(issue: T) {

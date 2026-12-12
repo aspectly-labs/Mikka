@@ -1,5 +1,5 @@
 import 'server-only'
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { DirectoryTaskLink } from './conversation-directory-input'
 import type { GroupTaskReference } from './coordinator/group-routing'
@@ -12,16 +12,15 @@ import { requireTaskWorkspaceLease } from './task-workspace'
 const dialect = new PgDialect()
 
 /** The caller holds the Workspace lease. A binding never grants access to its Task or Chat. */
-function authorizedBindings(owner: string, workspace: string, chatIds: string[], namedOnly: boolean) {
+function authorizedBindings(owner: string, workspace: string, filter: SQL, namedOnly: boolean) {
   requireTaskWorkspaceLease(owner, workspace)
   const visibility = issueVisibilityPredicate(owner, { allowedIds: [], workspaceIds: [workspace] })
   return sql`FROM group_task_bindings b JOIN conversations c ON c.id=b."conversationId"
     JOIN conversation_members m ON m."conversationId"=c.id AND m."memberType"='user' AND m."memberId"=${owner} AND m."leftAt" IS NULL
     JOIN ${issues} ON ${issues.id}=b."issueId"
-    WHERE c.id=ANY(${sql.param(chatIds)}::uuid[]) AND c."workspaceId"=${workspace} AND c.kind='group'
+    WHERE ${filter} AND c."workspaceId"=${workspace} AND c.kind='group'
       AND ${namedOnly ? sql`c."creationPurpose"='conversation' AND c."createdBy"=${owner}` : sql`(c."creationPurpose"='group' OR c."createdBy"=${owner})`}
-      AND b."userId"=${owner} AND ${visibility}
-      AND coalesce(nullif(${issues.content}->'attrs'->'mikka','null'::jsonb),${issues.content}->'attrs'->'orvilo')->>'deletedAt' IS NULL`
+      AND b."userId"=${owner} AND ${visibility}`
 }
 
 /** Team rows live in WS. As in Task detail, a stale cross-tenant link disqualifies the APP row. */
@@ -32,12 +31,26 @@ async function conflictsFor(ids: string[], workspaceId: string) {
   return new Set(rows.map(row => row.issueId))
 }
 
+/** Resolve membership before directory pagination, using the same task visibility
+ * and workspace checks as the links rendered on each chat. */
+export async function chatsForLinkedTasks(database: RunChainQueryable, owner: string, workspace: string, issueIds: string[]) {
+  if (!issueIds.length) return []
+  const hidden = await conflictsFor(issueIds, workspace)
+  const ids = issueIds.filter(id => !hidden.has(id))
+  if (!ids.length) return []
+  const statement = dialect.sqlToQuery(sql`
+    SELECT DISTINCT c.id
+    ${authorizedBindings(owner, workspace, sql`b."issueId"=ANY(${sql.param(ids)}::uuid[])`, true)}`)
+  const { rows } = await database.query(statement.sql, statement.params)
+  return rows.map(row => String(row.id))
+}
+
 export async function linkedTasksForChats(database: RunChainQueryable, owner: string, workspace: string, ids: string[]) {
   const byChat = new Map<string, DirectoryTaskLink[]>()
   if (!ids.length) return byChat
   const statement = dialect.sqlToQuery(sql`
     SELECT c.id AS "chatId", ${issues.id} AS id, ${issues.issuedIdentifier} AS identifier, ${issues.title} AS title
-    ${authorizedBindings(owner, workspace, [...new Set(ids)], true)}
+    ${authorizedBindings(owner, workspace, sql`c.id=ANY(${sql.param([...new Set(ids)])}::uuid[])`, true)}
     ORDER BY c.id,b."createdAt" DESC,${issues.id}`)
   const bindings = (await database.query(statement.sql, statement.params)).rows as (DirectoryTaskLink & { chatId: string })[]
   const hidden = await conflictsFor(bindings.map(row => row.id), workspace)
@@ -55,7 +68,7 @@ export async function decisionTaskReferences(database: RunChainQueryable, userId
   const statement = dialect.sqlToQuery(sql`
     WITH recent AS (
       SELECT b."issueId",b."reporterId",b."userId",b."executionBotId",b."createdAt",${issues.title} AS title
-      ${authorizedBindings(userId, workspaceId, [conversationId], false)}
+      ${authorizedBindings(userId, workspaceId, sql`c.id=${conversationId}::uuid`, false)}
       ORDER BY b."createdAt" DESC,b."issueId" LIMIT 20
     )
     SELECT r."issueId",r."reporterId",r.title,t.id AS "taskId",coalesce(t.status,'pending') AS status,

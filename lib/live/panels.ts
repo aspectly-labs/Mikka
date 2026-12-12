@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import type { PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit, databaseCommitScope } from '../db/commit-effects'
@@ -54,7 +55,7 @@ export async function issueAudienceTargets(database: Database, workspaceDatabase
   if (!issueIds.length) return []
   const { rows: issues } = await database.query<{ id: string; workspaceId: string }>(
     `SELECT id,"workspaceId" FROM issues WHERE id=ANY($1::uuid[]) AND "ownershipState"='bound' AND "workspaceId" IS NOT NULL
-       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`, [issueIds],
+       AND ${deletedAtSql.unqualified} IS NULL`, [issueIds],
   )
   const byId = new Map(issues.map(issue => [issue.id, issue.workspaceId]))
   const workspaceEvents = new Map<string, LiveInvalidation[]>()

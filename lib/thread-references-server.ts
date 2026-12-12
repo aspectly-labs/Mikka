@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import 'server-only'
 import type { Pool } from 'pg'
 import { z } from 'zod'
@@ -33,7 +34,7 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
         case 'task': {
           if (!workspaceId) return broken(ref)
           const { rows: [row] } = await database.query<{ title: string; status: string; identifier: string | null }>(
-            `SELECT title,status,"issuedIdentifier" AS identifier FROM issues WHERE id=$1 AND "workspaceId"=$2 AND content->'attrs'->'mikka'->>'deletedAt' IS NULL`, [ref.id, workspaceId])
+            `SELECT title,status,"issuedIdentifier" AS identifier FROM issues WHERE id=$1 AND "workspaceId"=$2 AND ${deletedAtSql.unqualified} IS NULL`, [ref.id, workspaceId])
           return row ? { ...ref, state: 'ok', title: row.title, detail: `${row.identifier ?? ''} ${row.status}`.trim() } : broken(ref)
         }
         case 'pr': {

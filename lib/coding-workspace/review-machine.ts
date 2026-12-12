@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import 'server-only'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { Sandbox } from 'e2b'
@@ -54,7 +55,7 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
     AND r.status IN ('succeeded','failed')
     AND r.report->'safePoint'->>'session'='exited'
     AND i.id=m."issueId" AND i.status NOT IN ('done','canceled','duplicate')
-    AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
+    AND ${deletedAtSql.i} IS NULL
     AND d.id=m."deviceId" AND d."ownerId"=$2 AND d.enabled=true AND d."removedAt" IS NULL
     AND EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s.id=$8 AND s."runId"=$1
       AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."deviceId"=$4 AND s."sandboxId"=$5

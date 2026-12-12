@@ -149,10 +149,23 @@ test('workspace task label HTTP management and real task writers preserve tenant
   })
 
   await t.test('rename, merge and deletion atomically update task references, display snapshots and new history without rewriting old versions', async () => {
+    const { createLinkedIssue } = await import('../app/actions/issue-operations')
+    const source = await createTask(owner, [])
+    const legacy = { labels: [{ name: 'BUG', color: 'gray' }] }
+    const { content, revision } = await taskRow(source)
+    const mikka = { number: content.attrs.mikka.number }
+    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [source, { ...content, attrs: { mikka, orvilo: legacy } }])
+    const copy = await as(owner, () => createLinkedIssue({ id: source, revision, kind: 'duplicate' }))
+    assert.ok('issue' in copy && copy.issue, JSON.stringify(copy))
+    const copyId = copy.issue.id
+    assert.deepEqual(await refs(copyId), [bug.id])
+    assert.deepEqual((await taskRow(copyId)).content.attrs.mikka.labels, [{ name: 'Bug', color: 'red' }])
     const before = await taskRow(privateTask)
     const history = (await pool.query('SELECT revision,content FROM issue_versions WHERE "issueId"=$1 ORDER BY revision', [privateTask])).rows
     const renamed = await as(owner, () => item.PATCH(request('PATCH', { name: 'Defect', color: 'yellow' }), context(bug.id)))
     assert.equal(renamed.status, 200)
+    assert.deepEqual((await taskRow(copyId)).content.attrs.mikka.labels, [{ name: 'Defect', color: 'yellow' }])
+    assert.deepEqual((await taskRow(source)).content.attrs.orvilo, legacy)
     assert.deepEqual(await refs(privateTask), [review.id, bug.id])
     let row = await taskRow(privateTask)
     assert.equal(row.revision, before.revision + 1)
@@ -160,12 +173,14 @@ test('workspace task label HTTP management and real task writers preserve tenant
     assert.deepEqual((await pool.query('SELECT revision,content FROM issue_versions WHERE "issueId"=$1 AND revision<=$2 ORDER BY revision', [privateTask, before.revision])).rows, history)
     const merged = await as(owner, () => merge.POST(request('POST', { targetId: review.id }), context(bug.id)))
     assert.equal(merged.status, 200)
+    assert.deepEqual(await refs(copyId), [review.id])
     assert.deepEqual(await refs(privateTask), [review.id])
     assert.deepEqual(await refs(memberTask), [review.id])
     assert.equal((await pool.query('SELECT 1 FROM workspace_issue_labels WHERE id=$1', [bug.id])).rowCount, 0)
     assert.equal((await as(owner, () => item.DELETE(request('DELETE'), context(review.id)))).status, 200)
     assert.deepEqual(await refs(privateTask), [])
     assert.deepEqual(await refs(memberTask), [])
+    assert.deepEqual((await taskRow(copyId)).content.attrs.mikka.labels, [])
     row = await taskRow(privateTask)
     assert.deepEqual(row.content.attrs.mikka.labels, [])
     assert.deepEqual(row.content.attrs.mikka.labelIds, [])

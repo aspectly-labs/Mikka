@@ -10,7 +10,7 @@ const target = process.env.E2E_DATABASE_URL
 const enabled = Boolean(target && disposableDatabase(process.env, target) && process.env.MIKKA_DATABASE_URL === target && process.env.DATABASE_URL === target)
 if (process.env.REQUIRE_DB === '1') assert.ok(enabled, 'matching isolated loopback *_e2e databases are required')
 
-test('cron, lazy suggestion reads and app connection deliver each briefing through the committed event', { skip: !enabled, timeout: 60_000 }, async t => {
+test('cron, explicit refresh and app connection deliver each briefing through the committed event', { skip: !enabled, timeout: 60_000 }, async t => {
   const direct: string[] = [], committed: string[] = [], scheduled: Promise<unknown>[] = []
   const wakeReady = new Map<string, () => void>()
   const next = await import('@/lib/server-runtime/server')
@@ -72,6 +72,10 @@ test('cron, lazy suggestion reads and app connection deliver each briefing throu
   const list = new Request('http://localhost/api/suggestions?tz=' + encodeURIComponent(timeZone))
   assert.equal((await suggestions.GET(list)).status, 200)
   assert.equal((await suggestions.GET(list)).status, 200)
+  assert.equal((await pool.query('SELECT 1 FROM briefings WHERE "userId"=$1', [lazy])).rowCount, 0)
+  const refresh = () => suggestions.POST(new Request(list.url, { method: 'POST', headers: { origin: new URL(list.url).origin } }))
+  assert.equal((await refresh()).status, 204)
+  assert.equal((await refresh()).status, 204)
   await bootstrapSuggestions(first, 'composio', timeZone)
   await bootstrapSuggestions(first, 'composio', timeZone)
   await Promise.all(waits)

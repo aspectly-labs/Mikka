@@ -50,7 +50,11 @@ test('task list views and filters apply before the page limit', { skip: !enabled
     assert.deepEqual(await ids(filters), new Set(expected), message ?? JSON.stringify(filters))
 
   // Unfiltered, the fixtures sit below the first page; every view below still finds them.
+  const tombstone = await task('Deleted before numbering', {})
+  await pool.query(`update issues set "updatedAt"='2026-02-01', content=$2 where id=$1`,
+    [tombstone, { type: 'doc', attrs: { mikka: { deletedAt: null }, orvilo: { deletedAt: new Date().toISOString() } } }])
   const unfiltered = await ids({})
+  assert.equal(unfiltered.has(tombstone), false)
   assert.equal(unfiltered.size, 100)
   assert.equal(unfiltered.has(assigned), false)
   await same({ view: 'assigned' }, [assigned, assignedDone])
@@ -69,6 +73,17 @@ test('task list views and filters apply before the page limit', { skip: !enabled
   await same({ relation: 'parent' }, [parent])
   await same({ relation: 'child' }, [child, openChild])
   await same({ relation: 'child', hideClosedChildren: true }, [openChild])
+  const legacyParent = await task('Numbered parent', {})
+  const numbered = await task('Numbered child', {})
+  const setParent = (mikka: Record<string, unknown>) => pool.query('UPDATE issues SET content=$2 WHERE id=$1',
+    [numbered, { type: 'doc', attrs: { mikka, orvilo: { parentId: legacyParent } } }])
+  await setParent({})
+  await same({ relation: 'parent' }, [parent, legacyParent])
+  await same({ parentId: legacyParent }, [numbered])
+  await same({ relation: 'child' }, [child, openChild, numbered])
+  await setParent({ parentId: null })
+  await same({ relation: 'parent' }, [parent])
+  await same({ parentId: legacyParent }, [])
   // Match any joins the property filters; match all (the default) needs every one.
   await same({ labels: ['bug'], hasPr: true }, [])
   await same({ labels: ['bug'], hasPr: true, match: 'any' }, [assigned, followed])
@@ -89,7 +104,7 @@ test('task list views and filters apply before the page limit', { skip: !enabled
   // The tabs' counts span the whole collection (the fillers are followed by now, so For you counts them too).
   const { countTaskListViews, listUnreadTaskIds, setTaskUnread } = await import('../app/actions/task-list')
   const counts = await run(() => countTaskListViews(workspaceId))
-  assert.deepEqual(counts, { forYou: 153, assigned: 2, created: 158, mentioned: 1, all: 158 })
+  assert.deepEqual(counts, { forYou: 153, assigned: 2, created: 160, mentioned: 1, all: 160 })
   // Mark as unread is the person's own flag; reading it clears it; a task outside the workspace list is never returned.
   assert.deepEqual(await run(() => listUnreadTaskIds(workspaceId)), [])
   assert.deepEqual(await run(() => setTaskUnread({ id: assigned, unread: true })), { unread: true })
@@ -104,4 +119,28 @@ test('task list views and filters apply before the page limit', { skip: !enabled
   assert.deepEqual(await run(() => listUnreadTaskIds(workspaceId)), [assigned], 'a deleted task is not listed')
   // Unknown values are refused before any read.
   await assert.rejects(run(() => listWorkspaceTaskPage({ workspaceId, after: null, view: 'everything' } as never)))
+
+  // A number can be the only modern field on an imported task.
+  const { setIssueDeleted } = await import('../app/actions/issue-operations')
+  const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
+  const { countAssignedWorkspaceTasks } = await import('../app/actions/issues')
+  const legacy = { ...assignee(me), deletedAt: new Date().toISOString(), labels: [{ name: 'Historical', color: 'violet' }] }
+  await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [tombstone, { type: 'doc', attrs: { mikka: {}, orvilo: legacy } }])
+  const restored = await run(() => setIssueDeleted({ id: tombstone, restore: true }))
+  assert.ok('issue' in restored && restored.issue, JSON.stringify(restored))
+  await same({ view: 'assigned' }, [assigned, assignedDone, tombstone])
+  await same({ assignee: ['me'], labels: ['Historical'] }, [tombstone])
+  assert.equal((await run(() => countTaskListViews(workspaceId))).assigned, 3)
+  assert.equal((await run(() => countAssignedWorkspaceTasks(workspaceId))).count, 3)
+  const edited = await run(() => updateIssueMetadata({ id: tombstone, revision: restored.issue.revision, patch: { dueDate: '2026-12-22' } }))
+  assert.ok('issue' in edited && edited.issue, JSON.stringify(edited))
+  const cleared = await run(() => updateIssueMetadata({ id: tombstone, revision: edited.issue.revision, patch: { assignee: null } }))
+  assert.ok('issue' in cleared, JSON.stringify(cleared))
+  await same({ view: 'assigned' }, [assigned, assignedDone])
+  await same({ labels: ['Historical'] }, [tombstone])
+  const mixed = { labels: [...legacy.labels, { name: 'Obsolete', color: 'unsupported' }] }
+  await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [tombstone, { type: 'doc', attrs: { mikka: {}, orvilo: mixed } }])
+  await same({ labels: ['Obsolete', 'Historical'] }, [], 'invalid legacy snapshots are hidden as a whole')
+  assert.equal((await run(() => countTaskListViews(workspaceId))).assigned, 2)
+  assert.equal((await run(() => countAssignedWorkspaceTasks(workspaceId))).count, 2)
 })
