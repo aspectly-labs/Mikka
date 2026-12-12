@@ -34,6 +34,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   let beforeRegistration: (() => Promise<void>) | undefined
   let beforeRegistrationAck: ((worker: { deviceId: string; token: string }) => Promise<void>) | undefined
   let beforeWorkerRead: (() => Promise<void>) | undefined
+  let beforeConnect: (() => Promise<void>) | undefined
   const credentials = new Map<string, string>()
   const sandbox = (sandboxId: string) => {
     let handoff: { deviceId: string; credential: string } | undefined
@@ -80,7 +81,12 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     }
   }
   Object.assign(machines.threadMachineProvider, {
-    connect: async (sandboxId: string) => sandbox(sandboxId),
+    connect: async (sandboxId: string) => {
+      const onConnect = beforeConnect
+      beforeConnect = undefined
+      await onConnect?.()
+      return sandbox(sandboxId)
+    },
     create: async (_snapshot: string, operationId: string) => sandbox(`sandbox-${operationId}`),
     prepareKill: undefined,
     kill: async () => {},
@@ -89,6 +95,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     beforeNextRegistration(callback: () => Promise<void>) { beforeRegistration = callback },
     beforeNextRegistrationAck(callback: NonNullable<typeof beforeRegistrationAck>) { beforeRegistrationAck = callback },
     beforeNextWorkerRead(callback: () => Promise<void>) { beforeWorkerRead = callback },
+    beforeNextConnect(callback: () => Promise<void>) { beforeConnect = callback },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
     park: (actor: { userId: string; workspaceId: string }, runId: string) => park(pool, actor, runId),

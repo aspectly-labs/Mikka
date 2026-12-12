@@ -1284,7 +1284,14 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
   })
 }
 
-async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, startMode?: 'standalonePending') {
+export type ThreadMachineStartMode = 'standalonePending' | Readonly<{
+  epoch: number
+  sandboxId: string
+  workerLeaseId: string | null
+  reconcileId: string
+}>
+
+async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, startMode?: ThreadMachineStartMode) {
   z.uuid().parse(runId)
   let refreshDeadline = refreshRuntime ? Date.now() + 240_000 : undefined
   const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
@@ -1361,10 +1368,19 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const standaloneSource = standalone && (run.retryOf ?? run.continuesRunId)
     // The after-commit wake and recovery may race. Neither may re-bootstrap
     // the other's already acquired worker, even after it has registered.
-    if (startMode === 'standalonePending' && (!standalone || run.status !== 'queued' || run.startedAt ||
-      machine?.state !== 'starting' || machine.snapshotId !== 'pending' || machine.sandboxId || machine.deviceId ||
-      machine.workerLeaseId || machine.workerLeaseUntil || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId)))
-      throw new ComputerError(409, 'Thread provisioning in progress')
+    if (startMode) {
+      const eligible = startMode === 'standalonePending'
+        ? machine?.state === 'starting' && machine.snapshotId === 'pending' && !machine.sandboxId &&
+          !machine.deviceId && !machine.workerLeaseId && !machine.workerLeaseUntil
+        : machine?.epoch === startMode.epoch && machine.sandboxId === startMode.sandboxId &&
+          machine.workerLeaseId === startMode.workerLeaseId && machine.lifecycle.reconcileId === startMode.reconcileId &&
+          (!machine.workerLeaseUntil || new Date(machine.workerLeaseUntil).getTime() <= Date.now()) &&
+          machine.deviceId && ['paused', 'error', 'running'].includes(machine.state) &&
+          (machine.workerLeaseId || machine.lifecycle.phase === 'resume_requested')
+      if (!eligible || !standalone || run.status !== 'queued' || run.startedAt || run.sessionId ||
+        run.deviceTokenId || run.leaseExpiresAt || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId))
+        throw new ComputerError(409, 'Thread provisioning in progress')
+    }
     if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
       machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== null ||
       (machine.deviceId && (machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)) ||

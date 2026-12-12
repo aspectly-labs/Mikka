@@ -1,6 +1,7 @@
 import { hasNativeThreadGoal } from '@mikka/protocol/run'
 import { runChanged, threadChanged } from './live/panels'
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
+import type { ThreadMachineStartMode } from './cloud-computer/thread-machines'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
@@ -99,6 +100,7 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
       if (ended) await announceEnd({ ...run, status: 'stopped' })
       continue
     }
+    if (!run.issueId && await retainedCloudRetry(db, run)) continue
     if (hasNativeThreadGoal(run.agentDefinition)) {
       const ended = await endRun(run.id, ['queued'], { status: 'failed', error: DEVICE_STAYED_OFFLINE }, now)
       if (ended) await announceEnd({ ...run, status: 'failed' })
@@ -107,8 +109,6 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
     try {
     await withRetryProjectResources(run, async () => {
     // Nothing waits on an offline device (设备离线时 is gone): another device takes it, else the person gets the card.
-    // The child may still be starting. Its journal belongs to this machine.
-    if (!run.issueId && await retainedCloudRetry(run)) return
     const target = run.issueId ? await takeoverTarget(run) : null
     if (target && run.agentDefinition?.repositoryAdmission) {
       await recoverAdmittedRun(run, target, now, true)
@@ -261,11 +261,14 @@ async function reclaimLostRun(run: Run, now: Date) {
   }
 }
 
-async function retainedCloudRetry(run: Run) {
-  return (await db.execute(sql`SELECT 1 FROM computer_run_bindings b JOIN thread_machines m
+async function retainedCloudRetry(client: Pick<typeof db, 'execute'>, run: Run) {
+  return (await client.execute(sql`SELECT 1 FROM computer_run_bindings b JOIN thread_machines m
     ON m."runId"=b."runId" AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
     WHERE b."runId"=${run.id} AND b."ownerId"=${run.userId} AND b."workspaceId"=${run.workspaceId}
-      AND m.state IN ('starting','running')`)).rows.length > 0
+      AND (m.state IN ('starting','running') OR (
+        m.state IN ('paused','error') AND m."sandboxId" IS NOT NULL AND m."deviceId"=${run.deviceId}
+        AND m."repoId"=${run.deviceRepoId} AND (m."workerLeaseId" IS NOT NULL OR m.lifecycle->>'phase'='resume_requested')
+      ))`)).rows.length > 0
 }
 
 async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<typeof lostRunOutcome>, { kind: 'retry' }>, now: Date) {
@@ -443,7 +446,7 @@ function retainedMachine(actor: { userId: string; workspaceId: string }, runId: 
 }
 
 /** Provisions a queued cloud run; exact native continuation failures retain its original VM. */
-export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true, admission?: 'standalonePending') {
+export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true, admission?: ThreadMachineStartMode) {
   try {
     await (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, runId, undefined, undefined, false, admission)
     if (startLifecycle) {
@@ -561,6 +564,13 @@ async function recordTerminalEvent(tx: Parameters<Parameters<typeof db.transacti
 /** Ends a run that is still in one of `from`; false when something else ended it first. */
 async function endRun(runId: string, from: readonly Run['status'][], end: { status: 'failed' | 'stopped'; error: string | null }, now: Date, expiredLease = false, noMachine?: unknown): Promise<boolean> {
   return db.transaction(async tx => {
+    // Transfer and registration lock the run first. Read the placement in
+    // a fresh statement after that lock wait, before settling an offline retry.
+    if (end.error === DEVICE_STAYED_OFFLINE && from.includes('queued')) {
+      const [current] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, runId),
+        eq(agentRuns.status, 'queued'), isNull(agentRuns.deletedAt))).for('update')
+      if (!current || (!current.issueId && await retainedCloudRetry(tx, current))) return false
+    }
     const [ended] = await tx.update(agentRuns)
       .set({ status: end.status, pauseReason: null, resumeStatus: null, stopReason: 'device_lost', failureDetails: end.status === 'failed' ? serverRunFailure(runId, now) : null, error: end.error, finishedAt: now, updatedAt: now })
       .where(and(eq(agentRuns.id, runId), inArray(agentRuns.status, [...from]), isNull(agentRuns.deletedAt),
