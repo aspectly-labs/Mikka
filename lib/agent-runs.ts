@@ -634,7 +634,7 @@ export async function addRunMessage(
   await sendOwnedRunMessage(db,userId,{...parsed.data,...(messageId ? {messageId} : {})},typeof source==='string'?source:source.source==='human'?'user':'peer')
 }
 /** Asks the daemon to stop the run; it repeats until the run has ended. */
-export async function requestRunStop(userId: string, runId: string): Promise<{ stoppedRunIds: string[] }> {
+export async function requestRunStop(userId: string, runId: string, scope: 'chain' | 'exact' = 'chain'): Promise<{ stoppedRunIds: string[] }> {
   const parsed = z.uuid().safeParse(runId)
   if (!parsed.success) throw new ActionFailureError('runNotFound')
   const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId, botId: agentRuns.botId, issueId: agentRuns.issueId }).from(agentRuns)
@@ -650,9 +650,12 @@ export async function requestRunStop(userId: string, runId: string): Promise<{ s
   // runChainEnded. A continuation created after the chain was read is not stopped: accepted window.
   const target = await resolveStopTargets(pool, userId, parsed.data)
   if (target.kind === 'notFound') throw new ActionFailureError('runNotFound')
+  // A successor may have started since the caller resolved the Thread.
+  // Pin the write to the observed execution even if that race happens again.
+  if (scope === 'exact' && target.latestRunId !== parsed.data) throw new ActionFailureError('threadReplaced')
   if (target.kind === 'chainEnded') throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
   const stoppedRunIds: string[] = []
-  for (const runId of target.runIds) {
+  for (const runId of scope === 'exact' ? [parsed.data] : target.runIds) {
     try {
       if (await stopOwnedRun(db, userId, runId, true)) await afterRunEnded(userId, runId)
       else {

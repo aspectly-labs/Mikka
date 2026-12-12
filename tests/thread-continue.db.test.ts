@@ -154,6 +154,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await retryQuotaPausedRun(id, next.runId), retry)
     assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, retry.runId)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, retry.runId), threadId)
+    const { requestRunStop } = await import('../lib/agent-runs')
+    await assert.rejects(requestRunStop(id, next.runId, 'exact'), { code: 'threadReplaced' })
+    assert.equal((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [retry.runId])).rows[0].stopRequestedAt, null)
+    assert.deepEqual(await requestRunStop(id, retry.runId, 'exact'), { stoppedRunIds: [retry.runId] })
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [ws.id])).rowCount, 1)
   })
 

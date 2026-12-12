@@ -74,6 +74,9 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       try {
         await pool.query('update agent_runs set thread_id=$1 where id=$2', [threadId, run])
         assert.deepEqual(await as(() => findThreadIssue(threadId)), { issueId: issue })
+        const { stopThread } = await import('../app/actions/agents')
+        await assert.rejects(as(() => stopThread({ threadId, expectedLatestRunId: randomUUID() })), { code: 'threadReplaced' })
+        await assert.rejects(as(() => stopThread({ threadId: run, expectedLatestRunId: run })), { code: 'runNotFound' })
         const pulls = await as(() => listThreadPulls(null, threadId))
         const synced = await as(() => syncThreadPullMerges(null, threadId))
         const changed = await as(() => setThreadPullMergeWhenReady(null, threadId, {

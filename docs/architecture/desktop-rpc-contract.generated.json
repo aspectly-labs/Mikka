@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 66,
-  "schemaDigest": "de324f307928f06d93e61e2a049a01160c6275fa7ea39cc80704b63afbd889e4",
+  "frozenActionCount": 68,
+  "schemaDigest": "0aa0e871ae1a24130d5caa5475ef306151267c4aa896beda9e1af32f2bd5a19a",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -6454,6 +6454,150 @@
         ]
       }
     },
+    "agents.replyToThread": {
+      "schemaDigest": "35160a901e74f6ac737fad1f92c6caedd92a262225dc7f841e80b8bf23183e1e",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "continued": {
+                "type": "boolean"
+              },
+              "runId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "sent": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "sent",
+              "runId",
+              "continued"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "blocked": {
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "maxLength": 160,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "originalText": {
+                    "maxLength": 10000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "reason": {
+                    "enum": [
+                      "dangerous_passthrough",
+                      "terminal_only",
+                      "host_owned"
+                    ],
+                    "type": "string"
+                  },
+                  "validCommands": {
+                    "items": {
+                      "maxLength": 160,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 500,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "command",
+                  "originalText",
+                  "validCommands",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "continued": {
+                "const": false,
+                "type": "boolean"
+              },
+              "runId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "sent": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "sent",
+              "runId",
+              "continued",
+              "blocked"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "agentHarnessMissing",
+                  "agentNoDevice",
+                  "agentRepoMissing",
+                  "authRequired",
+                  "executionAccountUnavailable",
+                  "issueNotFound",
+                  "messageRequired",
+                  "planTaskRequired",
+                  "referenceBroken",
+                  "runInvalid",
+                  "runNotActive",
+                  "runNotFound",
+                  "submissionConflict",
+                  "threadCannotContinue",
+                  "threadDeliveryUnavailable",
+                  "threadModelUnavailable",
+                  "threadPlanChanged",
+                  "threadRecoveryUnavailable",
+                  "threadReplaced",
+                  "threadStopping",
+                  "threadSubmissionOutcomeUnconfirmed",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
     "agents.sendIssueThreadReply": {
       "schemaDigest": "35160a901e74f6ac737fad1f92c6caedd92a262225dc7f841e80b8bf23183e1e",
       "outputSchema": {
@@ -6711,6 +6855,29 @@
               "type": "string"
             },
             "maxItems": 500,
+            "type": "array"
+          }
+        },
+        "required": [
+          "stoppedRunIds"
+        ],
+        "type": "object"
+      }
+    },
+    "agents.stopThread": {
+      "schemaDigest": "5105a1e77280c35594910604a459253fb88b6fe9d45ee65e5a29a8424de2a761",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "stoppedRunIds": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
             "type": "array"
           }
         },

@@ -71,10 +71,10 @@ async function getWorkspaceReader() {
   return { id: session.user.id, [tokenWorkspace]: context.workspace.id, [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id } }
 }
 
-async function linkedThread(ownerId: string, workspaceId: string, runId: string) {
+async function linkedThread(ownerId: string, workspaceId: string, threadId: string) {
   const { readOwnedThread } = await import('@/lib/thread-lifecycle-owner')
-  const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId })
-  return chain?.threadId === runId.toLowerCase() ? chain : null
+  const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId: threadId })
+  return chain?.threadId === threadId.toLowerCase() ? chain : null
 }
 
 async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string, target: string) => Promise<T>): Promise<T> {
@@ -1324,6 +1324,19 @@ export async function clearThreadGoal(input: GoalActionTarget) {
  * dispatch with no machine or model) returned as its code, so the thread says
  * why instead of 「发送失败」. Other failures still throw.
  */
+type ThreadReplyInput = Omit<Parameters<typeof sendIssueThreadMessage>[0], 'issueId' | 'runId'> & { threadId: string }
+
+export async function replyToThread({ threadId, ...reply }: ThreadReplyInput) {
+  return runAction(async () => {
+    const reader = await getWorkspaceReader()
+    const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
+    if (!chain) throw new ActionFailureError('runNotFound')
+    // Keep the receipt anchor stable after a successful reply creates a new turn.
+    const result = await sendIssueThreadMessage({ ...reply, issueId: null, runId: chain.rootRunId })
+    return { sent: true as const, ...result }
+  })
+}
+
 export async function sendIssueThreadReply(input: Parameters<typeof sendIssueThreadMessage>[0]): Promise<ActionResult<{
   sent: true
   runId: string
@@ -1781,6 +1794,14 @@ export async function listThreadGitCheckpoints(issueId: string | null, runId: st
 /** Asks the daemon to stop the run; it repeats until the run has ended. */
 export async function stopRun(runId: string): Promise<{ stoppedRunIds: string[] }> {
   return withOwnWorkspaceRun(runId, requestRunStop)
+}
+
+export async function stopThread({ threadId, expectedLatestRunId }: { threadId: string; expectedLatestRunId: string }) {
+  const reader = await getWorkspaceReader()
+  const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
+  if (!chain) throw new ActionFailureError('runNotFound')
+  if (chain.latestRunId !== expectedLatestRunId.toLowerCase()) throw new ActionFailureError('threadReplaced')
+  return actAs(reader, () => requestRunStop(reader.id, chain.latestRunId, 'exact'))
 }
 
 /** A run paused because its subscription's quota ran out goes on with the person's API key. Owner only; a repeat returns the same run. */
