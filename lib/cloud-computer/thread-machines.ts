@@ -1283,7 +1283,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
   })
 }
 
-async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, admission?: 'standalonePending') {
+async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, startMode?: 'standalonePending') {
   z.uuid().parse(runId)
   let refreshDeadline = refreshRuntime ? Date.now() + 240_000 : undefined
   const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
@@ -1360,7 +1360,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const standaloneSource = standalone && (run.retryOf ?? run.continuesRunId)
     // The after-commit wake and recovery may race. Neither may re-bootstrap
     // the other's already acquired worker, even after it has registered.
-    if (admission === 'standalonePending' && (!standalone || run.status !== 'queued' || run.startedAt ||
+    if (startMode === 'standalonePending' && (!standalone || run.status !== 'queued' || run.startedAt ||
       machine?.state !== 'starting' || machine.snapshotId !== 'pending' || machine.sandboxId || machine.deviceId ||
       machine.workerLeaseId || machine.workerLeaseUntil || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId)))
       throw new ComputerError(409, 'Thread provisioning in progress')
