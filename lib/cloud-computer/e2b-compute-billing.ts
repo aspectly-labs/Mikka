@@ -467,11 +467,11 @@ export async function observeMissingE2BAllocation(ownerId: string, operationId: 
 }
 
 /** In Cloud, only versioned durable facts prove that no provider create was
- * sent. New reservations atomically bind the operation account and write
- * creationProof=lease_v1 before provider I/O. This code path cannot send the
- * external request unless its prepaid lease exists; therefore a proved row
- * with no lease never reached the provider, whether or not that account row
- * already exists.
+ * sent. Every new creation intent writes creationProof=lease_v1 before
+ * provider I/O; the first reservation also atomically binds its operation
+ * account. This code path cannot send the external request unless its prepaid
+ * lease exists; therefore a proved row with no lease never reached the
+ * provider, whether or not that account row already exists.
  * Once a lease exists, createPrepaidE2B increments creationAttempts before
  * the external request, so zero attempts is conclusive for old and new rows.
  * Rows without the proof marker may predate this ordering and remain
