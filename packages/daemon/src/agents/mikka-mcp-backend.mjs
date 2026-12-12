@@ -688,22 +688,23 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
     inspectionDirs.push(dir)
     const lines = [
       'inspect_artifact',
-      'Path   ' + encodeURI(result.path).slice(0, 68),
+      ...('Path   ' + encodeURI(result.path)).match(/.{1,66}/g),
       'Bytes  ' + result.bytes,
       'HEAD   ' + result.head,
       'Worktree SHA256', result.sha256,
       'Committed SHA256', result.committedSha256 ?? 'Unavailable',
       'Matches HEAD   ' + result.contentMatchesGit,
     ]
+    const height = Math.max(600, 80 + lines.length * 48)
     let filter = 'drawtext=font=monospace:textfile=comparison.txt:expansion=none:fontcolor=white:fontsize=25:x=40:y=40:line_spacing=18'
     if (pinned) {
       // The static capture build supports libass but lacks drawtext. URI
       // encoding keeps braces, backslashes and newlines out of subtitle syntax.
       writeFileSync(join(dir, 'comparison.ass'), [
-        '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1280', 'PlayResY: 600',
+        '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1280', 'PlayResY: ' + height,
         '[V4+ Styles]',
         'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-        'Style: Default,DejaVu Sans Mono,32,&H00FFFFFF,0,0,0,0,0,0,0,100,100,0,0,1,0,0,7,40,40,40,1',
+        'Style: Default,DejaVu Sans Mono,28,&H00FFFFFF,0,0,0,0,0,0,0,100,100,0,0,1,0,0,7,40,40,40,1',
         '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
         'Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,' + lines.join('\\N'),
       ].join('\n') + '\n')
@@ -712,7 +713,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       writeFileSync(join(dir, 'comparison.txt'), lines.join('\n'))
     }
     execFileSync(ffmpeg, [
-      '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x111827:s=1280x600',
+      '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x111827:s=1280x' + height,
       '-vf', filter,
       '-frames:v', '1', '-threads', '1', 'comparison.png',
     ], { cwd: dir, env: { HOME: dir, LANG: 'C.UTF-8' }, timeout: 10000, stdio: 'ignore' })
