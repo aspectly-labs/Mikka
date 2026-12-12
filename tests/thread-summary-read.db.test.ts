@@ -85,6 +85,35 @@ test('thread summary read', { skip: !dbUrl }, async t => {
     assert.doesNotMatch(JSON.stringify(summary), /private-checkout/)
   })
 
+  await t.test('one persisted thread identifies its summary, workspace, receipts and lifecycle through old and new links', async () => {
+    const { readThreadWorkspace } = await import('../lib/thread-workspace-read')
+    const { readThreadCost } = await import('../lib/thread-cost')
+    const { threadTags, threadFolder, deleteThread } = await import('../lib/thread-lifecycle-owner')
+    const threadId = randomUUID(), second = randomUUID()
+    const actor = (runId: string) => ({ ownerId: owner, workspaceId: workspace.id, runId })
+    await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id)
+      VALUES ($1,$3,$4,$5), ($2,$3,$4,$5)`, [threadId, second, workspace.id, owner, issue])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, next])
+    const summary = await readThreadSummary(pool, { ...actor(threadId), catalogue })
+    assert.equal(summary?.threadId, threadId)
+    assert.equal(summary?.cost.credits.microUsd, 1500)
+    assert.equal(summary?.branch, 'mikka/mik-7')
+    assert.deepEqual(await threadTags(pool, actor(threadId), ['test']), { threadId, tags: ['test'] })
+    for (const id of [root, next, threadId]) {
+      assert.deepEqual(await readThreadSummary(pool, { ...actor(id), catalogue }), summary)
+      assert.equal((await readThreadCost(pool, { ...actor(id), groupBy: 'thread' }))?.threadId, threadId)
+      assert.equal((await readThreadWorkspace(pool, actor(id)))?.threadId, threadId)
+      assert.deepEqual(await threadTags(pool, actor(id)), { threadId, tags: ['test'] })
+      assert.equal(await deleteThread(pool, actor(id)), 'working')
+    }
+    assert.equal(await threadFolder(pool, { ...actor(threadId), ownerId: teammate }, 'denied'), null)
+    assert.equal(await readThreadWorkspace(pool, { ...actor(threadId), workspaceId: other.id }), null)
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [second, root])
+    assert.equal(await readThreadSummary(pool, { ...actor(threadId), catalogue }), null)
+    assert.equal(await threadTags(pool, actor(next), ['conflicting']), null)
+    await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id IN ($1,$2)', [root, next])
+  })
+
   await t.test('only the owner in the thread\'s workspace reads it', async () => {
     const read = (ownerId: string, workspaceId: string, runId: string) => readThreadSummary(pool, { ownerId, workspaceId, runId, catalogue })
     assert.equal(await read(outsider, workspace.id, root), null, 'not a member')

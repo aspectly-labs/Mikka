@@ -406,9 +406,9 @@ async function threadListsChanged(runIds: readonly string[]) {
   for (const id of runIds) await runListChanged(pool, id)
 }
 
-async function chainRunIds(ownerId: string, runId: string) {
+async function chainRunIds(ownerId: string, workspaceId: string, runId: string) {
   const { pool } = await import('@/lib/db')
-  const chain = await (await import('@/lib/run-chain')).readRunChain(pool, ownerId, runId)
+  const chain = await (await import('@/lib/thread-lifecycle-owner')).readOwnedThread(pool, { ownerId, workspaceId, runId })
   return chain?.attempts.map(attempt => attempt.runId) ?? []
 }
 
@@ -422,7 +422,7 @@ export async function removeThread(runId: string): Promise<ActionResult<import('
   const result = await (await import('@/lib/thread-lifecycle-owner')).deleteThread(pool, { ownerId, workspaceId, runId })
   if (result === 'working') return { error: 'threadWorking' }
   if (!result) return { error: 'runNotFound' }
-  await threadListsChanged(await chainRunIds(ownerId, runId))
+  await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
   return result
 }
 
@@ -432,7 +432,7 @@ export async function undoRemoveThread(runId: string): Promise<ActionResult<impo
   const { pool } = await import('@/lib/db')
   const result = await (await import('@/lib/thread-lifecycle-owner')).restoreThread(pool, { ownerId, workspaceId, runId })
   if (!result) return { error: 'runNotFound' }
-  await threadListsChanged(await chainRunIds(ownerId, runId))
+  await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
   return result
 }
 
@@ -445,7 +445,7 @@ export async function threadTags(runId: string, tags?: string[]): Promise<Action
   const { pool } = await import('@/lib/db')
   const result = await lifecycle.threadTags(pool, { ownerId, workspaceId, runId }, normalized)
   if (!result) return { error: 'runNotFound' }
-  if (normalized) await threadListsChanged([result.threadId])
+  if (normalized) await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
   return result
 }
 
@@ -536,7 +536,7 @@ export async function threadFolder(runId: string, folder?: string | null): Promi
   const { pool } = await import('@/lib/db')
   const result = await lifecycle.threadFolder(pool, { ownerId, workspaceId, runId }, normalized)
   if (!result) return { error: 'runNotFound' }
-  if (folder !== undefined) await threadListsChanged([result.threadId])
+  if (folder !== undefined) await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
   return result
 }
 

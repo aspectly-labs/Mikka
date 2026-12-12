@@ -5,7 +5,6 @@
   "files": {
     "app/actions/agents.ts": 5,
     "app/actions/issue-metadata.ts": 1,
-    "app/actions/task-runs.ts": 1,
     "app/api/mobile/threads/[id]/machine/route.ts": 1,
     "app/api/mobile/threads/[id]/route.ts": 1,
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 1,
@@ -55,9 +54,7 @@
     "lib/thread-reference-search.ts": 1,
     "lib/thread-reply-versions.ts": 1,
     "lib/thread-steps.ts": 1,
-    "lib/thread-summary-read.ts": 1,
     "lib/thread-title-server.ts": 1,
-    "lib/thread-workspace-read.ts": 1,
     "lib/usage/read.ts": 1,
     "tests/one-thread-per-task.db.test.ts": 1,
     "tests/project-v2.db.test.ts": 1,
