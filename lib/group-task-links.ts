@@ -20,8 +20,7 @@ function authorizedBindings(owner: string, workspace: string, filter: SQL, named
     JOIN ${issues} ON ${issues.id}=b."issueId"
     WHERE ${filter} AND c."workspaceId"=${workspace} AND c.kind='group'
       AND ${namedOnly ? sql`c."creationPurpose"='conversation' AND c."createdBy"=${owner}` : sql`(c."creationPurpose"='group' OR c."createdBy"=${owner})`}
-      AND b."userId"=${owner} AND ${visibility}
-      AND coalesce(nullif(${issues.content}->'attrs'->'mikka','null'::jsonb),${issues.content}->'attrs'->'orvilo')->>'deletedAt' IS NULL`
+      AND b."userId"=${owner} AND ${visibility}`
 }
 
 /** Team rows live in WS. As in Task detail, a stale cross-tenant link disqualifies the APP row. */
