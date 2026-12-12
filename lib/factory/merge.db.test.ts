@@ -704,7 +704,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
           PRIMARY KEY("projectId","issueId"),FOREIGN KEY("projectId","workspaceId") REFERENCES workspace_projects(id,"workspaceId"));
         CREATE TABLE IF NOT EXISTS mikka_team_projects ("projectId" uuid,"workspaceId" uuid,PRIMARY KEY("projectId","workspaceId"));
       `);
-      for (const name of ['20261025013400_run_checkpoints.sql', '20261031002607_checkpoint_recovery_availability.sql'])
+      for (const name of ['20261025013400_run_checkpoints.sql', '20261031002607_checkpoint_recovery_availability.sql', '20261122192000_thread_pull_merge_intents.sql'])
         await pool.query(await readFile(new URL(`../../drizzle/${name}`, import.meta.url), 'utf8'));
       const x = await prepared();
       const { rows: [producer] } = await pool.query('SELECT "runId" FROM factory_attempts WHERE "taskId"=$1 AND stage=\'execute\'', [x.task.id]);
