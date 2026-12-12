@@ -149,6 +149,7 @@ it('only the actual notice-capable worker builder emits its release capability',
     expect(workerBundle).toContain(CAPTURE_TOOLCHAIN.id)
     expect(JSON.parse(readFileSync(capability, 'utf8'))).toEqual({ registrationNoticeVersion: 1, workerSha })
     expect(statSync(capability).mode & 0o777).toBe(0o444)
+    expect(statSync(join(capabilityOut, 'bootstrap-broker.mjs')).mode & 0o777).toBe(0o444)
     // A legacy installer does not supply this identity. The new builder must
     // neither invent it nor leave a stale declaration from an earlier build.
     delete process.env.MIKKA_CLOUD_WORKER_BUILD_SHA

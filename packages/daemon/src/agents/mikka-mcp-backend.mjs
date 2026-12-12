@@ -1,13 +1,14 @@
 // Shared real Mikka MCP catalogue and business handlers. No CLI or provider proxy.
 import { createHash, randomUUID } from "node:crypto"
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { closeSync, fstatSync, openSync, readSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, constants } from "node:fs"
 import { isAbsolute, join, resolve, sep } from "node:path"
 import { request as httpRequest } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { copyCaptureFd } from './capture-copy.mjs'
+import { captureVideoBinaries } from './capture-video.mjs'
 
 // Acceptance-only, best-effort observation of the two business fetch paths
 // below. The receiver is the host's existing loopback OTLP server, not an
@@ -108,7 +109,19 @@ const VERIFY_TOOL = { name: 'verify_command', description: 'Run this Factory che
 const REPOSITORY_TOOL = { name: 'switch_repository', description: 'When this checkout does not match the task, choose the correct owner/repo after inspecting the task, Git origin and repository files. The host rechecks your owner’s live GitHub authorization, preserves this checkout, clones the selected repository into a new bound execution, and continues with the same model and credential. End your turn only if the response confirms a repository selection was recorded. If it reports already_active, continue the task in this checkout. Do not change origin or clone a nested delivery in the wrong worktree. Independent checks cannot switch their fixed candidate.', inputSchema: { type: 'object', properties: { repository: { type: 'string', description: 'Exact GitHub owner/repo or GitHub clone URL.' }, reason: { type: 'string', description: 'Task and repository evidence explaining the mismatch and chosen target.' } }, required: ['repository', 'reason'], additionalProperties: false } }
 
 const ARTIFACT_TEXT_LIMIT = 64 * 1024
-const ARTIFACT_TOOL = { name: 'inspect_artifact', description: 'Read a file in this fixed worktree: byte count, SHA256, Git HEAD, committed file SHA256, Git comparison and complete UTF8 text up to 64 KiB. Optionally compare exact expected UTF8 bytes, including every newline. Binary or larger files return no text. No shell commands, changes, submission or acceptance.', inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'File path relative to this worktree.' }, expectedUtf8: { type: 'string', maxLength: ARTIFACT_TEXT_LIMIT, description: 'Optional exact expected text, including all whitespace and the final newline; at most 64 KiB as UTF8.' } }, required: ['path'], additionalProperties: false } }
+const ARTIFACT_TOOL = {
+  name: 'inspect_artifact',
+  description: 'Read a file in this fixed worktree: byte count, SHA256, Git HEAD, committed file SHA256, Git comparison and complete UTF8 text up to 64 KiB. Optionally compare exact expected UTF8 bytes, including every newline. Binary or larger files return no text. No shell commands, repository changes, submission or acceptance.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'File path relative to this worktree.' },
+      expectedUtf8: { type: 'string', maxLength: ARTIFACT_TEXT_LIMIT, description: 'Optional exact expected text, including all whitespace and the final newline; at most 64 KiB as UTF8.' },
+      renderInspection: { type: 'boolean', description: 'For read-only inspection evidence, render the actual file comparison (path, size and hashes, no file contents) in run temp storage with FFmpeg. Pass the returned inspectionPath to submit_capture.' },
+    },
+    required: ['path'], additionalProperties: false,
+  },
+}
 const INSPECT_REPOSITORY_TOOL = { name: 'inspect_repository', description: 'Read this fixed worktree’s actual Git HEAD, sanitized GitHub origin, working-tree status and one directory’s files. Supply baseCommit to observe committed changes from that exact baseline to HEAD across the whole worktree. Start with path ".", then inspect a listed directory or read a file with inspect_artifact. Listings, status and comparison are bounded and mark truncation; truncated observations cannot establish the complete change scope. Symlinks and .git are not listed. No shell commands, changes, repository selection, submission or acceptance.', inputSchema: { type: 'object', properties: { path: { type: 'string', maxLength: 2000, description: 'Directory relative to this worktree; defaults to ".".' }, baseCommit: { type: 'string', pattern: '^[a-f0-9]{40}$', description: 'Optional exact baseline commit SHA for committed change scope; full 40-character lowercase hex, never a branch or revision expression.' } }, additionalProperties: false } }
 
 // Tools the host-bound worker endpoint owns: the daemon advertises their fixed
@@ -611,7 +624,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       entries, truncated: entries.length < directoryEntries.length }) }] }
   }
 
-  function inspectArtifact(args) {
+  async function inspectArtifact(args) {
     const path = args.path
     let expectedBytes
     if (args.expectedUtf8 !== undefined) {
@@ -650,10 +663,64 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         else contentUtf8 = text
       } catch { textUnavailable = 'binary' }
     }
-    return { content: [{ type: 'text', text: JSON.stringify({ path, bytes: bytes.length, sha256: hash(bytes),
+    const observation = { path, bytes: bytes.length, sha256: hash(bytes),
       head: head.stdout.toString().trim(), committedSha256: committed.status === 0 ? hash(committed.stdout) : null,
       contentMatchesGit: committed.status === 0 && bytes.equals(committed.stdout), contentUtf8, textUnavailable,
-      ...(expectedBytes === undefined ? {} : { matchesExpectedUtf8: bytes.equals(expectedBytes) }) }) }] }
+      ...(expectedBytes === undefined ? {} : { matchesExpectedUtf8: bytes.equals(expectedBytes) }) }
+    if (args.renderInspection === true) observation.inspectionPath = await renderInspection(observation)
+    return { content: [{ type: 'text', text: JSON.stringify(observation) }] }
+  }
+
+  // Read-only workers cannot run shell commands. Render only the observed
+  // comparison, keeping the worktree untouched and publication a separate call.
+  const inspectionDirs = []
+  async function renderInspection(result) {
+    const temp = captureRoots.find(root => root !== artifactRoot && !root.startsWith(artifactRoot + sep))
+    // The worktree's PATH must not choose the renderer for a read-only inspection.
+    const installations = process.platform === 'darwin'
+      ? ['/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg', '/usr/local/opt/ffmpeg-full/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']
+      : ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg']
+    const tools = await captureVideoBinaries()
+    const pinned = isAbsolute(tools.ffmpeg)
+    const ffmpeg = pinned ? tools.ffmpeg : installations.find(existsSync)
+    if (!ffmpeg || !capturesDir || !temp || inspectionDirs.length >= MAX_QUEUED_CAPTURES) throw new Error('inspection_capture_unavailable')
+    const dir = mkdtempSync(join(temp, 'inspection-'))
+    inspectionDirs.push(dir)
+    const lines = [
+      'inspect_artifact',
+      ...('Path   ' + encodeURI(result.path)).match(/.{1,66}/g),
+      'Bytes  ' + result.bytes,
+      'HEAD   ' + result.head,
+      'Worktree SHA256', result.sha256,
+      'Committed SHA256', result.committedSha256 ?? 'Unavailable',
+      'Matches HEAD   ' + result.contentMatchesGit,
+    ]
+    const height = Math.max(600, 80 + lines.length * 48)
+    let filter = 'drawtext=font=monospace:textfile=comparison.txt:expansion=none:fontcolor=white:fontsize=25:x=40:y=40:line_spacing=18'
+    if (pinned) {
+      // The static capture build supports libass but lacks drawtext. URI
+      // encoding keeps braces, backslashes and newlines out of subtitle syntax.
+      writeFileSync(join(dir, 'comparison.ass'), [
+        '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1280', 'PlayResY: ' + height,
+        '[V4+ Styles]',
+        'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+        'Style: Default,Liberation Mono,28,&H00FFFFFF,0,0,0,0,0,0,0,100,100,0,0,1,0,0,7,40,40,40,1',
+        '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+        'Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,' + lines.join('\\N'),
+      ].join('\n') + '\n')
+      filter = 'ass=comparison.ass'
+    } else {
+      writeFileSync(join(dir, 'comparison.txt'), lines.join('\n'))
+    }
+    // A fontless libass can succeed with a solid background. Require the
+    // light text to appear in the single frame before returning its path.
+    execFileSync(ffmpeg, [
+      '-nostdin', '-loglevel', 'error', '-abort_on', 'empty_output',
+      '-f', 'lavfi', '-i', 'color=0x111827:s=1280x' + height + ':r=1:d=1',
+      '-vf', filter + ',signalstats,metadata=select:key=lavfi.signalstats.YMAX:value=128:function=greater',
+      '-frames:v', '1', '-threads', '1', 'comparison.png',
+    ], { cwd: dir, env: { HOME: dir, LANG: 'C.UTF-8' }, timeout: 10000, stdio: 'ignore' })
+    return join(dir, 'comparison.png')
   }
 
   function verifyCommand(args) {
@@ -905,7 +972,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
           catch { return reply(id, { isError: true, content: [{ type: 'text', text: 'Repository selection could not be recorded.' }] }) }
         }
         if (artifactRoot && params?.name === ARTIFACT_TOOL.name) {
-          try { return reply(id, inspectArtifact(params.arguments ?? {})) }
+          try { return reply(id, await inspectArtifact(params.arguments ?? {})) }
           catch { return reply(id, { isError: true, content: [{ type: 'text', text: 'Artifact inspection refused or unavailable.' }] }) }
         }
         if (artifactRoot && params?.name === INSPECT_REPOSITORY_TOOL.name) {
@@ -979,6 +1046,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
     return closing ??= Promise.allSettled(pending).then(() => {
       signal?.removeEventListener('abort', onAbort)
       decisionObserver.close()
+      for (const dir of inspectionDirs) rmSync(dir, { recursive: true, force: true })
     })
   }
   // Validation above can fail before a backend exists to drain. Start observation only after it succeeds.
