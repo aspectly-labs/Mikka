@@ -98,14 +98,6 @@
       "spec": "../cloudflare/api/ingress/environment.mjs",
       "access": "relative",
       "count": 1
-    },
-    {
-      "file": "tests/model-gateway-litellm.test.ts",
-      "importer": "<root>",
-      "target": "cloudflare/litellm",
-      "spec": "../cloudflare/litellm/request.mjs",
-      "access": "relative",
-      "count": 1
     }
   ],
   "forbiddenDependencyDirection": [],
