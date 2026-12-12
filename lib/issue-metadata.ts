@@ -113,9 +113,11 @@ export function readIssueMetadata(content: JSONContent): IssueMetadata {
  * numbered document would make the registry trigger validate them as new. */
 export function withIssueDeletion(content: JSONContent, deletedAt: string | null): JSONContent {
   const { mikka, orvilo, ...attrs } = content.attrs ?? {}
-  const { deletedAt: _previous, ...legacy } = orvilo ?? {}
-  if (Object.keys(legacy).length) attrs.orvilo = legacy
-  return { ...content, attrs: { ...attrs, mikka: { ...mikka, deletedAt } } }
+  // Indexed list filters read the numbered namespace. Promote missing fields
+  // there, with explicit modern nulls taking priority over old values.
+  const { labels, labelIds, ...legacy } = orvilo ?? {}
+  if (labels !== undefined || labelIds !== undefined) attrs.orvilo = { labels, labelIds }
+  return { ...content, attrs: { ...attrs, mikka: { ...legacy, ...mikka, deletedAt } } }
 }
 
 export function withIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {

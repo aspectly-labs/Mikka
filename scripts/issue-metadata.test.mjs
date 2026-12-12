@@ -27,12 +27,15 @@ test('restoring a numbered task preserves its assignment and leaves legacy label
   const deletedAt = '2026-12-01T00:00:00.000Z'
   for (const color of ['violet', 'obsolete']) {
     const labels = [{ name: 'Unregistered', color }]
-    const legacy = { labels, project: 'old' }
-    const mikka = { number: 3, assignee: metadata.assignee, project: null, deletedAt: null }
+    const legacy = { labels, project: 'old', assignee: metadata.assignee }
+    const mikka = { number: 3, project: null, deletedAt: null }
     const content = { type: 'doc', attrs: { mikka, orvilo: { ...legacy, deletedAt } } }
     assert.equal(readIssueMetadata(content).deletedAt, deletedAt)
     const saved = withIssueDeletion(content, null)
-    assert.deepEqual(saved.attrs, { mikka, orvilo: legacy })
+    assert.deepEqual(saved.attrs.mikka, { ...mikka, assignee: metadata.assignee })
+    assert.deepEqual(saved.attrs.orvilo.labels, labels)
+    const clearedAssignment = withIssueDeletion({ ...content, attrs: { ...content.attrs, mikka: { ...mikka, assignee: null } } }, null)
+    assert.equal(readIssueMetadata(clearedAssignment).assignee, null)
     assert.deepEqual(readIssueMetadata(saved).assignee, metadata.assignee)
     assert.equal(readIssueMetadata(saved).project, null)
     assert.equal(readIssueMetadata(saved).deletedAt, null)
