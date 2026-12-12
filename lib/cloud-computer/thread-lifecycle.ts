@@ -362,6 +362,19 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       // parking under its new terminal state.
       return false
     }
+    // Transfer commits before connect. Keep the original worker's deadline
+    // until registration, then let only this observation retry the same VM.
+    if (row.status === 'queued' && !row.issueId && !row.stopRequestedAt && !row.leaseExpiresAt &&
+      row.sandboxId && row.deviceId && ['paused', 'error', 'running'].includes(row.state) &&
+      (row.workerLeaseId || row.lifecycle.phase === 'resume_requested') &&
+      await (await import('../tenant-data/thread-bindings')).standaloneRunBound(pool, actor.userId, actor.workspaceId, runId)) {
+      if (live(row.workerLeaseUntil, now)) return await finish(observed, at(row.workerLeaseUntil) + 1)
+      const { startThreadMachine } = await import('../run-leases')
+      await startThreadMachine(actor, runId, false, {
+        epoch: row.epoch, sandboxId: row.sandboxId, workerLeaseId: row.workerLeaseId ?? null, reconcileId: token,
+      })
+      return finish(observed, deps.now() + CLAIM_MS)
+    }
     // The host may have committed the queue receipt and exited before wake.
     // Only the untouched pending binding can start through this path.
     if (row.status === 'queued' && !row.issueId && !row.stopRequestedAt && row.state === 'starting' &&

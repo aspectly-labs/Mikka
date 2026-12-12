@@ -1306,7 +1306,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(checkout.agentDefinition?.modelDispatch?.mode, 'preference')
     await assert.rejects(enqueue({ sourceRun, threadId: checkout.threadId!, environmentId: environment.id }), { code: 'threadCannotContinue' })
 
-    await t.test('quota fallback changes the credential on the same private machine', async () => {
+    await t.test('quota fallback protects the connecting worker and recovers its expired lease on the same private machine', async () => {
       const { planQuotaExhausted, continueCloudQuotaRun } = await import('../lib/run-quota')
       const { connection, binding } = await subscribe({ id: userId, workspaceId, agents: { claude_code: first.agentId } })
       const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null,
@@ -1329,7 +1329,35 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       const plan = await planQuotaExhausted(pool, paused)
       assert.ok(plan?.cloud && plan.key)
       assert.equal(plan.key.keyId, key.id)
-      await continueCloudQuotaRun(paused, plan, null)
+      await machines.park(actor, paused.id)
+      await pool.query('UPDATE devices SET "sessionClosedAt"=clock_timestamp() WHERE id=$1', [original.deviceId])
+      const connecting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      machines.beforeNextConnect(async () => {
+        connecting.resolve()
+        await release.promise
+      })
+      const registrations: { deviceId: string; token: string }[] = []
+      machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
+      const launching = continueCloudQuotaRun(paused, plan, null)
+      try {
+        await Promise.race([connecting.promise, launching.then(() => assert.fail('Expected original VM connection'))])
+        const [child] = await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.retryOf, paused.id))
+        assert.equal((await machine(child.id)).state, 'paused')
+        await reclaimLostRuns(userId)
+        assert.equal((await read(child.id)).status, 'queued')
+        assert.equal(registrations.length, 0)
+        const expired = await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second'
+          WHERE "runId"=$1 AND "workerLeaseId" IS NOT NULL AND "workerLeaseUntil">now()`, [child.id])
+        assert.equal(expired.rowCount, 1)
+        await reconcileThreadMachine(pool, actor, child.id, {
+          provider: { info: async () => ({ state: 'paused', endAt: null }) },
+        })
+        assert.equal(registrations.length, 1)
+      } finally {
+        release.resolve()
+        await launching
+      }
       const [retry] = await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.retryOf, paused.id))
       assert.ok(retry)
       assert.equal(retry.threadId, paused.threadId)
@@ -1337,7 +1365,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(retry.agentDefinition?.subscription, undefined)
       assert.equal(retry.agentDefinition?.apiKey?.keyId, key.id)
       assert.deepEqual(await machine(retry.id), original)
-      await take(retry, await machines.start(actor, retry.id))
+      await take(retry, registrations[0])
     })
     assert.equal((await pool.query('SELECT id FROM issues WHERE "userId"=$1', [userId])).rowCount, 0)
   })
