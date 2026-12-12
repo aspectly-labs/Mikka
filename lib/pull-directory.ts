@@ -165,7 +165,7 @@ export function pullAddressRow(
  * `ready` is GitHub's own verdict (a clean merge state, nobody asking for
  * changes), never a green check alone.
  */
-export function pullDirectoryState(pull: PullDirectoryRow): PullState {
+export function pullDirectoryState(pull: Pick<PullDirectoryRow, "state" | "checks" | "reviewDecision" | "mergeState">): PullState {
   if (
     pull.state === "merged" ||
     pull.state === "closed" ||

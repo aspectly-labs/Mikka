@@ -1608,38 +1608,33 @@ export async function listThreadPulls(issueId: string | null, runId: string) {
     const chain = await readRunChain(pool, row.userId, row.id)
     const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
     const pulls = await import('@/lib/thread-pulls')
-    await pulls.drainThreadPullMergeIntents(pool, user.id, runIds)
     return pulls.listThreadPulls(pool, user.id, runIds)
   })
 }
 
-/** #2940 item 5: arm or clear "merge when ready" on a pull this thread
- * published. The intent never merges by itself — a read or poll drains it
- * through mergePullRequest's own gates, as the person with their token. */
+/** Try the chosen pull once when armed. GitHub events revisit the saved intent. */
 export async function setThreadPullMergeWhenReady(issueId: string | null, runId: string, input: { repo: string; number: number; headSha: string; enabled: boolean; confirmFailedChecks?: boolean }) {
   return withDatabaseOperation('/actions/threads/pulls/merge-intent', async () => {
     const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
     if (row.userId !== user.id) return null
-    const { rows: [meta] } = await pool.query<{ issueId: string | null; workspaceId: string | null }>('SELECT "issueId","workspaceId" FROM agent_runs WHERE id=$1', [row.id])
+    const chain = await readRunChain(pool, row.userId, row.id)
+    const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
     const pulls = await import('@/lib/thread-pulls')
-    const state = await pulls.setThreadPullMergeIntent(pool, user.id, meta?.workspaceId ?? null, meta?.issueId ?? null, row.id, input)
+    const publications = await pulls.listThreadPulls(pool, user.id, runIds)
+    const matches = publications.filter(pull => pull.repo === input.repo && pull.number === input.number)
+    const target = matches.find(pull => pull.headSha === input.headSha) ?? matches[0]
+    if (!target || !row.workspaceId) return { state: null, outcome: null }
+    const state = await pulls.setThreadPullMergeIntent(pool, user.id, row.workspaceId, target.issueId, target.runId, input, runIds)
     let outcome: { outcome: string; code: string | null } | null = null
     if (state === 'armed') {
-      const chain = await readRunChain(pool, row.userId, row.id)
-      const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
-      // The first drain's verdict for this pull (merged/refused/still armed)
-      // reaches the caller so the tab can say what actually happened. A
-      // continuation can re-publish the same pull: the drain walks intents
-      // oldest-first, so the freshest verdict is the last matching entry.
-      outcome = (await pulls.drainThreadPullMergeIntents(pool, user.id, runIds))
+      outcome = (await pulls.drainThreadPullMergeIntents(pool, user.id, [target.runId]))
         .findLast(entry => entry.repo === input.repo && entry.number === input.number) ?? null
     }
     return { state, outcome }
   })
 }
 
-/** #2940 item 5: one poll drains every armed merge intent on the thread's
- * chain — the "when ready" tick. Still-blocked pulls stay armed. */
+/** Explicit sync for clients catching up after a missed GitHub event. */
 export async function syncThreadPullMerges(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/pulls/merge-sync', async () => {
     const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)

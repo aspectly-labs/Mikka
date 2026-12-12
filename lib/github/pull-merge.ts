@@ -10,6 +10,7 @@ import { readPullDetail } from "./pull-detail";
 import type { RequestBudget } from "../request-budget";
 import {
   pullMergeInput,
+  pullDirectoryState,
   type PullDetail,
   type PullMergeInput,
   type PullMergeResult,
@@ -47,6 +48,7 @@ export async function mergePullRequest(
   userId: string,
   raw: PullMergeInput,
   deps: PullMergeDependencies,
+  claimWhenReady?: () => Promise<boolean>,
 ): Promise<PullMergeResult> {
   const input = pullMergeInput.parse(raw);
   const detail = await deps.detail(userId, input.repo, input.number);
@@ -55,6 +57,12 @@ export async function mergePullRequest(
     return { kind: "refused", code: "githubMergeClosed" };
   if (detail.headSha !== input.expectedHeadSha)
     return { kind: "refused", code: "githubMergeHeadMoved" };
+  // A deferred merge needs a fresh readiness verdict. A webhook is only
+  // a hint to read it, and can arrive before other checks have finished.
+  if (claimWhenReady && (detail.mergeable !== "MERGEABLE" || detail.isInMergeQueue ||
+    pullDirectoryState(detail) !== "ready" ||
+    detail.checkRuns.some(check => check.state === "pending" || check.state === "failure")))
+    return { kind: "refused", code: "githubMergeBlocked" };
   const failing = detail.checkRuns.filter(
     (check) => check.state === "failure",
   ).length;
@@ -76,12 +84,16 @@ export async function mergePullRequest(
       return { kind: "refused", code: "githubMergeClosed" };
     if (pull.headSha.toLowerCase() !== input.expectedHeadSha)
       return { kind: "refused", code: "githubMergeHeadMoved" };
+    if (claimWhenReady && pull.mergeableState !== "clean")
+      return { kind: "refused", code: "githubMergeBlocked" };
     const methods = await deps.github.mergeMethods(token, repo);
     const method =
       input.method && methods.includes(input.method)
         ? input.method
         : methods[0];
     if (!method) return { kind: "refused", code: "githubMergeBlocked" };
+    if (claimWhenReady && !(await claimWhenReady()))
+      return { kind: "refused", code: "githubMergeBlocked" };
     let merged: Awaited<ReturnType<GitHubMergePort["merge"]>>;
     try {
       merged = await deps.github.merge(token, repo, input.number, {
