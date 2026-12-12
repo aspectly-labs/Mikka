@@ -466,17 +466,24 @@ export async function observeMissingE2BAllocation(ownerId: string, operationId: 
   return row?.confirmed === true
 }
 
-/** In Cloud, absence of both the operation account and its prepaid creation
- * lease proves no provider create was sent: account selection is now committed
- * with the provisioning intent, and the lease insert precedes every provider
- * create. Pre-upgrade rows were backfilled, so this exact pair can only be an
- * interrupted first attempt whose provider request never started. */
+/** In Cloud, only versioned durable facts prove that no provider create was
+ * sent. New reservations atomically bind the operation account and write
+ * creationProof=lease_v1 before provider I/O. This code path cannot send the
+ * external request unless its prepaid lease exists; therefore a proved row
+ * with no lease never reached the provider, whether or not that account row
+ * already exists.
+ * Once a lease exists, createPrepaidE2B increments creationAttempts before
+ * the external request, so zero attempts is conclusive for old and new rows.
+ * Rows without the proof marker may predate this ordering and remain
+ * deliberately ambiguous. */
 export async function e2bCreateOperationUnstarted(ownerId: string, workspaceId: string, operationId: string) {
   if (!isCloudEdition()) return false
   const result = await pool.query(`SELECT 1 FROM thread_machines m
     WHERE m."operationId"=$1::uuid AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId" IS NULL
-      AND NOT EXISTS (SELECT 1 FROM e2b_compute_leases l WHERE l."operationId"=m."operationId")
-      AND NOT EXISTS (SELECT 1 FROM e2b_resource_accounts a WHERE a.kind='operation' AND a.id=m."operationId"::text)
+      AND ((m.lifecycle->>'creationProof'='lease_v1'
+        AND NOT EXISTS (SELECT 1 FROM e2b_compute_leases l WHERE l."operationId"=m."operationId"))
+        OR EXISTS (SELECT 1 FROM e2b_compute_leases l WHERE l."operationId"=m."operationId"
+          AND l."ownerId"=m."ownerId" AND l."workspaceId"=m."workspaceId" AND l."sandboxId" IS NULL AND l."creationAttempts"=0))
     LIMIT 1`, [operationId, ownerId, workspaceId])
   return result.rowCount === 1
 }

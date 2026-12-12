@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { ThreadMachineFence } from './thread-machines'
 import { threadLifecycleProvider, threadSnapshotsEnabled, type ThreadProviderInfo } from './thread-lifecycle-provider'
-import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS, e2bCreationRecoveryAt, settleE2BAwakeInterval, voidUnallocatedE2BCompute } from './e2b-compute-billing'
+import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS, e2bCreateOperationUnstarted, e2bCreationRecoveryAt, settleE2BAwakeInterval, voidUnallocatedE2BCompute } from './e2b-compute-billing'
 import { logThreadLifecycle, threadLifecycleErrorKind } from './thread-lifecycle-log'
 import { taskActivityChanged } from '../factory/activity-live'
 import { deviceSessionOpenSql } from '../device-presence'
@@ -37,6 +37,8 @@ export type ThreadLifecycleMetadata = {
   providerMissingAt?: number
   providerMissingReceipt?: string
   creationMissingAt?: number
+  /** Written before provider I/O by the create path whose external request is lease-gated. */
+  creationProof?: 'lease_v1'
   requiresNativeExit?: boolean
   computeSource?: 'database_estimate' | 'provider_started_at_estimate' | 'unconfirmed_creation_interval'
 }
@@ -390,6 +392,14 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     }
     let provider: ThreadProviderInfo | null = null
     if (!row.sandboxId && !live(row.workerLeaseUntil, now) && pendingCreation(row) && row.operationId && deps.provider.findCreated) {
+      // A create interrupted before its first external request must not wait
+      // for provider-discovery grace or rotate identity. Reuse the original
+      // operation ID; a competing reservation fences this callback off.
+      if (standalone && !row.stopRequestedAt && await e2bCreateOperationUnstarted(actor.userId, actor.workspaceId, row.operationId)) {
+        const { startThreadMachine } = await import('../run-leases')
+        await startThreadMachine(actor, runId, false)
+        return finish({ phase: 'create_requested', reason: 'creation_unstarted_retry' }, deps.now() + CLAIM_MS)
+      }
       const recoveryAt = await e2bCreationRecoveryAt(actor.userId, row.operationId)
       if (recoveryAt !== undefined && recoveryAt >= now)
         return await finish({ phase: row.lifecycle.phase ?? 'create_requested', reason: 'creation_provider_deadline' }, recoveryAt + 1)
