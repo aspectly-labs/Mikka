@@ -3,7 +3,8 @@ import { scheduleThreadTitle } from '@/lib/thread-title-schedule';
 import { hostedSnapshot } from '../../cloud-computer/sponsored-task';
 import { copyRunPrompt } from '../../run-prompt-copy';
 import type { Pool, PoolClient } from 'pg';
-import type { agentRuns } from '../../db/schema';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { agentRuns } from '../../db/schema';
 import { retryWorkerDefinition } from '../../agent-kit/worker';
 import { runMayUseCredentialSql } from '../../personal-policy';
 import { jsonbSafeUuidSql } from '../../primitives/jsonb-predicates';
@@ -96,6 +97,7 @@ export async function queueCloudQuestionContinuation(
   const admitted = await admitCloudQuestionContinuation(tx,userId,input,botId,context);
   if (!admitted) return null;
   const { origin, binding } = admitted, originId = origin.id;
+  if (origin.workspaceId !== binding.workspaceId) throw new FactoryError('factoryQuestionContinuationUnavailable');
   const runId = randomUUID();
   const copied = copyRunPrompt(origin, `${origin.prompt}\n\n${input.note ?? ''}`);
   const { prompt } = copied;
@@ -104,9 +106,13 @@ export async function queueCloudQuestionContinuation(
   const entry = resolveRunOrigin({ sourceRun: origin, defaultOrigin: origin.source === 'mcp' ? 'api' : 'automation' });
   // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
   scheduleThreadTitle(tx, runId, userId, 'created')
-  await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",source,status,kind,"baseBranch",prompt,"agentDefinition",attempt,"promptTaskStart","promptTaskLength",origin,"originRef","workspaceId",thread_id)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`, [runId,userId,origin.issueId,origin.agentId,origin.deviceId,origin.deviceRepoId,origin.botId,origin.source,origin.kind,origin.baseBranch,prompt,JSON.stringify(retryWorkerDefinition(origin.agentDefinition,prompt)),origin.attempt,copied.promptTaskStart,copied.promptTaskLength,
-    entry.origin, entry.originRef ? JSON.stringify(entry.originRef) : null,binding.workspaceId,origin.threadId]);
+  await drizzle(tx).insert(agentRuns).values({
+    id: runId, userId, workspaceId: binding.workspaceId, threadId: origin.threadId, issueId: origin.issueId,
+    agentId: origin.agentId, deviceId: origin.deviceId, deviceRepoId: origin.deviceRepoId, botId: origin.botId,
+    source: origin.source, status: 'queued', kind: origin.kind, baseBranch: origin.baseBranch, attempt: origin.attempt,
+    ...copied, agentDefinition: retryWorkerDefinition(origin.agentDefinition, prompt),
+    origin: entry.origin, originRef: entry.originRef ?? null,
+  });
   await tx.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId,binding.botId,binding.workspaceId,userId]);
   // Same transfer shape as adoptTaskMachine: history retains its scope; only
   // the task's own new run takes custody of the existing sandbox.
