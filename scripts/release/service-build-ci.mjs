@@ -530,9 +530,9 @@ async function qualifyCachedLiteLlm(planDirectory, pull) {
     } finally { await rm(directory, { recursive: true, force: true }) }
     return
   }
+  command('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], { env, stage: 'QUALIFICATION_INSTALL' })
   const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
   command('node', ['--test', ...litellmTests], { env, stage: 'LITELLM_TESTS' })
-  command('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], { env, stage: 'QUALIFICATION_INSTALL' })
   command('bash', ['deploy/litellm/offline-check.sh', receipt.image], { env, stage: 'LITELLM_OFFLINE' })
   command('bash', ['deploy/litellm/conversion-check.sh', receipt.image], { env, stage: 'LITELLM_PROTOCOLS' })
 }

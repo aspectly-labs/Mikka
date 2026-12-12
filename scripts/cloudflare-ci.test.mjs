@@ -190,6 +190,8 @@ test('the unified service producer retains the existing image qualification gate
     "runEve('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')",
   ]) assert.ok(eve.includes(gate), gate)
   assert.equal(build.split("'LITELLM_TESTS'").length - 1, 2, 'new and cached images both run every LiteLLM package contract test')
+  const qualification = build.slice(build.indexOf('async function qualifyCachedLiteLlm'))
+  assert.ok(qualification.indexOf('QUALIFICATION_INSTALL') !== -1 && qualification.indexOf('QUALIFICATION_INSTALL') < qualification.indexOf("'LITELLM_TESTS'"), 'cached qualification installs the root test closure before package tests')
   for (const script of ['deploy/litellm/offline-check.sh', 'deploy/litellm/conversion-check.sh']) assert.equal(build.split(script).length - 1, 2, 'new and cached images both qualify: ' + script)
   const task = await readFile(new URL('./release/verify-task-image.sh', import.meta.url), 'utf8')
   for (const gate of ['--network none --cap-drop ALL --security-opt=no-new-privileges', '--user 1000:1000',
