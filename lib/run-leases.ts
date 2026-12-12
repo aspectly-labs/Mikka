@@ -513,9 +513,12 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
       // A second negative provider observation settles only this unclaimed
       // operation. Invalidate late registration atomically with the outcome.
       if (run.deviceTokenId || run.worktreePath || run.leaseExpiresAt || run.questionContinuation) return null
+      // An empty allocation has no cleanup owner after this commit. Publish
+      // retirement with the run so a crash cannot block the next follow-up.
       const retired = await tx.execute(sql`UPDATE thread_machines m SET state='ended',"endedAt"=now(),
-        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now(),
-        lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')||'{"phase":"retire_requested"}'::jsonb
+        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=CASE WHEN "sandboxId" IS NOT NULL THEN now() END,
+        lifecycle=(lifecycle-'reconcileId'-'reconcileUntil'-'creationMissingAt')||
+          jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'retired' ELSE 'retire_requested' END)
         WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
           AND m.epoch=${missing.epoch} AND m."operationId"=${missing.operationId}
           AND m."sandboxId" IS NOT DISTINCT FROM ${missing.sandboxId}::text AND m.state='error'
@@ -555,7 +558,7 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
   if (!failed) return false
   // end() cannot overwrite this already-terminal failure. It still fences
   // provisioning and revokes/cleans only the machine that this run owns.
-  await threadMachineAction(pool, actor, runId, 'end', missing).catch(() => undefined)
+  if (missing?.sandboxId !== null) await threadMachineAction(pool, actor, runId, 'end', missing).catch(() => undefined)
   // Admission may have failed before any machine row existed, so do not rely
   // on cleanup to reconcile the committed failure. This hook is idempotent.
   await afterRunEnded(actor.userId, runId)

@@ -11,10 +11,12 @@ export const THREAD_MACHINE_DUE_AT_SQL = `CASE
   WHEN m.state='ended' AND m."sandboxId" IS NULL AND m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL THEN NULL
   WHEN COALESCE(${jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil')},0)>extract(epoch FROM clock_timestamp())*1000
     THEN to_timestamp((${jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil')})/1000)
-  -- Repair older standalone admissions parked without a worker or left
-  -- without a deadline after an unanswered provider create.
+  -- Repair a queued admission parked before claim, including one whose
+  -- registration already completed, or a create left without a deadline.
   WHEN r.status='queued' AND r.thread_id IS NOT NULL AND r."issueId" IS NULL AND m."issueId" IS NULL
-    AND m.state IN ('paused','error') AND m."deviceId" IS NULL AND m."operationId" IS NOT NULL
+    AND m.state IN ('paused','error') AND m."operationId" IS NOT NULL
+    AND (m."deviceId" IS NULL OR m."sandboxId" IS NOT NULL)
+    AND r."startedAt" IS NULL AND r."leaseExpiresAt" IS NULL AND r."deletedAt" IS NULL
     AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())
     AND (m."lifecycleAt" IS NULL OR m.lifecycle->>'reason'='paused_retention') THEN now()
   WHEN m.lifecycle->>'observedStatus' IS DISTINCT FROM r.status

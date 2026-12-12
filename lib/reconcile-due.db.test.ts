@@ -20,7 +20,7 @@ const TABLES = ['coordinator_events', 'coordinator_sessions', 'user_schedules', 
   'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns', 'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events',
   'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'account_storage_retirements', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments', 'workspace_storage_uploads',
   'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions', 'thread_queued_messages',
-  'billing_entitlement_outbox', 'thread_pull_merge_intents']
+  'billing_entitlement_outbox', 'thread_pull_merge_intents', 'computer_run_bindings']
 
 test('the safety-net check names exactly the jobs with work already due', { skip: !valid }, async t => {
   const schema = `reconcile_due_${randomUUID().replaceAll('-', '')}`

@@ -34,6 +34,7 @@ import { bootstrapOfficialInstance, isOfficialE2BTemplate, stageOfficialWorkerRe
 import type { Actor } from './subagents'
 import { afterRunEnded, wakeThreadDelivery } from '@/lib/run-completion-effects'
 import { standaloneRunBinding, standaloneRunBound } from '../tenant-data/thread-bindings'
+import { deviceSessionOpenSql } from '../device-presence'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { afterDatabaseCommit } from '@/lib/db/commit-effects'
 import { logThreadLifecycle } from './thread-lifecycle-log'
@@ -41,7 +42,7 @@ import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { credentialScrubCommand } from '@mikka/protocol/credential-globs'
 import { threadLifecycleProvider, threadSnapshotName, threadSnapshotsEnabled } from './thread-lifecycle-provider'
 import { readWorkerTail, saveWorkerTail, workerCommand, logRuntimeRefreshFailure, type RuntimeRefreshPhase } from './thread-worker-logs'
-import { registrationCommand, quoteShell, REGISTRATION_WAITING, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
+import { fencedPublication, registrationCommand, quoteShell, REGISTRATION_WAITING, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker, type WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
 import { hostedSnapshot } from './sponsored-task'
@@ -1289,6 +1290,7 @@ export type ThreadMachineStartMode = 'standalonePending' | Readonly<{
   sandboxId: string
   workerLeaseId: string | null
   reconcileId: string
+  disconnected?: boolean
 }>
 
 async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, startMode?: ThreadMachineStartMode) {
@@ -1383,11 +1385,15 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         : machine?.epoch === startMode.epoch && machine.sandboxId === startMode.sandboxId &&
           machine.workerLeaseId === startMode.workerLeaseId && machine.lifecycle.reconcileId === startMode.reconcileId &&
           (!machine.workerLeaseUntil || new Date(machine.workerLeaseUntil).getTime() <= Date.now()) &&
-          (reconnectAllocation || (machine.deviceId && ['paused', 'error', 'running', 'starting'].includes(machine.state) &&
-            (machine.workerLeaseId || machine.lifecycle.phase === 'resume_requested')))
+          (reconnectAllocation || (machine.deviceId && ['paused', 'error', 'running', 'starting'].includes(machine.state)))
       if (!eligible || !standalone || run.status !== 'queued' || run.startedAt || run.sessionId ||
         run.deviceTokenId || run.leaseExpiresAt || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId))
         throw new ComputerError(409, 'Thread provisioning in progress')
+      if (typeof startMode === 'object' && startMode.disconnected) {
+        const offline = await client.query(`SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2
+          AND NOT ${deviceSessionOpenSql()} FOR SHARE`, [machine.deviceId, actor.userId])
+        if (!offline.rowCount) throw new ComputerError(409, 'Thread provisioning in progress')
+      }
     }
     if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
       machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== null ||
@@ -1539,9 +1545,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       refreshBudget = budgetUntil(refreshDeadline)
     }
     // Persist the official template and operation ID before provider requests.
-    await client.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
+    const reservation = await client.query<{ epoch: number }>(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
       lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
-      state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1`, [runId, leaseId, Boolean(retainedSandboxId)])
+      state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1 RETURNING epoch`, [runId, leaseId, Boolean(retainedSandboxId)])
     armDueTimerAfterCommit(client, 'run-recovery')
     await client.query('COMMIT')
     reservedStartLease = true
@@ -1687,6 +1693,13 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
           await provider.kill(sandbox.sandboxId, actor.userId)
           await settleE2BAwakeInterval(actor.userId, sandbox.sandboxId)
           await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId: sandbox.sandboxId, operationId: machine.operationId })
+          // Keep the due cleanup on any failed acknowledgement. A late create
+          // for a retired, empty standalone admission has no other custodian.
+          if (standalone) await pool.query(`UPDATE thread_machines SET "sandboxId"=NULL,"lifecycleAt"=NULL,
+            lifecycle=lifecycle-'reconcileId'-'reconcileUntil'
+            WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "operationId"=$4 AND "sandboxId"=$5
+              AND state='ended' AND "workerLeaseId" IS NULL AND lifecycle->>'phase'='retired'`,
+          [runId, actor.userId, actor.workspaceId, machine.operationId, sandbox.sandboxId])
         }
       }
       throw new ComputerError(409, 'Thread provisioning cancelled')
@@ -1748,6 +1761,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const handoff = `/run/mikka-viewer/thread-${leaseId}.json`
     const directory = '/home/user/.mikka/worker'
     const publish = `install -o user -g user -m 600 ${handoff} /home/user/.mikka/bootstrap.next && install -o user -g user -m 600 ${handoff}.run /home/user/.mikka/initial-run.next && mv /home/user/.mikka/initial-run.next /home/user/.mikka/initial-run.json && install -o user -g user -m 600 ${handoff}.claude /home/user/.mikka/anonymous-claude.next && mv /home/user/.mikka/anonymous-claude.next /home/user/.mikka/anonymous-claude.json && install -o user -g user -m 600 ${handoff}.codex /home/user/.mikka/anonymous-codex.next && mv /home/user/.mikka/anonymous-codex.next /home/user/.mikka/anonymous-codex.json && mv /home/user/.mikka/bootstrap.next /home/user/.mikka/bootstrap.json && unlink ${handoff} && unlink ${handoff}.run && unlink ${handoff}.claude && unlink ${handoff}.codex`
+    const publicationCommand = standalone ? fencedPublication(publish, reservation.rows[0].epoch) : publish
     let registrationWaiting = false, phaseOutput = ''
     const onRegistrationOutput = (chunk: string) => {
       phaseOutput = (phaseOutput + chunk).slice(-1024)
@@ -1766,7 +1780,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         ? openWorkerBootstrapBroker(sandbox, {
           runId, leaseId, workerSha: expectedSha, handoff, directory,
           prepare: `install -d -o user -g user -m 700 /home/user/.mikka ${directory}`,
-          publish, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
+          publish: publicationCommand, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
           wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,
           start: `runuser -u user -- sh -c ${quoteShell(workerCommand(CLOUD_WORKER_COMMAND))}`,
           timeoutMs: 40_000, registrationTimeoutMs: 30_000,
@@ -1959,6 +1973,17 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     ]
     if (workerBroker?.active) workerBroker.assertAwaitingUpload()
     await sandbox.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(refreshBudget) })
+    if (standalone && !refreshRuntime) {
+      // Upload can outlive the reservation. Check both publication paths
+      // before either one can wake a daemon that has already been replaced.
+      const publication = new PgDialect().sqlToQuery(sql`SELECT 1 FROM thread_machines m
+        JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId"
+        WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+          AND m."sandboxId"=${sandbox.sandboxId} AND m."workerLeaseId"=${leaseId} AND m."workerLeaseUntil">clock_timestamp()
+          AND m.state<>'ended' AND m."deviceId"=${deviceId} AND m."repoId"=r."deviceRepoId" AND r."deviceId"=m."deviceId"
+          AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL`)
+      if (!(await client.query(publication.sql, publication.params)).rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
+    }
     // The foreground command must finish the atomic publication before waking
     // the existing watcher as user. Keep credential bytes in the file upload,
     // never in this command/argv/env. Only an acknowledged signal skips the
@@ -1973,7 +1998,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       const publication = workerBroker?.active ? await workerBroker.result : await sandbox.commands.run(`install -d -o user -g user -m 700 /home/user/.mikka ${directory} && ${registrationCommand({
         directory, deviceId, workspaceId: actor.workspaceId, workerSha: expectedSha,
         tokenSha256: createHash('sha256').update(credential).digest('hex'),
-        publish, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
+        publish: publicationCommand, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
         wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,
         // The detached fallback retains the original sandbox log, without
         // keeping this foreground wait's stdout/stderr pipes open.

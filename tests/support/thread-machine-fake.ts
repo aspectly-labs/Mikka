@@ -34,6 +34,8 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   let beforeRegistration: (() => Promise<void>) | undefined
   let beforeRegistrationAck: ((worker: { deviceId: string; token: string }) => Promise<void>) | undefined
   let beforeWorkerRead: (() => Promise<void>) | undefined
+  let afterUpload: (() => Promise<void>) | undefined
+  let publications = 0
   let beforeConnect: (() => Promise<void>) | undefined
   let beforeCreate: (() => Promise<void>) | undefined
   const credentials = new Map<string, string>()
@@ -58,6 +60,9 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
             const { deviceId, credential } = JSON.parse(file.data) as { deviceId: string; credential: string }
             handoff = { deviceId, credential }
             credentials.set(deviceId, credential)
+            const uploaded = afterUpload
+            afterUpload = undefined
+            await uploaded?.()
           }
         },
       },
@@ -65,6 +70,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
         // Desktop/Git/runtime commands cannot impersonate an authenticated worker.
         const registering = command.includes(REGISTRATION_COMPLETE)
         if (registering || command.includes(CLOUD_WORKER_COMMAND)) {
+          publications++
           if (!handoff) throw new Error('Fixture worker started without a bootstrap')
           const onStart = beforeRegistration
           beforeRegistration = undefined
@@ -101,6 +107,8 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     beforeNextRegistration(callback: () => Promise<void>) { beforeRegistration = callback },
     beforeNextRegistrationAck(callback: NonNullable<typeof beforeRegistrationAck>) { beforeRegistrationAck = callback },
     beforeNextWorkerRead(callback: () => Promise<void>) { beforeWorkerRead = callback },
+    afterNextUpload(callback: () => Promise<void>) { afterUpload = callback },
+    get publications() { return publications },
     beforeNextConnect(callback: () => Promise<void>) { beforeConnect = callback },
     beforeNextCreate(callback: () => Promise<void>) { beforeCreate = callback },
     enqueueDurable: realEnqueue,

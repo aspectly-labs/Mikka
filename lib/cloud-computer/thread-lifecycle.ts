@@ -8,6 +8,7 @@ import { threadLifecycleProvider, threadSnapshotsEnabled, type ThreadProviderInf
 import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS, e2bCreationRecoveryAt, settleE2BAwakeInterval, voidUnallocatedE2BCompute } from './e2b-compute-billing'
 import { logThreadLifecycle, threadLifecycleErrorKind } from './thread-lifecycle-log'
 import { taskActivityChanged } from '../factory/activity-live'
+import { deviceSessionOpenSql } from '../device-presence'
 import { jsonbSafeBigIntSql, jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
 
 export const THREAD_MACHINE_IDLE_MS = 2 * 60_000
@@ -227,7 +228,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
   // VM, and provider failures respect their persisted backoff.
   const unchanged = row.lifecycle.observedStatus === row.status && row.lifecycle.observedStop === Boolean(row.stopRequestedAt)
     && row.lifecycle.observedClosed === row.taskClosed
-  const stranded = row.status === 'queued' && !row.issueId && !row.deviceId && row.operationId &&
+  const stranded = row.status === 'queued' && !row.leaseExpiresAt && !row.issueId && (!row.deviceId || row.sandboxId) && row.operationId &&
     ['paused', 'error'].includes(row.state) && !live(row.workerLeaseUntil, now) &&
     (row.lifecycleAt === null || row.lifecycle.reason === 'paused_retention')
   if (unchanged && !stranded && !live(row.lifecycle.reconcileUntil ?? null, now)) {
@@ -449,15 +450,23 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     providerOutcome = provider?.state ?? 'not_observed'
     // Discovery, interrupted registration and transfer all converge here.
     // A missing VM gets the same grace period as a lost create response.
-    const resume = standalone && !row.stopRequestedAt && row.sandboxId &&
-      (!row.deviceId || row.workerLeaseId || row.lifecycle.phase === 'resume_requested')
     const restore = row.snapshotState === 'ready' && row.filesystemSnapshotId && threadSnapshotsEnabled()
+    const resume = standalone && !row.stopRequestedAt && row.sandboxId
     if (resume && row.sandboxId && (provider?.state !== 'missing' || restore)) {
-      const { startThreadMachine } = await import('../run-leases')
-      await startThreadMachine(actor, runId, false, {
-        epoch: row.epoch, sandboxId: row.sandboxId, workerLeaseId: row.workerLeaseId ?? null, reconcileId: token,
-      })
-      return finish(observed, deps.now() + CLAIM_MS)
+      // A successful registration releases the worker lease before claim.
+      // A paused VM or a closed device session still needs a new wake.
+      const interrupted = !row.deviceId || row.workerLeaseId || row.lifecycle.phase === 'resume_requested'
+      const disconnected = !interrupted && provider?.state === 'running' &&
+        (await pool.query(`SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND NOT ${deviceSessionOpenSql()}`,
+          [row.deviceId, actor.userId])).rowCount === 1
+      if (interrupted || disconnected || provider?.state === 'paused' || provider?.state === 'missing') {
+        const { startThreadMachine } = await import('../run-leases')
+        await startThreadMachine(actor, runId, false, {
+          epoch: row.epoch, sandboxId: row.sandboxId, workerLeaseId: row.workerLeaseId ?? null, reconcileId: token,
+          disconnected,
+        })
+        return finish(observed, deps.now() + CLAIM_MS)
+      }
     }
     if (provider?.state === 'paused' && row.state === 'paused' && !row.issueId && TERMINAL.has(row.status) &&
       row.workerLeaseId && !live(row.workerLeaseUntil, now)) {
