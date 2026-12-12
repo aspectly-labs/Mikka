@@ -6,6 +6,7 @@ import { factoryPullRequestText } from './captures/publication-contract'
 import type { PoolClient } from 'pg'
 import { completionFailureDetails } from './run-failure-details'
 import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
+import { standaloneRunBound } from './tenant-data/thread-bindings'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
@@ -226,6 +227,12 @@ async function completionTransaction(userId: string, runId: string, completion: 
     const [publication] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, runId), eq(runPublications.userId, userId))).for('update')
     let quotaCloud: { run: Run; plan: QuotaPlan; resetsAt: string | null } | undefined
     if (firstCompletion) {
+      // The stop committed under this same run lock. Keep the exit evidence,
+      // but do not turn a late result into success or a new quota attempt.
+      if (run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
+        (completion.stopReason === 'submitted' || completion.stopReason === 'turn_ended' || completion.stopReason === 'quota_exhausted') &&
+        await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
+        completion = { ...completion, stopReason: 'cancelled' }
       // A replacement fences the old lease and sends Stop in the same epoch.
       // The daemon can receive the heartbeat revocation first. Only an actual
       // owner-epoch receipt for this cancelled attempt explains that loss.

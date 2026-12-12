@@ -197,7 +197,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const finish = (runId: string) => persistRunCompletion(id, runId, { stopReason: 'submitted', report: {
       summary: 'Inspected', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null,
     } }, deviceId)
-    const enqueue = async (text: string, requestId = randomUUID()) =>
+    const enqueue = async (text: string, requestId: string = randomUUID()) =>
       sendThreadMessage(id, await threadReplyTarget(appPool, id, await chain(), requestId), text, 'user', requestId, 'queue')
     const messages = async () => (await pool.query(`SELECT text,status,"claimRunId","sentRunId" FROM thread_queued_messages
       WHERE "rootRunId"=$1 ORDER BY "createdAt",id`, [run])).rows
@@ -211,7 +211,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await enqueue('Old input')
     await requestRunStop(id, run, 'exact')
     await finish(run)
-    assert.equal((await chain()).latestRunId, run)
+    const stopped = await chain()
+    assert.equal(stopped.latestRunId, run)
+    assert.equal(stopped.attempts.at(-1)?.status, 'cancelled')
     assert.deepEqual(await messages(), [{ text: 'Old input', status: 'failed', claimRunId: null, sentRunId: null }])
     await assert.rejects(enqueue('Late queue'), { code: 'threadDeliveryUnavailable' })
     const restart = await sendThreadMessage(id, run, 'Restart explicitly', 'user', randomUUID())
@@ -224,6 +226,19 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       { text: 'Old input', status: 'failed', claimRunId: null, sentRunId: null },
       { text: 'New input', status: 'sent', claimRunId: restart.runId, sentRunId: latest.latestRunId },
     ])
+  })
+
+  await t.test('a late quota report cannot pause or retry a stopped standalone turn', async () => {
+    const { requestRunStop } = await import('../lib/agent-runs')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, run, deviceId, chain, enqueue, messages } = await standaloneQueue()
+    await enqueue('Pending')
+    await requestRunStop(id, run, 'exact')
+    await persistRunCompletion(id, run, { stopReason: 'quota_exhausted' }, deviceId)
+    const stopped = await chain()
+    assert.equal(stopped.latestRunId, run)
+    assert.equal(stopped.attempts.at(-1)?.status, 'cancelled')
+    assert.deepEqual(await messages(), [{ text: 'Pending', status: 'failed', claimRunId: null, sentRunId: null }])
   })
 
   await t.test('quota retry delivers the original standalone queue once and preserves its acknowledgement', async () => {
