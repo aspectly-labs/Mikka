@@ -75,6 +75,9 @@ export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: st
   return pulls
 }
 
+const activeTask = `task."ownershipState"='bound'
+  AND coalesce(nullif(task.content->'attrs'->'mikka','null'::jsonb),task.content->'attrs'->'orvilo')->>'deletedAt' IS NULL`
+
 /** Arm or clear the intent for one pull the thread published. The pull must
  * be a publication receipt of this chain — an intent can never be planted on
  * a pull the thread did not produce. */
@@ -87,17 +90,24 @@ export async function setThreadPullMergeIntent(database: Pick<Pool, 'query'>,
        AND "pullRequest"->>'url'=$3`, [runId, ownerId, `https://github.com/${input.repo}/pull/${input.number}`])
   if (!pub) return null
   if (input.enabled) {
-    await database.query(
-      `WITH superseded AS (
+    const saved = await database.query(
+      `WITH eligible AS (
+         SELECT task.id FROM issues task JOIN run_publications p ON p."issueId"=task.id
+         WHERE task.id=$4 AND task."workspaceId"=$3 AND ${activeTask}
+           AND p."runId"=$5 AND p."userId"=$2 AND p.status='published'
+           AND p."pullRequest"->>'url'='https://github.com/'||$6::text||'/pull/'||$7::integer
+         FOR SHARE OF task
+       ), superseded AS (
          UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
          WHERE "ownerId"=$2 AND "runId"=ANY($10::uuid[]) AND "runId"<>$5 AND repo=$6 AND number=$7 AND state='armed'
+           AND EXISTS (SELECT 1 FROM eligible)
        )
        INSERT INTO thread_pull_merge_intents (id,"ownerId","workspaceId","taskId","runId",repo,number,"headSha","confirmFailedChecks",state,"failCode","mergeCommitSha")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'armed',NULL,NULL)
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'armed',NULL,NULL FROM eligible
        ON CONFLICT ("runId",repo,number) DO UPDATE SET "headSha"=$8,"confirmFailedChecks"=$9,state='armed',"failCode"=NULL,"mergeCommitSha"=NULL,
          "workspaceId"=$3,"taskId"=$4,"updatedAt"=now()`,
       [randomUUID(), ownerId, workspaceId ?? '00000000-0000-0000-0000-000000000000', taskId, runId, input.repo, input.number, input.headSha, !!input.confirmFailedChecks, chain])
-    return 'armed'
+    return saved.rowCount ? 'armed' : null
   }
   await database.query(
     `UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
@@ -122,7 +132,7 @@ export async function drainThreadPullMergeIntents(database: Pick<Pool, 'query'>,
       JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId" AND p.status='published'
         AND p."issueId"=r."issueId" AND p."issueId"=i."taskId"
         AND p."pullRequest"->>'url'='https://github.com/'||i.repo||'/pull/'||i.number
-      JOIN issues task ON task.id=p."issueId" AND task."workspaceId"=r."workspaceId" AND task."ownershipState"='bound'
+      JOIN issues task ON task.id=p."issueId" AND task."workspaceId"=r."workspaceId" AND ${activeTask}
       WHERE i."ownerId"=$1 AND i."runId"=ANY($2::uuid[]) AND i.state='armed'
         AND (r."botId" IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=r."botId" AND b."workspaceId"=r."workspaceId" AND b."ownerId"=r."userId"))
         AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL ORDER BY i."createdAt"`,

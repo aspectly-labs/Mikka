@@ -62,6 +62,19 @@ test('cancelling from a later publication clears the earlier intent on the same 
   assert.deepEqual(await drainThreadPullMergeIntents(pool, userId, [runId, later]), [])
 })
 
+test('a deleted task blocks recovery and cannot be rearmed through a saved publication', async () => {
+  const { userId, workspaceId, issueId, runId } = await runWithPull()
+  const arm = () => setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId,
+    { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: true })
+  assert.equal(await arm(), 'armed')
+  for (const key of ['mikka', 'orvilo']) {
+    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId,
+      JSON.stringify({ type: 'doc', attrs: { [key]: { deletedAt: new Date().toISOString() } } })])
+    assert.deepEqual(await drainThreadPullMergeIntents(pool, userId, [runId]), [])
+    assert.equal(await arm(), null)
+  }
+})
+
 test('an intent cannot be planted on a pull the thread never published', async () => {
   const { userId, workspaceId, issueId, runId } = await runWithPull()
   const state = await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId,
