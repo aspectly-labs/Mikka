@@ -82,8 +82,12 @@ Use the provider's existing PR controls to cancel such a request.
 
 ## Merge when ready in a thread
 
-The thread owner can arm or cancel a merge for a published PR and a specific
-head SHA. Listing the thread's PRs reads saved state. Arming tries once,
+The thread owner can arm a merge for a published PR and a specific head SHA.
+Cancellation accepts the repository and PR number even if the SHA is missing.
+It returns `cancelled` only if it clears an armed intent. An in-flight merge
+holds the intent lock until settlement. Setting, cancelling and settling the
+intent wake open thread panels through the existing `thread` event.
+Listing the thread's PRs reads saved state. Arming tries once,
 then verified GitHub events trigger fresh checks. The existing reconciliation
 sweep retries overdue intents after missed deliveries. Clients can also
 request a sync. Closing the thread view has no effect on the intent.

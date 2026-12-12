@@ -4,7 +4,7 @@ import type { Pool } from 'pg'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
 import { threadChanged } from '@/lib/live/panels'
 import { writeTransaction } from '@/lib/operations/write-transaction'
-import type { PullMergeResult } from '@/lib/pull-directory'
+import { threadPullMergeInput, type ThreadPullMergeInput, type PullMergeResult } from '@/lib/pull-directory'
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
  * plus whether the owner armed a "merge when ready" intent on it. */
@@ -85,8 +85,9 @@ const activeTask = `task."ownershipState"='bound'
  * a pull the thread did not produce. */
 export async function setThreadPullMergeIntent(database: Pick<Pool, 'query'>,
   ownerId: string, workspaceId: string | null, taskId: string | null, runId: string,
-  input: { repo: string; number: number; headSha: string; enabled: boolean; confirmFailedChecks?: boolean },
+  input: ThreadPullMergeInput,
   chain: readonly string[] = [runId]): Promise<ThreadPullRef['mergeIntentState']> {
+  if (!threadPullMergeInput.safeParse(input).success) return null
   const { rows: [pub] } = await database.query(
     `SELECT 1 FROM run_publications WHERE "runId"=$1 AND "userId"=$2
        AND "pullRequest"->>'url'=$3`, [runId, ownerId, `https://github.com/${input.repo}/pull/${input.number}`])
@@ -109,7 +110,9 @@ export async function setThreadPullMergeIntent(database: Pick<Pool, 'query'>,
        ON CONFLICT ("runId",repo,number) DO UPDATE SET "headSha"=$8,"confirmFailedChecks"=$9,state='armed',"failCode"=NULL,"mergeCommitSha"=NULL,
          "workspaceId"=$3,"taskId"=$4,"updatedAt"=now()`,
       [randomUUID(), ownerId, workspaceId ?? '00000000-0000-0000-0000-000000000000', taskId, runId, input.repo, input.number, input.headSha, !!input.confirmFailedChecks, chain])
-    return saved.rowCount ? 'armed' : null
+    if (!saved.rowCount) return null
+    await threadChanged(database, runId)
+    return 'armed'
   }
   const cancelled = await database.query<{ runId: string }>(
     `UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()

@@ -1613,7 +1613,7 @@ export async function listThreadPulls(issueId: string | null, runId: string) {
 }
 
 /** Try the chosen pull once when armed. GitHub events revisit the saved intent. */
-export async function setThreadPullMergeWhenReady(issueId: string | null, runId: string, input: { repo: string; number: number; headSha: string; enabled: boolean; confirmFailedChecks?: boolean }) {
+export async function setThreadPullMergeWhenReady(issueId: string | null, runId: string, input: import('@/lib/pull-directory').ThreadPullMergeInput) {
   return withDatabaseOperation('/actions/threads/pulls/merge-intent', async () => {
     const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
     if (row.userId !== user.id) return null
