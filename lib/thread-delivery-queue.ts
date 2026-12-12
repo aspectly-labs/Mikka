@@ -440,6 +440,13 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
            AND status='delivering' ORDER BY "createdAt",id LIMIT 1`, [userId, root.workspaceId, chain.rootRunId])
       if (inFlight && (!sendNowId || inFlight.id === sendNowId)) claimed = inFlight
       else if (!inFlight && !recoverOnly) {
+        // A competing wake can commit a successor and clear its claim while
+        // we wait on the root. Leave the next message for that new turn.
+        const current = await readRunChain(client, userId, chain.rootRunId)
+        if (current?.latestRunId !== chain.latestRunId) {
+          await client.query('ROLLBACK')
+          return false
+        }
         // Compaction cannot run as an active-turn steer; leave it queued for post-turn delivery instead of claiming and failing it.
         if (sendNowId) {
           const pendingControl = await readQueuedControl(client, userId, sendNowId)

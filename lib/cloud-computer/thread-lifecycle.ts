@@ -362,6 +362,15 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       // parking under its new terminal state.
       return false
     }
+    // The host may have committed the queue receipt and exited before wake.
+    // Only the untouched pending binding can start through this path.
+    if (row.status === 'queued' && !row.issueId && !row.stopRequestedAt && row.state === 'starting' &&
+      row.snapshotId === 'pending' && !row.deviceId && !row.sandboxId && !row.workerLeaseId && !row.workerLeaseUntil &&
+      await (await import('../tenant-data/thread-bindings')).standaloneRunBound(pool, actor.userId, actor.workspaceId, runId)) {
+      const { startThreadMachine } = await import('../run-leases')
+      await startThreadMachine(actor, runId, false, 'standalonePending')
+      return finish(observed, deps.now() + CLAIM_MS)
+    }
     let provider: ThreadProviderInfo | null = null
     if (!row.sandboxId && !live(row.workerLeaseUntil, now) && pendingCreation(row) && row.operationId && deps.provider.findCreated) {
       const recoveryAt = await e2bCreationRecoveryAt(actor.userId, row.operationId)
@@ -420,6 +429,12 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     }
     provider ??= row.sandboxId ? await deps.provider.info(row.sandboxId, actor.userId) : null
     providerOutcome = provider?.state ?? 'not_observed'
+    if (provider?.state === 'paused' && row.state === 'paused' && !row.issueId && TERMINAL.has(row.status) &&
+      row.workerLeaseId && !live(row.workerLeaseUntil, now)) {
+      // A previous observation committed paused but lost its park before
+      // revoking the bootstrap token. Retry under the original lease fence.
+      await deps.park(pool, actor, runId, { ...fenceOf(row), workerLeaseId: row.workerLeaseId })
+    }
     if (provider && provider.state !== 'missing' && !live(row.workerLeaseUntil, now) && row.state !== 'ended' && row.state !== provider.state) {
       // Resume/pause may have succeeded before the response or DB commit was
       // lost. Observe control-plane state without connect or identity changes.

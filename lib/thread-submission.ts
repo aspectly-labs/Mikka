@@ -55,11 +55,12 @@ export async function threadReplyTarget(pool: Pool, userId: string, chain: Owned
 async function pendingStandaloneClaim(pool: Pool, input: Input, requestId: string) {
   if (input.delivery !== 'afterRun' || input.issueId !== null || input.botId !== null ||
     input.mode !== 'continuation' || input.orchestrated || input.requestedRunId !== input.previousRunId) return false
-  const { rows: [claim] } = await pool.query<{ workspaceId: string }>(`SELECT "workspaceId" FROM thread_queued_messages
-    WHERE id=$1 AND "userId"=$2 AND "rootRunId"=$3 AND "claimRunId"=$4 AND text=$5
+  const { rows: [claim] } = await pool.query<{ workspaceId: string; text: string }>(`SELECT "workspaceId",text FROM thread_queued_messages
+    WHERE id=$1 AND "userId"=$2 AND "rootRunId"=$3 AND "claimRunId"=$4
       AND status='delivering' AND "claimMode"='afterRun' AND "systemEvent" IS NULL`,
-  [requestId, input.userId, input.rootRunId, input.previousRunId, input.text])
-  return Boolean(claim && await standaloneRunBound(pool, input.userId, claim.workspaceId, input.previousRunId))
+  [requestId, input.userId, input.rootRunId, input.previousRunId])
+  return Boolean(claim && claim.text.trim() === input.text &&
+    await standaloneRunBound(pool, input.userId, claim.workspaceId, input.previousRunId))
 }
 
 /** A client ID belongs to one owner and immutable thread/payload. Only

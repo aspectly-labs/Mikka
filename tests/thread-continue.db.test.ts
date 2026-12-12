@@ -353,7 +353,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const key = randomUUID()
     const receipt = await enqueue('Original', key)
     const [draft] = (await threadDeliveryView(appPool, id, run, run)).queued
-    for (const text of ['Revision', 'Final']) {
+    const final = '  Final\n'
+    for (const text of ['Revision', final]) {
       assert.equal(await editQueuedThreadReply(appPool, id, run, draft.id, text), 'edited')
       assert.deepEqual(await enqueue('Original', key), receipt)
       await assert.rejects(enqueue(text, key), { code: 'submissionConflict' })
@@ -362,7 +363,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const child = (await chain()).latestRunId
     assert.notEqual(child, run)
     assert.deepEqual(await enqueue('Original', key), receipt)
-    assert.deepEqual(await messages(), [{ text: 'Final', status: 'sent', claimRunId: run, sentRunId: child }])
+    assert.deepEqual(await messages(), [{ text: final, status: 'sent', claimRunId: run, sentRunId: child }])
   })
 
   await t.test('standalone queue rejects native compaction at admission and edit but accepts literal text', async () => {
