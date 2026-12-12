@@ -9,7 +9,7 @@ import { withDeviceRoute } from '@/lib/device-route'
 import { runListChanged } from '@/lib/live/lists'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { afterJob } from '@/lib/background'
-import { and, desc, eq, isNotNull, isNull, ne, or } from 'drizzle-orm'
+import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import { isDeepStrictEqual } from 'node:util'
 import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
@@ -18,7 +18,7 @@ import { readRepositorySettings } from '@/lib/device-repositories'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { runTestFixture } from '@/lib/run-test-fixture'
-import { STANDALONE_THREAD_HEADER, MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
+import { STANDALONE_THREAD_HEADER, STANDALONE_PRELAUNCH_HEADER, MIN_DAEMON_VERSION, SESSION_LEASE_MS, isDeviceOnline, REPO_ORIGIN_HEADER, PROJECT_ENVIRONMENT_HEADER, ENVIRONMENT_SNAPSHOT_HEADER, PORTABLE_TASK_WORKSPACE_HEADER, portableTaskWorkspaceReceiptSchema, ENVIRONMENT_REPOSITORIES_HEADER, RECOVERY_WORKTREE_HEADER, MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, RUN_CREDENTIALS_HEADER, INITIAL_REPOSITORY_HEADER, CUSTOM_TASK_BRANCH_HEADER, CODEX_GOAL_HEADER, CODEX_GOAL_RESUME_HEADER, CLAUDE_GOAL_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER, deviceRepoSchema, runnableSetup, runModelCredentialSchema, type RunModelCredential } from '@mikka/protocol/device'
 import { codexGoalBindingSchema } from '@mikka/protocol/run'
 import { isClaudeGoalControl } from '@mikka/protocol/slash-commands'
 import { acceptsClaudeGoal, matchesClaudeGoalModel } from '@/lib/thread-goal-device'
@@ -187,6 +187,14 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   const version = !run.retryOf && run.continuesRunId && (await pool.query(
     'SELECT 1 FROM thread_reply_versions WHERE "resultRunId"=$1 AND "userId"=$2 AND "workspaceId"=$3',
     [run.id,caller.userId,run.workspaceId])).rowCount
+  // #4072. Claim timestamps already exist before a workspace is prepared.
+  // Only an acknowledged cancellation can supersede that evidence.
+  const prelaunchWorkspace = sql<string | null>`CASE WHEN
+    ${agentRuns.status} = 'cancelled' AND ${agentRuns.stopReason} = 'cancelled'
+    AND ${agentRuns.stopRequestedAt} IS NOT NULL AND ${agentRuns.sessionId} IS NULL
+    AND ${agentRuns.report} #>> '{safePoint,session}' = 'not_started'
+    AND ${agentRuns.report} #>> '{safePoint,checkpoint}' = 'unavailable'
+    THEN ${agentRuns.report} #>> '{safePoint,workspace}' END`
   const sourceFields = {
     id: agentRuns.id, baseBranch: agentRuns.baseBranch, sessionId: agentRuns.sessionId, deviceId: agentRuns.deviceId,
     agentId: agentRuns.agentId, agentDefinition: agentRuns.agentDefinition, deviceRepoId: agentRuns.deviceRepoId,
@@ -194,7 +202,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     status: agentRuns.status,
   }
   const [parent] = !version && !run.retryOf && run.continuesRunId
-    ? await db.select(sourceFields).from(agentRuns).where(and(eq(agentRuns.id, run.continuesRunId), eq(agentRuns.userId, caller.userId), sourceScope)).limit(1)
+    ? await db.select({ ...sourceFields, prelaunchWorkspace }).from(agentRuns)
+      .where(and(eq(agentRuns.id, run.continuesRunId), eq(agentRuns.userId, caller.userId), sourceScope)).limit(1)
     : []
   if (standalone && !run.retryOf && run.continuesRunId && !parent)
     return RouteResponse.json({ error: 'Thread source unavailable.' }, { status: 409 })
@@ -202,11 +211,18 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // Keep its history, but resume only the last workspace that actually ran.
   const unclaimed = standalone && parent && (parent.status === 'failed' || parent.status === 'stopped' || parent.status === 'cancelled') &&
     !parent.startedAt && !parent.deviceTokenId && !parent.sessionId && !parent.worktreePath
-  const [source] = unclaimed
+  // A ready first checkout is itself a resume target. Later preparations
+  // use that same checkout, so prefer the last executed run (and its own
+  // session ID), falling back to the earliest ready checkout if none ran.
+  const revisitSource = standalone && (unclaimed || parent?.prelaunchWorkspace === 'absent' || parent?.prelaunchWorkspace === 'ready')
+  const ready = sql`${prelaunchWorkspace} = 'ready'`
+  const [source] = revisitSource
     ? await db.select(sourceFields).from(agentRuns).where(and(sourceScope, eq(agentRuns.userId, caller.userId),
-      ne(agentRuns.id, run.id), or(isNotNull(agentRuns.startedAt), isNotNull(agentRuns.deviceTokenId),
+      ne(agentRuns.id, run.id), sql`${prelaunchWorkspace} IS DISTINCT FROM 'absent'`,
+      or(ready, isNotNull(agentRuns.startedAt), isNotNull(agentRuns.deviceTokenId),
         isNotNull(agentRuns.sessionId), isNotNull(agentRuns.worktreePath), eq(agentRuns.status, 'succeeded'))))
-      .orderBy(desc(agentRuns.createdAt), desc(agentRuns.id)).limit(1)
+      .orderBy(sql`CASE WHEN ${ready} THEN ${agentRuns.createdAt} END ASC NULLS FIRST`,
+        desc(agentRuns.createdAt), desc(agentRuns.id)).limit(1)
     : [parent]
   const canResume = (previous: typeof run.agentDefinition) => standalone
     ? Boolean(previous?.executionIdentity && definition?.executionIdentity &&
@@ -764,6 +780,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ...profileSkillRunAssignment(current.agentDefinition?.agentProfile?.skills ?? []),
     runId, issueId: run.issueId, deviceId, repoId: repo.id,
     ...(standalone ? { threadId: current.threadId } : {}),
+    ...(standalone && request.headers.get(STANDALONE_PRELAUNCH_HEADER) === '1' ? { acceptsPrelaunchCancellation: true } : {}),
     ...(run.agentDefinition?.traceContext ? { traceContext: { ...run.agentDefinition.traceContext, runId } } : {}),
     ...(repo.remoteUrl ? { remoteUrl: repo.remoteUrl, expectedRepoRemote: repo.remoteUrl } : {}),
     ...(run.baseBranch ? { baseBranch: run.baseBranch } : {}), harness, prompt: current.prompt,

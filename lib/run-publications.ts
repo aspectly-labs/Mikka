@@ -13,11 +13,11 @@ import { isCurrentFactoryDeliverable } from './factory/execution-kind'
 import { issueListChanged, runListChanged } from './live/lists'
 import { and, asc, eq, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import { runStateForStop } from '@mikka/protocol/daemon'
-import { reachesReview, runReport, type RunReport, type RunCompleteRequest } from '@mikka/protocol/run'
+import { reachesReview, runReport, runSafePoint, type RunReport, type RunCompleteRequest } from '@mikka/protocol/run'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { remoteKey } from '@mikka/protocol/repository'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
-import { agentRuns, devices, issues, issueVersions, runPublications, runTokens, type RunStatus } from '@/lib/db/schema'
+import { agentRuns, devices, deviceTokens, issues, issueVersions, runPublications, runTokens, type RunStatus } from '@/lib/db/schema'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
 import { readIssueMetadata, withIssueMetadata, pullRequestSchema } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
@@ -189,6 +189,28 @@ export async function persistRunCompletion(userId: string, runId: string, comple
   }
 }
 
+/** Called with the run locked, before any late outcome can be rewritten to cancelled. */
+async function acceptsPrelaunchStop(tx: Transaction, client: PoolClient, run: Run, completion: RunCompleteRequest,
+  claim: GoalDeviceClaim | undefined, cloud: boolean) {
+  const point = runSafePoint.safeParse(completion.report?.safePoint)
+  if (!point.success || point.data.session !== 'not_started' || completion.stopReason !== 'cancelled' ||
+    completion.report?.awaitingCi || run.status !== 'preparing' || !run.stopRequestedAt || run.sessionId !== null ||
+    (point.data.workspace === 'absent' && run.worktreePath !== null) ||
+    !run.deviceId || !run.threadId || !run.workspaceId || run.issueId !== null || run.botId !== null ||
+    !claim || !run.deviceTokenId || claim.tokenId !== run.deviceTokenId ||
+    ((cloud || claim.scopeDeviceId) && claim.scopeDeviceId !== run.deviceId) ||
+    ((cloud || claim.scopeWorkspaceId) && claim.scopeWorkspaceId !== run.workspaceId) ||
+    !run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now()) return false
+  const unexpired = sql`${deviceTokens.expiresAt} > clock_timestamp()`
+  const [credential] = await tx.select({ id: deviceTokens.id }).from(deviceTokens)
+    .innerJoin(devices, and(eq(devices.id, run.deviceId), eq(devices.ownerId, run.userId), isNull(devices.removedAt)))
+    .where(and(eq(deviceTokens.id, run.deviceTokenId), eq(deviceTokens.userId, run.userId), isNull(deviceTokens.revokedAt),
+      cloud ? and(unexpired, eq(deviceTokens.boundDeviceId, run.deviceId), eq(deviceTokens.boundWorkspaceId, run.workspaceId))
+        : and(or(isNull(deviceTokens.expiresAt), unexpired), isNull(deviceTokens.boundDeviceId), isNull(deviceTokens.boundWorkspaceId))))
+    .for('share')
+  return Boolean(credential) && await standaloneRunBound(client, run.userId, run.workspaceId, run.id, true) === run.threadId
+}
+
 async function completionTransaction(userId: string, runId: string, completion: RunCompleteRequest, scopeDeviceId?: string | null,
   deviceGoalClaim?: GoalDeviceClaim) {
   const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
@@ -227,6 +249,8 @@ async function completionTransaction(userId: string, runId: string, completion: 
     const [publication] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, runId), eq(runPublications.userId, userId))).for('update')
     let quotaCloud: { run: Run; plan: QuotaPlan; resetsAt: string | null } | undefined
     if (firstCompletion) {
+      const prelaunch = completion.report?.safePoint?.session === 'not_started'
+      if (prelaunch && !await acceptsPrelaunchStop(tx, client, run, completion, deviceGoalClaim, owned.deviceKind === 'cloud')) return null
       // The stop committed under this same run lock. Keep the exit evidence,
       // but do not turn a late result into success or a new quota attempt.
       if (run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
@@ -299,9 +323,9 @@ async function completionTransaction(userId: string, runId: string, completion: 
       ;[run] = await tx.update(agentRuns).set({ status, pauseReason: paused ? 'quota_exhausted' : null, resumeStatus: null, stopReason: completion.stopReason, report: persistedReport ?? null,
         failureDetails: completionFailureDetails(completion, runId, { status, stopRequested: Boolean(run.stopRequestedAt), sensitiveText: [run.prompt, run.agentDefinition?.instructions ?? ''] }),
         ...(quota ? { quotaResetsAt: resetsAt ? new Date(resetsAt) : null } : {}),
-        // A confirmed exit ends the execution lease. The machine keeps its
+        // A confirmed exit or drained pre-launch stop ends the execution lease. The machine keeps its
         // independent worker lease until the host has finished reconciliation.
-        ...(paused || (!run.issueId && run.threadId && report?.safePoint?.session === 'exited') ? { leaseExpiresAt: null } : {}),
+        ...(paused || prelaunch || (!run.issueId && run.threadId && report?.safePoint?.session === 'exited') ? { leaseExpiresAt: null } : {}),
         finishedAt: paused ? null : sql`clock_timestamp()`, updatedAt: new Date() })
         .where(and(eq(agentRuns.id, runId), isNull(agentRuns.deletedAt))).returning()
       if (!run) return null

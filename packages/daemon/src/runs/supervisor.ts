@@ -189,6 +189,9 @@ interface ActiveRun {
   sessionPreparing?: Promise<PreparedAgentStart>
   prewarmAbort?: AbortController
   preparedClosing?: Promise<void>
+  /** #4072. Only a fresh negotiated claim can prove no native startup
+   * was attempted. A partially initialized checkout cannot be certified. */
+  prelaunch?: 'absent' | 'initializing' | 'ready'
   session: AgentSession | null
   observedModel?: string
   /** Event consumption ended; cancellation grace cannot cover host publication. */
@@ -436,7 +439,7 @@ export class RunSupervisor {
     // Fence new calls and abort outstanding transport immediately; do not
     // leave a mailbox usable during the CLI's cancellation grace period.
     void this.closeMailbox(run).catch(() => this.deps.log.warn('Run mailbox shutdown failed'))
-    if (run.sessionEnded) {
+    if (run.sessionEnded || run.prelaunch) {
       clearTimeout(run.cancelTimer)
       run.abort.abort()
     } else if (!run.cancelTimer) {
@@ -982,7 +985,7 @@ export class RunSupervisor {
     this.leases.delete(runId)
     // A finished turn keeps no credential on the machine (decision 2026-10-31-2225);
     // a resumed session writes its own again.
-    if (this.deps.adapterStateDir) {
+    if (this.deps.adapterStateDir && run?.safePoint?.session !== 'not_started') {
       try { removeRunCredentials(this.deps.adapterStateDir, runId) }
       catch (err) { this.deps.log.warn({ run_id: runId, err }, "run credential cleanup failed") }
     }
@@ -1132,9 +1135,48 @@ export class RunSupervisor {
     }
   }
 
+  private async drainRun(runId: string, run: ActiveRun) {
+    let clean = true
+    const failed = (message: string) => {
+      clean = false
+      this.deps.log.warn(message)
+    }
+    run.repositoryPreparing?.abort.abort()
+    await Promise.all([
+      run.repositoryPreparing?.done.catch(() => undefined),
+      this.closePrepared(run).catch(() => failed('Native preparation cleanup failed')),
+      run.prelaunch ? run.checkpointing : undefined,
+    ])
+    run.toolApproval?.revoke()
+    try { await this.closeMailbox(run) }
+    catch { failed('Run mailbox shutdown failed') }
+    try { await run.removeEnvironmentRepositories?.() }
+    catch { failed('Environment repository cleanup failed') }
+    try { run.secretBridge?.close() }
+    catch { failed('Secret bridge cleanup failed') }
+    try { run.github?.close() }
+    catch { failed('GitHub credential cleanup failed') }
+    try { await run.workspaceControl?.release(Boolean(run.sessionExited && !this.stopping)) }
+    catch { failed('Workspace control cleanup failed') }
+    if (run.prelaunch && run.cancelRequested && this.deps.adapterStateDir) {
+      try { removeRunCredentials(this.deps.adapterStateDir, runId) }
+      catch { failed('Run credential cleanup failed') }
+    }
+    return clean
+  }
+
+  private finishPreparationStop(runId: string, run: ActiveRun) {
+    // A negotiated cancellation is published by the finalizer after all
+    // outstanding work (including a late mailbox handoff) has drained.
+    if (!this.stopping && !run.prelaunch) this.finish(runId, run.forcedStop ?? 'cancelled')
+  }
+
   private launch(runId: string, repo: DeviceRepo, initialClaim = false) {
+    const assignment = this.deps.journal.get(runId)?.assignment
     const run: ActiveRun = {
       repoPath: repo.path,
+      prelaunch: initialClaim && assignment?.issueId === null && assignment.threadId &&
+        assignment.acceptsPrelaunchCancellation ? 'absent' : undefined,
       session: null,
       cancelRequested: false,
       lastProgressAt: Date.now(),
@@ -1143,7 +1185,6 @@ export class RunSupervisor {
     }
     this.active.set(runId, run)
     if (this.active.size === 1) this.deps.runActivityChanged?.(true)
-    const assignment = this.deps.journal.get(runId)?.assignment
     const harness = assignment?.harness
     if (assignment && runDiagnosticsEnabled(assignment.taskEnv, this.deps.collectCliTiming))
       run.runtimeTiming = runRuntimeTimings.begin(runId, assignment.deviceId, assignment.harness)
@@ -1154,6 +1195,7 @@ export class RunSupervisor {
       .catch(async (error: unknown) => {
         run.repositoryPreparing?.refuseEffects(error)
         run.repositoryPreparing?.abort.abort()
+        if (run.prelaunch && run.cancelRequested) return
         // A failed report/verify bypasses the normal final flush. Cancel and
         // drain earlier capture work before its terminal event closes uploads.
         // Start the independent drains together: native preparation can still
@@ -1169,7 +1211,7 @@ export class RunSupervisor {
         try {
           const providerFailure = run.cancelRequested ? undefined : startupProviderFailure(error)
           const checkpoint = await this.saveTerminalCheckpoint(runId, run)
-          if (this.stopping) return
+          if (this.stopping || (run.prelaunch && run.cancelRequested)) return
           this.finish(runId,
             run.cancelRequested ? run.forcedStop ?? "cancelled" : providerFailure ? "provider_failure" : error instanceof CheckpointRecoveryError ? 'blocked' : "error",
             run.cancelRequested ? undefined : message,
@@ -1184,25 +1226,25 @@ export class RunSupervisor {
         }
       })
       .finally(async () => {
-        await run.removeEnvironmentRepositories?.().catch(() => this.deps.log.warn('Environment repository cleanup failed'))
-        run.secretBridge?.close()
-        run.repositoryPreparing?.abort.abort()
-        await Promise.all([run.repositoryPreparing?.done.catch(() => undefined), this.closePrepared(run)])
-        run.toolApproval?.revoke()
-        try { await this.closeMailbox(run) }
-        catch { this.deps.log.warn('Run mailbox shutdown failed') }
-        finally {
-          try { run.github?.close() }
-          catch { this.deps.log.warn('GitHub credential cleanup failed') }
-          finally {
-            await run.workspaceControl?.release(Boolean(run.sessionExited && !this.stopping))
-              .catch(() => this.deps.log.warn('Workspace control cleanup failed'))
-            clearTimeout(run.cancelTimer); run.runtimeTiming?.close(); this.active.delete(runId)
-            if (this.active.size === 0) this.deps.runActivityChanged?.(false)
-            // Start draining all three telemetry queues before an idle cloud VM
-            // can pause; the completed run never waits for the collector.
-            void daemonTracer.flush()
+        try {
+          const clean = await this.drainRun(runId, run)
+          const entry = this.deps.journal.get(runId)
+          if (run.prelaunch && run.cancelRequested && !this.stopping && entry && !isTerminalRunState(entry.state)) {
+            if (clean && !run.forcedStop && !run.session && !run.sessionPreparing && !entry.sessionId &&
+              (!this.deps.acquireWorkspaceControl || run.workspaceControl) &&
+              (this.leaseExpiry(runId) ?? 0) > Date.now() && run.prelaunch !== 'initializing' &&
+              (run.prelaunch === 'ready') === Boolean(entry.worktree)) {
+              run.safePoint = { session: 'not_started', workspace: run.prelaunch,
+                checkpoint: 'unavailable', observedAt: new Date().toISOString() }
+            }
+            this.finish(runId, run.forcedStop ?? 'cancelled')
           }
+        } finally {
+          clearTimeout(run.cancelTimer); run.runtimeTiming?.close(); this.active.delete(runId)
+          if (this.active.size === 0) this.deps.runActivityChanged?.(false)
+          // Start draining all three telemetry queues before an idle cloud VM
+          // can pause; the completed run never waits for the collector.
+          void daemonTracer.flush()
         }
       })
   }
@@ -1405,7 +1447,9 @@ export class RunSupervisor {
       // In memory only: the adapter hands it to the run's CLI environment.
       credential: assignment.modelCredential,
     }
-    const prewarm = !goal && !(planTask && assignment.harness === 'claude_code') &&
+    // A hosted spare can already spawn a CLI. Keep negotiated claims cold
+    // until both checkout and mailbox have joined the ordinary start path.
+    const prewarm = !run.prelaunch && !goal && !(planTask && assignment.harness === 'claude_code') &&
       !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
@@ -1434,12 +1478,12 @@ export class RunSupervisor {
     if (this.stopping || run.cancelRequested) {
       run.repositoryPreparing?.abort.abort()
       await run.repositoryPreparing?.done.catch(() => undefined)
-      if (!this.stopping) this.finish(runId, run.forcedStop ?? 'cancelled')
+      this.finishPreparationStop(runId, run)
       return
     }
     await (run.repositoryPreparing?.done ?? this.stage(runId, "repository", observer => this.deps.prepareRepository(assignment, preparationSignal, run.github?.env, undefined, observer)))
     if (this.stopping || run.cancelRequested) {
-      if (!this.stopping) this.finish(runId, run.forcedStop ?? "cancelled")
+      this.finishPreparationStop(runId, run)
       return
     }
 
@@ -1450,6 +1494,8 @@ export class RunSupervisor {
       : undefined
     if (!entry.worktree && earlier) await earlier.done
     if (this.stopping) return
+    if (run.prelaunch && run.cancelRequested) return
+    if (run.prelaunch) run.prelaunch = 'initializing'
 
     // A follow-up run continues the earlier run's worktree (ADR 0023);
     // otherwise one per run, reused when resuming after a restart.
@@ -1538,6 +1584,7 @@ export class RunSupervisor {
       }
       log.info({ worktree, setup }, "worktree ready")
       this.deps.journal.update(runId, { worktree, baseCommit })
+      if (run.prelaunch) run.prelaunch = 'ready'
       if (restoredPortable) await this.deps.worktrees.clearPortableWorkspace(runId)
     }
     if (this.stopping) return
@@ -1553,7 +1600,7 @@ export class RunSupervisor {
     // A STOP/lease transition may win the handshake's final Promise handoff.
     // Own the returned callback before refusing; never start a CLI first.
     if (this.stopping) return
-    if (run.cancelRequested) { this.finish(runId, run.forcedStop ?? 'cancelled'); return }
+    if (run.cancelRequested) { this.finishPreparationStop(runId, run); return }
     if (mailbox) checkMailbox()
     const toolApproval = await prepareGate(worktree)
     if (mailbox && toolApproval) {
@@ -1567,7 +1614,7 @@ export class RunSupervisor {
     // Cancellation or lease loss may win while the gate is being prepared.
     // Revoke it before refusing, and never launch a CLI with stale authority.
     if (this.stopping) { toolApproval?.revoke(); return }
-    if (run.cancelRequested || run.abort.signal.aborted) { toolApproval?.revoke(); this.finish(runId, run.forcedStop ?? 'cancelled'); return }
+    if (run.cancelRequested || run.abort.signal.aborted) { toolApproval?.revoke(); this.finishPreparationStop(runId, run); return }
     if (toolApproval) {
       try { checkMailbox() } catch (error) { toolApproval.revoke(); throw error }
     }
@@ -1651,6 +1698,11 @@ export class RunSupervisor {
     if (assignment.subscriptionBinding && (!assignment.subscriptionContext || !assignment.modelCredential)) {
       throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'assignment_invalid' })
     }
+    if (this.stopping) return
+    if (run.cancelRequested) { this.finishPreparationStop(runId, run); return }
+    // Close the window before calling any adapter, including credential and
+    // subscription starts which can spawn and then reject without a session.
+    run.prelaunch = undefined
     try {
       session = await this.stage(runId, "agent_start", async () => preparedSession
       ? await preparedSession.start({ ...options, prompt })
