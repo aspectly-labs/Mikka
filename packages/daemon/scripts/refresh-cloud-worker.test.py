@@ -191,7 +191,9 @@ else exec /usr/bin/stat "$@"; fi
         original=pathlib.Path(__file__).with_name('official-e2b-instance-bootstrap.sh').read_text()
         # Render fixed private root into a disposable local directory; commands
         # only fetch a local fixture and simulate package/build outcomes.
-        self.script=self.root/'bootstrap.sh';self.script.write_text(original.replace('/opt/mikka',str(self.runtime)).replace('/home/user/.mikka',str(self.root/'home')).replace(' = 0 ]]',' = '+str(os.getuid())+' ]]').replace(' = 0 &&',' = '+str(os.getuid())+' &&'))
+        rendered=original.replace('/opt/mikka',str(self.runtime)).replace('/home/user/.mikka',str(self.root/'home'))
+        rendered=re.sub(r'("\$\(stat -c %u [^)]+\)") = 0',r'\1 = '+str(os.getuid()),rendered)
+        self.script=self.root/'bootstrap.sh';self.script.write_text(rendered)
         self.env={**os.environ,'PATH':str(self.bin)+':'+os.environ['PATH'],'STAGE_FIXTURE_REPO':str(self.repo),'STAGE_FAIL_FETCH':str(self.root/'fail-fetch'),'STAGE_FAIL_INSTALL':str(self.root/'fail-install'),'STAGE_FOREIGN_OWNER':str(self.root/'foreign-owner'),'STAGE_FOREIGN_PATH':str(self.destination/'worker-ready.sha')}
     def executable(self,path,text):path.write_text(text);path.chmod(0o755)
     def tearDown(self):self.temp.cleanup()
