@@ -1,6 +1,7 @@
 'use server'
 
 import type { IssuePullRequest } from '@/lib/issue-metadata'
+import { taskNotDeleted } from '@/lib/issue-visibility-policy'
 import type { ConversationTarget, DirectoryInput } from '@/lib/conversation-directory-input'
 import type { ConversationOrganizationChange } from '@/lib/conversation-organization'
 import { runAwaitingApproval, runHistoryWindow } from '@/lib/task-state-query'
@@ -186,7 +187,7 @@ async function readThreads(known?: string, previous?: ListPosition[]) {
         join issues i on i.id=p."issueId" and i."workspaceId"=${agentRuns.workspaceId} and i."ownershipState"='bound'
         where p."runId"=${agentRuns.id} and p."userId"=${agentRuns.userId} and p."issueId"=${agentRuns.issueId}
           and p.status='published' and p."pullRequest"->>'state' in ('open','draft','merged','closed')
-          and coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' is null
+          and ${taskNotDeleted(sql`i.content`)}
           and mikka_resource_acl_allowed('account',${session.user.id},i."workspaceId",'task',i.id,'canReadContent'))`.as('pullState'),
       harness: sql<string>`coalesce(${agentRuns.agentDefinition}->>'harness', ${agents.harness})`.as('harness'),
       outcome: agentRuns.outcome, failureDetails: runFailureBrief.as('failureDetails'),

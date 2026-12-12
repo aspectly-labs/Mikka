@@ -97,7 +97,10 @@ export function readIssueMetadata(content: JSONContent): IssueMetadata {
   const { mikka, orvilo } = content.attrs ?? {}
   const metadata = orvilo && mikka ? { ...orvilo, ...mikka, deletedAt: mikka.deletedAt ?? orvilo.deletedAt } : mikka ?? orvilo
   const parsed = metadataSchema.safeParse(canonicalMetadata(metadata))
-  return parsed.success ? parsed.data : metadataSchema.parse({})
+  if (parsed.success) return parsed.data
+  // A stale label or assignment must not hide a valid restore deadline.
+  const deletedAt = metadataSchema.shape.deletedAt.safeParse(metadata?.deletedAt)
+  return metadataSchema.parse({ deletedAt: deletedAt.data })
 }
 
 export function withIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {

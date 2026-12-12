@@ -10,6 +10,11 @@ test('numbering a legacy task preserves deletion and assignment through restore'
   const document = { type: 'doc', attrs: { mikka: { number: 8 }, orvilo: { deletedAt, assignee: human } } }
   const deleted = readIssueMetadata(document)
   assert.equal(deleted.deletedAt, deletedAt)
+  const mixed = readIssueMetadata({ type: 'doc', attrs: { ...document.attrs, mikka: { number: 8, deletedAt: null, assignee: null } } })
+  assert.equal(mixed.deletedAt, deletedAt)
+  assert.equal(mixed.assignee, null)
+  const stale = { type: 'doc', attrs: { ...document.attrs, mikka: { number: 8, labels: ['retired'] } } }
+  assert.equal(readIssueMetadata(stale).deletedAt, deletedAt)
   const restored = withIssueMetadata(document, { ...deleted, deletedAt: null })
   assert.equal(restored.attrs?.orvilo, undefined)
   assert.equal(readIssueMetadata(restored).deletedAt, null)

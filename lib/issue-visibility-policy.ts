@@ -1,12 +1,13 @@
 import { and, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import { issues } from './db/schema'
 import { resourceAccessPredicate } from './resource-access/predicate'
+import { taskDeletedAt } from './task-deletion'
 
 export interface IssueVisibilityLinks { allowedIds: string[]; workspaceIds?: readonly string[] }
 
 /** Numbering can leave both keys present. Restore rewrites the document with only the modern key. */
 export function taskNotDeleted(content: SQLWrapper = issues.content) {
-  return sql`coalesce(${content} #>> '{attrs,mikka,deletedAt}', ${content} #>> '{attrs,orvilo,deletedAt}') IS NULL`
+  return sql`${taskDeletedAt(content)} IS NULL`
 }
 
 /** Tenant authority is mandatory, including for the task's creator. Legacy

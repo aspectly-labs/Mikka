@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import { withFactoryBackgroundWorkspace } from '../background-workspace'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
@@ -50,7 +51,7 @@ async function scope(tx: PoolClient, task: FactoryTask, runId: string, unclaimed
       AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL AND r."questionContinuation"->>'requireSessionResume'='true'
       AND r."questionContinuation"->>'questionId'=q.id::text AND r."questionContinuation"->>'originSessionId'=q."originSessionId"
       AND m."sandboxId"=r."questionContinuation"->>'requiredSandboxId' AND m.state IN ('paused','running','starting','error')
-      AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
+      AND i.status NOT IN ('done','canceled','duplicate') AND ${deletedAtSql.i} IS NULL
       AND (($6::boolean AND r.status='queued' AND r."startedAt" IS NULL AND r."sessionId" IS NULL
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=clock_timestamp()))
         OR (NOT $6::boolean AND r.status IN ('queued','preparing','running','waiting_input')))

@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import { anonymousStartupHint, firstAnonymousTask } from '../computer/anonymous-startup-hint'
 import { runChanged } from '../live/panels'
 import { connectForCommitEffects } from '../db/commit-effects'
@@ -572,7 +573,7 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
       WHERE r.id=$1 AND r."userId"=$2 AND r.status IN ('succeeded','failed','stopped','cancelled')
         AND r."stopRequestedAt" IS NULL AND r.report->'safePoint'->>'session'='exited'
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
-        AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
+        AND i.status NOT IN ('done','canceled','duplicate') AND ${deletedAtSql.i} IS NULL
         AND EXISTS (SELECT 1 FROM agent_runs n JOIN computer_run_bindings b ON b."runId"=n.id
           WHERE n.id=$4 AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued'
             AND n."stopRequestedAt" IS NULL AND (n."leaseExpiresAt" IS NULL OR n."leaseExpiresAt"<=now())
@@ -664,7 +665,7 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
           AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp()
           AND i."ownershipState"='bound' AND i."workspaceId"=s."workspaceId"
           AND i.status NOT IN ('done','canceled','duplicate')
-          AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL`,
+          AND ${deletedAtSql.i} IS NULL`,
       [runId, actor.userId, actor.workspaceId, machine.sandboxId, machine.epoch, machine.operationId])).rows[0]?.until
       if (held) return { ...machine, reviewHeldUntil: held.getTime() }
     }
@@ -846,7 +847,7 @@ export async function endClosedTaskMachines(pool: Pool, end: (actor: Actor, runI
   const { rows } = await pool.query(`SELECT m."runId",m."ownerId",m."workspaceId" FROM thread_machines m
     LEFT JOIN issues i ON i.id=m."issueId"
     WHERE m.state='paused' AND m."issueId" IS NOT NULL
-      AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate') OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)
+      AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate') OR ${deletedAtSql.i} IS NOT NULL)
     LIMIT 50`)
   let ended = 0
   for (const row of rows) {
@@ -1799,7 +1800,7 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
         await client.query('COMMIT')
         return { runId, state: locked.state }
       }
-      if (expectedFence?.requireClosedTask && (!machine.issueId || (issue && !['done', 'canceled', 'duplicate'].includes(issue.status) && !issue.content?.attrs?.mikka?.deletedAt))) {
+      if (expectedFence?.requireClosedTask && (!machine.issueId || (issue && !['done', 'canceled', 'duplicate'].includes(issue.status) && !(issue.content?.attrs?.mikka?.deletedAt ?? issue.content?.attrs?.orvilo?.deletedAt)))) {
         await client.query('COMMIT')
         return { runId, state: locked.state }
       }
@@ -1884,4 +1885,3 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
   }
   return { runId, state: action === 'pause' ? 'paused' : machine.state }
 }
-
