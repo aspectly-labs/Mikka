@@ -1,6 +1,7 @@
 import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { pool } from '../lib/db'
+import { readIssueMetadata, withIssueMetadata } from '../lib/issue-metadata'
 import type { PullMergeResult } from '../lib/pull-directory'
 import { seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
@@ -86,17 +87,43 @@ test('cancellation cannot report success during or after a committed GitHub merg
   assert.equal((await listThreadPulls(pool, userId, [runId]))[0]!.mergeIntentState, 'merged')
 })
 
-test('a deleted task blocks recovery and cannot be rearmed through a saved publication', async () => {
+test('a deleted task blocks recovery and cannot be rearmed through a saved publication', async t => {
   const { userId, workspaceId, issueId, runId } = await runWithPull()
+  const previous = submit
+  t.after(() => { submit = previous })
+  let submissions = 0
+  submit = async () => {
+    submissions++
+    return { kind: 'merged', mergeCommitSha: 'b'.repeat(40) }
+  }
   const arm = () => setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId,
     { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: true })
   assert.equal(await arm(), 'armed')
-  for (const key of ['mikka', 'orvilo']) {
-    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId,
-      JSON.stringify({ type: 'doc', attrs: { [key]: { deletedAt: new Date().toISOString() } } })])
+  const deletedAt = new Date().toISOString()
+  for (const attrs of [{ mikka: { deletedAt } }, { orvilo: { deletedAt } },
+    { mikka: { deletedAt: null }, orvilo: { deletedAt } }]) {
+    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId, { type: 'doc', attrs }])
     assert.deepEqual(await drainThreadPullMergeIntents(pool, userId, [runId]), [])
     assert.equal(await arm(), null)
   }
+  assert.equal(submissions, 0)
+  const { rows: [task] } = await pool.query('SELECT content FROM issues WHERE id=$1', [issueId])
+  const restored = withIssueMetadata(task.content, { ...readIssueMetadata(task.content), deletedAt: null })
+  await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId, restored])
+  assert.equal(await arm(), 'armed')
+  const [result] = await drainThreadPullMergeIntents(pool, userId, [runId])
+  assert.equal(result?.outcome, 'merged')
+  assert.equal(submissions, 1)
+})
+
+test('a recovery wake for another workspace of the same owner cannot submit the intent', async () => {
+  const { userId, workspaceId, issueId, runId } = await runWithPull()
+  const other = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
+  const input = { repo: 'example/one', number: 42, headSha: 'a'.repeat(40), enabled: true } as const
+  assert.equal(await setThreadPullMergeIntent(pool, userId, workspaceId, issueId, runId, input), 'armed')
+  assert.deepEqual(await drainThreadPullMergeIntents(pool, userId, [runId], undefined, other.id), [])
+  assert.equal(await setThreadPullMergeIntent(pool, userId, other.id, issueId, runId, { ...input, enabled: false }), null)
+  assert.equal((await listThreadPulls(pool, userId, [runId]))[0]!.mergeIntentState, 'armed')
 })
 
 test('an intent cannot be planted on a pull the thread never published', async () => {
