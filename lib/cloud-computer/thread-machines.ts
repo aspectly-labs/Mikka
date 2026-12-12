@@ -81,9 +81,17 @@ export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: stri
   return recorded
 }
 export async function recordCancelledSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, operationId: string) {
-  const recorded = Boolean((await pool.query(`WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 FOR KEY SHARE)
-    UPDATE thread_machines m SET "sandboxId"=$2,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
-    FROM parent WHERE m."runId"=parent.id AND m.state='ended' AND m."operationId"=$3 AND m."sandboxId" IS NULL RETURNING m."runId"`, [runId, sandboxId, operationId])).rowCount)
+  // Discovery can recover a lost create and transfer the VM before create
+  // returns. The old operation ID survives transfer, but its cleanup right does not.
+  const statement = new PgDialect().sqlToQuery(sql`WITH parent AS MATERIALIZED (
+      SELECT id,"userId","workspaceId" FROM ${agentRuns} WHERE id=${runId} FOR KEY SHARE)
+    UPDATE thread_machines m SET "sandboxId"=${sandboxId},"workerLeaseUntil"=NULL,"lifecycleAt"=now()
+    FROM parent WHERE m."runId"=parent.id AND m."ownerId"=parent."userId" AND m."workspaceId"=parent."workspaceId"
+      AND m.state='ended' AND m."operationId"=${operationId} AND m."sandboxId" IS NULL
+      AND m.lifecycle->>'phase' IS DISTINCT FROM 'transferred' AND m.lifecycle->>'transferredAt' IS NULL
+      AND NOT EXISTS (SELECT 1 FROM thread_machines custodian WHERE custodian."sandboxId"=${sandboxId})
+    RETURNING m."runId"`)
+  const recorded = Boolean((await pool.query(statement.sql, statement.params)).rowCount)
   if (recorded) taskActivityChanged(pool, runId)
   return recorded
 }

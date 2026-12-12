@@ -809,7 +809,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       ...workflow, start: async () => ({ runId: 'synthetic-thread-lifecycle' }),
     } })
     t.after(() => scheduler.restore())
-    const { canReuseStandaloneMachine, acknowledgeQueuedThreadStop } = await import('../lib/cloud-computer/thread-machines')
+    const { canReuseStandaloneMachine, acknowledgeQueuedThreadStop, recordCancelledSandbox } = await import('../lib/cloud-computer/thread-machines')
     const { stopOwnedRun } = await import('../lib/run-control')
     const { failUnclaimedCloudStart, reclaimLostRuns } = await import('../lib/run-leases')
     const { persistRunCompletion } = await import('../lib/run-publications')
@@ -1046,6 +1046,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       const recovered = await machine(next.id)
       assert.equal(recovered.state, 'running')
       assert.equal(recovered.deviceId, original.deviceId)
+      // A delayed create response still carries the original operation ID.
+      // It cannot acquire permission to kill the VM now running the successor.
+      const { rows: [prior] } = await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+      assert.ok(prior.operationId && recovered.sandboxId)
+      assert.equal(await recordCancelledSandbox(pool, initial.id, recovered.sandboxId, prior.operationId), false)
+      assert.equal((await machine(initial.id)).sandboxId, null)
       const { startThreadMachine } = await import('../lib/run-leases')
       const epoch = async () => (await pool.query('SELECT epoch FROM thread_machines WHERE "runId"=$1', [next.id])).rows[0].epoch
       const registered = await epoch()
