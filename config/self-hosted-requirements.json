@@ -1464,7 +1464,7 @@
       "MIKKA_CLOUD_WORKER_URL"
     ],
     "behavior": "Only a sponsored task with an authorized grant starts its Cloudflare machine. The handoff requires a configured HTTPS worker artifact origin and ordinary self-hosted tasks do not provision this service.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/task-machine.test.mjs"
   },
   "lib/cloud-computer/sponsored-task.ts": {
     "mode": "optional-cloud",
@@ -2036,13 +2036,13 @@
       "MIKKA_TASK_MACHINE_BRIDGE_TOKEN"
     ],
     "behavior": "The trusted host authenticates each fixed internal task operation, including human review. Community installations without the optional bridge cannot allocate a sponsored task.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/task-machine.test.mjs"
   },
   "lib/eve/cloudflare-task-connection.ts": {
     "mode": "optional-cloud",
     "environment": [],
     "behavior": "The Cloudflare sandbox adapter requires an injected workspace binding and a scoped grant. Ordinary Compose installations do not supply the private binding.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/process-socket.test.mjs"
   },
   "lib/eve/host-authorization.mjs": {
     "mode": "built-in",
