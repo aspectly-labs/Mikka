@@ -49,20 +49,17 @@ function conversationQuery(groups = false, references?: string) {
     SELECT ${resolvedSettingSql('archiveIdleAfterDays', owner, workspace)} AS days,
       ${resolvedSettingSql('keepPinnedThreadsActive', owner, workspace)} AS "keepPins"
   ), ${runChainSql(scope,depth)}, bindings AS (
-    -- Match readOwnedThread across partially migrated attempts, including
-    -- histories where only a continuation carries the persisted identity.
-    SELECT a.root,min(r.thread_id::text)::uuid AS thread_id
-    FROM assigned a JOIN agent_runs r ON r.id=a.id
-    GROUP BY a.root HAVING count(DISTINCT r.thread_id)<=1 AND NOT bool_or(a."depthExceeded")
+    SELECT root,thread_id FROM assigned
+    GROUP BY root,thread_id HAVING NOT bool_or("depthExceeded")
   ), ambiguous_links AS (
-    SELECT link.id FROM assigned a JOIN agent_runs r ON r.id=a.id
-    CROSS JOIN LATERAL (VALUES (r.id),(r.thread_id)) link(id)
+    SELECT link.id FROM assigned a
+    CROSS JOIN LATERAL (VALUES (a.id),(a.thread_id)) link(id)
     WHERE link.id IS NOT NULL GROUP BY link.id HAVING count(DISTINCT a.root)>1
   ), latest AS (
     SELECT DISTINCT ON (a.root) a.root,r.id,
       max(greatest(r."lastReplyAt",r."updatedAt",r."createdAt")) OVER (PARTITION BY a.root) AS touched
     FROM assigned a JOIN agent_runs r ON r.id=a.id WHERE NOT a."depthExceeded"
-    ORDER BY a.root,r."createdAt" DESC,r.id DESC
+    ORDER BY a.root,(a.id=a.root),r."createdAt" DESC,r.id DESC
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text

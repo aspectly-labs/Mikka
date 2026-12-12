@@ -210,6 +210,73 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   await pool.query('DELETE FROM issues WHERE id = $1', [foreignIssue])
 })
 
+test('a persisted standalone Thread opens, targets the current turn and stops after 65 continuations', { skip: !dbUrl, timeout: 120_000 }, async t => {
+  const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
+  const { getIssueThread, stopThread } = await import('../app/actions/agents')
+  const { conversationDirectory, directoryThreadReferences } = await import('../lib/conversation-directory')
+  const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+  const { threadReplyTarget } = await import('../lib/thread-submission')
+  const pool = new Pool({ connectionString: dbUrl, max: 4 })
+  const ownerId = await seedUser(pool, 'long-thread')
+  const { id: workspaceId } = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
+  const agentId = await seedAgent(pool, ownerId)
+  t.after(async () => {
+    await pool.query('DELETE FROM agent_runs WHERE "userId"=$1', [ownerId])
+    await pool.query('DELETE FROM threads WHERE workspace_id=$1', [workspaceId])
+    await pool.query('DELETE FROM agents WHERE "userId"=$1', [ownerId])
+    await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [workspaceId])
+    await pool.query('DELETE FROM mikka_workspaces WHERE id=$1', [workspaceId])
+    await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
+    await pool.end()
+  })
+  const { id: threadId } = await createThread(drizzle(pool), { ownerId, workspaceId })
+  const actor = { ownerId, workspaceId, threadId }
+  const turns = Array.from({ length: 66 }, () => randomUUID())
+  const root = turns[0], latest = turns.at(-1)!
+  const started = Date.now() - turns.length * 1000
+  for (const [index, id] of turns.entries()) {
+    await pool.query(`INSERT INTO agent_runs
+      (id,"userId","workspaceId","agentId",thread_id,"continuesRunId",status,prompt,"createdAt")
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'Long thread',$8)`,
+    [id, ownerId, workspaceId, agentId, threadId, turns[index - 1] ?? null,
+      id === latest ? 'running' : 'succeeded', new Date(started + index * 1000)])
+  }
+  const read = () => readOwnedThread(pool, actor)
+  const directory = async () => (await conversationDirectory(pool, ownerId, workspaceId, { archived: 'any' })).items
+  const chain = await read()
+  assert.ok(chain)
+  assert.equal(chain.rootRunId, root)
+  assert.deepEqual(chain.attempts.map(turn => turn.runId), turns)
+  assert.equal(await threadReplyTarget(pool, ownerId, chain, randomUUID()), latest)
+  assert.equal(await readOwnedThread(pool, { ...actor, workspaceId: randomUUID() }), null)
+  assert.equal(await readOwnedThread(pool, { ...actor, ownerId: randomUUID() }), null)
+  assert.deepEqual((await directory()).map(item => [item.id, item.threadId]), [[root, threadId]])
+  const references = [threadId, root, turns[32], latest]
+  const resolved = await directoryThreadReferences(pool, ownerId, workspaceId, references)
+  for (const reference of references) assert.equal(resolved.get(reference)?.runId, latest)
+  const detail = await withActivitySession(ownerId, () => getIssueThread(null, threadId, { kind: 'history' }), workspaceId)
+  assert.equal(detail.thread.threadId, threadId)
+  assert.equal(detail.thread.latestRunId, latest)
+  assert.deepEqual(detail.thread.attempts.map(turn => turn.runId), turns)
+  const stop = (expectedLatestRunId: string) => withActivitySession(ownerId,
+    () => stopThread({ threadId, expectedLatestRunId }), workspaceId)
+  await assert.rejects(stop(root), { code: 'threadReplaced' })
+  assert.deepEqual(await stop(latest), { stoppedRunIds: [latest] })
+  assert.ok((await read())?.attempts.at(-1)?.stopRequestedAt)
+
+  // Preserve the unique root while adding a cycle through a second parent.
+  await pool.query('UPDATE agent_runs SET "questionContinuation"=$1 WHERE id=$2', [{ originRunId: latest }, turns[32]])
+  assert.equal(await read(), null)
+  assert.deepEqual(await directory(), [])
+  await pool.query('UPDATE agent_runs SET "questionContinuation"=NULL,thread_id=NULL WHERE id=$1', [turns[32]])
+  assert.deepEqual((await read())?.attempts.map(turn => turn.runId), turns)
+  const other = await createThread(drizzle(pool), { ownerId, workspaceId })
+  await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [other.id, turns[32]])
+  assert.equal(await read(), null)
+  assert.equal(await readOwnedThread(pool, { ...actor, threadId: other.id }), null)
+  assert.deepEqual(await directory(), [])
+})
+
 test('backfillRunThreads maps historical Run Chains to deterministic thread_id idempotently', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   const ownerId = await seedUser(pool, 'thread-backfill-owner')
