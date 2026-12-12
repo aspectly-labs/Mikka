@@ -358,7 +358,8 @@ export async function citationNames(reader: IssueReader, texts: readonly string[
   const [tasks, runs] = await Promise.all([
     issueIds.length ? (async () => db.selectDistinct({ id: issues.id, title: issues.title }).from(issues)
       .leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
-      .where(and(inArray(issues.id, issueIds), (await issueVisibility(reader, false, undefined, db, { onlyIssueIds: issueIds, teams })).predicate)))() : [],
+      .where(and(inArray(issues.id, issueIds), (await issueVisibility(reader, false, undefined, db, { onlyIssueIds: issueIds, teams })).predicate,
+        sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`)))() : [],
     // Loaded here: unit tests stub agent-runs with the names the store's other callers use.
     runIds.length ? import('@/lib/agent-runs').then(runs => runs.visibleRunNames(reader, [...new Set(runIds)], teams)) : [],
   ])
