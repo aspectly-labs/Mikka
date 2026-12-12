@@ -1558,7 +1558,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (isCloudEdition() && !machine.sandboxId) await e2bCreateAccount(actor.userId, machine.operationId, undefined, client)
     // Persist the official template and operation ID before provider requests.
     const reservation = await client.query<{ epoch: number }>(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
-      lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',CASE WHEN lifecycle->>'phase'='start_failed' THEN COALESCE(${jsonbSafeIntSql('lifecycle','failures')},0) ELSE 0 END),
+      lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0,'startFailures',CASE WHEN lifecycle->>'phase'='start_failed' THEN COALESCE(${jsonbSafeIntSql('lifecycle','startFailures')},0) ELSE 0 END),
       state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1 RETURNING epoch`, [runId, leaseId, Boolean(retainedSandboxId)])
     armDueTimerAfterCommit(client, 'run-recovery')
     await client.query('COMMIT')
@@ -2096,12 +2096,12 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (refreshRuntime) await pool.query(`UPDATE thread_machines SET state='error',"workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,[runId,actor.userId,leaseId]).catch(()=>undefined)
     else if (exactQuestionMachine) await pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "workerLeaseId"=$2',[runId,leaseId]).catch(()=>undefined)
     else if (retainedSandboxId || (typeof startMode === 'object' && reservedStartLease)) {
-      const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','failures')},0)+1,16)`
+      const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
       const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
       await pool.query(`UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs r WHERE r.id=m."runId" AND r.status='queued'
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
         "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
-        lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','failures',${startFailures}),
+        lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','startFailures',${startFailures}),
         "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
         WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND state<>'ended'`,
         [runId,actor.userId,actor.workspaceId,retainedSandboxId ?? (typeof startMode === 'object' && startMode.sandboxId),leaseId]).catch(()=>undefined)

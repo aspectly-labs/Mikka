@@ -1022,11 +1022,11 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(next.agentDefinition?.projectExecution, claimed.agentDefinition?.projectExecution)
     machines.beforeNextConnect(async () => { throw new Error('synthetic original machine connection failure') })
     await assert.rejects(machines.start(actor, next.id), /Retained task machine unavailable/)
-    const backoff = await pool.query(`SELECT "lifecycleAt">now()+interval '3 seconds' AS deferred,lifecycle->>'failures' AS failures
+    const backoff = await pool.query(`SELECT "lifecycleAt">now()+interval '3 seconds' AS deferred,lifecycle->>'startFailures' AS failures
       FROM thread_machines WHERE "runId"=$1`, [next.id])
     assert.deepEqual(backoff.rows, [{ deferred: true, failures: '1' }])
     const resumed = await machines.start(actor, next.id)
-    assert.equal((await pool.query(`SELECT lifecycle->>'failures' AS failures FROM thread_machines WHERE "runId"=$1`, [next.id])).rows[0].failures, '0')
+    assert.equal((await pool.query(`SELECT lifecycle->>'startFailures' AS failures FROM thread_machines WHERE "runId"=$1`, [next.id])).rows[0].failures, null)
     assert.equal(resumed.deviceId, worker.deviceId)
     assert.notEqual(resumed.token, worker.token)
     assert.notEqual(resumed.token, unclaimedWorker.token)
