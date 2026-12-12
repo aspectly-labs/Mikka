@@ -9,6 +9,10 @@ import type { FactoryQueueContext } from '@/lib/factory/dispatch'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from '../execution-identity'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns, agents, deviceRepos, issues } from '../db/schema'
+import { checkoutSourceForIssue, runCheckoutColumns } from '../project-resources/run-checkout'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { z } from 'zod'
 import { runPromptParts } from '@/lib/run-prompt'
@@ -98,15 +102,15 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
   // production caller so none can rely on it silently.
   const entry = resolveRunOrigin({ explicit: input.origin ? { origin: input.origin, originRef: input.originRef } : null, defaultOrigin: 'web' })
   if (!projectExecution) {
-    const { rows: [target] } = await (existing ?? pool).query(`SELECT repo."repoPath",repo."remoteUrl",a.harness,
-        repo."baseBranch", source."baseBranch" AS "sourceBranch", source."agentDefinition"->'projectExecution' AS "sourceExecution"
-      FROM device_repos repo JOIN agents a ON a.id=$2 AND a."userId"=$3
-      JOIN issues i ON i.id=$4 AND i."workspaceId"=$5 AND i."ownershipState"='bound'
-      LEFT JOIN agent_runs source ON source.id=$6 AND source."userId"=$3 AND source."issueId"=i.id AND source."workspaceId"=i."workspaceId"
-      WHERE repo.id=$1 AND repo."userId"=$3`, [input.deviceRepoId, input.agentId, actor.userId, input.issueId, actor.workspaceId, input.frozenSourceRunId ?? input.threadRunId ?? null])
+    const sourceRunId = input.frozenSourceRunId ?? input.threadRunId
+    const [target] = await drizzle(existing ?? pool).select({ ...runCheckoutColumns, remoteUrl: deviceRepos.remoteUrl, harness: agents.harness })
+      .from(deviceRepos)
+      .innerJoin(agents, and(eq(agents.id, input.agentId), eq(agents.userId, actor.userId)))
+      .innerJoin(issues, and(eq(issues.id, input.issueId), eq(issues.workspaceId, actor.workspaceId), eq(issues.ownershipState, 'bound')))
+      .leftJoin(agentRuns, checkoutSourceForIssue(actor.userId, sourceRunId))
+      .where(and(eq(deviceRepos.id, input.deviceRepoId), eq(deviceRepos.userId, actor.userId)))
     if (!target) throw new ComputerError(409, 'Bot computer task is unavailable')
     const { withProjectExecution } = await import('@/lib/project-resources/store')
-    const sourceRunId = input.frozenSourceRunId ?? input.threadRunId
     let environmentId: string | null | undefined
     let preserveChosen: boolean | undefined
     let frozenCheckout = false
@@ -186,7 +190,13 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     const frozen = freezeWorkerDefinition({ harness:target.harness,instructions,prompt,parent:input.execution?.snapshot ?? null,executionId:input.execution?.id ?? null,subscription,apiKey,credits,model,modelDispatch:input.modelDispatch,agentProfile:input.agentProfile,policyCeiling:input.policyCeiling,allowLocalRecovery,mailboxEnabled:personalMailboxEnabled(),mailboxScope:{botId:runBotId,workspaceId:actor.workspaceId},readOnly:input.readOnly })
     if (input.followUpControl) frozen.followUpControl = input.followUpControl
     const sourceId = input.frozenSourceRunId ?? input.threadRunId
-    const prior = sourceId ? (await client.query('select "agentDefinition","baseBranch",thread_id AS "threadId" from agent_runs where id=$1 and "userId"=$2 and "workspaceId"=$3 and "issueId"=$4 FOR SHARE', [sourceId, actor.userId, actor.workspaceId, input.issueId])).rows[0] : undefined
+    const tx = drizzle(client)
+    const [prior] = sourceId ? await tx.select({
+      agentDefinition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch, threadId: agentRuns.threadId,
+    }).from(agentRuns).where(and(
+      eq(agentRuns.id, sourceId), eq(agentRuns.userId, actor.userId),
+      eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId),
+    )).for('share') : []
     if (sourceId && !prior) throw new ComputerError(409, 'Original task execution is unavailable')
     const { resolveContinuationEnvironment } = await import('@/lib/project-resources/continuation-environment')
     const retainSource = prior ? resolveContinuationEnvironment({
@@ -195,11 +205,11 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
       sourceEnvironmentChosen: Boolean(prior.agentDefinition?.projectExecution?.environment?.chosen),
       refreshTaskEnvironment: input.refreshTaskEnvironment === true,
     }).retainSourceSnapshot : false
-    if (retainSource) {
+    if (retainSource && prior) {
       const { assertRunProjectExecution } = await import('@/lib/project-resources/run-lease')
       assertRunProjectExecution(prior, prior.agentDefinition?.projectExecution, projectExecution)
     }
-    const effectiveExecution: ProjectExecutionSnapshot | undefined = retainSource ? prior.agentDefinition?.projectExecution : projectExecution
+    const effectiveExecution = retainSource && prior ? prior.agentDefinition?.projectExecution : projectExecution
     if (effectiveExecution) {
       assertFrozenProjectExecution(effectiveExecution, projectExecution)
       frozen.projectExecution = structuredClone(effectiveExecution)
@@ -208,7 +218,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
       ? prior.agentDefinition.preferredMachineSize
       : undefined
     if (threadPreferredSize) frozen.preferredMachineSize = threadPreferredSize
-    const effectiveBaseBranch = effectiveExecution ? effectiveExecution.baseBranch : retainSource ? prior.baseBranch : projectExecution.baseBranch
+    const effectiveBaseBranch = effectiveExecution ? effectiveExecution.baseBranch : retainSource && prior ? prior.baseBranch : projectExecution.baseBranch
     const earlierPlacement = prior?.agentDefinition?.taskMachine
     const planLimit = await taskMachinePlanLimit(actor.workspaceId)
     if (planLimit === null) throw new ComputerError(409, 'Task machine size is unavailable on this workspace plan.')
@@ -258,17 +268,20 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     const github = input.readOnly ? false : (await client.query('SELECT 1 FROM device_repos WHERE id=$1 AND "userId"=$2 AND "repoPath" LIKE \'v2/github.com/%\'', [input.deviceRepoId, actor.userId])).rowCount === 1
     const push = !github ? null : await (await import('./cloud-push')).admitCloudPush(client, { userId: actor.userId, issueId: input.issueId, agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, baseBranch: effectiveBaseBranch, workspaceId: actor.workspaceId, now: new Date() })
     const agentDefinition = push ? { ...frozen, repositoryAdmission: push.admission } : frozen
-    const { db, withDatabaseClient } = await import('@/lib/db')
-    const threadId = await withDatabaseClient(client, () => admitWorkThread(db, {
+    const threadId = await admitWorkThread(tx, {
       workspaceId: actor.workspaceId, ownerId: actor.userId, issueId: input.issueId, botId: runBotId,
       environmentId: effectiveExecution?.environment?.id ?? null, source: input.spawnThread ? undefined : factoryContext?.repositoryThread ?? prior,
-    }))
+    })
     const traceContext = captureTraceContext({ runId, threadId: threadId ?? undefined, taskId: input.issueId, posthogDistinctId: actor.userId, ...(push?.publication.identifier ? { taskNumber: push.publication.identifier } : {}) })
     if (traceContext) agentDefinition.traceContext = traceContext
     // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
     scheduleThreadTitle(client, runId, actor.userId, 'created')
-    await client.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","dispatchFingerprint","promptTaskStart","promptTaskLength","workspaceId",origin,"originRef",thread_id)
-      VALUES ($1,$2,$3,$4,$5,$6,'queued','implement',$7,$8,$9,$10,$11,0,$12,$13,$14,$15,$16)`, [runId, actor.userId, input.issueId, input.agentId, target.deviceId, input.deviceRepoId, effectiveBaseBranch, prompt, runBotId,JSON.stringify(agentDefinition), digest ? selectionFingerprint : null, promptTaskLength, actor.workspaceId, entry.origin, entry.originRef ? JSON.stringify(entry.originRef) : null, threadId])
+    await tx.insert(agentRuns).values({
+      id: runId, userId: actor.userId, workspaceId: actor.workspaceId, threadId, issueId: input.issueId,
+      agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, botId: runBotId,
+      status: 'queued', kind: 'implement', baseBranch: effectiveBaseBranch, prompt, promptTaskStart: 0, promptTaskLength,
+      agentDefinition, dispatchFingerprint: digest ? selectionFingerprint : null, origin: entry.origin, originRef: entry.originRef ?? null,
+    })
     // Recovery/continuation callers link this row after queueing. Their source
     // arguments, not the not-yet-linked row, identify the existing thread.
     if (!sourceId && !factoryContext?.repositoryThread) await initializeWorkVisibility(client, actor, { kind: 'thread', id: runId, visibility: settings.visibility })
