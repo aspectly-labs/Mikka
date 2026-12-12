@@ -346,8 +346,8 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     if (threadMachineLifecycleDecision(row, null, now).reason === 'human_review_resume')
       return await finish({ phase: 'review_resume_requested', reason: 'human_review_resume', failures: 0 }, at(row.reviewExpiresAt!))
     if (row.status === 'queued' && row.stopRequestedAt && await deps.acknowledgeStop(pool, actor, runId)) {
-      // True is returned only after provider kill acknowledgement and the
-      // atomic retired write. Pending creation/failed kills retain their due row.
+      // The host ended this attempt. A retained Thread machine is due for
+      // parking under its new terminal state.
       return false
     }
     let provider: ThreadProviderInfo | null = null
