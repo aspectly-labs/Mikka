@@ -1,5 +1,5 @@
 """Local-only filesystem/process regression for private runtime refresh."""
-import contextlib, fcntl, importlib.util, io, json, os, pathlib, socket, subprocess, tempfile, threading, unittest
+import contextlib, fcntl, importlib.util, io, json, os, pathlib, re, socket, subprocess, tempfile, threading, unittest
 spec=importlib.util.spec_from_file_location('refresh',pathlib.Path(__file__).with_name('refresh-cloud-worker.py'))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class RefreshTest(unittest.TestCase):
