@@ -341,7 +341,7 @@ export class HttpServerLink implements ServerLink {
           [SKILL_ARTIFACT_HEADER]: '1',
           [TEAM_SKILL_HEADER]: '1',
           [REPO_ORIGIN_HEADER]: '1',
-          ...(options.claimOf ? { [STANDALONE_THREAD_HEADER]: '1' } : {}),
+          [STANDALONE_THREAD_HEADER]: '1',
           [PROJECT_ENVIRONMENT_HEADER]: '1',
           [CODEX_GOAL_HEADER]: '1',
           [CODEX_GOAL_RESUME_HEADER]: '1',
