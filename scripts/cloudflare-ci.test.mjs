@@ -181,7 +181,8 @@ test('the unified service producer retains the existing image qualification gate
   for (const gate of ["run('node', ['--test', ...tests], 'TASK_TESTS')",
     "run('python3', ['cloudflare/task-sandbox/native-history.test.py'], 'TASK_HISTORY')",
     "run('bash', ['scripts/release/verify-task-image.sh', tag], 'TASK_VERIFY')",
-    "run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')"]) assert.ok(build.includes(gate), gate)
+    "run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')",
+    "run('node', ['--test', ...webTests], 'WEB_TESTS')"]) assert.ok(build.includes(gate), gate)
   const eve = build.slice(build.indexOf('const sourceDirectory = await mkdtemp'), build.indexOf("await artifact('worker', 'workers/eve-runtime.mjs')"))
   for (const gate of [
     'await stageContext(sourceDirectory, input.files)',
