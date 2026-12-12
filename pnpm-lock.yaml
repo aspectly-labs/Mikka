@@ -419,6 +419,12 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@mikka/cloudflare-api-ingress':
+        specifier: link:cloudflare/api/ingress
+        version: link:cloudflare/api/ingress
+      '@mikka/cloudflare-web':
+        specifier: link:cloudflare/web
+        version: link:cloudflare/web
       '@mikka/daemon':
         specifier: workspace:*
         version: link:packages/daemon

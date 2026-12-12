@@ -357,7 +357,7 @@ async function build(service, planFile, directory) {
       '--build-arg', 'MIKKA_BUILD_REVISION=' + revision, '--build-arg', 'MIKKA_UI_OVERLAY_SHA=' + context.overlayCommit,
       '--build-arg', 'MIKKA_DEPLOYMENT_ID=' + release, '--label', 'com.mikka.context=' + input.contextDigest,
       '-t', tag, '-f', 'cloudflare/api/Dockerfile', 'cloudflare/api'], 'API_IMAGE')
-    const { ingressConfig } = await import('../../cloudflare/api/ingress/config.mjs')
+    const { ingressConfig } = await import('@mikka/cloudflare-api-ingress/config')
     const configFile = join(directory, 'api-config.json')
     await writeFile(configFile, JSON.stringify(ingressConfig({ release, image: 'registry.cloudflare.com/' + '0'.repeat(32) + '/mikka-api@sha256:' + '0'.repeat(64), origin: 'https://mikka.invalid' })))
     await bundle(directory, configFile, 'workers/api-ingress.mjs', env)
@@ -368,7 +368,7 @@ async function build(service, planFile, directory) {
   } else if (service === 'web') {
     const webTests = (await readdir(join(root, 'cloudflare/web'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/web/' + file)
     run('node', ['--test', ...webTests], 'WEB_TESTS')
-    const { prepareRelease, gatewayConfig } = await import('../../cloudflare/web/prepare.mjs')
+    const { prepareRelease, gatewayConfig } = await import('@mikka/cloudflare-web/prepare')
     const prepared = await prepareRelease({ id: release, assets: join(root, 'apps/frontend/dist/web'), api: 'mikka-build-api', cloud: 'mikka-build-cloud', sourceSha: revision, overlaySha: context.overlayCommit }, directory)
     const configFile = join(directory, 'web-config.json')
     await writeFile(configFile, JSON.stringify(prepared))

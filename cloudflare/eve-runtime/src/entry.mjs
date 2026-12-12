@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
-import { liteLlmRequest } from '../../api/ingress/services.mjs'
+import { liteLlmRequest } from '@mikka/protocol/litellm-binding'
 import { productRequest } from '../runtime/product.mjs'
 import { hostConfiguration, onDemandHost, singletonContainerName } from '../runtime/config.mjs'
 import { consumeEveWake, eveServiceDelivery, eveWorkflowDelivery } from '../runtime/delivery.mjs'
