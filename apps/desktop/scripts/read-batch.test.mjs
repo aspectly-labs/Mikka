@@ -8,6 +8,7 @@ async function fixture(callback) {
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: window })
   const api = await browserModule(`
     export * from './apps/desktop/src/renderer/rpc.ts'
+    export { callRemoteAction } from './lib/client-runtime/rpc.ts'
     export { setClientLocale } from './apps/desktop/src/renderer/location.ts'
     export { getTransportState } from './apps/desktop/src/renderer/transport-state.ts'
     export { encode, decode } from './lib/desktop-rpc/wire.ts'
