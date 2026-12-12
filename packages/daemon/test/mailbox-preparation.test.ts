@@ -13,7 +13,7 @@ import { createRunMailbox } from '../src/run-mailbox'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { WorktreeManager } from '../src/worktrees'
-import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir } from './helpers'
+import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from './helpers'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -310,6 +310,66 @@ it.each(['cancel', 'revoke', 'shutdown'] as const)('aborts a late mailbox handof
   expect(f.close).toHaveBeenCalledOnce()
   expect(f.start).not.toHaveBeenCalled()
   expect(f.records.filter(record => record.kind === 'complete')).toHaveLength(mode === 'shutdown' ? 0 : 1)
+})
+
+it.each(['repository', 'mailbox'] as const)('certifies an unstarted standalone cancellation only after %s cleanup', async stage => {
+  const f = await fixture({ lateHandoff: true })
+  const { runId } = f.assignment
+  const releasing = deferred(), released = deferred()
+  const release = vi.fn(async () => { releasing.resolve(); await released.promise })
+  f.deps.acquireWorkspaceControl = async () => ({ setWorktree() {}, release })
+  f.deps.verifyRunPolicy = async () => {}
+  f.supervisor.start({ ...f.assignment, issueId: null, threadId: randomUUID(), acceptsPrelaunchCancellation: true })
+  const repository = await f.repositoryEntered.promise
+  f.handshakeRelease.resolve()
+  await f.handoffEntered.promise
+  if (stage === 'mailbox') {
+    f.repositoryRelease.resolve()
+    await waitFor(() => f.deps.journal.get(runId)?.worktree ?? false)
+  }
+  const stopping = f.supervisor.cancel(runId)
+  try {
+    await nextTurn()
+    expect(repository.aborted).toBe(true)
+    expect(f.records.some(item => item.kind === 'complete')).toBe(false)
+    expect(f.start).not.toHaveBeenCalled()
+    f.handoffRelease.resolve()
+    await releasing.promise
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledWith(false)
+    expect(f.records.some(item => item.kind === 'complete')).toBe(false)
+  } finally { released.resolve(); f.handoffRelease.resolve() }
+  await stopping
+  expect(f.start).not.toHaveBeenCalled()
+  expect(f.supervisor.get(runId).sessionId).toBeNull()
+  const completions = f.records.filter(item => item.kind === 'complete')
+  expect(completions).toHaveLength(1)
+  expect(completions[0]?.completion.stopReason).toBe('cancelled')
+  expect(completions[0]?.completion.report.safePoint).toEqual({
+    session: 'not_started', workspace: stage === 'repository' ? 'absent' : 'ready',
+    checkpoint: 'unavailable', observedAt: expect.any(String),
+  })
+})
+
+it.each(['legacy', 'lease loss', 'failed close', 'shutdown'] as const)('withholds standalone pre-launch evidence on %s', async mode => {
+  const f = await fixture({ lateHandoff: true })
+  if (mode === 'failed close') f.close.mockRejectedValueOnce(Error('Mailbox cleanup failed'))
+  f.supervisor.start({ ...f.assignment, issueId: null, threadId: randomUUID(),
+    acceptsPrelaunchCancellation: mode === 'legacy' ? undefined : true })
+  await f.repositoryEntered.promise
+  f.handshakeRelease.resolve()
+  await f.handoffEntered.promise
+  const stopping = mode === 'lease loss' ? loseDeviceSession(f.supervisor)
+    : mode === 'shutdown' ? f.supervisor.stop() : f.supervisor.cancel(f.assignment.runId)
+  f.repositoryRelease.resolve()
+  f.handoffRelease.resolve()
+  await stopping
+  await f.supervisor.idle()
+  expect(f.start).not.toHaveBeenCalled()
+  expect(f.close).toHaveBeenCalledOnce()
+  const completions = f.records.filter(item => item.kind === 'complete')
+  expect(completions).toHaveLength(mode === 'shutdown' ? 0 : 1)
+  expect(completions[0]?.completion.report.safePoint).toBeUndefined()
 })
 
 it('observes an early mailbox rejection and never starts the CLI after clone completes', async () => {
