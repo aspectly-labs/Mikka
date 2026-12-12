@@ -47,7 +47,7 @@ export const INTEROP_TOOLS = {
     inputSchema: readThreadInput,
   },
   list_artifacts: {
-    description: 'List readable artifacts. Use threadId for the whole thread or runId for one execution. Optionally filter by task.',
+    description: 'List files you can read. Use threadId for the whole thread or runId for one execution. Optionally filter by task.',
     inputSchema: z.strictObject({ threadId: id.optional(), runId: id.optional(), issueId: id.optional(), limit: z.number().int().min(1).max(100).optional() })
       .refine(input => !input.threadId || !input.runId)
       .meta({ not: { required: ['threadId', 'runId'] } }),

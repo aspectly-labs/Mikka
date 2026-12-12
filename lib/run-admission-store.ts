@@ -10,10 +10,13 @@ import { runChanged } from './live/panels'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { PoolClient } from 'pg'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { db, pool, withDatabaseClient } from './db'
 import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, devices, issues, runPublications } from './db/schema'
 import { ActionFailureError } from './action-error'
 import { issueForUser } from './issue-access'
+import { issueVisibility } from './issue-visibility'
+import { checkoutSourceForIssue, runCheckoutColumns } from './project-resources/run-checkout'
 import { localExecutionHarnesses } from './device-agents'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import { taskDestinationSchema } from './task-destination'
@@ -56,12 +59,13 @@ export async function acceptLocalRun(input: {
 }, existing?: PoolClient, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string; status?: typeof agentRuns.$inferSelect.status; replayed?: boolean }> {
   if (!projectExecution) {
     const sourceId = input.frozenSourceRunId ?? input.sourceRunId ?? input.profileSourceRunId
-    const { rows: [target] } = await (existing ?? pool).query(`SELECT i."workspaceId",repo."repoPath",
-        repo."baseBranch", source."baseBranch" AS "sourceBranch", source."agentDefinition"->'projectExecution' AS "sourceExecution"
-      FROM issues i JOIN device_repos repo ON repo.id=$2 AND repo."userId"=$3
-      LEFT JOIN agent_runs source ON source.id=$4 AND source."userId"=$3 AND source."issueId"=i.id AND source."workspaceId"=i."workspaceId"
-      WHERE i.id=$1 AND i."ownershipState"='bound' AND i."workspaceId" IS NOT NULL`, [input.issueId, input.deviceRepoId, input.userId, sourceId ?? null])
-    if (!target) throw new ActionFailureError('runInvalid', { reason: 'issueUnavailable' })
+    const { predicate } = await issueVisibility(input.userId, false, undefined, db, { onlyIssueIds: [input.issueId], withTeamLinks: false })
+    const [target] = await drizzle(existing ?? pool).select({ workspaceId: issues.workspaceId, ...runCheckoutColumns })
+      .from(issues)
+      .innerJoin(deviceRepos, and(eq(deviceRepos.id, input.deviceRepoId), eq(deviceRepos.userId, input.userId)))
+      .leftJoin(agentRuns, checkoutSourceForIssue(input.userId, sourceId))
+      .where(and(eq(issues.id, input.issueId), predicate))
+    if (!target?.workspaceId) throw new ActionFailureError('runInvalid', { reason: 'issueUnavailable' })
     const { withProjectExecution } = await import('./project-resources/store')
     let environmentId: string | null | undefined
     let preserveChosen: boolean | undefined

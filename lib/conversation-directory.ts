@@ -4,6 +4,7 @@ import { requireTaskWorkspaceLease, taskReaderScope } from './task-workspace'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { chatsForLinkedTasks, linkedTasksForChats } from './group-task-links'
+import { taskNotDeleted } from './issue-visibility-policy'
 import { directoryInput, type DirectoryInput, type DirectoryState, type DirectoryTaskLink, type ConversationDirectoryPage } from './conversation-directory-input'
 import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-reads'
@@ -27,6 +28,7 @@ type Row = {
 // Both readers resolve exactly one authorized conversation per root. A pin or
 // live question survives the idle threshold. A manual restore restarts its clock.
 const dialect = new PgDialect()
+const activeTask = dialect.sqlToQuery(taskNotDeleted(sql`i.content`))
 const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline`)
 const unread = dialect.sqlToQuery(threadUnread)
 const attribution = dialect.sqlToQuery(sql`SELECT ${runBotId} AS id`)
@@ -81,7 +83,7 @@ function conversationQuery(groups = false) {
     LEFT JOIN bots attached ON attached.id=t.bot_id AND attached."workspaceId"=${workspace} AND attached."ownerId"=${owner}
     JOIN agents ON agents.id=root."agentId"
     LEFT JOIN issues i ON i.id=root."issueId" AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound'
-      AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
+      AND ${activeTask.sql}
       AND mikka_resource_acl_allowed('account',${owner},i."workspaceId",'task',i.id,'canReadContent')
     CROSS JOIN thread_settings settings
     CROSS JOIN LATERAL (${facts.sql}) f

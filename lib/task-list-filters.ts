@@ -1,5 +1,6 @@
 import { and, not, or, sql, type SQL } from 'drizzle-orm'
 import { issues } from '@/lib/db/schema'
+import { taskNotDeleted } from './issue-visibility-policy'
 import type { TaskListFilters } from './task-list-page'
 
 /** A task's Mikka metadata (lib/issue-metadata.ts), as the GIN index `issues_metadata_gin_idx` covers it. */
@@ -43,9 +44,9 @@ export function taskListFilterPredicate(filters: TaskListFilters, userId: string
     duplicate: sql`(${issueMetadataSql}->>'duplicateOfId') is not null`,
     child: sql`(${issueMetadataSql}->>'parentId') is not null`,
     // A parent in the same tree: the child's owner is the parent's (app/actions/issues.ts inParent).
-    parent: sql`exists (select 1 from issues c where c."workspaceId" = ${issues.workspaceId} and c."userId" = ${issues.userId}
-      and coalesce(c.content->'attrs'->'mikka', c.content->'attrs'->'orvilo')->>'parentId' = ${issues.id}::text
-      and coalesce(c.content->'attrs'->'mikka', c.content->'attrs'->'orvilo')->>'deletedAt' is null)`,
+    parent: sql`exists (select 1 from ${issues} c where c."workspaceId" = ${issues.workspaceId} and c."userId" = ${issues.userId}
+      and coalesce(c.content #> '{attrs,mikka,parentId}', c.content #> '{attrs,orvilo,parentId}') = to_jsonb(${issues.id}::text)
+      and ${taskNotDeleted(sql`c.content`)})`,
   }[filters.relation])
   if (filters.subscribed !== undefined) properties.push(filters.subscribed ? follows(userId) : not(follows(userId)))
 

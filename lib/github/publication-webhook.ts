@@ -1,4 +1,6 @@
 import 'server-only'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { githubPullRequestKey } from '@/lib/issue-metadata'
@@ -9,6 +11,7 @@ import { runListChanged } from '@/lib/live/lists'
 import { reviewCheckEvent } from './review-checks'
 import type { CompletedCiSuite } from './ci-suite-event'
 import { resumeMerges, type MergeWake } from '../thread-pull-recovery'
+import { publishedThreadPull } from '../thread-pull-scope'
 import { jsonbFlagIsTrueSql, jsonbSafeNumericExprSql, jsonbSafeNumericSql } from '../primitives/jsonb-predicates'
 
 const pullRequestEvent = z.object({
@@ -56,11 +59,13 @@ export async function invalidatePublishedPullReview(payload: unknown, database: 
   const { repository, pull_request: pull } = parsed.data
   const url = `https://github.com/${repository.full_name}/pull/${pull.number}`
   if (pull.html_url !== url) return
-  const { rows } = await database.query<{ issueId: string } & MergeWake>(`SELECT DISTINCT p."issueId", ${mergeColumns} FROM run_publications p
-    JOIN agent_runs r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
-    ${mergeJoin}
-    WHERE p.status='published' AND p."remoteKey"=$1 AND lower(rtrim(p."pullRequest"->>'url','/'))=$2 AND p."issueId" IS NOT NULL LIMIT 50`,
-  [`v2/github.com/${repository.full_name.toLowerCase()}`, githubPullRequestKey(url)])
+  const remoteKey = `v2/github.com/${repository.full_name.toLowerCase()}`
+  const query = new PgDialect().sqlToQuery(sql`SELECT DISTINCT p."issueId", ${sql.raw(mergeColumns)}
+    ${publishedThreadPull}
+    ${sql.raw(mergeJoin)} AND m."workspaceId"=r."workspaceId" AND m."taskId"=task.id
+    WHERE p."remoteKey"=${remoteKey} AND lower(rtrim(p."pullRequest"->>'url','/'))=${githubPullRequestKey(url)}
+    LIMIT 50`)
+  const { rows } = await database.query<{ issueId: string } & MergeWake>(query.sql, query.params)
   await pullRequestStatusChanged(database, rows.map(row => row.issueId))
   await resumeMerges(database, rows)
 }

@@ -21,7 +21,7 @@ export async function resumeMerges(database: Pick<Pool, 'query'>, rows: MergeWak
       // Cron and verified webhook deliveries carry no human session. Check
       // the saved owner's current membership and enrollment as a job.
       await withoutRequestScope(() => withWorkspaceFactorJob(ownerId, workspaceId, () =>
-        withTaskWorkspace(ownerId, workspaceId, () => drainThreadPullMergeIntents(database, ownerId, [mergeRun], budget))))
+        withTaskWorkspace(ownerId, workspaceId, () => drainThreadPullMergeIntents(database, ownerId, [mergeRun], budget, workspaceId))))
     } catch (error) {
       console.error('Thread merge recheck failed', error instanceof Error ? error.name : 'unknown')
     }

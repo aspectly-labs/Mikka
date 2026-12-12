@@ -92,8 +92,11 @@ export function issueRestoreDeadline(deletedAt: string): number {
 }
 
 export function readIssueMetadata(content: JSONContent): IssueMetadata {
-  // `orvilo` is the pre-rename key; drizzle/0005 moves stored issues to `mikka`.
-  const parsed = metadataSchema.safeParse(canonicalMetadata(content.attrs?.mikka ?? content.attrs?.orvilo))
+  // The numbering trigger can add mikka.number to a pre-rename document.
+  // Preserve its fields on restore, including explicit modern clears.
+  const { mikka, orvilo } = content.attrs ?? {}
+  const metadata = orvilo && mikka ? { ...orvilo, ...mikka, deletedAt: mikka.deletedAt ?? orvilo.deletedAt } : mikka ?? orvilo
+  const parsed = metadataSchema.safeParse(canonicalMetadata(metadata))
   return parsed.success ? parsed.data : metadataSchema.parse({})
 }
 
