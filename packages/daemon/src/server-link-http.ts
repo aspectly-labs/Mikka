@@ -75,6 +75,8 @@ import {
   runCommandsResponse,
   daemonVersionsSchema,
   runCompletePath,
+  runCompletion,
+  RUN_LEASE_MS,
   runEventsAccepted,
   type DeviceReport,
   type DeviceReportResult,
@@ -685,8 +687,18 @@ export class HttpServerLink implements ServerLink {
   }
 
   async completeRun(runId: string, completion: RunCompletion) {
-    await this.call("POST", runCompletePath(checkId(runId)), {
-      body: completion,
-    })
+    try {
+      await this.call("POST", runCompletePath(checkId(runId)), { body: completion })
+    } catch (error) {
+      // A different replica may still have the old completion schema. Keep
+      // the exact receipt in the outbox for at most one execution lease.
+      const point = completion.report.safePoint
+      if (error instanceof DaemonError && error.code === 400 && refusalCode(error.data) === "Invalid completion." &&
+        point?.session === "not_started" && runCompletion.safeParse(completion).success &&
+        Date.now() < Date.parse(point.observedAt) + RUN_LEASE_MS) {
+        throw new ServerUnreachableError(error)
+      }
+      throw error
+    }
   }
 }
