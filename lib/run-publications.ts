@@ -194,7 +194,8 @@ async function acceptsPrelaunchStop(tx: Transaction, client: PoolClient, run: Ru
   claim: GoalDeviceClaim | undefined, cloud: boolean) {
   const point = runSafePoint.safeParse(completion.report?.safePoint)
   if (!point.success || point.data.session !== 'not_started' || completion.stopReason !== 'cancelled' ||
-    completion.report?.awaitingCi || run.status !== 'preparing' || !run.stopRequestedAt || run.sessionId !== null ||
+    completion.report?.awaitingCi || run.status !== 'preparing' || !run.startedAt || !run.stopRequestedAt ||
+    run.sessionId !== null || run.questionContinuation || run.agentDefinition?.codexGoal ||
     (point.data.workspace === 'absent' && run.worktreePath !== null) ||
     !run.deviceId || !run.threadId || !run.workspaceId || run.issueId !== null || run.botId !== null ||
     !claim || !run.deviceTokenId || claim.tokenId !== run.deviceTokenId ||
@@ -203,7 +204,8 @@ async function acceptsPrelaunchStop(tx: Transaction, client: PoolClient, run: Ru
     !run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now()) return false
   const unexpired = sql`${deviceTokens.expiresAt} > clock_timestamp()`
   const [credential] = await tx.select({ id: deviceTokens.id }).from(deviceTokens)
-    .innerJoin(devices, and(eq(devices.id, run.deviceId), eq(devices.ownerId, run.userId), isNull(devices.removedAt)))
+    .innerJoin(devices, and(eq(devices.id, run.deviceId), eq(devices.ownerId, run.userId),
+      eq(devices.enabled, true), isNull(devices.removedAt)))
     .where(and(eq(deviceTokens.id, run.deviceTokenId), eq(deviceTokens.userId, run.userId), isNull(deviceTokens.revokedAt),
       cloud ? and(unexpired, eq(deviceTokens.boundDeviceId, run.deviceId), eq(deviceTokens.boundWorkspaceId, run.workspaceId))
         : and(or(isNull(deviceTokens.expiresAt), unexpired), isNull(deviceTokens.boundDeviceId), isNull(deviceTokens.boundWorkspaceId))))

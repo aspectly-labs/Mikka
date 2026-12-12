@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
+import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { apiKeyHarnesses } from '../lib/model-api-key-providers'
@@ -863,11 +863,14 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         return run
       }))
     const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
-    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string, sourceId: string | null = run.retryOf ?? run.continuesRunId) => {
+    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string,
+      sourceId: string | null = run.retryOf ?? run.continuesRunId, prelaunch = false) => {
       const response = await claim(worker.deviceId, run.id, worker.token, true, true, 'https://mikka.test', true,
-        { 'x-mikka-standalone-thread': '1', [RECOVERY_WORKTREE_HEADER]: '1' })
+        { [STANDALONE_THREAD_HEADER]: '1', [RECOVERY_WORKTREE_HEADER]: '1',
+          ...(prelaunch ? { [STANDALONE_PRELAUNCH_HEADER]: '1' } : {}) })
       assert.equal(response.status, 200)
       const assignment = runAssignmentSchema.parse(await response.json())
+      assert.equal(assignment.acceptsPrelaunchCancellation, prelaunch || undefined)
       assert.equal(assignment.threadId, run.threadId)
       assert.equal(assignment.issueId, null)
       assert.equal(assignment.computer, undefined)
@@ -947,7 +950,60 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'lease_lost'), false)
       return stopped
     }
-    const pending = await enqueue({ sourceRun })
+    const cancelBeforeLaunch = async (run: Run, workspace: 'absent' | 'ready', sourceId: string | null, resumeId?: string) => {
+      const { POST } = await import('../app/v1/runs/[runId]/complete/route')
+      const device = await machines.start(actor, run.id)
+      const preparing = await take(run, device, resumeId, sourceId, true)
+      assert.ok(preparing.startedAt && preparing.deviceTokenId && preparing.leaseExpiresAt)
+      const safePoint = { session: 'not_started', workspace, checkpoint: 'unavailable', observedAt: new Date().toISOString() } as const
+      const completion = { stopReason: 'cancelled' as const, report: { ...emptyRunReport('Cancelled before launch'), safePoint } }
+      const complete = () => POST(new Request(`https://mikka.test/v1/runs/${run.id}/complete`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${device.token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456' },
+        body: JSON.stringify(completion),
+      }), { params: Promise.resolve({ runId: run.id }) })
+      assert.equal((await complete()).status, 404)
+      assert.equal((await read(run.id)).leaseExpiresAt?.getTime(), preparing.leaseExpiresAt.getTime())
+      assert.equal(await stopOwnedRun(db, userId, run.id, true), false)
+      const caller = { tokenId: preparing.deviceTokenId, scopeDeviceId: device.deviceId, scopeWorkspaceId: workspaceId }
+      for (const invalid of [undefined, { ...caller, tokenId: randomUUID() }, { ...caller, scopeDeviceId: randomUUID() },
+        { ...caller, scopeWorkspaceId: randomUUID() }]) {
+        assert.equal(await persistRunCompletion(userId, run.id, completion, device.deviceId, invalid), null)
+      }
+      assert.equal((await read(run.id)).leaseExpiresAt?.getTime(), preparing.leaseExpiresAt.getTime())
+      assert.equal((await complete()).status, 204)
+      assert.equal((await complete()).status, 204)
+      const cancelled = await read(run.id)
+      assert.equal(cancelled.status, 'cancelled')
+      assert.equal(cancelled.sessionId, null)
+      assert.equal(cancelled.leaseExpiresAt, null)
+      assert.deepEqual(cancelled.report?.safePoint, safePoint)
+      await machines.park(actor, run.id)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'quota'), false)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'lease_lost'), false)
+      assert.equal(await canReuseStandaloneMachine(pool, actor, run.id, 'followup'), true)
+      return cancelled
+    }
+
+    for (const workspace of ['absent', 'ready'] as const) {
+      await t.test(`prelaunch cancellation with workspace ${workspace} retains only the original machine`, async () => {
+        const initial = await enqueue({ model: 'key-model-a' })
+        const cancelled = await cancelBeforeLaunch(initial, workspace, null)
+        const skipped = await enqueue({ sourceRun: cancelled })
+        const allocated = await machines.start(actor, skipped.id)
+        assert.equal(allocated.deviceId, cancelled.deviceId)
+        const followup = await enqueue({ sourceRun: await stopBeforeClaim(skipped, false) })
+        const device = await machines.start(actor, followup.id)
+        assert.equal(device.deviceId, cancelled.deviceId)
+        await take(followup, device, undefined, workspace === 'ready' ? initial.id : null)
+      })
+    }
+
+    // Cancelling while reopening an existing workspace must preserve the
+    // original session and worktree together through successive skipped turns.
+    const reopened = await cancelBeforeLaunch(await enqueue({ sourceRun }), 'ready', first.id, sessionId)
+    const skipped = await cancelBeforeLaunch(await enqueue({ sourceRun: reopened }), 'absent', first.id, sessionId)
+    const pending = await enqueue({ sourceRun: skipped })
     const transferred = await enqueue({ sourceRun: await stopBeforeClaim(pending, false) })
     const unclaimedWorker = await machines.start(actor, transferred.id)
     assert.equal(unclaimedWorker.deviceId, worker.deviceId)

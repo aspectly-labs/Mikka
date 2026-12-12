@@ -780,7 +780,9 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ...profileSkillRunAssignment(current.agentDefinition?.agentProfile?.skills ?? []),
     runId, issueId: run.issueId, deviceId, repoId: repo.id,
     ...(standalone ? { threadId: current.threadId } : {}),
-    ...(standalone && request.headers.get(STANDALONE_PRELAUNCH_HEADER) === '1' ? { acceptsPrelaunchCancellation: true } : {}),
+    ...(standalone && request.headers.get(STANDALONE_PRELAUNCH_HEADER) === '1' &&
+      !current.sessionId && !current.worktreePath && !current.questionContinuation && !goal?.success
+      ? { acceptsPrelaunchCancellation: true } : {}),
     ...(run.agentDefinition?.traceContext ? { traceContext: { ...run.agentDefinition.traceContext, runId } } : {}),
     ...(repo.remoteUrl ? { remoteUrl: repo.remoteUrl, expectedRepoRemote: repo.remoteUrl } : {}),
     ...(run.baseBranch ? { baseBranch: run.baseBranch } : {}), harness, prompt: current.prompt,

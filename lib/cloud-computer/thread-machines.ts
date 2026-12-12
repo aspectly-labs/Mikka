@@ -522,6 +522,20 @@ export async function acknowledgeQueuedThreadStop(pool: Pool, actor: Actor, runI
   return true
 }
 
+// Only the original machine may carry an acknowledged prelaunch cancellation
+// forward. This receipt never proves a checkpoint or permits a new placement.
+function cancelledBeforeLaunch(alias: 'p' | 'r') {
+  const run = sql.identifier(alias)
+  const point = sql`${run}.report->'safePoint'`
+  return sql`${run}.status='cancelled' AND ${run}."stopReason"='cancelled'
+    AND ${run}."stopRequestedAt" IS NOT NULL AND ${run}."leaseExpiresAt" IS NULL
+    AND ${run}."startedAt" IS NOT NULL AND ${run}."deviceTokenId" IS NOT NULL
+    AND ${run}."sessionId" IS NULL AND ${run}."issueId" IS NULL AND ${run}."botId" IS NULL
+    AND ${point}->>'session'='not_started' AND ${point}->>'checkpoint'='unavailable'
+    AND ${point}->>'observedAt' IS NOT NULL AND NOT (${point} ? 'checkpointTakenAt')
+    AND (${point}->>'workspace'='ready' OR (${point}->>'workspace'='absent' AND ${run}."worktreePath" IS NULL))`
+}
+
 /** A pending allocation has nothing to kill. A transferred machine already
  * contains the Thread's previous work, so only the unclaimed attempt ends. */
 async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string) {
@@ -549,7 +563,8 @@ async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string
                 AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
                 AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
                 AND old.state='ended' AND old."sandboxId" IS NULL AND old.lifecycle->>'transferredAt' IS NOT NULL
-                AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'))))
+                AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'
+                  OR (${cancelledBeforeLaunch('p')})))))
       FOR UPDATE OF r,m`)
     const { rows: [row] } = await client.query(statement.sql, statement.params)
     if (!row || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId)) {
@@ -725,7 +740,8 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
         AND (m.state='paused' OR (m.state='running' AND COALESCE(m.lifecycle->>'phase','') IN ('','created','resumed','active'))
           OR ((${completedTurn}) AND m.lifecycle->>'phase'='pause_requested')
           OR (m.state='error' AND ${retained}))
-        AND ((${retained}) OR (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
+        AND ((${retained}) OR (${explicit} AND ${cancelledBeforeLaunch('r')})
+          OR (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
           AND NOT ${sql.raw(unconfirmedNativeExitSql)})))
       AND NOT EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s."runId"=r.id)
     ${typeof request === 'object' ? sql`FOR UPDATE OF r,m` : sql`FOR SHARE OF r,m`} FOR SHARE OF t,c,b,d,repo`)
