@@ -1,7 +1,9 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import { and, eq, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
+import { agentRuns } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { isRunChainRootSql, readRunChainCheckpoint, type RunChain } from '@/lib/run-chain'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
@@ -36,9 +38,10 @@ export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunCha
 export async function authorizedThread(principal: InteropPrincipal, runId: string, action: 'canReadContent' | 'canSteer'): Promise<ThreadTarget> {
   if (!uuid.safeParse(runId).success) throw new InteropError('interop_not_found')
   await admitPrincipal(principal)
-  const { rows } = await pool.query<{ userId: string }>(
-    'SELECT DISTINCT "userId" FROM agent_runs WHERE "workspaceId"=$2 AND (id=$1 OR thread_id=$1) LIMIT 2',
-    [runId, principal.workspaceId])
+  const rows = await db.selectDistinct({ userId: agentRuns.userId }).from(agentRuns)
+    .where(and(eq(agentRuns.workspaceId, principal.workspaceId),
+      or(eq(agentRuns.id, runId), eq(agentRuns.threadId, runId))))
+    .limit(2)
   const [run] = rows
   if (!run || rows.length !== 1) throw new InteropError('interop_not_found')
   const chain = await readOwnedThread(pool, { ownerId: run.userId, workspaceId: principal.workspaceId, runId })

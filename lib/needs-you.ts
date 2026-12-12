@@ -1,6 +1,10 @@
 import 'server-only'
-import { pool } from './db'
+import { sql } from 'drizzle-orm'
+import { db, pool } from './db'
+import { agentRuns } from './db/schema'
+import { ORIGIN, PARENT } from './threads/history-sql'
 import { namedOutsideToken } from './tokens/scope'
+import { tokenWorkspace } from './tokens/principal'
 import { readFactoryFlowStates } from './factory/public-flow'
 
 /**
@@ -19,7 +23,7 @@ export interface NeedsYouItem {
   detail: string | null
 }
 
-interface NeedsYouUser { id: string }
+interface NeedsYouUser { id: string; [tokenWorkspace]?: string }
 
 export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> {
   const items: NeedsYouItem[] = []
@@ -27,55 +31,56 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
   // clarification and specification-review tasks waiting before a candidate.
   // readFactoryFlowStates owns the per-stage rules (questionSince, failed,
   // blocked, clarify/spec/handoff) and drops completed or cancelled work itself.
-  const { rows } = await pool.query<{ id: string; issueId: string; workspaceId: string | null; stage: string; status: string; runId: string | null }>(
-    `SELECT t.id, t."issueId", t."workspaceId", t.stage, t.status, r.id AS "runId"
+  const workspace = user[tokenWorkspace]
+  const includeUnlinked = !workspace || !await namedOutsideToken(user, [null])
+  const inScope = (column: 't' | 'p') => workspace
+    ? sql`AND (${sql.identifier(column)}."workspaceId"=${workspace}
+        OR (${includeUnlinked} AND ${sql.identifier(column)}."workspaceId" IS NULL))`
+    : sql.empty()
+  const { rows } = await db.execute<{ id: string; issueId: string; stage: string; status: string; runId: string | null }>(
+    sql`SELECT t.id, t."issueId", t.stage, t.status, r.id AS "runId"
      FROM factory_tasks t
      LEFT JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-     LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId"
+     LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=t."userId"
        AND r."workspaceId"=t."workspaceId" AND r."issueId"=t."issueId"
-     WHERE t."userId" = $1 AND t.status NOT IN ('cancelled', 'revoked')`, [user.id])
+     WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')`)
   const states = await readFactoryFlowStates(pool, rows.map(row => ({ id: row.id, stage: row.stage, status: row.status })) as never)
   const questions = rows.filter(row => states.get(row.id)?.needsYou)
   const targets = questions.flatMap(row => row.runId ? [row.runId] : [])
-  const { rows: runs } = await pool.query<{
+  const { rows: runs } = await db.execute<{
     id: string; threadId: string | null; root: string; issueId: string | null
-    workspaceId: string | null; updatedAt: Date; paused: boolean
-  }>(
-    `SELECT p.id, p."issueId", p."workspaceId", p."updatedAt", root.id AS root, root."threadId",
+    updatedAt: Date; paused: boolean
+  }>(sql`SELECT p.id, p."issueId", p."updatedAt", root.id AS root, root."threadId",
       p.status='paused' AND p."pauseReason"='quota_exhausted' AS paused
-    FROM agent_runs p
+    FROM ${agentRuns} p
     JOIN LATERAL (
       WITH RECURSIVE up AS (
-        SELECT * FROM (SELECT r.id,r.thread_id,r."retryOf",r."continuesRunId",r."issueId",r."workspaceId",r."userId",
-          CASE WHEN r."questionContinuation"->>'originRunId' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-            THEN (r."questionContinuation"->>'originRunId')::uuid END AS origin
-          FROM agent_runs r WHERE r.id=p.id) seed
+        SELECT p.id,p.thread_id,p."retryOf",p."continuesRunId",p."issueId",p."workspaceId",p."userId",
+          ${sql.raw(ORIGIN('p'))} AS origin
         UNION
         SELECT r.id,r.thread_id,r."retryOf",r."continuesRunId",r."issueId",r."workspaceId",r."userId",
-          CASE WHEN r."questionContinuation"->>'originRunId' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-            THEN (r."questionContinuation"->>'originRunId')::uuid END
-          FROM agent_runs r JOIN up ON (up."retryOf"=r.id OR up."continuesRunId"=r.id OR up.origin=r.id)
-            AND r."userId"=up."userId" AND r."issueId" IS NOT DISTINCT FROM up."issueId"
-            AND r."workspaceId"=up."workspaceId")
-      SELECT min(id::text) FILTER (WHERE NOT EXISTS (SELECT 1 FROM agent_runs parent
-        WHERE parent.id IN (up.origin,up."retryOf",up."continuesRunId") AND parent."userId"=up."userId"
-          AND parent."issueId" IS NOT DISTINCT FROM up."issueId" AND parent."workspaceId"=up."workspaceId")) AS id,
+          ${sql.raw(ORIGIN('r'))}
+        FROM ${agentRuns} r JOIN up ON ${sql.raw(PARENT('up', 'r'))}
+      )
+      SELECT min(id::text) FILTER (WHERE NOT EXISTS (SELECT 1 FROM ${agentRuns} parent
+        WHERE ${sql.raw(PARENT('up', 'parent'))})) AS id,
         min(thread_id::text) AS "threadId"
       FROM up HAVING count(DISTINCT thread_id)<=1
     ) root ON root.id IS NOT NULL
-    WHERE p."userId"=$1 AND (p.id=ANY($2::uuid[]) OR (p.status='paused' AND p."pauseReason"='quota_exhausted'))
-    ORDER BY p."updatedAt" DESC, p.id`, [user.id, targets])
+    WHERE p."userId"=${user.id} ${inScope('p')}
+      AND (p.id=ANY(${sql.param(targets)}::uuid[]) OR (p.status='paused' AND p."pauseReason"='quota_exhausted'))
+    ORDER BY p."updatedAt" DESC, p.id`)
   const byRun = new Map(runs.map(run => [run.id, run]))
   for (const row of questions) {
     const state = states.get(row.id)
-    if (!state?.needsYou || await namedOutsideToken(user, [row.workspaceId])) continue
+    if (!state?.needsYou) continue
     const threadId = row.runId ? byRun.get(row.runId)?.threadId ?? null : null
     items.push({ kind: 'question', issueId: row.issueId, threadId, createdAt: state.needsYou.since, detail: state.needsYou.kind })
   }
   // Keep the historical quota card link until all paused chains have a binding (#4066).
   const seen = new Set<string>()
   for (const run of runs) {
-    if (!run.paused || await namedOutsideToken(user, [run.workspaceId])) continue
+    if (!run.paused) continue
     const threadId = run.threadId ?? run.root
     if (seen.has(threadId)) continue
     seen.add(threadId)

@@ -1,4 +1,7 @@
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, threads } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit, databaseCommitScope } from '../db/commit-effects'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
@@ -91,10 +94,13 @@ export async function documentLiveWorkspace(database: Database, workspaceDatabas
 }
 
 export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, kind: 'run' | 'thread') {
+  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",r."issueId",r."retryOf",
+      r."continuesRunId",r."questionContinuation"->>'originRunId' AS origin,r."parentRunId",t.id AS "threadId"
+    FROM ${agentRuns} r LEFT JOIN ${threads} t
+      ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
+    WHERE r.id=${runId}`)
   const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; retryOf: string | null; continuesRunId: string | null; origin: string | null; parentRunId: string | null; threadId: string | null }>(
-    `SELECT "userId","workspaceId","issueId","retryOf","continuesRunId","questionContinuation"->>'originRunId' AS origin,"parentRunId",
-       (SELECT t.id FROM threads t WHERE t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId") AS "threadId"
-     FROM agent_runs r WHERE r.id=$1`, [runId],
+    source.sql, source.params,
   )
   if (!run) return []
   const ids = [runId]

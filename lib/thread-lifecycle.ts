@@ -1,4 +1,7 @@
 import 'server-only'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, issues, threads } from './db/schema'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { db, pool, withDatabaseClient } from '@/lib/db'
 import { admitWorkThread, attachRunToThread } from './threads/store'
@@ -398,26 +401,16 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
   if (input.taskId !== undefined) {
     // Subagents, independent checks, and active Factory attempts belong to their dispatching run/stage and cannot be retargeted independently.
     if (rootRow.threadRelation === 'subagent' || !isThreadRun({ kind: rootRow.kind }) || rootRow.lockedFactoryRun) return null
-    if (previousIssueId && previousIssueId !== input.taskId) {
-      // Unlinking or moving off a task whose ACL was revoked must not resurrect access to a task-scoped thread.
+    if (input.taskId !== null && !isRunId(input.taskId)) return null
+    // Both ends of a move must still be steerable, including an unlink.
+    for (const id of new Set([previousIssueId, input.taskId])) {
+      if (!id) continue
       if (!rootRow.workspaceId) return 'forbidden'
-      const { rows: [sourceIssue] } = await pool.query(
-        `SELECT id FROM issues
-         WHERE id=$1 AND "workspaceId"=$2 AND "ownershipState"='bound'
-           AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL
-           AND mikka_resource_acl_allowed('account',$3,"workspaceId",'task',id,'canSteer')`,
-        [previousIssueId, rootRow.workspaceId, user.id])
-      if (!sourceIssue) return 'forbidden'
-    }
-    if (input.taskId !== null) {
-      if (!isRunId(input.taskId)) return null
-      if (!rootRow.workspaceId) return 'forbidden'
-      const { rows: [issue] } = await pool.query(
-        `SELECT id FROM issues
-         WHERE id=$1 AND "workspaceId"=$2 AND "ownershipState"='bound'
-           AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL
-           AND mikka_resource_acl_allowed('account',$3,"workspaceId",'task',id,'canSteer')`,
-        [input.taskId, rootRow.workspaceId, user.id])
+      const access = new PgDialect().sqlToQuery(sql`SELECT id FROM ${issues}
+        WHERE id=${id} AND "workspaceId"=${rootRow.workspaceId} AND "ownershipState"='bound'
+          AND coalesce(content #> '{attrs,mikka,deletedAt}', content #> '{attrs,orvilo,deletedAt}', 'null'::jsonb)='null'::jsonb
+          AND mikka_resource_acl_allowed('account',${user.id},"workspaceId",'task',id,'canSteer')`)
+      const { rows: [issue] } = await pool.query(access.sql, access.params)
       if (!issue) return 'forbidden'
     }
   }
@@ -437,29 +430,28 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
   // instead of splitting. Re-check Factory lock atomically and keep the root
   // thread's ACL ancestry synchronized in the same statement.
   if (input.taskId !== undefined) {
-    const { rows: [move] } = await pool.query<{ moved: boolean }>(
-      `WITH RECURSIVE chain AS (
-         SELECT id FROM agent_runs
+    const moveQuery = new PgDialect().sqlToQuery(sql`WITH RECURSIVE chain AS (
+         SELECT id FROM ${agentRuns}
          WHERE id=$1 AND "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
            AND "issueId" IS NOT DISTINCT FROM $6::uuid AND "deletedAt" IS NULL
          UNION
-         SELECT r.id FROM agent_runs r JOIN chain
-           ON r."continuesRunId"=chain.id OR r."retryOf"=chain.id OR ${QUESTION_ORIGIN_SQL}=chain.id
+         SELECT r.id FROM ${agentRuns} r JOIN chain
+           ON r."continuesRunId"=chain.id OR r."retryOf"=chain.id OR ${sql.raw(QUESTION_ORIGIN_SQL)}=chain.id
          WHERE r."userId"=$3 AND r."workspaceId" IS NOT DISTINCT FROM $4::uuid
            AND r."issueId" IS NOT DISTINCT FROM $6::uuid AND r."deletedAt" IS NULL
        ), eligible AS (
          SELECT id FROM chain
          WHERE NOT EXISTS (
            SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
-           WHERE a."runId" IN (SELECT id FROM chain) AND ${LOCKED_FACTORY_PREDICATE}
+           WHERE a."runId" IN (SELECT id FROM chain) AND ${sql.raw(LOCKED_FACTORY_PREDICATE)}
          )
        ), moved AS (
-         UPDATE agent_runs SET "issueId"=$2
+         UPDATE ${agentRuns} SET "issueId"=$2
          WHERE id IN (SELECT id FROM eligible) AND "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
          RETURNING id, thread_id
        ), synced_thread AS (
-         UPDATE threads SET issue_id=$2, updated_at=now()
-         WHERE workspace_id=$4 AND id IN (SELECT thread_id FROM moved)
+         UPDATE ${threads} SET issue_id=$2, updated_at=now()
+         WHERE workspace_id=$4 AND owner_id=$3 AND id IN (SELECT thread_id FROM moved)
        ), synced_policy AS (
          UPDATE resource_access_policies SET "parentKind"=$5,"parentId"=$2::uuid
          WHERE kind='thread' AND id=$1 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
@@ -467,7 +459,8 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
            AND EXISTS (SELECT 1 FROM moved WHERE id=$1)
          RETURNING id
        )
-       SELECT EXISTS (SELECT 1 FROM moved WHERE id=$1) AS moved`,
+       SELECT EXISTS (SELECT 1 FROM moved WHERE id=$1) AS moved`)
+    const { rows: [move] } = await pool.query<{ moved: boolean }>(moveQuery.sql,
       [root, input.taskId, user.id, rootRow.workspaceId, input.taskId ? 'task' : null, previousIssueId])
     if (!move?.moved) return null
   }

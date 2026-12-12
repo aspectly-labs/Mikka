@@ -123,9 +123,9 @@ const chainRow = (run = current.run) => ({ rootRunId: current.run.id, runId: run
 const chainReads: string[] = []
 async function runChainQuery(sql: string, params: unknown[]) {
   // Non-owners also miss the persisted Thread fallback after the run lookup.
-  if (sql.includes('(id=$1 OR thread_id=$1)')) {
-    assert.match(sql, /"userId"=\$2 AND "workspaceId"=\$3/)
-    assert.deepEqual(params, [runId, viewer, workspaceId])
+  if (sql.includes('OR thread_id=')) {
+    assert.match(sql, /"userId" = \$1 and "agent_runs"\."workspaceId" = \$2/i)
+    assert.deepEqual(params, [viewer, workspaceId, runId, runId, runId])
     assert.notEqual(viewer, current.run.userId)
     return { rows: [] }
   }
