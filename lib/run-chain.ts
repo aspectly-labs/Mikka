@@ -90,15 +90,26 @@ export async function listIssueRunChains(q: RunChainQueryable, issueId: string, 
 /** Roots started in the period, among these bots; retries and continuations share one root. */
 export async function listBotRunRoots(q: RunChainQueryable, botIds: readonly string[], start: Date, end: Date): Promise<Array<{ rootRunId: string; botId: string; createdAt: Date }>> {
   if (!botIds.length) return []
-  // The period selects candidates only. Include the full owner/workspace/task
-  // scope when resolving their histories across Bot and month boundaries.
+  // Only this month's candidates seed the walk. Follow parent keys across
+  // Bot and month boundaries, deduplicating shared ancestors and cycles.
+  // Include the complete binding for validation without pulling in unrelated
+  // task-free histories in the same workspace.
+  const links = (alias: string) => `${alias}.id,${alias}.thread_id,${alias}."userId",${alias}."workspaceId",
+    ${alias}."issueId",${ORIGIN(alias)} AS origin,${alias}."retryOf",${alias}."continuesRunId"`
   const { rows } = await q.query(`
     WITH RECURSIVE candidates AS (
-      SELECT r.id,r."userId",r."workspaceId",r."issueId"
+      SELECT ${links('r')}
       FROM agent_runs r WHERE r."botId" = ANY($1::uuid[]) AND r."workspaceId" IS NOT NULL
         AND r."createdAt" >= $2::timestamptz AND r."createdAt" < $3::timestamptz
-    ), ${runChainSql(`EXISTS (SELECT 1 FROM candidates c WHERE c."userId"=r."userId"
-      AND c."workspaceId"=r."workspaceId" AND c."issueId" IS NOT DISTINCT FROM r."issueId")`, '$4')},
+    ), ancestry AS (
+      SELECT * FROM candidates
+      UNION
+      SELECT ${links('p')} FROM ancestry c JOIN agent_runs p ON ${PARENT('c', 'p')}
+    ), bindings AS (
+      SELECT DISTINCT thread_id,"userId","workspaceId","issueId" FROM ancestry WHERE thread_id IS NOT NULL
+    ), ${runChainSql(`r.id IN (SELECT id FROM ancestry) OR EXISTS (
+      SELECT 1 FROM bindings b WHERE b.thread_id=r.thread_id AND b."userId"=r."userId"
+        AND b."workspaceId"=r."workspaceId" AND b."issueId" IS NOT DISTINCT FROM r."issueId")`, '$4')},
     period AS (
       SELECT a.* FROM assigned a JOIN candidates c ON c.id=a.id
     )
