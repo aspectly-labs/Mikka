@@ -12,7 +12,13 @@ export async function prepareRunRepository(repositories: RepositoryCache, privat
   assignment: RunAssignment, signal: AbortSignal, githubEnvironment?: Record<string, string>,
   policyReady?: Promise<unknown>, hostDiagnostics?: boolean, onRepositoryTiming?: RepositoryTimingObserver): Promise<void> {
   const remoteUrl = assignment.remoteUrl
-  if (!remoteUrl) return
+  if (!remoteUrl) {
+    if (assignment.issueId === null) {
+      await policyReady
+      await repositories.prepareThread(assignment.deviceId, assignment.threadId, signal)
+    }
+    return
+  }
   const diagnostics = runDiagnosticsEnabled(assignment.taskEnv, hostDiagnostics)
     ? { runIdHash: runIdHash(assignment.runId), harness: assignment.harness } : undefined
   const timer = diagnostics && onRepositoryTiming ? createRepositoryGitTimer(diagnostics.runIdHash, diagnostics.harness) : undefined
@@ -28,7 +34,7 @@ export async function prepareRunRepository(repositories: RepositoryCache, privat
       // existing fresh policy check and its final signed restrictions.
       await policyReady
       signal.throwIfAborted()
-      if (!pushDecision(runPolicy(assignment.policy)).push) return repositories.localEmptyBase(remoteUrl)
+      if (assignment.issueId === null || !pushDecision(runPolicy(assignment.policy)).push) return repositories.localEmptyBase(remoteUrl)
       const branch = assignment.baseBranch && assignment.baseBranch !== 'HEAD' ? assignment.baseBranch : (await github.defaultBranch()) ?? 'main'
       await repositories.seedEmpty(remoteUrl, branch, signal, env)
       await repositories.prepare(remoteUrl, signal, env, measured)

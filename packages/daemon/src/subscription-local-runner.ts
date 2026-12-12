@@ -11,6 +11,8 @@ import { requireRunToolApproval } from "./agents/tool-approval"
 import { buildChildEnv } from "./env"
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { removeRunCredentials } from "./run-scratch"
+import { matchesThreadSession } from './runs/thread-continuation'
+import type { RunJournal } from './runs/journal'
 
 type Detail = UserErrorDetail<"subscription_local_runtime_unavailable">
 /** One code for the UI; the detail says which check failed, the cause is kept (decision 2026-11-05-0330). */
@@ -26,6 +28,7 @@ type Common = Pick<ClaudeAdapterOptions & CodexAdapterOptions, "sandbox" | "stat
 
 export interface LocalSubscriptionHost {
   stateDir: string
+  journal?: Pick<RunJournal, 'get'>
   /** Options the daemon's ordinary adapters use (sandbox, binaries, computer). */
   claude: Common & Pick<ClaudeAdapterOptions, "binary" | "ensureBinary">
   codex: Common & Pick<CodexAdapterOptions, "binary" | "ensureBinary">
@@ -41,7 +44,8 @@ export function createLocalSubscriptionRunner(host: LocalSubscriptionHost) {
       const context = assignment.subscriptionContext
       if (!selected || !context || assignment.subscriptionLease || !isSubscriptionGatewayCredential(credential, kind === "codex" ? "openai" : "anthropic") ||
         context.route !== selected.route || options.runId !== assignment.runId || (kind !== "codex" && kind !== "claude_code") ||
-        selected.route !== (kind === "codex" ? "codex_cli" : "claude_code_cli") || options.continueSession) throw unavailable("assignment_invalid")
+        selected.route !== (kind === "codex" ? "codex_cli" : "claude_code_cli") ||
+        (options.continueSession && !matchesThreadSession(assignment, options, host.journal))) throw unavailable("assignment_invalid")
       let closed = false
       const close = () => {
         if (closed) return

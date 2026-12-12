@@ -36,7 +36,7 @@ const subscriptionContext = (harness: 'codex' | 'claude_code') => ({
   modelId: 'fixture-model', revision: 2, accountId: 'fixture-account',
   expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
 })
-async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment['effort']) {
+async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment['effort'], threadId?: string) {
   const root = tempDir('question-native-'), stateDir = join(root, 'adapters'), cwd = await makeRepo(), home = tempDir()
   const config = join(home, harness === 'codex' ? '.codex' : '.claude')
   mkdirSync(stateDir)
@@ -46,7 +46,8 @@ async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment[
   const binary = resolve(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex-subscription.mjs' : 'fake-claude-subscription.mjs')
   chmodSync(binary, 0o700)
   const runner = await createHostedBotRunner({ stateDir, link, binaries: { [harness]: binary }, journal })
-  const assignment = { runId, deviceId, issueId: randomUUID(), repoId: randomUUID(), baseBranch: 'main', harness,
+  const assignment = { runId, deviceId, ...(threadId ? { issueId: null, threadId } : { issueId: randomUUID(), baseBranch: 'main' }),
+    repoId: randomUUID(), harness,
     prompt: 'ORIGINAL_QUESTION', model: 'fixture-model', subscriptionContext: context, modelCredential: gatewayCredential(harness), ...(effort ? { effort } : {}), subscriptionBinding: { bindingId: randomUUID(), ownerId: 'owner',
       workspaceId: randomUUID(), consumerId: randomUUID(), route: context.route } } as RunAssignment
   const options = (id: string) => ({ runId: id, toolApproval: new ToolApprovalGate(id, { isLive: () => true }), cwd,
@@ -68,6 +69,20 @@ async function fixture(harness: 'codex' | 'claude_code', effort?: RunAssignment[
 
 }
 for (const harness of ['codex', 'claude_code'] as const) {
+  it(`${harness}: hosted thread resumes after gateway renewal and refuses a different thread`, async () => {
+    const f = await fixture(harness, 'high', randomUUID())
+    const next = runAssignmentSchema.parse({ ...f.next, requireSessionResume: undefined,
+      subscriptionContext: { ...f.context, expiresAt: new Date(Date.now() + 7_200_000).toISOString() } })
+    const options = { ...f.resumedOptions, requireSessionResume: undefined, standaloneThread: true }
+    await expect(f.runner.start({ ...next, threadId: randomUUID() }, options)).rejects.toThrow()
+    const session = await f.runner.start(next, options)
+    try {
+      for await (const _event of session.events()) { /* local fixture CLI */ }
+      expect(session.sessionId).toBe(f.original.sessionId)
+      expect(JSON.parse(readFileSync(f.history(next.runId), 'utf8')).messages).toEqual(['ORIGINAL_QUESTION', 'OWNER_ANSWER'])
+    } finally { await session.cancel() }
+  }, 45000)
+
   it(`${harness}: required subscription answer resumes original native history and session`, async () => {
     const f = await fixture(harness), session = await f.runner.start(f.next, f.resumedOptions)
     try {

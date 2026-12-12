@@ -29,6 +29,7 @@ import type { ComputerBroker } from './computer/broker.mjs'
 import { decide } from './permissions'
 import { removeRunCredentials } from './run-scratch'
 import { daemonTracer, runIdHash } from './tracing'
+import { matchesThreadSession } from './runs/thread-continuation'
 import { runDiagnosticsEnabled, runRuntimeTimings } from './run-runtime-timing'
 import { startCliTimingCollector } from './official-cli-timing'
 import { hostedBinaries } from './hosted-binaries'
@@ -133,6 +134,7 @@ export async function createHostedBotRunner(host: {
       const subscription = assignment.subscriptionContext
       const kind = assignment.harness
       const protocol = kind === 'codex' ? 'openai' : 'anthropic'
+      const threadResume = options.continueSession && matchesThreadSession(assignment, options, host.journal)
       if (!apiKey || Boolean(selected) !== Boolean(subscription) || assignment.subscriptionLease || options.runId !== assignment.runId ||
         (kind !== 'codex' && kind !== 'claude_code') || !binaries[kind] ||
         (selected && (selected.consumerId.length !== 36 || selected.route !== (kind === 'codex' ? 'codex_cli' : 'claude_code_cli'))) ||
@@ -140,7 +142,7 @@ export async function createHostedBotRunner(host: {
         (subscription && (!isSubscriptionGatewayCredential(apiKey, protocol) || subscription.route !== selected?.route ||
           subscription.modelId !== assignment.model || subscription.modelId !== options.model)) ||
         (assignment.requireSessionResume && !selected) ||
-        (options.continueSession && (!selected || !assignment.requireSessionResume))) throw unavailable('assignment_invalid')
+        (options.continueSession && !threadResume && (!selected || !assignment.requireSessionResume))) throw unavailable('assignment_invalid')
       const continuation = options.continueSession
       if (selected && assignment.requireSessionResume) {
         const source = host.journal?.get(continuation?.runId ?? assignment.runId)
@@ -232,7 +234,7 @@ export async function createHostedBotRunner(host: {
         if (preparation && previous) throw unavailable('ledger_mismatch')
         const expectedScope = scope && continuation ? { ...scope, runId: continuation.runId } : scope
         if (scope && ((existsSync(previousLedger) && (!previous || JSON.stringify(previous.scope) !== JSON.stringify(expectedScope) || typeof previous.sessionId !== 'string')) ||
-          (assignment.requireSessionResume && (!previous || previous.sessionId !== assignment.resumeSessionId)))) throw unavailable('ledger_mismatch')
+          ((assignment.requireSessionResume || threadResume) && (!previous || previous.sessionId !== assignment.resumeSessionId)))) throw unavailable('ledger_mismatch')
         if (scope) mkdirSync(dirname(ledger), { recursive: true, mode: 0o700 })
         const record = async (sessionId: string) => { assertOpen(); if (scope) writeJsonAtomic(ledger, { scope, sessionId }) }
         const computer = assignment.computer

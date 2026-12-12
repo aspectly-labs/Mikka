@@ -1,4 +1,5 @@
 import { taskMcpSecretValues } from '@mikka/protocol'
+import { checkThreadSource } from './thread-continuation'
 import type { RepositoryGitTiming, RepositoryTimingObserver } from '../repository-git-timing'
 import { toolDuration } from '../tool-duration'
 import { captureRunFailure, failureFrom, type RunFailure } from "@mikka/protocol/run-failure"
@@ -243,6 +244,7 @@ export class RunSupervisor {
     return {
       runId: entry.assignment.runId,
       issueId: entry.assignment.issueId,
+      ...(entry.assignment.threadId ? { threadId: entry.assignment.threadId } : {}),
       harness: entry.assignment.harness,
       state: entry.state,
       worktree: entry.worktree,
@@ -1209,6 +1211,10 @@ export class RunSupervisor {
     } })
     let entry = this.deps.journal.get(runId) as JournalEntry
     const { assignment } = entry
+    if (assignment.continuesRunId) {
+      const source = this.deps.journal.get(assignment.continuesRunId)
+      if (source || !assignment.resumeFrom) checkThreadSource(assignment, source)
+    }
     const planTask = assignment.followUpControl?.kind === 'plan' ? assignment.followUpControl.task : undefined
     if (planTask && assignment.harness !== 'codex' && assignment.harness !== 'claude_code') {
       throw new Error('This harness does not support Plan mode')
@@ -1359,6 +1365,7 @@ export class RunSupervisor {
       ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
+      standaloneThread: assignment.issueId === null,
       planTask,
       canAskPlanQuestion,
       factoryCheck: assignment.factoryCheck,
@@ -1443,15 +1450,15 @@ export class RunSupervisor {
 
     // A follow-up run continues the earlier run's worktree (ADR 0023);
     // otherwise one per run, reused when resuming after a restart.
-    const continued =
-      !entry.worktree && assignment.continuesRunId
-        ? await this.deps.worktrees.continueFrom(
-            repo.path,
-            this.deps.journal.get(assignment.continuesRunId)?.worktree ??
-              this.deps.worktrees.pathFor(assignment.continuesRunId),
-            runId,
-          )
-        : null
+    const previousTree = assignment.continuesRunId && !entry.worktree
+      ? this.deps.journal.get(assignment.continuesRunId)?.worktree ??
+        (assignment.issueId === null ? null : this.deps.worktrees.pathFor(assignment.continuesRunId))
+      : null
+    const continued = previousTree
+      ? await this.deps.worktrees.continueFrom(repo.path, previousTree, runId)
+      : null
+    if (assignment.issueId === null && assignment.continuesRunId && !entry.worktree && !continued && !assignment.resumeFrom)
+      throw new CheckpointRecoveryError('Original standalone thread workspace is unavailable.')
     if (assignment.requireSessionResume && !entry.worktree && !continued)
       throw new Error(
         "Original question worktree is unavailable; a fresh task cannot replace it",
@@ -1650,11 +1657,12 @@ export class RunSupervisor {
             if (assignment.requireSessionResume && !resuming)
               this.deps.journal.update(runId, { questionResumeState: "starting" })
             return this.deps.startSubscription!(assignment, { ...options, prompt,
-              ...(assignment.requireSessionResume && continueSession ? { continueSession } : {}) })
+              ...((assignment.requireSessionResume || assignment.issueId === null) && continueSession ? { continueSession } : {}) })
           })()
         : (()=>{throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })})()
       : assignment.modelCredential && this.deps.startCredential
-      ? await this.deps.startCredential(assignment, { ...options, prompt })
+      ? await this.deps.startCredential(assignment, { ...options, prompt,
+          ...(assignment.issueId === null && continueSession ? { continueSession } : {}) })
       : resuming
       ? await adapter.resume(entry.sessionId as string, options)
       : await (async () => {
