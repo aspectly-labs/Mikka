@@ -117,7 +117,8 @@ import { daemonTracer, runIdHash, type DaemonStartupTiming, type SpanHandle } fr
 import { runDiagnosticsEnabled, runRuntimeTimings, type RunRuntimeObservation, type RunRuntimeTiming } from '../run-runtime-timing'
 
 import { baseReport, finishRun, fixedCandidateCheck, verifyAndPublish, type PublicationDeps } from './publication'
-import type { WorkspaceControl } from './workspace-control'
+import { WorkspaceWaitCancelled, type WorkspaceControl } from './workspace-control'
+import { EnvironmentCheckoutCancelled } from '../environment-repositories'
 
 export interface SupervisorDeps extends PublicationDeps {
   runActivityChanged?(active: boolean): void
@@ -312,7 +313,7 @@ export class RunSupervisor {
     for (const [runId, run] of this.active) {
       const entry = this.deps.journal.get(runId)
       if (!entry?.worktree || !entry.baseCommit || run.checkpointing) continue
-      if (run.sessionEnded || run.forcedStop || run.cancelRequested) continue
+      if (run.prelaunch || run.sessionEnded || run.forcedStop || run.cancelRequested) continue
       const since = run.lastCheckpointAt ?? run.lastProgressAt
       if (!run.checkpointDue && now - since < CHECKPOINT_EVERY_MS) continue
       await this.saveCheckpoint(runId, run, save, now)
@@ -1176,7 +1177,7 @@ export class RunSupervisor {
     const run: ActiveRun = {
       repoPath: repo.path,
       prelaunch: initialClaim && assignment?.issueId === null && assignment.threadId &&
-        assignment.acceptsPrelaunchCancellation ? 'absent' : undefined,
+        assignment.acceptsPrelaunchCancellation ? (this.deps.acquireWorkspaceControl ? 'initializing' : 'absent') : undefined,
       session: null,
       cancelRequested: false,
       lastProgressAt: Date.now(),
@@ -1231,9 +1232,8 @@ export class RunSupervisor {
           const entry = this.deps.journal.get(runId)
           if (run.prelaunch && run.cancelRequested && !this.stopping && entry && !isTerminalRunState(entry.state)) {
             if (clean && !run.forcedStop && !run.session && !run.sessionPreparing && !entry.sessionId &&
-              (!this.deps.acquireWorkspaceControl || run.workspaceControl) &&
               (this.leaseExpiry(runId) ?? 0) > Date.now() && run.prelaunch !== 'initializing' &&
-              (run.prelaunch === 'ready') === Boolean(entry.worktree)) {
+              (run.prelaunch === 'ready' ? entry.worktree && entry.baseCommit : !entry.worktree)) {
               run.safePoint = { session: 'not_started', workspace: run.prelaunch,
                 checkpoint: 'unavailable', observedAt: new Date().toISOString() }
             }
@@ -1271,10 +1271,17 @@ export class RunSupervisor {
     ))
     if (this.deps.acquireWorkspaceControl) {
       const signal = AbortSignal.any([this.stopController.signal, run.abort.signal])
-      run.workspaceControl = await this.deps.acquireWorkspaceControl(assignment, signal, () => {
-        this.forceStop(runId, run, 'device_lost')
-        run.abort.abort()
-      })
+      try {
+        run.workspaceControl = await this.deps.acquireWorkspaceControl(assignment, signal, () => {
+          this.forceStop(runId, run, 'device_lost')
+          run.abort.abort()
+        })
+      } catch (error) {
+        if (run.prelaunch && signal.aborted && error instanceof WorkspaceWaitCancelled) run.prelaunch = 'absent'
+        throw error
+      }
+      if (!run.workspaceControl) throw new CodedError('terminal_control_unavailable')
+      if (run.prelaunch) run.prelaunch = 'absent'
       signal.throwIfAborted()
     }
     if ((assignment.policySnapshotRequired || assignment.policySnapshot) && !this.deps.verifyRunPolicy) throw new Error('Run policy verification unavailable')
@@ -1546,19 +1553,36 @@ export class RunSupervisor {
         throw new CheckpointRecoveryError('Portable task workspace conflicts with the original worktree or recovery snapshot.')
       await this.deps.worktrees.restorePortableWorkspace(runId, assignment.portableTaskWorkspace, portableCheckoutBase)
     }
+    run.workspaceControl?.setWorktree(worktree)
+    // continueFrom has verified the original tree and moved HEAD. Persist the
+    // inherited diff base before any cancellable auxiliary clone can start.
+    const inheritedBase = continued && assignment.continuesRunId
+      ? this.deps.journal.get(assignment.continuesRunId)?.baseCommit
+      : undefined
+    if (continued && run.prelaunch) {
+      const baseCommit = inheritedBase ?? await headCommit(repo.path, worktree)
+      entry = this.deps.journal.update(runId, { worktree, baseCommit })
+      run.prelaunch = 'ready'
+    }
+    if (this.stopping || (run.prelaunch && run.cancelRequested)) return
     if (startupDirectory) {
       if (!this.deps.prepareEnvironmentRepositories) throw new Error('Environment repository checkout unavailable')
-      run.removeEnvironmentRepositories = await this.deps.prepareEnvironmentRepositories(assignment, join(worktree, startupDirectory), preparationSignal)
+      try {
+        run.removeEnvironmentRepositories = await this.deps.prepareEnvironmentRepositories(assignment, join(worktree, startupDirectory), preparationSignal)
+      } catch (error) {
+        // A generic rejection cannot distinguish aborted Git from failed
+        // cleanup. Only the checkout owner can attest to both.
+        if (run.prelaunch && !(error instanceof EnvironmentCheckoutCancelled && preparationSignal.aborted))
+          run.prelaunch = 'initializing'
+        throw error
+      }
+      if (this.stopping || (run.prelaunch && run.cancelRequested)) return
     }
-    run.workspaceControl?.setWorktree(worktree)
     if (!entry.worktree) {
       // A continued worktree was bootstrapped by the run that made it.
       // The commit checkpoints diff against: a continued worktree keeps the
       // earlier run's, so its checkpoints still carry everything since.
-      const baseCommit =
-        (continued && assignment.continuesRunId
-          ? this.deps.journal.get(assignment.continuesRunId)?.baseCommit
-          : undefined) ?? (await headCommit(repo.path, worktree))
+      const baseCommit = inheritedBase ?? await headCommit(repo.path, worktree)
       // Taking over from a machine that went offline: its saved work goes
       // on as uncommitted changes, before setup sees the tree.
       if (!continued && !restoredPortable && assignment.resumeFrom) {
@@ -1584,10 +1608,10 @@ export class RunSupervisor {
       }
       log.info({ worktree, setup }, "worktree ready")
       this.deps.journal.update(runId, { worktree, baseCommit })
-      if (run.prelaunch) run.prelaunch = 'ready'
       if (restoredPortable) await this.deps.worktrees.clearPortableWorkspace(runId)
+      if (run.prelaunch) run.prelaunch = 'ready'
     }
-    if (this.stopping) return
+    if (this.stopping || (run.prelaunch && run.cancelRequested)) return
 
     if (fixedCandidateCheck(assignment)) {
       if (runPolicy(assignment.policy).readOnly !== true)

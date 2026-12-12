@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -6,12 +7,14 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { RunAssignment } from '@mikka/protocol'
 import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
 import type { AgentAdapter, StartOptions } from '../src/adapters/types'
+import { checkoutEnvironmentRepositories } from '../src/environment-repositories'
 import { createLogger } from '../src/log'
 import type { OutboxItem } from '../src/outbox'
 import { RepositoryCache } from '../src/repositories'
 import { createRunMailbox } from '../src/run-mailbox'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
+import { acquireCloudWorkspaceControl } from '../src/runs/workspace-control'
 import { WorktreeManager } from '../src/worktrees'
 import { cleanupTempDirs, loseDeviceSession, makeRepo, tempDir, waitFor } from './helpers'
 
@@ -102,7 +105,7 @@ async function fixture(options: { cloneFailure?: boolean; pausedMethod?: string;
     repositoryRelease.resolve(); handshakeRelease.resolve(); handoffRelease.resolve(); abortDrain.resolve()
     await supervisor.stop(); await supervisor.idle()
   })
-  return { supervisor, deps, assignment, methods, records, close, start, opened, prepareRunMailbox,
+  return { root, supervisor, deps, assignment, methods, records, close, start, opened, prepareRunMailbox,
     repositoryEntered, repositoryRelease, repositoryDone, handshakeEntered, handshakeRelease, handshakeAborted, abortDrain, handoffEntered, handoffRelease }
 }
 
@@ -370,6 +373,127 @@ it.each(['legacy', 'lease loss', 'failed close', 'shutdown'] as const)('withhold
   const completions = f.records.filter(item => item.kind === 'complete')
   expect(completions).toHaveLength(mode === 'shutdown' ? 0 : 1)
   expect(completions[0]?.completion.report.safePoint).toBeUndefined()
+})
+
+it.runIf(process.platform === 'linux' && process.getuid?.() === 0)('reaps a blocked flock contender before certifying an untouched workspace', async () => {
+  const f = await fixture(), root = tempDir()
+  const receipt = join(root, 'machine.json'), lock = join(root, 'machine.lock')
+  writeFileSync(join(root, 'version'), '1\n')
+  writeFileSync(lock, '')
+  writeFileSync(receipt, '{}')
+  const holder = await acquireCloudWorkspaceControl({ runId: randomUUID(), deviceId: f.assignment.deviceId,
+    signal: new AbortController().signal, onLost: vi.fn() }, root)
+  try {
+    const original = readFileSync(receipt, 'utf8'), inode = statSync(lock).ino
+    const prepare = vi.spyOn(f.deps, 'prepareRepository')
+    f.deps.acquireWorkspaceControl = ({ runId, deviceId }, signal, onLost) =>
+      acquireCloudWorkspaceControl({ runId, deviceId, signal, onLost }, root)
+    f.supervisor.start({ ...f.assignment, issueId: null, threadId: randomUUID(), acceptsPrelaunchCancellation: true })
+    const pid = await waitFor<number>(() => {
+      const line = readFileSync('/proc/locks', 'utf8').split('\n')
+        .find(row => row.includes('-> FLOCK') && row.includes(':' + inode + ' '))
+      return line ? Number(line.trim().split(/\s+/)[5]) : false
+    })
+    expect(pid).toBeGreaterThan(1)
+    await f.supervisor.cancel(f.assignment.runId)
+    expect(existsSync('/proc/' + pid)).toBe(false)
+    expect(readFileSync(receipt, 'utf8')).toBe(original)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(f.start).not.toHaveBeenCalled()
+    expect(f.records.find(item => item.kind === 'complete')?.completion.report.safePoint)
+      .toMatchObject({ session: 'not_started', workspace: 'absent' })
+  } finally { await holder.release(false) }
+})
+
+it.each(['unknown', 'lost', 'release failed'] as const)('rejects pre-launch evidence when workspace control is %s', async mode => {
+  const f = await fixture(), entered = deferred(), drain = deferred()
+  f.deps.acquireWorkspaceControl = async (_assignment, _signal, lost) => {
+    entered.resolve()
+    await drain.promise
+    if (mode === 'unknown') throw Error('No confirmed acquisition')
+    if (mode === 'lost') lost()
+    return { setWorktree() {}, async release() { if (mode === 'release failed') throw Error('No release acknowledgement') } }
+  }
+  f.supervisor.start({ ...f.assignment, issueId: null, threadId: randomUUID(), acceptsPrelaunchCancellation: true })
+  await entered.promise
+  const stopping = f.supervisor.cancel(f.assignment.runId)
+  drain.resolve()
+  await stopping
+  expect(f.start).not.toHaveBeenCalled()
+  const completion = f.records.find(item => item.kind === 'complete')?.completion
+  expect(completion?.stopReason).toBe(mode === 'lost' ? 'device_lost' : 'cancelled')
+  expect(completion?.report.safePoint).toBeUndefined()
+})
+
+it.each(['continued', 'first', 'cleanup failed', 'lease lost'] as const)('drains auxiliary checkout before completing a %s preparation', async mode => {
+  const f = await fixture()
+  const environment = { id: randomUUID(), revision: 1 }
+  const original = { ...f.assignment, issueId: null, threadId: randomUUID(), acceptsPrelaunchCancellation: true as const,
+    projectEnvironment: environment }
+  f.handshakeRelease.resolve()
+  f.repositoryRelease.resolve()
+  if (mode !== 'first') {
+    f.supervisor.start(original)
+    await f.supervisor.idle()
+    expect(f.start).toHaveBeenCalledOnce()
+    f.start.mockClear()
+    f.records.length = 0
+  }
+  const source = f.deps.journal.get(original.runId)
+  const runId = randomUUID(), entered = deferred<string>(), drain = deferred()
+  const repositories = [{ key: 'v2/github.com/owner/repo', baseBranch: null }]
+  const helper = join(f.root, 'ssh.cjs'), started = join(f.root, 'started'), stopped = join(f.root, 'stopped')
+  // Like the policy-repository fixture, keep a real Git transport in flight.
+  // Allow only the local SSH helper, even if Git rejects the URL rewrite.
+  writeFileSync(helper, `const fs = require('node:fs')
+process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(stopped)}, 'term'); process.exit(0) })
+fs.writeFileSync(${JSON.stringify(started)}, String(process.pid))
+setTimeout(() => process.exit(1), 30000)`)
+  f.deps.prepareEnvironmentRepositories = async (_assignment, root, signal) => {
+    vi.stubEnv('GIT_CONFIG_COUNT', '1')
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', '')
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'url.ssh://git@fixture.invalid/.insteadOf')
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'https://github.com/')
+    vi.stubEnv('GIT_ALLOW_PROTOCOL', 'ssh')
+    vi.stubEnv('GIT_SSH_COMMAND', `exec "${process.execPath}" "${helper}"`)
+    vi.stubEnv('GIT_SSH_VARIANT', 'ssh')
+    entered.resolve(root)
+    try {
+      return await checkoutEnvironmentRepositories(root, repositories, async () => 'synthetic', signal)
+    } catch (error) {
+      await drain.promise
+      if (mode === 'cleanup failed') throw Error('Cleanup failed', { cause: error })
+      throw error
+    } finally { vi.unstubAllEnvs() }
+  }
+  f.supervisor.start({ ...original, runId, projectEnvironment: { ...environment, startupRepositories: repositories },
+    ...(source ? { continuesRunId: original.runId } : {}) })
+  try {
+    const temporary = await entered.promise
+    const pid = await waitFor<number>(() => existsSync(started) && Number(readFileSync(started, 'utf8')))
+    expect(pid).toBeGreaterThan(1)
+    expect(process.kill(pid, 0)).toBe(true)
+    expect(existsSync(temporary)).toBe(true)
+    if (source) {
+      expect(source.sessionId).toBe('session')
+      expect(source.baseCommit).toBeTruthy()
+      expect(new RunJournal(join(f.root, 'journal.json')).get(runId))
+        .toMatchObject({ worktree: source.worktree, baseCommit: source.baseCommit, sessionId: null })
+    }
+    const stopping = mode === 'lease lost' ? loseDeviceSession(f.supervisor) : f.supervisor.cancel(runId)
+    await waitFor(() => existsSync(stopped) && !existsSync(temporary))
+    expect(() => process.kill(pid, 0)).toThrow()
+    expect(f.records.some(item => item.kind === 'complete')).toBe(false)
+    drain.resolve()
+    await stopping
+    await f.supervisor.idle()
+    expect(existsSync(temporary)).toBe(false)
+    expect(f.start).not.toHaveBeenCalled()
+    const completion = f.records.find(item => item.kind === 'complete')?.completion
+    expect(completion?.stopReason).toBe(mode === 'lease lost' ? 'device_lost' : 'cancelled')
+    if (mode === 'continued') expect(completion?.report.safePoint).toMatchObject({ session: 'not_started', workspace: 'ready' })
+    else expect(completion?.report.safePoint).toBeUndefined()
+  } finally { drain.resolve() }
 })
 
 it('observes an early mailbox rejection and never starts the CLI after clone completes', async () => {
