@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { withDatabaseClient } from '../db'
 import { secretMaskerFor } from '../secrets/runtime'
@@ -459,7 +460,7 @@ export function createFactoryStore(
       const { rows: [issue] } = await tx.query<FactoryLockedIssue & { content: JSONContent }>(
         `SELECT id,"userId",scope,"scopeVersion","workspaceId","ownershipState",
           jsonb_build_object('type','doc','attrs',content->'attrs') AS content,
-          coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NOT NULL AS deleted
+          ${deletedAtSql.unqualified} IS NOT NULL AS deleted
           FROM issues WHERE id=$1`, [issueId],
       );
       // Preserve both halves of issueForUser's deletion check, including a
