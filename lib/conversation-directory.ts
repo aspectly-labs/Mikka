@@ -35,10 +35,15 @@ const attribution = dialect.sqlToQuery(sql`SELECT ${runBotId} AS id`)
 
 /** `groups`: the thread directory also lists the group chats the person is a member of (owner 2026-11-25: group chats
  * are threads with more members, resolved-pages.md); the Bot sidebar and the organization reads keep named chats only. */
-function conversationQuery(groups = false) {
+function conversationQuery(groups = false, references?: string) {
   const owner = '$' + (facts.params.length + 1), workspace = '$' + (facts.params.length + 2)
   const depth = '$' + (facts.params.length + 3)
-  const scope = `r."userId"=${owner} AND r."workspaceId"=${workspace}`
+  const tenant = `r."userId"=${owner} AND r."workspaceId"=${workspace}`
+  // Keep the entire history of each matching task, including partially backfilled chains.
+  const scope = references ? `${tenant} AND EXISTS (
+    SELECT 1 FROM agent_runs target WHERE target."userId"=${owner} AND target."workspaceId"=${workspace}
+      AND (target.id=ANY(${references}::uuid[]) OR target.thread_id=ANY(${references}::uuid[]))
+      AND target."issueId" IS NOT DISTINCT FROM r."issueId")` : tenant
   // The resolution rule itself comes from the registry, so this reader cannot drift from readSettings.
   return `WITH RECURSIVE thread_settings AS (
     SELECT ${resolvedSettingSql('archiveIdleAfterDays', owner, workspace)} AS days,
@@ -140,6 +145,26 @@ function conversationQuery(groups = false) {
   )`
 }
 
+/** Resolve a batch of mentions without paging or doing a history lookup per marker. */
+export async function directoryThreadReferences(database: RunChainQueryable, reader: ConversationReader, workspaceId: string, ids: string[]) {
+  const { userId } = taskReaderScope(reader)
+  const result = new Map<string, { runId: string; title: string; status: string }>()
+  if (!ids.length) return result
+  const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH, ids]
+  const references = '$' + values.length
+  await withConversationWorkspace(reader, workspaceId, async () => {
+    const { rows } = await database.query(conversationQuery(false, references) + `
+      SELECT DISTINCT link.id AS reference,latest.id AS "runId",roots.title,roots.asked,roots."taskTitle",roots."agentName",roots."runStatus"
+      FROM roots JOIN latest ON latest.root=roots.id JOIN assigned ON assigned.root=roots.id
+      CROSS JOIN LATERAL (VALUES (assigned.id),(roots."threadId")) link(id)
+      WHERE link.id=ANY(${references}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=link.id)`, values)
+    for (const row of rows as (ThreadTitleRow & { reference: string; runId: string; runStatus: string })[]) {
+      result.set(row.reference, { runId: row.runId, title: directoryTitle(row), status: row.runStatus })
+    }
+  })
+  return result
+}
+
 /** Human device view over the same first-class roots and Task ACL as the thread directory. */
 export async function activeThreadsOnOwnedDevice(database: RunChainQueryable, reader: ConversationReader, workspaceId: string, deviceId: string, after?: string) {
   const { userId } = taskReaderScope(reader)
@@ -179,6 +204,12 @@ export async function effectiveConversationArchive(database: RunChainQueryable, 
   return result.rows[0] ? Boolean(result.rows[0].archived) : null
 }
 
+type ThreadTitleRow = Pick<Row, 'title' | 'asked' | 'taskTitle' | 'agentName'>
+
+function directoryTitle(row: ThreadTitleRow) {
+  return threadTitle({ title: row.title, name: threadName(row.asked, ''), issue: { title: row.taskTitle || row.agentName } })
+}
+
 function item(row: Row, linkedTasks?: DirectoryTaskLink[]) {
   const first = linkedTasks?.[0]
   const tags = Array.isArray(row.tags) ? row.tags.filter((t): t is string => typeof t === 'string' && t.length > 0) : []
@@ -192,9 +223,7 @@ function item(row: Row, linkedTasks?: DirectoryTaskLink[]) {
     ...(row.kind === 'run' ? { botId: row.botId } : {}),
     ...(row.threadId ? { threadId: row.threadId } : {}),
     identifier: first?.identifier ?? row.identifier, taskTitle: first?.title ?? row.taskTitle,
-    title: row.kind === 'chat' ? row.title ?? '' : threadTitle({
-      title: row.title, name: threadName(row.asked, ''), issue: { title: row.taskTitle || row.agentName },
-    }),
+    title: row.kind === 'chat' ? row.title ?? '' : directoryTitle(row),
     state: row.state, unread: row.unread, at: row.at, pinned: row.pinned,
     ...(row.folder ? { folder: row.folder } : {}),
     ...(tags.length ? { tags } : {}),
