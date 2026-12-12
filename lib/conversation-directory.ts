@@ -3,7 +3,7 @@ import { withConversationWorkspace, type ConversationReader } from './conversati
 import { requireTaskWorkspaceLease, taskReaderScope } from './task-workspace'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
-import { linkedTasksForChats } from './group-task-links'
+import { chatsForLinkedTasks, linkedTasksForChats } from './group-task-links'
 import { directoryInput, type DirectoryInput, type DirectoryState, type DirectoryTaskLink, type ConversationDirectoryPage } from './conversation-directory-input'
 import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-reads'
@@ -193,7 +193,8 @@ async function directoryPage(database: RunChainQueryable, userId: string, worksp
   const input = directoryInput.parse(raw)
   if (input.projectId && !scope?.projectIssueIds) throw new Error('conversationDirectoryProjectUnresolved')
   const param = (i: number) => '$' + (facts.params.length + i)
-  const [archived,bot,search,state,id,pinned,at,pullState,kind,project,since,automation] = Array.from({length:12}, (_,i) => param(4+i))
+  const [archived,bot,search,state,id,pinned,at,pullState,kind,project,since,automation,chatIds] = Array.from({length:13}, (_,i) => param(4+i))
+  const linkedChatIds = await chatsForLinkedTasks(database, userId, workspaceId, scope?.projectIssueIds ?? [])
   const statement = conversationQuery(true) + `, candidates AS (
     SELECT kind,pulls,unread,id,title,"agentName",harness,"issueId",identifier,"taskTitle",status,pinned,touched,folder,tags,asked,state,at,archived,"botId" FROM visible
     UNION ALL
@@ -203,7 +204,7 @@ async function directoryPage(database: RunChainQueryable, userId: string, worksp
   ) SELECT * FROM candidates WHERE (${archived}::boolean IS NULL OR archived=${archived})
     AND (${pullState}='all' OR (${pullState}='linked' AND jsonb_array_length(pulls)>0) OR pulls @> jsonb_build_array(jsonb_build_object('state',${pullState}::text)))
     AND (${bot}::uuid IS NULL OR "botId"=${bot}) AND (${state}='all' OR state=${state})
-    AND (${project}::uuid[] IS NULL OR "issueId"=ANY(${project}::uuid[]))
+    AND (${project}::uuid[] IS NULL OR "issueId"=ANY(${project}::uuid[]) OR (kind='chat' AND id=ANY(${chatIds}::uuid[])))
     AND (${since}::timestamptz IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(pulls) pull WHERE (pull->>'createdAt')::timestamptz>=${since}::timestamptz))
     AND (${automation}::uuid IS NULL OR (kind='run' AND EXISTS (SELECT 1 FROM issues made WHERE made.id=candidates."issueId" AND made.source_schedule_id=${automation}::uuid)))
     AND (${search}='' OR strpos(lower(coalesce(title,nullif(trim(asked),''),"taskTitle","agentName")),lower(${search}))>0 OR strpos(lower(coalesce(identifier,'')),lower(${search}))>0)
@@ -211,7 +212,7 @@ async function directoryPage(database: RunChainQueryable, userId: string, worksp
     ORDER BY pinned DESC,touched DESC,candidates.id DESC,kind DESC LIMIT 101`
   const rows = (await database.query(statement,[...facts.params,userId,workspaceId,RUN_CHAIN_MAX_DEPTH,input.archived === 'any' ? null : input.archived,input.botId ?? null,
     input.search,input.state,input.cursor?.id ?? null,input.cursor?.pinned ?? null,input.cursor?.at ?? null,input.pullState,input.cursor?.kind ?? null,
-    scope?.projectIssueIds ?? null,input.since ?? null,input.automationId ?? null])).rows as Row[]
+    scope?.projectIssueIds ?? null,input.since ?? null,input.automationId ?? null,linkedChatIds])).rows as Row[]
   const page = rows.slice(0,100), last = page.at(-1)
   const linked = await linkedTasksForChats(database, userId, workspaceId, page.filter(row => row.kind === 'chat').map(row => row.id))
   const needle = input.search.toLowerCase()
