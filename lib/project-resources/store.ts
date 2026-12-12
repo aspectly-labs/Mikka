@@ -569,7 +569,8 @@ export type ProjectExecutionInput = { userId: string; workspaceId: string; issue
 /** Hold current membership and policy through the caller's Run transaction. Existing
  * GitHub/device authorization remains mandatory at that caller; an environment grants none.
  *
- * The environment is the request's choice, else the task's 「环境」 (decision 2026-11-26-0110 rules 3-5). A
+ * A frozen pin takes precedence. A new Bot thread uses its bound environment
+ * before considering the task's recommendation. A
  * personal one admits only its owner's runs. The workspace repository policy is the only repository gate: a
  * repository outside the environment is admitted by it and cloned on demand, recorded on the run as
  * `repositoryClone: 'demand'`. The environment's row for the repository supplies its base branch. */
@@ -585,11 +586,11 @@ export async function withProjectExecution<T>(input: ProjectExecutionInput, oper
       (select "environmentId" from workspace_task_environments where "issueId"=${input.issueId} and "workspaceId"=${input.workspaceId}) as "environmentId",
       (select "baseBranch" from workspace_task_legacy_repository_branches where "workspaceId"=${input.workspaceId}
         and "issueId"=${input.issueId} and "repositoryKey"=${input.repositoryKey}) as "legacyBranch"`)
-    const selectedId = input.environmentId !== undefined ? input.environmentId : taskSettings.environmentId
-    const bot = input.environmentId === undefined && !selectedId && input.botId ? (await db.execute<{ environmentId: string | null }>(sql`
+    const bot = input.environmentId === undefined && input.botId ? (await db.execute<{ environmentId: string | null }>(sql`
       select "environmentId" from bots where id=${input.botId} and "workspaceId"=${input.workspaceId}
       and "ownerId"=${input.userId} and "archivedAt" is null`)).rows[0] : null
-    const environmentId = input.environmentId === null ? null : (selectedId ?? bot?.environmentId)
+    const environmentId = input.environmentId !== undefined ? input.environmentId : bot?.environmentId ?? taskSettings.environmentId
+    const selectedId = input.environmentId !== undefined ? input.environmentId : taskSettings.environmentId
     let baseBranch = input.baseBranch
     let repositoryClone: ProjectExecutionSnapshot['repositoryClone'] = null
     let environment: ProjectExecutionSnapshot['environment'] = null
@@ -597,7 +598,7 @@ export async function withProjectExecution<T>(input: ProjectExecutionInput, oper
       const rows = await tx.execute<EnvironmentRow>(sql`select ${environmentColumns} from workspace_environments where id=${environmentId} and "workspaceId"=${input.workspaceId} and "archivedAt" is null`)
       const row = rows.rows[0]
       // Someone else's personal environment does not exist for this run.
-      if (!row || !environmentVisibleTo(row, input.userId) || (!selectedId && row.scope !== 'workspace')) throw new ActionFailureError('projectEnvironmentUnavailable')
+      if (!row || !environmentVisibleTo(row, input.userId) || (environmentId !== selectedId && row.scope !== 'workspace')) throw new ActionFailureError('projectEnvironmentUnavailable')
       const parsed = environmentConfiguration.safeParse(row.configuration)
       if (!parsed.success) throw new ActionFailureError('projectEnvironmentUnavailable')
       const config = parsed.data
