@@ -5,7 +5,7 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { test, expect, type APIRequestContext } from '@playwright/test'
 import { Pool } from 'pg'
-import { productionApplication } from '../../apps/desktop/test/production-application.mjs'
+import { productionApplication } from '@mikka/desktop/test/production-application'
 import { generatePersonalAccessToken } from '../../lib/tokens/format'
 
 // Real compiled HTTP + Better Auth + PostgreSQL; all records are synthetic and retained.
