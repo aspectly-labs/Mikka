@@ -70,7 +70,12 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     await connection.query('insert into bots (id,"workspaceId","ownerId",name,"environmentId") values($1,$2,$3,$4,$5)', [botId, workspace.id, owner, 'Migration Bot', environmentId])
     assert.equal((await resources.withProjectExecution({ ...request, botId }, async snapshot => snapshot)).baseBranch, 'release')
     await withRunProjectExecution({ ...request, botId, baseBranch: 'release' }, undefined, async () => undefined)
-
+    const recommendation = await resources.saveEnvironment(owner, { workspaceId: workspace.id, name: 'Task default', configuration: {} })
+    await assignTaskEnvironment(connection, owner, workspace.id, [issueId], recommendation.id)
+    assert.equal((await admission()).environment?.id, recommendation.id)
+    const bound = await resources.withProjectExecution({ ...request, botId }, async snapshot => snapshot)
+    assert.equal(bound.environment?.id, environmentId)
+    assert.equal(bound.baseBranch, 'develop')
   })
   await t.test('the task\'s environment, its repository rows and the Workspace policy form the admission', async () => {
     await assignTaskEnvironment(connection, owner, workspace.id, [issueId], environmentId)
