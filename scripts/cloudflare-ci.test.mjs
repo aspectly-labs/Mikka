@@ -200,6 +200,9 @@ test('the unified service producer retains the existing image qualification gate
     'guard.py prepare-cloudflare', 'guard.py verify', '0:1000:660', 'aiohttp.__version__']) assert.ok(task.includes(gate), gate)
   const conversion = await readFile(new URL('../deploy/litellm/conversion-check.sh', import.meta.url), 'utf8')
   assert.match(conversion, /grep -qx '# pass 13'\n[^\n]*grep -qx '# skipped 0'\n/)
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.ok(manifest.scripts['test:model-gateway-litellm'].includes('cloudflare/litellm/compatibility-live.test.mjs'),
+    'the conversion proof must compose the owning LiteLLM live compatibility test')
   const candidate = await readFile(new URL('../.github/workflows/ci-merge-candidate.yml', import.meta.url), 'utf8')
   for (const name of ['cloudflare-eve-image.yml', 'cloudflare-task-sandbox.yml', 'cloudflare-litellm-image.yml']) {
     const workflow = await readFile(new URL('../.github/workflows/' + name, import.meta.url), 'utf8')
