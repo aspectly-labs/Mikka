@@ -5,7 +5,7 @@ import { personalMailboxEnabled } from '../personal-mailbox-config'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { admitProfileSelection } from '@/lib/factory/profile-admission'
-import type { ProfileFactoryContext } from '@/lib/factory/profile-watchdog'
+import type { FactoryQueueContext } from '@/lib/factory/dispatch'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from '../execution-identity'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
@@ -81,7 +81,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
    * copies its source run's. Every production caller passes it explicitly;
    * lib/run-origin-writes.test.ts enumerates the call sites. */
   origin?: RunOrigin; originRef?: RunOriginRef | null
-}, existing?: PoolClient, factoryContext?: Pick<ProfileFactoryContext, 'attemptId' | 'sourceEventId'>, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string }> {
+}, existing?: PoolClient, factoryContext?: FactoryQueueContext, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string }> {
   if (input.idempotencyKey !== undefined && (input.idempotencyKey.length < 1 || input.idempotencyKey.length > 256)) throw new ComputerError(400, 'Invalid task request')
   if (input.subscriptionBindingId !== undefined && (!z.uuid().safeParse(input.subscriptionBindingId).success || input.apiKeyId || input.apiKey)) throw new ComputerError(400, 'Invalid task request')
   const digest = input.idempotencyKey === undefined ? undefined : createHash('sha256').update(JSON.stringify([actor.userId, input.idempotencyKey])).digest('hex')
@@ -132,6 +132,9 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
       })
       environmentId = resolved.pinnedEnvironmentId
       preserveChosen = Boolean(sourceExec?.environment?.chosen)
+    } else if (factoryContext?.repositoryThread) {
+      environmentId = factoryContext.repositoryThread.environmentId
+      preserveChosen = false
     } else if (input.pinnedEnvironmentId !== undefined) {
       environmentId = input.pinnedEnvironmentId
       preserveChosen = false
@@ -272,7 +275,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     const { db, withDatabaseClient } = await import('@/lib/db')
     const threadId = await withDatabaseClient(client, () => admitWorkThread(db, {
       workspaceId: actor.workspaceId, ownerId: actor.userId, issueId: input.issueId, botId: runBotId,
-      environmentId: effectiveExecution?.environment?.id ?? null, source: input.spawnThread ? undefined : prior,
+      environmentId: effectiveExecution?.environment?.id ?? null, source: input.spawnThread ? undefined : factoryContext?.repositoryThread ?? prior,
     }))
     const traceContext = captureTraceContext({ runId, threadId: threadId ?? undefined, taskId: input.issueId, posthogDistinctId: actor.userId, ...(push?.publication.identifier ? { taskNumber: push.publication.identifier } : {}) })
     if (traceContext) agentDefinition.traceContext = traceContext
@@ -282,7 +285,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
       VALUES ($1,$2,$3,$4,$5,$6,'queued','implement',$7,$8,$9,$10,$11,0,$12,$13,$14,$15,$16)`, [runId, actor.userId, input.issueId, input.agentId, target.deviceId, input.deviceRepoId, effectiveBaseBranch, prompt, runBotId,JSON.stringify(agentDefinition), digest ? selectionFingerprint : null, promptTaskLength, actor.workspaceId, entry.origin, entry.originRef ? JSON.stringify(entry.originRef) : null, threadId])
     // Recovery/continuation callers link this row after queueing. Their source
     // arguments, not the not-yet-linked row, identify the existing thread.
-    if (!sourceId) await initializeWorkVisibility(client, actor, { kind: 'thread', id: runId, visibility: settings.visibility })
+    if (!sourceId && !factoryContext?.repositoryThread) await initializeWorkVisibility(client, actor, { kind: 'thread', id: runId, visibility: settings.visibility })
     if (push) await client.query(`INSERT INTO run_publications ("runId","userId","issueId","scopeVersion","issueTitle","remoteUrl","remoteKey",identifier,branch,"baseBranch","pushApproved")
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true)`, [runId, push.publication.userId, push.publication.issueId, push.publication.scopeVersion, push.publication.issueTitle, push.publication.remoteUrl, push.publication.remoteKey, push.publication.identifier, push.publication.branch, push.publication.baseBranch])
     if (settings.pin) await client.query('UPDATE agent_runs SET "conversationPinnedAt"=clock_timestamp() WHERE id=$1', [runId])

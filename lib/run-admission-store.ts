@@ -52,7 +52,7 @@ export async function acceptLocalRun(input: {
   /** Explicit Environment pin inherited by a non-destructive Fork (`null` pins no Environment). */
   pinnedEnvironmentId?: string | null
   frozenSourceRunId?: string
-  factoryContext?: { sourceEventId: string; attemptId: string }
+  factoryContext?: import('./factory/dispatch').FactoryQueueContext
 }, existing?: PoolClient, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string; status?: typeof agentRuns.$inferSelect.status; replayed?: boolean }> {
   if (!projectExecution) {
     const sourceId = input.frozenSourceRunId ?? input.sourceRunId ?? input.profileSourceRunId
@@ -80,6 +80,9 @@ export async function acceptLocalRun(input: {
       })
       environmentId = resolved.pinnedEnvironmentId
       preserveChosen = Boolean(sourceExec?.environment?.chosen)
+    } else if (input.factoryContext?.repositoryThread) {
+      environmentId = input.factoryContext.repositoryThread.environmentId
+      preserveChosen = false
     } else if (input.pinnedEnvironmentId !== undefined) {
       environmentId = input.pinnedEnvironmentId
       preserveChosen = false
@@ -230,10 +233,11 @@ export async function acceptLocalRun(input: {
     // Non-destructive user Fork (#4073) is an independent sibling thread and never conflicts with an active primary run.
     const conflict = input.fork ? undefined : input.delegation ? actives.find(run => run.id !== input.delegation!.parentRunId) : actives[0]
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
-    const isNewRootAdmission = !sourceId
+    const threadSource = input.factoryContext?.repositoryThread ?? source
+    const isNewRootAdmission = !threadSource
     const threadId = await admitWorkThread(tx, {
       ownerId: input.userId, workspaceId: task.workspaceId, issueId: task.id, botId: input.botId,
-      environmentId: effectiveExecution?.environment?.id ?? null, source,
+      environmentId: effectiveExecution?.environment?.id ?? null, source: threadSource,
     })
     const traceContext = captureTraceContext({ runId: input.id, threadId: threadId ?? undefined, taskId: task.id, posthogDistinctId: input.userId })
     if (traceContext) definition.traceContext = traceContext
