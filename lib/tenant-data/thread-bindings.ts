@@ -29,6 +29,19 @@ export function standaloneRunBinding(userId: string, workspaceId: string, id: st
 }
 
 const dialect = new PgDialect()
+
+// A queued standalone retry and its machine binding commit together. Only
+// the machine lifecycle can acknowledge Stop and preserve the original VM.
+function machineOwnedRetry(run: typeof agentRuns | ReturnType<typeof sql.identifier>) {
+  return sql`(${run}."issueId" IS NULL AND ${run}.thread_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM computer_run_bindings b JOIN thread_machines m
+      ON m."runId"=b."runId" AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
+    WHERE b."runId"=${run}.id AND b."ownerId"=${run}."userId" AND b."workspaceId"=${run}."workspaceId"
+      AND m."issueId" IS NULL AND m.state<>'ended'))`
+}
+export const machineOwnedRetryPredicate = machineOwnedRetry(agentRuns)
+export const machineOwnedRetrySql = dialect.sqlToQuery(machineOwnedRetry(sql.identifier('r'))).sql
+
 type Owner = { ownerId: string; workspaceId: string }
 type Query = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }
 

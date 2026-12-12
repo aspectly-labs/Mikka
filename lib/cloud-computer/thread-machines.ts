@@ -1367,15 +1367,23 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const standaloneSource = standalone && (run.retryOf ?? run.continuesRunId)
     // The after-commit wake and recovery may race. Neither may re-bootstrap
     // the other's already acquired worker, even after it has registered.
+    let reconnectAllocation = false
     if (startMode) {
+      if (typeof startMode === 'object' && !machine?.deviceId && machine?.sandboxId) {
+        const allocation = new PgDialect().sqlToQuery(sql`SELECT 1 FROM ${agentRuns} r
+          JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
+          WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+            AND ${unboundAllocation(actor, runId)}`)
+        reconnectAllocation = (await client.query(allocation.sql, allocation.params)).rowCount === 1
+      }
       const eligible = startMode === 'standalonePending'
         ? machine?.state === 'starting' && machine.snapshotId === 'pending' && !machine.sandboxId &&
           !machine.deviceId && !machine.workerLeaseId && !machine.workerLeaseUntil
         : machine?.epoch === startMode.epoch && machine.sandboxId === startMode.sandboxId &&
           machine.workerLeaseId === startMode.workerLeaseId && machine.lifecycle.reconcileId === startMode.reconcileId &&
           (!machine.workerLeaseUntil || new Date(machine.workerLeaseUntil).getTime() <= Date.now()) &&
-          machine.deviceId && ['paused', 'error', 'running'].includes(machine.state) &&
-          (machine.workerLeaseId || machine.lifecycle.phase === 'resume_requested')
+          (reconnectAllocation || (machine.deviceId && ['paused', 'error', 'running', 'starting'].includes(machine.state) &&
+            (machine.workerLeaseId || machine.lifecycle.phase === 'resume_requested')))
       if (!eligible || !standalone || run.status !== 'queued' || run.startedAt || run.sessionId ||
         run.deviceTokenId || run.leaseExpiresAt || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId))
         throw new ComputerError(409, 'Thread provisioning in progress')
@@ -1457,7 +1465,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     }
     if (refreshRuntime && machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now()) throw new ComputerError(409, 'Thread provisioning in progress')
     if (machine?.state === 'ended') throw new ComputerError(409, 'Thread ended')
-    if (!exactQuestionMachine && !retainedSandboxId && machine?.state === 'running' && machine.sandboxId) {
+    if (!reconnectAllocation && !exactQuestionMachine && !retainedSandboxId && machine?.state === 'running' && machine.sandboxId) {
       refreshPhase = timings.next('provider_state')
       const base = await options(actor.userId, machine.sandboxId!)
       const state = await withE2BErrors(actor.userId, false, () => Sandbox.getInfo(machine.sandboxId, { ...base, ...runtimeRequestOptions(refreshBudget), ...(refreshBudget ? { retries: 0 } : {}) })).catch((error: unknown) => {
@@ -1473,7 +1481,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         await client.query('COMMIT'); return { runId, state: 'running' }
       }
     }
-    if (!exactQuestionMachine && !retainedSandboxId && machine?.state === 'running' && machine.sandboxId) {
+    if (!reconnectAllocation && !exactQuestionMachine && !retainedSandboxId && machine?.state === 'running' && machine.sandboxId) {
       // The provider paused this sandbox on its own timeout. E2B stops billing
       // at pause, so persist the end of the running interval before resuming.
       await client.query(`UPDATE thread_machines SET "computeSeconds"="computeSeconds"+GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,"runningSince"=NULL,state='paused' WHERE "runId"=$1 AND "runningSince" IS NOT NULL`, [runId])
@@ -1531,7 +1539,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     }
     // Persist the official template and operation ID before provider requests.
     await client.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
-      lifecycle=(lifecycle-'pausedAt')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
+      lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
       state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1`, [runId, leaseId, Boolean(retainedSandboxId)])
     armDueTimerAfterCommit(client, 'run-recovery')
     await client.query('COMMIT')
@@ -1553,6 +1561,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       if (sandboxGone(error)) return null
       throw error
     }) : null
+    if (reconnectAllocation && connected?.sandboxId !== machine.sandboxId)
+      throw new ComputerError(409, 'Original thread machine unavailable')
     if (exactQuestionMachine && (!connected || connected.sandboxId !== machine.sandboxId)) throw new ComputerError(409, 'Original question machine unavailable')
     if (refreshRuntime && !connected) throw new ComputerError(409, 'Original task machine unavailable')
     // A resumed or adopted VM now holds newer state than its parked image. Mark
@@ -2040,10 +2050,11 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     }
     if (refreshRuntime) await pool.query(`UPDATE thread_machines SET state='error',"workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,[runId,actor.userId,leaseId]).catch(()=>undefined)
     else if (exactQuestionMachine) await pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "workerLeaseId"=$2',[runId,leaseId]).catch(()=>undefined)
-    else if (retainedSandboxId) {
+    else if (retainedSandboxId || (typeof startMode === 'object' && reservedStartLease)) {
       await pool.query(`UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs r WHERE r.id=m."runId" AND r.status='queued'
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
-        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND state<>'ended'`, [runId,actor.userId,actor.workspaceId,retainedSandboxId,leaseId]).catch(()=>undefined)
+        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND state<>'ended'`,
+        [runId,actor.userId,actor.workspaceId,retainedSandboxId ?? (typeof startMode === 'object' && startMode.sandboxId),leaseId]).catch(()=>undefined)
       throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
     }
     else if (reservedStartLease && error && typeof error === 'object') {
