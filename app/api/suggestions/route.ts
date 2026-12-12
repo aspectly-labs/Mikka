@@ -7,7 +7,7 @@ import { ACTION_LOCALES, type ActionLocale } from '@/lib/suggestions/action-titl
 import { rememberLocale } from '@/lib/suggestions/action-title-server'
 import { ensureComposioTriggers } from '@/lib/suggestions/sources'
 import { listSuggestions, recordTimeZone, todaysBriefing } from '@/lib/suggestions/store'
-import { manualTimeZone } from '@/lib/suggestions/time-zone'
+import { readTimeZoneSetting } from '@/lib/suggestions/time-zone'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 
@@ -28,12 +28,7 @@ async function refreshSuggestions(request: Request, user: ApiSession['user']) {
   })
   const params = new URL(request.url).searchParams
   const browserTimeZone = params.get('tz')
-  if (browserTimeZone) {
-    afterJob('after:record-time-zone', async () => {
-      try { await recordTimeZone(user.id, browserTimeZone) }
-      catch (error) { console.error('Time zone could not be saved', error instanceof Error ? error.name : 'unknown') }
-    })
-  }
+  if (browserTimeZone) await recordTimeZone(user.id, browserTimeZone)
   const locale = params.get('locale')
   if (locale && (ACTION_LOCALES as readonly string[]).includes(locale)) {
     afterJob('after:remember-locale', async () => {
@@ -41,8 +36,8 @@ async function refreshSuggestions(request: Request, user: ApiSession['user']) {
       catch (error) { console.error('Remembering the locale failed', error instanceof Error ? error.name : 'unknown') }
     })
   }
-  // A zone picked in Settings wins over what this browser or IP reports.
-  const timeZone = await manualTimeZone(user.id) ?? browserTimeZone ?? request.headers.get('x-vercel-ip-timezone')
+  // Use the effective setting even when refresh omits tz or the person chose a manual zone.
+  const timeZone = (await readTimeZoneSetting(user.id)).timeZone ?? request.headers.get('x-vercel-ip-timezone')
   await todaysBriefing(user.id, timeZone)
   return new Response(null, { status: 204, headers })
 }

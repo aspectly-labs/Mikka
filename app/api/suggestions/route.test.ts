@@ -15,9 +15,9 @@ mock.module(lib('coordinator/wake.ts'), { namedExports: { wakeCoordinator: async
 mock.module(lib('suggestions/store.ts'), { namedExports: {
   listSuggestions: async () => items,
   recordTimeZone: async () => { effects.push('recordTimeZone') },
-  todaysBriefing: async () => { effects.push('todaysBriefing') },
+  todaysBriefing: async (_user: string, zone: string) => { effects.push('briefing:' + zone) },
 } })
-mock.module(lib('suggestions/time-zone.ts'), { namedExports: { manualTimeZone: async () => null } })
+mock.module(lib('suggestions/time-zone.ts'), { namedExports: { readTimeZoneSetting: async () => ({ timeZone: 'Europe/Paris' }) } })
 let GET: typeof import('./route')['GET']
 let POST: typeof import('./route')['POST']
 before(async () => { ({ GET, POST } = await import('./route')) })
@@ -44,5 +44,13 @@ test('only an explicit same-origin refresh schedules preferences, trigger repair
   assert.equal((await refresh('https://other.example')).status, 403)
   assert.deepEqual(effects, [])
   assert.equal((await refresh('https://mikka.example')).status, 204)
-  assert.deepEqual(effects.sort(), ['after:composio-triggers', 'after:record-time-zone', 'after:remember-locale', 'todaysBriefing'])
+  assert.deepEqual(effects, ['after:composio-triggers', 'recordTimeZone', 'after:remember-locale', 'briefing:Europe/Paris'])
+})
+
+test('a refresh without a new detection uses the saved zone', async () => {
+  const response = await POST(new Request('https://mikka.example/api/suggestions', {
+    method: 'POST', headers: { origin: 'https://mikka.example' },
+  }))
+  assert.equal(response.status, 204)
+  assert.deepEqual(effects, ['after:composio-triggers', 'briefing:Europe/Paris'])
 })
