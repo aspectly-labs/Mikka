@@ -87,6 +87,8 @@ test('thread summary read', { skip: !dbUrl }, async t => {
 
   await t.test('one persisted thread identifies its summary, workspace, receipts and lifecycle through old and new links', async () => {
     const { readThreadWorkspace } = await import('../lib/thread-workspace-read')
+    const { conversationDirectory } = await import('../lib/conversation-directory')
+    const directory = async () => (await conversationDirectory(pool, owner, workspace.id, { archived: 'any' })).items
     const { readThreadCost } = await import('../lib/thread-cost')
     const { threadTags, threadFolder, deleteThread, readExecutionThreadId } = await import('../lib/thread-lifecycle-owner')
     const threadId = randomUUID(), second = randomUUID()
@@ -94,6 +96,12 @@ test('thread summary read', { skip: !dbUrl }, async t => {
     await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id)
       VALUES ($1,$3,$4,$5), ($2,$3,$4,$5)`, [threadId, second, workspace.id, owner, issue])
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, next])
+    const listed = await directory()
+    assert.deepEqual(listed.filter(item => item.threadId === threadId).map(item => item.id), [root])
+    assert.equal(listed.some(item => item.id === foreign), false)
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, solo])
+    assert.equal((await directory()).some(item => item.id === root || item.id === solo), false, 'a split binding is ambiguous')
+    await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [solo])
     assert.equal(await readExecutionThreadId(pool, actor(next)), threadId)
     assert.equal(await readExecutionThreadId(pool, actor(root)), threadId)
     assert.equal(await readExecutionThreadId(pool, actor(threadId)), null)
@@ -114,9 +122,16 @@ test('thread summary read', { skip: !dbUrl }, async t => {
     assert.equal(await threadFolder(pool, { ...actor(threadId), ownerId: teammate }, 'denied'), null)
     assert.equal(await readThreadWorkspace(pool, { ...actor(threadId), workspaceId: other.id }), null)
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [second, root])
+    assert.equal((await directory()).some(item => item.id === root), false)
     assert.equal(await readThreadSummary(pool, { ...actor(threadId), catalogue }), null)
     assert.equal(await threadTags(pool, actor(next), ['conflicting']), null)
     await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id IN ($1,$2)', [root, next])
+    await pool.query('UPDATE threads SET issue_id=NULL WHERE id=$1', [second])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [second, solo])
+    const standalone = (await directory()).find(item => item.threadId === second)
+    assert.equal(standalone?.id, solo)
+    assert.equal(standalone?.botId, null)
+    assert.equal(standalone?.issueId, null)
   })
 
   await t.test('only the owner in the thread\'s workspace reads it', async () => {

@@ -121,6 +121,18 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       assert.equal(desktopActionOutputSchemas['agents.getThreadName']!.safeParse(threadName).success, true)
       assert.ok(initial.historyPage?.before)
       assert.ok(initial.historyPage.latest)
+      const threadId = randomUUID()
+      await pool.query(`insert into threads(id,workspace_id,owner_id,issue_id)
+        select $1,"workspaceId","userId","issueId" from agent_runs where id=$2`, [threadId, run])
+      try {
+        await pool.query('update agent_runs set thread_id=$1 where id=$2', [threadId, run])
+        const linked = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
+        assert.deepEqual(linked.historyPage, initial.historyPage)
+        assert.deepEqual(await as(() => getOlderIssueThread(null, threadId, linked.historyPage!.before!)),
+          await as(() => getOlderIssueThread(issue, run, initial.historyPage!.before!)))
+      } finally {
+        await pool.query('delete from threads where id=$1', [threadId])
+      }
       const history = [initial.chunks]
       let before: import('../lib/thread-history').ThreadHistoryPosition | null = initial.historyPage.before
       while (before) {
