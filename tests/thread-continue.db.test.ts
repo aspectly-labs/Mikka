@@ -143,6 +143,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const runs = await pool.query('SELECT thread_id,"issueId","botId" FROM agent_runs WHERE "userId"=$1', [id])
     assert.equal(runs.rowCount, 2)
     for (const row of runs.rows) assert.deepEqual(row, { thread_id: threadId, issueId: null, botId: null })
+
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { retryQuotaPausedRun } = await import('../lib/run-quota')
+    await pool.query(`UPDATE agent_runs SET status='running', "leaseExpiresAt"=now()+interval '1 minute' WHERE id=$1`, [next.runId])
+    await persistRunCompletion(id, next.runId, { stopReason: 'quota_exhausted' }, deviceId)
+    const paused = await pool.query('SELECT status, "pauseReason" FROM agent_runs WHERE id=$1', [next.runId])
+    assert.deepEqual(paused.rows, [{ status: 'paused', pauseReason: 'quota_exhausted' }])
+    const retry = await retryQuotaPausedRun(id, next.runId)
+    assert.deepEqual(await retryQuotaPausedRun(id, next.runId), retry)
+    assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, retry.runId)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, retry.runId), threadId)
+    assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [ws.id])).rowCount, 1)
   })
 
   await t.test('a stale composer cannot change the execution mode of its submitted message', async () => {

@@ -5,7 +5,8 @@ import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { runListChanged } from './live/lists'
-import { rebindExecutionDevice } from './execution-identity'
+import { ExecutionIdentityError, rebindExecutionDevice, revalidateExecutionIdentity } from './execution-identity'
+import { standaloneRunBound } from './tenant-data/thread-bindings'
 import { cloudComputerRunsEnabled } from '@/lib/cloud-computer-flag'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
@@ -106,7 +107,9 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
     try {
     await withRetryProjectResources(run, async () => {
     // Nothing waits on an offline device (设备离线时 is gone): another device takes it, else the person gets the card.
-    const target = await takeoverTarget(run)
+    // The child may still be starting. Its journal belongs to this machine.
+    if (!run.issueId && await retainedCloudRetry(run)) return
+    const target = run.issueId ? await takeoverTarget(run) : null
     if (target && run.agentDefinition?.repositoryAdmission) {
       await recoverAdmittedRun(run, target, now, true)
       return
@@ -237,7 +240,9 @@ type Run = typeof agentRuns.$inferSelect
  * the person can do. The move is the `run_retried` event's `movedTo`.
  */
 async function reclaimLostRun(run: Run, now: Date) {
-  const outcome = lostRunOutcome(run)
+  const standalone = Boolean(!run.issueId && run.workspaceId && run.threadId &&
+    await standaloneRunBound(pool, run.userId, run.workspaceId, run.id) === run.threadId)
+  const outcome = lostRunOutcome(run, standalone)
   if (outcome.kind !== 'retry') {
     const status = outcome.kind === 'stopped' ? 'stopped' : 'failed'
     const ended = await endRun(run.id, LEASED_RUN_STATUSES, { status, error: outcome.kind === 'failed' ? outcome.error : null }, now, true)
@@ -247,9 +252,20 @@ async function reclaimLostRun(run: Run, now: Date) {
   try {
     await withRetryProjectResources(run, () => reclaimAuthorizedLostRun(run, outcome, now))
   } catch (error) {
+    if (standalone && error instanceof ExecutionIdentityError) {
+      await endResourceRefusedRecovery(run, now, false, 'executionAccountUnavailable')
+      return
+    }
     if (!isProjectExecutionRefusal(error)) throw error
     await endResourceRefusedRecovery(run, now, false, error.code)
   }
+}
+
+async function retainedCloudRetry(run: Run) {
+  return (await db.execute(sql`SELECT 1 FROM computer_run_bindings b JOIN thread_machines m
+    ON m."runId"=b."runId" AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
+    WHERE b."runId"=${run.id} AND b."ownerId"=${run.userId} AND b."workspaceId"=${run.workspaceId}
+      AND m.state IN ('starting','running')`)).rows.length > 0
 }
 
 async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<typeof lostRunOutcome>, { kind: 'retry' }>, now: Date) {
@@ -257,8 +273,18 @@ async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<ty
     left join thread_machines m on m."runId"=b."runId" and m."ownerId"=b."ownerId" and m."workspaceId"=b."workspaceId"
     where b."runId"=${run.id} and b."ownerId"=${run.userId}`)).rows[0] as CloudRecoverySource | undefined
   const cloud = bound ? null : await cloudTarget(run)
-  const target = cloud ? null : await takeoverTarget(run)
-  if (!bound && !cloud && !target) {
+  const target = cloud || !run.issueId ? null : await takeoverTarget(run)
+  // Task-free worktrees and native sessions cannot follow a repository to
+  // another device. Recover only on the original authorized placement.
+  let retained = false
+  if (!run.issueId && run.deviceId) {
+    const [device] = await db.select({ kind: devices.kind, online: deviceSessionOpen }).from(devices).where(and(
+      eq(devices.id, run.deviceId), eq(devices.ownerId, run.userId), eq(devices.enabled, true), isNull(devices.removedAt)))
+    retained = bound ? Boolean(device?.kind === 'cloud' && bound.workspaceId === run.workspaceId && bound.sandboxId &&
+      bound.deviceId === run.deviceId && bound.repoId === run.deviceRepoId)
+      : Boolean(device?.kind === 'local' && device.online && run.agentDefinition?.pinnedDeviceId === run.deviceId)
+  }
+  if (run.issueId ? !bound && !cloud && !target : !retained) {
     const ended = await endRun(run.id, LEASED_RUN_STATUSES, { status: 'failed', error: DEVICE_STAYED_OFFLINE }, now, true, await noMachineCard())
     if (ended) await announceEnd({ ...run, status: 'failed' })
     return
@@ -269,7 +295,7 @@ async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<ty
   }
   if (target) await assertRunProjectResources(pool, { ...run, deviceId: target.deviceId, deviceRepoId: target.deviceRepoId, agentId: target.agentId })
   const retryId = crypto.randomUUID()
-  const where = bound || cloud ? 'moved to the cloud' : 'handed to another device'
+  const where = retained ? 'retrying on the same machine' : bound || cloud ? 'moved to the cloud' : 'handed to another device'
   const recovery = await (await import('@/lib/factory/handoff')).factoryRecoveryHandoff(pool, run, retryPrompt(run, outcome.attempt))
   if (recovery.blocked) {
     const ended = await endRun(run.id, LEASED_RUN_STATUSES, { status: 'failed', error: recovery.blocked }, now, true)
@@ -282,6 +308,7 @@ async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<ty
       .where(and(eq(agentRuns.id, run.id), inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
       .returning({ id: agentRuns.id })
     if (!ended) return false
+    if (retained) await revalidateExecutionIdentity(pool, run)
     await runListChanged(tx, run.id)
     await runChanged(tx, run.id)
     if (cloud) return true
