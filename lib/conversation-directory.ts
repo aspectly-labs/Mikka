@@ -145,19 +145,35 @@ function conversationQuery(groups = false, references?: string) {
   )`
 }
 
+function threadReferenceQuery(userId: string, workspaceId: string, ids: string[], details: boolean) {
+  const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH, ids]
+  const references = '$' + values.length
+  const statement = conversationQuery(false, references) + `
+      SELECT DISTINCT link.id AS reference,latest.id AS "runId"${details ? ',roots.title,roots.asked,roots."taskTitle",roots."agentName",roots."runStatus"' : ''}
+      FROM roots JOIN latest ON latest.root=roots.id JOIN assigned ON assigned.root=roots.id
+      CROSS JOIN LATERAL (VALUES (assigned.id),(roots."threadId")) link(id)
+      WHERE link.id=ANY(${references}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=link.id)`
+  return { statement, values }
+}
+
+/** Resolve only coordinates within the citation read's admitted workspaces.
+ * The run reader independently authorizes every name or message payload. */
+export async function directoryCitationTargets(database: RunChainQueryable, reader: ConversationReader, workspaceIds: readonly string[], ids: string[]) {
+  const { userId, workspaceId } = taskReaderScope(reader)
+  if (!workspaceId || !workspaceIds.includes(workspaceId) || !ids.length) return []
+  const { statement, values } = threadReferenceQuery(userId, workspaceId, ids, false)
+  const { rows } = await database.query(statement, values)
+  return rows as { reference: string; runId: string }[]
+}
+
 /** Resolve a batch of mentions without paging or doing a history lookup per marker. */
 export async function directoryThreadReferences(database: RunChainQueryable, reader: ConversationReader, workspaceId: string, ids: string[]) {
   const { userId } = taskReaderScope(reader)
   const result = new Map<string, { runId: string; title: string; status: string }>()
   if (!ids.length) return result
-  const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH, ids]
-  const references = '$' + values.length
   await withConversationWorkspace(reader, workspaceId, async () => {
-    const { rows } = await database.query(conversationQuery(false, references) + `
-      SELECT DISTINCT link.id AS reference,latest.id AS "runId",roots.title,roots.asked,roots."taskTitle",roots."agentName",roots."runStatus"
-      FROM roots JOIN latest ON latest.root=roots.id JOIN assigned ON assigned.root=roots.id
-      CROSS JOIN LATERAL (VALUES (assigned.id),(roots."threadId")) link(id)
-      WHERE link.id=ANY(${references}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=link.id)`, values)
+    const { statement, values } = threadReferenceQuery(userId, workspaceId, ids, true)
+    const { rows } = await database.query(statement, values)
     for (const row of rows as (ThreadTitleRow & { reference: string; runId: string; runStatus: string })[]) {
       result.set(row.reference, { runId: row.runId, title: directoryTitle(row), status: row.runStatus })
     }

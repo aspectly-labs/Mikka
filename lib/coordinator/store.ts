@@ -16,7 +16,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sq
 import type { ModelMessage } from 'ai'
 import { db, pool } from '@/lib/db'
 import { botReadState } from '@/lib/conversation-reads-store'
-import { agentRuns, bots, coordinatorEvents, coordinatorMessages, coordinatorSessions, issueMembers, issues, runChunks, type CoordinatorEventTier } from '@/lib/db/schema'
+import { agentRuns, bots, coordinatorEvents, coordinatorMessages, coordinatorSessions, issues, runChunks, type CoordinatorEventTier } from '@/lib/db/schema'
 import { chatItems, eventPrompt, type ChatItem, type StoredMessage } from '@/lib/coordinator/context'
 import { citedIds, namedCitations, type CitationName, type CitationSource } from '@/lib/coordinator/citations'
 import { readIssueMetadata } from '@/lib/issue-metadata'
@@ -276,13 +276,13 @@ export async function storedReasoning(userId: string, botId: string, positions: 
 
 /** Keep marker IDs stable while the existing visibility gate reads execution data.
  * Historical teammate links still go through the bare, shared projection. */
-async function citationTargets(reader: IssueReader, ids: string[]) {
+async function citationTargets(reader: IssueReader, ids: string[], workspaceIds: readonly string[]) {
   const workspaceId = typeof reader === 'string' ? undefined : reader[tokenWorkspace]
   const targets = new Map(ids.filter(id => z.uuid().safeParse(id).success).map(id => [id, id]))
   if (workspaceId && targets.size) {
-    const { directoryThreadReferences } = await import('../conversation-directory')
-    const references = await directoryThreadReferences(pool, reader, workspaceId, [...targets.keys()])
-    for (const [id, reference] of references) targets.set(id, reference.runId)
+    const { directoryCitationTargets } = await import('../conversation-directory')
+    const references = await directoryCitationTargets(pool, reader, workspaceIds, [...targets.keys()])
+    for (const { reference, runId } of references) targets.set(reference, runId)
   }
   return targets
 }
@@ -293,22 +293,23 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
   const userId = typeof reader === 'string' ? reader : reader.id
   const cited = citedIds(texts)
   const issueIds = cited.issueIds
-  const targets = await citationTargets(reader, [...new Set([...cited.runIds, ...threads])])
-  const runIds = [...new Set(targets.values())]
+  const markers = [...new Set([...cited.runIds, ...threads])]
   const sources: Record<string, CitationSource> = {}
-  if (!issueIds.length && !runIds.length) return sources
+  if (!issueIds.length && !markers.length) return sources
   // These bounded, database-only reads preserve the complete principal. If a
   // review needs external I/O, run them again before projecting any payload.
   const readRows = async () => {
-    const visibility = issueIds.length
+    const visibility = issueIds.length || (typeof reader !== 'string' && reader[tokenWorkspace])
       ? await issueVisibility(reader, false, undefined, db, { onlyIssueIds: issueIds, withTeamLinks: false }) : null
+    const targets = await citationTargets(reader, markers, visibility?.workspaceIds ?? [])
+    const runIds = [...new Set(targets.values())]
     const issueRows = issueIds.length ? await db.select({ id: issues.id, ownerId: issues.userId, scope: issues.scope, title: issues.title, status: issues.status, priority: issues.priority, content: issueAttrsContent, run: issueLatestRun, codingReview: taskReviewSourceHint, issuedIdentifier: issues.issuedIdentifier })
       .from(issues)
       .where(and(inArray(issues.id, issueIds), visibility!.predicate)) : []
     const runs = runIds.length ? await visibleRuns(reader, { runIds, limit: runIds.length, brief: true }) : []
     const runIssueIds = [...new Set(runs.flatMap(row => row.issueId ? [row.issueId] : []))]
     const tasks = await issuesForUser(reader, runIssueIds, false, db, { projection: 'citation', withTeamLinks: false })
-    return { issueRows, runs, tasks }
+    return { issueRows, runs, tasks, targets }
   }
   let current = await readRows()
   const reviewIds = options.includeReview === false ? [] : [...new Set([
@@ -317,7 +318,7 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
   ])]
   const reviews = reviewIds.length ? await taskReviewSummaries(reader, reviewIds) : new Map<string, TaskReviewSummary>()
   if (reviewIds.length) current = await readRows()
-  const { issueRows, runs, tasks } = current
+  const { issueRows, runs, tasks, targets } = current
   // A teammate's run arrives as the bare projection (no agent id): its prompt, report and steps stay with its owner.
   const ownIds = runs.filter(row => row.agentId).map(row => row.id)
   // The prompt and tool count belong to the same authorized owner runs. One
@@ -368,18 +369,16 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
  * list's preview line reads this on every poll.
  */
 export async function citationNames(reader: IssueReader, texts: readonly string[]): Promise<Record<string, CitationName>> {
-  const userId = typeof reader === 'string' ? reader : reader.id
   const { issueIds, runIds } = citedIds(texts)
   const names: Record<string, CitationName> = {}
   if (!issueIds.length && !runIds.length) return names
-  const targets = await citationTargets(reader, runIds)
-  const teams = await (await import('@/lib/team-access')).accessibleTeamScopes(userId)
+  const visibility = await issueVisibility(reader, false, undefined, db, { onlyIssueIds: issueIds, withTeamLinks: false })
+  const targets = await citationTargets(reader, runIds, visibility.workspaceIds)
   const [tasks, runs] = await Promise.all([
-    issueIds.length ? (async () => db.selectDistinct({ id: issues.id, title: issues.title }).from(issues)
-      .leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
-      .where(and(inArray(issues.id, issueIds), (await issueVisibility(reader, false, undefined, db, { onlyIssueIds: issueIds, teams })).predicate)))() : [],
+    issueIds.length ? db.select({ id: issues.id, title: issues.title }).from(issues)
+      .where(and(inArray(issues.id, issueIds), visibility.predicate)) : [],
     // Loaded here: unit tests stub agent-runs with the names the store's other callers use.
-    runIds.length ? import('@/lib/agent-runs').then(runs => runs.visibleRunNames(reader, [...new Set(targets.values())], teams)) : [],
+    runIds.length ? import('@/lib/agent-runs').then(runs => runs.visibleRunNames(reader, [...new Set(targets.values())])) : [],
   ])
   for (const task of tasks) names[task.id] = { kind: 'issue', title: task.title }
   // A teammate's thread is named by its harness, as its bare projection (workspaceRunView) is.
