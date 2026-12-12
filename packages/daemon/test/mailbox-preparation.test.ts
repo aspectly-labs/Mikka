@@ -234,6 +234,7 @@ it('aborts and drains the read-ahead repository without starting mailbox or CLI 
 it.each(['digest', 'team-authorization'] as const)('keeps the initial Skill %s check before mailbox and clone', async mode => {
   const f = await fixture(), entered = deferred(), release = deferred()
   f.assignment.skills = [BASELINE_SKILL]
+  if (!f.assignment.issueId) throw Error('Task fixture required')
   f.assignment.skillReceipt = { id: randomUUID(), runId: f.assignment.runId, issueId: f.assignment.issueId,
     deviceId: f.assignment.deviceId, repoId: f.assignment.repoId, agentId: randomUUID(), assignedAt: new Date().toISOString(),
     leaseExpiresAt: f.assignment.leaseExpiresAt!, artifact: { ...BASELINE_ARTIFACT,

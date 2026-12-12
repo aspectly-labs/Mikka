@@ -348,4 +348,41 @@ describe('daemon-owned clone cache', () => {
     expect(git(source, 'worktree', 'list').split('\n')).toHaveLength(1)
     expect(git(source, 'branch', '--list', 'mikka/*')).toBe('')
   })
+
+  it('keeps unpublished work and native history within one standalone thread', async () => {
+    const deviceId = crypto.randomUUID(), threadId = crypto.randomUUID()
+    const server = new MemoryServer(deviceId)
+    const daemon = await new Daemon({ dataDir: tempDir(), flavor: 'dev', credential: 'synthetic',
+      agentSandbox: null, link: server.link(), harnesses: [{ harness: 'mock', installed: true, version: 'test' }],
+      mockSpeed: Infinity, quotaSource: null }).start()
+    daemons.push(daemon)
+    const work = { issueId: null, threadId, repoId: crypto.randomUUID(), harness: 'mock' as const,
+      prompt: 'Write a note', fixture: 'success-edit', verifyCommand: 'exit 1' }
+    const finish = async (runId: string) => {
+      await daemon.syncWithServer()
+      await waitFor(() => server.runs.get(runId)?.completion)
+      await daemon.supervisor.idle()
+      return daemon.supervisor.get(runId)
+    }
+    const first = await finish(server.queueRun(deviceId, work))
+    expect(first).toMatchObject({ issueId: null, threadId, state: 'succeeded' })
+    expect(first.sessionId).toBeTruthy()
+    const report = server.runs.get(first.runId)!.completion!.report
+    expect(report.verify.status).toBe('not_run')
+    expect(report.publish).toBeUndefined()
+    expect(git(first.worktree!, 'remote')).toBe('')
+    writeFileSync(join(first.worktree!, 'draft.txt'), 'uncommitted')
+    const continuation = { ...work, continuesRunId: first.runId, resumeSessionId: first.sessionId!, followUp: 'Continue' }
+    const next = await finish(server.queueRun(deviceId, continuation))
+    expect(next).toMatchObject({ state: 'succeeded', sessionId: first.sessionId, worktree: first.worktree })
+    expect(readFileSync(join(next.worktree!, 'draft.txt'), 'utf8')).toBe('uncommitted')
+    const other = crypto.randomUUID()
+    const refused = await finish(server.queueRun(deviceId, { ...continuation, threadId: other }))
+    expect(refused).toMatchObject({ state: 'failed', worktree: null, sessionId: null })
+    const isolated = await finish(server.queueRun(deviceId, { ...work, threadId: other }))
+    expect(git(isolated.worktree!, 'rev-parse', '--git-common-dir')).not.toBe(git(first.worktree!, 'rev-parse', '--git-common-dir'))
+    expect(existsSync(join(isolated.worktree!, 'draft.txt'))).toBe(false)
+    expect(server.issueStatus.size).toBe(0)
+    expect(server.issueOwner.size).toBe(0)
+  }, 45000)
 })
