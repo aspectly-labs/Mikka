@@ -5,7 +5,7 @@ import { taskDeletedAt } from './task-deletion'
 
 export interface IssueVisibilityLinks { allowedIds: string[]; workspaceIds?: readonly string[] }
 
-/** Numbering can leave both keys present. Restore rewrites the document with only the modern key. */
+/** Numbering can leave both keys present. Restore clears both tombstones. */
 export function taskNotDeleted(content: SQLWrapper = issues.content) {
   return sql`${taskDeletedAt(content)} IS NULL`
 }

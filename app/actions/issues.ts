@@ -2,7 +2,7 @@
 
 import { effectiveRequestWorkspace } from '@/lib/request-workspace'
 import { nextTaskListCursor, taskListPageInput, TASK_LIST_PAGE_SIZE, type TaskListPageInput } from '@/lib/task-list-page'
-import { taskListFilterPredicate } from '@/lib/task-list-filters'
+import { taskListFilterPredicate, taskParentId } from '@/lib/task-list-filters'
 import { dispatchedByBot } from '@/lib/task-dispatches'
 import { singleFlight } from '@/lib/single-flight'
 
@@ -202,7 +202,7 @@ async function readIssueSnapshot(workspaceId?: string, known?: string, previous?
     .where(and(visibility.predicate, eq(issues.id, parentId))).limit(1) : undefined
   if (readParent && !(await readParent).length) throw new ActionFailureError('issueNotFound')
   const inParent = parentId && readParent ? and(
-    sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'parentId' = ${parentId}`,
+    sql`${taskParentId()} = ${parentId}`,
     sql`${issues.userId} = (${readParent})`,
   ) : undefined
   // The list filters and views (Capy's task list) narrow before LIMIT, like the Team scope above.

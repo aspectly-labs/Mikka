@@ -1,4 +1,4 @@
-import { and, not, or, sql, type SQL } from 'drizzle-orm'
+import { and, not, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 import { issues } from '@/lib/db/schema'
 import { taskNotDeleted } from './issue-visibility-policy'
 import type { TaskListFilters } from './task-list-page'
@@ -6,6 +6,11 @@ import type { TaskListFilters } from './task-list-page'
 /** A task's Mikka metadata (lib/issue-metadata.ts), as the GIN index `issues_metadata_gin_idx` covers it. */
 export const issueMetadataSql = sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')`
 const CLOSED = sql`array['done','canceled','duplicate']::text[]`
+
+// Coalesce JSON before extracting text so an explicit modern null clears the legacy parent.
+export function taskParentId(content: SQLWrapper = issues.content) {
+  return sql`(coalesce(${content} #> '{attrs,mikka,parentId}', ${content} #> '{attrs,orvilo,parentId}') #>> '{}')`
+}
 
 const json = (value: unknown) => sql`${JSON.stringify(value)}::jsonb`
 /** Containment on the metadata, so the GIN index (jsonb_path_ops) answers it. */
@@ -42,10 +47,10 @@ export function taskListFilterPredicate(filters: TaskListFilters, userId: string
     blocked: sql`jsonb_array_length(coalesce(${issueMetadataSql}->'blockedByIds', '[]'::jsonb)) > 0`,
     related: sql`jsonb_array_length(coalesce(${issueMetadataSql}->'relatedIds', '[]'::jsonb)) > 0`,
     duplicate: sql`(${issueMetadataSql}->>'duplicateOfId') is not null`,
-    child: sql`(${issueMetadataSql}->>'parentId') is not null`,
+    child: sql`${taskParentId()} is not null`,
     // A parent in the same tree: the child's owner is the parent's (app/actions/issues.ts inParent).
     parent: sql`exists (select 1 from ${issues} c where c."workspaceId" = ${issues.workspaceId} and c."userId" = ${issues.userId}
-      and coalesce(c.content #> '{attrs,mikka,parentId}', c.content #> '{attrs,orvilo,parentId}') = to_jsonb(${issues.id}::text)
+      and ${taskParentId(sql`c.content`)} = ${issues.id}::text
       and ${taskNotDeleted(sql`c.content`)})`,
   }[filters.relation])
   if (filters.subscribed !== undefined) properties.push(filters.subscribed ? follows(userId) : not(follows(userId)))
@@ -57,7 +62,7 @@ export function taskListFilterPredicate(filters: TaskListFilters, userId: string
     case 'mentioned': narrow.push(mentions(userId)); break
     case 'forYou': narrow.push(and(sql`not (${issues.status} = any(${CLOSED}))`, or(assignedTo([userId]), mentions(userId), follows(userId)))); break
   }
-  if (filters.hideClosedChildren) narrow.push(sql`not ((${issueMetadataSql}->>'parentId') is not null and ${issues.status} = any(${CLOSED}))`)
+  if (filters.hideClosedChildren) narrow.push(sql`not (${taskParentId()} is not null and ${issues.status} = any(${CLOSED}))`)
   const present = narrow.filter((part): part is SQL => part !== undefined)
   return present.length ? and(...present) : undefined
 }

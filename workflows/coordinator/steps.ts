@@ -21,6 +21,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { actAs } from '@/lib/acting-user'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { coordinatorTaskWorkspace } from '@/lib/coordinator/issue-team'
+import { directoryThreadReferences } from '@/lib/conversation-directory'
 import { addRunMessage, readRun, requestRunStop, visibleRuns } from '@/lib/agent-runs'
 import { forgetNotes, rememberNote } from '@/lib/coordinator/context'
 import * as store from '@/lib/coordinator/store'
@@ -876,7 +877,17 @@ export async function getRun(userId: string, input: { runId: string }, scope?: N
   await assertNativeToolScope(userId,scope)
   if (!botId) throw new ActionFailureError('workspaceAccessDenied')
   const workspace = await coordinatorTaskWorkspace(userId, botId)
-  const detail = await actAs({ id: userId, [tokenWorkspace]: workspace.id }, () => readRun(userId, input.runId))
+  const reader = { id: userId, [tokenWorkspace]: workspace.id }
+  const detail = await actAs(reader, async () => {
+    // Explicit execution lookups still describe that round. A saved thread
+    // mention resolves to its latest visible execution in the Bot's workspace.
+    const execution = await readRun(userId, input.runId, 'latest-events')
+    if (execution) return execution
+    const reference = input.runId.toLowerCase()
+    const targets = await directoryThreadReferences(pool, reader, workspace.id, [reference])
+    const target = targets.get(reference)
+    return target ? readRun(userId, target.runId, 'latest-events') : null
+  })
   if (!detail) return { error: 'runNotFound' }
   const { run } = detail
   return {
@@ -1061,4 +1072,3 @@ export async function scheduleCommand(userId:string,botId:string|null,sourceEven
   const {executeScheduleCommand}=await import('@/lib/schedules/runtime')
   return executeScheduleCommand(userId,botId,sourceEventId,input)
 }
-

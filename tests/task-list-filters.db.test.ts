@@ -50,7 +50,11 @@ test('task list views and filters apply before the page limit', { skip: !enabled
     assert.deepEqual(await ids(filters), new Set(expected), message ?? JSON.stringify(filters))
 
   // Unfiltered, the fixtures sit below the first page; every view below still finds them.
+  const tombstone = await task('Deleted before numbering', {})
+  await pool.query(`update issues set "updatedAt"='2026-02-01', content=$2 where id=$1`,
+    [tombstone, { type: 'doc', attrs: { mikka: { deletedAt: null }, orvilo: { deletedAt: new Date().toISOString() } } }])
   const unfiltered = await ids({})
+  assert.equal(unfiltered.has(tombstone), false)
   assert.equal(unfiltered.size, 100)
   assert.equal(unfiltered.has(assigned), false)
   await same({ view: 'assigned' }, [assigned, assignedDone])
@@ -69,6 +73,17 @@ test('task list views and filters apply before the page limit', { skip: !enabled
   await same({ relation: 'parent' }, [parent])
   await same({ relation: 'child' }, [child, openChild])
   await same({ relation: 'child', hideClosedChildren: true }, [openChild])
+  const legacyParent = await task('Numbered parent', {})
+  const numbered = await task('Numbered child', {})
+  const setParent = (mikka: Record<string, unknown>) => pool.query('UPDATE issues SET content=$2 WHERE id=$1',
+    [numbered, { type: 'doc', attrs: { mikka, orvilo: { parentId: legacyParent } } }])
+  await setParent({})
+  await same({ relation: 'parent' }, [parent, legacyParent])
+  await same({ parentId: legacyParent }, [numbered])
+  await same({ relation: 'child' }, [child, openChild, numbered])
+  await setParent({ parentId: null })
+  await same({ relation: 'parent' }, [parent])
+  await same({ parentId: legacyParent }, [])
   // Match any joins the property filters; match all (the default) needs every one.
   await same({ labels: ['bug'], hasPr: true }, [])
   await same({ labels: ['bug'], hasPr: true, match: 'any' }, [assigned, followed])
