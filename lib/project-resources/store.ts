@@ -613,9 +613,9 @@ export async function withProjectExecution<T>(input: ProjectExecutionInput, oper
       environment = { id: row.id, revision: row.revision, name: row.name, ...config, scope: row.scope, repositories, ...(input.environmentId && input.preserveChosen !== false ? { chosen: true as const } : {}),
         ...(isMachineSize(row.defaultMachineSize) ? { defaultMachineSize: row.defaultMachineSize } : {}) }
     }
-    // Explicit task edits discard historical branches. Bot defaults and migrated task
-    // environments preserve the task's original checkout independently of public settings.
-    if (!input.environmentId && taskSettings.legacyBranch) baseBranch = taskSettings.legacyBranch
+    // Inheriting a Thread's environment pins its identity, not the checkout branch.
+    // Only an explicit environment choice overrides the task's migrated branch.
+    if (!environment?.chosen && taskSettings.legacyBranch) baseBranch = taskSettings.legacyBranch
     return operation({ version: 1, workspaceId: input.workspaceId, projectId: selected?.id ?? null, projectRevision: selected?.revision ?? null, policyRevision: policy.rows[0]?.revision ?? 0,
       repositoryKey: input.repositoryKey, baseBranch, ...(repositoryClone ? { repositoryClone } : {}), environment })
   }, requireExisting)
