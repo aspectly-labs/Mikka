@@ -704,7 +704,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1280', 'PlayResY: ' + height,
         '[V4+ Styles]',
         'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-        'Style: Default,DejaVu Sans Mono,28,&H00FFFFFF,0,0,0,0,0,0,0,100,100,0,0,1,0,0,7,40,40,40,1',
+        'Style: Default,Liberation Mono,28,&H00FFFFFF,0,0,0,0,0,0,0,100,100,0,0,1,0,0,7,40,40,40,1',
         '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
         'Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,' + lines.join('\\N'),
       ].join('\n') + '\n')
@@ -712,9 +712,12 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
     } else {
       writeFileSync(join(dir, 'comparison.txt'), lines.join('\n'))
     }
+    // A fontless libass can succeed with a solid background. Require the
+    // light text to appear in the single frame before returning its path.
     execFileSync(ffmpeg, [
-      '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=0x111827:s=1280x' + height,
-      '-vf', filter,
+      '-nostdin', '-loglevel', 'error', '-abort_on', 'empty_output',
+      '-f', 'lavfi', '-i', 'color=0x111827:s=1280x' + height + ':r=1:d=1',
+      '-vf', filter + ',signalstats,metadata=select:key=lavfi.signalstats.YMAX:value=128:function=greater',
       '-frames:v', '1', '-threads', '1', 'comparison.png',
     ], { cwd: dir, env: { HOME: dir, LANG: 'C.UTF-8' }, timeout: 10000, stdio: 'ignore' })
     return join(dir, 'comparison.png')
