@@ -349,10 +349,11 @@ describe('daemon-owned clone cache', () => {
     expect(git(source, 'branch', '--list', 'mikka/*')).toBe('')
   })
 
-  it('keeps unpublished work and native history within one standalone thread', async () => {
+  async function standaloneThread() {
     const deviceId = crypto.randomUUID(), threadId = crypto.randomUUID()
     const server = new MemoryServer(deviceId)
-    const daemon = await new Daemon({ dataDir: tempDir(), flavor: 'dev', credential: 'synthetic',
+    const dataDir = tempDir()
+    const daemon = await new Daemon({ dataDir, flavor: 'dev', credential: 'synthetic',
       agentSandbox: null, link: server.link(), harnesses: [{ harness: 'mock', installed: true, version: 'test' }],
       mockSpeed: Infinity, quotaSource: null }).start()
     daemons.push(daemon)
@@ -364,6 +365,33 @@ describe('daemon-owned clone cache', () => {
       await daemon.supervisor.idle()
       return daemon.supervisor.get(runId)
     }
+    return { dataDir, daemon, server, deviceId, threadId, work, finish }
+  }
+
+  it.each(['stall', 'failure'])('resumes the empty standalone checkout after %s', async fixture => {
+    const { dataDir, daemon, server, deviceId, work, finish } = await standaloneThread()
+    const runId = server.queueRun(deviceId, { ...work, fixture })
+    if (fixture === 'stall') {
+      await daemon.syncWithServer()
+      await waitFor(() => daemon.supervisor.list().find(run => run.runId === runId && run.sessionId))
+      await daemon.supervisor.cancel(runId)
+    }
+    const first = await finish(runId)
+    expect(first.state).toBe(fixture === 'stall' ? 'cancelled' : 'failed')
+    expect(first.sessionId).toBeTruthy()
+    expect(await daemon.supervisor.discardIfEmpty(runId, runId)).toBe(false)
+    expect(git(first.worktree!, 'status', '--porcelain')).toBe('')
+
+    const message = 'Keep the opening\n## More work in this thread\nQuoted text\n\n---\n\nAnd the ending'
+    const next = await finish(server.queueRun(deviceId, { ...work, continuesRunId: runId,
+      resumeSessionId: first.sessionId!, prompt: message, followUp: message }))
+    expect(next).toMatchObject({ state: 'succeeded', sessionId: first.sessionId, worktree: first.worktree })
+    const history = JSON.parse(readFileSync(join(dataDir, 'adapters', `mock-${first.sessionId}.json`), 'utf8'))
+    expect(history.messages).toEqual([work.prompt, message])
+  }, 45000)
+
+  it('keeps unpublished work and native history within one standalone thread', async () => {
+    const { server, deviceId, threadId, work, finish } = await standaloneThread()
     const first = await finish(server.queueRun(deviceId, work))
     expect(first).toMatchObject({ issueId: null, threadId, state: 'succeeded' })
     expect(first.sessionId).toBeTruthy()

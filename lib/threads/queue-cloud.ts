@@ -88,10 +88,10 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   }
 }
 
-async function lockedSource(client: PoolClient, input: StandaloneAdmission, botId: string, sourceId: string) {
+async function lockedSource(client: PoolClient, input: StandaloneAdmission, sourceId: string) {
   const [record] = await db.select({ run: agentRuns, repo: deviceRepos }).from(agentRuns)
     .innerJoin(devices, and(eq(devices.id, agentRuns.deviceId), eq(devices.ownerId, agentRuns.userId),
-      eq(devices.kind, 'cloud'), eq(devices.enabled, true), isNull(devices.removedAt)))
+      eq(devices.kind, 'cloud'), eq(devices.enabled, true)))
     .innerJoin(deviceRepos, and(eq(deviceRepos.id, agentRuns.deviceRepoId), eq(deviceRepos.deviceId, devices.id),
       eq(deviceRepos.userId, agentRuns.userId)))
     .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.workspaceId, input.workspaceId),
@@ -110,13 +110,10 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, botI
     (repo.remoteUrl ? !repositoryBindingMatches(repo.repoPath, repo.remoteUrl) || repo.repoPath !== snapshot.repositoryKey
       : snapshot.repositoryKey !== null || repo.localPath !== null || repo.repoPath !== `thread:${input.threadId}`))
     throw new ActionFailureError('threadCannotContinue')
-  const binding = await client.query(`SELECT 1 FROM computer_run_bindings b
-    JOIN thread_machines m ON m."runId"=b."runId" AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
-    WHERE b."runId"=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3 AND b."botId"=$4 AND m."issueId" IS NULL
-      AND m."deviceId"=$5 AND m."repoId"=$6 AND m.state IN ('paused','running') AND m."sandboxId" IS NOT NULL FOR SHARE OF b,m`,
-  [sourceId, input.userId, input.workspaceId, botId, repo.deviceId, repo.id])
+  const { canReuseStandaloneMachine } = await import('@/lib/cloud-computer/thread-machines')
+  if (!await canReuseStandaloneMachine(client, input, sourceId, 'followup')) throw new ActionFailureError('threadCannotContinue')
   const identity = await revalidateExecutionIdentity(client, run)
-  if (!binding.rowCount || identity?.workspaceId !== input.workspaceId) throw new ActionFailureError('threadCannotContinue')
+  if (identity?.workspaceId !== input.workspaceId) throw new ActionFailureError('threadCannotContinue')
   return { run, repo, definition, snapshot }
 }
 
@@ -151,7 +148,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     const [coordinator] = await db.select().from(coordinatorBots).where(and(eq(coordinatorBots.ownerId, userId),
       eq(coordinatorBots.workspaceId, workspaceId), eq(coordinatorBots.botId, botId))).for('share')
     if (!coordinator) throw unavailable()
-    const previous = input.sourceRun ? await lockedSource(client, input, botId, input.sourceRun.id) : null
+    const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
     const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
       previous ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined,

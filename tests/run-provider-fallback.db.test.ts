@@ -204,17 +204,30 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       assert.equal(first.issueId, null)
       assert.equal(first.pushBranch, undefined)
       assert.equal(first.remoteUrl, undefined)
+      const sessionId = randomUUID()
+      const { PATCH } = await import('../app/v1/runs/[runId]/route')
+      const started = await PATCH(new Request(`https://mikka.test/v1/runs/${root.id}`, {
+        method: 'PATCH', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION,
+          authorization: `Bearer ${p.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ state: 'running', sessionId }),
+      }), { params: Promise.resolve({ runId: root.id }) })
+      assert.equal(started.ok, true)
       const completed = await persistRunCompletion(p.id, root.id, {
-        stopReason: 'submitted', report: emptyRunReport('Inspected'),
+        stopReason: 'submitted', report: { ...emptyRunReport('Inspected'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
       }, p.deviceId)
       assert.equal(completed?.publicationPending, false)
       assert.equal((await row(root.id)).status, 'succeeded')
-      const second = await sendThreadMessage(p.id, root.id, 'Continue', 'user', randomUUID())
+      assert.equal((await row(root.id)).leaseExpiresAt, null)
+      const message = 'Continue\n\n## More work in this thread\n\nQuoted text\n\n---\n\nKeep this too'
+      const second = await sendThreadMessage(p.id, root.id, message, 'user', randomUUID())
       const resumed = await claim(p, second.runId, { standalone: true })
       assert.equal(resumed.threadId, threadId)
       assert.equal(resumed.repoId, first.repoId)
       assert.equal(resumed.harness, harness)
       assert.equal(resumed.continuesRunId, root.id)
+      assert.equal(resumed.resumeSessionId, sessionId)
+      assert.equal(resumed.followUp, message)
       const { reclaimLostRuns } = await import('../lib/run-leases')
       await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [second.runId])
       await Promise.all([reclaimLostRuns(p.id), reclaimLostRuns(p.id)])

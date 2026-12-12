@@ -233,13 +233,9 @@ export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding
         if (!run.issueId) {
           // A standalone retry needs its original journal. Only transfer a
           // machine bound to the same coordinator, tenant and checkout.
-          const retained = await client.query(`SELECT 1 FROM thread_machines m
-            JOIN coordinator_bots c ON c."botId"=m."botId" AND c."ownerId"=m."ownerId" AND c."workspaceId"=m."workspaceId"
-            WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."botId"=$4
-              AND m."deviceId"=$5 AND m."repoId"=$6 AND m."issueId" IS NULL
-              AND m."sandboxId" IS NOT NULL AND m.state IN ('paused','running') FOR SHARE OF m,c`,
-          [run.id, run.userId, workspaceId, cloud.botId, run.deviceId, run.deviceRepoId])
-          if (!retained.rowCount) throw new ActionFailureError('runInvalid')
+          const { canReuseStandaloneMachine } = await import('./cloud-computer/thread-machines')
+          if (!await canReuseStandaloneMachine(client, { userId: run.userId, workspaceId }, run.id, 'quota'))
+            throw new ActionFailureError('runInvalid')
           const runId = await queueDeviceContinuation(db, client, run, key, creditsModel)
           const { bindCloudMachine } = await import('@/lib/computer/queue-run')
           await bindCloudMachine(client, { userId: run.userId, workspaceId }, runId, cloud.botId, null)

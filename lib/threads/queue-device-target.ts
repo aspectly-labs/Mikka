@@ -9,9 +9,22 @@ import { db } from '../db'
 import { agentRuns, deviceRepos, threads } from '../db/schema'
 import { workspaceEnvironments } from '../db/workspace-schema'
 import { ensureDeviceRepository } from '../device-repositories'
+import { effectiveAgentHarness, type OrderCandidate, type OrderHarness } from '../model-order-plan'
 import { projectRepositoryKey } from '../project-resources/contracts'
 import { environmentRepositoryRows, withProjectResourceLease } from '../project-resources/store'
 import type { StandaloneAdmission } from './standalone-input'
+
+type ModelOffer = Pick<OrderCandidate, 'harness' | 'model'>
+
+/** Both CLIs are installed and neither the user nor a prior turn pinned an
+ * Agent. A named model can also be offered outside the saved default list. */
+export function deviceThreadHarness(order: { entries: readonly ModelOffer[]; preferredHarness: OrderHarness },
+  model?: string, candidates: readonly ModelOffer[] = []) {
+  if (!model) return effectiveAgentHarness(order.entries, order.preferredHarness)
+  const selected = order.entries.filter(entry => entry.model === model)
+  return effectiveAgentHarness(selected.length ? selected : candidates.filter(entry => entry.model === model),
+    order.preferredHarness)
+}
 
 /** Read the server's binding again on the caller's transaction. The supplied
  * source identifies a row, never an authority to copy a worker definition. */
