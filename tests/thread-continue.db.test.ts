@@ -272,6 +272,24 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await messages(), [])
   })
 
+  await t.test('editing a standalone draft changes delivery but preserves the original request receipt', async () => {
+    const { editQueuedThreadReply, threadDeliveryView } = await import('../lib/thread-delivery-queue')
+    const { id, run, enqueue, messages, finish, chain } = await standaloneQueue()
+    const key = randomUUID()
+    const receipt = await enqueue('Original', key)
+    const [draft] = (await threadDeliveryView(appPool, id, run, run)).queued
+    for (const text of ['Revision', 'Final']) {
+      assert.equal(await editQueuedThreadReply(appPool, id, run, draft.id, text), 'edited')
+      assert.deepEqual(await enqueue('Original', key), receipt)
+      await assert.rejects(enqueue(text, key), { code: 'submissionConflict' })
+    }
+    await finish(run)
+    const child = (await chain()).latestRunId
+    assert.notEqual(child, run)
+    assert.deepEqual(await enqueue('Original', key), receipt)
+    assert.deepEqual(await messages(), [{ text: 'Final', status: 'sent', claimRunId: run, sentRunId: child }])
+  })
+
   await t.test('standalone queue rejects native compaction at admission and edit but accepts literal text', async () => {
     const { editQueuedThreadReply, threadDeliveryView } = await import('../lib/thread-delivery-queue')
     const { id, run, enqueue, messages } = await standaloneQueue()

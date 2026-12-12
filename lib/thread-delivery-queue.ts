@@ -1,4 +1,5 @@
 import 'server-only'
+import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -41,6 +42,8 @@ async function canQueueReply(query: Pick<Pool, 'query'>, userId: string, runId: 
 }
 
 const queueControlKey = (queueId: string) => `thread-queue-control:${queueId}`
+const originalQueueKey = (queueId: string) => `thread-queue-original:${queueId}`
+const textDigest = (text: string) => createHash('sha256').update(text).digest('hex')
 
 type QueuedControl = import('./thread-continue').ThreadMessageControl
 
@@ -70,13 +73,31 @@ async function readQueuedControl(query: Pick<Pool, 'query'>, userId: string, que
   return row?.control && typeof row.control === 'object' ? (row.control as QueuedControl) : undefined
 }
 
+// The first edit freezes admission. Read both parts in one snapshot so
+// a concurrent edit cannot pair the original text with the new control.
+async function queuedReceipt(query: Pick<Pool, 'query'>, userId: string, id: string, text: string, control?: QueuedControl) {
+  const { rows: [row] } = await query.query<QueueRow & {
+    original: { digest: string; control?: QueuedControl } | null
+    control: QueuedControl | null
+  }>(`SELECT q.*, original.payload AS original, current_control.payload->'threadQueuedControl' AS control
+      FROM thread_queued_messages q
+      LEFT JOIN coordinator_events original ON original."userId"=q."userId" AND original."dedupeKey"=$3
+      LEFT JOIN coordinator_events current_control ON current_control."userId"=q."userId" AND current_control."dedupeKey"=$4
+      WHERE q.id=$1 AND q."userId"=$2`, [id, userId, originalQueueKey(id), queueControlKey(id)])
+  if (!row) return null
+  const matches = row.original
+    ? row.original.digest === textDigest(text) && sameQueuedControl(row.original.control, control)
+    : row.text === text && sameQueuedControl(row.control ?? undefined, control)
+  if (!matches) throw new ActionFailureError('submissionConflict')
+  return row
+}
+
 export async function readQueuedReplyReceipt(pool: Pool, userId: string, chain: RunChain, text: string, requestId: string, requestedRunId: string, control?: QueuedControl) {
   const id = factoryEventId('thread-queue', JSON.stringify([userId, requestId.toLowerCase()]))
-  const { rows: [row] } = await pool.query<QueueRow>('SELECT * FROM thread_queued_messages WHERE id=$1 AND "userId"=$2', [id, userId])
+  const row = await queuedReceipt(pool, userId, id, text, control)
   if (!row) return null
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: row.runId }, async () => {
-    const savedControl = await readQueuedControl(pool, userId, id)
-    if (row.text !== text || row.rootRunId !== chain.rootRunId || row.requestedRunId !== requestedRunId || !sameQueuedControl(savedControl, control)) throw new ActionFailureError('submissionConflict')
+    if (row.rootRunId !== chain.rootRunId || row.requestedRunId !== requestedRunId) throw new ActionFailureError('submissionConflict')
     return { runId: row.runId, continued: false }
   })
 }
@@ -105,11 +126,9 @@ export async function queueThreadReply(pool: Pool, userId: string, chain: RunCha
         await client.query('COMMIT')
         return null
       }
-      const { rows: [saved] } = await client.query<QueueRow>(
-        'SELECT * FROM thread_queued_messages WHERE id=$1 AND "userId"=$2', [id, userId])
+      const saved = await queuedReceipt(client, userId, id, text, control)
       if (saved) {
-        const savedControl = await readQueuedControl(client, userId, id)
-        if (saved.rootRunId !== chain.rootRunId || saved.workspaceId !== run.workspaceId || saved.text !== text || saved.requestedRunId !== requestedRunId || !sameQueuedControl(savedControl, control))
+        if (saved.rootRunId !== chain.rootRunId || saved.workspaceId !== run.workspaceId || saved.requestedRunId !== requestedRunId)
           throw new ActionFailureError('submissionConflict')
       }
       if (!saved && (requestedRunId !== chain.latestRunId || !canQueueControl(run.issueId, control) ||
@@ -207,8 +226,8 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
-      const { rows: [locked] } = await drizzle(client).execute<{ status: QueueRow['status']; issueId: string | null; botId: string | null }>(
-        sql`SELECT q.status, r."issueId", r."botId"
+      const { rows: [locked] } = await drizzle(client).execute<{ status: QueueRow['status']; text: string; issueId: string | null; botId: string | null }>(
+        sql`SELECT q.status, q.text, r."issueId", r."botId"
          FROM thread_queued_messages q
          JOIN ${agentRuns} r ON r.id=${runId} AND r."userId"=${userId} AND r."workspaceId"=q."workspaceId"
          WHERE q."rootRunId"=${chain.rootRunId} AND q."userId"=${userId} AND q.id=${messageId} AND q."systemEvent" IS NULL
@@ -263,6 +282,13 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
         await client.query('ROLLBACK')
         return 'invalid' as const
       }
+      await client.query(
+        `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
+         VALUES ($1, $2, $3, $4, 'user_message', $5, $6::jsonb, 'background', now())
+         ON CONFLICT ("dedupeKey") DO NOTHING`,
+        [crypto.randomUUID(), userId, locked.botId, locked.issueId, originalQueueKey(messageId),
+          JSON.stringify({ digest: textDigest(locked.text), control: existingControl })],
+      )
       await client.query(`UPDATE thread_queued_messages SET text=$2 WHERE id=$1 AND "userId"=$3 AND status='queued'`, [messageId, text, userId])
       const key = queueControlKey(messageId)
       if (nextControl) {
