@@ -1816,7 +1816,11 @@ export class RunSupervisor {
         if (!publication) return
         let { report } = publication
         // Captures go up before the run reports its end; a stopping daemon does not wait for them.
-        const capturesSaved = !this.stopping && await this.flushCaptures(runId, finishingSignal)
+        // Once a standalone CLI has actually exited, Stop has done its job.
+        // Drain captures under the daemon shutdown signal and upload deadline.
+        const captureSignal = assignment.issueId === null && run.sessionExited && !run.forcedStop
+          ? this.stopController.signal : finishingSignal
+        const capturesSaved = !this.stopping && await this.flushCaptures(runId, captureSignal)
         const stopReason = stopReasonOf(event, run, assignment)
         const checkpoint = await this.saveTerminalCheckpoint(runId, run, capturesSaved)
         if (stopReason === "provider_failure" || stopReason === "quota_exhausted") report = { ...report, providerCheckpoint: checkpoint.checkpoint }

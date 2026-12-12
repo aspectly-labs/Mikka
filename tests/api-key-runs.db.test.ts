@@ -929,7 +929,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
     }, worker.deviceId))
     const sourceRun = await read(first.id)
-    assert.equal(sourceRun.status, 'stopped')
+    assert.equal(sourceRun.status, 'succeeded')
     assert.equal(sourceRun.stopReason, 'turn_ended')
     assert.equal(sourceRun.sessionId, sessionId)
     assert.equal(sourceRun.leaseExpiresAt, null)

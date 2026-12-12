@@ -108,7 +108,7 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   const initialStopReason = context.getStopReason()
   const error =
     event.error ??
-    (initialStopReason === "turn_ended"
+    (initialStopReason === "turn_ended" && assignment.issueId !== null
       ? "Session ended without a submission"
       : initialStopReason === "timeout"
         ? "No progress before the watchdog limit"
@@ -221,6 +221,8 @@ export function finishRun(
   // A trusted daemon push can hand unverified work in for a draft PR.
   // Without that approved publication, the existing unverified stop stays.
   let state = runStateForStop(stopReason)
+  if (entry?.assignment.issueId === null && stopReason === "turn_ended")
+    state = report.verify.status === "failed" ? "failed" : "succeeded"
   if (entry?.assignment.issueId !== null && stopReason === "submitted" && report.verify.status !== "passed") {
     const failed = report.verify.status === "failed"
     if (!planning && !readOnlyTask) state = failed ? "failed" : report.publish?.pushed === true ? "succeeded" : "stopped"
