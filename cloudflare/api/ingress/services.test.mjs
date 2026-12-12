@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { businessWorkflowDelivery, businessWorldRequest, eveServiceRequest, githubRedeliveryRequest, liteLlmRequest, publicWorkflowDispatch } from './services.mjs'
+import { liteLlmRequest } from '@mikka/protocol/litellm-binding'
+import { businessWorkflowDelivery, businessWorldRequest, eveServiceRequest, githubRedeliveryRequest, publicWorkflowDispatch } from './services.mjs'
 
 const origin = 'https://litellm.internal'
 const id = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAV'
