@@ -1,8 +1,8 @@
 import { and, not, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 import { issues } from '@/lib/db/schema'
 import { TASK_LABEL_COLORS } from '@mikka/protocol/task-labels'
-import { taskNotDeleted } from './issue-visibility-policy'
 import type { TaskListFilters } from './task-list-page'
+import { taskNotDeleted } from './issue-visibility-policy'
 
 /** A task's Mikka metadata (lib/issue-metadata.ts), as the GIN index `issues_metadata_gin_idx` covers it. */
 export const issueMetadataSql = sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')`
