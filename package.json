@@ -32,7 +32,7 @@
     "test:schema-drift-db": "node --test scripts/schema-drift-report.pg.test.mjs",
     "check:factory": "node scripts/check-factory.mjs",
     "test:factory-config": "node --test scripts/factory-config.test.mjs",
-    "test:model-gateway-litellm": "node --experimental-test-module-mocks --import ./scripts/server-test.mjs --import tsx --test tests/model-gateway-litellm.test.ts",
+    "test:model-gateway-litellm": "node --experimental-test-module-mocks --import ./scripts/server-test.mjs --import tsx --test tests/model-gateway-litellm.test.ts cloudflare/litellm/compatibility-live.test.mjs",
     "test:migrations": "node --test scripts/activity-actor-validation.test.mjs scripts/check-migrations.test.mjs scripts/new-migration.test.mjs scripts/migration-order.test.mjs scripts/migrate-mode.test.mjs scripts/migration-guard.test.mjs scripts/migration-steps.test.mjs scripts/migration-targets.test.mjs scripts/scope-migration-history.test.mjs scripts/integration-migration-history.test.mjs scripts/task-workspace-evidence.test.mjs scripts/project-v2-backfill.test.mjs scripts/repair-personal-resource-privacy.test.mjs scripts/no-mode-layer.test.mjs",
     "dev": "node apps/api/scripts/dev.mjs",
     "dev:local": "node scripts/dev-local.mjs",
