@@ -44,7 +44,7 @@ async function wake(userId: string, workspaceId: string, runId: string, deviceId
   await runChanged(pool, runId)
   if (deviceId) return
   const { startThreadMachine } = await import('@/lib/run-leases')
-  await startThreadMachine({ userId, workspaceId }, runId)
+  await startThreadMachine({ userId, workspaceId }, runId, true, 'standalonePending')
 }
 
 export async function startStandaloneThread(reader: { id: string }, workspaceId: string, input: StartThreadInput) {
@@ -132,9 +132,10 @@ export async function continueStandaloneThread(previous: Run, text: string, mess
       const confirmed = await client.query(`UPDATE thread_queued_messages q SET status='sent',"sentRunId"=$1
         FROM coordinator_events e WHERE e.id=$2 AND e."userId"=$3 AND e.payload#>>'{threadSubmission,requestId}'=q.id::text
           AND q."userId"=$3 AND q."workspaceId"=$4 AND q."rootRunId"=$5 AND q."claimRunId"=$6
-          AND q.text=$7 AND q.status='delivering' AND q."claimMode"='afterRun' AND q."systemEvent" IS NULL`,
-      [runId, eventId, userId, workspaceId, chain.rootRunId, previous.id, text])
-      if (!confirmed.rowCount) throw new ActionFailureError('threadDeliveryUnavailable')
+          AND q.status='delivering' AND q."claimMode"='afterRun' AND q."systemEvent" IS NULL RETURNING q.text`,
+      [runId, eventId, userId, workspaceId, chain.rootRunId, previous.id])
+      // Draft edits preserve whitespace. Compare with the same normalization as sendThreadMessage.
+      if (confirmed.rows[0]?.text.trim() !== text) throw new ActionFailureError('threadDeliveryUnavailable')
     }
     return { deviceId: cloud ? null : current.run.deviceId, runId }
   }))

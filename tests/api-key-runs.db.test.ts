@@ -1029,6 +1029,24 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       'SELECT state,"sandboxId","deviceId","repoId","botId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
       [runId, userId, workspaceId])).rows[0]
 
+    await t.test('reconciliation starts a committed standalone binding after a lost wake only once', async () => {
+      const initial = await enqueue({ model: 'key-model-a' })
+      const original = await machines.start(actor, initial.id)
+      const source = await stopBeforeClaim(initial, false)
+      const next = await enqueue({ sourceRun: source })
+      assert.equal((await machine(next.id)).state, 'starting')
+      await reconcileThreadMachine(pool, actor, next.id)
+      const recovered = await machine(next.id)
+      assert.equal(recovered.state, 'running')
+      assert.equal(recovered.deviceId, original.deviceId)
+      const { startThreadMachine } = await import('../lib/run-leases')
+      const epoch = async () => (await pool.query('SELECT epoch FROM thread_machines WHERE "runId"=$1', [next.id])).rows[0].epoch
+      const registered = await epoch()
+      await startThreadMachine(actor, next.id, false, 'standalonePending')
+      assert.equal(await epoch(), registered)
+      assert.deepEqual(await machine(next.id), recovered)
+    })
+
     await t.test('lease loss needs a native exit receipt and reclaims the original thread machine exactly once', async () => {
       const original = await machine(active.id)
       assert.ok(original.sandboxId)
@@ -1106,6 +1124,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const registrationCases = {
       registered: 'a fast turn finishing before worker registration returns keeps its original queued reply',
       expired: 'a park after worker registration expires wakes the queued reply',
+      paused: 'an interrupted park retries cleanup after the provider was already observed paused',
       interrupted: 'recovery delivers the original reply after a committed park loses its wake',
     }
     for (const [scenario, name] of Object.entries(registrationCases)) await t.test(name, async () => {
@@ -1134,7 +1153,18 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         const expired = await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second'
           WHERE "runId"=$1 AND "workerLeaseId" IS NOT NULL`, [initial.id])
         assert.equal(expired.rowCount, 1)
-        if (scenario === 'expired') {
+        if (scenario === 'paused') {
+          const provider = { info: async () => ({ state: 'paused' as const, endAt: null }) }
+          const retryAt = await reconcileThreadMachine(pool, actor, initial.id, {
+            provider, park: async () => { throw new Error('Interrupted before park') },
+          })
+          assert.ok(retryAt)
+          assert.equal((await machine(initial.id)).state, 'paused')
+          assert.deepEqual(await queued(), [{ ...reply, status: 'queued', claimRunId: null, sentRunId: null }])
+          await reconcileThreadMachine(pool, actor, initial.id, { provider, now: () => retryAt + 1 })
+          const parked = await pool.query(`SELECT "workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1`, [initial.id])
+          assert.deepEqual(parked.rows, [{ workerLeaseId: null, workerLeaseUntil: null }])
+        } else if (scenario === 'expired') {
           await reconcileThreadMachine(pool, actor, initial.id, {
             provider: { info: async () => ({ state: 'running', endAt: null }) },
             park: async () => machines.park(actor, initial.id),
