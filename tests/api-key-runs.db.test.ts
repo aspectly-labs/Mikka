@@ -1032,7 +1032,14 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     await t.test('reconciliation starts a committed standalone binding after a lost wake only once', async () => {
       const initial = await enqueue({ model: 'key-model-a' })
       const original = await machines.start(actor, initial.id)
-      const source = await stopBeforeClaim(initial, false)
+      await take(initial, original)
+      await persistRunCompletion(userId, initial.id, {
+        stopReason: 'turn_ended',
+        report: { ...emptyRunReport('Ready for a follow-up'),
+          safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+      }, original.deviceId)
+      const source = await read(initial.id)
+      assert.equal(source.status, 'succeeded')
       const next = await enqueue({ sourceRun: source })
       assert.equal((await machine(next.id)).state, 'starting')
       await reconcileThreadMachine(pool, actor, next.id)

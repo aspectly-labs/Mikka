@@ -1232,7 +1232,7 @@ export class RunSupervisor {
           const clean = await this.drainRun(runId, run)
           const entry = this.deps.journal.get(runId)
           if (run.prelaunch && run.cancelRequested && !this.stopping && entry && !isTerminalRunState(entry.state)) {
-            if (clean && !run.forcedStop && !run.session && !run.sessionPreparing && !entry.sessionId &&
+            if (clean && !run.forcedStop && !run.session && run.sessionPreparing === undefined && !entry.sessionId &&
               (this.leaseExpiry(runId) ?? 0) > Date.now() && run.prelaunch !== 'initializing' &&
               (run.prelaunch === 'ready' ? entry.worktree && entry.baseCommit : !entry.worktree)) {
               run.safePoint = { session: 'not_started', workspace: run.prelaunch,
