@@ -36,6 +36,13 @@ test('restoring a numbered task preserves its assignment and leaves legacy label
     assert.deepEqual(readIssueMetadata(saved).assignee, metadata.assignee)
     assert.equal(readIssueMetadata(saved).project, null)
     assert.equal(readIssueMetadata(saved).deletedAt, null)
+    const edited = withIssueMetadata(saved, { ...readIssueMetadata(saved), dueDate: '2026-12-22' })
+    assert.deepEqual(edited.attrs.orvilo.labels, labels)
+    assert.equal(Object.hasOwn(edited.attrs.mikka, 'labels'), false)
+    assert.equal(readIssueMetadata(edited).dueDate, '2026-12-22')
+    const cleared = withIssueMetadata(edited, { ...readIssueMetadata(edited), labels: [], labelIds: [] })
+    assert.deepEqual(cleared.attrs.mikka.labels, [])
+    assert.equal(cleared.attrs.orvilo, undefined)
   }
 })
 test('collaborative body replacement preserves the latest card attributes', () => {

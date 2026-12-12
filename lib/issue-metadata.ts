@@ -119,7 +119,17 @@ export function withIssueDeletion(content: JSONContent, deletedAt: string | null
 }
 
 export function withIssueMetadata(content: JSONContent, metadata: IssueMetadata): JSONContent {
-  const { orvilo: _legacy, ...attrs } = content.attrs ?? {}
+  const { orvilo, ...attrs } = content.attrs ?? {}
+  // The registry trigger compares only the numbered namespace. Preserve an
+  // unchanged historical snapshot there as absent until an explicit label edit.
+  if (attrs.mikka && orvilo?.labels && !Object.hasOwn(attrs.mikka, 'labels') && !Object.hasOwn(attrs.mikka, 'labelIds')) {
+    const previous = readIssueMetadata(content)
+    const { labels, labelIds, ...rest } = metadata
+    if (JSON.stringify([labels, labelIds]) === JSON.stringify([previous.labels, previous.labelIds])) {
+      const snapshot = { labels: orvilo.labels, ...(orvilo.labelIds !== undefined ? { labelIds: orvilo.labelIds } : {}) }
+      return { ...content, attrs: { ...attrs, orvilo: snapshot, mikka: canonicalMetadata(rest) } }
+    }
+  }
   return { ...content, attrs: { ...attrs, mikka: canonicalMetadata(metadata) } }
 }
 
