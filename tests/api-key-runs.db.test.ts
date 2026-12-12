@@ -11,7 +11,8 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
+import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
+import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { apiKeyHarnesses } from '../lib/model-api-key-providers'
 import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
@@ -810,6 +811,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     t.after(() => scheduler.restore())
     const { canReuseStandaloneMachine } = await import('../lib/cloud-computer/thread-machines')
     const { failUnclaimedCloudStart, reclaimLostRuns } = await import('../lib/run-leases')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { PATCH } = await import('../app/v1/runs/[runId]/route')
     const { drizzle } = await import('drizzle-orm/node-postgres')
     const { eq } = await import('drizzle-orm')
     const { agentRuns } = await import('../lib/db/schema')
@@ -859,7 +862,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         return run
       }))
     const read = async (id: string) => (await drizzle(pool).select().from(agentRuns).where(eq(agentRuns.id, id)))[0]
-    const take = async (run: Run, worker: { deviceId: string; token: string }) => {
+    const take = async (run: Run, worker: { deviceId: string; token: string }, resumeSessionId?: string) => {
       const response = await claim(worker.deviceId, run.id, worker.token, true, true, 'https://mikka.test', true,
         { 'x-mikka-standalone-thread': '1', [RECOVERY_WORKTREE_HEADER]: '1' })
       assert.equal(response.status, 200)
@@ -874,6 +877,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(assignment.baseBranch, undefined)
       assert.equal(assignment.remoteUrl, undefined)
       assert.equal(assignment.continuesRunId, run.retryOf ?? run.continuesRunId ?? undefined)
+      assert.equal(assignment.resumeSessionId, resumeSessionId)
       if (run.retryOf) assert.equal(assignment.requireWorktreeContinuation, true)
       assert.equal(assignment.model, 'key-model-a')
       const grant = await assertGatewayCredential(assignment, 'anthropic', secret)
@@ -903,10 +907,26 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     for (const foreign of [{ ...actor, workspaceId: randomUUID() }, { ...actor, userId: randomUUID() }]) {
       assert.equal(await claimCloudRun(pool, foreign, first.id, worker.deviceId, new Date(Date.now() + 60_000), null), null)
     }
+    const beforeClaim = Date.now()
     const claimed = await take(first, worker)
-    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL,
-      report='{"safePoint":{"session":"exited"}}' WHERE id=$1`, [first.id])
+    assert.ok(claimed.leaseExpiresAt && claimed.leaseExpiresAt.getTime() >= beforeClaim + SESSION_LEASE_MS)
+    const sessionId = randomUUID()
+    const running = await PATCH(new Request(`https://mikka.test/v1/runs/${first.id}`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${worker.token}`, 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456' },
+      body: JSON.stringify({ state: 'running', sessionId }),
+    }), { params: Promise.resolve({ runId: first.id }) })
+    assert.equal(running.status, 204)
+    assert.ok(await persistRunCompletion(userId, first.id, {
+      stopReason: 'turn_ended',
+      report: { ...emptyRunReport('First turn complete'),
+        safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: new Date().toISOString() } },
+    }, worker.deviceId))
     const sourceRun = await read(first.id)
+    assert.equal(sourceRun.status, 'stopped')
+    assert.equal(sourceRun.stopReason, 'turn_ended')
+    assert.equal(sourceRun.sessionId, sessionId)
+    assert.equal(sourceRun.leaseExpiresAt, null)
     const next = await enqueue({ sourceRun })
     assert.equal(next.deviceId, worker.deviceId)
     assert.equal(next.deviceRepoId, claimed.deviceRepoId)
@@ -917,7 +937,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const resumed = await machines.start(actor, next.id)
     assert.equal(resumed.deviceId, worker.deviceId)
     assert.notEqual(resumed.token, worker.token)
-    const active = await take(next, resumed)
+    const active = await take(next, resumed, sessionId)
     const machine = async (runId: string) => (await pool.query(
       'SELECT state,"sandboxId","deviceId","repoId","botId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
       [runId, userId, workspaceId])).rows[0]
@@ -992,13 +1012,16 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
 
     await t.test('quota fallback changes the credential on the same private machine', async () => {
       const { planQuotaExhausted, continueCloudQuotaRun } = await import('../lib/run-quota')
-      const { connection } = await subscribe({ id: userId, workspaceId, agents: { claude_code: first.agentId } })
+      const { connection, binding } = await subscribe({ id: userId, workspaceId, agents: { claude_code: first.agentId } })
       const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null,
         observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: 0.2, resetsAt: null }] }
       await pool.query('UPDATE byos_connections SET "modelCatalog"=$2,quota=$3 WHERE id=$1',
         [connection, JSON.stringify({ revision: '1', models: ['key-model-a'] }), JSON.stringify(quota)])
+      await pool.query('UPDATE byos_bindings SET "modelId"=$2 WHERE id=$1', [binding, 'key-model-a'])
+      await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+        VALUES ($1,$2,$3,$4,$5,1,'claude_cpa','key-model-a')`, [randomUUID(), userId, workspaceId, randomUUID(), connection])
       const subscribed = await enqueue({ model: 'key-model-a' })
-      assert.ok(subscribed.agentDefinition?.subscription)
+      assert.equal(subscribed.agentDefinition?.subscription?.bindingId, binding)
       await machines.start(actor, subscribed.id)
       const original = await machine(subscribed.id)
       await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',
