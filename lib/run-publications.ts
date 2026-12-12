@@ -276,6 +276,11 @@ async function completionTransaction(userId: string, runId: string, completion: 
       const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure' && !run.agentDefinition?.codexGoal
         ? { ...report, modelFallback: pendingProviderFallback(run, report.providerFailure) } : report
       let status: RunStatus = paused ? 'paused' : runStateForStop(completion.stopReason)
+      // An ordinary chat reply completes a turn without a task hand-in.
+      // Keep the native reason so a replay never implies publication.
+      if (completion.stopReason === 'turn_ended' && !run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
+        await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
+        status = report?.verify.status === 'failed' ? 'failed' : 'succeeded'
       // A read-only run reports; it has nothing to publish, like a plan.
       if (completion.stopReason === 'submitted' && run.kind !== 'plan' && !run.agentDefinition?.readOnly) {
         if (report?.verify.status === 'failed') status = 'failed'

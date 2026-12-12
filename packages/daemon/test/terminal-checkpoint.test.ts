@@ -21,7 +21,8 @@ function deferred<T = void>() {
 }
 
 async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', stopReason: 'asked_human' },
-  events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher'>) {
+  events?: () => AsyncIterable<AgentEvent>, finishing?: Pick<SupervisorDeps, 'captures' | 'publisher'>,
+  issueId: string | null = 'issue') {
   const root = tempDir(), repo = await makeRepo(), runId = 'terminal-run'
   const journal = new RunJournal(join(root, 'journal.json'))
   const entered = deferred<StartOptions>(), release = deferred()
@@ -51,7 +52,7 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
       if (item.kind === 'complete') { completion = item.completion; order.push('complete') }
     }, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
   })
-  supervisor.start({ runId, deviceId: 'device', issueId: 'issue', repoId: 'repo', harness: 'mock', prompt: 'work',
+  supervisor.start({ runId, deviceId: 'device', issueId, repoId: 'repo', harness: 'mock', prompt: 'work',
     leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() })
   return { supervisor, runId, entered, release, saved, receipts, acknowledge, save, order, completion: () => completion }
 }
@@ -261,6 +262,28 @@ it('drains real video preparation after report failure before an error completio
     f.release.resolve(); await f.supervisor.stop()
     await Promise.all(flush.mock.results.map(result => result.value?.catch(() => undefined)))
   }
+})
+
+it('drains captures after a standalone CLI acknowledges cancellation and exits', async () => {
+  const waiting = deferred(), end = deferred()
+  const flush = vi.fn(async (_id: string, _existingOnly?: boolean, signal?: AbortSignal) => signal?.throwIfAborted())
+  const f = await fixture(undefined, async function* () {
+    waiting.resolve()
+    await end.promise
+    yield { type: 'exit', outcome: 'cancelled' }
+  }, { captures: { flush } }, null)
+  try {
+    await f.entered.promise
+    f.release.resolve()
+    await waiting.promise
+    const cancellation = f.supervisor.cancel(f.runId)
+    end.resolve()
+    await cancellation
+    await f.supervisor.idle()
+    expect(flush).toHaveBeenCalled()
+    expect(f.completion()?.stopReason).toBe('cancelled')
+    expect(f.completion()?.report.safePoint).toMatchObject({ session: 'exited', checkpoint: 'unavailable' })
+  } finally { f.release.resolve(); end.resolve(); await f.supervisor.stop() }
 })
 
 it('does not certify a session detached after ignoring cancellation', async () => {

@@ -194,7 +194,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const run = (await chain()).rootRunId
     const start = (runId: string) => pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '1 minute'
       WHERE id=$1 AND status='queued'`, [runId])
-    const finish = (runId: string) => persistRunCompletion(id, runId, { stopReason: 'submitted', report: {
+    const finish = (runId: string, stopReason: 'submitted' | 'turn_ended' = 'submitted') => persistRunCompletion(id, runId, { stopReason, report: {
       summary: 'Inspected', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null,
     } }, deviceId)
     const enqueue = async (text: string, requestId: string = randomUUID()) =>
@@ -204,6 +204,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await start(run)
     return { id, run, deviceId, start, finish, chain, enqueue, messages }
   }
+
+  await t.test('an ordinary standalone reply drains queued input once without submitting a task', async () => {
+    const { run, finish, chain, enqueue, messages } = await standaloneQueue()
+    await enqueue('Follow up')
+    await finish(run, 'turn_ended')
+    await finish(run, 'turn_ended')
+    const latest = await chain()
+    assert.equal(latest.attempts.length, 2)
+    assert.equal(latest.attempts[0].status, 'succeeded')
+    assert.deepEqual(await messages(), [{ text: 'Follow up', status: 'sent', claimRunId: run, sentRunId: latest.latestRunId }])
+  })
 
   await t.test('a delayed success after stop cannot launch queued input, including after an explicit restart', async () => {
     const { requestRunStop } = await import('../lib/agent-runs')
