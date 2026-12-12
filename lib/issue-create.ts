@@ -3,7 +3,7 @@ import type { JSONContent } from '@tiptap/core'
 import { db } from '@/lib/db'
 import { issueVersions, issues } from '@/lib/db/schema'
 import { allocateIssueNumbers } from '@/lib/issue-numbering'
-import { readIssueMetadata, withIssueMetadata } from '@/lib/issue-metadata'
+import { readIssueMetadata, withNewIssueMetadata } from '@/lib/issue-metadata'
 import { issueView, syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
 import type { ActivityActor } from '@/lib/activity-actor'
 import { readableIssueContentOnServer as readableIssueContent } from '@/lib/issue-editor-schema-snapshot'
@@ -35,7 +35,7 @@ export async function createIssueForUserInTransaction(tx: Transaction, userId: s
   const metadata = { ...readIssueMetadata({ type: 'doc' }), number, delegateSelection: 'dispatch' as const }
   const [issue] = await tx.insert(issues).values({
     ...parsed.data,
-    content: withIssueMetadata(parsed.data.content, metadata),
+    content: withNewIssueMetadata(parsed.data.content, metadata),
     id,
     userId,
     workspaceId: workspace.id,
