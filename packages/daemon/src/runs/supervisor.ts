@@ -480,6 +480,9 @@ export class RunSupervisor {
       : [entry]
     const discardable = group.every((e) => {
       if (!isTerminalRunState(e.state)) return false
+      // Even an empty checkout is the Thread's resume target. Cancelling
+      // one turn does not retire the Thread or its native session directory.
+      if (e.assignment.issueId === null) return false
       if (e.sessionId && isClaudeGoalControl(e.assignment.harness, e.assignment.followUpControl)) return false
       if (e.assignment.runId === cancelledRunId) return true
       if (e.waitingQuestionId) return false

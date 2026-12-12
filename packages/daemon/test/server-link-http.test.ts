@@ -94,11 +94,14 @@ const assignment = (runId: string) => ({
 describe("HttpServerLink", () => {
   it('negotiates standalone claims and rejects an assignment for a different device', async () => {
     const threadId = crypto.randomUUID()
+    const modelCredential = { kind: 'provider', protocol: 'openai', baseUrl: 'https://fixture.invalid/api/model-gateway/openai/v1',
+      key: 'mkg_' + 'g'.repeat(43) }
     const link = new HttpServerLink('https://fixture.invalid', (async (_url, init) => {
       expect(new Headers(init?.headers).get('x-mikka-standalone-thread')).toBe('1')
-      return json({ ...assignment('run-1'), issueId: null, threadId, baseBranch: undefined })
+      return json({ ...assignment('run-1'), issueId: null, threadId, baseBranch: undefined,
+        harness: 'codex', model: 'fixture-model', modelCredential })
     }) as typeof fetch)
-    await expect(link.claimRun('dev-1', 'run-1')).resolves.toMatchObject({ issueId: null, threadId })
+    await expect(link.claimRun('dev-1', 'run-1')).resolves.toMatchObject({ issueId: null, threadId, model: 'fixture-model', modelCredential })
     await expect(link.claimRun('dev-2', 'run-1')).rejects.toThrow(/standalone thread/)
   })
   it.each(['begin', 'resume', 'send', 'complete'] as const)('cancels the capture %s transport with the final flush deadline', async stage => {

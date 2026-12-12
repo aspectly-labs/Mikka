@@ -429,7 +429,7 @@ export const runModelCredentialSchema = z.discriminatedUnion("kind", [
 ])
 export type RunModelCredential = z.infer<typeof runModelCredentialSchema>
 
-/** A native subscription uses only a scoped Mikka model gateway credential. */
+/** Native subscriptions and standalone CLI runs use a scoped model gateway credential. */
 export function isSubscriptionGatewayCredential(credential: RunModelCredential | undefined, protocol: 'anthropic' | 'openai'): credential is Extract<RunModelCredential, { kind: 'provider' }> {
   if (credential?.kind !== 'provider' || credential.protocol !== protocol ||
       !/^mkg_[A-Za-z0-9_-]{43}$/.test(credential.key) || !runModelCredentialSchema.safeParse(credential).success) return false
@@ -729,6 +729,12 @@ export const runAssignmentSchema = z.object({
   { message: 'A Codex Goal requires its own assignment', path: ['codexGoal'] })
   .refine(value => value.issueId !== null || Boolean(value.threadId),
     { message: 'A task-free assignment requires a thread', path: ['threadId'] })
+  .refine(value => value.issueId !== null || value.harness === 'mock' || Boolean(value.model && value.model !== 'auto'),
+    { message: 'A standalone CLI requires a frozen model', path: ['model'] })
+  .refine(value => value.issueId !== null || value.harness === 'mock' ||
+    (value.harness === 'codex' && isSubscriptionGatewayCredential(value.modelCredential, 'openai')) ||
+    (value.harness === 'claude_code' && isSubscriptionGatewayCredential(value.modelCredential, 'anthropic')),
+  { message: 'A standalone CLI requires its matching gateway credential', path: ['modelCredential'] })
   .refine(value => value.issueId !== null || (
     (!value.kind || value.kind === 'implement') && !value.pushBranch && !value.github?.branch &&
     value.github?.subscribePr === undefined && value.github?.draft === undefined &&
