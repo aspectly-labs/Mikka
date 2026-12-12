@@ -73,8 +73,7 @@ async function getWorkspaceReader() {
 
 async function linkedThread(ownerId: string, workspaceId: string, threadId: string) {
   const { readOwnedThread } = await import('@/lib/thread-lifecycle-owner')
-  const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId: threadId })
-  return chain?.threadId === threadId.toLowerCase() ? chain : null
+  return readOwnedThread(pool, { ownerId, workspaceId, threadId })
 }
 
 async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string, target: string) => Promise<T>): Promise<T> {
@@ -1331,8 +1330,9 @@ export async function replyToThread({ threadId, ...reply }: ThreadReplyInput) {
     const reader = await getWorkspaceReader()
     const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
     if (!chain) throw new ActionFailureError('runNotFound')
-    // Keep the receipt anchor stable after a successful reply creates a new turn.
-    const result = await sendIssueThreadMessage({ ...reply, issueId: null, runId: chain.rootRunId })
+    const { threadReplyTarget } = await import('@/lib/thread-submission')
+    const runId = await threadReplyTarget(pool, reader.id, chain, reply.requestId)
+    const result = await sendIssueThreadMessage({ ...reply, issueId: null, runId })
     return { sent: true as const, ...result }
   })
 }

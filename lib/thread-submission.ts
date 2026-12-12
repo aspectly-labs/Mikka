@@ -10,6 +10,7 @@ import { runChanged } from './live/panels'
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import { agentRuns, runMessages } from './db/schema'
+import type { OwnedThread } from './thread-lifecycle-owner'
 
 export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
@@ -24,6 +25,25 @@ type Input = {
 }
 const resultSchema = z.object({ runId: z.uuid(), continued: z.boolean() }).strict()
 const wakeRefusalSchema = z.enum(['threadReplaced', 'threadDeliveryUnavailable', 'runNotFound'])
+
+/** New Thread commands address the latest turn. A lost acknowledgement must
+ * replay the original target even if the send itself advanced the chain.
+ * The send path still verifies the complete payload and owner receipt. */
+export async function threadReplyTarget(pool: Pool, userId: string, chain: OwnedThread, requestId?: string) {
+  if (!requestId) return chain.latestRunId
+  if (!z.uuid().safeParse(requestId).success) throw new ActionFailureError('validationGeneric')
+  const key = JSON.stringify([userId, requestId.toLowerCase()])
+  const { rows } = await pool.query<{ requestedRunId: string }>(`
+    SELECT payload#>>'{threadSubmission,requestedRunId}' AS "requestedRunId"
+      FROM coordinator_events WHERE id=$1 AND "userId"=$2
+    UNION ALL
+    SELECT "requestedRunId"::text FROM thread_queued_messages WHERE id=$3 AND "userId"=$2`,
+  [factoryEventId('thread-submission', key), userId, factoryEventId('thread-queue', key)])
+  if (!rows.length) return chain.latestRunId
+  if (rows.length !== 1 || !chain.attempts.some(attempt => attempt.runId === rows[0].requestedRunId))
+    throw new ActionFailureError('submissionConflict')
+  return rows[0].requestedRunId
+}
 
 /** This is the existing owner turn's receipt, not another inbox or dispatcher.
  * A client ID belongs to one owner and immutable thread/payload. An existing

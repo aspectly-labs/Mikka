@@ -170,7 +170,7 @@ before(async () => {
       assert.deepEqual(params, [live.id, current.run.userId])
       assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2/)
       assert.match(sql, /d\.id=r\."deviceId" AND d\."ownerId"=r\."userId"/)
-      return { rows: [{ workspaceId, status: live.status, stopRequestedAt: live.stopRequestedAt,
+      return { rows: [{ workspaceId, issueId: live.issueId, status: live.status, stopRequestedAt: live.stopRequestedAt,
         harness: live.harness, canSteer: false, continuable: Boolean(live.deviceRepoId), interrupt: false }] }
     }
     if (sql.startsWith('SELECT id,text,status,"failureCode","requestId","canSendNow" FROM (')) {
