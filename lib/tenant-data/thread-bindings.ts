@@ -11,7 +11,8 @@ export async function standaloneRunBound(q: Query, userId: string, workspaceId: 
       AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.kind='work'
       AND t.bot_id IS NULL AND t.issue_id IS NULL AND t.archived_at IS NULL
       AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL
-      AND r.kind='implement' AND r."threadRelation" IS NULL
+      AND r.kind='implement' AND r."threadRelation" IS NULL AND r."deviceRepoId" IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id)
       AND r."agentDefinition"#>>'{executionIdentity,workspaceId}'=t.workspace_id::text
       AND r."agentDefinition"#>>'{projectExecution,workspaceId}'=t.workspace_id::text
       AND r."agentDefinition"#>>'{projectExecution,environment,id}' IS NOT DISTINCT FROM t.environment_id::text

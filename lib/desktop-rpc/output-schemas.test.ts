@@ -23,7 +23,7 @@ test('startThread binds a workspace and replay key and returns only a durable Th
   assert.ok(args.safeParse([{ ...input, botId: null, environmentId: null, machine: { kind: 'device', deviceId: run } }]).success)
   for (const invalid of [{ issueId: issue }, { requestId: undefined }, { message: ' ' }, { expectedWorkspaceId: undefined }])
     assert.equal(args.safeParse([{ ...input, ...invalid }]).success, false)
-  const result = desktopActionOutputSchemas['agents.startThread']
+  const result = schema('agents.startThread')
   for (const duplicate of [false, true]) assert.ok(result.safeParse({ threadId: artifact, duplicate }).success)
   assert.equal(result.safeParse({ threadId: artifact, runId: run, duplicate: false }).success, false)
 })

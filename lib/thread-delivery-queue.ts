@@ -12,6 +12,7 @@ import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { withFactoryBackgroundWorkspace } from './factory/background-workspace'
 import { jsonbSafeUuidSql, jsonbTextSql } from './primitives/jsonb-predicates'
 import { agentRuns } from './db/schema'
+import { standaloneRunBound } from './tenant-data/thread-bindings'
 
 type QueueRow = {
   id: string
@@ -31,13 +32,7 @@ type QueueRow = {
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 
-const queueSupported = `((r."issueId" IS NOT NULL OR EXISTS (
-  SELECT 1 FROM threads t JOIN agent_runs first_run ON first_run.thread_id=t.id
-  WHERE t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
-    AND t.issue_id IS NULL AND t.kind='work' AND t.bot_id IS NULL AND t.archived_at IS NULL
-    AND first_run."userId"=r."userId" AND first_run."workspaceId"=r."workspaceId"
-    AND first_run."dispatchKey" LIKE 'standalone:%' AND first_run."deletedAt" IS NULL
-)) AND r."deviceRepoId" IS NOT NULL AND NOT EXISTS (
+const queueSupported = `(r."issueId" IS NOT NULL AND r."deviceRepoId" IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id AND f.stage IN ('review','verify','monitor')))`
 
 const queueControlKey = (queueId: string) => `thread-queue-control:${queueId}`
@@ -99,7 +94,9 @@ export async function queueThreadReply(pool: Pool, userId: string, chain: RunCha
         if (saved.rootRunId !== chain.rootRunId || saved.workspaceId !== run.workspaceId || saved.text !== text || saved.requestedRunId !== requestedRunId || !sameQueuedControl(savedControl, control))
           throw new ActionFailureError('submissionConflict')
       }
-      if (!saved && (!run.continuable || requestedRunId !== chain.latestRunId)) throw new ActionFailureError('threadDeliveryUnavailable')
+      if (!saved && (requestedRunId !== chain.latestRunId ||
+        (!run.continuable && !await standaloneRunBound(client, userId, run.workspaceId, chain.latestRunId))))
+        throw new ActionFailureError('threadDeliveryUnavailable')
       if (!saved && (!isActive(run.status) || run.stopRequestedAt)) throw new ActionFailureError('threadStopping')
       if (!saved) {
         await client.query(`INSERT INTO thread_queued_messages(id,"userId","workspaceId","rootRunId","runId",text,"requestId","requestedRunId")
@@ -159,7 +156,7 @@ export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId:
   if (!run?.workspaceId) return { modes: [], queued: [] }
   const modes: import('./thread-delivery').ThreadDeliveryMode[] = []
   if (['preparing','running','finishing','queued'].includes(run.status) && !run.stopRequestedAt) {
-    if (run.continuable) modes.push('queue')
+    if (run.continuable || await standaloneRunBound(pool, ownerId, run.workspaceId, latestRunId)) modes.push('queue')
     if (run.status === 'running' && run.harness === 'codex' && run.canSteer) modes.push('steer')
     if (run.interrupt) modes.push('interrupt')
   }
