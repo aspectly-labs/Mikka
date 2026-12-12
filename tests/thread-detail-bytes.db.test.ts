@@ -85,6 +85,26 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         assert.deepEqual(pulls, [])
         assert.deepEqual(synced, [])
         assert.deepEqual(changed, { state: null, outcome: null })
+        // This owner has no GitHub account. A failed readiness read must
+        // preserve the publisher identity and allow an explicit cancellation.
+        const target = { repo: 'example/one', number: 42, headSha: 'a'.repeat(40) }
+        const receipt = { url: 'https://github.com/example/one/pull/42', title: 'Review', state: 'open', headSha: target.headSha }
+        await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
+          VALUES ($1,$2,$3,'https://github.com/example/one.git','github.com/example/one','published',$4::jsonb)`,
+        [run, owner, issue, JSON.stringify(receipt)])
+        const published = await as(() => listThreadPulls(null, threadId))
+        verify('agents.listThreadPulls', published)
+        assert.deepEqual(published, [{ ...target, ...receipt, issueId: issue, runId: run, autoMerge: false, mergeIntentState: null }])
+        const arm = await as(() => setThreadPullMergeWhenReady(null, threadId, { ...target, enabled: true }))
+        verify('agents.setThreadPullMergeWhenReady', arm)
+        assert.equal(arm?.state, 'armed')
+        assert.ok(arm.outcome)
+        const pending = await as(() => syncThreadPullMerges(null, threadId))
+        verify('agents.syncThreadPullMerges', pending)
+        assert.deepEqual(pending, [arm.outcome])
+        const cancel = await as(() => setThreadPullMergeWhenReady(null, threadId, { ...target, enabled: false }))
+        verify('agents.setThreadPullMergeWhenReady', cancel)
+        assert.deepEqual(cancel, { state: 'cancelled', outcome: null })
         for (const task of [issue, null]) {
           const detail = await as(() => getIssueThread(task, threadId))
           assert.equal(detail.thread.threadId, threadId)

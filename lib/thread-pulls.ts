@@ -1,8 +1,8 @@
 import 'server-only'
+import { THREAD_PULL_PAGE_SIZE } from './thread-pull-limits'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
-import { THREAD_PULL_PAGE_SIZE } from './thread-pull-limits'
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
  * plus whether the owner armed a "merge when ready" intent on it. */
