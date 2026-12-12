@@ -120,7 +120,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(receipts[1].threadId, threadId)
     assert.deepEqual(receipts.map(r => r.duplicate).sort(), [false, true])
     await assert.rejects(startStandaloneThread(reader, ws.id, { ...input, message: 'Changed' }), { code: 'submissionConflict' })
-    const actor = { ownerId: id, workspaceId: ws.id, runId: threadId }
+    const actor = { ownerId: id, workspaceId: ws.id, threadId }
     const firstTurn = await readOwnedThread(appPool, actor)
     assert.ok(firstTurn)
     assert.equal(firstTurn.attempts.length, 1)
@@ -130,12 +130,21 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(await readOwnedThread(appPool, { ...actor, ownerId: a.id }), null)
     await end(firstTurn.rootRunId, 'succeeded')
     const requestId = randomUUID()
-    const reply = () => sendThreadMessage(id, firstTurn.rootRunId, 'Continue', 'user', requestId)
+    const { threadReplyTarget } = await import('../lib/thread-submission')
+    const target = async (key: string) => {
+      const chain = await readOwnedThread(appPool, actor)
+      assert.ok(chain)
+      return threadReplyTarget(appPool, id, chain, key)
+    }
+    const reply = async () => sendThreadMessage(id, await target(requestId), 'Continue', 'user', requestId)
     const next = await reply()
     assert.equal(next.continued, true)
     assert.deepEqual(await reply(), next)
     assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, next.runId)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, next.runId), threadId)
+    const queueId = randomUUID()
+    const queue = async () => sendThreadMessage(id, await target(queueId), 'When ready', 'user', queueId, 'queue')
+    assert.deepEqual(await queue(), { runId: next.runId, continued: false })
     assert.deepEqual(await submit(), { threadId, duplicate: true })
     assert.deepEqual((await pool.query('SELECT id FROM issues WHERE "workspaceId"=$1', [ws.id])).rows, [{ id: issueId }])
     assert.deepEqual((await pool.query('SELECT id, issue_id, bot_id FROM threads WHERE workspace_id=$1 AND kind=\'work\'', [ws.id])).rows,
@@ -154,6 +163,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await retryQuotaPausedRun(id, next.runId), retry)
     assert.equal((await readOwnedThread(appPool, actor))?.latestRunId, retry.runId)
     assert.equal(await standaloneRunBound(appPool, id, ws.id, retry.runId), threadId)
+    assert.deepEqual(await queue(), { runId: next.runId, continued: false })
+    assert.deepEqual(await reply(), next)
+    assert.equal(await target(randomUUID()), retry.runId)
     const { requestRunStop } = await import('../lib/agent-runs')
     await assert.rejects(requestRunStop(id, next.runId, 'exact'), { code: 'threadReplaced' })
     assert.equal((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [retry.runId])).rows[0].stopRequestedAt, null)

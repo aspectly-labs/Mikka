@@ -32,8 +32,13 @@ type QueueRow = {
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 
-const queueSupported = `(r."issueId" IS NOT NULL AND r."deviceRepoId" IS NOT NULL AND NOT EXISTS (
+const queueSupported = sql`(r."issueId" IS NOT NULL AND r."deviceRepoId" IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id AND f.stage IN ('review','verify','monitor')))`
+
+async function canQueueReply(query: Pick<Pool, 'query'>, userId: string, runId: string,
+  run: { workspaceId: string; issueId: string | null; continuable: boolean }) {
+  return run.continuable || (run.issueId === null && Boolean(await standaloneRunBound(query, userId, run.workspaceId, runId)))
+}
 
 const queueControlKey = (queueId: string) => `thread-queue-control:${queueId}`
 
@@ -79,9 +84,9 @@ export async function queueThreadReply(pool: Pool, userId: string, chain: RunCha
       await client.query('BEGIN')
       const dispatchId = factoryEventId('thread-submission', JSON.stringify([userId, requestId.toLowerCase()]))
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [dispatchId])
-      const { rows: [run] } = await client.query<{ status: string; workspaceId: string; stopRequestedAt: Date | null; continuable: boolean; issueId: string | null; botId: string | null }>(
-        `SELECT r.status,r."workspaceId",r."stopRequestedAt",r."issueId",r."botId",${queueSupported} AS continuable
-          FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE`, [chain.latestRunId, userId])
+      const { rows: [run] } = await drizzle(client).execute<{ status: string; workspaceId: string; stopRequestedAt: Date | null; continuable: boolean; issueId: string | null; botId: string | null }>(
+        sql`SELECT r.status,r."workspaceId",r."stopRequestedAt",r."issueId",r."botId",${queueSupported} AS continuable
+          FROM ${agentRuns} r WHERE r.id=${chain.latestRunId} AND r."userId"=${userId} FOR UPDATE`)
       if (!run) throw new ActionFailureError('runNotFound')
       // A replay can arrive after the original anchor finished. Match its
       // immutable request first, so it does not start a second execution.
@@ -95,7 +100,7 @@ export async function queueThreadReply(pool: Pool, userId: string, chain: RunCha
           throw new ActionFailureError('submissionConflict')
       }
       if (!saved && (requestedRunId !== chain.latestRunId ||
-        (!run.continuable && !await standaloneRunBound(client, userId, run.workspaceId, chain.latestRunId))))
+        !await canQueueReply(client, userId, chain.latestRunId, run)))
         throw new ActionFailureError('threadDeliveryUnavailable')
       if (!saved && (!isActive(run.status) || run.stopRequestedAt)) throw new ActionFailureError('threadStopping')
       if (!saved) {
@@ -145,18 +150,18 @@ export async function queueGitHubThreadEvent(pool: Pool, userId: string, rootRun
 }
 
 export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId: string, latestRunId: string): Promise<import('./thread-delivery').ThreadDeliveryView> {
-  const { rows: [run] } = await pool.query<{ workspaceId: string; status: string; stopRequestedAt: Date | null; harness: string; canSteer: boolean; interrupt: boolean; continuable: boolean }>(
-    `SELECT r."workspaceId",r.status,r."stopRequestedAt",coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,
+  const { rows: [run] } = await drizzle(pool).execute<{ workspaceId: string; issueId: string | null; status: string; stopRequestedAt: Date | null; harness: string; canSteer: boolean; interrupt: boolean; continuable: boolean }>(
+    sql`SELECT r."workspaceId",r.status,r."stopRequestedAt",coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,
        EXISTS (SELECT 1 FROM devices d WHERE d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.harnesses @> '[{"harness":"codex","installed":true,"activeTurnSteer":true}]'::jsonb) AS "canSteer",
-       ${queueSupported} AS continuable,
+       r."issueId", ${queueSupported} AS continuable,
        EXISTS (SELECT 1 FROM factory_tasks t JOIN factory_attempts f ON f.id=t."attemptId" WHERE f."runId"=r.id
          AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId" AND t."issueId"=r."issueId"
          AND t.status='running' AND f.status='running' AND f."taskId"=t.id AND NOT (t.stage='spec' AND coalesce(t.route->'flowVersion','1'::jsonb)='2'::jsonb)) AS interrupt
-       FROM agent_runs r JOIN agents a ON a.id=r."agentId" WHERE r.id=$1 AND r."userId"=$2`, [latestRunId, ownerId])
+       FROM ${agentRuns} r JOIN agents a ON a.id=r."agentId" WHERE r.id=${latestRunId} AND r."userId"=${ownerId}`)
   if (!run?.workspaceId) return { modes: [], queued: [] }
   const modes: import('./thread-delivery').ThreadDeliveryMode[] = []
   if (['preparing','running','finishing','queued'].includes(run.status) && !run.stopRequestedAt) {
-    if (run.continuable || await standaloneRunBound(pool, ownerId, run.workspaceId, latestRunId)) modes.push('queue')
+    if (await canQueueReply(pool, ownerId, latestRunId, run)) modes.push('queue')
     if (run.status === 'running' && run.harness === 'codex' && run.canSteer) modes.push('steer')
     if (run.interrupt) modes.push('interrupt')
   }
