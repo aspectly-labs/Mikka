@@ -53,6 +53,7 @@ async function fixture(exit: ExitEvent = { type: 'exit', outcome: 'succeeded', s
     }, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
   })
   supervisor.start({ runId, deviceId: 'device', issueId, repoId: 'repo', harness: 'mock', prompt: 'work',
+    ...(issueId === null ? { threadId: crypto.randomUUID(), acceptsPrelaunchCancellation: true as const } : {}),
     leaseExpiresAt: new Date(Date.now() + 600_000).toISOString() })
   return { supervisor, runId, entered, release, saved, receipts, acknowledge, save, order, completion: () => completion }
 }
@@ -286,9 +287,9 @@ it('drains captures after a standalone CLI acknowledges cancellation and exits',
   } finally { f.release.resolve(); end.resolve(); await f.supervisor.stop() }
 })
 
-it('does not certify a session detached after ignoring cancellation', async () => {
+it.each(['issue', null])('does not certify a session detached after ignoring cancellation (issue %s)', async issueId => {
   const waiting = deferred(), end = deferred()
-  const f = await fixture(undefined, async function* () { waiting.resolve(); await end.promise })
+  const f = await fixture(undefined, async function* () { waiting.resolve(); await end.promise }, undefined, issueId)
   try {
     await f.entered.promise
     f.release.resolve()

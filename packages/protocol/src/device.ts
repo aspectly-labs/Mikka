@@ -378,6 +378,8 @@ export function runnableSetup(recipe: SetupRecipe): SetupRecipe {
 export const REPO_ORIGIN_HEADER = "x-mikka-repo-origin-check"
 /** Supports task-free claims with a server-bound thread and isolated workspace. */
 export const STANDALONE_THREAD_HEADER = "x-mikka-standalone-thread"
+/** #4072: negotiate pre-launch cancellation separately from basic Thread support. */
+export const STANDALONE_PRELAUNCH_HEADER = "x-mikka-standalone-prelaunch"
 export const ENVIRONMENT_SNAPSHOT_HEADER = "x-mikka-environment-snapshot"
 export const PORTABLE_TASK_WORKSPACE_HEADER = "x-mikka-portable-task-workspace"
 export const portableTaskWorkspaceReceiptSchema = z.strictObject({
@@ -512,6 +514,7 @@ export const runAssignmentSchema = z.object({
   portableTaskWorkspace: portableTaskWorkspaceReceiptSchema.optional(),
   /** The server handles native model observations without transitioning run state. */
   acceptsModelObservations: z.literal(true).optional(),
+  acceptsPrelaunchCancellation: z.literal(true).optional(),
   runId: id,
   /** Optional telemetry, never authorization. A malformed carrier cannot prevent a run. */
   traceContext: z.unknown().transform(sanitizeTraceContext).optional(),
@@ -729,6 +732,8 @@ export const runAssignmentSchema = z.object({
   { message: 'A Codex Goal requires its own assignment', path: ['codexGoal'] })
   .refine(value => value.issueId !== null || Boolean(value.threadId),
     { message: 'A task-free assignment requires a thread', path: ['threadId'] })
+  .refine(value => !value.acceptsPrelaunchCancellation || value.issueId === null,
+    { message: 'Pre-launch cancellation evidence is standalone only', path: ['acceptsPrelaunchCancellation'] })
   .refine(value => value.issueId !== null || value.harness === 'mock' || Boolean(value.model && value.model !== 'auto'),
     { message: 'A standalone CLI requires a frozen model', path: ['model'] })
   .refine(value => value.issueId !== null || value.harness === 'mock' ||
