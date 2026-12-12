@@ -143,6 +143,14 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const targets = await runLiveTargets(databasePool, databasePool, child, 'run')
       assert.deepEqual(targets, [{ scope: { ownerId: 'owner', workspaceId: personal }, events: [{ kind: 'run', id: child }, { kind: 'run', id: privateRun }] }])
       assert.deepEqual((await runLiveTargets(databasePool, databasePool, child, 'thread'))[0].events, [{ kind: 'thread', id: child }])
+      const thread = randomUUID()
+      await databasePool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES($1,$2,$3,$4)', [thread, personal, 'owner', personalIssue])
+      await databasePool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [thread, child])
+      assert.deepEqual(await runLiveTargets(databasePool, databasePool, child, 'thread'), [{
+        scope: { ownerId: 'owner', workspaceId: personal },
+        events: [{ kind: 'thread', id: child }, { kind: 'thread', id: thread }],
+      }])
+      assert.deepEqual(await runLiveTargets(databasePool, databasePool, child, 'run'), targets)
       await databasePool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='owner'`, [a])
       assert.deepEqual(await runLiveTargets(databasePool, databasePool, teamRun, 'run'), [])
       await databasePool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='owner'`, [a])
