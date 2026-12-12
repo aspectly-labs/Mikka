@@ -18,6 +18,18 @@ type Actor = { ownerId: string; workspaceId: string; runId: string }
 
 type OwnedThread = RunChain & { threadId: string }
 
+/** Receipts belong to an exact execution. A Thread UUID alone cannot identify
+ * a charge. Resolve historical chains only when that execution is unbound. */
+export async function readExecutionThreadId(q: RunChainQueryable, actor: Actor): Promise<string | null> {
+  const { rows: [run] } = await q.query(
+    'SELECT thread_id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3',
+    [actor.runId, actor.ownerId, actor.workspaceId],
+  )
+  if (!run) return null
+  if (typeof run.thread_id === 'string') return run.thread_id
+  return (await readOwnedThread(q, actor))?.threadId ?? null
+}
+
 /** Resolve a persisted Thread or a historical execution link for owner-scoped operations.
  * Keep run-specific commands (e.g. forking from a particular turn) on exact run IDs. */
 export async function readOwnedThread(q: RunChainQueryable, actor: Actor): Promise<OwnedThread | null> {

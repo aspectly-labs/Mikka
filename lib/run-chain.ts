@@ -1,3 +1,4 @@
+import { ORIGIN, PARENT, RUN_CHAIN_MAX_DEPTH, UUID } from './threads/history-sql'
 import { FACTORY_STAGES, type FactoryStage } from './factory/contract'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
@@ -23,7 +24,7 @@ export interface RunChainQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>
 }
 
-export const RUN_CHAIN_MAX_DEPTH = 64
+export { RUN_CHAIN_MAX_DEPTH }
 
 export interface RunAttempt {
   pauseReason?: import('./task-state').TaskStateRun['pauseReason']
@@ -50,13 +51,6 @@ export interface RunChain {
   attempts: RunAttempt[]
 }
 
-const UUID = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
-/** The continuation origin as a uuid, only when well-formed, so it compares to the primary key. */
-const ORIGIN = (alias: string) => `(CASE WHEN ${alias}."questionContinuation"->>'originRunId' ~ ${UUID} THEN (${alias}."questionContinuation"->>'originRunId')::uuid END)`
-/** Every read model follows the same owner, issue and immutable tenant fence. */
-const PARENT = (child: string, parent: string, origin = `${child}.origin`) => `${parent}.id IN (${origin}, ${child}."retryOf", ${child}."continuesRunId")
-  AND ${parent}."userId" = ${child}."userId" AND ${parent}."issueId" IS NOT DISTINCT FROM ${child}."issueId"
-  AND ${parent}."workspaceId" = ${child}."workspaceId"`
 
 export function isRunChainRootSql(alias: string) {
   return `NOT EXISTS (SELECT 1 FROM agent_runs parent WHERE ${PARENT(alias, 'parent', ORIGIN(alias))})`

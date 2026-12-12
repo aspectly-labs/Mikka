@@ -1,7 +1,7 @@
 import 'server-only'
 import { PaidResourceError } from '@/lib/abuse/policy'
 import { machineChunkMicroUsd, machineLedgerLabel, prepaidMachineMicroUsd, type MachineSize, type E2BMachineSize } from './machine-pricing'
-import { readRunChain } from '@/lib/run-chain'
+import { readExecutionThreadId } from '@/lib/thread-lifecycle-owner'
 import { runtimeEnv } from '@/lib/env/server'
 
 const FUNDING_REFUSALS = new Set(['verification_required', 'free_allowance_used', 'points_exhausted', 'usage_budget_exhausted', 'billing_authorization_revoked', 'platform_paused', 'billing_scope_missing', 'billing_owner_missing'])
@@ -61,11 +61,13 @@ const runtime: MachineBillingDependencies = {
     return row?.state ?? null
   },
   async charge(chunk, id, cost) {
-    const [{ hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
-      import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context'),
+    const [{ pool }, { hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
+      import('@/lib/db'), import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context'),
     ])
+    const threadId = await readExecutionThreadId(pool, chunk)
+    if (!threadId) throw new PaidResourceError('billing_authorization_revoked')
     const label = machineLedgerLabel(chunk)
-    await hostedBillingScope.run({ workspaceId: chunk.workspaceId, ownerId: chunk.ownerId, runId: chunk.runId, actorId: chunk.ownerId },
+    await hostedBillingScope.run({ workspaceId: chunk.workspaceId, ownerId: chunk.ownerId, runId: chunk.runId, actorId: chunk.ownerId, threadId },
       () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, label, id, runtimeEnv(), cost)))
     // Prepaid: the chunk is charged in full when it starts, as Capy holds machine time ahead.
     await hostedUsage.settle(id, cost)
@@ -98,7 +100,7 @@ async function fundE2BChunk(chunk: E2BMachineChunk): Promise<boolean> {
       FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND r."stopRequestedAt" IS NULL`,
       [chunk.runId, chunk.ownerId, chunk.workspaceId])).rows[0] : null
     if (chunk.runId && !run) return false
-    const threadId = chunk.runId ? (await readRunChain(pool, chunk.ownerId, chunk.runId))?.rootRunId : null
+    const threadId = chunk.runId ? await readExecutionThreadId(pool, { ...chunk, runId: chunk.runId }) : null
     if (chunk.runId && !threadId) return false
     try {
       await hostedBillingScope.run({ workspaceId: chunk.workspaceId, ownerId: chunk.ownerId,

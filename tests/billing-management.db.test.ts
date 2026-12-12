@@ -207,6 +207,23 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
       action: 'budget', workspaceId: first.id, budget: { scope, scopeId, period: 'month', limitPoints, warningPercent: 80 },
     })
     assert.equal((await post(budget('thread', owned, 20))).status, 200)
+    const { resourceBudgetAdmission, readResourceBudgets } = await import('../lib/billing/resource-budgets')
+    const bound = randomUUID(), calls = [randomUUID(), randomUUID()]
+    await pool.query('insert into threads(id,workspace_id,owner_id) values($1,$2,$3)', [bound, first.id, owner])
+    try {
+      await pool.query('update agent_runs set thread_id=$1 where id=$2', [bound, continuation])
+      await pool.query(`insert into hosted_usage (id,"workspaceId",model,state,"usageThreadId","costMicroUsd")
+        values ($1,$3,'fixture','settled',$4,100000),($2,$3,'fixture','settled',$5,100000)`,
+      [...calls, first.id, owned, bound])
+      const cap = (await readResourceBudgets(pool, [first.id])).find(row => row.scopeId === owned)
+      assert.equal(cap?.spentPoints, 20)
+      const attribution = { workspaceId: first.id, ownerId: owner, threadId: bound, attributionComplete: true }
+      assert.equal(await resourceBudgetAdmission(pool, first.id, attribution, 1), false)
+      assert.equal(await resourceBudgetAdmission(pool, first.id, { ...attribution, threadId: fork }, 1), true)
+    } finally {
+      await pool.query('delete from hosted_usage where id=any($1::text[])', [calls])
+      await pool.query('delete from threads where id=$1', [bound])
+    }
     assert.equal((await post(budget('run', runBudget, 20))).status, 200)
     assert.equal((await post({ ...budget('thread', sibling, 20), workspaceId: second.id }, second.id)).status, 200)
 

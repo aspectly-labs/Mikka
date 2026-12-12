@@ -11,7 +11,7 @@ import { withoutDisabledFeatures } from './features'
 import { isCloudEdition } from '@/lib/edition'
 import { runtimeEnv } from '@/lib/env/server'
 import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
-import { readRunChain } from '@/lib/run-chain'
+import { readExecutionThreadId } from '@/lib/thread-lifecycle-owner'
 import { claimSubscriptionUsage, finishSubscriptionUsage, recordExternalModelUsage, type ModelReceipt } from './ledger'
 import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol-fields'
 import { liteLLMResponseCost } from './litellm-client'
@@ -170,7 +170,8 @@ export function modelGatewayDependencies(): GatewayDependencies {
       const [{ hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
         import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context')])
       const workspaceId = grant.workspaceId
-      const threadId = (await readRunChain(pool, grant.ownerId, grant.runId))?.rootRunId
+      const threadId = await readExecutionThreadId(pool, { ...grant, workspaceId })
+      if (!threadId) throw new PaidResourceError('billing_authorization_revoked')
       await hostedBillingScope.run({ workspaceId, ownerId: grant.ownerId, runId: grant.runId, actorId: grant.ownerId, threadId, billingSource: 'credits' },
         () => withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, grant.model, id, runtimeEnv())))
     },
@@ -181,13 +182,14 @@ export function modelGatewayDependencies(): GatewayDependencies {
     },
     async recordExternal(grant, id, receipt) {
       if (!grant.workspaceId || grant.source.kind !== 'api_key') return
-      const threadId = (await readRunChain(pool, grant.ownerId, grant.runId))?.rootRunId ?? null
+      const threadId = await readExecutionThreadId(pool, { ...grant, workspaceId: grant.workspaceId })
       await recordExternalModelUsage(db, { ...receipt, id, threadId, workspaceId: grant.workspaceId, ownerId: grant.ownerId,
         runId: grant.runId, model: grant.model, source: 'api_key' })
     },
     async beginSubscriptionReceipt(grant, callId) {
       if (!grant.workspaceId) throw new Error('model_gateway_billing_scope_missing')
-      const threadId = (await readRunChain(pool, grant.ownerId, grant.runId))?.rootRunId ?? null
+      const threadId = await readExecutionThreadId(pool, { ...grant, workspaceId: grant.workspaceId })
+      if (!threadId) throw new Error('model_gateway_billing_scope_missing')
       const id = `subscription-native:${callId}`
       const claimed = await claimSubscriptionUsage(db, { id, workspaceId: grant.workspaceId, ownerId: grant.ownerId,
         runId: grant.runId, model: grant.model, threadId })
