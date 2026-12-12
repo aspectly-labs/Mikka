@@ -25,6 +25,11 @@ if [[ "$mikka_mode" = prebuild ]]; then mikka_mode=install; mikka_prebuild=1; fi
 [[ "$mikka_commit" =~ ^[a-f0-9]{40}$ && "$mikka_sha" =~ ^[a-f0-9]{40}$ ]] || exit 2
 [[ "$mikka_kind" = desktop || "$mikka_kind" = claude || "$mikka_kind" = codex ]] || exit 2
 [[ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]] || exit 2
+mkdir -p /opt/mikka
+# Serialize shared runtime mutations while a stale remote bootstrap can still run.
+# A bounded wait fails closed instead of corrupting shared archives.
+exec 9>/opt/mikka/.official-instance-bootstrap.lock
+if ! flock -x -w 240 9; then echo "official instance bootstrap lock unavailable" >&2; exit 4; fi
 if [[ "$mikka_mode" = stage ]]; then
   [[ "$mikka_previous_sha" =~ ^[a-f0-9]{40}$ && -f /opt/mikka/worker-source-sha && ! -L /opt/mikka/worker-source-sha ]] || exit 3
   [[ "$(stat -c %u /opt/mikka/worker-source-sha)" = 0 && "$(cat /opt/mikka/worker-source-sha)" = "$mikka_previous_sha" ]] || exit 3

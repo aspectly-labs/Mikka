@@ -1,5 +1,5 @@
 """Local-only filesystem/process regression for private runtime refresh."""
-import contextlib, fcntl, importlib.util, io, json, os, pathlib, re, socket, subprocess, tempfile, threading, unittest
+import contextlib, fcntl, importlib.util, io, json, os, pathlib, re, socket, subprocess, tempfile, threading, time, unittest
 spec=importlib.util.spec_from_file_location('refresh',pathlib.Path(__file__).with_name('refresh-cloud-worker.py'))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class RefreshTest(unittest.TestCase):
@@ -187,6 +187,8 @@ if test "$1" = -c && test "$2" = %u; then
  if test -e "$STAGE_FOREIGN_OWNER" && test "$3" = "$STAGE_FOREIGN_PATH"; then echo 999999; else id -u; fi
 else exec /usr/bin/stat "$@"; fi
 """)
+        self.flocklog=self.root/'flock-calls.log'
+        self.executable(self.bin/'flock','#!/bin/sh\necho flock >> "$STAGE_FLOCK_LOG"\nexec /usr/bin/flock "$@"\n')
         (self.runtime/'worker-source-sha').write_text('b'*40);(self.runtime/'worker').symlink_to(self.root/'original-source')
         original=pathlib.Path(__file__).with_name('official-e2b-instance-bootstrap.sh').read_text()
         # Render fixed private root into a disposable local directory; commands
@@ -194,11 +196,38 @@ else exec /usr/bin/stat "$@"; fi
         rendered=original.replace('/opt/mikka',str(self.runtime)).replace('/home/user/.mikka',str(self.root/'home'))
         rendered=re.sub(r'("\$\(stat -c %u [^)]+\)") = 0',r'\1 = '+str(os.getuid()),rendered)
         self.script=self.root/'bootstrap.sh';self.script.write_text(rendered)
-        self.env={**os.environ,'PATH':str(self.bin)+':'+os.environ['PATH'],'STAGE_FIXTURE_REPO':str(self.repo),'STAGE_FAIL_FETCH':str(self.root/'fail-fetch'),'STAGE_FAIL_INSTALL':str(self.root/'fail-install'),'STAGE_FOREIGN_OWNER':str(self.root/'foreign-owner'),'STAGE_FOREIGN_PATH':str(self.destination/'worker-ready.sha')}
+        self.env={**os.environ,'PATH':str(self.bin)+':'+os.environ['PATH'],'STAGE_FIXTURE_REPO':str(self.repo),'STAGE_FAIL_FETCH':str(self.root/'fail-fetch'),'STAGE_FAIL_INSTALL':str(self.root/'fail-install'),'STAGE_FOREIGN_OWNER':str(self.root/'foreign-owner'),'STAGE_FOREIGN_PATH':str(self.destination/'worker-ready.sha'),'STAGE_FLOCK_LOG':str(self.flocklog)}
     def executable(self,path,text):path.write_text(text);path.chmod(0o755)
     def tearDown(self):self.temp.cleanup()
+    def start_stage(self,sha='c'*40,env=None):
+        return subprocess.Popen(['bash','-c','umask 077; exec bash "$@"','stage-test',str(self.script),self.source,sha,'codex','stage','b'*40],env=env or self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     def run_stage(self,sha='c'*40):
-        return subprocess.run(['bash','-c','umask 077; exec bash "$@"','stage-test',str(self.script),self.source,sha,'codex','stage','b'*40],env=self.env,capture_output=True,text=True)
+        process=self.start_stage(sha);out,err=process.communicate();return subprocess.CompletedProcess(process.args,process.returncode,out,err)
+    def test_shared_runtime_mutation_waits_for_the_machine_bootstrap_lock(self):
+        lock=self.runtime/'.official-instance-bootstrap.lock'
+        descriptor=os.open(lock,os.O_RDWR|os.O_CREAT,0o600)
+        process=None
+        try:
+            fcntl.flock(descriptor,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            process=self.start_stage()
+            deadline=time.monotonic()+5
+            while not self.flocklog.exists() and time.monotonic()<deadline:
+                if process.poll() is not None:break
+                time.sleep(.02)
+            self.assertTrue(self.flocklog.exists(),'bootstrap never attempted the machine lock')
+            time.sleep(.2)
+            self.assertIsNone(process.poll())
+            self.assertFalse(self.destination.exists())
+            self.assertEqual(list((self.runtime/'releases').glob('.stage-*')),[])
+            fcntl.flock(descriptor,fcntl.LOCK_UN)
+            out,err=process.communicate(timeout=20)
+            self.assertEqual(process.returncode,0,err)
+            self.assertIn('mikka-official-instance-staged '+self.source,out)
+        finally:
+            if process is not None and process.poll() is None:
+                process.terminate();process.wait(timeout=5)
+            os.close(descriptor)
+
     def test_fetch_or_install_failure_can_retry_same_version_and_reuse_ready_release(self):
         for failure in ['STAGE_FAIL_FETCH','STAGE_FAIL_INSTALL']:
             with self.subTest(failure=failure):
