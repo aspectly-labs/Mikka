@@ -2,7 +2,7 @@ import { afterJob } from '@/lib/background'
 import { githubCandidateIds } from '@/lib/suggestions/notification'
 import { PULL_REQUEST_REFRESH_ACTIONS, reviewRefreshEvent } from './publication-webhook-actions'
 import { noteLogOutcome } from '@/lib/request-log'
-import { reviewCheckEvent } from './review-checks'
+import { isKnownUntrackedReviewCheck, reviewCheckEvent } from './review-checks'
 import { completedCiSuite } from './ci-suite-event'
 import { pullWakeEvent } from './pull-request-wake-event'
 import { createHash } from 'node:crypto'
@@ -49,7 +49,9 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
   }
   const suite = options.eveSubscribed ? null : completedCiSuite(event, payload)
   const hasNotifications = githubCandidateIds(event, payload).length > 0
-  const refresh = (event === 'pull_request' && typeof payload.action === 'string' && PULL_REQUEST_REFRESH_ACTIONS.has(payload.action)) || Boolean(reviewCheckEvent(event, payload))
+  const checkDelta = reviewCheckEvent(event, payload)
+  const refresh = (event === 'pull_request' && typeof payload.action === 'string' && PULL_REQUEST_REFRESH_ACTIONS.has(payload.action))
+    || Boolean(checkDelta && !isKnownUntrackedReviewCheck(checkDelta.repository, checkDelta.headSha))
   const review = reviewRefreshEvent(event, payload.action)
   const pr = payload.pull_request as { html_url?: unknown; merged?: unknown; merge_commit_sha?: unknown; head?: { sha?: unknown } } | undefined
   const merged = event === 'pull_request' && payload.action === 'closed' && pr?.merged === true && typeof pr.html_url === 'string'

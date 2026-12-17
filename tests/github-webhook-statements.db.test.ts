@@ -122,6 +122,15 @@ test('one GitHub delivery stays within its statement budget', { skip: !valid, ti
   // One more for each PR, issue, comment, review or check delivery that maps to an 自动化 event (decision
   // 2026-11-15-1704): a single indexed read of the active automations with event triggers on that repository.
   await budget('push', 'push', { ref: 'refs/heads/main', repository: { full_name: 'o/r' } }, 0)
+  const untrackedSha = 'f'.repeat(40)
+  const untrackedCheck = (id: number, status = 'completed', conclusion: string | null = 'success') => ({
+    action: status === 'completed' ? 'completed' : 'created',
+    repository: { full_name: 'o/r' },
+    check_run: { id, name: `ci-${id}`, head_sha: untrackedSha, app: { id: 1 }, check_suite: { id: 1 }, status, conclusion, started_at: '2026-11-05T00:00:00Z', completed_at: status === 'completed' ? '2026-11-05T00:01:00Z' : null },
+  })
+  await budget('check_run on an untracked commit (first miss)', 'check_run', untrackedCheck(1, 'queued', null), 1)
+  await budget('check_run on the same untracked commit (cached miss)', 'check_run', untrackedCheck(1, 'completed', 'success'), 0)
+  await budget('status on the same untracked commit (cached miss)', 'status', { repository: { full_name: 'o/r' }, id: 2, context: 'ci', sha: untrackedSha, state: 'success', updated_at: '2026-11-05T00:01:00Z' }, 0)
   await budget('pull_request labeled', 'pull_request', pullRequest(delivered, number, 'labeled'), 1)
   await budget('pull_request opened, a PR Mikka never delivered', 'pull_request', pullRequest(unrelated, number + 1, 'opened'), 2)
   await budget('pull_request synchronize, new line counts', 'pull_request', pullRequest(delivered, number, 'synchronize'), 3)

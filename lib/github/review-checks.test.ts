@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readReviewChecks, reviewCheckCounts, reviewCheckEvent } from './review-checks'
+import { invalidateReviewCheckMiss, isKnownUntrackedReviewCheck, noteUntrackedReviewCheck, readReviewChecks, reviewCheckCounts, reviewCheckEvent } from './review-checks'
 
 const sha = 'a'.repeat(40), at = '2026-11-09T13:00:00Z'
 const run = (id: number, name: string, state = 'completed', conclusion: string | null = 'success') => ({ id, name, head_sha: sha,
@@ -62,4 +62,16 @@ test('signed event projection admits only a repository/head-bound check or commi
   assert.equal(reviewCheckEvent('check_run', { action: 'rerequested', repository, check_run: run(4, 'CI') }), null)
   assert.equal(reviewCheckEvent('status', { repository: { full_name: 'other/../repo' }, sha, id: 3, context: 'ci', state: 'success', updated_at: at }), null)
   assert.equal(reviewCheckEvent('status', { repository, sha, id: 3, context: 'ci', state: 'success', updated_at: at })?.check.state, 'passed')
+})
+
+test('untracked review-check miss cache expires after TTL and invalidates by repo or PR URL', () => {
+  const missSha = 'e'.repeat(40)
+  const t0 = 1_700_000_000_000
+  assert.equal(isKnownUntrackedReviewCheck('O/R', missSha, t0), false)
+  noteUntrackedReviewCheck('O/R', missSha, t0)
+  assert.equal(isKnownUntrackedReviewCheck('o/r', missSha.toUpperCase(), t0 + 1000), true)
+  assert.equal(isKnownUntrackedReviewCheck('o/r', missSha, t0 + 5 * 60 * 1000 + 1), false)
+  noteUntrackedReviewCheck('o/r', missSha, t0)
+  invalidateReviewCheckMiss('https://github.com/O/R/pull/42', missSha)
+  assert.equal(isKnownUntrackedReviewCheck('o/r', missSha, t0 + 1000), false)
 })

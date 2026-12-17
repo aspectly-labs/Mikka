@@ -19,6 +19,7 @@ import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
 import { agentRuns, devices, issues, issueVersions, runPublications, runTokens, type RunStatus } from '@/lib/db/schema'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
 import { readIssueMetadata, withIssueMetadata, pullRequestSchema } from '@/lib/issue-metadata'
+import { invalidateReviewCheckMiss } from './github/review-checks'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { workspaceDb } from '@/lib/workspace-db'
 import { systemActor } from '@/lib/activity-actor'
@@ -365,6 +366,7 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
     }
     await tx.update(runPublications).set({ status: result.pullRequest ? 'published' : 'blocked', pullRequest: result.pullRequest ?? null, errorCode: result.errorCode ?? null, leaseToken: null, leaseExpiresAt: null, updatedAt: new Date(),
       ...(result.pullRequest?.autoMergeEnabled || result.pullRequest?.autoMergeError ? { autoMergeRequestedAt: new Date() } : {}) }).where(eq(runPublications.runId, claim.runId))
+    if (result.pullRequest) invalidateReviewCheckMiss(result.pullRequest.url, result.pullRequest.headSha)
     wakeWorkflowAfterCommit(tx, wakeTokens.runPublication(claim.runId))
     return true
   })
@@ -533,6 +535,7 @@ export async function publishRunResult(runId: string, openPullRequest: OwnerPull
       // A pending row has no lease token; its timestamp fences when it may next be claimed.
       await db.update(runPublications).set({ status: 'pending', pullRequest: receipt, errorCode: receipt.autoMergeError, leaseToken: null, leaseExpiresAt: autoMergeRetryAt ? new Date(autoMergeRetryAt) : null, updatedAt: new Date() })
         .where(and(eq(runPublications.runId, runId), eq(runPublications.leaseToken, claim.leaseToken!)))
+      invalidateReviewCheckMiss(receipt.url, receipt.headSha)
       return { done: false, ...(autoMergeRetryAt ? { retryAt: autoMergeRetryAt } : {}) }
     }
     const done = await settlePublication(claim, { pullRequest: receipt, errorCode: receipt.autoMergeError })

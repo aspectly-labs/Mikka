@@ -126,3 +126,54 @@ export function reviewCheckEvent(event: string, payload: unknown) {
   }
   return null
 }
+
+const REVIEW_CHECK_MISS_TTL_MS = 5 * 60 * 1000
+const REVIEW_CHECK_MISS_MAX_ENTRIES = 4_096
+const reviewCheckMisses = new Map<string, number>()
+
+function reviewCheckRepository(repositoryOrUrl: string): string | null {
+  const trimmed = repositoryOrUrl.trim().toLowerCase()
+  if (/^[\w.-]+\/[\w.-]+$/.test(trimmed)) return trimmed
+  const match = trimmed.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/)
+  return match ? match[1] : null
+}
+
+function reviewCheckMissKey(repositoryOrUrl: string, headSha: string): string | null {
+  const repo = reviewCheckRepository(repositoryOrUrl)
+  if (!repo || !headSha) return null
+  return `${repo}:${headSha.toLowerCase()}`
+}
+
+/** Bounded negative cache for `(repository, headSha)` commits that have no
+ * `run_publications` row. Avoids repeating dozens of no-op `check_run`/`status`
+ * DB queries per untracked CI commit while invalidating immediately when a
+ * publication or `pull_request` webhook registers that head SHA. */
+export function isKnownUntrackedReviewCheck(repository: string, headSha: string, now = Date.now()): boolean {
+  const key = reviewCheckMissKey(repository, headSha)
+  if (!key) return false
+  const expiresAt = reviewCheckMisses.get(key)
+  if (expiresAt === undefined) return false
+  if (expiresAt <= now) { reviewCheckMisses.delete(key); return false }
+  return true
+}
+
+export function noteUntrackedReviewCheck(repository: string, headSha: string, now = Date.now()): void {
+  const key = reviewCheckMissKey(repository, headSha)
+  if (!key) return
+  if (reviewCheckMisses.size >= REVIEW_CHECK_MISS_MAX_ENTRIES && !reviewCheckMisses.has(key)) {
+    for (const [candidate, expiresAt] of reviewCheckMisses) {
+      if (expiresAt <= now) reviewCheckMisses.delete(candidate)
+    }
+    if (reviewCheckMisses.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) {
+      const oldest = reviewCheckMisses.keys().next().value
+      if (oldest !== undefined) reviewCheckMisses.delete(oldest)
+    }
+  }
+  reviewCheckMisses.set(key, now + REVIEW_CHECK_MISS_TTL_MS)
+}
+
+export function invalidateReviewCheckMiss(repositoryOrUrl: string, headSha: string | null | undefined): void {
+  if (!headSha) return
+  const key = reviewCheckMissKey(repositoryOrUrl, headSha)
+  if (key) reviewCheckMisses.delete(key)
+}
