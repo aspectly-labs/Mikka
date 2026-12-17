@@ -1,5 +1,6 @@
 'use server'
 
+import { LegacyChainDepthError } from '@/lib/threads/attempt-projection'
 import { readBoundTranscript } from '@/lib/tenant-data/thread-bindings'
 import { threadHistoryScopeKey } from '@/lib/thread-history-scope-key'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
@@ -89,7 +90,11 @@ function transcriptReader(): typeof linkedThread {
       if (!scope?.hasUnboundNeighbor) return scope
       // If old links cannot identify one complete chain, keep the known FK
       // members. Ambiguous unbound rows must not hide a persisted conversation.
-      return await linkedThread(ownerId, workspaceId, ref) ?? scope
+      try { return await linkedThread(ownerId, workspaceId, ref) ?? scope }
+      catch (error) {
+        if (error instanceof LegacyChainDepthError) return scope
+        throw error
+      }
     })
     last = { ownerId, workspaceId, ref, result }
     return result
