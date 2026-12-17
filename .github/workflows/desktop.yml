@@ -193,11 +193,7 @@ jobs:
           writeSync(1, `::add-mask::${secret}\n`)
           appendFileSync(process.env.GITHUB_ENV, `BETTER_AUTH_SECRET=${secret}\n`)
           NODE
-      - name: Apply tracked migrations to the disposable database
-        run: pnpm migrate
-        env:
-          MIGRATE: '1'
-      - name: Prepare the isolated E2E schema
+      - name: Prepare the isolated E2E schema and verify all tracked migrations
         run: pnpm test:e2e:setup
       - name: Build the production web backend
         run: pnpm build:app
