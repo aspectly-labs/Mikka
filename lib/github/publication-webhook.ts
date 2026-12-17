@@ -80,40 +80,48 @@ SELECT gen_random_uuid(), id, "userId", revision, title, content, status, priori
 
 const REVIEW_CHECK_MISS_TTL_MS = 5 * 60 * 1000
 const REVIEW_CHECK_MISS_MAX_ENTRIES = 1000
-const reviewCheckMisses = new WeakMap<Pick<Pool, 'query'>, Map<string, number>>()
+const reviewCheckMisses = new WeakMap<Pick<Pool, 'query'>, { generation: number; entries: Map<string, number> }>()
 const reviewCheckMissKey = (repository: string, headSha: string) => `${repository.toLowerCase()}\0${headSha.toLowerCase()}`
 
+function reviewCheckMissState(database: Pick<Pool, 'query'>) {
+  let state = reviewCheckMisses.get(database)
+  if (!state) {
+    state = { generation: 0, entries: new Map() }
+    reviewCheckMisses.set(database, state)
+  }
+  return state
+}
+
 function isReviewCheckMiss(database: Pick<Pool, 'query'>, repository: string, headSha: string, now = Date.now()) {
-  const misses = reviewCheckMisses.get(database)
-  if (!misses) return false
+  const state = reviewCheckMisses.get(database)
+  if (!state) return false
   const key = reviewCheckMissKey(repository, headSha)
-  const expiresAt = misses.get(key)
+  const expiresAt = state.entries.get(key)
   if (expiresAt === undefined) return false
   if (expiresAt > now) return true
-  misses.delete(key)
+  state.entries.delete(key)
   return false
 }
 
-function recordReviewCheckMiss(database: Pick<Pool, 'query'>, repository: string, headSha: string, now = Date.now()) {
-  let misses = reviewCheckMisses.get(database)
-  if (!misses) {
-    misses = new Map()
-    reviewCheckMisses.set(database, misses)
-  }
+function recordReviewCheckMiss(database: Pick<Pool, 'query'>, repository: string, headSha: string, generation: number, now = Date.now()) {
+  const state = reviewCheckMissState(database)
+  if (state.generation !== generation) return
   const key = reviewCheckMissKey(repository, headSha)
-  if (!misses.has(key) && misses.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) {
-    for (const [entryKey, expiresAt] of misses) if (expiresAt <= now) misses.delete(entryKey)
-    if (misses.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) {
-      const oldest = misses.keys().next().value
-      if (oldest !== undefined) misses.delete(oldest)
+  if (!state.entries.has(key) && state.entries.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) {
+    for (const [entryKey, expiresAt] of state.entries) if (expiresAt <= now) state.entries.delete(entryKey)
+    if (state.entries.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) {
+      const oldest = state.entries.keys().next().value
+      if (oldest !== undefined) state.entries.delete(oldest)
     }
   }
-  misses.delete(key)
-  misses.set(key, now + REVIEW_CHECK_MISS_TTL_MS)
+  state.entries.delete(key)
+  state.entries.set(key, now + REVIEW_CHECK_MISS_TTL_MS)
 }
 
 function clearReviewCheckMiss(repository: string, headSha: string, database: Pick<Pool, 'query'> = pool) {
-  reviewCheckMisses.get(database)?.delete(reviewCheckMissKey(repository, headSha))
+  const state = reviewCheckMissState(database)
+  state.generation++
+  state.entries.delete(reviewCheckMissKey(repository, headSha))
 }
 
 export function clearReviewCheckMissForPullRequest(
@@ -134,6 +142,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     const delta = reviewCheckEvent(event, payload)
     if (!delta) return
     if (isReviewCheckMiss(database, delta.repository, delta.headSha)) return
+    const generation = reviewCheckMissState(database).generation
     // One atomic update prevents concurrent runs/statuses from losing each
     // other's entries. IDs order reruns, and terminal states never regress on
     // redelivery. Only the exact repository and current PR head can change.
@@ -160,7 +169,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     ) SELECT EXISTS (SELECT 1 FROM matched) AS matched, t.id FROM (SELECT 1) _ LEFT JOIN tasks t ON true`,
     [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check)])
     if (!rows[0]?.matched) {
-      recordReviewCheckMiss(database, delta.repository, delta.headSha)
+      recordReviewCheckMiss(database, delta.repository, delta.headSha, generation)
       return
     }
     await Promise.all(rows.flatMap(row => row.id ? [factoryCommitted(row.id)] : []))
