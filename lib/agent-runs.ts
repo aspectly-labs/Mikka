@@ -160,13 +160,14 @@ export async function queueFactoryRun(tx: import('pg').PoolClient, userId: strin
     let requestEventId: string | undefined
     let profileStage: string = 'execute'
     if (context) {
-      const { rows: [event] } = await tx.query(`SELECT e.payload,a.stage FROM coordinator_events e
+      const { rows: [message] } = await tx.query(`SELECT e.payload,a.stage FROM coordinator_events e
         JOIN factory_tasks t ON t."sourceEventId"=e.id AND t."userId"=e."userId" AND t."botId" IS NOT DISTINCT FROM e."botId"
         JOIN issues i ON i.id=t."issueId"
         JOIN factory_attempts a ON a."taskId"=t.id AND a.id=t."attemptId"
         WHERE e.id=$1 AND e."userId"=$2 AND (e."issueId" IS NULL OR e."issueId"=$3) AND e."botId" IS NOT DISTINCT FROM $4::uuid
           AND e.kind='user_message' AND t."issueId"=$3 AND a.id=$5 AND t.status NOT IN ('cancelled','revoked')
           AND i."ownershipState"='bound' AND t."workspaceId"=i."workspaceId"`, [context.sourceEventId, userId, parsed.data.issueId, botId, context.attemptId])
+      const event=message ?? await (await import('./factory/scheduled-task-source')).scheduledTaskSource(tx,userId,context.sourceEventId,parsed.data.issueId,botId,context.attemptId)
       if (!event) throw new ActionFailureError('runInvalid')
       profileStage = event.stage
       // The public Factory tool shares this queue with host-selected stages.

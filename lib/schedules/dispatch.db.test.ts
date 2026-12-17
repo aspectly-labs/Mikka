@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { Pool } from 'pg'
 import type { CancelledAutomationRun } from './automation-view'
-import { dbUrl, seedAgent, seedBot, seedProject, seedProjectTasks, seedRun, seedTeam, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedBot, seedIssue, seedProject, seedProjectTasks, seedTeam, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { scheduleDevice } from '../../tests/support/schedule-device'
 import type { Command, Definition, GitHubEventTrigger } from './contract'
 import type { WebhookBatch, WebhookBatchClosure } from './automation-view'
@@ -668,41 +668,49 @@ test('dispatch_task automations run as their creator through the shared Factory'
     assert.equal(changes, 4)
   })
 
-  await t.test('a standing Task in a Project receives once and pauses when its creator loses Project steering', async () => {
-    const selected = definition(builder)
-    assert.ok(selected.task.kind === 'dispatch_task')
-    const { schedule } = await create({ ...selected, eachRun: 'same_task' })
-    const first = await runNow(schedule)
+  await t.test('a scheduled Project Task continues the exact selected Thread once; loss of steering pauses it',async()=>{
+    const taskId=await seedIssue(fixture,owner,workspace.id,{registered:true})
+    const team=await seedTeam(fixture,workspace.id,member)
+    const projectId=await seedProject(fixture,member,[{teamId:team.id,workspaceId:workspace.id}])
+    await seedProjectTasks(fixture,projectId,[taskId])
+    await fixture.query(`UPDATE resource_access_policies SET "parentKind"='project',"parentId"=$1 WHERE kind='task' AND id=$2`,[projectId,taskId])
+    const {assignTaskEnvironment}=await import('../../tests/helpers/run-project-resources')
+    await assignTaskEnvironment(fixture,owner,workspace.id,[taskId],env)
+    const remote='https://github.com/mikka-ci/scheduled-standing-'+randomUUID()+'.git'
+    const {normalizeRepository}=await import('@mikka/protocol/repository')
+    const {recordPushGrant}=await import('../../tests/support/github-app-stub')
+    await recordPushGrant(fixture,owner,normalizeRepository(remote).key)
+    const {chooseLocalRunModel}=await import('../computer/run-model')
+    const model=await chooseLocalRunModel(fixture,{ownerId:owner,workspaceId:workspace.id,botId:builder},{id:machine.agentId,deviceId:machine.deviceId,harness:'codex'},'gpt-5.5')
+    assert.ok(!('error' in model),JSON.stringify(model))
+    const {queueRun}=await import('../agent-runs')
+    const seed=async()=>{
+      const {runId}=await queueRun(owner,{issueId:taskId,agentId:machine.agentId,repo:remote,...model,pinnedDeviceId:machine.deviceId},builder)
+      const {rows:[r]}=await fixture.query(`UPDATE agent_runs SET status='succeeded',"lastReply"='Done',"finishedAt"=now()
+        WHERE id=$1 RETURNING thread_id AS "threadId",id`,[runId]);return r
+    }
+    const one=await seed(),other=await seed()
+    assert.notEqual(one.threadId,other.threadId)
+    const {schedule}=await create({...definition(builder),eachRun:'existing_thread',singleThreadId:one.threadId})
+    const item=(await runNow(schedule)).occurrence
     await tick()
-    const taskId = (await occurrence(first.occurrence.id)).result!.id
-    const team = await seedTeam(fixture, workspace.id, member)
-    const projectId = await seedProject(fixture, member, [{ teamId: team.id, workspaceId: workspace.id }])
-    await seedProjectTasks(fixture, projectId, [taskId])
-    await fixture.query(`UPDATE resource_access_policies SET "parentKind"='project',"parentId"=$1 WHERE kind='task' AND id=$2`, [projectId, taskId])
-    const agentId = await seedAgent(fixture, owner)
-    const run = await seedRun(fixture, { userId: owner, workspaceId: workspace.id, issueId: taskId, agentId, status: 'running' })
-
-    const second = await runNow(schedule)
+    const accepted=await occurrence(item.id)
+    assert.equal(accepted.status,'succeeded',accepted.error??undefined)
+    assert.equal(accepted.result?.threadId,one.threadId)
+    const {rows:turns}=await fixture.query(`SELECT r."continuesRunId",r.thread_id AS "threadId",r.origin,f."sourceEventId"
+      FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id JOIN factory_tasks f ON f.id=a."taskId"
+      WHERE f."sourceEventId"=$1 AND r."issueId"=$2`,[item.id,taskId])
+    assert.deepEqual(turns,[{continuesRunId:one.id,threadId:one.threadId,origin:'schedule',sourceEventId:item.id}])
+    assert.equal((await fixture.query(`SELECT id FROM coordinator_events WHERE id=$1 AND kind='user_message'`,[item.id])).rowCount,0)
+    const next=(await runNow(schedule)).occurrence
+    const {changeResourceAccess}=await import('../resource-access/store')
+    await changeResourceAccess(member,{kind:'project',id:projectId,workspaceId:workspace.id},
+      {expectedRevision:1,visibility:'private',grants:[{subjectId:owner,capabilities:['canReadContent']}],confirmExpansion:true})
     await tick()
-    assert.equal((await occurrence(second.occurrence.id)).status, 'succeeded')
-    // The first accepted occurrence stays anchored even if a later turn now
-    // leads the same thread. The old receipt, not a second message, wins.
-    await fixture.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [run])
-    const next = await seedRun(fixture, { userId: owner, workspaceId: workspace.id, issueId: taskId, agentId, status: 'running' })
-    await fixture.query('UPDATE agent_runs SET "continuesRunId"=$1 WHERE id=$2', [run, next])
-    const replay = await runtime.automationSeams.dispatch!({ ownerId: owner, workspaceId: workspace.id, scheduleId: schedule.id,
-      occurrenceId: second.occurrence.id, single: true, task: selected.task })
-    assert.equal(replay.runId, run)
-    assert.equal((await fixture.query('SELECT count(*)::int n FROM run_messages WHERE "runId"=ANY($1::uuid[])', [[run, next]])).rows[0].n, 1)
-    const { changeResourceAccess } = await import('../resource-access/store')
-    await changeResourceAccess(member, { kind: 'project', id: projectId, workspaceId: workspace.id },
-      { expectedRevision: 1, visibility: 'private', grants: [{ subjectId: owner, capabilities: ['canReadContent'] }], confirmExpansion: true })
-    const third = await runNow(schedule)
-    await tick()
-    const denied = await occurrence(third.occurrence.id)
-    assert.deepEqual([denied.status, denied.error], ['failed', 'scheduleStandingTaskUnavailable'])
-    assert.equal((await fixture.query('SELECT status FROM user_schedules WHERE id=$1', [schedule.id])).rows[0].status, 'paused')
-    assert.equal((await fixture.query('SELECT count(*)::int n FROM run_messages WHERE "runId"=$1', [run])).rows[0].n, 1)
+    const denied=await occurrence(next.id)
+    assert.deepEqual([denied.status,denied.error],['failed','scheduleStandingTaskUnavailable'])
+    assert.equal((await fixture.query('SELECT status FROM user_schedules WHERE id=$1',[schedule.id])).rows[0].status,'paused')
+    assert.equal((await fixture.query('SELECT id FROM factory_tasks WHERE "sourceEventId"=$1',[next.id])).rowCount,0)
   })
 
   await t.test('a recurring responsibility reuses the same Thread; archived work does not restart or expose its snapshot', async () => {

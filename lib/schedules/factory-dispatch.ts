@@ -7,7 +7,9 @@ import { pool } from '../db'
 import { agentRuns, devices } from '../db/schema'
 import { factoryEventId } from '../factory/event-id'
 import { withProjectResourceLease } from '../project-resources/store'
-import { writeTransaction } from '../operations/write-transaction'
+import { connectForCommitEffects } from '../db/commit-effects'
+import { beginFactoryTransaction,commitFactoryTransaction,rollbackFactoryTransaction,forgetFactoryTransaction } from '../factory/transaction'
+import { borrowTaskWorkspaceMembership } from '../task-workspace'
 import { botDispatchDefaults } from '../bot-settings-store'
 import { ScheduleError } from './contract'
 import { lockScheduledWorkSource, scheduledWorkThread } from './factory-source'
@@ -25,7 +27,7 @@ export async function dispatchScheduledThread(input: DispatchInput, existing?: P
     const {botId,environmentId,definition}=source
     if (definition.task.kind!=='dispatch_task') throw new ScheduleError('scheduleReadAuthorityLost',403)
     const thread=await scheduledWorkThread(tx,source)
-    if (thread.issueId) throw new ScheduleError('scheduleTaskTargetUnavailable',409)
+    if (thread.issueId) return (await import('./factory-task-continuation')).dispatchScheduledTask(tx,source,{id:thread.id,issueId:thread.issueId},input)
     const title=definition.task.title??definition.title, key='standalone:'+factoryEventId('schedule-run',occurrenceId)
     // A retry acknowledges the committed receipt even if Bot defaults have since changed.
     const prior=(await tx.query<{id:string}>(`SELECT r.id FROM factory_tasks f JOIN factory_events e ON e."taskId"=f.id
@@ -59,7 +61,15 @@ export async function dispatchScheduledThread(input: DispatchInput, existing?: P
     if(definition.runs?.pin) await tx.query('UPDATE agent_runs SET "conversationPinnedAt"=now() WHERE id=$1 AND "userId"=$2 AND thread_id=$3',[runId,userId,thread.id])
     return {id:thread.id,threadId:thread.id,title,status:'queued',identifier:null,requestedBy:userId,runId}
   }
-  const result=await withProjectResourceLease(userId,workspaceId,()=>existing?queue(existing):writeTransaction(pool,queue))
+  const result=await withProjectResourceLease(userId,workspaceId,async()=>{
+    if(existing) return queue(existing)
+    const member=borrowTaskWorkspaceMembership(userId,workspaceId)
+    if(!member) throw new ScheduleError('scheduleReadAuthorityLost',403)
+    const tx=await connectForCommitEffects(pool)
+    try {await beginFactoryTransaction(tx);const out=await queue(tx);await commitFactoryTransaction(tx,{ownerId:userId,workspaceId,check:member.check});return out}
+    catch(e){await rollbackFactoryTransaction(tx);throw e}
+    finally{forgetFactoryTransaction(tx);tx.release();await member.close()}
+  })
   const wake=async()=>{
     const {rows}=await pool.query<{deviceId:string|null}>(`SELECT CASE WHEN d.kind='local' THEN d.id END AS "deviceId"
       FROM agent_runs r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
