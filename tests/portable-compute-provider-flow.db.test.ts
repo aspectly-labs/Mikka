@@ -442,7 +442,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     const saveArchive = async (runId: string, file: string) => {
       const machine = await row(runId)
       assert.equal(machine.agentDefinition.readOnly === true, false)
-      await daemon(machine, 'cloudflare', 'write', machine.lifecycle.portableWorkspaceRestore)
+      await daemon(machine, 'cloudflare', 'write', machine.lifecycle.portableWorkspaceRestore ?? null)
       const guest = services.guest('cloudflare', machine.sandboxId)
       await guest.write(`${guest.dataDirectory}/worktrees/${runId}/${file}`, Buffer.from(file + '\n'))
       await pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',
