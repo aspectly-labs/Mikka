@@ -64,10 +64,11 @@ export async function deliverPublishedThreadPullEvent(event:string,payload:unkno
       pullUrl:target.url,headSha:target.head,occurredAt:new Date().toISOString() }
     try {
       await withWorkspaceFactorJob(target.userId,target.workspaceId,()=>withFactoryBackgroundWorkspace(pool,target.userId,{kind:'run',id:target.runId},async()=>{
-        let access = authorization.get(target.userId)
+        const scope = JSON.stringify([target.userId,target.workspaceId])
+        let access = authorization.get(scope)
         if (!access) {
           access = authorize(target.userId,received.repository,received.repositoryId,received.installationId)
-          authorization.set(target.userId,access)
+          authorization.set(scope,access)
         }
         if (!(await access)) return
         if ((await saveThreadPullEvent(pool,target,eventKey,systemEvent)).rowCount) {
