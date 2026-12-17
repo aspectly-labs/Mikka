@@ -1,3 +1,4 @@
+import { archiveBotInScope, lockOwnedBot } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import { ActionFailureError } from '@/lib/action-error'
 import { botListChanged, botRemovedChanged, groupListChanged } from '@/lib/live/lists'
@@ -20,10 +21,7 @@ const database = () => import('@/lib/db')
 export async function setOwnedBotArchived(owner: Owner, botId: string, archived: boolean) {
   if (!UUID.test(botId)) throw new ActionFailureError('botNotFound')
   const { pool } = await database()
-  const { rows } = await pool.query<{ id: string }>(
-    `UPDATE bots SET "archivedAt"=CASE WHEN $4::boolean THEN COALESCE("archivedAt", now()) ELSE NULL END, "updatedAt"=now()
-      WHERE id=$1::uuid AND "ownerId"=$2 AND "workspaceId"=$3::uuid
-      RETURNING id`, [botId, owner.ownerId, owner.workspaceId, archived])
+  const { rows } = await archiveBotInScope(pool, owner, botId, archived)
   if (!rows.length) throw new ActionFailureError('botNotFound')
   await botListChanged(pool, botId)
   // An archived Bot's running work stops now; nothing rechecks it later (decision 2026-11-17-2215).
@@ -38,9 +36,7 @@ export async function deleteOwnedBot(owner: Owner, botId: string) {
   try {
     await client.query('BEGIN')
     const groups = await withDatabaseClient(client, async () => {
-      const { rows: [bot] } = await client.query<{ id: string }>(
-        `SELECT id FROM bots WHERE id=$1::uuid AND "ownerId"=$2 AND "workspaceId"=$3::uuid FOR UPDATE`,
-        [botId, owner.ownerId, owner.workspaceId])
+      const { rows: [bot] } = await lockOwnedBot(client, owner, botId)
       if (!bot) return null
       // Links without a cascading key: the bot leaves its group chats, threads it led keep going without it,
       // and a thread machine it used stays with the thread.

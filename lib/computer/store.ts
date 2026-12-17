@@ -13,10 +13,9 @@ import { stopRunsForPolicyChange } from '@/lib/run-policy-stop'
 import type { WorkVisibility } from '@mikka/protocol/work-visibility'
 import { DEFAULT_BOT_SHAPE } from '@/lib/bot-shapes'
 import { ActionFailureError } from '@/lib/action-error'
-import { createOwnedBot } from '@/lib/bot-create'
 
 export class ComputerError extends Error {
-  constructor(public status: number, message: string) { super(message) }
+  constructor(public status: number, message: string, options?: ErrorOptions) { super(message, options) }
 }
 export class TaskWorkspaceArchiveUnavailable extends ComputerError {
   static readonly code = 'task_workspace_archive_unavailable'
@@ -32,12 +31,13 @@ export class ComputerStore {
   constructor(private pool: Pool, private runtime = provider) {}
 
   async createBot(actor: Actor, name: string, input: { id?: string; visibility?: WorkVisibility } = {}) {
+    const { createOwnedBot } = await import('@/lib/bot-create')
     const owner = { ownerId: actor.userId, workspaceId: actor.workspaceId }
     try {
       const { id, name: storedName } = await createOwnedBot(owner, { name, shape: DEFAULT_BOT_SHAPE, visibility: input.visibility }, { requestId: input.id })
       return { ...owner, id, name: storedName }
     } catch (error) {
-      if (error instanceof ActionFailureError && error.code === 'submissionConflict') throw new ComputerError(409, 'Bot request changed')
+      if (error instanceof ActionFailureError && error.code === 'submissionConflict') throw new ComputerError(409, 'Bot request changed', { cause: error })
       throw error
     }
   }
