@@ -93,6 +93,32 @@ test('the proxy forwards any API path to the account server only, and nothing el
   for (const path of ['/api/', '/api//x', '/apix', '/assets/x', `/api/${'a'.repeat(5000)}`]) assert.equal(forwardableApiPath(path), false, path)
 })
 
+test('named Thread reads and notes retain their workspace selector through the Desktop bridge', async t => {
+  const root = await fixture(t)
+  const forwarded: { path: string; method: string | undefined; workspace: string | null }[] = []
+  const workspace = '40000000-0000-4000-8000-000000000001'
+  const thread = '40000000-0000-4000-8000-000000000002'
+  const share = `/api/threads/${thread}/share`
+  const serve = bundledProtocol(root, { request: async (path, init) => {
+    const headers = new Headers(init?.headers)
+    forwarded.push({ path, method: init?.method, workspace: headers.get('x-mikka-workspace-id') })
+    return Response.json({ ok: true })
+  } })
+  const request = (path: string, method: string) => new Request(`mikka://app/mikka${path}`, { method, headers: {
+    'x-mikka-workspace-id': workspace,
+  } })
+  assert.equal((await serve(request(share, 'GET'))).status, 200)
+  assert.equal((await serve(request(share, 'PATCH'))).status, 200)
+  assert.equal((await serve(request(share, 'POST'))).status, 200)
+  assert.equal((await serve(request('/api/settings/issue-states', 'GET'))).status, 200)
+  assert.deepEqual(forwarded, [
+    { path: share, method: 'GET', workspace },
+    { path: share, method: 'PATCH', workspace },
+    { path: share, method: 'POST', workspace: null },
+    { path: '/api/settings/issue-states', method: 'GET', workspace: null },
+  ])
+})
+
 test('a response that echoes a session credential never reaches the renderer', async t => {
   const root = await fixture(t)
   const token = 'tok_' + 'x'.repeat(40)
