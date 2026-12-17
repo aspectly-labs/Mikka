@@ -902,8 +902,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const input = { expectedOwnerId: userId, expectedWorkspaceId: workspaceId, machine: { kind:'cloud' as const },
       requestId: randomUUID(), message: 'Inspect', model: { id: 'key-model-a' } }
     assert.equal((await pool.query('SELECT 1 FROM bots WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
-    await assert.rejects(startStandaloneThread({id:userId},workspaceId,{...input,model:{id:'missing-model'}}), { code: 'threadModelUnavailable' })
-    assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [userId])).rowCount, 0)
+    assert.equal((await pool.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
     await pool.query(`INSERT INTO model_order_settings ("ownerId","workspaceId",customized,"preferredHarness")
       VALUES ($1,$2,true,'codex') ON CONFLICT ("ownerId","workspaceId") DO UPDATE SET customized=true,"preferredHarness"='codex'`,
       [userId, workspaceId])
@@ -916,6 +915,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(first.botId,null)
     assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE thread_id=$1 AND "issueId" IS NULL AND "botId" IS NULL',[created.threadId])).rowCount,1)
     assert.equal((await pool.query('SELECT 1 FROM bots WHERE "workspaceId"=$1 AND "archivedAt" IS NULL',[workspaceId])).rowCount,1)
+    await assert.rejects(startStandaloneThread({id:userId},workspaceId,{...input,requestId:randomUUID(),model:{id:'missing-model'}}), { code: 'threadModelUnavailable' })
+    assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [userId])).rowCount,1)
     await pool.query('DELETE FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2', [userId, workspaceId])
     assert.equal(first.origin, 'web')
     assert.equal(first.kind, 'implement')
