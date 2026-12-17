@@ -9,6 +9,17 @@ import type { CreateOnlyCommand } from '../lib/task-create-command'
 import type { WorkspaceTaskLabel } from '@mikka/protocol/task-labels'
 
 test('workspace task label HTTP management and real task writers preserve tenant, role and reference boundaries', { skip: !dbUrl }, async t => {
+  // The database pool wraps the query method at first connection.
+  let registryReads: number | undefined
+  const query = pg.Client.prototype.query
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+    if (registryReads !== undefined) {
+      const input = args[0] as string | { text?: string }
+      const text = typeof input === 'string' ? input : input.text ?? ''
+      if (/\b(?:from|join)\s+"?workspace_issue_labels\b/i.test(text) && /\bfor share\b/i.test(text)) registryReads++
+    }
+    return Reflect.apply(query, this, args)
+  })
   const [{ pool }, { workspacePool }, collection, item, merge, actions, tasks] = await Promise.all([
     import('../lib/db'), import('../lib/workspace-db'), import('../app/api/workspaces/[workspaceId]/task-labels/route'),
     import('../app/api/workspaces/[workspaceId]/task-labels/[labelId]/route'),
@@ -165,17 +176,12 @@ test('workspace task label HTTP management and real task writers preserve tenant
       await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [child, { ...childRow.content, attrs: { mikka: childMikka, orvilo: { labels } } }])
     }
     const parentRow = await taskRow(parent)
-    const query = pg.Client.prototype.query
-    const lookups: string[] = []
-    const counted = t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
-      const input = args[0] as string | { text?: string }
-      const text = typeof input === 'string' ? input : input.text ?? ''
-      if (/\b(?:from|join)\s+"?workspace_issue_labels\b/i.test(text) && /\bfor share\b/i.test(text)) lookups.push(text)
-      return Reflect.apply(query, this, args)
-    })
-    const copy = await as(owner, () => createLinkedIssue({ id: parent, revision: parentRow.revision, kind: 'duplicate', includeSubissues: true })).finally(() => counted.mock.restore())
+    registryReads = 0
+    const copy = await as(owner, () => createLinkedIssue({ id: parent, revision: parentRow.revision, kind: 'duplicate', includeSubissues: true }))
+    const lookups = registryReads
+    registryReads = undefined
     assert.ok('issue' in copy && copy.issue, JSON.stringify(copy))
-    assert.equal(lookups.length, 2, 'one registry lookup for IDs and one for names, not extra lookups per child')
+    assert.equal(lookups, 2, 'one registry lookup for IDs and one for names, not extra lookups per child')
     assert.deepEqual(await refs(copy.issue.id), [review.id])
     const copiedChildren = await pool.query(`SELECT id,title,content#>'{attrs,mikka}' AS metadata FROM issues WHERE content#>>'{attrs,mikka,parentId}'=$1`, [copy.issue.id])
     assert.equal(copiedChildren.rowCount, sourceChildren.length)
