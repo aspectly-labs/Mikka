@@ -154,6 +154,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const counts = async () => (await pool.query(`SELECT
       (SELECT count(*) FROM agent_runs WHERE "workspaceId"=$1) AS runs,
       (SELECT count(*) FROM threads WHERE workspace_id=$1) AS threads,
+      (SELECT count(*) FROM issues WHERE "workspaceId"=$1) AS tasks,
       (SELECT count(*) FROM factory_tasks WHERE "workspaceId"=$1) AS work,
       (SELECT count(*) FROM coordinator_events WHERE "botId"=$2 AND kind='user_message') AS "ownerRequests"`,
     [team.id, targetBot])).rows[0]
@@ -173,9 +174,12 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.deepEqual((await pool.query('SELECT kind,payload FROM coordinator_events WHERE "botId"=$1', [targetBot])).rows, [{
       kind: 'run_report', payload: { text: botNote.text, source: 'peer', from: { kind: 'bot', id: senderBot } },
     }])
-    assert.deepEqual((await pool.query('SELECT origin,text FROM run_messages WHERE "runId"=$1', [live])).rows, [
-      { origin: 'peer', text: `[From bot ${senderBot}]\n${threadNote.text}` },
-    ])
+    const { rows: [message], rowCount } = await pool.query('SELECT origin,text FROM run_messages WHERE "runId"=$1', [live])
+    assert.equal(rowCount, 1)
+    assert.equal(message.origin, 'peer')
+    const envelope = JSON.parse(message.text)
+    assert.equal(envelope.authority, 'coordination_data_only')
+    assert.equal(envelope.untrustedData.body, `[From bot ${senderBot}]\n${threadNote.text}`)
     assert.deepEqual(await counts(), before, 'peer messages add neither a run, a thread, nor a Factory request')
   })
 
