@@ -42,6 +42,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const { pool: appPool, db } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
+  const { createOwnedBot } = await import('../lib/bot-create')
   const keys = await import('../lib/model-api-keys')
   const { queueRun } = await import('../lib/agent-runs')
   const { queueCloudRun: rawQueueCloudRun } = await import('../lib/computer/queue-run')
@@ -94,7 +95,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
     workspaces.push(ws.id)
     await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\')', [ws.id])
-    const botId = await seedBot(pool, ws.id, id)
+    const { id: botId } = await createOwnedBot({ ownerId: id, workspaceId: ws.id }, { name: label, shape: 'clover' })
     const issueId = await task(id, ws.id)
     const remote = `https://github.com/mikka-ci/api-key-runs-${randomUUID()}.git`
     // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
@@ -341,7 +342,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       const selected = await createWorkspaceSecret(p.id, p.workspaceId, { name: 'PROJECT_PASSWORD', kind: 'secret', value: selectedValue, scope: { type: 'repository', repository: repositoryKey.slice('v2/github.com/'.length) }, delivery: { mode: 'direct', exposeToAgent: true } })
       await createWorkspaceSecret(p.id, p.workspaceId, { name: 'UNSELECTED_PASSWORD', kind: 'secret', value: unselectedValue })
       configuration.secretIds = [selected.id]
-      const environment = await resources.saveEnvironment(p.id, { workspaceId: p.workspaceId, name: 'Actual claim environment', configuration,
+      const { rows: [bot] } = await pool.query<{ environmentId: string }>('SELECT "environmentId" FROM bots WHERE id=$1 AND "ownerId"=$2', [p.botId,p.id])
+      const environment = await resources.saveEnvironment(p.id, { workspaceId: p.workspaceId, id: bot.environmentId, revision: 1, name: 'Actual claim environment', configuration,
         repositories: [{ key: repositoryKey, clone: 'start', baseBranch: 'environment-base', primary: true }] })
       await pool.query(`INSERT INTO workspace_projects(id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
         VALUES($1,$2,$3,'Environment execution','','','planned','none','','','','','[]',1)`, [projectId, p.id, p.workspaceId])
@@ -827,9 +829,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const {coordinatorWakeTransport}=await import('../lib/coordinator/wake-after-commit')
     const real=coordinatorWakeTransport.wake
     coordinatorWakeTransport.wake=async()=>undefined
-    const bot=await seedBot(pool,workspaceId,userId,'Recurring digest')
     const environment=await saveEnvironment(userId,{workspaceId,name:'Digest',configuration:{runtime:'cloud',harness:'claude_code',repositoryKeys:[]}})
-    await pool.query('UPDATE bots SET "environmentId"=$2,"crewTarget"=$3 WHERE id=$1',[bot,environment.id,{kind:'cloud'}])
+    const {id:bot}=await createOwnedBot({ownerId:userId,workspaceId},{name:'Recurring digest',shape:'clover',environmentId:environment.id,crewTarget:{kind:'cloud'}})
     let scheduleId:string|undefined
     try {
       const {schedule}=await executeScheduleCommand(userId,bot,undefined,{action:'create',requestId:randomUUID(),definition:{
