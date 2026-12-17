@@ -33,8 +33,7 @@ async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBin
 }
 
 /** Called inside admission after replay checks. Existing attempts inherit the
- * locked source binding, including null for pre-migration execution chains.
- * Remove the unbound Bot exception when #4066 finishes the Environment backfill. */
+ * locked source binding, including null for pre-migration execution chains. */
 export async function admitWorkThread(db: ThreadDb, input: {
   workspaceId: string
   ownerId: string
@@ -45,8 +44,7 @@ export async function admitWorkThread(db: ThreadDb, input: {
 }): Promise<string | null> {
   if (input.source) return input.source.threadId
   const bot = input.botId ? await readBotBindingTarget(db, input.botId) : null
-  if (bot && !bot.isCoordinator && !bot.environmentId) return null
-  const environmentId = bot?.isCoordinator ? null : input.environmentId ?? bot?.environmentId ?? null
+  const environmentId = input.environmentId ?? bot?.environmentId ?? null
   const thread = await insertThread(db, { ...input, environmentId }, bot)
   return thread.id
 }
