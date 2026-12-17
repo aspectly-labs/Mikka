@@ -47,8 +47,8 @@ export async function seedBoundBot(pool: Pool, workspaceId: string, ownerId: str
       (id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES($1,$2,$3,'{}',$4,$4)`,
       [environmentId, workspaceId, `Bot fixture Environment ${environmentId.slice(0, 8)}`, ownerId])
   }
-  await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name,"environmentId") VALUES($1,$2,$3,$4,$5)',
-    [id, ownerId, workspaceId, options.name ?? `Bot ${id.slice(0, 8)}`, environmentId])
+  const [{ drizzle }, { bots }] = await Promise.all([import('drizzle-orm/node-postgres'), import('../../lib/db/schema')])
+  await drizzle(pool).insert(bots).values({ id, ownerId, workspaceId, name: options.name ?? `Bot ${id.slice(0, 8)}`, environmentId })
   return id
 }
 

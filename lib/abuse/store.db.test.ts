@@ -1,4 +1,3 @@
-import { ledgerThreadSchema } from '../../tests/support/ledger-thread-schema'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -40,7 +39,7 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
     CREATE TABLE mikka_workspaces(id uuid primary key,"userId" text, "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
     CREATE TABLE bots (id uuid primary key,"workspaceId" uuid);
     CREATE TABLE coordinator_events (id uuid primary key,"botId" uuid,kind text,payload jsonb)`)
-  await pool.query(ledgerThreadSchema)
+  await pool.query(readFileSync(new URL('../../tests/fixtures/ledger-thread-schema.sql', import.meta.url), 'utf8'))
   const old = randomUUID()
   await pool.query('INSERT INTO mikka_workspaces VALUES ($1)', [old])
   await pool.query(
