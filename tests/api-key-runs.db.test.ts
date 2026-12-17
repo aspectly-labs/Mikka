@@ -922,7 +922,10 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(first.kind, 'implement')
     assert.equal(first.agentDefinition?.projectExecution?.repositoryKey, null)
     const worker = await machines.start(actor, first.id)
-    assert.notEqual(first.deviceId, worker.deviceId)
+    assert.equal(first.deviceId, worker.deviceId, 'the public start waits for its dedicated thread worker')
+    const desktop=await pool.query('SELECT a."deviceId" FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."ownerId" WHERE r."workspaceId"=$1 AND r."ownerId"=$2',[workspaceId,userId])
+    assert.ok(desktop.rows.length>0)
+    assert.ok(desktop.rows.every(row=>row.deviceId!==worker.deviceId),'the shared Bot desktop must never claim a private Thread')
     const repo = (await pool.query('SELECT "repoPath" FROM device_repos WHERE "deviceId"=$1', [worker.deviceId])).rows[0]
     assert.equal(repo.repoPath, `thread:${first.threadId}`)
     for (const foreign of [{ ...actor, workspaceId: randomUUID() }, { ...actor, userId: randomUUID() }]) {

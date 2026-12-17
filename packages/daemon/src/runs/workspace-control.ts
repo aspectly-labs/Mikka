@@ -85,7 +85,7 @@ export async function acquireCloudWorkspaceControl(input: {
     if (!acquired || settled || releasing || !child.stdin.writable) throw new CodedError('terminal_control_unavailable', { detail: 'fence_lost' })
     child.stdin.write(JSON.stringify(value) + '\n')
   }
-  await new Promise<void>((resolve, reject) => {
+  const wait = await new Promise<'ready' | 'cancelled'>((resolve, reject) => {
     const fail = (cause?: unknown) => reject(new CodedError('terminal_control_unavailable', { detail: 'fence_unavailable', cause }))
     child.once('error', error => { failure = error })
     child.stdout.on('data', data => {
@@ -100,7 +100,7 @@ export async function acquireCloudWorkspaceControl(input: {
       } else if (committed && !acquired && output === 'ready\n') {
         acquired = true
         output = ''
-        resolve()
+        resolve('ready')
       } else if (output.length > 32) child.kill('SIGTERM')
     })
     child.once('close', (code, signal) => {
@@ -108,12 +108,13 @@ export async function acquireCloudWorkspaceControl(input: {
       input.signal.removeEventListener('abort', abort)
       finished(!failure && releasing && code === 0 && output === 'released\n')
       if (!committed && cancelled && !failure && signal === 'SIGTERM' && (!output || output === 'locked\n'))
-        reject(new WorkspaceWaitCancelled(input.signal.reason))
+        resolve('cancelled')
       else if (!acquired) fail(failure)
       else if (!releasing) input.onLost()
     })
     if (input.signal.aborted) abort()
   })
+  if (wait === 'cancelled') throw new WorkspaceWaitCancelled(input.signal.reason)
   return {
     setWorktree(path) { send({ type: 'worktree', path }) },
     async release(nativeExited) {

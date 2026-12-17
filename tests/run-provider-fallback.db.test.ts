@@ -198,12 +198,39 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       machine:{ kind:'device' as const, deviceId:p.deviceId, agentId:p.agents.codex }, model:{id:entries.find(e => e.harness === 'codex')!.model},
       repositoryKey:key, outcome:'answer' as const,
     }
-    const startWork = (input = admission) => startStandaloneThread({ id:p.id }, p.workspaceId, input)
-    const [left, right] = await Promise.all([startWork(),startWork()])
+    const { createPersonalAccessToken } = await import('../lib/tokens/store')
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { auth } = await import('../lib/auth')
+    const api = (await import('../app/api/v1/threads/route')).POST
+    const rpc = (await import('../app/api/desktop/rpc/route')).POST
+    const [{ token: readOnly }, { token: writable }, session] = await Promise.all([
+      createPersonalAccessToken(p.id, p.workspaceId, { name:'Read fixture', scopes:['threads:read'] }),
+      createPersonalAccessToken(p.id, p.workspaceId, { name:'Write fixture', scopes:['threads:write'] }),
+      (await auth.$context).internalAdapter.createSession(p.id),
+    ])
+    assert.ok(session?.token)
+    const { expectedOwnerId:_owner, expectedWorkspaceId:_workspace, ...apiInput } = admission
+    async function call(path: string, handle: (request: Request) => Promise<Response>, token: string, input: unknown) {
+      const request = new Request('https://mikka.test'+path, { method:'POST',
+        headers:{ authorization:'Bearer '+token, 'content-type':'application/json', 'x-mikka-workspace-id':p.workspaceId },
+        body:JSON.stringify(input) })
+      const scope = createRequestScope(request)
+      try { return await runRequestScope(scope, () => handle(request)) } finally { await scope.after.finish() }
+    }
+    const startApi = (token: string, message = apiInput.message) =>
+      call('/api/v1/threads',api,token,{ ...apiInput, botId:null, message })
+    const action = (name: string, input: unknown) =>
+      call('/api/desktop/rpc',rpc,session.token,{ version:1, action:name, args:[input] })
+    assert.equal((await startApi(readOnly)).status,403)
+    const [viaApi, viaRpc] = await Promise.all([startApi(writable),action('agents.startThread',admission)])
+    assert.equal(viaApi.status,202,await viaApi.clone().text())
+    assert.equal(viaRpc.status,200,await viaRpc.clone().text())
+    const left = await viaApi.json()
+    const right = (await viaRpc.json()).result
     const { threadId: answerThreadId } = left
     assert.equal(right.threadId, answerThreadId)
     assert.deepEqual([left.duplicate,right.duplicate].sort(),[false,true])
-    await assert.rejects(startWork({...admission,message:'A different request'}), /submissionConflict/)
+    assert.equal((await startApi(writable,'A different request')).status,400)
     const {rows:[factoryAdmission]}=await pool.query(`SELECT t.id,t.stage,t.status,t."issueId",a.position
       FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t.thread_id=$1`,[answerThreadId])
     assert.equal(factoryAdmission.issueId,null)
@@ -232,6 +259,18 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const outcome = (id:string, workspaceId = p.workspaceId) => readThreadFactoryWork(pool,{userId:p.id,workspaceId,runId:id})
     assert.equal((await outcome(root.id))?.status,'passed')
     assert.equal(await outcome(root.id,randomUUID()),null)
+    const follow = await action('agents.replyToThread',{
+      threadId:answerThreadId, expectedOwnerId:p.id, expectedWorkspaceId:p.workspaceId,
+      requestId:randomUUID(), text:'Explain the related test coverage.',
+    })
+    assert.equal(follow.status,200,await follow.clone().text())
+    const reply = (await follow.json()).result
+    assert.equal(reply.continued,true)
+    const { rows: admittedTurns } = await pool.query(`SELECT r.id,r."issueId" FROM factory_tasks t JOIN factory_attempts a
+      ON a.id=t."attemptId" JOIN agent_runs r ON r.id=a."runId" WHERE t.thread_id=$1 AND t."userId"=$2 ORDER BY r."createdAt",r.id`,[answerThreadId,p.id])
+    assert.equal(admittedTurns.length,2)
+    assert.deepEqual(new Set(admittedTurns.map(turn=>turn.id)),new Set([root.id,reply.runId]))
+    assert.ok(admittedTurns.every(turn=>turn.issueId===null))
     // A different accepted objective selects the existing typed code route; an
     // untyped follow-up cannot silently upgrade the answer's frozen policy.
     const {threadId}=await startStandaloneThread({id:p.id},p.workspaceId,{...admission,requestId:randomUUID(),

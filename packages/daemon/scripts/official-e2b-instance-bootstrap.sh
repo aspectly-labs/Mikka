@@ -245,7 +245,7 @@ mikka_link "$mikka_release/source" /opt/mikka/worker
 mikka_phase_done journal
 if [[ "$mikka_kind" = desktop ]]; then
   mkdir -p /opt/mikka/computer/desktop-config/xfce4/xfconf/xfce-perchannel-xml /opt/mikka/computer/desktop-config/autostart
-  env HOME=/opt/mikka/runtime/bootstrap-home PIP_CACHE_DIR=/opt/mikka/runtime/pip-cache python3 -m pip install --upgrade --target /opt/mikka/computer 'aiohttp==3.13.3'
+  env HOME=/opt/mikka/runtime/bootstrap-home PIP_CACHE_DIR=/opt/mikka/runtime/pip-cache python3 -m pip install --only-binary :all: --upgrade --target /opt/mikka/computer 'aiohttp==3.13.3'
   cp scripts/e2b/start-desktop.sh scripts/e2b/viewer-gateway.py scripts/e2b/lease-driver.py /opt/mikka/computer/
   cp /home/user/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml /opt/mikka/computer/desktop-config/xfce4/xfconf/xfce-perchannel-xml/
   cp /home/user/.config/autostart/screensaver.desktop /opt/mikka/computer/desktop-config/autostart/
