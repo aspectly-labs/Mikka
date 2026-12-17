@@ -5,7 +5,7 @@ import { pool } from '@/lib/db'
 import { withWorkspaceFactorJob } from '@/lib/enterprise/workspace-factor-job'
 import { withFactoryBackgroundWorkspace } from '@/lib/factory/background-workspace'
 import { factoryEventId } from '@/lib/factory/event-id'
-import { runChanged } from '@/lib/live/panels'
+import { threadChanged } from '@/lib/live/panels'
 import { readThreadPullEventTargets, saveThreadPullEvent, threadPullEventDedupe } from '@/lib/tenant-data/factory-thread-runs'
 import { completedCiSuite, type CompletedCiSuite } from './ci-suite-event'
 import { authorizedPullWake } from './user-access'
@@ -72,7 +72,7 @@ export async function deliverPublishedThreadPullEvent(event:string,payload:unkno
         if (!(await access)) return
         if ((await saveThreadPullEvent(pool,target,eventKey,systemEvent)).rowCount) {
           saved++
-          await runChanged(pool,target.runId)
+          await threadChanged(pool,target.runId)
         }
       }))
     } catch (error) {
