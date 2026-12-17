@@ -31,7 +31,7 @@ secret values. Cross-tenant IDs do not reveal another tenant's contents.
 ## Project v2
 
 The `projects` action group keeps `listProjects`, `saveProject`,
-`updateProjectProperties`, `moveIssueToProject`, `setProjectIssues` and
+`updateProjectProperties`, `moveIssueToProject` and
 `listProjectEvents`. `listProjects()` retains its zero-argument fetcher
 contract and resolves only through the server's trusted current context,
 never the creator. Existing SWR callers may continue to pass it directly as
@@ -54,10 +54,12 @@ does not attach a Team or determine ownership.
 | `saveProject` | `workspaceId`, normal Project fields, `leadUserId: string|null`, `memberIds: string[]` | New Project UUID; revision starts at 1 |
 | `updateProjectProperties` | `id`, `workspaceId`, `revision`, `changes` | Stale revision refuses the write |
 | `moveIssueToProject` | `issueId`, Task `revision`, `projectId: UUID|null`, `workspaceId` | Moves one canonical relation; Task and affected Project revisions advance |
-| `setProjectIssues` | Project `id`, `revision`, `issueIds: UUID[]`, `workspaceId` | Replaces same-tenant canonical links; a Task already in another Project requires explicit move |
 | `team-relations.setProjectTeams` | Project ID, revision, same-Workspace Team IDs, optional primary Team | 0..N Teams; primary must be one of the selected Teams |
 
-Stored Project membership has no 100-Task JSON-array cap. Project Map retains
+The bulk `setProjectIssues` writer is retired with no bulk replacement. The
+remaining legacy `moveIssueToProject` action moves one Task at a time; new
+clients must not depend on Project membership. Stored membership has no
+100-Task JSON-array cap. Project Map retains
 its explicit node/rendering budget and returns the established too-large
 result instead of truncating the relation or silently hiding data.
 

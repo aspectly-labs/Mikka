@@ -1,6 +1,6 @@
 'use server'
 import { getTranslations } from '@/lib/intl/i18n-server'
-import { and, asc, desc, eq, getTableColumns, inArray, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
@@ -258,62 +258,6 @@ export async function listProjectEvents(id: string, workspaceId?: string) {
       .leftJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, context.workspaceId), eq(workspaceMembers.userId, projectEvents.userId), eq(workspaceMembers.status, 'active')))
       .where(eq(projectEvents.projectId, id)).orderBy(desc(projectEvents.createdAt)).limit(100)
   })
-}
-
-export async function setProjectIssues(input: { id: string; revision: number; issueIds: string[]; workspaceId?: string; confirmAccess?: boolean }) {
-  const i18nText = await getTranslations()
-  const parsed = z.object({ id: z.uuid(), revision: z.number().int().positive(), issueIds: z.array(z.uuid()), workspaceId: z.uuid().optional(), confirmAccess: z.boolean().optional() }).safeParse(input)
-  if (!parsed.success) return { error: i18nText('Errors.projectIssuesInvalid') }
-  const context = await projectContext(parsed.data.workspaceId)
-  const reference = (await accessibleProjectReferences(context.user, context.workspaceId)).find(item => item.id === parsed.data.id)
-  if (!reference) return { error: i18nText('Errors.projectNotFound') }
-  const ids = [...new Set(parsed.data.issueIds)].sort()
-  try {
-    return await withTaskWorkspace(context.user, context.workspaceId, async (_workspace, tx) => {
-      await lockTeamRelations(tx)
-      const current = await requireProjectWrite(tx, context.user, parsed.data.id, context.workspaceId)
-      if (current.revision !== parsed.data.revision) throw new ActionFailureError('projectSaveConflict')
-      const prior = await tx.select({ id: projectTasks.issueId }).from(projectTasks).where(eq(projectTasks.projectId, current.id))
-      const before = new Set(prior.map(row => row.id)), after = new Set(ids)
-      const changed = [...new Set([...before, ...after])].filter(id => before.has(id) !== after.has(id))
-      return withResourceAccess(context.user, reference, 'canSteer', () => db.transaction(async application => {
-        for (let offset = 0; offset < ids.length; offset += batchSize) {
-          const batch = ids.slice(offset, offset + batchSize)
-          const found = await application.select({ id: issues.id }).from(issues)
-            .where(and(inArray(issues.id, batch), issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] }))).orderBy(asc(issues.id)).for('share')
-          if (found.length !== batch.length) throw new ActionFailureError('issueNotFound')
-          const conflicts = await tx.select({ id: projectTasks.issueId }).from(projectTasks)
-            .where(and(inArray(projectTasks.issueId, batch), ne(projectTasks.projectId, current.id))).limit(1)
-          if (conflicts.length) throw new ActionFailureError('projectIssueAlreadyLinked')
-        }
-        await lockResourcesAccess(application, context.user.id, changed.map(id => ({
-          reference: { kind: 'task' as const, id, workspaceId: context.workspaceId }, action: 'canSteer' as const,
-        })))
-        await assertAccessConfirmation(application, context.workspaceId, changed.map(id => ({
-          reference: { kind: 'task' as const, id },
-          parent: after.has(id) ? { kind: 'project', id: current.id } : null,
-        })), parsed.data.confirmAccess === true)
-        if (changed.length) {
-          const stopped = await application.execute<StoppedPolicyRun>(runPolicyStopSQL({ kind: 'tasks', issueIds: changed }))
-          notifyStoppedPolicyRuns(application, stopped.rows)
-        }
-        await bindProjectTasks(application, context.user, reference, [...before].sort(), ids, { confirmAccess: parsed.data.confirmAccess })
-        await tx.delete(projectTasks).where(eq(projectTasks.projectId, current.id))
-        for (let offset = 0; offset < ids.length; offset += batchSize) {
-          await tx.insert(projectTasks).values(ids.slice(offset, offset + batchSize).map(issueId => ({ issueId, projectId: current.id, workspaceId: context.workspaceId })))
-        }
-        await tx.update(projects).set({ revision: current.revision + 1, updatedAt: new Date() }).where(eq(projects.id, current.id))
-        await emitProjectChange(tx, current.id, context.user.id, i18nText('FeatureCopy.c_310e5541', { value0: ids.length }))
-        for (let offset = 0; offset < changed.length; offset += batchSize) {
-          await recordProjectTaskChanges(application, changed.slice(offset, offset + batchSize), context.user.id)
-        }
-        return { project: await readProject(tx, context.user, context.workspaceId, current.id), error: undefined }
-      }))
-    })
-  } catch (error) {
-    if (error instanceof ActionFailureError && error.confirmable) return { error: error.code, params: error.params, confirmable: error.confirmable }
-    return { error: error instanceof ActionFailureError ? i18nText(`Errors.${error.code}`) : i18nText('Errors.projectIssuesSaveFailed') }
-  }
 }
 
 const lifecycleInput = z.object({ id: z.uuid(), workspaceId: z.uuid().optional(), revision: z.number().int().positive().optional() })
