@@ -1,3 +1,4 @@
+import { lockFreshBotOrRootThreadVisibility } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import { workVisibilitySchema, type WorkCreationView, type WorkVisibility } from '@mikka/protocol/work-visibility'
 import { ActionFailureError } from '@/lib/action-error'
@@ -34,15 +35,7 @@ export async function initializeWorkVisibility(executor: Executor, actor: WorkCr
   resource: { kind: 'bot' | 'thread'; id: string; visibility?: WorkVisibility }) {
   const visibility = workCreationVisibility(await readWorkCreationPolicy(executor, actor), resource.visibility)
   const { query } = captureDatabaseQuery(executor)
-  const { rows: [fresh] } = await query<{ visibility: WorkVisibility }>(`SELECT p.visibility FROM resource_access_policies p
-    WHERE p.kind=$1 AND p.id=$2 AND p."ownerId"=$3 AND p."workspaceId"=$4
-      AND p.provenance='created' AND p.revision=1 AND p."createdAt"=transaction_timestamp()
-      AND p.visibility IN ('private','shared') AND p."parentKind" IS DISTINCT FROM 'thread'
-      AND (($1='bot' AND EXISTS (SELECT 1 FROM bots b WHERE b.id=p.id AND b."ownerId"=$3 AND b."workspaceId"=$4
-        AND NOT EXISTS (SELECT 1 FROM coordinator_bots c WHERE c."botId"=b.id)))
-        OR ($1='thread' AND EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=p.id AND r."userId"=$3 AND r."workspaceId"=$4
-          AND r.kind='implement' AND r."retryOf" IS NULL AND r."continuesRunId" IS NULL)))
-    FOR UPDATE OF p`, [resource.kind, resource.id, actor.userId, actor.workspaceId])
+  const { rows: [fresh] } = await lockFreshBotOrRootThreadVisibility({query}, actor, resource)
   if (!fresh) throw new ActionFailureError('workspaceAccessDenied')
   if (fresh.visibility !== visibility) {
     await query("SELECT set_config('mikka.acl_actor',$1,true),set_config('mikka.acl_source','work_created',true)", [actor.userId])

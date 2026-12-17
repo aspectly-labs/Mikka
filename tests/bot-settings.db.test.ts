@@ -58,6 +58,17 @@ test('bot settings', { skip: !dbUrl }, async t => {
     }
   })
 
+  await t.test('the computer tool creates an ordinary bound Bot and replays only its own request', async () => {
+    const { ComputerStore } = await import('../lib/computer/store')
+    const store = new ComputerStore(pool), id = randomUUID()
+    const result = await store.createBot(actor, 'Computer work', { id })
+    assert.equal(result.id, id)
+    assert.equal((await row(id)).environmentId, defaultEnv)
+    assert.deepEqual(await store.createBot(actor, 'Computer work', { id }), result)
+    await assert.rejects(store.createBot(actor, 'Changed name', { id }), { status: 409 })
+    await assert.rejects(store.createBot({ userId: outsider, workspaceId: other.id }, 'Computer work', { id }))
+  })
+
   await t.test('a new Bot binds an Environment and never writes the retired repository', async () => {
     const plain = await createOwnedBot(me, { name: 'Plain', color: 'encre', shape: 'cercle' })
     assert.equal((await row(plain.id)).environmentId, defaultEnv, 'no choice: the workspace default')
@@ -179,7 +190,9 @@ test('bot settings', { skip: !dbUrl }, async t => {
     await rejects(createOwnedBot({ ownerId: member, workspaceId: personal.id }, { name: 'Solo', color: 'encre', shape: 'cercle', visibility: 'shared' }), 'botShareUnavailable')
     // listOwnerBots above made the owner's Coordinator here.
     const coordinator = listed.find(item => item.coordinator)!.id
-    await rejects(access.setBotVisibility(actor, coordinator, 'shared'), 'botNotFound')
+    assert.equal((await access.setBotVisibility(actor, coordinator, 'shared')).visibility, 'shared')
+    assert.deepEqual(await access.followBot(memberActor, coordinator, true), { subscribed: true })
+    await rejects(access.setBotVisibility(memberActor, coordinator, 'private'), 'botNotFound')
   })
 
   await t.test('transfer hands the Bot and its access policy to another member', async () => {
@@ -244,4 +257,51 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.equal(again.bound + again.created, 0, 'a second deploy changes nothing')
     assert.equal((await pool.query(`select count(*)::int as n from workspace_environments where "workspaceId"=$1`, [fresh.id])).rows[0].n, 1)
   })
+
+  await t.test('first, renamed and later Bots keep one Environment; concurrent legacy binds cannot overwrite it', async () => {
+    // Creating a standard Bot with explicit environmentId: null fails closed.
+    await rejects(createOwnedBot(me, { name: 'NullEnvBot', color: 'encre', shape: 'cercle', environmentId: null }), 'botEnvironmentUnavailable')
+
+    // Once bound to defaultEnv, a standard Bot cannot switch to apiEnv or detach to null,
+    // while idempotent re-save of defaultEnv succeeds.
+    const bound = await createOwnedBot(me, { name: 'RigidBot', color: 'encre', shape: 'cercle', environmentId: defaultEnv })
+    await rejects(updateOwnedBot(me, { botId: bound.id, environmentId: apiEnv }), 'botEnvironmentUnavailable')
+    await rejects(updateOwnedBot(me, { botId: bound.id, environmentId: null }), 'botEnvironmentUnavailable')
+    await updateOwnedBot(me, { botId: bound.id, environmentId: defaultEnv })
+    assert.equal((await row(bound.id)).environmentId, defaultEnv)
+
+    const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
+    const first = (await coordinatorBot(owner, ws.id)).botId
+    const firstEnv = (await row(first)).environmentId
+    assert.ok(firstEnv)
+    await updateOwnedBot(me, { botId: first, name: 'Renamed first Bot', environmentId: firstEnv })
+    await rejects(updateOwnedBot(me, { botId: first, environmentId: firstEnv === defaultEnv ? apiEnv : defaultEnv }), 'botEnvironmentUnavailable')
+    await rejects(updateOwnedBot(me, { botId: first, environmentId: null }), 'botEnvironmentUnavailable')
+    assert.equal((await row(first)).environmentId, firstEnv)
+
+    const legacy = await seedBot(pool, ws.id, owner, 'First binding')
+    const attempts = await Promise.allSettled([defaultEnv, apiEnv].map(environmentId => updateOwnedBot(me, { botId: legacy, environmentId })))
+    assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1)
+    const rejected = attempts.find(result => result.status === 'rejected')
+    assert.ok(rejected?.reason instanceof ActionFailureError && rejected.reason.code === 'botEnvironmentUnavailable')
+    assert.equal((await row(legacy)).environmentId, attempts[0].status === 'fulfilled' ? defaultEnv : apiEnv)
+  })
+  await t.test('a Bot deleted during its first bind is not an Environment conflict', async () => {
+    const id = await seedBot(pool, ws.id, owner, 'Deleted during binding')
+    const writer = await pool.connect()
+    try {
+      await writer.query('BEGIN')
+      const {rows: [{pid}]} = await writer.query('SELECT pg_backend_pid() AS pid')
+      await writer.query('DELETE FROM bots WHERE id=$1', [id])
+      const change = rejects(updateOwnedBot(me, {botId: id, environmentId: apiEnv}), 'botNotFound')
+      const until = Date.now() + 5_000
+      while (!(await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))', [pid])).rowCount) {
+        assert.ok(Date.now() < until, 'the conditional update must be waiting for the row')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      await writer.query('COMMIT')
+      await change
+    } finally { await writer.query('ROLLBACK'); writer.release() }
+  })
+
 })

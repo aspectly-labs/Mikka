@@ -266,7 +266,7 @@ export async function welcomeCoordinator(botId: string | null = null): Promise<A
     if (choice.kind === 'none') return { queued: false, reason: 'modelRequired' }
     const jar = await cookies()
     const locale = storedLocale((name) => jar.get(name)?.value) ?? 'zh-CN'
-    const event = userMessageEvent(session.user.id, coordinatorWelcome(session.user.name ?? '', locale, bot.coordinator ? undefined : bot.name), { botId: bot.id })
+    const event = userMessageEvent(session.user.id, coordinatorWelcome(session.user.name ?? '', locale, bot.name), { botId: bot.id })
     await recordCoordinatorEvent(db, { ...event, payload: { ...event.payload, source: 'coordinator_welcome' } })
     return { queued: true }
   })
