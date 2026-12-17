@@ -7,7 +7,7 @@ import test from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
+import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
 import { ThreadInvariantError } from '../lib/threads/invariants'
 import { backfillRunThreads } from '../scripts/thread-first-backfill.mjs'
 
@@ -24,6 +24,57 @@ async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string,
   await pool.query('INSERT INTO coordinator_bots ("ownerId", "workspaceId", "botId") VALUES ($1, $2, $3)', [ownerId, workspaceId, botId])
   return botId
 }
+
+test('renamed first and ordinary Bots admit Work Threads under the same explicit Environment', { skip: !dbUrl }, async t => {
+  const pool = new Pool({ connectionString: dbUrl, max: 4 })
+  const { pool: appPool } = await import('../lib/db')
+  const { workspacePool } = await import('../lib/workspace-db')
+  const { createOwnedBot } = await import('../lib/bot-create')
+  const { updateOwnedBot } = await import('../lib/bot-update')
+  const db = drizzle(pool)
+  const ownerId = await seedUser(pool, 'thread-admission-bot')
+  const ws = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
+  const foreign = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
+  const scope = { ownerId, workspaceId: ws.id }
+  t.after(async () => {
+    try {
+      await pool.query('DELETE FROM threads WHERE workspace_id=ANY($1::uuid[])', [[ws.id, foreign.id]])
+      await pool.query('DELETE FROM coordinator_bots WHERE "ownerId"=$1', [ownerId])
+      await pool.query('DELETE FROM bots WHERE "ownerId"=$1', [ownerId])
+      await pool.query('DELETE FROM workspace_environments WHERE "workspaceId"=$1', [ws.id])
+      await pool.query('DELETE FROM issues WHERE "userId"=$1', [ownerId])
+      await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=ANY($1::uuid[])', [[ws.id, foreign.id]])
+      await pool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [[ws.id, foreign.id]])
+      await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
+    } finally { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) }
+  })
+
+  const environmentId = randomUUID(), otherEnvironment = randomUUID()
+  await pool.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy")
+    VALUES ($1,$3,'Explicit Work Environment','{}',$4,$4),($2,$3,'Other Environment','{}',$4,$4)`, [environmentId, otherEnvironment, ws.id, ownerId])
+  const issueId = await seedIssue(pool, ownerId, ws.id)
+  const config = { shape: 'cercle', environmentId }
+  const first = await createOwnedBot(scope, { ...config, name: 'First Bot' }, { seed: true })
+  await updateOwnedBot(scope, { botId: first.id, name: 'Renamed First Bot' })
+  const ordinary = await createOwnedBot(scope, { ...config, name: 'Ordinary Bot' })
+  assert.deepEqual((await pool.query(`SELECT b.name, marker."botId" AS first FROM bots b
+    LEFT JOIN coordinator_bots marker ON marker."botId"=b.id WHERE b.id=$1`, [first.id])).rows[0],
+  { name: 'Renamed First Bot', first: first.id })
+
+  for (const botId of [first.id, ordinary.id]) {
+    const input = { ...scope, botId, issueId, environmentId }
+    const threadId = await db.transaction(tx => admitWorkThread(tx, input))
+    assert.ok(threadId)
+    assert.deepEqual((await pool.query(`SELECT owner_id, workspace_id, issue_id, kind, bot_id, environment_id
+      FROM threads WHERE id=$1`, [threadId])).rows[0], {
+      owner_id: ownerId, workspace_id: ws.id, issue_id: issueId, kind: 'work', bot_id: botId, environment_id: environmentId,
+    })
+    await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, environmentId: otherEnvironment })),
+      { code: 'thread_environment_mismatch' })
+    await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, workspaceId: foreign.id, issueId: null })),
+      { code: 'thread_workspace_mismatch' })
+  }
+})
 
 test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigid Bot binding, and reparenting matrix', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
