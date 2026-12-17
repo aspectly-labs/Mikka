@@ -21,6 +21,7 @@ export const hostedUsage = new HostedUsageStore(pool, {
  */
 export async function ensureLegacyVerification(workspaceId: string) {
   if (!hostedUsage.metered) return
+  if ((await pool.query('SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1', [workspaceId])).rowCount) return
   if (
     (
       await workspacePool.query(
@@ -35,7 +36,6 @@ export async function ensureLegacyVerification(workspaceId: string) {
     [workspaceId],
   )
   if (workspace?.kind !== 'personal') return
-  if ((await pool.query('SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1', [workspaceId])).rowCount) return
   const owned = (
     await workspacePool.query<{ id: string }>('SELECT id FROM mikka_workspaces WHERE "userId"=$1 AND id<>$2', [workspace.userId, workspaceId])
   ).rows.map(row => row.id)

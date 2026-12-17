@@ -60,4 +60,14 @@ test('credit billing history and remaining balance are workspace scoped', { skip
   // No trial (decision 2026-11-15-1900): grandfathering verifies the workspace but grants no new allowance.
   assert.equal(grandfathered.balancePoints, 0)
   assert.deepEqual(grandfathered.transactions.map(row => row.type), [])
+  // Once verified, repeat ensureLegacyVerification calls skip the advisory-lock verify transaction.
+  const { ensureLegacyVerification, hostedUsage } = await import('../lib/abuse/runtime')
+  const verifySpy = t.mock.method(hostedUsage, 'verify')
+  const appQuerySpy = t.mock.method(appPool, 'query')
+  const wsQuerySpy = t.mock.method(workspacePool, 'query')
+  await ensureLegacyVerification(legacy.id)
+  assert.equal(verifySpy.mock.callCount(), 0, 'already-verified legacy workspace must not call verify()')
+  assert.equal(wsQuerySpy.mock.callCount(), 0, 'already-verified legacy workspace must not query workspacePool')
+  assert.equal(appQuerySpy.mock.callCount(), 1, 'already-verified legacy workspace runs only the hosted_verifications lookup')
+  assert.match(String(appQuerySpy.mock.calls[0]?.arguments[0] ?? ''), /FROM hosted_verifications/)
 })
