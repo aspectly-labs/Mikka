@@ -1,7 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { agentRuns, agents, conversationMembers, coordinatorBots, coordinatorSessions, devices, bots, conversations, groupTurns } from '@/lib/db/schema'
-import type * as schema from '@/lib/db/schema'
 import { coordinatorLeaseActive } from '@/lib/coordinator/lease'
 import { deviceSessionOpen } from './device-presence'
 import { WORKING_RUN_STATUSES } from '@/lib/agent-run-statuses'
@@ -27,7 +26,7 @@ export type ActiveAgent = {
 
 export const COORDINATOR_NAME = 'Coordinator'
 
-type Database = NodePgDatabase<typeof schema>
+type Database = Pick<NodePgDatabase, 'select'>
 type ActiveRunRow = { agentId: string; name: string; runId: string; issueId: string | null; status: string; startedAt: Date }
 
 /**

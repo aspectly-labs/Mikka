@@ -28,7 +28,7 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
   const target = new URL(url!); target.pathname = `/${name}`
   const pool = new Pool({ connectionString: target.toString(), max: 10 })
   const quotaPool = new Pool({ connectionString: target.toString(), max: 5 })
-  const db = drizzle(pool, { schema: workspaceSchema })
+  const db = drizzle(pool)
   try {
     await pool.query(`CREATE TABLE mikka_workspaces (id uuid PRIMARY KEY,"userId" text NOT NULL,name varchar(120) NOT NULL,slug varchar(64) UNIQUE,"taskPrefix" varchar(4),icon text,kind text NOT NULL DEFAULT 'team',"createdAt" timestamptz NOT NULL DEFAULT now(), "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
       CREATE TABLE mikka_workspace_members ("workspaceId" uuid NOT NULL,"userId" text NOT NULL,name text NOT NULL,email text NOT NULL,role text NOT NULL,status text NOT NULL DEFAULT 'active',"createdAt" timestamptz NOT NULL DEFAULT now(),PRIMARY KEY("workspaceId","userId"));
