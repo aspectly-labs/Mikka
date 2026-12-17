@@ -167,7 +167,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
   const runtimeBot = async (environmentId?: string) => {
     const botId = await seedBoundBot(pool, workspaceId, ownerId, { environmentId, workspacePool })
     const agentId = randomUUID()
-    await pool.query(`INSERT INTO agents (id,"userId","deviceId",name,harness) VALUES ($1,$2,$3,'Provider fixture','codex')`, [agentId, ownerId, deviceId])
+    await pool.query(`INSERT INTO agents (id,"userId","deviceId",name,harness) VALUES ($1,$2,$3,$4,'codex')`, [agentId, ownerId, deviceId, `Provider fixture ${nextDisplay}`])
     await pool.query(`INSERT INTO bot_desktops("botId","workspaceId","ownerId",display) VALUES($1,$2,$3,$4)`, [botId, workspaceId, ownerId, nextDisplay++])
     await pool.query(`INSERT INTO bot_cloud_runtimes("botId","workspaceId","ownerId",harness,"agentId","repoId") VALUES($1,$2,$3,'codex',$4,$5)`,
       [botId, workspaceId, ownerId, agentId, deviceRepoId])
