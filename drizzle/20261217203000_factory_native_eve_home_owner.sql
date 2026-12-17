@@ -1,4 +1,4 @@
--- migrate: reviewed-data #4066 Recognize only the authorized native Eve Bot Home in the same Factory ledger.
+-- migrate: reviewed-data #4379 Recognize only the authorized native Eve Bot Home in the same Factory ledger.
 -- target: MIKKA_DATABASE_URL
 CREATE OR REPLACE FUNCTION require_factory_task_workspace() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE tenant uuid; bot_tenant uuid;
