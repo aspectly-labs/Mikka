@@ -27,10 +27,10 @@ test('eve scheduled turns retain the persisted read-only authority and original 
     const store = new ScheduleStore(pool,(owner,workspace,work) => withTaskWorkspace(owner,workspace!,
       () => work({role:'owner'})),async()=>null,async()=>undefined,()=>true)
     const actor = { ...scope,direct:true as const }
-    const created = await store.command(actor,{action:'create',requestId:randomUUID(),definition}) as {schedule:{id:string}}
+    const created = await store.command(actor,{action:'create',requestId:randomUUID(),definition}) as {schedule:{id:string;version:number}}
     scheduleId = created.schedule.id
     const requestId=randomUUID()
-    const queued = await store.command(actor,{action:'run_now',scheduleId,requestId}) as {occurrence:{id:string}}
+    const queued = await store.command(actor,{action:'run_now',scheduleId,requestId,version:created.schedule.version}) as {occurrence:{id:string}}
     const occurrence = await store.claim()
     assert.ok(occurrence?.lease_token)
     assert.equal(occurrence.id,queued.occurrence.id)
