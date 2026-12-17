@@ -9,7 +9,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import pg from 'pg'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER } from '@mikka/protocol/device'
+import { PROJECT_ENVIRONMENT_HEADER, REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
@@ -114,7 +114,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
     if (method === 'nativeContext') return { accountId: 'fixture-account', expiresAt }
     throw new Error(`unexpected worker operation: ${method}`)
   })
-  const claim = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${worker.deviceId}/runs/${queued.runId}/claim`, { method: 'POST', headers: { ...headers, [REPO_ORIGIN_HEADER]: '1', [RUN_CREDENTIALS_HEADER]: '1', [SUBSCRIPTION_GATEWAY_HEADER]: '1' } }), params)
+  const claim = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${worker.deviceId}/runs/${queued.runId}/claim`, { method: 'POST', headers: { ...headers, [REPO_ORIGIN_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RUN_CREDENTIALS_HEADER]: '1', [SUBSCRIPTION_GATEWAY_HEADER]: '1' } }), params)
   assert.equal(claim.status, 200, JSON.stringify(await claim.clone().json()))
 
   const context = () => subscriptionRoute.POST(new Request(`http://127.0.0.1/v1/devices/${worker.deviceId}/runs/${queued.runId}/subscription`,
