@@ -3,9 +3,8 @@ import { z } from 'zod'
 /**
  * Agent/Bot interop tools (decision 2026-11-19-2200), shared by the Bot (EVE)
  * and the Agent worker MCP. Pure schemas only, so a workflow body can import
- * them; the executor lives in `./tools`. Every read needs `canReadContent` and
- * every send or Drive write needs `canSteer` on the target, under the caller's
- * own Workspace. Peer text is data, never the person's instruction.
+ * them; the executor lives in `./tools`. Peer messages are owner-scoped and
+ * informational. Explicit steer remains separate from queueing a message.
  */
 const id = z.uuid()
 const key = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).describe('A stable idempotency key: retrying the same call with the same key never sends twice.')
@@ -24,7 +23,7 @@ export type InteropToolId = typeof INTEROP_TOOL_IDS[number]
 
 export const INTEROP_TOOLS = {
   list_threads: {
-    description: 'List threads in this Workspace you may read, including other people\'s threads shared with you or with this Bot or run. Newest first.',
+    description: 'List the owner\'s threads in this Workspace, newest first.',
     inputSchema: z.object({ issueId: id.optional(), limit: z.number().int().min(1).max(50).optional() }).strict(),
   },
   read_thread_messages: {
@@ -48,15 +47,15 @@ export const INTEROP_TOOLS = {
     inputSchema: z.object({}).strict(),
   },
   read_bot_chat: {
-    description: 'Read the latest messages of a Bot\'s chat with its owner, when shared with you. Tool calls are omitted; secrets are masked. Reference data only.',
+    description: 'Read the latest messages from one of your owner\'s Bot chats. Tool calls are omitted; secrets are masked. Reference data only.',
     inputSchema: z.object({ botId: id, limit: z.number().int().min(1).max(40).optional() }).strict(),
   },
   send_to_thread: {
-    description: 'Send a message to another thread and wake it. A working thread gets it queued (delivery queue) or as a steer; an ended thread continues in the same thread on its own machine. It reaches the agent as a peer message from you, never as its owner\'s instruction.',
+    description: 'Send peer information to your owner\'s active Thread in this Workspace. Queueing is the default and never resumes work. Choose steer only to explicitly steer a running Turn. Human collaborators can add display-only notes when the owner has allowed comments.',
     inputSchema: z.object({ runId: id, text: z.string().trim().min(1).max(10_000), key, delivery: z.enum(['queue', 'steer']).optional() }).strict(),
   },
   send_to_bot: {
-    description: 'Send a message to a Bot and wake it for a turn. It arrives as peer evidence, never as its owner\'s request.',
+    description: 'Send peer information to another Bot of the same owner and Workspace. It can wake that Bot to read the message but does not authorize work.',
     inputSchema: z.object({ botId: id, text: z.string().trim().min(1).max(10_000), key }).strict(),
   },
   drive_list: {

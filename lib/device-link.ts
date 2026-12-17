@@ -10,6 +10,7 @@ import type { RunCommand } from '@mikka/protocol/device'
 import type { DeviceCommandKind } from '@/lib/device-management'
 import { deviceRequestCaller } from '@/lib/device-request-context'
 import { ackMailboxNotices, pendingMailboxNotices } from '@/lib/device-mailbox-notices'
+import { executableThreadMessage } from './threads/collaboration-note'
 import { freeDeviceSlots } from '@/lib/device-capacity'
 
 /**
@@ -258,7 +259,7 @@ export async function deviceWork(deviceId: string, skip: readonly string[], opti
       steer: sql<boolean>`EXISTS (SELECT 1 FROM coordinator_events e WHERE e.id="run_messages".id AND e."userId"="run_messages"."userId" AND e.payload#>>'{threadSubmission,delivery}'='steer')`,
       control: sql<Record<string, unknown> | null>`(SELECT e.payload->'threadSubmission'->'control' FROM coordinator_events e WHERE e.id="run_messages".id AND e."userId"="run_messages"."userId" LIMIT 1)` })
     .from(runMessages)
-    .where(and(isNull(runMessages.deliveredAt), sql`failure IS NULL`, inArray(runMessages.runId, live.map(run => run.id))))
+    .where(and(isNull(runMessages.deliveredAt), sql`failure IS NULL`, executableThreadMessage, inArray(runMessages.runId, live.map(run => run.id))))
     .orderBy(asc(runMessages.createdAt))
     .limit(500)
   // The runId filter above excludes mailbox messages, whose runId is null.

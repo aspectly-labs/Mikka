@@ -1,6 +1,7 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
 import type { ProjectScope } from './scope'
+import { executableThreadMessageSql } from '../threads/collaboration-note'
 import { MAP_SOURCE_LIMIT } from './read-contracts'
 
 type AccessSqlInputs = { sourceIds: string; userId: string; workspaceId: string; issueIds: string; ownRuns: string; limit: string; personal: string }
@@ -20,7 +21,7 @@ export function currentSourceAccessSql(input: AccessSqlInputs) {
         AND (s.locator->>'runId' IS NULL OR s.locator->>'runId'=c."runId"::text) AND (s.locator->>'seq' IS NULL OR s.locator->>'seq'=c.seq::text))
       WHEN 'run_message' THEN EXISTS (SELECT 1 FROM run_messages m LEFT JOIN session_mailboxes b ON b.id=m."mailboxId" AND b.kind='run'
         LEFT JOIN agent_runs r ON r.id::text=b."sessionKey" AND r."mailboxId"=b.id AND r."userId"=b."userId" AND r.kind<>'group_review'
-        WHERE m.id::text=s."sourceId" AND m."userId"=${input.userId} AND COALESCE(m."runId",r.id)=ANY(${input.ownRuns})
+        WHERE m.id::text=s."sourceId" AND m."userId"=${input.userId} AND ${executableThreadMessageSql('m')} AND COALESCE(m."runId",r.id)=ANY(${input.ownRuns})
           AND (s.locator->>'runId' IS NULL OR s.locator->>'runId'=COALESCE(m."runId",r.id)::text))
       WHEN 'bot_message' THEN EXISTS (SELECT 1 FROM coordinator_messages m LEFT JOIN bots b ON b.id=m."botId" AND b."ownerId"=m."userId"
         WHERE m.id::text=s."sourceId" AND m."userId"=${input.userId} AND (b."workspaceId"=${input.workspaceId} OR (m."botId" IS NULL AND ${input.personal}::boolean))

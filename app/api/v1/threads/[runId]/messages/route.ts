@@ -10,7 +10,7 @@ const handleGET = async (request: Request, { params }: Context) => {
   return interopApi(request, 'threads:read', principal => readThreadMessages(principal, runId))
 }
 
-/** Send to a thread and wake it; an ended thread continues in the same thread. */
+/** Peer delivery or explicit native steer; a named collaborator can only leave a display note. */
 const handlePOST = async (request: Request, { params }: Context) => {
   const { runId } = await params
   return interopApi(request, 'threads:write', async principal => {

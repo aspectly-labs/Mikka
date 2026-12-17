@@ -1,6 +1,7 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { extname, join, sep } from 'node:path'
 import { desktopRouteTemplate, DRIVE_BLOB_UPLOAD, forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_ORIGIN, rendererAssetPath } from './bundled-policy'
+import { WORKSPACE_SELECTION_HEADER } from '../../../../lib/workspace-selection'
 import { DRIVE_MAX_FILE_BYTES } from '../../../../lib/drive/contract'
 import type { BundledAuth } from './bundled-auth'
 import { DESKTOP_SESSION_ACTIVE_HEADER } from '@mikka/protocol/version'
@@ -131,6 +132,13 @@ export function bundledProtocol(root: string, auth: Pick<BundledAuth, 'request'>
       try {
         const headers = new Headers()
         request.headers.forEach((value, key) => { if (REQUEST_HEADERS.has(key)) headers.set(key, value) })
+        // Named links scope a read or comment without switching the active
+        // workspace. This is a preference, not authority; the server still
+        // verifies membership, the exact share and every write.
+        if (route === '/api/threads/[runId]/share' && request.method !== 'POST') {
+          const workspace = request.headers.get(WORKSPACE_SELECTION_HEADER)
+          if (workspace !== null) headers.set(WORKSPACE_SELECTION_HEADER, workspace)
+        }
         const locale = request.headers.get('x-mikka-locale')
         if (locale === 'en' || locale === 'zh-CN') headers.set('x-mikka-locale', locale)
         const body = await boundedRequestBody(request, driveUpload)

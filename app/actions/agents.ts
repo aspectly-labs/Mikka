@@ -1216,12 +1216,8 @@ export async function mentionThreadBot(input: { issueId: string | null; runId: s
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
   const { rows: [bot] } = await pool.query<{ id: string; ownerId: string }>(
-    `SELECT id,"ownerId" FROM bots WHERE id=$1 AND "workspaceId"=$2`, [botId.data, row.workspaceId])
+    `SELECT id,"ownerId" FROM bots WHERE id=$1 AND "workspaceId"=$2 AND "ownerId"=$3 AND "archivedAt" IS NULL`, [botId.data, row.workspaceId, user.id])
   if (!bot) throw new ActionFailureError('botNotFound')
-  // A mention starts the bot's turn; require canSteer on the bot, as sendToBot does.
-  const { resourceActionAllowed } = await import('@/lib/resource-access/store')
-  if (!await resourceActionAllowed(db, user.id, { kind: 'bot', id: bot.id, workspaceId: row.workspaceId }, 'canSteer'))
-    throw new ActionFailureError('botNotFound')
   const { rows: [inserted] } = await pool.query<{ id: string }>(
     `INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,tier)
      VALUES ($1,$2,$3,'run_report',$4,$5,'result') ON CONFLICT ("dedupeKey") DO NOTHING RETURNING id`,

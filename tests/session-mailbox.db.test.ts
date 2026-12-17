@@ -111,7 +111,7 @@ test('session mailbox schema and store', { skip: !dbUrl }, async t => {
     assert.equal((await pool.query('select id from coordinator_events where "dedupeKey"=$1', [`mailbox:${fresh.id}`])).rowCount, 1)
   })
 
-  await t.test('another member\'s Bot or run is reachable only with canSteer; a Coordinator and another tenant never are (decision 2026-11-19-2200)', async () => {
+  await t.test('native mail does not expose another owner’s Bot even with a legacy grant (#4066)', async () => {
     const owner = await seedUser(pool, 'mailbox-acl-owner'), teammate = await seedUser(pool, 'mailbox-acl-peer'), outsider = await seedUser(pool, 'mailbox-acl-out')
     const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: teammate, role: 'member' }])
     const other = await seedWorkspace(pool, outsider, [{ userId: outsider, role: 'admin' }])
@@ -125,14 +125,9 @@ test('session mailbox schema and store', { skip: !dbUrl }, async t => {
     assert.ok(!(await store.recipients(sender)).recipients.some((row: { id: string }) => row.id === target.mailboxId), 'not even listed')
     // The sender Bot's own grant on the target Bot.
     await pool.query(`insert into resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities) values ('bot',$1,'bot',$2,'{canSteer}')`, [ownerBot, peerBot])
-    assert.ok((await store.recipients(sender)).recipients.some((row: { id: string }) => row.id === target.mailboxId))
-    const sent = await send(target.mailboxId, 'Cross-user peer note')
-    const { rows: [row] } = await pool.query('select "userId",origin,"mailboxId" from run_messages where id=$1', [sent.id])
-    assert.deepEqual(row, { userId: owner, origin: 'peer', mailboxId: target.mailboxId }, 'it lands in the recipient owner\'s inbox as peer data')
-    const event = await pool.query('select "userId","botId",kind from coordinator_events where "dedupeKey"=$1', [`mailbox:${sent.id}`])
-    assert.deepEqual(event.rows, [{ userId: owner, botId: ownerBot, kind: 'run_report' }], 'the recipient Bot\'s owner is woken')
-    const inbox = await store.inbox(target)
-    assert.ok(inbox.messages.some((message: { id: string }) => message.id === sent.id))
+    await assert.rejects(send(target.mailboxId), /Recipient unavailable/, 'a legacy grant is not a peer identity')
+    assert.ok(!(await store.recipients(sender)).recipients.some(row => row.id === target.mailboxId))
+    assert.equal((await store.inbox(target)).messages.length, 0)
     // A Coordinator stays private, even with a grant on something else.
     await assert.rejects(send(coordinator.mailboxId), /Recipient unavailable/)
     // A grant to a Bot of another tenant never reaches across.
