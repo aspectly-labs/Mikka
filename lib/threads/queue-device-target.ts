@@ -1,16 +1,15 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { ActionFailureError } from '../action-error'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { db } from '../db'
 import { agentRuns, deviceRepos, threads } from '../db/schema'
-import { workspaceEnvironments } from '../db/workspace-schema'
 import { ensureDeviceRepository } from '../device-repositories'
 import { projectRepositoryKey } from '../project-resources/contracts'
-import { environmentRepositoryRows, withProjectResourceLease } from '../project-resources/store'
+import { defaultThreadRepository } from './default-repository'
 import type { StandaloneAdmission } from './standalone-input'
 
 /** Read the server's binding again on the caller's transaction. The supplied
@@ -46,28 +45,12 @@ export async function lockDeviceThread(input: StandaloneAdmission, deviceId: str
   return { ...source, deviceRepoId: source.deviceRepoId, definition, execution: definition.projectExecution }
 }
 
-async function environmentDefault({ userId, workspaceId, environmentId }: StandaloneAdmission) {
-  if (!environmentId) return null
-  return withProjectResourceLease(userId, workspaceId, async tx => {
-    const [environment] = await tx.select({
-      configuration: workspaceEnvironments.configuration, repositories: workspaceEnvironments.repositories,
-    }).from(workspaceEnvironments).where(and(
-      eq(workspaceEnvironments.id, environmentId), eq(workspaceEnvironments.workspaceId, workspaceId),
-      isNull(workspaceEnvironments.archivedAt),
-      or(eq(workspaceEnvironments.scope, 'workspace'), eq(workspaceEnvironments.ownerId, userId)),
-    ))
-    if (!environment) throw new ActionFailureError('projectEnvironmentUnavailable')
-    const rows = environmentRepositoryRows(environment)
-    return rows.find(row => row.primary)?.key ?? rows.find(row => row.clone === 'start')?.key ?? null
-  }, true)
-}
-
 export async function deviceThreadRepository(client: PoolClient, input: StandaloneAdmission, deviceId: string,
   source: Awaited<ReturnType<typeof lockDeviceThread>>) {
   const { userId, repositoryKey, threadId } = input
   const selected = repositoryKey === undefined ? undefined : projectRepositoryKey.safeParse(repositoryKey)
   if (selected && !selected.success) throw new ActionFailureError('repoPathInvalid')
-  const key = source ? source.execution.repositoryKey : selected?.data ?? await environmentDefault(input)
+  const key = source ? source.execution.repositoryKey : selected?.data ?? await defaultThreadRepository(input)
   if (selected && selected.data !== key) throw new ActionFailureError('threadCannotContinue')
 
   const repoPath = key ?? `thread:${threadId}`

@@ -1,11 +1,10 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { db, pool, withDatabaseClient } from '@/lib/db'
 import { agentRuns, coordinatorBots, deviceRepos, devices, threads } from '@/lib/db/schema'
-import { workspaceEnvironments } from '@/lib/db/workspace-schema'
 import { freezeWorkerDefinition, retryWorkerDefinition, workerModelDispatchFromTarget } from '@/lib/agent-kit/worker'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { initializeWorkVisibility } from '@/lib/settings/work-creation'
@@ -31,8 +30,9 @@ import { withRequestedEffort } from '@/lib/task-run-settings'
 import { selectTaskProvider, taskComputeSku, taskMachinePlanLimit } from '@/lib/cloud-computer/task-provider-admission'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { repositorySeed } from '@/lib/project-resources/environment-snapshot-contract'
-import { assertFrozenProjectExecution, assertProjectExecutionTarget, environmentRepositoryRows,
-  requireProjectResourceLease, withProjectExecution, withProjectResourceLease } from '@/lib/project-resources/store'
+import { assertFrozenProjectExecution, assertProjectExecutionTarget,
+  requireProjectResourceLease, withProjectExecution } from '@/lib/project-resources/store'
+import { defaultThreadRepository } from './default-repository'
 import type { StandaloneAdmission } from './standalone-input'
 
 const unavailable = () => new ActionFailureError('executionPlaceInvalid')
@@ -45,20 +45,7 @@ async function initialRepository(input: StandaloneAdmission) {
     if (!selected.success) throw new ActionFailureError('repoPathInvalid')
     return selected.data
   }
-  const { environmentId } = input
-  if (!environmentId) return null
-  return withProjectResourceLease(input.userId, input.workspaceId, async tx => {
-    const [row] = await tx.select({
-      configuration: workspaceEnvironments.configuration, repositories: workspaceEnvironments.repositories,
-    }).from(workspaceEnvironments).where(and(
-      eq(workspaceEnvironments.id, environmentId), eq(workspaceEnvironments.workspaceId, input.workspaceId),
-      isNull(workspaceEnvironments.archivedAt),
-      or(eq(workspaceEnvironments.scope, 'workspace'), eq(workspaceEnvironments.ownerId, input.userId)),
-    ))
-    if (!row) throw new ActionFailureError('projectEnvironmentUnavailable')
-    const repositories = environmentRepositoryRows(row)
-    return repositories.find(repo => repo.primary)?.key ?? repositories.find(repo => repo.clone === 'start')?.key ?? null
-  }, true)
+  return defaultThreadRepository(input)
 }
 
 async function initialModel(client: PoolClient, input: StandaloneAdmission, repositoryKey: string | null) {
