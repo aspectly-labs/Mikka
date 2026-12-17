@@ -263,14 +263,15 @@ export async function loadTaskWorkspaceArchive(reader: Pool | PoolClient, scope:
         object."headRunId" AS "runId", object."headEpoch" AS epoch, object."headOperationId" AS "operationId",
         true AS consistent, 0 AS priority
       FROM source JOIN task_workspace_archive_objects object ON object."scopeHash"=${hash}
-        AND object."headThreadId"=source.thread_id AND object."headIssueId"=${issueId} AND object."deletedAt" IS NULL
+        AND object."headThreadId"=source.thread_id AND object."headIssueId"=${issueId}
+        AND object."headRunId"=${sourceRunId} AND object."deletedAt" IS NULL
       UNION ALL
       SELECT archive."archiveId" AS id, archive.size, archive.sha256, archive."headSha",
         archive."sourceRunId" AS "runId", archive."sourceEpoch" AS epoch, archive."sourceOperationId" AS "operationId",
         COALESCE(archive.size=object.size AND archive.sha256=object.sha256 AND archive."headSha"=object."headSha",false) AS consistent, 1 AS priority
       FROM source JOIN task_workspace_archives archive ON archive."ownerId"=${ownerId} AND archive."workspaceId"=${workspaceId}
         AND archive."issueId"=${issueId} AND archive."repositoryKey"=${repositoryKey}
-        AND (source.thread_id IS NULL OR archive."sourceRunId"=${sourceRunId})
+        AND archive."sourceRunId"=${sourceRunId}
       LEFT JOIN task_workspace_archive_objects object ON object."scopeHash"=archive."scopeHash" AND object.id=archive."archiveId" AND object."deletedAt" IS NULL
     )
     SELECT id, size, sha256, "headSha", "runId", epoch, "operationId", consistent FROM heads ORDER BY priority LIMIT 1`)

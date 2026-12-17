@@ -159,8 +159,9 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       } catch (error) { await client.query('ROLLBACK'); throw error }
       finally { client.release() }
     }
+    let publishedRunId = early.runId
     const loadSmall = async () => {
-      const result = await loadTaskWorkspaceArchive(pool, scope, later.runId)
+      const result = await loadTaskWorkspaceArchive(pool, scope, publishedRunId)
       return result && { manifest: result.manifest, bytes: new Uint8Array(await new Response(result.stream).arrayBuffer()) }
     }
     const path = (archive: ReturnType<typeof snapshot>) => `/fixture/${taskWorkspaceArchiveKey(scope, archive.manifest.id)}`
@@ -176,7 +177,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.equal(await save(early, oldSnapshot), true)
       assert.equal(await save(early, snapshot('known old tree')), true)
       assert.equal(await save(early, { ...oldSnapshot, manifest: { ...oldSnapshot.manifest, id: randomUUID(), headSha: 'b'.repeat(40) } }), false)
-      const published = await loadTaskWorkspaceArchive(pool, scope, later.runId)
+      const published = await loadTaskWorkspaceArchive(pool, scope, early.runId)
       assert.deepEqual(published?.source, { runId: early.runId, epoch: early.epoch, operationId: early.operationId })
       await published?.stream.cancel()
       assert.equal(await save(early, snapshot('different payload')), false)
@@ -196,6 +197,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.equal(bucket.has(path(nextSnapshot)), true)
       assert.deepEqual(await loadSmall(), oldSnapshot)
       assert.equal(await save(later, nextSnapshot), true, 'conditional retry reuses the exact object')
+      publishedRunId = later.runId
       assert.deepEqual(await loadSmall(), nextSnapshot)
       assert.equal(await save(early, snapshot('stale run remains live')), false)
       await expire()
@@ -305,9 +307,17 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.equal(await loadTaskWorkspaceArchive(pool, { ...scope, workspaceId: randomUUID() }, sibling.runId), null)
 
       const aFirst = await machine('2026-01-02T00:00:00.000003Z', a)
-      const aNext = await machine('2026-01-02T00:00:00.000004Z', a)
+      const aNext = await machine('2026-01-02T00:00:00.000005Z', a)
       const aFirstBytes = snapshot('first durable A files'), aNextBytes = snapshot('replacement A files')
       assert.equal(await save(aFirst, aFirstBytes), true)
+      const rolling = await machine('2026-01-02T00:00:00.000004Z')
+      const rollingBytes = snapshot('later A capture from the Task-only writer')
+      assert.equal(await save(rolling, rollingBytes), true)
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [rolling.runId, a])
+      await expectArchive(rolling.runId, rollingBytes)
+      const uncaptured = await machine('2026-01-02T00:00:00.000004Z', a)
+      assert.equal(await loadTaskWorkspaceArchive(pool, scope, uncaptured.runId), null,
+        'another head even from A is never substituted for the selected source Run')
       assert.equal(await save(aNext, aNextBytes), true)
       assert.equal(await save(aFirst, snapshot('stale A cannot replace the newest A')), false)
       await expectArchive(aNext.runId, aNextBytes)
