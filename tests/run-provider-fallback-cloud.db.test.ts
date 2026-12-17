@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { emptyRunReport } from '@mikka/protocol/run'
 import type { OrderEntry } from '../lib/model-order-plan'
-import { dbUrl, seedBot, seedIssue, seedProjectTasks, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedIssue, seedProjectTasks, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
 
@@ -54,6 +54,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const order = await import('../lib/model-order')
   const { entryKey } = await import('../lib/model-order-plan')
   const resources = await import('../lib/project-resources/store')
+  const { createOwnedBot } = await import('../lib/bot-create')
   const users: string[] = [], workspaces: string[] = []
   const provisions = new Map<string, number>()
   const realProvision = botRuntimeProvisioner.provision
@@ -125,7 +126,12 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     const workspace = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
     workspaces.push(workspace.id)
     const actor = { userId, workspaceId: workspace.id }
-    const botId = await seedBot(pool, workspace.id, userId), issueId = await seedIssue(pool, userId, workspace.id)
+    const environmentConfiguration = { runtime: 'cloud' as const, variables: { FALLBACK_MODE: 'original' } }
+    const environment = withEnvironment
+      ? await resources.saveEnvironment(userId, { workspaceId: workspace.id, name: 'Cloud fallback environment', configuration: environmentConfiguration })
+      : undefined
+    const { id: botId } = await createOwnedBot({ ownerId: userId, workspaceId: workspace.id }, { name: 'Cloud fixture Bot', shape: 'cercle', environmentId: environment?.id })
+    const issueId = await seedIssue(pool, userId, workspace.id)
     const scope = { ownerId: userId, workspaceId: workspace.id, botId }
     await setE2BKey(userId, workspace.id, { apiKey: `e2b-fixture-${randomUUID()}` }, { verify: async () => ({ ok: true }) })
     const addKey = (provider: 'anthropic' | 'openai' | 'deepseek', model: string) => keys.addApiKey(pool, userId,
@@ -143,10 +149,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     const originalRuntime = await runtime(botId, 'claude_code')
     const remote = `https://github.com/mikka-ci/cloud-fallback-${randomUUID()}.git`
     const repository = await ensureDeviceRepository(userId, originalRuntime.deviceId, remote)
-    const environmentConfiguration = { runtime: 'cloud' as const, variables: { FALLBACK_MODE: 'original' } }
-    let environment: { id: string; revision: number } | undefined
-    if (withEnvironment) {
-      environment = await resources.saveEnvironment(userId, { workspaceId: workspace.id, name: 'Cloud fallback environment', configuration: environmentConfiguration })
+    if (environment) {
       const projectId = randomUUID()
       await pool.query(`INSERT INTO workspace_projects(id,"userId","workspaceId",name,summary,description,status,priority,lead,team,"startDate","targetDate","issueIds",revision)
         VALUES($1,$2,$3,'Cloud fallback resource','','','planned','none','','','','','[]',1)`, [projectId, userId, workspace.id])

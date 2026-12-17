@@ -20,6 +20,7 @@ import { isClaudeGoalControl, type GitHubThreadEvent } from '@mikka/protocol/sla
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 import { normalizeThreadDelivery } from '@/lib/thread-delivery'
+import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
 
 type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
 const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERROR_CODES as readonly string[]).includes(code)
@@ -457,7 +458,7 @@ async function queueNextSideRun(
           body: '',
           forkPrompt: promptText,
           readOnly: previous.readOnly,
-          withoutBot: run.botId === null,
+          withoutBot: targetBotId === null,
           threadRunId: run.id,
           origin: 'web',
           originRef: null,
@@ -654,6 +655,15 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
   const turnSettings = request && !systemEventId && !codexGoal && !claudeGoal && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
   const forkEnvironment = fork && run.agentDefinition?.projectExecution
     ? { pinnedEnvironmentId: run.agentDefinition.projectExecution.environment?.id ?? null } : {}
+  let targetBotId = run.botId
+  if (targetBotId && forkEnvironment.pinnedEnvironmentId !== undefined) {
+    if (!run.workspaceId) throw new ActionFailureError('runNotFound')
+    const bot = await readOwnedBotEnvironment(pool, { ownerId: userId, workspaceId: run.workspaceId }, targetBotId)
+    if (!bot) throw new ActionFailureError('botNotFound')
+    // A Fork keeps the authorized source placement. It starts as standalone
+    // rather than joining a Bot whose immutable Environment is different.
+    if (!bot.environmentId || bot.environmentId !== forkEnvironment.pinnedEnvironmentId) targetBotId = null
+  }
   if (previous.cloud) {
     if (previous.harness !== 'codex' && previous.harness !== 'claude_code') throw new ActionFailureError('threadCannotContinue')
     // The last run's repository belongs to its dedicated task machine. The
@@ -661,7 +671,7 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     // the next task machine and starts its lifecycle before reporting queued.
     const { dispatchComputerTask } = await import('@/workflows/coordinator/steps')
     return dispatchComputerTask(userId, { botId: previous.cloud.botId, issueId, harness: previous.harness,
-      ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), note, ...(request ? { sourceEventId: request.sourceEventId, factoryBotId: request.botId } : {}), withoutBot: run.botId === null,
+      ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), note, ...(request ? { sourceEventId: request.sourceEventId, factoryBotId: request.botId } : {}), withoutBot: targetBotId === null,
       // A person's continuation in an open thread is an app entry.
       origin: 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
@@ -674,7 +684,7 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     const { queueRun } = await import('@/lib/agent-runs')
     return queueRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
       fork: { parentRunId: forkParentRunId ?? run.id },
-      requestKey: `fork:${run.id}:${fork}`, ...readOnly }, run.botId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+      requestKey: `fork:${run.id}:${fork}`, ...readOnly }, targetBotId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
   }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
   return queueTaskRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...(control ? { followUpControl: control } : {}), ...runModel, ...turnSettings,

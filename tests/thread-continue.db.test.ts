@@ -1530,9 +1530,9 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       const input = { runId: source.runId, itemId: 'text:historical', mode: 'full' as const, text: 'Fork this existing thread.', requestId: randomUUID() }
       const fork = await forkThread(owner.id, owner.ws.id, input)
       const { rows: [record] } = await pool.query(
-        `SELECT t.id,t.environment_id,t.bot_id,t.workspace_id,t.owner_id,t.issue_id,r."agentDefinition"#>>'{projectExecution,environment,id}' AS "executionEnvironment"
+        `SELECT t.id,t.environment_id,t.bot_id,t.workspace_id,t.owner_id,t.issue_id,r."botId" AS "turnBotId",r."agentDefinition"#>>'{projectExecution,environment,id}' AS "executionEnvironment"
          FROM agent_runs r JOIN threads t ON t.id=r.thread_id WHERE r.id=$1`, [fork.runId])
-      assert.deepEqual(record, { id: fork.threadId, environment_id: environment, bot_id: null, workspace_id: owner.ws.id, owner_id: owner.id, issue_id: owner.issueId, executionEnvironment: environment })
+      assert.deepEqual(record, { id: fork.threadId, environment_id: environment, bot_id: null, turnBotId: null, workspace_id: owner.ws.id, owner_id: owner.id, issue_id: owner.issueId, executionEnvironment: environment })
       assert.deepEqual(await forkThread(owner.id, owner.ws.id, input), fork)
       if (environment) {
         await pool.query('UPDATE workspace_environments SET "archivedAt"=clock_timestamp() WHERE id=$1 AND "workspaceId"=$2', [environment, owner.ws.id])

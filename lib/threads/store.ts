@@ -40,16 +40,12 @@ export async function admitWorkThread(db: ThreadDb, input: {
   issueId: string | null
   botId: string | null
   environmentId: string | null
-  preserveForkEnvironment?: boolean
   source?: { threadId: string | null }
 }): Promise<string | null> {
   if (input.source) return input.source.threadId
   const bot = input.botId ? await readBotBindingTarget(db, input.botId) : null
-  const environmentId = input.preserveForkEnvironment ? input.environmentId : input.environmentId ?? bot?.environmentId ?? null
-  // An authorized fork can keep its execution placement without joining a
-  // Bot's conversation history when their immutable Environments differ.
-  const standalone = input.preserveForkEnvironment && bot?.workspaceId === input.workspaceId && bot.environmentId !== environmentId
-  const thread = await insertThread(db, { ...input, environmentId, botId: standalone ? null : input.botId }, standalone ? null : bot)
+  const environmentId = input.environmentId ?? bot?.environmentId ?? null
+  const thread = await insertThread(db, { ...input, environmentId }, bot)
   return thread.id
 }
 
