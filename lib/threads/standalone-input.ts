@@ -15,6 +15,7 @@ export const startThreadInput = z.strictObject({
   machine: taskDestinationSchema.optional(),
   model: taskRunSettingsSchema.shape.model,
   repositoryKey: projectRepositoryKey.optional(),
+  outcome: z.enum(['answer', 'pull_request']).optional(),
 })
 
 export type StartThreadInput = z.infer<typeof startThreadInput>
@@ -28,6 +29,7 @@ export type StandaloneAdmission = {
   botId?: string | null
   userId: string
   workspaceId: string
+  botId?: string | null
   threadId: string
   message: string
   environmentId: string | null

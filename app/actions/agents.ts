@@ -445,6 +445,7 @@ export interface IssueThreadDetail {
   runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
   planAvailable?: boolean
   codexPlanEnabled?: boolean
+  factoryWork?: import('@/lib/factory/thread-work').ThreadFactoryWorkView
 }
 
 /**
@@ -747,7 +748,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
   const goalWorkspaceId = row.userId === user.id ? row.workspaceId : null
-  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands] = await Promise.all([
+  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryWork] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
     // Over the whole chain and the whole brief, so a cursor read reports what a full one does.
@@ -768,6 +769,9 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     }) : undefined,
     row.userId === user.id && history
       ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
+    row.issueId === null && goalWorkspaceId
+      ? import('@/lib/factory/thread-work').then(({ readThreadFactoryWork }) => readThreadFactoryWork(pool, { userId: user.id, workspaceId: goalWorkspaceId, runId: thread.latestRunId }))
+      : null,
   ])
   return {
     readReceipts,
@@ -786,6 +790,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     ...(goalDetails?.goal ? { goal: goalDetails.goal } : {}),
     ...(goalDetails?.goalActions ? { goalActions: goalDetails.goalActions } : {}),
     ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
+    ...(factoryWork ? { factoryWork } : {}),
     planAvailable,
     ...(row.userId === user.id && (planSelectable || chain?.codexPlanEnabled)
       ? { codexPlanEnabled: Boolean(chain?.codexPlanEnabled) } : {}),

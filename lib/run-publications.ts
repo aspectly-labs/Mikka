@@ -10,6 +10,8 @@ import { standaloneRunBound, standaloneRunBinding } from './tenant-data/thread-b
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
+import { factoryThreadPullAllowed, settleFactoryThreadWork } from './factory/thread-work'
+import { writeTransaction } from './operations/write-transaction'
 import { issueListChanged, runListChanged } from './live/lists'
 import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm'
 import { runStateForStop } from '@mikka/protocol/daemon'
@@ -284,7 +286,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
       if (quota === null) completion = { ...completion, stopReason: 'error' }
       const paused = Boolean(quota && (!quota.key || quota.cloud || quota.resourceRefusal))
       const resetsAt = completion.report?.resetsAt ?? null
-      const prepared = await prepareRunCompletionEffects(client, run, completion, factoryBound)
+      const prepared = await prepareRunCompletionEffects(client, run, completion, factoryBound && run.issueId !== null)
       // runReport strips unknown worker fields. The recovery receipt belongs
       // exclusively to the host, even if an internal caller bypassed parsing.
       const report = prepared ? { ...prepared } : undefined
@@ -338,7 +340,7 @@ async function completionTransaction(userId: string, runId: string, completion: 
       await runListChanged(tx, runId)
       await runChanged(tx, runId)
       await tx.update(runTokens).set({ revokedAt: new Date() }).where(and(eq(runTokens.runId, runId), isNull(runTokens.revokedAt)))
-      await settleRunCompletionEffects(client, run, completion.stopReason, factoryBound, completion.report)
+      await settleRunCompletionEffects(client, run, completion.stopReason, factoryBound && run.issueId !== null, completion.report)
       if (owned.deviceKind === 'local') wakeDevice = run.deviceId
       if (quota) {
         const settled = await (await import('./run-quota')).settleQuotaExhausted(tx, run, quota, resetsAt, client)
@@ -347,16 +349,18 @@ async function completionTransaction(userId: string, runId: string, completion: 
       }
     }
     if (firstCompletion && !publication && run.issueId === null && reportOf(run)?.existingThreadPull && run.status === 'succeeded' && run.stopReason === 'submitted') {
-      const target = await existingThreadPullTarget(tx, run)
+      const target = run.threadId && await factoryThreadPullAllowed(client, userId, run.threadId, run.id) && await existingThreadPullTarget(tx, run)
       if (target) {
         ;[publication] = await tx.insert(runPublications).values({ runId, userId, issueId: null, threadId: target.threadId,
           remoteKey: target.key, remoteUrl: target.remote, branch: target.branch, baseBranch: run.baseBranch, status: 'pending' }).returning()
       } else {
         // The run may have completed its local work, but this PR cannot be attached.
         await finishResult(tx, run, { errorCode: 'publication_mismatch' })
+        if (factoryBound) await settleFactoryThreadWork(client, userId, runId)
         return { userId, issueId: null, publicationPending: false, review: null }
       }
     }
+    if (factoryBound && run.issueId === null && !publication) await settleFactoryThreadWork(client, userId, runId)
     const providerRunId = run.stopReason === 'provider_failure' ? run.id : undefined
     // A lease-expired/explicitly stopped run cannot be resurrected by a late completion.
     if (!publication) {
@@ -414,26 +418,32 @@ function liveThreadPullLease(claim: Publication) {
 
 /** Retain an already-existing native PR. Provider I/O runs outside both
  * transactions; losing tenant or checkout ownership discards the response. */
-async function withThreadPullClaim<T>(claim: Publication, work: (tx: Transaction, run: Run, target: NonNullable<Awaited<ReturnType<typeof existingThreadPullTarget>>>, hint: NonNullable<RunReport['existingThreadPull']>) => Promise<T>) {
+async function withThreadPullClaim<T>(claim: Publication, work: (tx: Transaction, run: Run, target: NonNullable<Awaited<ReturnType<typeof existingThreadPullTarget>>>, hint: NonNullable<RunReport['existingThreadPull']>, client: PoolClient) => Promise<T>) {
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).limit(1)
-  return withPublicationWorkspace(claim.userId, stored?.workspaceId ?? null, () => db.transaction(async tx => {
-    const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).for('update')
-    const [held] = await tx.select({ id: runPublications.runId }).from(runPublications).where(liveThreadPullLease(claim)).for('update')
-    if (!run || !held || run.workspaceId !== stored?.workspaceId) throw new PublicationError('issue_unavailable')
-    const target = await existingThreadPullTarget(tx, run)
-    const hint = reportOf(run)?.existingThreadPull
-    if (!target || !hint || target.threadId !== claim.threadId || target.key !== claim.remoteKey || target.branch !== claim.branch) throw new PublicationError('publication_mismatch')
-    return work(tx, run, target, hint)
-  }))
+  return withPublicationWorkspace(claim.userId, stored?.workspaceId ?? null, async () => {
+    const client = await pool.connect()
+    try { return await withDatabaseClient(client, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+      await lockFactoryCompletionTasks(client, claim.userId, claim.runId)
+      const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).for('update')
+      const [held] = await tx.select({ id: runPublications.runId }).from(runPublications).where(liveThreadPullLease(claim)).for('update')
+      if (!run || !held || run.workspaceId !== stored?.workspaceId) throw new PublicationError('issue_unavailable')
+      const target = await existingThreadPullTarget(tx, run)
+      const hint = reportOf(run)?.existingThreadPull
+      if (!target || !hint || target.threadId !== claim.threadId || target.key !== claim.remoteKey || target.branch !== claim.branch ||
+        !await factoryThreadPullAllowed(client, claim.userId, target.threadId, claim.runId)) throw new PublicationError('publication_mismatch')
+      return work(tx, run, target, hint, client)
+    }))) } finally { client.release() }
+  })
 }
 
 async function settleThreadPull(claim: Publication, result: { pullRequest?: PublishedPullRequest; errorCode?: PublicationErrorCode }) {
   try {
-    return await withThreadPullClaim(claim, async (tx, run) => {
+    return await withThreadPullClaim(claim, async (tx, run, _target, _hint, client) => {
       await tx.update(runPublications).set({ status: result.pullRequest ? 'published' : 'blocked', pullRequest: result.pullRequest ?? null,
         errorCode: result.errorCode ?? null, leaseToken: null, leaseExpiresAt: null, updatedAt: new Date() }).where(eq(runPublications.runId, claim.runId))
       await finishResult(tx, run, { ...result, branch: claim.branch })
+      await settleFactoryThreadWork(client, claim.userId, claim.runId)
       await runChanged(tx, run.id)
       wakeWorkflowAfterCommit(tx, wakeTokens.runPublication(claim.runId))
       return true
@@ -441,9 +451,14 @@ async function settleThreadPull(claim: Publication, result: { pullRequest?: Publ
   } catch (e) {
     if (!(e instanceof PublicationError)) throw e
     // A revoked binding can only settle its own lease as blocked, without writing a receipt.
-    const ended = await db.update(runPublications).set({ status: 'blocked', errorCode: e.code, leaseToken: null, leaseExpiresAt: null, updatedAt: new Date() })
-      .where(liveThreadPullLease(claim)).returning({ id: runPublications.runId })
-    return ended.length !== 0
+    return writeTransaction(pool, async client => {
+      await lockFactoryCompletionTasks(client, claim.userId, claim.runId)
+      const ended = await client.query(`UPDATE run_publications SET status='blocked',"errorCode"=$3,"leaseToken"=NULL,"leaseExpiresAt"=NULL,"updatedAt"=now()
+        WHERE "runId"=$1 AND "leaseToken"=$2 AND status='processing' AND "leaseExpiresAt">clock_timestamp() RETURNING "runId"`,
+      [claim.runId, claim.leaseToken, e.code])
+      if (ended.rowCount) await settleFactoryThreadWork(client, claim.userId, claim.runId)
+      return ended.rowCount === 1
+    })
   }
 }
 
@@ -600,10 +615,11 @@ export async function withPublicationFactorJob<T>(runId: string, work: () => Pro
 export async function publishRunResult(runId: string, openPullRequest: OwnerPullRequestOpener = openOwnerPullRequest): Promise<{ done: boolean; retryAt?: number }> {
   const claim = await claimPublication(runId)
   if (!claim) {
-    const [row] = await db.select({ status: runPublications.status, userId: runPublications.userId, availableAt: runPublications.leaseExpiresAt }).from(runPublications).where(eq(runPublications.runId, runId))
+    const [row] = await db.select({ status: runPublications.status, userId: runPublications.userId, threadId: runPublications.threadId, availableAt: runPublications.leaseExpiresAt }).from(runPublications).where(eq(runPublications.runId, runId))
     const availableAt = row?.status === 'pending' ? row.availableAt?.getTime() : undefined
     if (availableAt && availableAt > Date.now()) return { done: false, retryAt: availableAt }
     if (row?.status === 'published') {
+      if (row.threadId) return { done: true }
       await resumePublicationEvidenceHandoff(row.userId, runId)
       if (await automaticPublicationPending(runId)) return { done: false }
     }

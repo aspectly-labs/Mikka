@@ -11,10 +11,10 @@ export async function factoryClaimTask(tx: PoolClient, runId: string) {
     SELECT id,"retryOf",0 AS depth,ARRAY[id] AS seen FROM agent_runs WHERE id=$1
     UNION ALL SELECT r.id,r."retryOf",l.depth+1,l.seen||r.id FROM agent_runs r
       JOIN lineage l ON r.id=l."retryOf" WHERE l.depth<32 AND NOT r.id=ANY(l.seen)
-    ) SELECT DISTINCT t.id,t."userId",t."botId" FROM lineage l
+    ) SELECT DISTINCT t.id,t."userId",t."botId",t.thread_id AS "threadId" FROM lineage l
       JOIN factory_attempts a ON a."runId"=l.id JOIN factory_tasks t ON t.id=a."taskId"`,[runId]);
   if(rows.length>1) throw new FactoryError('factoryRunMismatch');
-  return rows[0] as {id:string;userId:string;botId:string|null}|undefined;
+  return rows[0] as {id:string;userId:string;botId:string|null;threadId:string|null}|undefined;
 }
 export function createFactoryClaim(store: ReturnType<typeof createFactoryStore>, questions: Pick<ReturnType<typeof createFactoryQuestions>,'claimContinuation'>,
   validateCheck?: (tx: PoolClient, task: FactoryTask, runId: string)=>Promise<Record<string,unknown>>) {
