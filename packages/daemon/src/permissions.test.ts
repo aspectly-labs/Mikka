@@ -214,7 +214,14 @@ describe("applying a run's policy (ADR 0028, ADR 2026-11-27-1615)", () => {
     expect(check).toContain("you have no shell")
   })
   it('does not require a task hand-in to finish a standalone conversation', () => {
-    const prompt = runInstructions('/wt', policy({}), undefined, 'implement', undefined, true)
+    const prompt = runInstructions('/wt', policy({}), undefined, 'implement', undefined, '00000000-0000-4000-8000-000000000001')
+    const threadId='00000000-0000-4000-8000-000000000001'
+    const github={ endpoint:'https://mikka.test/api/runs/github-token', repository:'o/r' }
+    const writable = runInstructions('/wt', policy({}), github, 'implement', undefined, threadId)
+    expect(writable).toContain('Only if the person requests a pull request')
+    expect(writable).toContain('<!-- mikka-thread:' + threadId + ' -->')
+    expect(runInstructions('/wt', {...policy({}),readOnly:true}, github, 'implement', undefined, threadId)).not.toContain('existingThreadPull')
+    expect(prompt).not.toContain('existingThreadPull')
     expect(prompt).toContain('Finish a conversation turn with a normal reply')
     expect(prompt).toContain('Only publish changes if the person requests it')
     expect(prompt).not.toContain('only way to finish successfully')

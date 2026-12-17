@@ -243,6 +243,7 @@ const TOOLS = [
           ...stringArray,
           description: "Questions a human should look at.",
         },
+        existingThreadPull: { type: 'object', description: 'Standalone Thread only: the PR already opened at the person’s request. This does not create a pull request.', additionalProperties: false, properties: { number: { type: 'integer', minimum: 1, maximum: 2147483647 }, head: { type: 'string', pattern: '^[0-9a-f]{40}$' } }, required: ['number', 'head'] },
         awaitingCi: { type: 'string', format: 'uuid', description: 'Active subscription receipt from watch_pr when this Run finished its local work and is waiting for CI.' },
         spec: SPEC_SCHEMA,
         split: SPLIT_SCHEMA,
@@ -848,6 +849,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       ...(typeof args.blockedOn === "string"
         ? { blockedOn: args.blockedOn }
         : {}),
+      ...(kind === 'submit' && args.existingThreadPull ? { existingThreadPull: args.existingThreadPull } : {}),
       ...(kind === 'submit' && typeof args.awaitingCi === 'string' ? { awaitingCi: args.awaitingCi } : {}),
       ...(plan ? { plan } : {}),
       // Kept as sent; the daemon validates and trims each entry.

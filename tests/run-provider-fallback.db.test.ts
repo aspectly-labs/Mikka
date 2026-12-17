@@ -12,7 +12,7 @@ import { runAssignmentSchema, STANDALONE_THREAD_HEADER, MODEL_CREDENTIAL_HEADER,
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import type { ProviderFailure } from '@mikka/protocol/provider-failure'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { emptyRunReport } from '@mikka/protocol/run'
+import { emptyRunReport, threadPullIdentity } from '@mikka/protocol/run'
 import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { ALLOWED_MODEL, codexWithModel, seedAllowedModel } from './support/allowed-model'
@@ -185,6 +185,70 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     await preferences(p, entries)
     return { p, first, second, entries }
   }
+
+  await t.test('a requested PR from a repo-backed standalone Thread is read back once; chat is never a publication', async () => {
+    const { p, entries } = await twoModels('thread-pull')
+    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { sendThreadMessage } = await import('../lib/thread-continue')
+    const { publishRunResult } = await import('../lib/run-publications')
+    const key = normalizeRepository(p.remote).key
+    const { threadId } = await startStandaloneThread({ id: p.id }, p.workspaceId, {
+      expectedOwnerId:p.id, expectedWorkspaceId:p.workspaceId, requestId:randomUUID(), message:'Explain this codebase.',
+      machine:{ kind:'device', deviceId:p.deviceId, agentId:p.agents.codex }, model:{id:entries.find(e => e.harness === 'codex')!.model}, repositoryKey:key })
+    const { rows: [root] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2', [threadId, p.id])
+    async function start(id: string) {
+      const a = await claim(p, id, { standalone:true }); assert.equal(a.issueId, null); assert.equal(a.threadId, threadId)
+      assert.ok(a.remoteUrl); assert.equal(normalizeRepository(a.remoteUrl!).key, key)
+      const started = await (await import('../app/v1/runs/[runId]/route')).PATCH(new Request('https://mikka.test/v1/runs/'+id, {
+        method:'PATCH', headers:{ 'x-mikka-device-session':'1', 'x-mikka-client-version':MIN_DAEMON_VERSION, authorization:'Bearer '+p.token, 'content-type':'application/json' },
+        body:JSON.stringify({state:'running', sessionId:randomUUID()}) }), {params:Promise.resolve({runId:id})})
+      assert.equal(started.ok,true)
+    }
+    const report = { ...emptyRunReport('Done'), safePoint:{session:'exited' as const,checkpoint:'unavailable' as const,observedAt:new Date().toISOString()} }
+    await start(root.id)
+    assert.equal((await persistRunCompletion(p.id,root.id,{stopReason:'turn_ended',report},p.deviceId))?.publicationPending,false)
+    assert.equal((await pool.query('SELECT 1 FROM run_publications WHERE "runId"=$1',[root.id])).rowCount,0)
+    const {runId} = await sendThreadMessage(p.id,root.id,'Implement the change and open a pull request.','user',randomUUID())
+    await start(runId)
+    const head='a'.repeat(40), url='https://github.com/'+key.slice('v2/github.com/'.length)+'/pull/77', branch=threadPullIdentity(threadId).branch
+    const submitted = {stopReason:'submitted' as const,report:{...report, existingThreadPull:{number:77,head}}}
+    assert.equal((await persistRunCompletion(p.id,runId,submitted,p.deviceId))?.publicationPending,true)
+    await persistRunCompletion(p.id,runId,{...submitted,report:{...report,existingThreadPull:{number:99,head}}},p.deviceId)
+    let calls=0
+    const open: Parameters<typeof publishRunResult>[1] = async input => {
+      calls++
+      assert.deepEqual(input.threadPull,{threadId,number:77}); assert.equal(input.issueId,null)
+      assert.equal(input.userId,p.id); assert.equal(input.commit,head); assert.equal(input.remoteKey,key); assert.equal(input.branch,branch)
+      assert.equal(input.existingOnly,true); assert.equal(input.allowCreate,false); assert.ok(!input.autoMerge)
+      if (calls===1) throw new (await import('../lib/github/run-pull-request')).PublicationError('github_unavailable',true)
+      return {url,state:'open',branch,headSha:head}
+    }
+    assert.deepEqual(await publishRunResult(runId,open),{done:false})
+    assert.deepEqual(await publishRunResult(runId,open),{done:true})
+    assert.deepEqual(await publishRunResult(runId,open),{done:true}); assert.equal(calls,2)
+    const { rows: [pub] } = await pool.query('SELECT * FROM run_publications WHERE "runId"=$1',[runId])
+    assert.equal(pub.issueId,null); assert.equal(pub.thread_id,threadId); assert.equal(pub.pullRequest.url,url); assert.equal(pub.status,'published')
+    assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[p.workspaceId])).rowCount,0)
+    assert.equal((await (await import('../lib/thread-pulls')).listThreadPulls(pool,p.id,[runId]))[0]?.url,url)
+    // Follow-ups reuse the durable Thread. A missing PR or lost checkout is never a delivery.
+    let previous=runId
+    for (const missing of ['pull','access'] as const) {
+      const next=await sendThreadMessage(p.id,previous,'Follow up the pull request.','user',randomUUID())
+      previous=next.runId
+      await start(previous)
+      assert.equal((await persistRunCompletion(p.id,previous,submitted,p.deviceId))?.publicationPending,true)
+      if (missing==='access') await pool.query('UPDATE devices SET enabled=false WHERE id=$1',[p.deviceId])
+      let reads=0
+      assert.deepEqual(await publishRunResult(previous,async () => {
+        reads++
+        throw new (await import('../lib/github/run-pull-request')).PublicationError('pull_request_missing')
+      }),{done:true})
+      assert.equal(reads,missing==='access'?0:1)
+      const {rows:[failed]}=await pool.query('SELECT status,"pullRequest" FROM run_publications WHERE "runId"=$1',[previous])
+      assert.equal(failed.status,'blocked'); assert.equal(failed.pullRequest,null)
+    }
+
+  })
 
   for (const harness of ['codex', 'claude_code'] as const) {
     await t.test(`standalone ${harness} claims, submits and resumes an isolated workspace without a publication`, async () => {

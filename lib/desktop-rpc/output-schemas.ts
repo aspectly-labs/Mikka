@@ -234,7 +234,7 @@ const referenceOutput = object({
 })
 const pullIdentity = object({ repo: z.string().min(1), number: count.positive() })
 const pullOutput = pullIdentity.extend({
-  runId: uuid, issueId: uuid, url: z.string().min(1), title: z.string().nullable(),
+  runId: uuid, issueId: uuid.nullable(), url: z.string().min(1), title: z.string().nullable(),
   state: z.enum(['open', 'draft', 'merged', 'closed']), headSha: z.string().nullable(),
   autoMerge: z.boolean(), mergeIntentState: z.enum(['armed', 'cancelled', 'merged', 'failed']).nullable(),
 })

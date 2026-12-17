@@ -464,6 +464,7 @@ function profileSkillReport(runId: string, assignment: RunAssignment, adapterSta
 function pickAgentReport(agent: AgentReport | undefined): AgentReport {
   if (!agent) return {}
   const picked: AgentReport = {}
+  if (agent.existingThreadPull) picked.existingThreadPull = agent.existingThreadPull
   if (agent.awaitingCi) picked.awaitingCi = agent.awaitingCi
   if (agent.repositorySelection) picked.repositorySelection = agent.repositorySelection
   if (agent.verificationCommand && typeof agent.verificationCommand.command === 'string' && agent.verificationCommand.command.trim() && typeof agent.verificationCommand.basis === 'string' && agent.verificationCommand.basis.trim())

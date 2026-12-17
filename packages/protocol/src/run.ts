@@ -260,7 +260,10 @@ export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, z.
  */
 export const runVisualEvidence = z.array(z.object({ captureId: z.uuid(), publicSafe: z.literal(true) }).strict()).max(40)
 
+// A lookup hint, not a published receipt. GitHub supplies the actual bound PR.
+export const existingThreadPull = z.strictObject({ number: z.number().int().positive().max(2147483647), head: z.string().regex(/^[0-9a-f]{40}$/) })
 export const runReport = z.object({
+  existingThreadPull: existingThreadPull.optional(),
   /** Receipt of the live PR subscription for work handed in while awaiting CI. */
   awaitingCi: z.uuid().optional(),
   repositorySelection: runRepositorySelection.optional(),
@@ -423,4 +426,11 @@ export interface RunCompleteResponse {
   }
   /** True when this exact completion had already been recorded. */
   replayed: boolean
+}
+
+// Provider-visible ownership marker for a PR the person explicitly requested.
+// Shared by the native CLI prompt and the server's read-back; not an ACL.
+export function threadPullIdentity(threadId: string) {
+  const id = z.uuid().parse(threadId).toLowerCase()
+  return { branch: `mikka/thread/${id}`, marker: `<!-- mikka-thread:${id} -->` }
 }

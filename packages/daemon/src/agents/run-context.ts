@@ -1,5 +1,6 @@
 import { policySnapshotHash } from '@mikka/protocol/node-policy-snapshot'
 import { PERSONAL_MESSAGE_INSTRUCTIONS } from '@mikka/protocol/personal-agent-message'
+import { existingThreadPull, threadPullIdentity } from '@mikka/protocol/run'
 import { prepareGitHubEnvironment, type RunGitHub } from './github-runtime'
 import { runAppsHost, type RunApps, type RunMcp } from './run-apps'
 // What every real harness adapter needs about one run: its declared policy
@@ -129,7 +130,7 @@ export interface RunContextOptions {
   harness: Exclude<Harness, "mock">
   /** What the run is for; `plan` runs are told to write a spec (ADR ORV-205). */
   kind?: RunKind
-  standaloneThread?: boolean
+  standaloneThread?: string
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   verifyCommand?: string
   worktree: string
@@ -174,6 +175,7 @@ interface HandoffFile {
   openQuestions?: string[]
   question?: RunQuestion
   blockedOn?: string
+  existingThreadPull?: unknown
   awaitingCi?: unknown
   /** A planning hand-in; see `planFromHandoff`. */
   plan?: unknown
@@ -618,6 +620,7 @@ export class RunContext {
     // dropped rather than passed up as if the daemon had asked for it.
     const plan =
       this.options.kind === "plan" ? planFromHandoff(file.plan, log) : null
+    const threadPull = file.kind === 'submit' && this.options.standaloneThread ? existingThreadPull.safeParse(file.existingThreadPull) : null
     const visualEvidence = runVisualEvidence.safeParse(file.visualEvidence)
     const question = runQuestion.safeParse(file.question)
     const repositorySelection = !this.options.factoryCheck && ['implement', 'fix'].includes(this.options.kind ?? '')
@@ -629,6 +632,7 @@ export class RunContext {
       openQuestions: file.openQuestions ?? [],
       nextStep: file.nextStep ?? null,
       ...(file.blockedOn ? { blockedOn: file.blockedOn } : {}),
+      ...(threadPull?.success ? { existingThreadPull: threadPull.data } : {}),
       ...(typeof file.awaitingCi === 'string' && /^[a-f0-9-]{36}$/i.test(file.awaitingCi) ? { awaitingCi: file.awaitingCi } : {}),
       ...(plan ? { plan } : {}),
       ...(typeof file.previewDatabaseBranch === "string" ? { previewDatabaseBranch: file.previewDatabaseBranch } : {}),
@@ -734,8 +738,9 @@ function delivers(github: RunGitHub | undefined, policy: RunPolicy | undefined, 
 }
 
 /** Appended to the harness's system prompt (or the first message). */
-export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal', standaloneThread = false): string {
+export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal', standaloneThread?: string): string {
   const goal = lifecycle === 'goal'
+  const threadPull = standaloneThread && github && kind !== 'plan' && !policy?.readOnly ? threadPullIdentity(standaloneThread) : null
   return [
     "You are running as an Mikka agent, unattended, in a git worktree:",
     `${worktree}`,
@@ -745,6 +750,7 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
       "- Git and gh have the person's own GitHub credential, as if they ran `gh auth login`: clone, fetch, commit, push, open pull requests and comment on any repository they authorized, as the task needs. Never print, copy or store the credential.",
     ] : []),
     ...(standaloneThread ? [
+      ...(threadPull ? [`- Only if the person requests a pull request, use branch ${threadPull.branch} in ${github!.repository}. End its description with ${threadPull.marker}. After creating or updating it, pass its number and exact pushed head SHA as existingThreadPull to submit. Do not merge it.`] : []),
       "- Work in the current thread's directory. Keep changes here for follow-up messages. Only publish changes if the person requests it.",
     ] : delivers(github, policy, kind) ? [
       `- You own delivery to https://github.com/${github.repository}. Keep the current local branch. Commit your tested work and push HEAD to ${github.branch} using the HTTPS repository URL. Never force-push.`,
