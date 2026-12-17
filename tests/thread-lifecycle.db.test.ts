@@ -216,16 +216,19 @@ test('moving or unlinking a durable Thread updates every bound execution without
   const threadId = randomUUID(), otherThread = randomUUID()
   const second = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
   const other = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
-  kept.push(second, other)
+  const historical = randomUUID(), late = randomUUID()
+  kept.push(second, other, historical, late)
   try {
     await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES($1,$3,$4,$5),($2,$3,$4,$5)',
       [threadId, otherThread, workspace.id, owner.id, issueId])
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=ANY($2::uuid[])', [threadId, [rootId, second]])
-    await pool.query('UPDATE agent_runs SET thread_id=$1,"continuesRunId"=$3 WHERE id=$2', [otherThread, other, rootId])
+    await pool.query('UPDATE agent_runs SET thread_id=$1,"continuesRunId"=$3 WHERE id=$2', [otherThread, other, second])
+    await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf")
+      SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',id FROM agent_runs WHERE id=$2`, [historical, rootId])
 
     async function equalBinding(expected: string | null) {
-      assert.deepEqual((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=ANY($1::uuid[])', [[rootId, second]])).rows,
-        [{ issueId: expected }, { issueId: expected }])
+      assert.deepEqual((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=ANY($1::uuid[])', [[rootId, second, historical]])).rows,
+        Array.from({ length: 3 }, () => ({ issueId: expected })))
       assert.equal((await pool.query('SELECT issue_id FROM threads WHERE id=$1', [threadId])).rows[0].issue_id, expected)
       assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=ANY($1::uuid[])`, [[rootId, second]])).rows,
         Array.from({ length: 2 }, () => ({ parentKind: expected ? 'task' : null, parentId: expected })))
@@ -242,9 +245,34 @@ test('moving or unlinking a durable Thread updates every bound execution without
     const unlinked = await patchThread(owner, second, { taskId: null })
     assert.ok(unlinked && unlinked !== 'forbidden')
     await equalBinding(null)
-    const restored = await patchThread(owner, threadId, { taskId: issueId })
+    const restored = await patchThread(owner, historical, { taskId: issueId })
     assert.ok(restored && restored !== 'forbidden')
     await equalBinding(issueId)
+
+    // A dispatch already holding the old Task's admission lock commits
+    // another FK member while the move is waiting.
+    const writer = await pool.connect()
+    try {
+      await writer.query('BEGIN')
+      await writer.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', owner.id, issueId])])
+      await writer.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",status,thread_id)
+        SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',thread_id FROM agent_runs WHERE id=$2`, [late, rootId])
+      const move = patchThread(owner, threadId, { taskId: next })
+      let waiting = false
+      try {
+        for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+          waiting = (await writer.query(`SELECT EXISTS (
+            SELECT 1 FROM pg_locks pending
+            WHERE NOT pending.granted AND pg_backend_pid()=ANY(pg_blocking_pids(pending.pid))
+          ) AS waiting`)).rows[0].waiting === true
+          if (!waiting) await new Promise(resolve => setTimeout(resolve, 20))
+        }
+      } finally { await writer.query('COMMIT') }
+      const moved = await move
+      assert.ok(waiting && moved && moved !== 'forbidden')
+      await equalBinding(next)
+      assert.equal((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [late])).rows[0].issueId, next)
+    } finally { writer.release() }
   } finally {
     await pool.query('DELETE FROM threads WHERE id=ANY($1::uuid[])', [[threadId, otherThread]])
   }

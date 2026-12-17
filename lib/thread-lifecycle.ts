@@ -386,14 +386,16 @@ const LOCKED_FACTORY_PREDICATE = `(a.stage IN ('review','verify','monitor') OR (
 export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
   if (!isRunId(runId)) return null
   const workspaceId = input.taskId === undefined ? null : user[tokenWorkspace] ?? await effectiveRequestWorkspace(user)
-  const anchor = input.taskId !== undefined && workspaceId
+  let anchor = input.taskId !== undefined && workspaceId
     ? await threadTaskAnchor(pool, { ownerId: user.id, workspaceId }, runId)
     : null
   const source = await ownedRun(user, anchor?.id ?? runId)
   if (!source || (input.taskId !== undefined && source.thread_id && !anchor)) return null
   const chain = anchor ? null : await readRunChain(pool, user.id, source.id)
-  if (!anchor && !chain) return null
-  const root = anchor?.id ?? chain!.rootRunId
+  if (!anchor && input.taskId !== undefined && workspaceId && chain?.threadId)
+    anchor = await threadTaskAnchor(pool, { ownerId: user.id, workspaceId }, chain.threadId)
+  const root = anchor?.id ?? chain?.rootRunId
+  if (!root) return null
   const chainIds = chain?.attempts.map(attempt => attempt.runId) ?? [root]
   const { rows: [rootRow] } = await pool.query<{ id: string; issueId: string | null; workspaceId: string | null; threadRelation: string | null; kind: string; lockedFactoryRun: boolean }>(
     `SELECT r.id,r."issueId",r."workspaceId",r."threadRelation",r.kind,EXISTS (
@@ -441,7 +443,6 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
              SELECT 1 FROM ${agentRuns} r WHERE r.thread_id=t.id
                AND (r."userId"<>$3 OR r."workspaceId" IS DISTINCT FROM $4::uuid OR r."issueId" IS DISTINCT FROM $6::uuid)
            )
-         FOR UPDATE
        ), chain AS (
          SELECT id FROM ${agentRuns}
          WHERE "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
@@ -455,7 +456,8 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
            AND r."issueId" IS NOT DISTINCT FROM $6::uuid AND r."deletedAt" IS NULL
        ), eligible AS (
          SELECT id FROM chain
-         WHERE EXISTS (SELECT 1 FROM chain c JOIN ${agentRuns} root ON root.id=c.id WHERE c.id=$1 AND root."deletedAt" IS NULL)
+         WHERE EXISTS (SELECT 1 FROM chain c JOIN ${agentRuns} root ON root.id=c.id
+           WHERE c.id=$1 AND root."deletedAt" IS NULL AND root.thread_id IS NOT DISTINCT FROM $7::uuid)
            AND NOT EXISTS (
              SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
              WHERE a."runId" IN (SELECT id FROM chain) AND ${sql.raw(LOCKED_FACTORY_PREDICATE)}
@@ -476,9 +478,31 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
          RETURNING id
        )
        SELECT EXISTS (SELECT 1 FROM moved WHERE id=$1) AS moved`)
-    const { rows: [move] } = await pool.query<{ moved: boolean }>(moveQuery.sql,
-      [root, input.taskId, user.id, rootRow.workspaceId, input.taskId ? 'task' : null, previousIssueId, anchor?.threadId ?? null])
-    if (!move?.moved) return null
+    const move = async (executor: Pick<PoolClient, 'query'>) => (await executor.query<{ moved: boolean }>(moveQuery.sql,
+      [root, input.taskId, user.id, rootRow.workspaceId, input.taskId ? 'task' : null, previousIssueId, anchor?.threadId ?? null])).rows[0]?.moved
+    if (!anchor) {
+      if (!await move(pool)) return null
+    } else {
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        const taskIds = [...new Set([previousIssueId, input.taskId].filter(id => id !== null))].sort()
+        // Use the same task lock order as dispatch and deletion. Take the
+        // Thread's FK lock in a separate statement; the mutation must see
+        // executions committed by a writer that was holding these locks.
+        for (const kind of ['task-thread', 'dispatch-issue'])
+          for (const id of taskIds)
+            await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, user.id, id])])
+        await client.query('SELECT id FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3 FOR UPDATE',
+          [anchor.threadId, user.id, rootRow.workspaceId])
+        const moved = await move(client)
+        await client.query('COMMIT')
+        if (!moved) return null
+      } catch (error) {
+        try { await client.query('ROLLBACK') } catch (rollbackError) { throw new AggregateError([error, rollbackError]) }
+        throw error
+      } finally { client.release() }
+    }
   }
   if (input.tags !== undefined)
     await pool.query(`UPDATE agent_runs SET tags=$2::jsonb WHERE id=$1 AND "userId"=$3`, [root, JSON.stringify(input.tags), user.id])
