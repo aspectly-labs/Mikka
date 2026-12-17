@@ -272,7 +272,7 @@ test('moving or unlinking a durable Thread updates every bound execution without
       assert.ok(waiting && moved && moved !== 'forbidden')
       await equalBinding(next)
       assert.equal((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [late])).rows[0].issueId, next)
-    } finally { writer.release() }
+    } catch (error) { await writer.query('ROLLBACK'); throw error } finally { writer.release() }
   } finally {
     await pool.query('DELETE FROM threads WHERE id=ANY($1::uuid[])', [[threadId, otherThread]])
   }

@@ -19,7 +19,7 @@ import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { rebindExecutionDevice, ExecutionIdentityError } from '@/lib/execution-identity'
 import { schedules } from '@/lib/schedules/runtime'
-import { effectiveRequestWorkspace, type RequestWorkspaceUser } from '@/lib/request-workspace'
+import type { RequestWorkspaceUser } from '@/lib/request-workspace'
 import type { Pool, PoolClient } from 'pg'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from './computer/store'
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
@@ -385,7 +385,7 @@ const LOCKED_FACTORY_PREDICATE = `(a.stage IN ('review','verify','monitor') OR (
 /** PATCH: retarget the thread's task, tags, and/or folder (on the root the lists read). */
 export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
   if (!isRunId(runId)) return null
-  const workspaceId = input.taskId === undefined ? null : user[tokenWorkspace] ?? await effectiveRequestWorkspace(user)
+  const workspaceId = input.taskId === undefined ? null : user[tokenWorkspace] ?? await (await import('@/lib/request-workspace')).effectiveRequestWorkspace(user)
   let anchor = input.taskId !== undefined && workspaceId
     ? await threadTaskAnchor(pool, { ownerId: user.id, workspaceId }, runId)
     : null
