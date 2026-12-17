@@ -409,17 +409,7 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
     // Subagents, independent checks, and active Factory attempts belong to their dispatching run/stage and cannot be retargeted independently.
     if (rootRow.threadRelation === 'subagent' || !isThreadRun({ kind: rootRow.kind }) || rootRow.lockedFactoryRun) return null
     if (input.taskId !== null && !isRunId(input.taskId)) return null
-    // Both ends of a move must still be steerable, including an unlink.
-    for (const id of new Set([previousIssueId, input.taskId])) {
-      if (!id) continue
-      if (!rootRow.workspaceId) return 'forbidden'
-      const access = new PgDialect().sqlToQuery(sql`SELECT id FROM ${issues}
-        WHERE id=${id} AND "workspaceId"=${rootRow.workspaceId} AND "ownershipState"='bound'
-          AND coalesce(content #>> '{attrs,mikka,deletedAt}', content #>> '{attrs,orvilo,deletedAt}') IS NULL
-          AND mikka_resource_acl_allowed('account',${user.id},"workspaceId",'task',id,'canSteer')`)
-      const { rows: [issue] } = await pool.query(access.sql, access.params)
-      if (!issue) return 'forbidden'
-    }
+
   }
   if (input.tags !== undefined && (!Array.isArray(input.tags) || input.tags.length > 20 || input.tags.some(tag => typeof tag !== 'string' || tag.length > 60))) return null
   let normalizedFolder: string | null | undefined
@@ -478,12 +468,29 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
          RETURNING id
        )
        SELECT EXISTS (SELECT 1 FROM moved WHERE id=$1) AS moved`)
-    const move = async (executor: Pick<PoolClient, 'query'>) => (await executor.query<{ moved: boolean }>(moveQuery.sql,
-      [root, input.taskId, user.id, rootRow.workspaceId, input.taskId ? 'task' : null, previousIssueId, anchor?.threadId ?? null])).rows[0]?.moved
+    const taskId = input.taskId
+    const move = async (executor: Pick<PoolClient, 'query'>): Promise<true | null | 'forbidden'> => {
+      // Both ends of a move must still be steerable, including an unlink.
+      for (const id of new Set([previousIssueId, taskId])) {
+        if (!id) continue
+        if (!rootRow.workspaceId) return 'forbidden'
+        const access = new PgDialect().sqlToQuery(sql`SELECT id FROM ${issues}
+          WHERE id=${id} AND "workspaceId"=${rootRow.workspaceId} AND "ownershipState"='bound'
+            AND coalesce(content #>> '{attrs,mikka,deletedAt}', content #>> '{attrs,orvilo,deletedAt}') IS NULL
+            AND mikka_resource_acl_allowed('account',${user.id},"workspaceId",'task',id,'canSteer')`)
+        const { rows: [issue] } = await executor.query(access.sql, access.params)
+        if (!issue) return 'forbidden'
+      }
+      const { rows: [result] } = await executor.query<{ moved: boolean }>(moveQuery.sql,
+        [root, taskId, user.id, rootRow.workspaceId, taskId ? 'task' : null, previousIssueId, anchor?.threadId ?? null])
+      return result?.moved ? true : null
+    }
     if (!anchor) {
-      if (!await move(pool)) return null
+      const moved = await move(pool)
+      if (moved !== true) return moved
     } else {
       const client = await pool.connect()
+      let discard = false
       try {
         await client.query('BEGIN')
         const taskIds = [...new Set([previousIssueId, input.taskId].filter(id => id !== null))].sort()
@@ -497,11 +504,14 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
           [anchor.threadId, user.id, rootRow.workspaceId])
         const moved = await move(client)
         await client.query('COMMIT')
-        if (!moved) return null
+        if (moved !== true) return moved
       } catch (error) {
-        try { await client.query('ROLLBACK') } catch (rollbackError) { throw new AggregateError([error, rollbackError]) }
+        try { await client.query('ROLLBACK') } catch (rollbackError) {
+          discard = true
+          throw new AggregateError([error, rollbackError])
+        }
         throw error
-      } finally { client.release() }
+      } finally { client.release(discard) }
     }
   }
   if (input.tags !== undefined)
