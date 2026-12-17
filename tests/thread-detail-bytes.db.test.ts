@@ -135,7 +135,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         const tx=await pool.connect()
         try {
           await tx.query('BEGIN')
-          await tx.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES($1,$2,'user_message',$1::text,'{}')`,[source,owner])
+          await tx.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES($1,$2,'user_message',$3,'{}')`,[source,owner,source])
           await tx.query(`INSERT INTO factory_tasks(id,"userId","workspaceId",thread_id,"sourceEventId",route,stage,status,"attemptId",reason)
             VALUES($1,$2,$3,$4,$5,'{}','review','running',$6,'Fixture candidate review')`,[taskId,owner,workspaceId,threadId,source,attempt])
           await tx.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId")
