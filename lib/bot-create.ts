@@ -1,8 +1,9 @@
 import 'server-only'
 import { z } from 'zod'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
 import { db, pool, withDatabaseTransaction } from '@/lib/db'
-import { bots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
+import { bots, coordinatorBots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
 import { ACCEPTED_BOT_SHAPES, DEFAULT_BOT_COLOR, isStoredBotColor } from '@/lib/bot-shapes'
 import { defaultBotEnvironment } from '@/lib/bot-environment'
 import type { BotSettingsInput } from '@/lib/bot-settings'
@@ -34,7 +35,7 @@ export interface CreateBotInput extends BotSettingsInput {
  * repository, else the workspace default Environment, made now when there is
  * none. The Bot row, its access and its followers are one transaction.
  */
-export async function createOwnedBot(owner: { ownerId: string; workspaceId: string }, input: CreateBotInput) {
+export async function createOwnedBot(owner: { ownerId: string; workspaceId: string }, input: CreateBotInput, seed = false) {
   const { name, color, shape, model: requestedModel, repository: requestedRepository, visibility, subscribers, ...rest } = input
   const parsed = z.object({
     name: z.string().trim().min(1).max(60), color: z.string().refine(isStoredBotColor).default(DEFAULT_BOT_COLOR), shape: z.enum(ACCEPTED_BOT_SHAPES),
@@ -56,7 +57,17 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
     ?? await defaultBotEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
   const bot = { id: crypto.randomUUID(), ...look }
   // The Bot, its access and its followers commit together or not at all.
-  await withTaskWorkspace(owner.ownerId, owner.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+  return withTaskWorkspace(owner.ownerId, owner.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+    if (seed) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'coordinator-bot:' + owner.ownerId + ':' + owner.workspaceId},0))`)
+      const [existing] = await tx.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape }).from(bots)
+        .where(and(eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId), isNull(bots.archivedAt)))
+        .orderBy(bots.createdAt, bots.id).limit(1)
+      if (existing) return existing
+      const taken = await tx.select({ name: bots.name }).from(bots).where(and(eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId), sql`lower(${bots.name}) LIKE 'coordinator%'`))
+      const names = new Set(taken.map(row => row.name.toLowerCase()))
+      for (let n = 2; names.has(bot.name.toLowerCase()); n++) bot.name = `Coordinator ${n}`
+    }
     const policy = await readWorkCreationPolicy(tx, actor)
     // Refuse policy or follower input before the row exists; the WS lease is
     // held until this Bot and its existing ACL trigger commit together.
@@ -72,9 +83,10 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
       throw new ActionFailureError('validationGeneric', undefined, undefined, { cause: error })
     }
     await initializeWorkVisibility(tx, actor, { kind: 'bot', id: bot.id, visibility: access })
+    if (seed) await tx.insert(coordinatorBots).values({ ...owner, botId: bot.id })
     await botListChanged(tx, bot.id)
     // Access and followers need the Bot's policy row, which its insert registered.
     if (subscribers?.length) await access_.setBotSubscribers(actor, bot.id, subscribers)
+    return bot
   })))
-  return bot
 }

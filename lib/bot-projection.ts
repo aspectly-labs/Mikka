@@ -81,9 +81,7 @@ export function assertCaptainOnlyBotInput(input: unknown): void {
 
 /**
  * Read-only projection for a person's own Bot list (`listOwnerBots` / `listBots` / `pollBots`).
- * Enforces ADR 2026-12-06-1325:
- * - Coordinator always projects `coordinator: true`, `environmentId: null`, and `visibility: 'private'`.
- * - Standard Bots project their 1:1 `environmentId` and Captain-only fields with no role keys.
+ * The seed flag identifies the default chat and never overrides a stored Bot setting.
  */
 export function projectOwnerBotRow(row: RawOwnerBotRow): {
   id: string
@@ -94,22 +92,20 @@ export function projectOwnerBotRow(row: RawOwnerBotRow): {
   environmentId: string | null
   visibility: 'shared' | 'private'
 } {
-  const coordinator = Boolean(row.coordinator)
   return {
     id: row.id,
     name: row.name,
     color: row.color,
     shape: row.shape,
-    coordinator,
-    environmentId: coordinator ? null : row.environmentId ?? null,
-    visibility: coordinator ? 'private' : row.visibility === 'shared' ? 'shared' : 'private',
+    coordinator: Boolean(row.coordinator),
+    environmentId: row.environmentId ?? null,
+    visibility: row.visibility === 'shared' ? 'shared' : 'private',
   }
 }
 
 /**
  * Read-only projection for `readOwnedBotSettings` (`getBotSettings` / `GET|PATCH /api/bots/[botId]`).
- * Guarantees Coordinator always projects `environmentId: null` even on legacy rows, and emits
- * strictly the Captain-only settings shape.
+ * Returns the actual saved Bot settings.
  */
 export function projectOwnedBotSettings(row: RawOwnedBotSettingsRow): {
   alias: string | null
@@ -121,7 +117,6 @@ export function projectOwnedBotSettings(row: RawOwnedBotSettingsRow): {
   instructions?: string
   effort: ModelRoutingEffort | null
 } {
-  const coordinator = Boolean(row.coordinator)
   const projected: {
     alias: string | null
     environmentId: string | null
@@ -133,7 +128,7 @@ export function projectOwnedBotSettings(row: RawOwnedBotSettingsRow): {
     effort: ModelRoutingEffort | null
   } = {
     alias: row.alias ?? null,
-    environmentId: coordinator ? null : row.environmentId ?? null,
+    environmentId: row.environmentId ?? null,
     crewTarget: row.crewTarget ?? null,
     defaultAgent: row.defaultAgent ?? null,
     defaultProfileId: row.defaultProfileId ?? null,
@@ -146,13 +141,11 @@ export function projectOwnedBotSettings(row: RawOwnedBotSettingsRow): {
 
 /**
  * Normalizes a Bot's Environment & legacy repository reference for read/dispatch resolution.
- * Coordinator is workspace-level (`environmentId = null`) and never resolves a single bound Environment.
  */
 export function projectBotDispatchEnvironment(input: BotDispatchEnvironmentInput): {
   environmentId: string | null
   repository: string | null
 } {
-  if (input.coordinator) return { environmentId: null, repository: null }
   return {
     environmentId: input.environmentId ?? null,
     repository: input.repository ?? null,
@@ -161,7 +154,7 @@ export function projectBotDispatchEnvironment(input: BotDispatchEnvironmentInput
 
 /**
  * Read-only projection for the workspace Bot directory (`workspaceBots` / `listWorkspaceBots`).
- * Coordinator never inherits a bound Environment or retired repository; standard Bots resolve
+ * All Bots resolve
  * their live Environment's first repository with legacy fallback only when unbound/archived.
  */
 export function projectWorkspaceBotRow(row: RawWorkspaceBotRow): {
@@ -176,11 +169,8 @@ export function projectWorkspaceBotRow(row: RawWorkspaceBotRow): {
   status: 'idle' | 'running'
   runningThreads: number
 } {
-  const coordinator = Boolean(row.coordinator)
   const runningThreads = Number.isFinite(row.runningThreads) && row.runningThreads > 0 ? Math.trunc(row.runningThreads) : 0
-  const repository = coordinator
-    ? null
-    : row.environmentId && row.hasLiveEnvironment
+  const repository = row.environmentId && row.hasLiveEnvironment
       ? row.environmentRepository ?? null
       : row.legacyRepository ?? null
   return {

@@ -179,7 +179,9 @@ test('bot settings', { skip: !dbUrl }, async t => {
     await rejects(createOwnedBot({ ownerId: member, workspaceId: personal.id }, { name: 'Solo', color: 'encre', shape: 'cercle', visibility: 'shared' }), 'botShareUnavailable')
     // listOwnerBots above made the owner's Coordinator here.
     const coordinator = listed.find(item => item.coordinator)!.id
-    await rejects(access.setBotVisibility(actor, coordinator, 'shared'), 'botNotFound')
+    assert.equal((await access.setBotVisibility(actor, coordinator, 'shared')).visibility, 'shared')
+    assert.deepEqual(await access.followBot(memberActor, coordinator, true), { subscribed: true })
+    await rejects(access.setBotVisibility(memberActor, coordinator, 'private'), 'botNotFound')
   })
 
   await t.test('transfer hands the Bot and its access policy to another member', async () => {
@@ -245,7 +247,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.equal((await pool.query(`select count(*)::int as n from workspace_environments where "workspaceId"=$1`, [fresh.id])).rows[0].n, 1)
   })
 
-  await t.test('standard Bots keep one Environment and the Coordinator remains workspace-wide', async () => {
+  await t.test('first, renamed and later Bots keep one Environment; concurrent legacy binds cannot overwrite it', async () => {
     // Creating a standard Bot with explicit environmentId: null fails closed.
     await rejects(createOwnedBot(me, { name: 'NullEnvBot', color: 'encre', shape: 'cercle', environmentId: null }), 'botEnvironmentUnavailable')
 
@@ -257,14 +259,14 @@ test('bot settings', { skip: !dbUrl }, async t => {
     await updateOwnedBot(me, { botId: bound.id, environmentId: defaultEnv })
     assert.equal((await row(bound.id)).environmentId, defaultEnv)
 
-    // Coordinator Bot must always keep environmentId = null.
     const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
-    const coordBot = (await coordinatorBot(owner, ws.id)).botId
-    await rejects(updateOwnedBot(me, { botId: coordBot, environmentId: defaultEnv }), 'botEnvironmentUnavailable')
-    await updateOwnedBot(me, { botId: coordBot, environmentId: null })
-    await pool.query('update bots set repository=$2 where id=$1', [coordBot, 'acme/api'])
-    await backfillBotEnvironments(pool, pool)
-    assert.equal((await row(coordBot)).environmentId, null, 'a legacy repository cannot bind a Coordinator')
+    const first = (await coordinatorBot(owner, ws.id)).botId
+    const firstEnv = (await row(first)).environmentId
+    assert.ok(firstEnv)
+    await updateOwnedBot(me, { botId: first, name: 'Renamed first Bot', environmentId: firstEnv })
+    await rejects(updateOwnedBot(me, { botId: first, environmentId: firstEnv === defaultEnv ? apiEnv : defaultEnv }), 'botEnvironmentUnavailable')
+    await rejects(updateOwnedBot(me, { botId: first, environmentId: null }), 'botEnvironmentUnavailable')
+    assert.equal((await row(first)).environmentId, firstEnv)
 
     const legacy = await seedBot(pool, ws.id, owner, 'First binding')
     const attempts = await Promise.allSettled([defaultEnv, apiEnv].map(environmentId => updateOwnedBot(me, { botId: legacy, environmentId })))

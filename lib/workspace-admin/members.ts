@@ -40,17 +40,14 @@ async function requireTransferTarget(tx: WorkspaceTransaction, workspaceId: stri
  * bindings) are removed and recreated for the new owner on first use. The
  * agent-kit history is immutable and keyed by its owner, so it is removed too:
  * the bot continues on the built-in definition for its new owner.
- * Refused while any of those bots is still working. The person's Coordinator
- * (coordinator_bots) is never handed over: every member has their own, so it
- * is paused with their other bots when they leave (releaseDepartingMember)
- * and stays theirs.
+ * Refused while any of those bots is still working.
  */
 export async function transferBots(tx: MainTransaction, workspaceId: string, fromUserId: string | null, toUserId: string, only?: string[], notificationExecutor: object = tx): Promise<AssetTransfer> {
   // A null owner (「待接管」, the owner deleted their account) is only ever taken over one bot at a time.
   if (fromUserId === null && !only) throw new Error('transferBots needs explicit bots for a null owner')
   const ownedBy = fromUserId === null ? isNull(bots.ownerId) : eq(bots.ownerId, fromUserId)
   const owned = await tx.select({ id: bots.id, name: bots.name }).from(bots)
-    .where(and(eq(bots.workspaceId, workspaceId), ownedBy, sql`not exists (select 1 from coordinator_bots cb where cb."botId" = ${bots.id})`, ...(only ? [inArray(bots.id, only)] : []))).for('update')
+    .where(and(eq(bots.workspaceId, workspaceId), ownedBy, ...(only ? [inArray(bots.id, only)] : []))).for('update')
   if (!owned.length) return { bots: 0 }
   const ids = owned.map(bot => bot.id)
   const [busyRun] = await tx.select({ id: agentRuns.id }).from(agentRuns)
@@ -71,6 +68,8 @@ export async function transferBots(tx: MainTransaction, workspaceId: string, fro
     .reviewSessionsRevoked(notificationExecutor, { runIds: detached.rows.map(row => row.runId) }, 'run_changed')
   await tx.execute(sql`delete from agent_kit_heads where bot_id in ${ids}`)
   // A bot handed over runs on its new owner's resources, never on the previous owner's credentials.
+  // A default chat route belongs to the old owner, not to the transferred Bot.
+  await tx.execute(sql`delete from coordinator_bots where "ownerId"=${fromUserId} and "workspaceId"=${workspaceId} and "botId" in ${ids}`)
   await tx.update(bots).set({ ownerId: toUserId, archivedAt: null, updatedAt: new Date() }).where(and(inArray(bots.id, ids), eq(bots.workspaceId, workspaceId), ownedBy))
   // The Bot's access policy follows its owner, so the new owner can manage and share it and the old one no longer can.
   await tx.execute(sql`select set_config('mikka.acl_actor',${toUserId},true),set_config('mikka.acl_source','bot_transfer',true)`)

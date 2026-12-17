@@ -46,11 +46,9 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
     const [mine] = await db.select({ id: bots.id }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))).limit(1)
     if (!mine) throw new ActionFailureError('botNotFound')
     if (settings.environmentId !== undefined) {
-      const { isCoordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
-      const coordinator = await isCoordinatorBot(pool, owner.ownerId, botId)
-      if (coordinator !== (settings.environmentId === null)) throw new ActionFailureError('botEnvironmentUnavailable')
+      if (settings.environmentId === null) throw new ActionFailureError('botEnvironmentUnavailable')
       // Check on the write so two first binds cannot overwrite each other.
-      if (settings.environmentId !== null) binding = or(isNull(bots.environmentId), eq(bots.environmentId, settings.environmentId))
+      binding = or(isNull(bots.environmentId), eq(bots.environmentId, settings.environmentId))
     }
     await assertBotSettings(pool, owner, settings)
   }

@@ -36,7 +36,6 @@ type BotInstructionRow = {
   name: string
   instructions: string
   archivedAt: Date | null
-  isCoordinator: boolean
   visibility: string
   inCallerGroup: boolean
 }
@@ -49,7 +48,6 @@ async function queryBotInstructionRow(botId: string, callerId: string): Promise<
       b.name,
       b.instructions,
       b."archivedAt",
-      EXISTS (SELECT 1 FROM coordinator_bots cb WHERE cb."botId" = b.id) AS "isCoordinator",
       COALESCE((
         SELECT p.visibility FROM resource_access_policies p
         WHERE p.kind = 'bot' AND p.id = b.id AND p."workspaceId" = b."workspaceId"
@@ -75,7 +73,7 @@ async function authorizeBotInstructionScope(
     .where(and(eq(workspaceMembers.workspaceId, bot.workspaceId), eq(workspaceMembers.userId, callerId), eq(workspaceMembers.status, 'active')))
   if (!member) throw new ActionFailureError('workspaceAccessDenied')
   const isOwner = bot.ownerId !== null && bot.ownerId === callerId
-  const isAuthorizedAdmin = member.role === 'admin' && !bot.isCoordinator && (bot.ownerId === null || bot.visibility === 'shared')
+  const isAuthorizedAdmin = member.role === 'admin' && (bot.ownerId === null || bot.visibility === 'shared')
   if (!isOwner && !isAuthorizedAdmin) {
     // Discoverable shared or group-chat Bots deny with 403; undisclosed private Bots return not found.
     if (bot.visibility === 'shared' || bot.inCallerGroup) throw new ActionFailureError('workspaceAccessDenied')
@@ -86,7 +84,7 @@ async function authorizeBotInstructionScope(
 
 /**
  * Reads private `bots.instructions` for the Bot's owner or an authorized workspace
- * administrator (shared or orphaned non-Coordinator Bot). Ordinary workspace members,
+ * administrator (shared or orphaned Bot). Ordinary workspace members,
  * followers, and group chat participants never receive private Bot instructions.
  */
 export async function readBotInstructions(reader: Reader, botId: string, requestedWorkspaceId?: string): Promise<BotInstructionsView> {
@@ -145,7 +143,7 @@ export async function readBotInstructions(reader: Reader, botId: string, request
 
 /**
  * Updates private `bots.instructions` for the Bot's owner or an authorized workspace
- * administrator (shared or orphaned non-Coordinator Bot). Archived Bots reject mutations.
+ * administrator (shared or orphaned Bot). Archived Bots reject mutations.
  */
 export async function saveBotInstructions(reader: Reader, raw: unknown): Promise<BotInstructionsView> {
   const parsed = saveBotInstructionsInput.safeParse(raw)

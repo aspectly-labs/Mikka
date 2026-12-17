@@ -14,7 +14,7 @@ try {
 if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=1 requires the matching loopback mikka_e2e database')
 const dbTest = databaseUrl ? test : test.skip
 
-dbTest('a person archives, restores and deletes their own bot; the Coordinator and other people\'s bots stay', async t => {
+dbTest('a person archives, restores and deletes their own bot; never other people\'s bots stay', async t => {
   const [{ createRequestDatabaseScope, pool }, lifecycle, { listOwnerBots }, { ActionFailureError }] = await Promise.all([
     import('./db'), import('./bot-lifecycle'), import('./coordinator/coordinator-bot'), import('./action-error')])
   const scope = createRequestDatabaseScope(databaseUrl!)
@@ -36,9 +36,11 @@ dbTest('a person archives, restores and deletes their own bot; the Coordinator a
     assert.deepEqual((await listOwnerBots(owner, workspaceId)).map(bot => bot.id).sort(), [coordinatorId, botId].sort())
     assert.deepEqual(await lifecycle.ownArchivedBots({ ownerId: owner, workspaceId }), [])
 
-    // Neither the Coordinator nor someone else's bot can be archived or deleted.
-    await assert.rejects(lifecycle.setOwnedBotArchived({ ownerId: owner, workspaceId }, coordinatorId, true), notFound)
-    await assert.rejects(lifecycle.deleteOwnedBot({ ownerId: owner, workspaceId }, coordinatorId), notFound)
+    // Losing the first Bot does not change B or orphan the owner's default chat.
+    await lifecycle.setOwnedBotArchived({ ownerId: owner, workspaceId }, coordinatorId, true)
+    assert.deepEqual((await listOwnerBots(owner, workspaceId)).map(bot => bot.id), [botId])
+    await lifecycle.deleteOwnedBot({ ownerId: owner, workspaceId }, coordinatorId)
+    assert.deepEqual((await listOwnerBots(owner, workspaceId)).map(bot => bot.id), [botId])
     await assert.rejects(lifecycle.deleteOwnedBot({ ownerId: stranger, workspaceId }, botId), notFound)
 
     // Delete: the bot and its chat go; a group it was in and a run it dispatched stay, without it.
