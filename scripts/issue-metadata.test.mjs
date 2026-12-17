@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { taskProjectOptions } from '../lib/task-project-options.ts'
 import assert from 'node:assert/strict'
-import { issueWithMetadata, readIssueMetadata, withIssueMetadata, metadataSchema, pullRequestSchema } from '../lib/issue-metadata.ts'
+import { issueWithMetadata, readIssueMetadata, withIssueDeletion, withIssueMetadata, metadataSchema, pullRequestSchema } from '../lib/issue-metadata.ts'
 
 const metadata = { number: 155, assignee: { kind: 'member', id: 'member-1', name: '测试成员', image: null }, project: '任务管理', labels: [{ name: 'Feature', color: 'violet' }], pullRequests: [{ url: 'https://github.com/alexj11324/Orvilo3/pull/81', state: 'open' }] }
 
@@ -22,6 +22,31 @@ test('pre-rename orvilo metadata is read and moved to the mikka key on write', (
   const saved = withIssueMetadata(legacy, readIssueMetadata(legacy))
   assert.equal(saved.attrs.orvilo, undefined)
   assert.deepEqual(saved.attrs.mikka, metadataSchema.parse(metadata))
+})
+test('restoring a numbered task preserves its assignment and leaves legacy labels in place', () => {
+  const deletedAt = '2026-12-01T00:00:00.000Z'
+  for (const color of ['violet', 'obsolete']) {
+    const labels = [{ name: 'Unregistered', color }]
+    const legacy = { labels, project: 'old', assignee: metadata.assignee }
+    const mikka = { number: 3, project: null, deletedAt: null }
+    const content = { type: 'doc', attrs: { mikka, orvilo: { ...legacy, deletedAt } } }
+    assert.equal(readIssueMetadata(content).deletedAt, deletedAt)
+    const saved = withIssueDeletion(content, null)
+    assert.deepEqual(saved.attrs.mikka, { ...mikka, assignee: metadata.assignee })
+    assert.deepEqual(saved.attrs.orvilo.labels, labels)
+    const clearedAssignment = withIssueDeletion({ ...content, attrs: { ...content.attrs, mikka: { ...mikka, assignee: null } } }, null)
+    assert.equal(readIssueMetadata(clearedAssignment).assignee, null)
+    assert.deepEqual(readIssueMetadata(saved).assignee, metadata.assignee)
+    assert.equal(readIssueMetadata(saved).project, null)
+    assert.equal(readIssueMetadata(saved).deletedAt, null)
+    const edited = withIssueMetadata(saved, { ...readIssueMetadata(saved), dueDate: '2026-12-22' })
+    assert.deepEqual(edited.attrs.orvilo.labels, labels)
+    assert.equal(Object.hasOwn(edited.attrs.mikka, 'labels'), false)
+    assert.equal(readIssueMetadata(edited).dueDate, '2026-12-22')
+    const cleared = withIssueMetadata(edited, { ...readIssueMetadata(edited), labels: [], labelIds: [] })
+    assert.deepEqual(cleared.attrs.mikka.labels, [])
+    assert.equal(cleared.attrs.orvilo, undefined)
+  }
 })
 test('collaborative body replacement preserves the latest card attributes', () => {
   const latest = withIssueMetadata({ type: 'doc' }, metadata)

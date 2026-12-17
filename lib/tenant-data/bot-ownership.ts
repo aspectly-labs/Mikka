@@ -27,6 +27,12 @@ export function lockOwnedBot(q: Query, owner: Owner, botId: string) {
   return rows<{id: string}>(q, sql`SELECT id FROM ${bots} WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid FOR UPDATE`)
 }
 
+export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: string) {
+  const { rows: [bot] } = await rows<{environmentId: string | null}>(q, sql`SELECT "environmentId" FROM ${bots}
+    WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid AND "archivedAt" IS NULL`)
+  return bot
+}
+
 export function readDefaultBot(q: Query, actor: Actor) {
   return rows<{botId: string}>(q, sql`SELECT b.id AS "botId" FROM ${bots} b
     LEFT JOIN coordinator_bots c ON c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId"

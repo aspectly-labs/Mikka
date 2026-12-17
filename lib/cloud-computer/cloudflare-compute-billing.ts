@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { Pool } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
 import { PaidResourceError } from '../abuse/policy'
+import { executionBillingScope } from '../billing/execution-scope'
 import { machineChunkId, type CloudflareMachineChunk } from './machine-billing'
 import { MACHINE_CHUNK_MS, machineLedgerLabel, machineListUsageMicroUsd, machineSkuGeometry, machineSkuListPrice } from './machine-pricing'
 import { releaseGrant } from './sponsored-task'
@@ -42,10 +43,11 @@ export async function holdCloudflareCompute(pool: Pick<Pool, 'query'>, chunk: Cl
     import('../abuse/runtime'), import('../abuse/context'), import('../credit-shares'),
   ])
   if (!hostedUsage.metered) return false
+  const scope = await executionBillingScope(pool, chunk)
+  if (!scope) return false
   const grant = await releaseGrant(pool, { userId: chunk.ownerId, workspaceId: chunk.workspaceId }, chunk.runId, chunk.operationId)
   try {
-    await hostedBillingScope.run({ workspaceId: chunk.workspaceId, ownerId: chunk.ownerId,
-      actorId: chunk.ownerId, runId: chunk.runId, billingSource: 'credits', attributionComplete: true },
+    await hostedBillingScope.run(scope,
     () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, label, id, runtimeEnv(), hold, {
       machineMeter: { source: 'cloudflare_cgroup_list', provider: 'cloudflare', operationId: chunk.operationId, index: chunk.index, price, grant },
     })))

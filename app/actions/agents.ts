@@ -70,12 +70,19 @@ async function getWorkspaceReader() {
   return { id: session.user.id, [tokenWorkspace]: context.workspace.id, [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id } }
 }
 
-async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string) => Promise<T>): Promise<T> {
+async function linkedThread(ownerId: string, workspaceId: string, runId: string) {
+  const { readOwnedThread } = await import('@/lib/thread-lifecycle-owner')
+  const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId })
+  return chain?.threadId === runId.toLowerCase() ? chain : null
+}
+
+async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string, target: string) => Promise<T>): Promise<T> {
   const reader = await getWorkspaceReader()
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
   const [run] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, reader.id), eq(agentRuns.workspaceId, reader[tokenWorkspace]))).limit(1)
-  if (!run) throw new ActionFailureError('runNotFound')
-  return actAs(reader, () => work(reader.id))
+  const target = run?.id ?? (await linkedThread(reader.id, reader[tokenWorkspace], runId))?.latestRunId
+  if (!target) throw new ActionFailureError('runNotFound')
+  return actAs(reader, () => work(reader.id, target))
 }
 
 export interface DeviceRepoView {
@@ -330,8 +337,13 @@ type ReadableThreadResult<T extends ThreadColumns> = {
 async function readableThreadSelect(issueId: string, runId: string, columns: ThreadColumns): Promise<ReadableThreadResult<ThreadColumns>> {
   const access = await issueThreadAccess(issueId)
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
-  const [row] = await db.select(columns).from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.issueId, access.issue.id), eq(agentRuns.workspaceId, access.issue.workspaceId!))).limit(1)
+  const select = (id: string) => db.select(columns).from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
+    .where(and(eq(agentRuns.id, id), eq(agentRuns.issueId, access.issue.id), eq(agentRuns.workspaceId, access.issue.workspaceId!))).limit(1)
+  let [row] = await select(runId)
+  if (!row) {
+    const chain = await linkedThread(access.user.id, access.issue.workspaceId!, runId)
+    if (chain) [row] = await select(chain.rootRunId)
+  }
   if (!row || !canReadThread(row.userId, access.user.id, access.memberIds)) throw new ActionFailureError('runNotFound')
   return { row, user: access.user }
 }
@@ -346,12 +358,18 @@ async function readableThread(issueId: string | null, runId: string, columns: Th
   // A caller that doesn't know the task (a thread opened by run id alone) still
   // reaches an attached run: the run's own binding names the issue whose access
   // check decides. Unattached runs keep the owner-only rule below.
-  const [binding] = await db.select({ issueId: agentRuns.issueId }).from(agentRuns).where(eq(agentRuns.id, runId)).limit(1)
-  if (binding?.issueId) {
+  const lookup = (id: string) => db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns).where(eq(agentRuns.id, id)).limit(1)
+  let [binding] = await lookup(runId)
+  if (!binding) {
+    const chain = await linkedThread(user.id, user[tokenWorkspace], runId)
+    if (chain) [binding] = await lookup(chain.rootRunId)
+  }
+  if (!binding) throw new ActionFailureError('runNotFound')
+  if (binding.issueId) {
     // A denied task read must not reveal the run exists: collapse the task's
     // refusal into the same runNotFound a missing run returns.
     try {
-      return await readableThreadSelect(binding.issueId, runId, columns)
+      return await readableThreadSelect(binding.issueId, binding.id, columns)
     } catch (error) {
       if (error instanceof ActionFailureError && error.code === 'issueNotFound') throw new ActionFailureError('runNotFound', undefined, undefined, { cause: error })
       throw error
@@ -359,7 +377,7 @@ async function readableThread(issueId: string | null, runId: string, columns: Th
   }
   const [row] = await db.select(columns)
     .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, user.id), eq(agentRuns.workspaceId, user[tokenWorkspace]), isNull(agentRuns.issueId))).limit(1)
+    .where(and(eq(agentRuns.id, binding.id), eq(agentRuns.userId, user.id), eq(agentRuns.workspaceId, user[tokenWorkspace]), isNull(agentRuns.issueId))).limit(1)
   if (!row) throw new ActionFailureError('runNotFound')
   return { row, user }
 }
@@ -377,8 +395,12 @@ async function readThreadIssue(runId: string): Promise<{ issueId: string | null 
   if (!z.uuid().safeParse(runId).success) return null
   const [run] = await db.select({ ...threadIdentityColumns, issueId: agentRuns.issueId, workspaceId: agentRuns.workspaceId })
     .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).where(eq(agentRuns.id, runId)).limit(1)
-  if (!run) return null
   try {
+    if (!run) {
+      const reader = await getWorkspaceReader()
+      const chain = await linkedThread(reader.id, reader[tokenWorkspace], runId)
+      return chain && chain.rootRunId !== runId.toLowerCase() ? await readThreadIssue(chain.rootRunId) : null
+    }
     if (run.issueId === null) {
       const user = await getWorkspaceReader()
       // The first read already has the task-free identity. Authorization still
@@ -631,14 +653,17 @@ export async function getIssueThread(issueId: string | null, runId: string, afte
   return withDatabaseOperation('/actions/threads/detail', () => readIssueThread(issueId, runId, after))
 }
 
-async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null): Promise<IssueThreadDetail> {
+async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null, threadId?: string): Promise<IssueThreadDetail> {
   const history = after && 'kind' in after ? threadHistoryInput.parse(after) : null
   const cursor = after && !history ? threadChunkCursor.parse(after) : null
   const resuming = Boolean(cursor || history?.after)
   // Before any of the thread: this run's keys' revisions (other attempts carry none, so they always read).
   const { readRevisions } = await import('@/lib/live/revision-read')
-  const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId }])
+  const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId },
+    ...(threadId ? [{ kind: 'thread' as const, id: threadId }] : [])])
   const { row, user } = resuming ? await readableThread(issueId, runId, threadCursorColumns) : await readableThread(issueId, runId, threadColumns)
+  // Capture both the Thread and execution revisions before the transcript.
+  if (row.id !== runId.toLowerCase()) return readIssueThread(issueId, row.id, after, runId)
   // The run that resumes this one after an answered question, or runs it again after it ended (R-81), is the same thread: its chain (BE-18).
   // Named by its task, not by system text prepended to the prompt (lib/thread-prompt.ts); a cursor read's prompt is already its name lines.
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }
@@ -1748,22 +1773,22 @@ export async function listThreadGitCheckpoints(issueId: string | null, runId: st
 
 /** Asks the daemon to stop the run; it repeats until the run has ended. */
 export async function stopRun(runId: string): Promise<{ stoppedRunIds: string[] }> {
-  return withOwnWorkspaceRun(runId, userId => requestRunStop(userId, runId))
+  return withOwnWorkspaceRun(runId, requestRunStop)
 }
 
 /** A run paused because its subscription's quota ran out goes on with the person's API key. Owner only; a repeat returns the same run. */
 export async function resumeQuotaPausedRunOnApiKey(runId: string): Promise<{ runId: string }> {
-  return withOwnWorkspaceRun(runId, async userId => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnApiKey(userId, runId))
+  return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnApiKey(userId, target))
 }
 
 /** A run paused because its subscription's quota ran out is tried again with its original credential. Owner only; a repeat returns the same run. */
 export async function retryQuotaPausedRun(runId: string): Promise<{ runId: string }> {
-  return withOwnWorkspaceRun(runId, async userId => (await import('@/lib/run-quota')).retryQuotaPausedRun(userId, runId))
+  return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).retryQuotaPausedRun(userId, target))
 }
 
 /** A quota-paused run switches to a Mikka 额度 model (a LiteLLM catalogue id). Owner only. */
 export async function resumeQuotaPausedRunOnCredits(runId: string, model: string): Promise<{ runId: string }> {
-  return withOwnWorkspaceRun(runId, async userId => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnCredits(userId, runId, model))
+  return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnCredits(userId, target, model))
 }
 
 /** #2938 (5): every quota-paused thread of the person moves to Mikka 额度 at once. */
