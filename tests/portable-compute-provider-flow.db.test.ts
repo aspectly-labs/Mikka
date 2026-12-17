@@ -152,7 +152,10 @@ test('provider-selected task runs keep their pin and restore the same workspace 
   const { verifyGatewayToken } = await import('../lib/model-gateway/token')
   const { readEnvironmentSnapshot } = await import('../lib/project-resources/environment-snapshots')
   const { ensureThreadMachine, parkThreadMachine } = await import('../lib/cloud-computer/thread-machines')
-  const sourceAt = (issueId: string) => pool.query('SELECT "archiveId","sourceRunId",size,sha256,"headSha" FROM task_workspace_archives WHERE "issueId"=$1', [issueId])
+  const sourceAt = (issueId: string) => pool.query(`SELECT "archiveId","sourceRunId",size,sha256,"headSha"
+    FROM task_workspace_archives WHERE "issueId"=$1
+    UNION ALL SELECT id AS "archiveId","headRunId" AS "sourceRunId",size,sha256,"headSha"
+    FROM task_workspace_archive_objects WHERE "headIssueId"=$1 AND "headThreadId" IS NOT NULL AND "deletedAt" IS NULL`, [issueId])
   const row = async (runId: string) => (await pool.query(`SELECT r."agentDefinition", r.status,m.* FROM agent_runs r
     JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [runId])).rows[0]
   const ownerId = await seedUser(pool, 'provider-choice')
@@ -413,4 +416,64 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       await daemon(restored, to, 'verify', receipt)
     })
   }
+  await t.test('a writable Cloudflare Fork cannot replace the original Thread archive', async t => {
+    process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
+    process.env.MIKKA_BYOS_ENABLED = '1'
+    process.env.MIKKA_CLOUD_COMPUTER_TASKS = '1'
+    process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
+    t.mock.module('workflow/api', { namedExports: { start: async () => ({ runId: 'test-workflow' }) } })
+    const { forkThread, sendThreadMessage } = await import('../lib/thread-continue')
+    const { dispatchComputerTask } = await import('../workflows/coordinator/steps')
+    const issueId = await seedIssue(pool, ownerId, workspaceId)
+    const { environment } = await seedRunProjectResources(pool, {
+      ownerId, workspaceId, issueId, repositoryKey, runtime: 'cloud', harness: 'codex',
+    })
+    assert.ok(environment)
+    const bot = await runtimeBot(environment.id)
+    await assignTaskEnvironment(pool, ownerId, workspaceId, [issueId], environment.id)
+    variant('cloudflare')
+    const first = await dispatchComputerTask(ownerId, {
+      botId: bot.botId, issueId, harness: 'codex', model: creditsModel, repo: remoteUrl, note: 'Write the original edit',
+    }, 'ordinary-owner-cloud:' + randomUUID())
+    assert.ok('runId' in first && first.runId && !('error' in first), JSON.stringify(first))
+    const originalRunId = first.runId
+    const originalThread = (await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [originalRunId])).rows[0]?.thread_id
+    assert.ok(originalThread)
+    const saveArchive = async (runId: string, file: string) => {
+      const machine = await row(runId)
+      assert.equal(machine.agentDefinition.readOnly === true, false)
+      await daemon(machine, 'cloudflare', 'write', machine.lifecycle.portableWorkspaceRestore)
+      const guest = services.guest('cloudflare', machine.sandboxId)
+      await guest.write(`${guest.dataDirectory}/worktrees/${runId}/${file}`, Buffer.from(file + '\n'))
+      await pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',
+        "startedAt"=now(),"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [runId])
+      await parkThreadMachine(pool, actor, runId)
+      const archive = (await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === runId)
+      assert.ok(archive)
+      return archive
+    }
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)',
+      [randomUUID(), originalRunId, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Fixture source.' })])
+    const originalArchive = await saveArchive(originalRunId, 'only-original.txt')
+    const sibling = await forkThread(ownerId, workspaceId, {
+      runId: originalRunId, itemId: 'text:source', mode: 'full', text: 'Explore a second edit', requestId: randomUUID(),
+    })
+    assert.notEqual(sibling.threadId, originalThread)
+    const siblingArchive = await saveArchive(sibling.runId, 'only-sibling.txt')
+    assert.notEqual(originalArchive.sha256, siblingArchive.sha256)
+    assert.equal((await sourceAt(issueId)).rowCount, 2)
+    const continued = await sendThreadMessage(ownerId, originalRunId, 'Continue my original edit', 'user', randomUUID())
+    assert.equal(continued.continued, true)
+    const resumed = await row(continued.runId)
+    assert.equal(resumed.state, 'running')
+    assert.deepEqual(services.boots.at(-1), { provider: 'cloudflare', runId: continued.runId })
+    assert.deepEqual(resumed.lifecycle.portableWorkspaceRestore,
+      { size: Number(originalArchive.size), sha256: originalArchive.sha256, headSha: originalArchive.headSha })
+    await daemon(resumed, 'cloudflare', 'verify', resumed.lifecycle.portableWorkspaceRestore)
+    const fresh = services.guest('cloudflare', resumed.sandboxId)
+    const restoredPath = `${fresh.dataDirectory}/worktrees/${continued.runId}`
+    assert.equal((await fresh.read(restoredPath + '/only-original.txt')).toString(), 'only-original.txt\n')
+    await assert.rejects(fresh.read(restoredPath + '/only-sibling.txt'), { code: 'ENOENT' })
+    assert.deepEqual((await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === sibling.runId), siblingArchive)
+  })
 })

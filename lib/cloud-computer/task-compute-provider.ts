@@ -45,6 +45,12 @@ export function taskMachineContinuationSource(continuesRunId: SQL, threadId: SQL
     THEN r.id=${continuesRunId}::uuid ELSE r.thread_id=${threadId}::uuid END)`
 }
 
+/** A new Fork may only inherit the archive of the selected parent, not a different sibling. */
+export function taskWorkspaceArchiveSource(continuesRunId: SQL, threadId: SQL, forkParentRunId: SQL) {
+  return sql`(CASE WHEN ${forkParentRunId}::uuid IS NOT NULL THEN r.id=${forkParentRunId}::uuid
+    ELSE ${taskMachineContinuationSource(continuesRunId, threadId)} END)`
+}
+
 /** Read the last incarnation that may contain task files. A never-started
  * admission has no workspace authority and must not obscure an older VM. */
 export async function previousTaskComputeSource(query: Pool | PoolClient, scope: {
@@ -65,7 +71,8 @@ export async function previousTaskComputeSource(query: Pool | PoolClient, scope:
     LEFT JOIN e2b_compute_leases l ON l."sandboxId"=m."sandboxId" AND l."ownerId"=m."ownerId"
     WHERE m."ownerId"=${scope.ownerId} AND m."workspaceId"=${scope.workspaceId} AND m."issueId"=${scope.issueId}
       AND r."workspaceId"=${scope.workspaceId} AND repo."repoPath"=${scope.repositoryKey}
-      AND ${taskMachineContinuationSource(sql`target."continuesRunId"`, sql`target.thread_id`)}
+      AND ${taskWorkspaceArchiveSource(sql`target."continuesRunId"`, sql`target.thread_id`,
+        sql`CASE WHEN target."threadRelation"='fork' THEN target."parentRunId" END`)}
       AND r."agentDefinition"->'readOnly' IS DISTINCT FROM 'true'::jsonb
       AND (r."createdAt",r.id)<(target."createdAt",target.id)
       AND (m."sandboxId" IS NOT NULL OR m."runningSince" IS NOT NULL OR m.lifecycle ? 'portableWorkspaceCapture')

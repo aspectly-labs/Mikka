@@ -137,10 +137,10 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Archive fixture','cloud')`, [deviceId, ownerId])
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl")
       VALUES ($1,$2,$3,$4,'https://github.com/acme/task.git')`, [repoId, deviceId, ownerId, repositoryKey])
-    const machine = async (createdAt: string) => {
+    const machine = async (createdAt: string, threadId?: string) => {
       const runId = randomUUID(), epoch = 1, operationId = randomUUID(), sandboxId = `archive-${runId}`
-      await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","deviceId","deviceRepoId",status,"createdAt")
-        VALUES ($1,$2,$3,$4,$5,$6,'succeeded',$7)`, [runId, ownerId, agentId, issueId, deviceId, repoId, createdAt])
+      await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","deviceId","deviceRepoId",status,"createdAt","workspaceId",thread_id)
+        VALUES ($1,$2,$3,$4,$5,$6,'succeeded',$7,$8,$9)`, [runId, ownerId, agentId, issueId, deviceId, repoId, createdAt, workspaceId, threadId ?? null])
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","issueId","deviceId","repoId","sandboxId","operationId","snapshotId",state)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'fixture','running')`, [runId, workspaceId, ownerId, issueId, deviceId, repoId, sandboxId, operationId])
       return { runId, epoch, operationId, sandboxId }
@@ -160,7 +160,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       finally { client.release() }
     }
     const loadSmall = async () => {
-      const result = await loadTaskWorkspaceArchive(pool, scope)
+      const result = await loadTaskWorkspaceArchive(pool, scope, later.runId)
       return result && { manifest: result.manifest, bytes: new Uint8Array(await new Response(result.stream).arrayBuffer()) }
     }
     const path = (archive: ReturnType<typeof snapshot>) => `/fixture/${taskWorkspaceArchiveKey(scope, archive.manifest.id)}`
@@ -168,7 +168,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
 
     await t.test('scoped keys, exact machine fence, and deterministic retry', async () => {
       assert.match(taskWorkspaceArchiveKey(scope, oldSnapshot.manifest.id), /^task-workspaces\/v1\/[0-9a-f]{64}\/[0-9a-f-]+\.tar\.zst$/)
-      assert.equal(await loadTaskWorkspaceArchive(pool, scope), null)
+      assert.equal(await loadTaskWorkspaceArchive(pool, scope, later.runId), null)
       assert.equal(await save({ ...early, operationId: randomUUID() }, oldSnapshot), false)
       assert.equal(await save({ ...early, sandboxId: 'different' }, oldSnapshot), false)
       assert.equal(await save({ ...early, epoch: 2 }, oldSnapshot), false)
@@ -176,7 +176,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.equal(await save(early, oldSnapshot), true)
       assert.equal(await save(early, snapshot('known old tree')), true)
       assert.equal(await save(early, { ...oldSnapshot, manifest: { ...oldSnapshot.manifest, id: randomUUID(), headSha: 'b'.repeat(40) } }), false)
-      const published = await loadTaskWorkspaceArchive(pool, scope)
+      const published = await loadTaskWorkspaceArchive(pool, scope, later.runId)
       assert.deepEqual(published?.source, { runId: early.runId, epoch: early.epoch, operationId: early.operationId })
       await published?.stream.cancel()
       assert.equal(await save(early, snapshot('different payload')), false)
@@ -184,7 +184,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       for (const wrongScope of [
         { ...scope, ownerId: 'other-owner' }, { ...scope, workspaceId: randomUUID() },
         { ...scope, issueId: randomUUID() }, { ...scope, repositoryKey: 'v2/github.com/acme/wrong' },
-      ]) assert.equal(await loadTaskWorkspaceArchive(pool, wrongScope), null)
+      ]) assert.equal(await loadTaskWorkspaceArchive(pool, wrongScope, early.runId), null)
       await assert.rejects(save(later, { ...nextSnapshot, manifest: { ...nextSnapshot.manifest, sha256: 'a'.repeat(64) } }), /integrity mismatch/)
     })
 
@@ -262,17 +262,17 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
         } catch (error) { await client.query('ROLLBACK'); throw error }
         finally { client.release() }
       }
-      const prior = await loadTaskWorkspaceArchive(pool, scope)
+      const prior = await loadTaskWorkspaceArchive(pool, scope, later.runId)
       await prior?.stream.cancel()
       refusePart = true
       await assert.rejects(upload(), /multipart part 2 failed: 403/)
       assert.equal(aborted, 1)
-      const stillPublished = await loadTaskWorkspaceArchive(pool, scope)
+      const stillPublished = await loadTaskWorkspaceArchive(pool, scope, later.runId)
       assert.deepEqual(stillPublished?.manifest, prior?.manifest)
       await stillPublished?.stream.cancel()
       refusePart = false
       await upload()
-      const restored = await loadTaskWorkspaceArchive(pool, scope)
+      const restored = await loadTaskWorkspaceArchive(pool, scope, later.runId)
       assert.deepEqual(restored?.manifest, manifest)
       const archivePath = join(scratch, 'restored.tar.zst')
       const restoredFile = await open(archivePath, 'wx')
@@ -283,6 +283,44 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       await mkdir(restoreDirectory)
       await exec('tar', ['-xf', join(scratch, 'restored.tar'), '-C', restoreDirectory])
       assert.equal(await hash(join(restoreDirectory, 'file.bin')), originalHash.digest('hex'))
+    })
+    await t.test('same-task Work Threads retain distinct heads and legacy captures stay exact', async () => {
+      const a = randomUUID(), b = randomUUID()
+      await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id)
+        VALUES ($1,$3,$4,$5), ($2,$3,$4,$5)`, [a,b,workspaceId,ownerId,issueId])
+      const old = await machine('2026-01-02T00:00:00.000001Z')
+      const legacy = snapshot('pre-cutover A archive')
+      assert.equal(await save(old, legacy), true)
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [old.runId, a])
+      const sibling = await machine('2026-01-02T00:00:00.000002Z', b)
+      const bArchive = snapshot('files only in B')
+      assert.equal(await save(sibling, bArchive), true)
+      const expectArchive = async (runId: string, expected: ReturnType<typeof snapshot>) => {
+        const got = await loadTaskWorkspaceArchive(pool, scope, runId)
+        assert.deepEqual(got?.manifest, expected.manifest)
+        assert.deepEqual(new Uint8Array(await new Response(got!.stream).arrayBuffer()), expected.bytes)
+      }
+      await expectArchive(old.runId, legacy)
+      await expectArchive(sibling.runId, bArchive)
+      assert.equal(await loadTaskWorkspaceArchive(pool, { ...scope, workspaceId: randomUUID() }, sibling.runId), null)
+
+      const aFirst = await machine('2026-01-02T00:00:00.000003Z', a)
+      const aNext = await machine('2026-01-02T00:00:00.000004Z', a)
+      const aFirstBytes = snapshot('first durable A files'), aNextBytes = snapshot('replacement A files')
+      assert.equal(await save(aFirst, aFirstBytes), true)
+      assert.equal(await save(aNext, aNextBytes), true)
+      assert.equal(await save(aFirst, snapshot('stale A cannot replace the newest A')), false)
+      await expectArchive(aNext.runId, aNextBytes)
+      await expectArchive(sibling.runId, bArchive)
+      const active = await pool.query(`SELECT id FROM task_workspace_archive_objects
+        WHERE "headThreadId" IN ($1,$2) AND "expiresAt"='infinity'`, [a,b])
+      assert.deepEqual(new Set(active.rows.map(row => row.id)), new Set([aNextBytes.manifest.id, bArchive.manifest.id]),
+        'the old pruner also cannot see current durable heads as expired')
+      await pool.query(`UPDATE task_workspace_archive_objects SET "expiresAt"=now()-interval '1 second' WHERE id=$1`, [aFirstBytes.manifest.id])
+      while (await pruneTaskWorkspaceArchives(pool)) { /* Reclaim superseded or abandoned objects only. */ }
+      assert.equal(bucket.has(path(aFirstBytes)), false)
+      await expectArchive(aNext.runId, aNextBytes)
+      await expectArchive(sibling.runId, bArchive)
     })
   } finally {
     await dropTestDatabase(admin, database, pool)

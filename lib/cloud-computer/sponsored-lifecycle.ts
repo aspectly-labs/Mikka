@@ -292,7 +292,7 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
     if (handoff.metered) await beginCloudflareEnvironmentBuild(pool, actor, runId)
     const archiveSignal = AbortSignal.timeout(120_000)
     const archive = handoff.portableSource
-      ? await loadTaskWorkspaceArchive(pool, handoff.portableSource.scope, archiveSignal) : null
+      ? await loadTaskWorkspaceArchive(pool, handoff.portableSource.scope, handoff.portableSource.runId, archiveSignal) : null
     if (handoff.portableSource && archive?.source.runId !== handoff.portableSource.runId)
       throw new TaskWorkspaceArchiveUnavailable()
     try {
