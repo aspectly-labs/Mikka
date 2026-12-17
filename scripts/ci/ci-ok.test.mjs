@@ -96,6 +96,18 @@ test('a Mergify batch draft requires combined-candidate proof and rejects each m
   }
 })
 
+test('only a positive trusted docs-only decision skips Node runtime in a Mergify batch', () => {
+  for (const [docsOnly, expected] of [['true', 'skipped'], ['false', 'success'], ['', 'success']]) {
+    const ctx = context('pull_request', { mergify_batch: 'true', docs_only: docsOnly })
+    ctx.github.event.pull_request.draft = true
+    const { needs, env } = simulate(ctx)
+    assert.equal(needs['runtime-compatibility-checks'].result, expected)
+    assert.equal(problems(needs, env).length, 0)
+    assert.equal(needs['candidate-checks'].result, 'success')
+    assert.equal(needs['browser-tests-full'].result, 'success')
+  }
+})
+
 test('a job the selector left out passes only as a skip', () => {
   const ctx = context('pull_request', { desktop: 'false', daemon: 'false' })
   const { needs, env } = simulate(ctx)
