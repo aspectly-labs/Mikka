@@ -5,6 +5,7 @@ import { pool } from '@/lib/db'
 import { withDeviceRoute } from '@/lib/device-route'
 import { admitsRunDeviceTokenSql, authenticateDevice } from '@/lib/device-link'
 import { chatAttachmentStorageEtag } from '@/lib/chat-attachments/storage-version'
+import { executableThreadMessageSql } from '@/lib/threads/collaboration-note'
 import { isDeviceAuthorityError } from '@/lib/db/device-scope'
 import {
   authorizeFileScope,
@@ -34,7 +35,8 @@ async function handleGET(
     JOIN devices d ON d.id=r."deviceId"
     WHERE r.id=$1 AND r."userId"=$2 AND r."deviceId"=$3 AND d."ownerId"=$2 AND d.enabled=true AND d."removedAt" IS NULL
       AND ${admitsRunDeviceTokenSql('r', '$4')} AND r.status IN ('preparing','running','waiting_input','paused')
-      AND (position($5 in r.prompt)>0 OR EXISTS(SELECT 1 FROM run_messages m WHERE m."runId"=r.id AND m."userId"=$2 AND position($5 in m.text)>0))`,
+      AND (position($5 in r.prompt)>0 OR EXISTS(SELECT 1 FROM run_messages m
+        WHERE m."runId"=r.id AND m."userId"=$2 AND ${executableThreadMessageSql('m')} AND position($5 in m.text)>0))`,
       [runId, actor.userId, deviceId, actor.tokenId, `[mikka-file:${id}:`],
     )
   ).rows[0]

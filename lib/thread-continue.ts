@@ -9,7 +9,7 @@ import type { TaskThreadRun } from '@/lib/thread-dispatch'
 import type { OrderEntry } from '@/lib/model-order-plan'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACTION_ERROR_CODES, type ActionErrorCode } from '@/lib/action-result'
-import { addRunMessage, type AccountPeerMessageAdmission } from '@/lib/agent-runs'
+import { addRunMessage } from '@/lib/agent-runs'
 import { readRunChain } from '@/lib/run-chain'
 import { linkReplyVersionResult } from '@/lib/thread-reply-versions'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
@@ -20,7 +20,7 @@ import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 import { normalizeThreadDelivery } from '@/lib/thread-delivery'
 
-type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
+type Source = Parameters<typeof addRunMessage>[2]
 const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERROR_CODES as readonly string[]).includes(code)
 
 /**
@@ -96,30 +96,26 @@ export async function sendThreadMessage(userId: string, runId: string, text: str
       if (effectiveDelivery === 'queue' && (chain.latestRunId !== parsed.data.runId || chain.attempts.at(-1)?.status !== 'succeeded')) throw new ActionFailureError('threadDeliveryUnavailable')
       if (effectiveDelivery === 'afterRun' && !systemEvent && chain.attempts.at(-1)?.status !== 'succeeded') throw new ActionFailureError('threadDeliveryUnavailable')
       if ((effectiveDelivery === 'steer' || effectiveDelivery === 'interrupt') && (!active || chain.latestRunId !== parsed.data.runId)) throw new ActionFailureError('runNotActive')
-      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, effectiveDelivery, parsed.data.modelChoice, control, undefined, planSelection, systemEvent, codexGoal)
+      return continueThread(userId, parsed.data.text, source, chain, sourceEventId, effectiveDelivery, parsed.data.modelChoice, control, planSelection, systemEvent, codexGoal)
     },
     !codexGoal && !parsed.data.modelChoice && (!control || control.kind === 'client_composed') && typeof source === 'object' && source.source === 'human'
       ? (sourceEventId, previousRunId, receiptOnly) => recoverThreadQuestionAnswer(userId, previousRunId, parsed.data.text, source.sessionId, sourceEventId, scope, receiptOnly)
       : undefined)
   }
   if (active && parsed.data.modelChoice) throw new ActionFailureError('threadCannotContinue')
-  return continueThread(userId, parsed.data.text, source, chain, undefined, effectiveDelivery, parsed.data.modelChoice, control, undefined, planSelection)
+  return continueThread(userId, parsed.data.text, source, chain, undefined, effectiveDelivery, parsed.data.modelChoice, control, planSelection)
 }
 
 /**
- * A peer's message to a thread it was allowed to steer (decision 2026-11-19-2200),
- * delivered on the owner's chain and admission but recorded as `peer`: no owner
- * receipt, no Factory request epoch, never an editable owner row. A working
- * thread gets it as a peer message (or a native steer); an ended thread
- * continues in the same thread. Peers cannot attach the owner's chat files.
+ * A peer message to the owner's active Thread, never an owner receipt or a
+ * Factory request epoch. Only explicit controls may resume an ended Thread.
  */
-export async function sendPeerThreadMessage(userId: string, runId: string, text: string, delivery?: 'steer',
-  peerAdmission?: AccountPeerMessageAdmission): Promise<{ runId: string; continued: boolean }> {
+export async function sendPeerThreadMessage(userId: string, runId: string, text: string, delivery?: 'steer'): Promise<{ runId: string; continued: boolean }> {
   const parsed = z.object({ runId: z.uuid(), text: z.string().trim().min(1).max(10_000) }).safeParse({ runId, text })
   if (!parsed.success || splitChatFiles(parsed.data.text).files.length) throw new ActionFailureError('messageRequired')
   const chain = await readRunChain(pool, userId, parsed.data.runId)
   if (!chain || await threadDeleted(chain.rootRunId)) throw new ActionFailureError('runNotFound')
-  return continueThread(userId, parsed.data.text, 'peer', chain, undefined, delivery, undefined, undefined, peerAdmission)
+  return continueThread(userId, parsed.data.text, 'peer', chain, undefined, delivery)
 }
 
 /** Only the question that already existed when this owner submitted may be
@@ -232,9 +228,8 @@ async function attachMessageControl(userId: string, runId: string, eventId: stri
 
 async function continueThread(userId: string, text: string, source: Source,
   chain: NonNullable<Awaited<ReturnType<typeof readRunChain>>>, sourceEventId?: string, delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version', modelChoice?: ThreadModelChoice, control?: ThreadMessageControl,
-  peerAdmission?: AccountPeerMessageAdmission, planSelection?: PlanSelection, systemEvent?: GitHubThreadEvent, codexGoal?: CodexGoalIntent): Promise<{ runId: string; continued: boolean }> {
+  planSelection?: PlanSelection, systemEvent?: GitHubThreadEvent, codexGoal?: CodexGoalIntent): Promise<{ runId: string; continued: boolean }> {
   const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)!
-  if (peerAdmission && source !== 'peer') throw new ActionFailureError('runNotFound')
   const automatic = Boolean(systemEvent) || (typeof source === 'object' && source.source === 'orchestrator')
   if (automatic && chain.codexPlanEnabled) throw new ActionFailureError('threadPlanChanged')
   if (UNFINISHED_RUN_STATUSES.some(status => status === latest.status)) {
@@ -245,7 +240,6 @@ async function continueThread(userId: string, text: string, source: Source,
         .where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
       if (run?.definition?.codexGoal) throw new ActionFailureError('threadDeliveryUnavailable')
     }
-    const messageSource: Parameters<typeof addRunMessage>[2] = peerAdmission ? { source: 'peer', admission: peerAdmission } : source
     if (modelChoice) throw new ActionFailureError('threadCannotContinue')
     if (delivery === 'steer') {
       if (control?.kind === 'compact') throw new ActionFailureError('threadDeliveryUnavailable')
@@ -258,7 +252,7 @@ async function continueThread(userId: string, text: string, source: Source,
       if (run?.harness !== 'codex') throw new ActionFailureError('threadDeliveryUnavailable')
       const messageId = sourceEventId ?? (control ? crypto.randomUUID() : undefined)
       if (control && messageId) await attachMessageControl(userId, latest.runId, messageId, control)
-      await addRunMessage(userId, { runId: latest.runId, text }, messageSource, messageId)
+      await addRunMessage(userId, { runId: latest.runId, text }, source, messageId)
       return { runId: latest.runId, continued: false }
     }
     if (!control && (source === 'user' || (typeof source === 'object' && source.source === 'human')))
@@ -267,10 +261,9 @@ async function continueThread(userId: string, text: string, source: Source,
     if (delivery === 'interrupt') throw new ActionFailureError('threadDeliveryUnavailable')
     const messageId = sourceEventId ?? (control ? crypto.randomUUID() : undefined)
     if (control && messageId) await attachMessageControl(userId, latest.runId, messageId, control)
-    await addRunMessage(userId, { runId: latest.runId, text }, messageSource, messageId)
+    await addRunMessage(userId, { runId: latest.runId, text }, source, messageId)
     return { runId: latest.runId, continued: false }
   }
-  if (peerAdmission) throw new ActionFailureError('runNotActive')
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
   if ((systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
@@ -278,6 +271,7 @@ async function continueThread(userId: string, text: string, source: Source,
     throw new ActionFailureError('threadDeliveryUnavailable')
   // An ended run that asked a Factory question is answered there, as before.
   const { rows: [question] } = await pool.query('SELECT 1 FROM factory_questions WHERE "originRunId"=$1 AND "userId"=$2 LIMIT 1', [latest.runId, userId])
+  if (source === 'peer') throw new ActionFailureError(question ? 'runNotFound' : 'runNotActive')
   if (question) {
     if (codexGoal) throw new ActionFailureError('threadCannotContinue')
     // A pre-existing queued instruction cannot answer a question the user

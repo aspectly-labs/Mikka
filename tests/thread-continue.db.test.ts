@@ -1010,7 +1010,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     }
   })
 
-  await t.test('a teammate\'s Bot with canSteer wakes an ended thread in the same thread, once (decision 2026-11-19-2200)', async () => {
+  await t.test('peer text cannot create a new Factory attempt, even for an owned ended Thread', async () => {
     const owner = await person()
     const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     await end(initial.runId, 'succeeded')
@@ -1022,28 +1022,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { botPrincipal } = await import('../lib/interop/principal')
     const { runInteropTool } = await import('../lib/interop/tools')
     const asPeer = await botPrincipal(teammate, peerBot)
-    const send = { runId: initial.runId, text: 'The parser API changed; rebase on it.', key: 'peer-wake-1' }
+    const send = { runId: initial.runId, text: 'The parser API changed.', key: 'peer-wake-1' }
     assert.deepEqual(await runInteropTool(asPeer, 'send_to_thread', send), { error: 'interop_not_found' }, 'no grant, no send')
     await pool.query(`INSERT INTO resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities) VALUES ('thread',$1,'bot',$2,'{canSteer}')`, [initial.runId, peerBot])
-    const woke = await runInteropTool(asPeer, 'send_to_thread', send) as { runId: string; continued: boolean }
-    assert.equal(woke.continued, true)
-    assert.notEqual(woke.runId, initial.runId)
-    const { rows: [next] } = await pool.query('SELECT status,"continuesRunId","userId",prompt FROM agent_runs WHERE id=$1', [woke.runId])
-    // It runs as the thread owner's own continuation, on the owner's admission.
-    assert.deepEqual([next.status, next.continuesRunId, next.userId], ['queued', initial.runId, owner.id])
-    assert.match(next.prompt, new RegExp(`\\[From bot ${peerBot}\\]`), 'the peer is named; it never reads as the owner')
-    const { rows: shown } = await pool.query('SELECT origin FROM run_messages WHERE "runId"=$1', [woke.runId])
-    assert.deepEqual(shown.map(row => row.origin), ['peer'])
-    // The host's own dispatch provenance (source host_dispatch, bound to the thread's Bot) is expected;
-    // no owner turn or thread submission may carry the peer's words.
-    const { rows: ownerTurns } = await pool.query(`SELECT "dedupeKey",payload->>'source' AS source FROM coordinator_events WHERE "userId"=$1 AND kind='user_message'
-      AND payload->>'text' LIKE '%parser API changed%' AND (payload->>'source' IS DISTINCT FROM 'host_dispatch' OR "botId" IS NULL)`, [owner.id])
-    assert.deepEqual(ownerTurns, [], 'peer text never becomes an owner request')
-    assert.deepEqual(await runInteropTool(asPeer, 'send_to_thread', send), woke, 'a retried tool call never starts a second continuation')
-    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.latestRunId, woke.runId)
+    assert.deepEqual(await runInteropTool(asPeer, 'send_to_thread', send), { error: 'interop_not_found' }, 'a historical grant is not authorization to control the owner’s task')
+    const ownPeer = await botPrincipal(owner.id, owner.botId)
+    assert.deepEqual(await runInteropTool(ownPeer, 'send_to_thread', send), { error: 'interop_send_unavailable', detail: 'run_not_active' })
+    const chain = await readRunChain(pool, owner.id, initial.runId)
+    assert.deepEqual(chain?.attempts.map(row => row.runId), [initial.runId])
+    assert.equal((await pool.query('SELECT 1 FROM run_messages WHERE "runId"=$1', [initial.runId])).rowCount, 0)
   })
 
-  await t.test('a mailbox message from a teammate\'s Bot to an ended run continues that thread (decision 2026-11-19-2200)', async () => {
+  await t.test('native mailbox can retain an owned note without restarting an ended Factory Thread', async () => {
     const owner = await person()
     const initial = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     await pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '10 minutes' WHERE id=$1`, [initial.runId])
@@ -1059,23 +1049,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const sender = await store.conversation(teammate, 'bot', peerBot)
     const message = { to: runBox.mailboxId, key: randomUUID(), text: 'Schema changed; please regenerate.' }
     await assert.rejects(store.send(sender, message), /Recipient unavailable/, 'no canSteer, no delivery')
-    // Shared visibility gives canSteer, but continuing an ended run needs the owner's explicit grant.
-    await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=$1`, [initial.runId])
-    await assert.rejects(store.send(sender, message), /explicit grant/)
-    assert.equal((await pool.query('SELECT 1 FROM run_messages WHERE "dedupeKey"=$1', [message.key])).rowCount, 0, 'a refused envelope leaves nothing')
-    await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='thread' AND id=$1`, [initial.runId])
     await pool.query(`INSERT INTO resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities) VALUES ('thread',$1,'bot',$2,'{canSteer}')`, [initial.runId, peerBot])
-    const receipt = await store.send(sender, message)
-    assert.ok(receipt.continuationRunId, JSON.stringify(receipt))
-    const { rows: [next] } = await pool.query('SELECT status,"continuesRunId","userId",prompt FROM agent_runs WHERE id=$1', [receipt.continuationRunId])
-    assert.deepEqual([next.status, next.continuesRunId, next.userId], ['queued', initial.runId, owner.id])
-    assert.match(next.prompt, /Schema changed; please regenerate\./)
-    const { rows: shown } = await pool.query('SELECT origin FROM run_messages WHERE "runId"=$1', [receipt.continuationRunId])
+    await assert.rejects(store.send(sender, message), /Recipient unavailable/)
+    const ownSender = await store.conversation(owner.id, 'bot', owner.botId)
+    const receipt = await store.send(ownSender, message)
+    assert.equal(receipt.duplicate, false)
+    assert.equal((await store.send(ownSender, message)).duplicate, true)
+    const { rows: shown } = await pool.query('SELECT origin FROM run_messages WHERE "dedupeKey"=$1', [message.key])
     assert.deepEqual(shown.map(row => row.origin), ['peer'])
-    const again = await store.send(sender, message)
-    assert.equal(again.duplicate, true)
-    assert.equal(again.continuationRunId, undefined, 'a retried envelope never starts a second continuation')
-    assert.equal((await readRunChain(pool, owner.id, initial.runId))?.latestRunId, receipt.continuationRunId)
+    assert.deepEqual((await readRunChain(pool, owner.id, initial.runId))?.attempts.map(row => row.runId), [initial.runId])
   })
 
   await t.test('ordinary text cannot cancel a blocked original-session task or queue a fresh continuation', async () => {

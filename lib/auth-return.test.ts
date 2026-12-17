@@ -117,3 +117,12 @@ test('Slack handoff accepts an opaque intent and an optional allowlisted Setting
     path.replace('slack', 'other'),
   ]) assert.equal(safeAuthReturn(target), '/')
 })
+
+test('authentication returns to an exact shared Thread and Workspace', () => {
+  const thread = '40000000-0000-4000-8000-000000000001'
+  const workspace = '40000000-0000-4000-8000-000000000002'
+  const address = `/?sharedThread=${thread}&workspace=${workspace}`
+  assert.equal(safeAuthReturn(address), address)
+  assert.equal(safeAuthReturn(`/?sharedThread=${thread}`), '/')
+  assert.equal(safeAuthReturn(address + '&next=https://example.invalid'), '/')
+})

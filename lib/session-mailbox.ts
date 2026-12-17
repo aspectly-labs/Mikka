@@ -9,6 +9,7 @@ import type { MailboxFence } from './personal-mailbox-fence'
 import { waitForMailboxGuard, type MailboxTransactionGuard, type MailboxTransactionLease } from './mailbox-transaction-guard'
 import { cancelMailboxBackend } from './mailbox-pg-cancel'
 import { mailboxDiagnostic } from './mailbox-diagnostics'
+import { executableThreadMessageSql } from './threads/collaboration-note'
 import { applyExecutionDeadline } from './db/execution-deadline'
 import { outgoingMailboxDepth, workerMailboxTriggerDepth, MAILBOX_NOTIFICATION_LIMIT } from './mailbox-notification-budget'
 
@@ -16,23 +17,11 @@ import { outgoingMailboxDepth, workerMailboxTriggerDepth, MAILBOX_NOTIFICATION_L
 // A peer never supplies userId/workspaceId or its own sender identity over HTTP.
 export interface MailboxActor { userId: string; workspaceId: string; mailboxId: string; runId?: string; runTokenHash?: string; notificationDepth?: number }
 export interface Mailbox { id: string; userId: string; workspaceId: string; kind: 'run' | 'coordinator' | 'bot' | 'group'; sessionKey: string; latestRunId: string | null; disabled: boolean; wakeBudget: number; harness: string | null }
-export interface MailboxReceipt { id: string; queued: true; duplicate: boolean; failure: string | null; continuationRunId?: string }
+export interface MailboxReceipt { id: string; queued: true; duplicate: boolean; failure: string | null }
 const LIVE = ['queued', 'preparing', 'running', 'waiting_input', 'finishing']
 function liveLease(value: Date | string | null | undefined): boolean {
   const expires = value == null ? NaN : new Date(value).getTime()
   return Number.isFinite(expires) && expires > Date.now()
-}
-
-const TERMINAL = ['succeeded', 'failed', 'stopped', 'cancelled']
-/** The thread a run belongs to: its root run, owned by the same person (decision 2026-11-19-2200). */
-const ROOT_RUN = `with recursive up as (select id,"continuesRunId","retryOf","userId",0 as depth from agent_runs where id=$1
-  union all select r.id,r."continuesRunId",r."retryOf",r."userId",up.depth+1 from agent_runs r join up on r.id=coalesce(up."continuesRunId",up."retryOf") and r."userId"=up."userId" where up.depth<64)
-  select id from up where "continuesRunId" is null and "retryOf" is null limit 1`
-/** A sender's own ACL subject: its run, or its Bot. A Coordinator has none. */
-function senderSubject(box: Mailbox, actor: MailboxActor): { kind: 'run' | 'bot'; id: string } | null {
-  if (box.kind === 'run' && actor.runId) return { kind: 'run', id: actor.runId }
-  if (box.kind === 'bot') return { kind: 'bot', id: box.sessionKey }
-  return null
 }
 
 export class SessionMailbox {
@@ -182,7 +171,7 @@ export class SessionMailbox {
       // evade it by sending before the notification hand-off is acknowledged.
       // Only a new authenticated user input writes the explicit -1 root.
       const { rows: [incoming] } = await client.query(`select "mailboxWakeDepth" from run_messages
-        where "userId"=$1 and ("mailboxId"=$2 or "runId"=$3)
+        where "userId"=$1 and ("mailboxId"=$2 or "runId"=$3) AND ${executableThreadMessageSql()}
         order by "createdAt" desc,sequence desc limit 1`, [userId, mailboxId, runId])
       return { userId, workspaceId: this.workspaceId, mailboxId, runId, notificationDepth: workerMailboxTriggerDepth(parentNotificationDepth, incoming?.mailboxWakeDepth), ...(runTokenHash ? { runTokenHash } : {}) }
     })
@@ -201,18 +190,9 @@ export class SessionMailbox {
   }
   async recipients(actor: MailboxActor) {
     return this.transaction(async client => {
-      const box = await this.authorize(client, actor)
-      // No transcripts, role configuration or repository paths are disclosed.
+      await this.authorize(client, actor)
       const { rows } = await client.query(`select id,kind,"sessionKey","latestRunId",disabled,"wakeBudget" from session_mailboxes where "userId"=$1 and "workspaceId"=$2 and kind in ('run','coordinator','bot') order by "createdAt",id limit 100`, [actor.userId, this.workspaceId])
-      // A teammate's run or Bot mailbox appears only when this sender may steer it (decision 2026-11-19-2200).
-      const subject = senderSubject(box, actor)
-      const { rows: shared } = await client.query(`select m.id,m.kind,m."sessionKey","latestRunId",m.disabled,m."wakeBudget" from session_mailboxes m
-        left join lateral (${ROOT_RUN.replace('$1', 'm."sessionKey"::uuid')}) root on m.kind='run'
-        where m."workspaceId"=$2 and m."userId"<>$1 and m.kind in ('run','bot') and not m.disabled
-          and (mikka_resource_acl_allowed('account',$1,$2::uuid,case when m.kind='run' then 'thread' else 'bot' end,case when m.kind='run' then root.id else m."sessionKey"::uuid end,'canSteer')
-            or ($3::text is not null and mikka_resource_acl_allowed($3,$4,$2::uuid,case when m.kind='run' then 'thread' else 'bot' end,case when m.kind='run' then root.id else m."sessionKey"::uuid end,'canSteer')))
-        order by m."createdAt",m.id limit 50`, [actor.userId, this.workspaceId, subject?.kind ?? null, subject?.id ?? null])
-      return { self: actor.mailboxId, recipients: [...rows, ...shared] }
+      return { self: actor.mailboxId, recipients: rows }
     }, client => this.authorize(client, actor))
   }
   async send(actor: MailboxActor, input: { to: string; key: string; text: string; replyTo?: string }) {
@@ -274,7 +254,6 @@ export class SessionMailbox {
   }
   private async sendEnvelope(actor: MailboxActor, input: { to: string; key: string; text: string; replyTo?: string }, owner: boolean): Promise<MailboxReceipt> {
     let wake: string | undefined
-    let resume: { ownerId: string; runId: string; messageId: string } | undefined
     const receipt = await this.transaction<MailboxReceipt>(async client => {
       const box = await this.authorize(client, actor, false)
       let scope = await this.sendScope(client, actor, box)
@@ -285,9 +264,7 @@ export class SessionMailbox {
       // this address. Completion may hold the coordinator while referencing it.
       await client.query('select id from session_mailboxes where id=any($1::uuid[]) and "workspaceId"=$2 order by id for no key update', [[actor.mailboxId, input.to], this.workspaceId])
       const { rows: [target] } = await client.query<Mailbox>('select * from session_mailboxes where id=$1 and "workspaceId"=$2 for no key update' , [input.to, this.workspaceId])
-      if (!target || target.workspaceId !== this.workspaceId || !['run', 'coordinator', 'bot'].includes(target.kind)) throw new MailboxError('Recipient unavailable')
-      // Another member's run or Bot (never a Coordinator, never as the owner's own words) needs canSteer under this Workspace's ACL.
-      if (target.userId !== actor.userId && (owner || target.kind === 'coordinator' || !await this.mayReach(client, box, actor, target))) throw new MailboxError('Recipient unavailable')
+      if (!target || target.workspaceId !== this.workspaceId || target.userId !== actor.userId || !['run', 'coordinator', 'bot'].includes(target.kind)) throw new MailboxError('Recipient unavailable')
       await this.authorize(client, actor)
       const refreshed = await this.sendScope(client, actor, box)
       if (refreshed.lock !== scope.lock) throw new MailboxError('Retry identity changed', 409)
@@ -309,20 +286,8 @@ export class SessionMailbox {
       // The run's daemon reads the mailbox notice on the work signal sent after COMMIT.
       if (target.kind === 'run' && !target.disabled && target.latestRunId) {
         const { rows: [latest] } = await client.query<{ deviceId: string | null; status: string }>('select r."deviceId",r.status from agent_runs r where r.id=$1', [target.latestRunId])
-        // An ended run is continued in its own thread after COMMIT; a live one reads its inbox on the work signal.
-        if (latest && TERMINAL.includes(latest.status)) {
-          // Continuing spends the owner's subscription, quota and machine: another member needs the owner's
-          // explicit canSteer grant on the thread, not one implied by shared visibility (decision 2026-11-19-2200 §3).
-          if (target.userId !== actor.userId) {
-            const root = (await client.query<{ id: string }>(ROOT_RUN, [target.sessionKey])).rows[0]?.id
-            const subject = senderSubject(box, actor)
-            const { hasExplicitContinuationGrant } = await import('./interop/continuation-grant')
-            if (!root || !await hasExplicitContinuationGrant(client, root, [{ kind: 'account', id: actor.userId }, ...(subject ? [subject] : [])]))
-              throw new MailboxError('Continuing an ended run needs its owner\'s explicit grant', 403)
-          }
-          resume = { ownerId: target.userId, runId: target.latestRunId, messageId: id }
-        }
-        else wake = latest?.deviceId ?? undefined
+        // An informational message stays in this inbox; only a live run can be notified.
+        if (latest && LIVE.includes(latest.status)) wake = latest.deviceId ?? undefined
       }
       if (target.kind === 'coordinator' && !target.disabled && wakeDepth < MAILBOX_NOTIFICATION_LIMIT) {
         // The owner's own message is delivered as theirs; a peer's report gets no preset tier, so triage (the Decisions API) classifies it.
@@ -342,40 +307,7 @@ export class SessionMailbox {
       return { id, queued: true, duplicate: false, failure: target.disabled ? 'recipient_disabled' : null }
     }, client => this.authorize(client, actor))
     if (wake && !receipt.duplicate) notifyDeviceWork(wake)
-    if (resume && !receipt.duplicate) {
-      const continuationRunId = await this.resumeEnded(resume, input.text)
-      if (continuationRunId) return { ...receipt, continuationRunId }
-    }
     return receipt
-  }
-  /** canSteer on the target's thread (its root run) or Bot, as the sender's account or its own run/Bot grant. */
-  private async mayReach(client: PoolClient, box: Mailbox, actor: MailboxActor, target: Mailbox): Promise<boolean> {
-    const { workspacePool } = await import('./workspace-db')
-    const member = await workspacePool.query(`select 1 from mikka_workspace_members where "workspaceId"::text=$1 and "userId"=$2 and status='active'`, [this.workspaceId, target.userId])
-    if (!member.rowCount) return false
-    let resource: string | undefined
-    if (target.kind === 'run') resource = (await client.query<{ id: string }>(ROOT_RUN, [target.sessionKey])).rows[0]?.id
-    else if (target.kind === 'bot') resource = target.sessionKey
-    if (!resource) return false
-    const kind = target.kind === 'run' ? 'thread' : 'bot'
-    const subject = senderSubject(box, actor)
-    const { rows: [row] } = await client.query<{ allowed: boolean }>(`select mikka_resource_acl_allowed('account',$1,$2::uuid,$3,$4::uuid,'canSteer')
-      or ($5::text is not null and mikka_resource_acl_allowed($5,$6,$2::uuid,$3,$4::uuid,'canSteer')) as allowed`,
-    [actor.userId, this.workspaceId, kind, resource, subject?.kind ?? null, subject?.id ?? null])
-    return row?.allowed === true
-  }
-  /** Continue an ended run's thread with a peer message (sendThreadMessage, source peer). A refusal is recorded on the envelope. */
-  private async resumeEnded(resume: { ownerId: string; runId: string; messageId: string }, text: string): Promise<string | undefined> {
-    const { sendThreadMessage } = await import('./thread-continue')
-    const { ActionFailureError } = await import('./action-error')
-    try {
-      const result = await sendThreadMessage(resume.ownerId, resume.runId, `[Mailbox message ${resume.messageId}]\n${text}`, 'peer')
-      return result.continued ? result.runId : undefined
-    } catch (error) {
-      if (!(error instanceof ActionFailureError)) throw error
-      await this.pool.query('update run_messages set failure=coalesce(failure,$1) where id=$2', [`resume_${error.code}`.slice(0, 100), resume.messageId])
-      return undefined
-    }
   }
   async inbox(actor: MailboxActor) {
     return this.transaction(async client => {

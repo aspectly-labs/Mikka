@@ -3644,10 +3644,13 @@
       "source": "app/api/threads/[runId]/share/route.ts",
       "methods": [
         "DELETE",
-        "POST"
+        "GET",
+        "PATCH",
+        "POST",
+        "PUT"
       ],
       "maxDuration": 60,
-      "sourceHash": "9ca4ff385a930ac87b0755c39226e876d2c25ae4b3c887adde6ca43c52049af4"
+      "sourceHash": "4826530896005018e12190bfc777c2c6a5550eaef64caee380ee209c1a1991ea"
     },
     {
       "path": "/mikka/api/threads/[runId]/side-threads",
@@ -3830,7 +3833,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "57b9e3f197d045e706ccef31a2c368777e0fa1f214b884bc7184cb1337f4cca2"
+      "sourceHash": "e50984c861ab8415c1b4a213d797dced674d8cd86fc43a35e1b4681a7c158376"
     },
     {
       "path": "/mikka/api/version",
@@ -4422,7 +4425,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "99b35065862e8b56edac2a0f10b73204fee08258de1dd1f2e7ed39a3912d41db"
+      "sourceHash": "669e1227c77d491a6c5ef3ca2f62d2713ccaf9364219d31cc887e9a20103d647"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",

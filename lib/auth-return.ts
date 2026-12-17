@@ -54,6 +54,13 @@ export function safeAuthReturn(value?: string) {
   if (url.pathname === COMPOSIO_AUTH_CALLBACK_PATH && !url.search) return COMPOSIO_AUTH_CALLBACK_PATH
 
   if (url.pathname === '/') {
+    // Authenticated shared Thread addresses carry no credential and are scoped to an exact Workspace.
+    if (url.searchParams.has('sharedThread')) {
+      const workspace = url.searchParams.get('workspace')
+      const thread = url.searchParams.get('sharedThread')
+      return hasOnlyQueryKeys(url, ['sharedThread', 'workspace']) && thread && workspace &&
+        uuidPattern.test(thread) && uuidPattern.test(workspace) ? `${url.pathname}${url.search}` : '/'
+    }
     // The plugins page and one app's page there (?section=plugins&app=gmail).
     const app = url.searchParams.get('app')
     if (url.searchParams.get('section') === 'plugins' && hasOnlyQueryKeys(url, ['section', 'app'])) {

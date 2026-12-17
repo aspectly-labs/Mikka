@@ -1,3 +1,4 @@
+import { executableThreadMessageSql } from './threads/collaboration-note'
 import { threadItems, type ThreadItem } from './issue-run-conversation'
 import type { RunChain, RunChainQueryable } from './run-chain'
 
@@ -135,7 +136,7 @@ async function runItems(q: RunChainQueryable, ownerId: string, runId: string): P
       JOIN agent_runs r ON r.id=m."runId" AND r."userId"=$2
       LEFT JOIN coordinator_events e
         ON e.id=m.id AND e."userId"=m."userId" AND e.kind='user_message'
-      WHERE m."runId"=$1 AND length(trim(m.text)) > 0 ORDER BY m."createdAt", m.id`, [runId, ownerId]),
+      WHERE m."runId"=$1 AND ${executableThreadMessageSql('m')} AND length(trim(m.text)) > 0 ORDER BY m."createdAt", m.id`, [runId, ownerId]),
   ])
   return threadItems(chunks as { chunk: Record<string, unknown>; at: Date }[],
     messages.map(row => ({
