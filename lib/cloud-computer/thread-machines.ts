@@ -47,7 +47,6 @@ import { readWorkerTail, saveWorkerTail, workerCommand, logRuntimeRefreshFailure
 import { fencedPublication, registrationCommand, quoteShell, REGISTRATION_WAITING, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker, type WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
-import { THREAD_MACHINE_CLOSED_SQL } from './thread-lifecycle-due'
 import { hostedSnapshot } from './sponsored-task'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
 import { captureE2BTaskWorkspace, portableTaskArchiveEnabled, stageE2BTaskWorkspace } from './e2b-task-workspace-archive'
@@ -2116,17 +2115,26 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (refreshRuntime) await pool.query(`UPDATE thread_machines SET state='error',"workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,[runId,actor.userId,leaseId]).catch(()=>undefined)
     else if (exactQuestionMachine) await pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "workerLeaseId"=$2',[runId,leaseId]).catch(()=>undefined)
     else if (retainedSandboxId || (typeof startMode === 'object' && reservedStartLease)) {
+      const failedSandboxId = retainedSandboxId ?? (startMode && typeof startMode === 'object' ? startMode.sandboxId ?? null : null)
+      const observedClosed = await (async () => {
+        const machine = (await pool.query<{ issueId: string | null }>('SELECT "issueId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5',
+          [runId, actor.userId, actor.workspaceId, failedSandboxId, leaseId])).rows[0]
+        if (!machine?.issueId) return false
+        const [{ issueForUser }, { drizzle }] = await Promise.all([import('../issue-access'), import('drizzle-orm/node-postgres')])
+        const issue = await issueForUser(actor.userId, machine.issueId, true, drizzle(pool), { withoutBody: true })
+        return !issue || ['done', 'canceled', 'duplicate'].includes(issue.status) || Boolean(issue.content?.attrs?.mikka?.deletedAt)
+      })().catch(() => false)
       const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
       const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
       await pool.query(`UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs qr WHERE qr.id=m."runId" AND qr.status='queued'
         AND (qr."leaseExpiresAt" IS NULL OR qr."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
         "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
         lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','startFailures',${startFailures},
-          'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(${THREAD_MACHINE_CLOSED_SQL})),
+          'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(m."issueId" IS NOT NULL AND $6::boolean)),
         "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
-        FROM agent_runs observer LEFT JOIN issues i ON i.id=m."issueId"
+        FROM agent_runs observer
         WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
-        [runId,actor.userId,actor.workspaceId,retainedSandboxId ?? (typeof startMode === 'object' && startMode.sandboxId),leaseId]).catch(()=>undefined)
+        [runId,actor.userId,actor.workspaceId,failedSandboxId,leaseId,observedClosed]).catch(()=>undefined)
       throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
     }
     else if (reservedStartLease && error && typeof error === 'object') {
