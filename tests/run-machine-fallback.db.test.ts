@@ -381,13 +381,16 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const c = await person('offline')
     const { botId, cloudDevice } = await cloudReady(c)
     const server = await onlineMac(c.id, true, 'server')
+    const queued = await dispatch(c.id, c.issueId, botId) as { runId?: string }
+    assert.ok(queued.runId, JSON.stringify(queued))
+    const lost = queued.runId
+    const time = new Date()
+    assert.deepEqual(await runOf(lost), { deviceId: server, status: 'queued' })
     await pool.query(`UPDATE devices SET "lastSeenAt"=now()-interval '10 minutes',"sessionClosedAt"=clock_timestamp() WHERE id=$1`, [server])
-    const agentId = (await pool.query('SELECT id FROM agents WHERE "deviceId"=$1', [server])).rows[0].id
-    const repoId = (await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5) RETURNING id`, [randomUUID(), server, c.id, normalizeRepository('octo/repo').key, normalizeRepository('octo/repo').remoteUrl])).rows[0].id
-    const lost = randomUUID()
-    // The bot's run: it moves to that bot's own cloud runtime.
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId") VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8)`,
-      [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex' }), botId])
+    await pool.query(`UPDATE agent_runs SET status='running',"sessionId"='offline-exit',"startedAt"=$2,"leaseExpiresAt"=$3 WHERE id=$1`,
+      [lost, new Date(time.getTime() - 120_000), new Date(time.getTime() - 60_000)])
+    await pool.query(`INSERT INTO run_checkpoints("runId","baseCommit",patch,files,"updatedAt","userId","takenAt")
+      VALUES($1,$2,$3,1,$4,$5,$4)`, [lost, 'a'.repeat(40), gzipSync('diff --git a/offline.txt b/offline.txt\n'), time, c.id])
     await reclaimLostRuns(c.id, new Date())
     assert.equal((await runOf(lost)).status, 'failed')
     const moved = (await pool.query(`SELECT r.id,r.attempt,r.status,r."deviceId",r.prompt,r."promptTaskStart",r."promptTaskLength",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows
