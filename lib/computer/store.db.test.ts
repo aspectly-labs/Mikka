@@ -125,10 +125,9 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
       CREATE TABLE thread_title_settings ("userId" text, "workspaceId" uuid, instructions text, triggers text);
       CREATE TABLE artifacts (id uuid PRIMARY KEY, "userId" text, "workspaceId" uuid, "runId" uuid, "issueId" uuid);
       CREATE TABLE coordinator_sessions ("userId" text, "botId" uuid);
-      CREATE TABLE coordinator_bots ("botId" uuid NOT NULL CONSTRAINT "coordinator_bots_botId_fkey" REFERENCES bots(id));
       ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS "continuesRunId" uuid, ADD COLUMN IF NOT EXISTS "retryOf" uuid,
         ADD COLUMN IF NOT EXISTS "questionContinuation" jsonb`)
-    for (const name of ['20261110150005_resource_acl.sql', '20261120185516_typed_setting_values.sql',
+    for (const name of ['20261101140000_coordinator_bots.sql', '20261110150005_resource_acl.sql', '20261120185516_typed_setting_values.sql',
       '20261120044753_environment_default_machine_size.sql', '20261122005825_environment_instructions.sql',
       '20261206190808_thread_first_additive_schema.sql', '20261217175937_unify_bot_environment_rules.sql']) {
       await pool.query(await readFile(new URL('../../drizzle/' + name, import.meta.url), 'utf8'))

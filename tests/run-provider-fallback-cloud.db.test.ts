@@ -383,6 +383,66 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(networkAttempts, 0)
   })
 
+  await t.test('continuing the original Thread keeps its own parked machine, not the newer Fork of the same Task', async () => {
+    const { dispatchComputerTask } = await import('../workflows/coordinator/steps')
+    const { forkThread, sendThreadMessage } = await import('../lib/thread-continue')
+    const f = await fixture('owner-fork-machine-lineage', true)
+    assert.ok(f.remote)
+    await threadMachineAction(pool, f.actor, f.runId, 'end')
+    process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
+    process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
+    try {
+      const admitted = await dispatchComputerTask(f.actor.userId, {
+        botId: f.botId, issueId: f.issueId, harness: 'claude_code', model: f.admitted.agentDefinition.apiKey.model,
+        apiKeyId: f.first.id, repo: f.remote, readOnly: true, note: 'Original work.',
+      }, 'original:' + randomUUID())
+      const original = 'error' in admitted && admitted.error ? undefined : 'runId' in admitted ? admitted.runId : undefined
+      assert.ok(original, JSON.stringify(admitted))
+      const machine = async (runId: string) => (await pool.query(
+        'SELECT state,"sandboxId","deviceId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+        [runId, f.actor.userId, f.actor.workspaceId],
+      )).rows[0]
+      const factory = async (runId: string) => (await pool.query(
+        'SELECT t.id,t.status,t.revision FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2',
+        [runId, f.actor.userId],
+      )).rows[0]
+      const parkAfterExit = async (runId: string) => {
+        await pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',
+          "leaseExpiresAt"=NULL,"finishedAt"=now() WHERE id=$1 AND "userId"=$2`, [runId, f.actor.userId])
+        await machines.park(f.actor, runId)
+        const parked = await machine(runId)
+        assert.equal(parked.state, 'paused')
+        assert.ok(parked.sandboxId)
+        return parked
+      }
+      await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [
+        randomUUID(), original, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Finish the original work.' }),
+      ])
+      const originalMachine = await parkAfterExit(original)
+      const branched = await forkThread(f.actor.userId, f.actor.workspaceId, {
+        runId: original, itemId: 'text:source', mode: 'full', text: 'Explore a different idea.', requestId: randomUUID(),
+      })
+      const siblingMachine = await parkAfterExit(branched.runId)
+      assert.notEqual(branched.threadId, (await row(original)).thread_id)
+      assert.notEqual(siblingMachine.sandboxId, originalMachine.sandboxId)
+      const siblingFactory = await factory(branched.runId)
+      assert.notEqual(siblingFactory.id, (await factory(original)).id)
+      const continuation = await sendThreadMessage(f.actor.userId, original, 'Continue the original work.', 'user', randomUUID())
+      assert.equal(continuation.continued, true)
+      const next = await row(continuation.runId)
+      assert.equal(next.thread_id, (await row(original)).thread_id)
+      assert.equal(next.continuesRunId, original)
+      assert.equal((await factory(next.id)).id, (await factory(original)).id)
+      assert.equal((await machine(next.id)).sandboxId, originalMachine.sandboxId)
+      assert.equal((await machine(next.id)).deviceId, originalMachine.deviceId)
+      assert.deepEqual(await machine(branched.runId), siblingMachine)
+      assert.deepEqual(await factory(branched.runId), siblingFactory)
+    } finally {
+      process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
+      process.env.MIKKA_FACTORY_ROUTING_ENABLED = '0'
+    }
+  })
+
   await t.test('new cloud task SKUs honor the effective plan on both providers', async t => {
     const f = await fixture('provider-plan-geometry')
     const { rows: [target] } = await pool.query<{ agentId: string; deviceId: string }>(`SELECT a.id AS "agentId",a."deviceId"
