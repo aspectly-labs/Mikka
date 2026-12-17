@@ -732,19 +732,22 @@ test('dispatch_task automations run as their creator through the shared Factory'
       [id, workspaceId, name, { runtime: 'any', harness: 'any', variables: {}, secretIds: [], repositoryKeys: [] }, owner])
     return id
   }
-  await t.test('run settings: the Environment, model and effort, machine size and pin travel on the request; a gone Environment pauses', async () => {
+  await t.test('run settings apply to the actual native Turn; a local device cannot request a cloud size', async () => {
     const staging = await environment(workspace.id)
-    const settings = { environmentId: staging, model: { id: 'claude-haiku-5-5', effort: 'low' as const }, machineSize: 'standard-4-16' as const, runs: { pin: true as const } }
-    const base = definition(builder)
-    const withSettings: Definition = { ...base, ...settings, description: 'Keeps main green', task: { ...base.task as Extract<Definition['task'], { kind: 'dispatch_task' }>, agent: 'claude_code' } }
-    await assert.rejects(create({ ...withSettings, environmentId: randomUUID() }), /scheduleEnvironmentUnavailable/)
+    const worker = await seedBot(fixture,workspace.id,owner,'Staging')
+    await fixture.query('UPDATE bots SET "environmentId"=$2,"crewTarget"=$3 WHERE id=$1',[worker,staging,machine])
+    const settings = { environmentId: staging, model: { id: 'gpt-5.5', effort: 'low' as const }, runs: { pin: true as const } }
+    const base = definition(worker)
+    const withSettings: Definition = { ...base, ...settings, description: 'Keeps main green' }
+    await assert.rejects(create({ ...withSettings, environmentId: env }), /scheduleEnvironmentUnavailable/)
+    await assert.rejects(create({ ...withSettings, machineSize: 'standard-4-16' }), /scheduleMachineSizeUnavailable/)
     const { schedule } = await create(withSettings)
     const { occurrence: started } = await runNow(schedule)
     await tick()
     const run = await occurrence(started.id)
-    assert.equal(run.status, 'succeeded')
-    const event = (await fixture.query('SELECT payload FROM coordinator_events WHERE id=$1', [run.result!.eventId])).rows[0]
-    assert.deepEqual(event.payload.taskCommand.run, { environmentId: staging, model: { id: 'claude-haiku-5-5', effort: 'low' }, machineSize: 'standard-4-16', pin: true })
+    assert.equal(run.status, 'succeeded',run.error??undefined)
+    const {rows:[saved]}=await fixture.query(`SELECT "agentDefinition" AS d,"conversationPinnedAt" IS NOT NULL AS pinned FROM agent_runs WHERE id=$1`,[run.result!.runId])
+    assert.deepEqual([saved.d.projectExecution.environment.id,saved.d.model,saved.d.modelDispatch.effort,saved.pinned],[staging,'gpt-5.5','low',true])
     const { occurrence: later } = await runNow(schedule)
     // Archived after the run was queued: the run's own check fails it and pauses the automation.
     await fixture.query(`UPDATE workspace_environments SET "archivedAt"=now() WHERE id=$1`, [staging])
@@ -784,7 +787,7 @@ test('dispatch_task automations run as their creator through the shared Factory'
   })
 
   await t.test('Duplicate to: a copy as the person in this or another workspace, checked there; what it cannot use is cleared', async () => {
-    const staging = await environment(workspace.id)
+    const staging = env
     const original = (await create({ ...definition(builder), environmentId: staging, webhook: { batchMinutes: 0 } })).schedule
     await page(owner, chat, { action: 'webhook_key', scheduleId: original.id, version: original.version })
     await page(owner, chat, { action: 'organize', scheduleId: original.id, folder: 'CI', tags: ['nightly'] })

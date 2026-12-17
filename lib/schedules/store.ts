@@ -44,7 +44,7 @@ export type RunWhenInput = { ownerId: string; workspaceId: string; condition: st
  * ordinary 创建并派发 path; it is idempotent per occurrence. `changed` publishes the workspace's schedule list.
  */
 export type AutomationSeams = {
-  check?: (tx: PoolClient, ownerId: string, workspaceId: string, task: DispatchTask) => Promise<void>
+  check?: (tx: PoolClient, ownerId: string, workspaceId: string, task: DispatchTask, run?: DispatchRun) => Promise<void>
   dispatch?: (input: DispatchInput) => Promise<DispatchResult>
   changed?: (tx: PoolClient, workspaceId: string) => Promise<void>
   /** The Linear team IDs the person's own Linear connection can see, or null without one. */
@@ -182,7 +182,7 @@ export class ScheduleStore {
     if(def.task.kind==='agent_read'&&!await this.agentAvailable(owner,botId))throw new ScheduleError('scheduleAgentReadUnavailable',503)
     if(def.task.kind==='dispatch_task'){
       if(!workspaceId||!this.automation.check)throw new ScheduleError('scheduleDispatchUnavailable',503)
-      await this.automation.check(tx,owner,workspaceId,def.task)
+      await this.automation.check(tx,owner,workspaceId,def.task,def)
       if(def.environmentId&&(!this.automation.environment||!await this.automation.environment(workspaceId,def.environmentId,owner)))throw new ScheduleError('scheduleEnvironmentUnavailable',403)
       if(def.singleThreadId&&(!this.automation.thread||!await this.automation.thread(owner,workspaceId,def.singleThreadId)))throw new ScheduleError('scheduleThreadUnavailable',403)
       for(const repository of new Set((def.events??[]).flatMap(trigger=>trigger.source==='github'?trigger.repositories:[]))){

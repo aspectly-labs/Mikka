@@ -40,12 +40,14 @@ async function dispatchBot(ownerId:string,workspaceId:string,task:DispatchTask){
  * creation is on. A failed check is a failed run with its reason; nothing is widened for scheduled work.
  */
 export const automationSeams:AutomationSeams={
-  async check(tx,ownerId,workspaceId,task){
+  async check(tx,ownerId,workspaceId,task,run){
     const {factoryLifecycleEnabled}=await import('@/lib/factory/runtime')
     if(!factoryLifecycleEnabled())throw new ScheduleError('factoryLifecycleUnavailable',503)
     const botId=await dispatchBot(ownerId,workspaceId,task)
-    const bot=(await tx.query<{repository:string|null;environmentId:string|null}>('SELECT repository,"environmentId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL FOR SHARE',[botId,ownerId,workspaceId])).rows[0]
+    const bot=(await tx.query<{repository:string|null;environmentId:string|null;crewTarget:{kind:string}|null}>('SELECT repository,"environmentId","crewTarget" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL FOR SHARE',[botId,ownerId,workspaceId])).rows[0]
     if(!bot)throw new ScheduleError('scheduleBotUnavailable',403)
+    if(run?.environmentId && run.environmentId!==bot.environmentId) throw new ScheduleError('scheduleEnvironmentUnavailable',403)
+    if(run?.machineSize && (task.destination??bot.crewTarget)?.kind==='device') throw new ScheduleError('scheduleMachineSizeUnavailable',409)
     const repository=await (await import('@/lib/bot-environment')).botRepository({workspaceId,environmentId:bot.environmentId,repository:bot.repository})
     if(repository){
       const {repositoryAvailable}=await import('@/lib/workspace-admin/bots')
