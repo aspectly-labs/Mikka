@@ -201,7 +201,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const { SessionMailbox } = await import('../session-mailbox')
     const native = new SessionMailbox(pool, team.id)
     await pool.query(`INSERT INTO session_mailboxes(id,"userId","workspaceId",kind,"sessionKey","latestRunId")
-      VALUES ($1,$2,$3,'run',$4,$4::uuid)`, [mailboxId, owner, team.id, live])
+      VALUES ($1,$2,$3,'run',$4,$5)`, [mailboxId, owner, team.id, live, live])
     const ownMailbox = await native.conversation(owner, 'bot', senderBot)
     const foreignMailbox = await native.conversation(teammate, 'bot', teammateBot)
     assert.equal((await native.recipients(foreignMailbox)).recipients.some(row => row.id === mailboxId), false)
@@ -218,6 +218,8 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   await t.test('owner names one collaborator; their note is visible only in the shared Thread and never executable', async t => {
     const sharedId = randomUUID(), live = randomUUID()
     t.after(async () => {
+      await pool.query(`DELETE FROM resource_access_grants
+        WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='account' AND "subjectId"=$2`, [thread, teammate])
       await pool.query('DELETE FROM agent_runs WHERE id=$1', [live])
       await pool.query('DELETE FROM threads WHERE id=$1', [sharedId])
     })
