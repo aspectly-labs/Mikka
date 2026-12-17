@@ -14,11 +14,8 @@ export const botRuntimeProvisioner = {
   },
 }
 
-/** The owner's Coordinator in this workspace: an ordinary bot row (glossary:
- * the Coordinator is a bot), named in coordinator_bots and created on first
- * use. Its cloud runtime is its own, so a Coordinator run never borrows
- * another bot's (#727). A bot the person already named "Coordinator" keeps
- * its name; this one takes the next free one. */
+/** Route to an active Bot in this workspace. Seed a normal Bot on first use only;
+ * a display name, including "Coordinator", never grants access or overrides history. */
 export async function ensureCoordinatorBot(pool: Pool, actor: Actor) {
   const found = (await pool.query<{ botId: string }>(`SELECT b.id AS "botId" FROM bots b
     LEFT JOIN coordinator_bots c ON c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId"

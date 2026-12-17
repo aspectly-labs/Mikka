@@ -49,7 +49,7 @@ async function personalCoordinatorForBackfill(ownerId: string): Promise<Coordina
   // Membership belongs to the Workspace database. Read the legacy rows and
   // coordinator in the application database only after finding the authorized Personal workspace.
   const workspaceId = await activePersonalWorkspaceId(ownerId)
-  if (!workspaceId) return null
+  if (!workspaceId) return ensureFor(ownerId, await createPersonalWorkspace(ownerId))
   const { pool } = await import('@/lib/db')
   const found = (await pool.query<{ botId: string; legacyWork: boolean }>(`SELECT c."botId",
       (EXISTS (SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL)
@@ -66,7 +66,10 @@ async function personalCoordinatorForBackfill(ownerId: string): Promise<Coordina
           AND NOT EXISTS (SELECT 1 FROM agent_kit_heads current_head
             WHERE current_head.owner_id=$1 AND current_head.bot_key=c."botId"::text))) AS "legacyWork"
     FROM coordinator_bots c WHERE c."ownerId"=$1 AND c."workspaceId"=$2`, [ownerId, workspaceId])).rows[0]
-  return found?.botId && found.legacyWork ? { botId: found.botId, workspaceId } : null
+  // A retired marker is a tombstone, not permission to move a private chat to the next Bot.
+  if (found) return found.botId && found.legacyWork !== false ? { botId: found.botId, workspaceId } : null
+  const candidate = await ensureFor(ownerId, workspaceId)
+  return await isCoordinatorBot(pool, ownerId, candidate.botId) ? candidate : null
 }
 
 async function ensureFor(ownerId: string, workspaceId: string): Promise<CoordinatorBot> {
@@ -119,10 +122,10 @@ export async function openChatBotId(user: { id: string; email: string; name: str
 
 /**
  * The bot list (web left column, mobile home): the person's bots in this
- * workspace with this workspace's Coordinator first, marked `coordinator`.
+ * workspace. The route default is metadata, not a pin, privilege or special role.
  */
 export async function listOwnerBots(ownerId: string, workspaceId: string) {
-  const [{ db }, { bots }, { and, asc, desc, eq, isNull, sql }] = await Promise.all([import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm')])
+  const [{ db }, { bots }, { and, asc, eq, isNull, sql }] = await Promise.all([import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm')])
   const { ActionFailureError } = await import('@/lib/action-error')
   const selected = await coordinatorBot(ownerId, workspaceId).catch(error => {
     if (error instanceof ActionFailureError && error.code === 'botNotFound') return null
@@ -136,7 +139,7 @@ export async function listOwnerBots(ownerId: string, workspaceId: string) {
   const rows = await db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, coordinator: isCoordinator, environmentId: bots.environmentId, visibility }).from(bots)
     // An archived bot leaves the person's lists (lib/bot-lifecycle.ts); its chat stays reachable by address.
     .where(and(eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
-    .orderBy(desc(isCoordinator), asc(bots.createdAt))
+    .orderBy(asc(bots.createdAt), asc(bots.id))
   return rows.map(projectOwnerBotRow)
 }
 

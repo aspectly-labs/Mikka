@@ -98,14 +98,13 @@ type TaskRetention = Pick<Plan, 'solo' | 'shared' | 'keptIssueIds'>
 export async function keptThreads(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<KeptThreads> {
   const bots = (await client.query<{ id: string }>(
     `select b.id from bots b where b."ownerId" = $1 and not (b."workspaceId" = any($2::uuid[]))
-     and not exists (select 1 from coordinator_bots cb where cb."botId" = b.id) order by b.id`, [userId, plan.solo])).rows.map(row => row.id)
+     order by b.id`, [userId, plan.solo])).rows.map(row => row.id)
   // Task rows are already locked by freezeTaskRetention. A departed member's
   // bound tenant still owns their history; the membership list is not provenance.
   const runs = (await client.query<{ id: string; agentId: string }>(
     `select r.id,r."agentId" from agent_runs r
      where r."issueId" = any($2::uuid[])
-        or (r."userId" = $1 and r."workspaceId" is not null and not (r."workspaceId" = any($3::uuid[]))
-          and not exists (select 1 from coordinator_bots cb where cb."botId" = r."botId"))
+        or (r."userId" = $1 and r."workspaceId" is not null and not (r."workspaceId" = any($3::uuid[])))
         or r."botId" = any($4::uuid[])
      order by r.id for update of r`, [userId, plan.keptIssueIds, plan.solo, bots])).rows
   const runIds = runs.map(row => row.id)

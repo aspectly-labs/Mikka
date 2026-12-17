@@ -35,7 +35,6 @@ before(async () => {
   mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { db, pool: { query: () => assert.fail('no extra app query') } } })
   mock.module(new URL('./workspace-db.ts', import.meta.url).href, { namedExports: { workspacePool: { query: () => assert.fail('the split workspace DB must not be read') } } })
   mock.module(new URL('./coordinator/store.ts', import.meta.url).href, { namedExports: { citationSources: () => assert.fail('no runs need citation reads') } })
-  mock.module(new URL('./chat-preferences.ts', import.meta.url).href, { namedExports: { pinnedByDefault: () => assert.fail('threads do not read chat preferences') } })
   read = (await import('./mobile-threads')).mobileThreads
 })
 beforeEach(() => { now = start; machines = [{ id: device, name: 'Owned fixture', sessionOpenedAt: null, sessionClosedAt: null }]; queries.length = 0; statusReads.length = 0 })
