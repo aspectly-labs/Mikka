@@ -143,3 +143,48 @@ export function readFactoryVisualProducer(tx: Query, candidateId:string, taskId:
       AND r."startedAt" IS NOT NULL AND r."finishedAt" IS NOT NULL
       AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=c."taskId" AND a."runId"=r.id AND a.stage='execute') FOR SHARE OF c,r`)
 }
+
+/** Scope retry lineage to the already authenticated owner and anchor tenant.
+ * No lineage result grants a lease; the current Factory attempt is rechecked. */
+export function readFactoryClaimBinding(tx: Query, userId:string, runId:string) {
+  return rows<{id:string;userId:string;botId:string|null;threadId:string|null}>(tx,sql`WITH RECURSIVE lineage AS (
+    SELECT id,"retryOf","workspaceId",0 AS depth,ARRAY[id] AS seen
+    FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId}
+    UNION ALL SELECT r.id,r."retryOf",r."workspaceId",l.depth+1,l.seen||r.id FROM ${agentRuns} r
+      JOIN lineage l ON r.id=l."retryOf" AND r."workspaceId" IS NOT DISTINCT FROM l."workspaceId"
+      WHERE r."userId"=${userId} AND l.depth<32 AND NOT r.id=ANY(l.seen)
+    ) SELECT DISTINCT t.id,t."userId",t."botId",t.thread_id AS "threadId" FROM lineage l
+      JOIN factory_attempts a ON a."runId"=l.id JOIN factory_tasks t ON t.id=a."taskId" AND t."userId"=${userId}
+        AND (t."issueId" IS NOT NULL OR t."workspaceId"=l."workspaceId")`)
+}
+
+export function readOwnedPullThread(tx: Query, userId:string, workspaceId:string, runId:string) {
+  return rows<{id:string}>(tx,sql`SELECT t.id FROM threads t
+    WHERE t.owner_id=${userId} AND t.workspace_id=${workspaceId} AND t.issue_id IS NULL AND t.kind='work'
+      AND t.archived_at IS NULL AND t.id=coalesce((SELECT r.thread_id FROM ${agentRuns} r WHERE r.id=${runId}
+        AND r."userId"=${userId} AND r."workspaceId"=${workspaceId}
+        AND r."issueId" IS NULL AND r."deletedAt" IS NULL),${runId}::uuid)`)
+}
+
+export type OwnedPullRow = {
+  runId:string; issueId:string|null; pullRequest:{url?:unknown; title?:unknown; state?:unknown; headSha?:unknown}|null;
+  intentState:string|null;
+}
+
+export function readOwnedThreadPullReceipts(tx: Query, userId:string, workspaceId:string, threadId:string, pageSize:number) {
+  return rows<OwnedPullRow>(tx,sql`SELECT p."runId",p."issueId",p."pullRequest",NULL::text AS "intentState"
+    FROM run_publications p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r.thread_id=p.thread_id AND r."userId"=p."userId"
+    JOIN threads t ON t.id=r.thread_id AND t.owner_id=r."userId" AND t.workspace_id=r."workspaceId"
+    WHERE p.thread_id=${threadId} AND p."userId"=${userId} AND t.workspace_id=${workspaceId}
+      AND t.archived_at IS NULL AND r."deletedAt" IS NULL AND t.issue_id IS NULL AND p."issueId" IS NULL AND r."issueId" IS NULL
+      AND p."pullRequest"->>'url' IS NOT NULL ORDER BY p."updatedAt" DESC,p."runId" LIMIT ${pageSize}`)
+}
+
+/** Host-only receipt anchor for the existing publication job's workspace lease. */
+export function readPublicationWorkspace(tx: Query, runId:string) {
+  return rows<{userId:string; workspaceId:string}>(tx,sql`SELECT p."userId",r."workspaceId"
+    FROM run_publications p JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId"
+      AND (r."issueId"=p."issueId" OR (p."issueId" IS NULL AND r."issueId" IS NULL AND p.thread_id=r.thread_id))
+    WHERE p."runId"=${runId} AND r."workspaceId" IS NOT NULL`)
+}

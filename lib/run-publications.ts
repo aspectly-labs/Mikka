@@ -603,9 +603,8 @@ async function automaticPublicationPending(runId: string): Promise<boolean> {
 }
 
 export async function withPublicationFactorJob<T>(runId: string, work: () => Promise<T>) {
-  const { rows: [owner] } = await pool.query<{ userId: string; workspaceId: string }>(`SELECT p."userId",r."workspaceId"
-    FROM run_publications p JOIN agent_runs r ON r.id=p."runId" AND r."userId"=p."userId" AND (r."issueId"=p."issueId" OR (p."issueId" IS NULL AND r."issueId" IS NULL AND p.thread_id=r.thread_id))
-    WHERE p."runId"=$1 AND r."workspaceId" IS NOT NULL`, [runId])
+  const { readPublicationWorkspace } = await import('./tenant-data/factory-thread-runs')
+  const { rows: [owner] } = await readPublicationWorkspace(pool,runId)
   if (!owner) return work()
   const { withWorkspaceFactorJob } = await import('./enterprise/workspace-factor-job')
   return withWorkspaceFactorJob(owner.userId, owner.workspaceId, work)

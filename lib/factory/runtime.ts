@@ -67,7 +67,7 @@ export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLif
 /** Returns before any Factory SQL when default-off; ordinary claims retain their path. */
 export async function guardFactoryClaim(tx: PoolClient,userId:string,deviceId:string,runId:string,leaseExpiresAt:string): Promise<Record<string, unknown>> {
   if (!factoryLifecycleEnabled()) return {};
-  const identity=await factoryClaimTask(tx,runId);
+  const identity=await factoryClaimTask(tx,userId,runId);
   if (!identity) return {};
   if (identity.threadId) return (await import('./thread-work')).guardFactoryThreadClaim(tx, { userId, deviceId, runId, taskId: identity.id });
   return factoryRuntimeForBot(identity.botId).claim(tx,userId,deviceId,runId,leaseExpiresAt,identity.id);

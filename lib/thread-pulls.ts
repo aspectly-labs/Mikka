@@ -1,4 +1,5 @@
 import 'server-only'
+import { readOwnedThreadPullReceipts, type OwnedPullRow } from './tenant-data/factory-thread-runs'
 import { THREAD_PULL_PAGE_SIZE } from './thread-pull-limits'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
@@ -46,23 +47,18 @@ function repoNumber(url: string): { repo: string; number: number } | null {
  * first, with the armed merge intent joined on (runId, repo, number). */
 export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: string,
   scope: readonly string[] | { threadId: string; workspaceId: string }): Promise<ThreadPullRef[]> {
-  const durable = 'threadId' in scope
-  if (!durable && !scope.length) return []
-  const { rows } = await database.query<{
-    runId: string; issueId: string | null; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
-    intentState: string | null
-  }>(
+  if (!('threadId' in scope) && !scope.length) return []
+  const { rows } = 'threadId' in scope
+    ? await readOwnedThreadPullReceipts(database,ownerId,scope.workspaceId,scope.threadId,THREAD_PULL_PAGE_SIZE)
+    : await database.query<OwnedPullRow>(
     `SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState"
      FROM run_publications p
-     ${durable ? `JOIN agent_runs r ON r.id=p."runId" AND r.thread_id=p.thread_id AND r."userId"=p."userId"
-       JOIN threads t ON t.id=r.thread_id AND t.owner_id=r."userId" AND t.workspace_id=r."workspaceId"` : ''}
      LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId" AND i.repo=(regexp_match(p."pullRequest"->>'url','^https://github\\.com/([^/]+/[^/]+)/pull/[0-9]+'))[1]
        AND i.number=(regexp_match(p."pullRequest"->>'url','/pull/([0-9]+)'))[1]::integer AND i."ownerId"=$2
-     WHERE ${durable ? `p.thread_id=$1 AND t.workspace_id=$4 AND t.archived_at IS NULL AND r."deletedAt" IS NULL
-         AND t.issue_id IS NULL AND p."issueId" IS NULL AND r."issueId" IS NULL` : 'p."runId"=ANY($1::uuid[]) AND p."issueId" IS NOT NULL'}
+     WHERE p."runId"=ANY($1::uuid[]) AND p."issueId" IS NOT NULL
        AND p."userId"=$2 AND p."pullRequest"->>'url' IS NOT NULL
      ORDER BY p."updatedAt" DESC,p."runId" LIMIT $3`,
-    durable ? [scope.threadId, ownerId, THREAD_PULL_PAGE_SIZE, scope.workspaceId] : [[...scope], ownerId, THREAD_PULL_PAGE_SIZE])
+    [[...scope],ownerId,THREAD_PULL_PAGE_SIZE])
   const pulls: ThreadPullRef[] = []
   for (const row of rows) {
     const url = typeof row.pullRequest?.url === 'string' ? row.pullRequest.url : null
