@@ -57,7 +57,9 @@ test('desktop E2E setup owns the one tracked migration application before real E
   const workflow = parseWorkflow('desktop.yml')
   const steps = workflow.jobs.smoke.steps
   assert.equal(steps.some(step => step.run?.trim() === 'pnpm migrate'), false)
-  const setup = steps.findIndex(step => step.run === 'pnpm test:e2e:setup')
+  const setupSteps = steps.filter(step => step.run === 'pnpm test:e2e:setup')
+  assert.equal(setupSteps.length, 1)
+  const setup = steps.indexOf(setupSteps[0])
   const build = steps.findIndex(step => step.run === 'pnpm build:app')
   assert.ok(setup >= 0 && setup < build)
   const source = readFileSync(new URL('../setup-e2e-db.mjs', import.meta.url), 'utf8')
