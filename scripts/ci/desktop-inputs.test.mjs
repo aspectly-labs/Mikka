@@ -38,14 +38,15 @@ test('the real lockfile yields a closure that includes Desktop and its linked pa
   assert.ok(entries.some(entry => entry.startsWith('snapshot:electron@')))
 })
 
-test('only the root scripts desktop.yml runs, dependencies and install settings in package.json reach Desktop', () => {
+test('only Desktop root scripts, dependencies and install settings in package.json reach Desktop', () => {
   const manifest = { scripts: { 'test:platform': 'a', 'test:other': 'b' }, devDependencies: { x: '1' } }
   const edit = mutate => { const copy = structuredClone(manifest); mutate(copy); return JSON.stringify(copy) }
   assert.equal(manifestTouchesDesktop(JSON.stringify(manifest), edit(m => { m.scripts['test:other'] = 'c' })), false)
-  for (const mutate of [m => { m.scripts['test:platform'] = 'z' }, m => { m.devDependencies.x = '2' }, m => { m.pnpm = { overrides: {} } }])
+  for (const mutate of [m => { m.scripts['test:platform'] = 'z' }, m => { m.scripts.migrate = 'node scripts/migrate.mjs' }, m => { m.devDependencies.x = '2' }, m => { m.pnpm = { overrides: {} } }])
     assert.equal(manifestTouchesDesktop(JSON.stringify(manifest), edit(mutate)), true, String(mutate))
   const workflow = readFileSync(new URL('../../.github/workflows/desktop.yml', import.meta.url), 'utf8')
-  for (const name of DESKTOP_ROOT_SCRIPTS) assert.match(workflow, new RegExp(`pnpm (?:run )?${name.replace(/[:]/g, '\\:')}\\b`), `desktop.yml runs ${name}`)
+  // Migration stays a tracked input, but is executed by test:e2e:setup.
+  for (const name of DESKTOP_ROOT_SCRIPTS.filter(name => name !== 'migrate')) assert.match(workflow, new RegExp(`pnpm (?:run )?${name.replace(/[:]/g, '\\:')}\\b`), `desktop.yml runs ${name}`)
 })
 
 test('an aliased dependency resolves to the real package, so a change in only that entry reaches Desktop', () => {
