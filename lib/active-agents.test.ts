@@ -256,27 +256,29 @@ dbTest('active agents on the database', async t => {
     }
   })
 
-  await t.test('coordinator listed while it holds an unexpired lease', async () => {
+  await t.test('every active Bot chat reports its actual display name and current workspace', async () => {
     // The Coordinator's chat is its bot row's (coordinator_bots); its entry carries that bot's id.
     const coordinatorBot = randomUUID(), coordinatorWorkspace = alternateWorkspace
     const { sql } = await import('drizzle-orm')
     await db.execute(sql`insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values (${me},'Active agents fixture',${`${me}@example.invalid`},false,now(),now()) on conflict do nothing`)
-    await db.insert(schema.bots).values({ id: coordinatorBot, ownerId: me, workspaceId: coordinatorWorkspace, name: 'Coordinator' })
+    await db.insert(schema.bots).values({ id: coordinatorBot, ownerId: me, workspaceId: coordinatorWorkspace, name: 'Renamed' })
     await db.insert(schema.coordinatorBots).values({ ownerId: me, workspaceId: coordinatorWorkspace, botId: coordinatorBot })
     await db.insert(coordinatorSessions).values({ userId: me, botId: coordinatorBot, leaseHolder: null, leaseUntil: ahead, updatedAt: ago(1_000) })
-    assert.ok(!(await listActiveAgents(db, me, now)).some(x => x.kind === 'coordinator'), 'no holder')
+    assert.ok(!(await listActiveAgents(db, me, now)).some(x => x.id === coordinatorBot), 'no holder')
     await db.update(coordinatorSessions).set({ leaseHolder: 'turn-1', leaseUntil: ago(1) }).where(eq(coordinatorSessions.userId, me))
-    assert.ok(!(await listActiveAgents(db, me, now)).some(x => x.kind === 'coordinator'), 'expired')
+    assert.ok(!(await listActiveAgents(db, me, now)).some(x => x.id === coordinatorBot), 'expired')
     await db.update(coordinatorSessions).set({ leaseUntil: ahead, updatedAt: ago(1_000) }).where(eq(coordinatorSessions.userId, me))
     const result = await listActiveAgents(db, me, now)
-    const coordinator = result.find(x => x.kind === 'coordinator')
-    assert.deepEqual(coordinator, { id: coordinatorBot, kind: 'coordinator', name: 'Coordinator', avatarUrl: null, startedAt: ago(1_000).toISOString(), state: 'working', runId: null, issueId: null })
+    const coordinator = result.find(x => x.id === coordinatorBot)
+    assert.equal(coordinator?.kind, 'bot')
+    assert.equal(coordinator?.name, 'Renamed')
+    assert.equal(coordinator?.startedAt, ago(1_000).toISOString())
     assert.equal(result.at(-1)?.id, coordinatorBot, 'sorted by start like the rest')
     assert.deepEqual((await listActiveAgents(db, me, now, coordinatorWorkspace)).map(row => row.id), [coordinatorBot],
       'a team-scoped token sees only its active Coordinator, not personal workspace runs')
-    assert.ok(!(await listActiveAgents(db, me, now, workspaceId)).some(row => row.kind === 'coordinator'),
+    assert.ok(!(await listActiveAgents(db, me, now, workspaceId)).some(row => row.id === coordinatorBot),
       'a personal workspace token cannot see the active Coordinator of another workspace')
-    assert.ok(!(await listActiveAgents(db, other, now)).some(x => x.kind === 'coordinator'), 'not shown to others')
+    assert.ok(!(await listActiveAgents(db, other, now)).some(x => x.id === coordinatorBot), 'not shown to others')
   })
 
   await t.test('a conversation-scoped read returns only that group\'s members', async () => {

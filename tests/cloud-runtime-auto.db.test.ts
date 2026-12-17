@@ -517,7 +517,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     }
   })
 
-  await t.test('the Coordinator: its own bot row gets the runtime, once, and never borrows a bot\'s', async () => {
+  await t.test('default dispatch reuses the first active Bot and only its runtime, regardless of names', async () => {
     const c = await person('coordinator')
     // The person already has a bot named Coordinator: it keeps its name and stays theirs.
     const theirs = randomUUID()
@@ -529,22 +529,18 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const dispatchAsCoordinator = (issueId = c.issueId) => steps.dispatchRun(c.id, { model: { harness: 'codex' as const }, issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator)
     const first = await dispatchAsCoordinator() as unknown as { runId: string; status: string }
     assert.equal(first.status, 'queued', JSON.stringify(first))
-    const mapped = (await pool.query(`SELECT cb."botId",b.name FROM coordinator_bots cb JOIN bots b ON b.id=cb."botId" WHERE cb."ownerId"=$1 AND cb."workspaceId"=$2`, [c.id, c.workspaceId])).rows
-    assert.equal(mapped.length, 1, 'one Coordinator bot row')
-    assert.equal(mapped[0].name, 'Coordinator 2')
-    assert.notEqual(mapped[0].botId, theirs)
+    assert.equal(coordinator, c.botId, 'a later Bot named Coordinator cannot change the default')
     const run = (await pool.query(`SELECT r."botId" AS "runBotId",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r.id=$1`, [first.runId])).rows[0]
-    assert.equal(mapped[0].botId, coordinator)
-    assert.deepEqual(run, { runBotId: coordinator, botId: coordinator }, 'the runtime and the run are the Coordinator bot\'s, so the run reports to its chat')
-    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId" = ANY($1)', [[c.botId, theirs]]), 0, 'no other bot\'s runtime is created or borrowed')
+    assert.deepEqual(run, { runBotId: coordinator, botId: coordinator })
+    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [theirs]), 0, 'the other Bot never lends its runtime')
     const second = await dispatchAsCoordinator(await anotherTask(c.id, 8)) as unknown as { status: string }
     assert.equal(second.status, 'queued')
     assert.equal(provisioned, before + 1, 'woken once')
-    assert.equal(await count('SELECT count(*)::int AS n FROM coordinator_bots WHERE "ownerId"=$1', [c.id]), 1, 'no duplicate Coordinator bot')
-    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [mapped[0].botId]), 1, 'no duplicate runtime')
+    assert.equal(await count('SELECT count(*)::int AS n FROM bots WHERE "ownerId"=$1 AND "workspaceId"=$2',[c.id,c.workspaceId]), 2, 'no hidden Bot was created')
+    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [coordinator]), 1, 'no duplicate runtime')
     // An ordinary bot row: it is listed with the workspace's bots.
     const { workspaceBots } = await import('../lib/workspace-admin/bots')
-    assert.ok((await workspaceBots(c.workspaceId)).some(bot => bot.id === mapped[0].botId))
+    assert.ok((await workspaceBots(c.workspaceId)).some(bot => bot.id === coordinator))
     const { agentRuns, agents } = await import('../lib/db/schema')
     const { runBotId } = await import('../lib/run-bot-name')
     const { db } = await import('../lib/db')

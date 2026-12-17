@@ -347,27 +347,27 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const c = await person('cloud')
     const { botId } = await cloudReady(c)
     await runAt(c, 'cloud')
-    // The Coordinator uses its own hidden bot's runtime and never borrows a bot's. Here E2B
-    // refuses to wake that hidden bot's desktop, so it gets the card.
+    // With no named selection, route to this same authorized Bot. A refused
+    // start has a failed infrastructure receipt, never an active worker.
     const { botRuntimeProvisioner } = await import('../lib/computer/auto-runtime')
     const provision = botRuntimeProvisioner.provision
     botRuntimeProvisioner.provision = async () => { throw new Error('E2B refused') }
-    const coordinator = await dispatch(c.id, c.issueId).finally(() => { botRuntimeProvisioner.provision = provision }) as unknown as NoMachine
-    assert.equal(coordinator.error, 'machineUnavailable')
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [c.id])).rows[0].n, 0, 'no cloud run on the bot computer')
-    const refused = await dispatch(c.id, c.issueId, botId) as unknown as NoMachine
+    const unnamed = await dispatch(c.id, c.issueId).finally(() => { botRuntimeProvisioner.provision = provision }) as unknown as NoMachine
+    assert.equal(unnamed.error, 'machineUnavailable')
+    const ended = async () => (await pool.query(`SELECT r."botId",r.status,r."stopReason",r."stopRequestedAt",m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows
+    const failure = { botId, status: 'failed', stopReason: 'device_lost', stopRequestedAt: null, state: 'ended' }
+    assert.deepEqual(await ended(), [failure])
+    const refused = await dispatch(c.id, await anotherTask(c.id), botId) as unknown as NoMachine
     assert.equal(refused.error, 'machineUnavailable', 'an error the person can act on')
     assert.deepEqual([refused.reason, actions(refused)], ['cloudTemporarilyUnavailable', ['modelSettings']])
-    const cloudRuns = (await pool.query(`SELECT r.status,r."stopReason",r."stopRequestedAt",m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows
-    assert.deepEqual(cloudRuns, [{ status: 'failed', stopReason: 'device_lost', stopRequestedAt: null, state: 'ended' }],
-      'a refused startup ends as an infrastructure failure, never a forged Owner stop')
+    assert.deepEqual(await ended(), [failure, failure], 'both paths end cleanly, never a forged owner stop')
     const frozen = (await pool.query(`SELECT r."agentDefinition"->>'harness' AS harness FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows[0]
     assert.equal(frozen.harness, 'codex', 'every cloud run freezes its definition when it is created')
     // A server comes online: 云端 tries the cloud, which refuses again, then the server takes it and the result says so.
     const deviceId = await onlineMac(c.id, true, 'server')
     const fallback = await dispatch(c.id, await anotherTask(c.id), botId) as unknown as { runId: string; status: string; fallback?: string }
     assert.deepEqual([fallback.status, fallback.fallback, (await runOf(fallback.runId)).deviceId], ['queued', 'cloudUnavailable', deviceId])
-    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1 AND r.status='failed' AND r."stopReason"='device_lost' AND r."stopRequestedAt" IS NULL AND m.state='ended'`, [c.id])).rows[0].n, 2, 'the second refused cloud run is ended too')
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1 AND r.status='failed' AND r."stopReason"='device_lost' AND r."stopRequestedAt" IS NULL AND m.state='ended'`, [c.id])).rows[0].n, 3, 'the fallback also closes its failed cloud attempt')
     // A run the person put in the cloud goes nowhere else.
     const pinned = await steps.dispatchRun(c.id, { model: { harness: 'codex' as const }, issueId: await anotherTask(c.id), repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}`, target: 'cloud' }, undefined, botId) as unknown as NoMachine
     assert.equal(pinned.error, 'machineUnavailable')
