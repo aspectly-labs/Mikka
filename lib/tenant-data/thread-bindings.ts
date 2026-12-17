@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { ORIGIN } from '../threads/history-sql'
-import { foldChains, selectAttempts } from '../run-chain'
+import { foldChains, selectAttempts } from '../threads/attempt-projection'
 import { agentRuns, threads } from '../db/schema'
 
 const dialect = new PgDialect()
