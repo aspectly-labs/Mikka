@@ -71,13 +71,26 @@ test('one person saves an environment, selects it as the task\'s 环境 and queu
   const reply = await queueRun(owner, { issueId, agentId, repo: repository, model: ALLOWED_MODEL, threadRunId: admitted.runId,
     refreshTaskEnvironment: true, requestKey: `solo-reply:${randomUUID()}` })
   const afterEdit = (await fixture.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [reply.runId])).rows[0].agentDefinition.projectExecution
+  assert.equal(afterEdit.environment.id, saved.id)
   assert.equal(afterEdit.environment.revision, edited.revision)
   assert.equal(afterEdit.environment.variables.SINGLE_WORKFLOW, 'next-run')
+
+  // ADR 2026-12-06-1325 (#4073): changing the Task's recommended Environment never redirects an existing Thread.
+  const secondEnv = await actAs(owner, () => actions.saveEnvironment({ workspaceId, name: 'Second execution', configuration: { ...configuration, variables: { SINGLE_WORKFLOW: 'second-env' } } }))
+  assert.ok(!secondEnv.error)
+  const switched = await actAs(owner, () => setTaskEnvironment({ workspaceId, issueId, revision: task.revision + 1, environmentId: secondEnv.id }))
+  assert.ok(!switched.error)
+  await fixture.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [reply.runId])
+  const afterTaskSwitch = await queueRun(owner, { issueId, agentId, repo: repository, model: ALLOWED_MODEL, threadRunId: reply.runId,
+    refreshTaskEnvironment: true, requestKey: `solo-after-switch:${randomUUID()}` })
+  const pinnedAfterSwitch = (await fixture.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [afterTaskSwitch.runId])).rows[0].agentDefinition.projectExecution
+  assert.equal(pinnedAfterSwitch.environment.id, saved.id, 'existing thread keeps its immutable Environment after task environment changes')
+  assert.equal(pinnedAfterSwitch.environment.variables.SINGLE_WORKFLOW, 'next-run')
 
   const stranger = await seedUser(fixture, 'environment-solo-stranger')
   await assert.rejects(fixture.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status)
     VALUES($1,$2,'Unexpected personal member',$3,'admin','active')`, [workspaceId, stranger, `${stranger}@example.invalid`]), { code: '23514' }, 'the database itself rejects adding another account to a personal tenant')
   await assert.rejects(actAs(stranger, () => listEnvironments(workspaceId)), { code: 'workspaceAccessDenied' })
-  const denied = await actAs(stranger, () => setTaskEnvironment({ workspaceId, issueId, revision: task.revision + 1, environmentId: null }))
+  const denied = await actAs(stranger, () => setTaskEnvironment({ workspaceId, issueId, revision: task.revision + 2, environmentId: null }))
   assert.equal(denied.error, 'workspaceAccessDenied', 'another account cannot edit a personal workspace task\'s 环境')
 })

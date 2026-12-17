@@ -12,15 +12,15 @@ commands_restrictions:
               - author = devin-ai-integration[bot]
 
 merge_queue:
-  max_parallel_checks: 2
+  max_parallel_checks: 3
 
 queue_rules:
   - name: default
     merge_method: merge
     batch_size:
       min: 1
-      max: 5
-    batch_max_wait_time: 1 min
+      max: 8
+    batch_max_wait_time: 2 min
     queue_conditions:
       - base = main
       - -draft

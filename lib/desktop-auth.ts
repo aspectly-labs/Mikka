@@ -1,5 +1,5 @@
 import { withBasePath } from '@/lib/base-path'
-import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4 } from './env/hosts-constants.mjs'
+import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4 } from '@mikka/protocol/host-constants'
 
 /** The nonce the desktop stores before sending the person to the browser. */
 export const DESKTOP_AUTH_STATE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/

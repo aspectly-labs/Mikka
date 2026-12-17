@@ -624,7 +624,9 @@ async function automaticPromotion(t, change = {}) {
     }
     if (path.includes('workflows/cloud-services-ci.yml/runs?')) return { total_count: 1, workflow_runs: [qualified] }
     if (path.endsWith(`/contents/packages/protocol/src/device.ts?ref=${source}`))
-      return { encoding: 'base64', content: Buffer.from("// export const MIN_DAEMON_VERSION = '9.9.9'\nexport const MIN_DAEMON_VERSION = '0.0.456'\n").toString('base64') }
+      return { encoding: 'base64', content: Buffer.from("// export const MIN_DAEMON_VERSION = '9.9.9'\nimport { MIN_DAEMON_VERSION as minDaemonVersion } from './version-constants.mjs'\nexport const MIN_DAEMON_VERSION = minDaemonVersion\n").toString('base64') }
+    if (path.endsWith(`/contents/packages/protocol/src/version-constants.mjs?ref=${source}`))
+      return { encoding: 'base64', content: Buffer.from("export const MIN_DAEMON_VERSION = '0.0.456'\n").toString('base64') }
     assert.fail('Unexpected promotion request: ' + path)
   }
   return { env, api, state, bot, read: () => readFile(env.GITHUB_ENV, 'utf8'), summary: () => readFile(env.GITHUB_STEP_SUMMARY, 'utf8'),

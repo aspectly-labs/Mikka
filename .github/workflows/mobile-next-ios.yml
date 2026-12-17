@@ -72,6 +72,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/zero-install-protocol
       - name: Verify the signing boundary before credential access
         run: node --test scripts/release/ios-app-store-signing.test.mjs scripts/release/apple-credentials.test.mjs
       - name: Validate the selected private UI owner before credential access

@@ -16,17 +16,22 @@ before(async () => {
   mock.module('@/lib/tokens/scope', { namedExports: {
     namedOutsideToken: async () => false,
   } })
-  mock.module('@/lib/factory/public-flow', { namedExports: { readFactoryFlowStates: async () => new Map() } })
+  mock.module('@/lib/factory/public-flow', { namedExports: {
+    readFactoryFlowStates: async () => questions,
+  } })
   await admin.query(`CREATE SCHEMA ${schema}`)
   await run(async () => {
     const { pool } = await import('./db')
     await pool.query(`CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,
+      thread_id uuid,
       "retryOf" uuid,"continuesRunId" uuid,"questionContinuation" jsonb,status text,"pauseReason" text,"updatedAt" timestamptz);
-    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,stage text,status text)`)
+    CREATE TABLE factory_attempts (id uuid PRIMARY KEY, "taskId" uuid, "runId" uuid);
+    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"attemptId" uuid,stage text,status text)`)
   })
 })
 after(async () => { mock.restoreAll(); await scope.close(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
 
+const questions = new Map<string, { needsYou: { kind: string; since: string } }>()
 const insertRun = (pool: { query: (s: string, v?: unknown[]) => Promise<unknown> }, row: {
   id: string; userId?: string; issueId?: string | null; workspaceId?: string | null
   retryOf?: string | null; continuesRunId?: string | null; originRunId?: string | null
@@ -75,6 +80,30 @@ test('limit items name the chain root across retryOf, continuesRunId and questio
   assert.ok(byThread.has(orphan), 'dangling origin: the paused run is its own root')
   assert.ok(byThread.has(moved), 'cross-task origin is fenced: the paused run is its own root')
   assert.ok(!byThread.has(otherRoot), 'the other task\'s root is not claimed')
+}))
+
+test('questions use the current attempt and share a single quota card across retries', () => run(async () => {
+  const { pool } = await import('./db')
+  const { listNeedsYou } = await import('./needs-you')
+  const userId = 'question-owner'
+  const issueId = randomUUID(), workspaceId = randomUUID(), threadId = randomUUID()
+  const root = randomUUID(), retry = randomUUID(), foreign = randomUUID()
+  await insertRun(pool, { id: root, userId, issueId, workspaceId })
+  await insertRun(pool, { id: retry, userId, issueId, workspaceId, retryOf: root })
+  await insertRun(pool, { id: foreign, userId: 'foreign', issueId, workspaceId })
+  await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, root])
+  const since = new Date().toISOString()
+  for (const runId of [retry, null, foreign]) {
+    const task = randomUUID(), attempt = randomUUID()
+    await pool.query(`INSERT INTO factory_tasks VALUES ($1,$2,$3,$4,$5,'clarify','waiting')`, [task, userId, issueId, workspaceId, attempt])
+    await pool.query('INSERT INTO factory_attempts VALUES ($1,$2,$3)', [attempt, task, runId])
+    questions.set(task, { needsYou: { kind: 'question', since } })
+  }
+  const items = await listNeedsYou({ id: userId })
+  assert.deepEqual(items.filter(item => item.kind === 'limit').map(item => item.threadId), [threadId])
+  const prompts = items.filter(item => item.kind === 'question')
+  assert.deepEqual(prompts.map(item => item.threadId).sort(), [threadId, null, null].sort())
+  assert.ok(prompts.every(item => item.issueId === issueId))
 }))
 
 test('quota items of other users and non-quota pauses are not listed', () => run(async () => {

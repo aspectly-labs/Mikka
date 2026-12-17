@@ -4,12 +4,13 @@ import { ActionFailureError } from '@/lib/action-error'
 import { pool } from '@/lib/db'
 import { credentialKms } from '@/lib/credentials/kms'
 import { CredentialStore } from '@/lib/credentials/store'
-import { CredentialError, secretText, type Actor } from '@/lib/credentials/contracts'
+import { CredentialError, secretText } from '@mikka/protocol/credential-contracts'
+import type { Actor } from '@/lib/credentials/actors'
 import { credentialVaultEnabled } from '@/lib/credentials/feature'
 
 /**
  * What the broker recorded for one use of a saved login
- * (lib/credentials/broker.ts writes credential_access_events.decision):
+ * (@mikka/credential-security/fill writes credential_access_events.decision):
  * - `input_inserted_guarded`: typed into the page, not submitted yet
  * - `password_submitted` / `otp_submitted`: submitted to the site
  * - `session_applied`: a saved session was restored instead of the password

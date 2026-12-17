@@ -495,8 +495,11 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     // Named computer that lacks Codex: refused with what it lacks; Claude Code is never put in its place.
     const lacking = await resolveModelDispatch(pool, ctx, { harness: 'codex', model: 'acct-codex-n' }, undefined, claudeOnly.id)
     assert.deepEqual([lacking.kind, lacking.kind === 'none' && lacking.reason, lacking.kind === 'none' && lacking.card.description], ['none', 'namedDevice', '这台电脑没装 Codex'])
-    // No model of the thread's own: the list in order, the first this computer runs (Codex here; opus first elsewhere).
-    const listed = await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id)
+    // No model of the thread's own: single-Agent dispatch never silently falls back from preferred Claude Code to Codex (#4074);
+    // explicit Codex dispatch runs Codex on codexOnly, while opus runs on both.
+    const noFallback = await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id)
+    assert.deepEqual([noFallback.kind, noFallback.kind === 'none' && noFallback.reason], ['none', 'namedDevice'])
+    const listed = await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id, { harness: 'codex' })
     assert.deepEqual(listed.kind === 'device' && [listed.deviceId, listed.entry.harness, listed.model], [codexOnly.id, 'codex', 'acct-codex-n'])
     const first = await resolveModelDispatch(pool, ctx, null, undefined, both.id)
     assert.deepEqual(first.kind === 'device' && [first.deviceId, first.entry.harness], [both.id, 'claude_code'])
@@ -517,7 +520,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual([notOffered.kind, notOffered.kind === 'none' && notOffered.card.description], ['none', '没有订阅或 Key 能用 Codex 跑 deepseek-flash'])
     // 运行位置 云端 does not move a run the person pinned to a computer.
     await order.changeOrder(pool, scope, { kind: 'location', location: 'cloud' })
-    assert.equal((await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id)).kind, 'device')
+    assert.equal((await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id, { harness: 'codex' })).kind, 'device')
   })
 
   await t.test('subscription dispatch depends on runtime readiness, not exact device model reports', async () => {
@@ -751,10 +754,13 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(view.entries.map(entry => entry.id), [claudeDs.id, opus.id, codexB.id, codexA.id])
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'reorder', ids: [claudeDs.id, codexB.id] }), { code: 'executionRuleOrderInvalid' }, 'one Agent at a time, all of its rows')
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'reorder', ids: [claudeDs.id] }), { code: 'executionRuleOrderInvalid' })
-    // Dispatch tries the 优先使用的 Agent's list first; a computer that runs only Codex falls back to the Codex list in its order.
+    // Single-Agent dispatch (decision 2026-11-17-1800, #4074): preferred Claude Code never silently falls back to Codex;
+    // explicit Codex dispatch follows the Codex list in its reordered order.
     await device(scope.ownerId, [{ harness: 'codex', installed: true }], true, { name: 'codex-only' })
     await order.changeOrder(pool, scope, { kind: 'reorder', ids: [codexA.id, codexB.id] })
-    const run = await resolveModelDispatch(pool, { ...scope, botId: null })
+    const blocked = await resolveModelDispatch(pool, { ...scope, botId: null })
+    assert.deepEqual([blocked.kind, blocked.kind === 'none' && blocked.reason], ['none', 'cloudTemporarilyUnavailable'])
+    const run = await resolveModelDispatch(pool, { ...scope, botId: null }, undefined, undefined, undefined, { harness: 'codex' })
     assert.deepEqual(run.kind === 'device' && [run.entry.model, run.entry.harness, run.entry.source], ['ds-a', 'codex', key])
   })
 

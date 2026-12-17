@@ -26,6 +26,7 @@ import { withBasePath } from '@/lib/base-path'
 import { ensureLegacyVerification } from '@/lib/abuse/runtime'
 import { withBillingAuthority } from './authority'
 import type { BillingManagementOperation, BillingManagementView, BillingScope } from './management-contract'
+import { readBillingManagementUsageCategories } from './usage-categories-query'
 import { runtimeEnv } from '@/lib/env/server'
 import { BYOK_WEB_SEARCH_USAGE_LABEL } from '@/lib/search/types'
 
@@ -112,7 +113,7 @@ export async function billingManagementView(actorId: string, target: BillingScop
     const usageGrouping = effective.usageExport ? `grouping sets (("actorId"), (${dayExpression}))` : '"actorId"'
     const payerFilter = `($3::boolean and "workspaceId"=$4::uuid or not $3::boolean and coalesce("usageWorkspaceId","workspaceId")=any($5::uuid[]))`
     const usageParams = [start, end, target.kind === 'organization', accountId, usageIds]
-    const [billing, credits, budgets, totals, external, policies, memberModels] = await Promise.all([
+    const [billing, credits, budgets, totals, external, policies, memberModels, categories] = await Promise.all([
       accountId ? readBillingAccount(accountId, runtimeEnv(), memberCount) : null,
       accountId ? readCreditBillingAccount(accountId) : null,
       budgetWorkspaceId ? readResourceBudgets(pool, [budgetWorkspaceId]) : [],
@@ -141,6 +142,13 @@ export async function billingManagementView(actorId: string, target: BillingScop
           and COALESCE("billingSource",'credits')='credits'
           group by 1 order by "costMicroUsd" desc, model`, [...usageParams, usageMemberId, BYOK_WEB_SEARCH_USAGE_LABEL])
         : null,
+      readBillingManagementUsageCategories(pool, {
+        start,
+        end,
+        isOrganization: target.kind === 'organization',
+        accountId,
+        usageIds,
+      }),
     ])
     const resources = budgetWorkspaceId && policies.rows[0]?.available ? await readBillingResourceTargets(pool, budgetWorkspaceId) : []
     // A null day is the member grouping (including historical unattributed calls).
@@ -155,6 +163,7 @@ export async function billingManagementView(actorId: string, target: BillingScop
       resourceTargets: resources, resourceTargetsAvailable: Boolean(policies.rows[0]?.available), budgets,
       usage: { month, costMicroUsd: byMember.reduce((sum, row) => sum + row.cost, 0), reservedMicroUsd: byMember.reduce((sum, row) => sum + row.held, 0),
         unknownCalls: byMember.reduce((sum, row) => sum + row.unknown, 0), externalUnknownRuns: external.rows[0]?.count ?? 0,
+        categories,
         daily: effective.usageExport ? monthDays(month).map(date => {
           const row = byDay.get(date)
           return { date, costMicroUsd: row?.cost ?? 0, reservedMicroUsd: row?.held ?? 0, unknownCalls: row?.unknown ?? 0 }

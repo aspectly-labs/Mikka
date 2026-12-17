@@ -1,14 +1,20 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import { issues } from './db/schema'
 import { resourceAccessPredicate } from './resource-access/predicate'
+import { taskDeletedAt } from './task-deletion'
 
 export interface IssueVisibilityLinks { allowedIds: string[]; workspaceIds?: readonly string[] }
+
+/** Numbering can leave both keys present. Restore clears both tombstones. */
+export function taskNotDeleted(content: SQLWrapper = issues.content) {
+  return sql`${taskDeletedAt(content)} IS NULL`
+}
 
 /** Tenant authority is mandatory, including for the task's creator. Legacy
  * scope, team links and invitations are not alternate authorization sources. */
 export function issueVisibilityPredicate(userId: string, links: IssueVisibilityLinks, includeDeleted = false) {
   return and(
-    includeDeleted ? undefined : sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`,
+    includeDeleted ? undefined : taskNotDeleted(),
     eq(issues.ownershipState, 'bound'),
     links.workspaceIds?.length ? inArray(issues.workspaceId, [...links.workspaceIds]) : sql`false`,
     resourceAccessPredicate(userId, issues.workspaceId, 'task', issues.id),

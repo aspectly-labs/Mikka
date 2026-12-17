@@ -1,0 +1,32 @@
+{
+  "name": "@mikka/credential-security",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "exports": {
+    "./kms": "./src/kms.ts",
+    "./access": "./src/access.ts",
+    "./browser": "./src/browser.ts",
+    "./page-binding": "./src/page-binding.ts",
+    "./fill": "./src/fill.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit -p tsconfig.json",
+    "test": "node --test src/kms.test.mts"
+  },
+  "dependencies": {
+    "@mikka/protocol": "workspace:*",
+    "@vercel/oidc": "4.0.2",
+    "aws4fetch": "1.0.20",
+    "@mikka/subagent-events": "workspace:*"
+  },
+  "devDependencies": {
+    "@mikka/config": "workspace:*",
+    "@types/node": "24.19.2"
+  },
+  "peerDependencies": {
+    "pg": "8.23.1"
+  }
+}

@@ -180,7 +180,9 @@ test('the unified service producer retains the existing image qualification gate
   const build = await readFile(new URL('./release/service-build-ci.mjs', import.meta.url), 'utf8')
   for (const gate of ["run('node', ['--test', ...tests], 'TASK_TESTS')",
     "run('python3', ['cloudflare/task-sandbox/native-history.test.py'], 'TASK_HISTORY')",
-    "run('bash', ['scripts/release/verify-task-image.sh', tag], 'TASK_VERIFY')"]) assert.ok(build.includes(gate), gate)
+    "run('bash', ['scripts/release/verify-task-image.sh', tag], 'TASK_VERIFY')",
+    "run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')",
+    "run('node', ['--test', ...webTests], 'WEB_TESTS')"]) assert.ok(build.includes(gate), gate)
   const eve = build.slice(build.indexOf('const sourceDirectory = await mkdtemp'), build.indexOf("await artifact('worker', 'workers/eve-runtime.mjs')"))
   for (const gate of [
     'await stageContext(sourceDirectory, input.files)',
@@ -188,13 +190,19 @@ test('the unified service producer retains the existing image qualification gate
     'command(bin, args, { cwd: sourceDirectory, env, stage })',
     "runEve('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')",
   ]) assert.ok(eve.includes(gate), gate)
-  for (const script of ['cloudflare/litellm/worker.test.mjs', 'deploy/litellm/offline-check.sh', 'deploy/litellm/conversion-check.sh']) assert.equal(build.split(script).length - 1, 2, 'new and cached images both qualify: ' + script)
+  assert.equal(build.split("'LITELLM_TESTS'").length - 1, 2, 'new and cached images both run every LiteLLM package contract test')
+  const qualification = build.slice(build.indexOf('async function qualifyCachedLiteLlm'))
+  assert.ok(qualification.indexOf('QUALIFICATION_INSTALL') !== -1 && qualification.indexOf('QUALIFICATION_INSTALL') < qualification.indexOf("'LITELLM_TESTS'"), 'cached qualification installs the root test closure before package tests')
+  for (const script of ['deploy/litellm/offline-check.sh', 'deploy/litellm/conversion-check.sh']) assert.equal(build.split(script).length - 1, 2, 'new and cached images both qualify: ' + script)
   const task = await readFile(new URL('./release/verify-task-image.sh', import.meta.url), 'utf8')
   for (const gate of ['--network none --cap-drop ALL --security-opt=no-new-privileges', '--user 1000:1000',
     'claude --version', 'codex --version', '--cap-add NET_ADMIN', 'review-guest-image.test.py',
     'guard.py prepare-cloudflare', 'guard.py verify', '0:1000:660', 'aiohttp.__version__']) assert.ok(task.includes(gate), gate)
   const conversion = await readFile(new URL('../deploy/litellm/conversion-check.sh', import.meta.url), 'utf8')
   assert.match(conversion, /grep -qx '# pass 13'\n[^\n]*grep -qx '# skipped 0'\n/)
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.ok(manifest.scripts['test:model-gateway-litellm'].includes('cloudflare/litellm/compatibility-live.test.mjs'),
+    'the conversion proof must compose the owning LiteLLM live compatibility test')
   const candidate = await readFile(new URL('../.github/workflows/ci-merge-candidate.yml', import.meta.url), 'utf8')
   for (const name of ['cloudflare-eve-image.yml', 'cloudflare-task-sandbox.yml', 'cloudflare-litellm-image.yml']) {
     const workflow = await readFile(new URL('../.github/workflows/' + name, import.meta.url), 'utf8')

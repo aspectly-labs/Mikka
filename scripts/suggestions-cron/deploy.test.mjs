@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { MIKKA_URL, WORKER, deployCron, gitRepository, validateConfig } from './deploy.mjs'
+import { CRON_SOURCE_INPUTS, MIKKA_URL, WORKER, deployCron, gitRepository, validateConfig } from './deploy.mjs'
 
 const SOURCE = 'a'.repeat(40), OLD = 'b'.repeat(40), NEW = 'c'.repeat(40), ACCOUNT = 'e'.repeat(32)
 const VERSION = '11111111-1111-4111-8111-111111111111'
@@ -171,6 +171,13 @@ test('configuration cannot create resources, change cadence or publish a public 
   }
 })
 
+test('release evidence covers every minute Worker runtime input', () => {
+  for (const path of ['cloudflare/suggestions-cron/package.json', 'cloudflare/suggestions-cron/src/index.mjs',
+    'cloudflare/suggestions-cron/wrangler.jsonc', 'packages/protocol/package.json', 'packages/protocol/src/cron-schedule.mjs']) {
+    assert.ok(CRON_SOURCE_INPUTS.includes(path), `${path} must be part of the canonical cron source closure`)
+  }
+})
+
 test('CLI refuses PR and non-main invocation before inspecting credentials', () => {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('./deploy.mjs', import.meta.url))], { encoding: 'utf8', env: {
     PATH: process.env.PATH, GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'alexj11324/Mikka',
@@ -190,8 +197,13 @@ test('real Git checks reject dirty checkouts and supersede only changed minute W
     git(['config', 'user.email', 'fixture@example.invalid'])
     mkdirSync(join(directory, 'cloudflare/suggestions-cron/src'), { recursive: true })
     mkdirSync(join(directory, 'scripts/device-gateway'), { recursive: true })
+    mkdirSync(join(directory, 'packages/protocol/src'), { recursive: true })
+    writeFileSync(join(directory, 'cloudflare/suggestions-cron/package.json'), '{}\n')
     writeFileSync(join(directory, 'cloudflare/suggestions-cron/src/index.mjs'), 'export default {}\n')
+    writeFileSync(join(directory, 'cloudflare/suggestions-cron/wrangler.jsonc'), '{"initial":true}\n')
     writeFileSync(join(directory, 'scripts/device-gateway/deploy.mjs'), 'export const version = 1\n')
+    writeFileSync(join(directory, 'packages/protocol/package.json'), '{}\n')
+    writeFileSync(join(directory, 'packages/protocol/src/cron-schedule.mjs'), 'export const schedule = 1\n')
     git(['add', '.']); git(['commit', '--quiet', '-m', 'initial Worker'])
     const source = git(['rev-parse', 'HEAD'])
     writeFileSync(join(directory, 'business.ts'), 'export const unrelated = true\n')
@@ -208,10 +220,18 @@ test('real Git checks reject dirty checkouts and supersede only changed minute W
     git(['add', '.']); git(['commit', '--quiet', '-m', 'release tooling and tests changed'])
     const tooling = git(['rev-parse', 'HEAD'])
     assert.equal(await repository.sameInputs(source, tooling), true)
+    writeFileSync(join(directory, 'packages/protocol/src/cron-schedule.mjs'), 'export const schedule = 2\n')
+    git(['add', '.']); git(['commit', '--quiet', '-m', 'cron protocol input changed'])
+    const protocol = git(['rev-parse', 'HEAD'])
+    assert.equal(await repository.sameInputs(tooling, protocol), false)
+    writeFileSync(join(directory, 'cloudflare/suggestions-cron/package.json'), '{"dependencies":{}}\n')
+    git(['add', '.']); git(['commit', '--quiet', '-m', 'Worker dependency manifest changed'])
+    const manifest = git(['rev-parse', 'HEAD'])
+    assert.equal(await repository.sameInputs(protocol, manifest), false)
     writeFileSync(join(directory, 'cloudflare/suggestions-cron/wrangler.jsonc'), '{}\n')
     git(['add', '.']); git(['commit', '--quiet', '-m', 'Worker configuration changed'])
     const configured = git(['rev-parse', 'HEAD'])
-    assert.equal(await repository.sameInputs(tooling, configured), false)
+    assert.equal(await repository.sameInputs(manifest, configured), false)
     git(['mv', 'cloudflare/suggestions-cron/src/index.mjs', 'retired-entry.mjs'])
     git(['commit', '--quiet', '-m', 'Worker entry moved outside the package'])
     assert.equal(await repository.sameInputs(configured, git(['rev-parse', 'HEAD'])), false)

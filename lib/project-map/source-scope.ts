@@ -14,7 +14,7 @@ const missing = (): never => { throw new MapReadError('map_not_found') }
 
 /** One owned execution in a currently visible project task; no prompt/report or
  * task body is needed to authorize the lazy chunk stream. */
-export async function currentMapRun(scope: ProjectScope, locator: DecisionSourceLocator): Promise<DecisionSourceLocator> {
+async function currentMapRun(scope: ProjectScope, locator: DecisionSourceLocator): Promise<DecisionSourceLocator> {
   const { rows: [run] } = await pool.query<{ id: string; issueId: string; botId: string | null; sessionId: string | null }>(
     `SELECT id,"issueId","botId",CASE WHEN octet_length("sessionId")<=200 THEN "sessionId" ELSE NULL END AS "sessionId"
      FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=ANY($3::uuid[]) LIMIT 1`,

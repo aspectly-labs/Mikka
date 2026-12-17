@@ -9,7 +9,7 @@ import {
 } from './project-decisions.mjs'
 import { assertWorkspaceIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
 import { discoverRpcActions, releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
-import { isValidDeploymentId } from '../../lib/deployment-id.mjs'
+import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
 export const ACCEPTANCE_BRANCH = 'refs/heads/acceptance/proactive-1157-1163'
 export const READINESS_ACTIONS = Object.freeze(['saveIssue', 'getIssueThread', 'changeModelOrder'])

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { buildDeploymentId } from '../lib/deployment-id.mjs'
+import { buildDeploymentId } from '@mikka/protocol/deployment-id'
 import { childEnvironment, sourceContext, validateReceipt, withOverlayKey } from './cloudflare-ci.mjs'
 import { legacyPublicName } from '../lib/public-env.mjs'
 

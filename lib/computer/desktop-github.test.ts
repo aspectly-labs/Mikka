@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { DESKTOP_GITHUB_HELPER_SOURCE, desktopGitHubConfig, installDesktopGitHub } from './desktop-github'
-import { SNAPSHOT_CREDENTIAL_GLOBS } from '../../packages/daemon/src/credential-globs'
+import { SNAPSHOT_CREDENTIAL_GLOBS } from '@mikka/protocol/credential-globs'
 
 const deviceId = '10000000-0000-4000-8000-000000000001'
 const credential = 'orv_' + 'a'.repeat(43)

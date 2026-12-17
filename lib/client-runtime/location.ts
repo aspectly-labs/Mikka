@@ -5,7 +5,7 @@
  * Shared by Web and Desktop; the desktop window installs the same listener.
  */
 import { useMemo, useSyncExternalStore } from 'react'
-import { storedLocale } from '@/i18n/locale-cookie.mjs'
+import { storedLocale } from '@mikka/protocol/locale-cookie'
 import { BASE_PATH, withBasePath } from '@/lib/base-path'
 import { mobileTaskLocation } from '@/lib/web-connection/mobile-task-location'
 import { serverDocumentKind, serverPageKind } from '@/lib/server-pages'

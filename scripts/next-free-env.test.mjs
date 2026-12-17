@@ -18,7 +18,7 @@ import { LEGACY_PUBLIC_ENV } from '../lib/public-env.mjs'
  */
 const root = resolve(import.meta.dirname, '..')
 const SELF = 'scripts/next-free-env.test.mjs'
-const TABLE = 'lib/public-env.mjs'
+const TABLE = 'packages/protocol/src/public-env-names.mjs'
 const CHECKLIST = 'docs/operations/public-env-rename.md'
 const LEGACY = new Set(Object.values(LEGACY_PUBLIC_ENV))
 
@@ -54,7 +54,7 @@ test('only the legacy table names a NEXT_PUBLIC_* variable in code, scripts and 
     if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)) return !workflowFallback(text) && !infisicalLegacyKey(text)
     return true
   })
-  assert.deepEqual(unexpected, [], 'read the new name through lib/public-env.mjs instead')
+  assert.deepEqual(unexpected, [], 'read the new name through the owning public-env contract instead')
 })
 
 test('the legacy table is marked for removal in phase 2', async () => {

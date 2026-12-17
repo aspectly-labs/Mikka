@@ -69,8 +69,24 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     const botId = randomUUID()
     await connection.query('insert into bots (id,"workspaceId","ownerId",name,"environmentId") values($1,$2,$3,$4,$5)', [botId, workspace.id, owner, 'Migration Bot', environmentId])
     assert.equal((await resources.withProjectExecution({ ...request, botId }, async snapshot => snapshot)).baseBranch, 'release')
+    const switched = await resources.withProjectExecution({ ...request, botId, environmentId, preserveChosen: false }, async snapshot => snapshot)
+    assert.equal(switched.baseBranch, 'release', 'a repository switch inherits the environment but keeps the target repository branch')
+    await withRunProjectExecution({ ...request, botId, baseBranch: 'release' }, switched, async () => undefined)
+    const paused = { ...switched, baseBranch: 'develop' }
+    assert.equal(await withRunProjectExecution({ ...request, botId }, paused, async () => 'resumed'), 'resumed',
+      'a quota retry keeps its original environment branch despite a different migrated task branch')
+    await rejects(withRunProjectExecution({ ...request, botId }, { ...paused, baseBranch: 'obsolete' },
+      async () => assert.fail('claimed an unrecognized branch')), 'projectRepositoryDenied')
+    const chosen = await resources.withProjectExecution({ ...request, botId, environmentId }, async snapshot => snapshot)
+    assert.equal(chosen.baseBranch, 'develop', 'an explicit environment choice overrides the migrated branch')
+    await withRunProjectExecution({ ...request, botId, baseBranch: 'develop' }, chosen, async () => undefined)
     await withRunProjectExecution({ ...request, botId, baseBranch: 'release' }, undefined, async () => undefined)
-
+    const recommendation = await resources.saveEnvironment(owner, { workspaceId: workspace.id, name: 'Task default', configuration: {} })
+    await assignTaskEnvironment(connection, owner, workspace.id, [issueId], recommendation.id)
+    assert.equal((await admission()).environment?.id, recommendation.id)
+    const bound = await resources.withProjectExecution({ ...request, botId }, async snapshot => snapshot)
+    assert.equal(bound.environment?.id, environmentId)
+    assert.equal(bound.baseBranch, 'develop')
   })
   await t.test('the task\'s environment, its repository rows and the Workspace policy form the admission', async () => {
     await assignTaskEnvironment(connection, owner, workspace.id, [issueId], environmentId)
@@ -179,11 +195,10 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     await resources.saveWorkspaceRepositoryPolicy(owner, { workspaceId: workspace.id, revision: 3, mode: 'restricted', repositoryKeys: [repoA, repoB, repoC] })
     const alternate = await resources.saveEnvironment(owner, { workspaceId: workspace.id, name: 'Replacement', configuration: {} })
     await assignTaskEnvironment(connection, owner, workspace.id, [issueId], alternate.id)
-    await rejects(withRunProjectExecution(request, original, async () => { claimed++ }), 'projectEnvironmentUnavailable')
-    assert.equal(claimed, 1, 'a changed 环境 never mutates or reinterprets the frozen Environment')
-    await assignTaskEnvironment(connection, owner, workspace.id, [issueId], environmentId)
+    assert.equal((await admission()).environment?.id, alternate.id, 'new admissions pick up the reassigned Task recommended Environment')
     await withRunProjectExecution({ ...request, baseBranch: original.baseBranch }, original, async () => { claimed++ })
-    assert.equal(claimed, 2)
+    assert.equal(claimed, 2, 'changing a Task recommended Environment never mutates, reinterprets, or breaks an already-admitted Thread Environment')
+    await assignTaskEnvironment(connection, owner, workspace.id, [issueId], environmentId)
     await rejects(withRunProjectExecution({ ...request, baseBranch: original.baseBranch }, undefined, async () => { claimed++ }), 'projectEnvironmentUnavailable')
     assert.equal(claimed, 2, 'a legacy Run cannot silently acquire a new Environment')
     await resources.saveEnvironment(owner, { workspaceId: workspace.id, id: environmentId, revision: 1, name: 'Renamed',

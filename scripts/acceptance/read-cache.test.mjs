@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { publishedReadActions, readRpcActions } from '@mikka/protocol/renderer-actions'
 import { tsImport } from 'tsx/esm/api'
 import { EnvironmentError } from '../test-accounts/environment.mjs'
 import { TestAccountError } from '../test-accounts/pool.mjs'
 import { decode } from '../../lib/desktop-rpc/wire.ts'
 import { READ_ACTIONS, ReadCacheAcceptanceError, ReadCacheDiagnosticError, createReadClient, discoverReadActions, exerciseReadCases, publicFailure, requestAllowed } from './read-cache.mjs'
-import { observedAction, publishedReadActions, readRpcActions, rpcReadRequest } from './read-action-transport.mjs'
+import { observedAction, rpcReadRequest } from './read-action-transport.mjs'
 
 // The CI entry is plain node --test; scope TypeScript alias resolution to this
 // real production schema instead of depending on a process-wide test loader.

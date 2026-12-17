@@ -25,8 +25,8 @@ export type ScrapeResponse =
 
 /** Thrown by providers so the caller can classify failures for metrics. */
 export class SearchProviderError extends Error {
-  constructor(readonly outcome: Exclude<SearchOutcome, 'ok'>, message: string) {
-    super(message)
+  constructor(readonly outcome: Exclude<SearchOutcome, 'ok'>, message: string, options?: ErrorOptions) {
+    super(message, options)
   }
 }
 

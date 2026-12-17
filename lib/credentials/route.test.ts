@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { before, mock, test } from 'node:test'
-import { CredentialError, type BrowserCaller } from './contracts'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
+import type { BrowserCaller } from './actors'
 
 const actor = { userId: 'fixture-owner', workspaceId: randomUUID() }
 const botId = randomUUID(), runId = randomUUID(), subagentId = randomUUID()

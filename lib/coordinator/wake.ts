@@ -119,11 +119,18 @@ export async function retryCoordinatorWakes(deadline = Date.now()+45_000) {
   const counts = {due:0,started:0,deferred:0,failed:0,exhausted:0,interrupted:0}
   const scopes = (await pool.query<{userId:string;botId:string}>(COORDINATOR_WAKE_SCOPES_SQL)).rows
   counts.due = scopes.length
-  for (const scope of scopes) {
+  for (const [index, scope] of scopes.entries()) {
     if (Date.now()>=deadline || !await coordinatorEnabled(scope.userId,scope.botId)) {counts.deferred++;continue}
     const remaining = deadline - Date.now()
     if (remaining <= 0) {counts.deferred++;continue}
-    try { counts[await wakeChat(scope, AbortSignal.timeout(Math.min(remaining, 2_147_483_647)), deadline)]++ } catch {counts.failed++}
+    const signal = AbortSignal.timeout(Math.min(remaining, 2_147_483_647))
+    try { counts[await wakeChat(scope, signal, deadline)]++ } catch {counts.failed++}
+    // The timeout signal is authoritative: it can fire in the same wall-clock
+    // millisecond before Date.now() reaches the epoch deadline.
+    if (signal.aborted) {
+      counts.deferred += scopes.length - index - 1
+      break
+    }
   }
   return counts
 }

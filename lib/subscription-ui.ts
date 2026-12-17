@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CLAUDE_DESKTOP_CALLBACK_URL } from './env/hosts-constants.mjs'
+import { CLAUDE_DESKTOP_CALLBACK_URL } from '@mikka/protocol/host-constants'
 
 const startSchema = z.object({
   connectionId: z.uuid(), flow: z.enum(['device', 'callback_handoff']), state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),

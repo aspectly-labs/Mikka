@@ -4,8 +4,9 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { buildExecutionLegs, discoverLibUnitFiles } from './run-lib-units.mjs'
 
-const backend = /^(?:app\/(?:api|v1|actions)\/|apps\/(?:api|eve)\/|(?:packages\/)?core\/|lib\/|services\/|workflows\/).+\.(?:[cm]?[jt]s|tsx)$/
+const backend = /^(?:app\/(?:api|v1|actions)\/|apps\/(?:api|eve)\/|(?:packages\/)?core\/|packages\/credential-security\/|packages\/subagent-events\/|lib\/|services\/|workflows\/).+\.(?:[cm]?[jt]s|tsx)$/
 const migration = /^drizzle\/.+\.sql$/
 const production = path => !/\.(?:test|spec)\.[^.]+$|\/(?:test|tests|fixtures|__tests__)\//.test(path)
 export function isSelfHostedBackendInput(path) {
@@ -47,10 +48,24 @@ const databaseTest = file => /\.db\.test\./.test(file)
 // Keep each file's package-defined loaders and flags. Large aggregate scripts
 // can contain multiple Node invocations with different runner settings.
 export function dependencyTestCommand(spec, scripts) {
-  if (!spec.suite && /\.test\.[cm]?js$/.test(spec.test)) {
+  if (!spec.suite && /\.test\.(?:[cm]?js|mts)$/.test(spec.test)) {
     return [process.execPath, ...(databaseTest(spec.test) ? ['--test-force-exit'] : []), '--test', spec.test]
   }
   const command = Object.hasOwn(scripts, spec.suite) && scripts[spec.suite]
+  if (typeof command === 'string' && command.includes('scripts/ci/run-lib-units.mjs')) {
+    const discovered = discoverLibUnitFiles(process.cwd(), scripts)
+    if (!discovered.includes(spec.test)) {
+      throw new Error(spec.test + ': name the package test suite that executes this file')
+    }
+    const leg = buildExecutionLegs(process.cwd(), scripts).find(
+      candidate => candidate.command === process.execPath && candidate.args.includes('--test') && candidate.args.includes(spec.test),
+    )
+    if (leg) {
+      const testIdx = leg.args.indexOf('--test')
+      return [leg.command, ...leg.args.slice(0, testIdx + 1), spec.test]
+    }
+    return ['pnpm', 'run', spec.suite]
+  }
   if (typeof command !== 'string' || !/^test:[a-z0-9:-]+$/.test(spec.suite) || !command.includes(spec.test)) {
     throw new Error(spec.test + ': name the package test suite that executes this file')
   }

@@ -273,7 +273,7 @@ async function install(service, context, directory = root) {
   const env = childEnvironment(process.env, context.sourceCommit, context.overlayCommit)
   command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...(['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : [])], { cwd: directory, env, stage: 'SERVICE_INSTALL' })
   if (['api', 'web'].includes(service)) command('corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile'], { env, stage: 'OVERLAY_INSTALL' })
-  const local = { api: 'cloudflare/api/ingress', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
+  const local = { api: 'cloudflare/api/ingress', web: 'cloudflare/web', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
   if (local) command('npm', ['ci', '--ignore-scripts', '--prefix', local], { env, stage: 'WORKER_INSTALL' })
 }
 
@@ -350,6 +350,8 @@ async function build(service, planFile, directory) {
     run('node', ['scripts/release/hosted-ui.mjs', 'audit', 'apps/frontend/dist/web'], 'WEB_AUDIT')
   }
   if (service === 'api') {
+    const ingressTests = (await readdir(join(root, 'cloudflare/api/ingress'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/api/ingress/' + file)
+    run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')
     run('node', ['apps/api/scripts/build.mjs'], 'API')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--build-context', 'release=' + join(root, '.output'),
       '--build-arg', 'MIKKA_BUILD_REVISION=' + revision, '--build-arg', 'MIKKA_UI_OVERLAY_SHA=' + context.overlayCommit,
@@ -364,6 +366,8 @@ async function build(service, planFile, directory) {
     await cp(join(root, 'apps/api/generated/routes.json'), join(directory, 'routes.json'))
     await artifact('routes', 'routes.json')
   } else if (service === 'web') {
+    const webTests = (await readdir(join(root, 'cloudflare/web'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/web/' + file)
+    run('node', ['--test', ...webTests], 'WEB_TESTS')
     const { prepareRelease, gatewayConfig } = await import('../../cloudflare/web/prepare.mjs')
     const prepared = await prepareRelease({ id: release, assets: join(root, 'apps/frontend/dist/web'), api: 'mikka-build-api', cloud: 'mikka-build-cloud', sourceSha: revision, overlaySha: context.overlayCommit }, directory)
     const configFile = join(directory, 'web-config.json')
@@ -404,7 +408,8 @@ async function build(service, planFile, directory) {
     await bundle(directory, 'cloudflare/task-sandbox/wrangler.jsonc', 'workers/task-sandbox.mjs', env)
     await artifact('worker', 'workers/task-sandbox.mjs')
   } else if (service === 'litellm') {
-    run('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], 'LITELLM_WORKER_TESTS')
+    const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+    run('node', ['--test', ...litellmTests], 'LITELLM_TESTS')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
       '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, 'deploy/litellm'], 'LITELLM_IMAGE')
     run('bash', ['deploy/litellm/offline-check.sh', tag], 'LITELLM_OFFLINE')
@@ -527,8 +532,9 @@ async function qualifyCachedLiteLlm(planDirectory, pull) {
     } finally { await rm(directory, { recursive: true, force: true }) }
     return
   }
-  command('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], { env, stage: 'LITELLM_WORKER_TESTS' })
   command('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], { env, stage: 'QUALIFICATION_INSTALL' })
+  const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+  command('node', ['--test', ...litellmTests], { env, stage: 'LITELLM_TESTS' })
   command('bash', ['deploy/litellm/offline-check.sh', receipt.image], { env, stage: 'LITELLM_OFFLINE' })
   command('bash', ['deploy/litellm/conversion-check.sh', receipt.image], { env, stage: 'LITELLM_PROTOCOLS' })
 }

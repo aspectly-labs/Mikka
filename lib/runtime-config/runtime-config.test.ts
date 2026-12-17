@@ -723,6 +723,7 @@ test('overrideRuntimeConfig wins over remote, supports explicit null, clears cle
   const productionFiles = files.filter(
     file =>
       file !== 'lib/runtime-config/index.ts'
+      && file !== 'scripts/knip-production-baseline.json'
       && !/(\.test|\.db)\.(ts|mts|mjs)$/.test(file)
       && !file.startsWith('tests/'),
   )

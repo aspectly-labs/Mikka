@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { db } from '@/lib/db'
 import { billingEntitlementOutbox, workspaceBilling, workspaceCreditGrants } from '@/lib/db/schema'
 import { hostedBillingChanged } from '@/lib/live/billing'
+import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { BILLING_LIVE_STATUSES } from '@/lib/workspace-admin/general'
 import { resourcePrice, subscriptionEntitlement, RESOURCE_BILLING_VERSION } from './resource-plan'
 import { POINTS_PER_USD, pointsToCreditCents } from './hosted-usage'
@@ -147,6 +148,7 @@ export async function applySubscriptionEvent(tx: Transaction, event: { id: strin
   await tx.insert(workspaceBilling).values({ workspaceId, ...values }).onConflictDoUpdate({ target: workspaceBilling.workspaceId, set: values })
   await tx.insert(billingEntitlementOutbox).values({ eventId: event.id, workspaceId, subscriptionId: id, plan: entitlement.plan,
     expiresAt: entitlement.expiresAt, revision, billingModel })
+  armDueTimerAfterCommit(tx, 'billing-entitlements')
   if (approved) {
     // A late paid invoice still gets its own historical receipt, even when the
     // subscription has since renewed/canceled. Expiry prevents old points revival.

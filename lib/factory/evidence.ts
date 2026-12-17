@@ -64,7 +64,7 @@ export async function factoryHandoffEvidenceError(tx: PoolClient, task: FactoryT
   const { assertFactoryPublicationEvidence } = await import('../captures/publication');
   try { await assertFactoryPublicationEvidence(tx, task, retryPublicationRunId); }
   catch (error) {
-    if ((error as { code?: string } | null)?.code === FACTORY_PUBLIC_EVIDENCE_REQUIRED) return new FactoryError(FACTORY_PUBLIC_EVIDENCE_REQUIRED);
+    if ((error as { code?: string } | null)?.code === FACTORY_PUBLIC_EVIDENCE_REQUIRED) return new FactoryError(FACTORY_PUBLIC_EVIDENCE_REQUIRED, { cause: error });
     throw error;
   }
   return null;

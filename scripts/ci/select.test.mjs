@@ -66,6 +66,13 @@ test('web client edits select their consumers without server DB or Docker', asyn
   assert.deepEqual(result.db_suites, [])
   assert(result.source)
 })
+test('desktop SQL diagnostic changes select the action-read regression through its package export', async () => {
+  assert(plan.graph.dependencies[sourceId('tests/action-read-egress.db.test.ts')]?.some(edge => edge.target === sourceId('apps/desktop/test/db-query-diagnostics.cjs')))
+  const result = await pick('apps/desktop/test/db-query-diagnostics.cjs')
+  assert(result.db_suites.includes('test:activity-actor-db'))
+  assert(result.affected.includes(dbId('test:activity-actor-db')))
+})
+
 test('daemon is selected through its package dependency and protocol expands globally', async () => {
   const result = await pick('packages/daemon/src/adapters/codex.ts')
   assert.equal(result.full, false)
@@ -186,6 +193,15 @@ test('docs retain the fast tier but inventory is built before that decision', as
   assert.equal(r.db_suites.length, 0)
   assert(plan.db.files.length > 70)
 })
+
+test('desktop RPC contract documentation still selects Source checks for the approval gate', async () => {
+  const result = await pick('docs/architecture/desktop-rpc-contracts.md')
+  assert.equal(result.docs_only, false)
+  assert.equal(result.source, true)
+  assert.equal(result.full, false)
+  assert.deepEqual(result.db_suites, [])
+})
+
 test('fork PRs, main and merge queue use full immutable SHA ranges; other events full', () => {
   assert.deepEqual(diffRange({GITHUB_EVENT_NAME:'pull_request'}, {pull_request:{base:{sha:'base'},head:{sha:'fork'}}}), ['base','fork'])
   assert.deepEqual(diffRange({GITHUB_EVENT_NAME:'push',GITHUB_REF:'refs/heads/main'}, {before:'before',after:'after'}), ['before','after'])
@@ -200,7 +216,7 @@ test('selected DB suites remain a nonempty subset and dynamic shards are exhaust
 })
 test('full DB inventory scales to 6 balanced shards', async () => {
   const full = await select(plan, [], { force: true })
-  assert.deepEqual(full.db_matrix, { shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] })
+  assert.deepEqual(full.db_matrix, { shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8'] })
 })
 test('shared aliases and glob imports become graph edges rather than missed test inputs', () => {
   assert(Object.values(plan.graph.dependencies).some(edges=>edges.some(e=>e.target.startsWith('source:packages/protocol/'))))

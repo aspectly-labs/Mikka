@@ -3,8 +3,8 @@ import { z } from 'zod'
 import { authenticateDevice, ownedDevice } from '@/lib/device-link'
 import { pool } from '@/lib/db'
 import { login } from '@/lib/credentials/runtime'
-import { CredentialError } from '@/lib/credentials/contracts'
-import { credentialBody, credentialFailure, privateHeaders } from '@/lib/credentials/http'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
+import { credentialBody, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 export const maxDuration = 60
 async function handlePOST(request: Request, context: { params: Promise<{ deviceId: string; runId: string }> }) {
   try {

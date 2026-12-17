@@ -97,3 +97,6 @@ yarn-error.log*
 /.mikka-web/
 /.cloudflare-marketing/
 /data/
+
+# Spec Kit ephemeral feature delivery artifacts (constitution-only mode; .specify/ stays tracked).
+/specs/

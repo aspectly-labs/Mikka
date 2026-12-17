@@ -157,6 +157,9 @@ test('Agent repository selection creates an authorized new execution, retaining 
       await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES ($1,'owner',$2,'codex','connected',1,'synthetic-no-credential',$3,'fixture-provider-subject')`, [connectionId, workspaceId, 'a'.repeat(64)])
       await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,'owner',$2,$3,$4,1,'codex_cli',$5)`, [subscription.id, workspaceId, agentId, connectionId, subscription.modelId])
       const f = await fixture('example/correct', workspaceId)
+      const threadId = randomUUID()
+      await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [threadId, workspaceId, f.issueId])
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [f.runId, threadId])
       await pool.query(`INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,'owner')`, [f.runId, botId, workspaceId])
       const handoffs: string[] = []
       repositorySelectionRuntime.enqueue = async (_pool, actor, previousRun, nextRun) => {
@@ -169,6 +172,10 @@ test('Agent repository selection creates an authorized new execution, retaining 
       const state = await store.read('owner', f.taskId)
       assert.equal(state.task.status, 'running'); assert.equal(state.attempts.length, 2)
       const next = (await pool.query('SELECT r.*,repo."remoteUrl" FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r.id=$1', [state.attempts[1].runId])).rows[0]
+      assert.equal(next.thread_id, threadId)
+      const { readOwnedThread } = await import('../thread-lifecycle-owner')
+      const chain = await readOwnedThread(pool, { ownerId: 'owner', workspaceId, runId: threadId })
+      assert.deepEqual(chain?.attempts.map(attempt => attempt.runId), [f.runId, next.id])
       assert.equal(next.remoteUrl, 'https://github.com/example/correct.git')
       assert.equal(next.agentDefinition.subscription.bindingId, subscription.id)
       assert.equal(next.agentDefinition.model, subscription.modelId); assert.equal(next.agentDefinition.readOnly, true)

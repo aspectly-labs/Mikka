@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { billingEntitlementOutbox } from '@/lib/db/schema'
 import { organizationBillingAccounts, organizationEntitlements, organizations, organizationWorkspaces } from '@/lib/db/governance-schema'
@@ -12,10 +12,13 @@ import { enqueueOrganizationAudit } from '@/lib/governance/audit'
 type OutboxReceipt = typeof billingEntitlementOutbox.$inferSelect
 
 /** APP owns the durable receipt; Workspace delivery happens after its commit. */
-async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> {
+async function deliverBillingEntitlement(receipt: OutboxReceipt, unattended: boolean): Promise<void> {
+  // Unlike SKIP LOCKED, NOWAIT distinguishes a busy row from a deleted tenant.
+  // Only the unattended sweep can continue past the error to other receipts.
+  const rowLock = unattended ? { noWait: true } as const : undefined
   await workspaceDb.transaction(async tx => {
     const [workspace] = await tx.select({ id: workspaces.id, kind: workspaces.kind }).from(workspaces)
-      .where(eq(workspaces.id, receipt.workspaceId)).for('update').limit(1)
+      .where(eq(workspaces.id, receipt.workspaceId)).for('update', rowLock).limit(1)
     // Deletion retains the APP payment history. It cannot re-create a tenant.
     if (!workspace) return
     const [prior] = await tx.select().from(workspaceEntitlements).where(eq(workspaceEntitlements.workspaceId, workspace.id)).limit(1)
@@ -31,7 +34,7 @@ async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> 
     const [link] = await tx.select().from(organizationWorkspaces).where(eq(organizationWorkspaces.workspaceId, workspace.id)).limit(1)
     if (!link || workspace.kind !== 'team') return
     const [organization] = await tx.select({ archivedAt: organizations.archivedAt }).from(organizations)
-      .where(eq(organizations.id, link.organizationId)).for('update').limit(1)
+      .where(eq(organizations.id, link.organizationId)).for('update', rowLock).limit(1)
     if (!organization || organization.archivedAt) return
     const [account] = await tx.select().from(organizationBillingAccounts).where(and(
       eq(organizationBillingAccounts.organizationId, link.organizationId), eq(organizationBillingAccounts.workspaceId, workspace.id))).limit(1)
@@ -57,36 +60,56 @@ async function deliverBillingEntitlement(receipt: OutboxReceipt): Promise<void> 
  * transaction is assumed. Duplicate/out-of-order deliveries use the monotone
  * account revision and never replay ledger grants or audit events.
  *
- * Each bounded sweep prioritizes the caller's events so an unavailable
- * Workspace cannot head-of-line block another tenant's delivery. When the
- * caller names its events, only those failures fail its webhook; unrelated
- * failures stay queued for their own retry.
+ * Webhooks prioritize their own events within one bounded batch. Unattended
+ * sweeps page past failed receipts, retaining the first error until the scan
+ * ends, so an unavailable Workspace cannot starve another tenant.
  */
 export async function drainBillingEntitlements(eventIds?: readonly string[]): Promise<void> {
   const requested = eventIds ? new Set(eventIds) : undefined
-  const rows = await db.select().from(billingEntitlementOutbox)
-    .where(isNull(billingEntitlementOutbox.deliveredAt))
-    .orderBy(...(requested?.size
-      ? [sql`case when ${inArray(billingEntitlementOutbox.eventId, [...requested])} then 0 else 1 end`]
-      : []), asc(billingEntitlementOutbox.revision)).limit(100)
+  // Revisions belong to accounts, so eventId breaks ties across tenants.
+  // Fix the upper boundary once; new work cannot keep extending this pass.
+  const [last] = requested ? [] : await db.select({ revision: billingEntitlementOutbox.revision, eventId: billingEntitlementOutbox.eventId })
+    .from(billingEntitlementOutbox).where(isNull(billingEntitlementOutbox.deliveredAt))
+    .orderBy(desc(billingEntitlementOutbox.revision), desc(billingEntitlementOutbox.eventId)).limit(1)
+  if (!requested && !last) return
+  let cursor: Pick<OutboxReceipt, 'revision' | 'eventId'> | undefined
+  let rows: OutboxReceipt[]
   let failure: unknown
-  for (const receipt of rows) {
-    try { await deliverBillingEntitlement(receipt) }
-    catch (error) {
-      if (!requested || requested.has(receipt.eventId)) { failure ??= error; continue }
-      console.error('[billing] entitlement delivery pending', { eventId: receipt.eventId,
-        name: error instanceof Error ? error.name : 'UnknownError' })
+  do {
+    rows = await db.select().from(billingEntitlementOutbox)
+      .where(and(isNull(billingEntitlementOutbox.deliveredAt),
+        cursor ? sql`(${billingEntitlementOutbox.revision}, ${billingEntitlementOutbox.eventId}) > (${cursor.revision}, ${cursor.eventId})` : undefined,
+        last ? sql`(${billingEntitlementOutbox.revision}, ${billingEntitlementOutbox.eventId}) <= (${last.revision}, ${last.eventId})` : undefined))
+      .orderBy(...(requested?.size
+        ? [sql`case when ${inArray(billingEntitlementOutbox.eventId, [...requested])} then 0 else 1 end`]
+        : []), asc(billingEntitlementOutbox.revision), asc(billingEntitlementOutbox.eventId)).limit(100)
+    for (const receipt of rows) {
+      try { await deliverBillingEntitlement(receipt, requested === undefined) }
+      catch (error) {
+        if (!requested || requested.has(receipt.eventId)) { failure ??= error; continue }
+        console.error('[billing] entitlement delivery pending', { eventId: receipt.eventId,
+          name: error instanceof Error ? error.name : 'UnknownError' })
+      }
     }
-  }
+    cursor = rows.at(-1)
+  } while (!requested && rows.length === 100)
   if (failure) throw failure
-  // A bounded scan may omit the caller's row. Only its own backlog (or a
-  // caller-less sweep) asks Stripe to retry; foreign pending rows never do.
-  if (rows.length === 100) {
+  // A webhook's bounded scan may omit its own row; foreign backlog never
+  // asks Stripe to retry a successfully projected event.
+  if (requested && rows.length === 100) {
     const ownPending = requested?.size
       ? (await db.select({ eventId: billingEntitlementOutbox.eventId }).from(billingEntitlementOutbox)
         .where(and(inArray(billingEntitlementOutbox.eventId, [...requested]), isNull(billingEntitlementOutbox.deliveredAt))).limit(1)).length > 0
       : false
-    if (!requested || ownPending) throw new Error('billing_entitlement_delivery_backlog')
+    if (ownPending) throw new Error('billing_entitlement_delivery_backlog')
     console.warn('[billing] entitlement delivery backlog', { pending: rows.length })
   }
+}
+
+/** The oldest unacknowledged APP receipt makes the existing durable timer due;
+ * an empty outbox lets that timer sleep instead of polling forever. */
+export async function billingEntitlementNextDue(): Promise<number | null> {
+  const [row] = await db.select({ createdAt: billingEntitlementOutbox.createdAt }).from(billingEntitlementOutbox)
+    .where(isNull(billingEntitlementOutbox.deliveredAt)).orderBy(asc(billingEntitlementOutbox.createdAt)).limit(1)
+  return row?.createdAt.getTime() ?? null
 }

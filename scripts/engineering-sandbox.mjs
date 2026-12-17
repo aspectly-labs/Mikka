@@ -1,5 +1,5 @@
 import { writeFile } from 'node:fs/promises'
-import { AUDIENCE, EVE_DEADLINE_MS, validJob } from '../cloudflare/engineering-sandbox/jobs.mjs'
+import { AUDIENCE, EVE_DEADLINE_MS, validJob } from '@mikka/protocol/engineering-sandbox'
 
 // This client runs in the repository's trusted Actions workflow. Candidate files
 // execute only in the Container. No Cloudflare admin token is needed to run a job.

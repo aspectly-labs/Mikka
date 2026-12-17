@@ -585,7 +585,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(original.agentDefinition.pinnedDeviceId, p.deviceId)
     assert.equal(original.report.modelFallback.state, 'blocked')
     assert.deepEqual(original.report.modelFallback.reasons.map((item: { choice: { model: string } }) => item.choice.model), ['fixture-claude-a'], 'neither another device nor another Agent')
-    const unpinned = await resolveModelDispatch(pool, scope(p), null, 'local')
+    const unpinned = await resolveModelDispatch(pool, scope(p), null, 'local', undefined, { harness: 'codex' })
     assert.equal(unpinned.kind, 'device', 'B really is available when no device was pinned')
     if (unpinned.kind === 'device') {
       assert.equal(unpinned.deviceId, deviceId)

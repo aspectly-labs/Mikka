@@ -2,6 +2,7 @@
 // Real PostgreSQL: older unattributed chat/history moves onto that row once,
 // safely twice; admitted executions retain their frozen null-Bot authority.
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { PoolClient } from 'pg'
@@ -163,6 +164,9 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
   // Count actual pool queries and statements on explicit migration transactions.
   // pg.Pool.query's callback-style checkout is part of that one query, not an
   // additional SQL statement or an explicit migration connection.
+  // Live notifications from earlier bot creation also use appPool. Count
+  // only the async call tree of the backfill currently being measured.
+  const measuring = new AsyncLocalStorage<string[]>()
   const observeCoordinatorCall = async (
     ownerId: string,
     workspaceId: string,
@@ -174,6 +178,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const originalQuery = appPool.query, query = appPool.query.bind(appPool)
     const originalConnect = appPool.connect
     appPool.query = (async (text: string, values?: unknown[]) => {
+      if (measuring.getStore() !== statements) return query(text, values)
       const statement = typeof text === 'string' ? text : (text as unknown as { text: string }).text
       statements.push(statement)
       const result = await query(text, values)
@@ -185,6 +190,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     }) as typeof appPool.query
     appPool.connect = ((callback?: unknown) => {
       if (callback) return Reflect.apply(originalConnect, appPool, [callback])
+      if (measuring.getStore() !== statements) return Reflect.apply(originalConnect, appPool, [])
       transactions++
       return Reflect.apply(originalConnect, appPool, []).then((client: PoolClient) => {
         const originalClientQuery = client.query, clientQuery = client.query.bind(client), release = client.release
@@ -197,7 +203,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       })
     }) as typeof appPool.connect
     try {
-      const bot = await bots.coordinatorBot(ownerId, workspaceId)
+      const bot = await measuring.run(statements, () => bots.coordinatorBot(ownerId, workspaceId))
       return { bot, statements, personalReads, transactions }
     } finally { appPool.query = originalQuery; appPool.connect = originalConnect }
   }

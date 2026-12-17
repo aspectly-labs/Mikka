@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { before } from 'node:test'
-import { basePath } from './base-path-config.mjs'
+import { basePath } from '@mikka/protocol/app-paths'
 
 // Runs with the app's real basePath; fetch is mocked per test — these cover the client's
 // reading of the team-skill registry contract, not the route.

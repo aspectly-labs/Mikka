@@ -1,4 +1,4 @@
-import { subscriptionChatPath, subscriptionChatUrl } from '../../litellm/subscription-chat.mjs'
+import { subscriptionChatPath, subscriptionChatUrl } from '@mikka/protocol/subscription-chat-route'
 
 // The private service binding carries the original URL. Construct proxy
 // authority from the configured public origin, never from a caller header.

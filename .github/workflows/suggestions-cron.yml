@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'cloudflare/suggestions-cron/**'
+      - 'packages/protocol/package.json'
+      - 'packages/protocol/src/cron-schedule.mjs'
       - 'scripts/suggestions-cron/**'
       - 'scripts/device-gateway/deploy.mjs'
       - 'scripts/release/ci-gate.mjs'
@@ -35,7 +37,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test scripts/suggestions-cron/{deploy,promotion,select-release}.test.mjs cloudflare/suggestions-cron/src/index.test.mjs
+      - run: node --test scripts/device-gateway/deploy.test.mjs scripts/suggestions-cron/{deploy,promotion,select-release}.test.mjs cloudflare/suggestions-cron/src/index.test.mjs packages/protocol/src/cron-schedule.test.mjs
       - name: Select changed Worker and confirm Cloudflare production
         id: select
         if: github.event_name != 'pull_request'

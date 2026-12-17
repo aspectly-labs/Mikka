@@ -6,13 +6,15 @@ import { auth } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { resolveSubagentBrowserTarget, resolveThreadBrowserTarget } from '@/lib/cloud-computer/subagent-browser'
-import { canonicalOrigin, CredentialError, type BrowserCaller } from './contracts'
+import { canonicalOrigin, CredentialError } from '@mikka/protocol/credential-contracts'
+import type { BrowserCaller } from './actors'
 import { credentialKms } from './kms'
 import { isCloudEdition } from '@/lib/edition'
-import { CredentialStore, type BrowserTarget } from './store'
+import { CredentialStore } from './store'
+import type { BrowserTarget } from '@mikka/credential-security/access'
 import { credentialVaultEnabled } from './feature'
-import { cloudflareCredentialToken, credentialRuntimeEnvironment } from './runtime-identity'
-import { readEnv } from '@/lib/env/server'
+import { cloudflareCredentialToken, credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
+import { readEnv, runtimeEnv } from '@/lib/env/server'
 
 export const credentialStore = new CredentialStore(pool, credentialKms('app'))
 export async function credentialActor(request: Request) {
@@ -62,18 +64,19 @@ async function brokerErrorCode(response: Response): Promise<unknown> {
 
 export async function executeCredentialLease(lease: string, origin: string, scope: LiveScope) {
   if (!isCloudEdition()) {
-    const { fillCredential } = await import('./broker')
+    const { fillCredential } = await import('@mikka/credential-security/fill')
     const result = await fillCredential(pool, lease, { kms: credentialKms('broker') })
     if (result.origin !== origin) throw new CredentialError('credential_outcome_unknown', 409)
     if (result.status !== 'guarded') notifySubagentEvents(scope)
     return result
   }
-  const cloudflare = credentialRuntimeEnvironment()
+  const environment = runtimeEnv()
+  const cloudflare = credentialRuntimeEnvironment(environment)
   const broker = new URL(cloudflare ? 'https://broker.internal' : readEnv('CREDENTIAL_BROKER_URL') ?? '')
   if (!cloudflare && (broker.protocol !== 'https:' || !broker.hostname.endsWith('.vercel.app') || broker.pathname !== '/' || broker.username || broker.password || broker.search || broker.hash)) throw new CredentialError()
   let dispatched = false, responseReceived = false
   try {
-    const identity = cloudflare ? await cloudflareCredentialToken() : await getVercelOidcToken()
+    const identity = cloudflare ? await cloudflareCredentialToken(environment) : await getVercelOidcToken()
     const previewBypass = !cloudflare ? readEnv('CREDENTIAL_BROKER_PREVIEW_BYPASS') : undefined
     dispatched = true
     const response = await fetch(new URL('/api/fill', broker), { method: 'POST', headers: {

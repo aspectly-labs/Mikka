@@ -1,6 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
+import { projectBotDispatchEnvironment } from '@/lib/bot-projection'
 import { legacyRepositoryKey } from '@/lib/bot-settings'
 import { workspaceDb } from '@/lib/workspace-db'
 
@@ -9,6 +10,8 @@ export interface BotEnvironmentRef {
   environmentId: string | null
   /** Retired column (drizzle/20261120044916): read only when the Bot has no Environment yet. */
   repository: string | null
+  /** Coordinator is workspace-level (environmentId = null) and never binds a single Environment. */
+  coordinator?: boolean
 }
 
 /** A live Environment a Bot can bind, as the New Bot window and Bot profile list it. */
@@ -54,11 +57,12 @@ export async function defaultBotEnvironment(ownerId: string, workspaceId: string
  * its retired `repository` value until scripts/bot-environment-backfill.mjs runs.
  */
 export async function botRepository(bot: BotEnvironmentRef): Promise<string | null> {
-  if (bot.environmentId) {
-    const keys = await environmentRepositories(bot.workspaceId, bot.environmentId)
+  const effective = projectBotDispatchEnvironment(bot)
+  if (effective.environmentId) {
+    const keys = await environmentRepositories(bot.workspaceId, effective.environmentId)
     if (keys) return keys[0] ?? null
   }
-  return bot.repository
+  return effective.repository
 }
 
 /**

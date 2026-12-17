@@ -8,6 +8,7 @@ import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 import { issueVisibility } from '@/lib/issue-visibility'
+import { projectWorkspaceBotRow } from '@/lib/bot-projection'
 import { botThreadsInput, botThreadHref, botThreadTitle, decodeBotThreadCursor, encodeBotThreadCursor } from '@/lib/workspace-admin/bot-threads'
 
 export interface BotDefaults { defaultModel: WorkspaceBotModel | null; defaultRepository: string | null }
@@ -91,8 +92,9 @@ export interface WorkspaceBotView {
 
 /** Every bot in the workspace with its live thread count. Any active member may read it. */
 export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotView[]> {
+  const isCoordinator = sql<boolean>`exists (select 1 from coordinator_bots cb where cb."botId" = ${bots.id})`
   const [rows, names] = await Promise.all([
-    db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, ownerId: bots.ownerId, model: bots.model, repository: bots.repository, environmentId: bots.environmentId })
+    db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, ownerId: bots.ownerId, model: bots.model, repository: bots.repository, environmentId: bots.environmentId, coordinator: isCoordinator })
       .from(bots).where(eq(bots.workspaceId, workspaceId)).orderBy(asc(bots.createdAt)),
     workspaceDb.select({ userId: workspaceMembers.userId, name: workspaceMembers.name }).from(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId)),
   ])
@@ -101,15 +103,25 @@ export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotVi
     .where(and(inArray(agentRuns.botId, rows.map(row => row.id)), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]))).groupBy(agentRuns.botId)
   const threads = new Map(live.map(row => [row.botId, row.total]))
   const owners = new Map(names.map(row => [row.userId, row.name]))
-  const environmentIds = [...new Set(rows.flatMap(row => row.environmentId ? [row.environmentId] : []))]
+  // Coordinator is workspace-level (environmentId = null); only resolve Environments for standard Bots.
+  const environmentIds = [...new Set(rows.flatMap(row => !row.coordinator && row.environmentId ? [row.environmentId] : []))]
   const environments = new Map((environmentIds.length ? (await workspaceDb.execute<{ id: string; first: string | null }>(sql`select id,configuration->'repositoryKeys'->>0 as first
     from workspace_environments where "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace' and id in (${sql.join(environmentIds.map(id => sql`${id}::uuid`), sql`,`)})`)).rows : []).map(row => [row.id, row.first]))
-  return rows.map(({ environmentId, ...row }) => {
-    const runningThreads = threads.get(row.id) ?? 0
-    // The Environment's first repository; the retired column only for a Bot not yet moved (lib/bot-environment.ts).
-    const repository = environmentId && environments.has(environmentId) ? environments.get(environmentId) ?? null : row.repository
-    return { ...row, repository, ownerName: row.ownerId === null ? null : owners.get(row.ownerId) ?? null, status: runningThreads ? 'running' : 'idle', runningThreads }
-  })
+  return rows.map(row => projectWorkspaceBotRow({
+    id: row.id,
+    name: row.name,
+    color: row.color,
+    shape: row.shape,
+    ownerId: row.ownerId,
+    ownerName: row.ownerId === null ? null : owners.get(row.ownerId) ?? null,
+    model: row.model,
+    coordinator: row.coordinator,
+    environmentId: row.environmentId,
+    hasLiveEnvironment: Boolean(row.environmentId && environments.has(row.environmentId)),
+    environmentRepository: row.environmentId ? environments.get(row.environmentId) ?? null : null,
+    legacyRepository: row.repository,
+    runningThreads: threads.get(row.id) ?? 0,
+  }))
 }
 
 export interface BotThreadView {

@@ -3,14 +3,16 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { assertBotEnvironment } from '@/lib/bot-environment'
+import { assertCaptainOnlyBotInput, projectOwnedBotSettings } from '@/lib/bot-projection'
 import { botEffortSchema, botSettingsSchema, type BotDispatchDefaults, type BotRunsOn, type BotSettings, type BotSettingsInput } from '@/lib/bot-settings'
 import type { TaskDestination } from '@/lib/task-destination'
 
 type Query = Pick<Pool, 'query'>
 export interface BotOwnerScope { ownerId: string; workspaceId: string }
 
-/** Parse, or the one closed code a person sees. */
+/** Parse, or the one closed code a person sees. Refuses legacy Promote/Demote role keys fail-closed. */
 export function parseBotSettings(input: BotSettingsInput): BotSettings {
+  assertCaptainOnlyBotInput(input)
   const parsed = botSettingsSchema.safeParse(input)
   if (parsed.success) return parsed.data
   const first = parsed.error.issues[0]
@@ -74,9 +76,12 @@ export async function botDispatchDefaults(query: Query, botId: string): Promise<
   const { rows: [row] } = await query.query<BotDispatchDefaults & { workspaceId: string; environmentId: string | null; legacyRepository: string | null }>(
     `SELECT "workspaceId","environmentId",repository AS "legacyRepository","crewTarget","defaultAgent","defaultProfileId" FROM bots WHERE id=$1`, [botId])
   if (!row) return null
-  const { botRepository } = await import('@/lib/bot-environment')
+  const [{ botRepository }, coordinatorCheck] = await Promise.all([
+    import('@/lib/bot-environment'),
+    query.query('SELECT 1 FROM coordinator_bots WHERE "botId"=$1 LIMIT 1', [botId]),
+  ])
   return { crewTarget: row.crewTarget ?? null, defaultAgent: row.defaultAgent ?? null, defaultProfileId: row.defaultProfileId ?? null,
-    repository: await botRepository({ workspaceId: row.workspaceId, environmentId: row.environmentId, repository: row.legacyRepository }) }
+    repository: await botRepository({ workspaceId: row.workspaceId, environmentId: row.environmentId, repository: row.legacyRepository, coordinator: Boolean(coordinatorCheck.rowCount) }) }
 }
 
 /** The Bot Profile's settings, for its owner. */
@@ -91,13 +96,15 @@ export interface OwnedBotSettings {
   effort: import('@/lib/model-routing').ModelRoutingEffort | null
 }
 
-/** Null for a Bot that is not the owner's here. */
+/** Null for a Bot that is not the owner's here. Coordinator always projects `environmentId: null`. */
 export async function readOwnedBotSettings(query: Query, owner: BotOwnerScope, botId: string): Promise<OwnedBotSettings | null> {
   if (!z.uuid().safeParse(botId).success) return null
   const { rows: [row] } = await query.query<OwnedBotSettings>(`SELECT b.alias,b."environmentId",b."crewTarget",b."defaultAgent",b."defaultProfileId",b."runsOn",b.instructions,c.effort
     FROM bots b LEFT JOIN bot_model_choices c ON c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."botKey"=b.id::text
     WHERE b.id=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3`, [botId, owner.ownerId, owner.workspaceId])
-  return row ?? null
+  if (!row) return null
+  const { isCoordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
+  return projectOwnedBotSettings({ ...row, coordinator: await isCoordinatorBot(query, owner.ownerId, botId) })
 }
 
 /**

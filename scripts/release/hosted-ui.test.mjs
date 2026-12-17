@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cp, mkdir, mkdtemp, writeFile, readFile, rm, stat, symlink } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { recordOverlay, productionOverlay, assertNoSourceMaps, desktopOverlayEvidence } from './hosted-ui.mjs'
+import { recordOverlay, productionOverlay, desktopOverlayEvidence } from './hosted-ui.mjs'
 const require = createRequire(import.meta.url)
 const yaml = require('js-yaml')
 const SHA = 'a'.repeat(40), OTHER = 'b'.repeat(40)
@@ -41,18 +41,8 @@ test('requires a real Web source and matching overlay, with no credentials on th
   await assert.rejects(productionOverlay({ ...options, expectedOverlay: OTHER }), /productionOverlayMismatch/)
   for (const overlaySha of [null, '', 'main', '../source']) await assert.rejects(productionOverlay({ fetchImpl: async () => Response.json({ build: OTHER, overlaySha }) }), /overlayShaRequired/)
 })
-test('distribution rejects source maps, inline maps, raw UI source and escaping links without exposing paths or content', async t => {
+test('desktop overlay evidence records the exact pinned private UI revision', async t => {
   const path = await directory(t)
-  for (const [name, content] of [ ['avatar.js.map', '{}'], ['avatar.js', '//# sourceMappingURL=data:application/json;base64,e30='], ['avatar.css', '/*# sourceMappingURL=avatar.css.map */'], ['avatar.json', '{"sourcesContent":["private"]}'], ['avatar.tsx', 'private source'] ]) {
-    await writeFile(join(path, name), content)
-    await assert.rejects(assertNoSourceMaps(path), error => /^hostedUi:(sourceInOutput|sourceMapInOutput)$/.test(error.message))
-    await rm(join(path, name))
-  }
-  await symlink('/etc/hostname', join(path, 'escape'))
-  await assert.rejects(assertNoSourceMaps(path), /outputOutsideRoot/)
-  await rm(join(path, 'escape'))
-  await writeFile(join(path, 'avatar.js'), 'export const avatar="compiled";')
-  assert.deepEqual(await assertNoSourceMaps(path), { sourceMaps: 0, files: 1 })
   await desktopOverlayEvidence(path, SHA)
   assert.deepEqual(JSON.parse(await readFile(join(path, 'mikka-ui-overlay.json'))), { overlaySha: SHA })
 })

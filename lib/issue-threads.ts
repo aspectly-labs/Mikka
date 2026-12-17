@@ -11,6 +11,7 @@ import { threadTitle } from './short-title'
  * agent, output or messages, and cannot open or join it.
  */
 export interface IssueThread {
+  threadId?: string
   pauseReason?: RunAttempt['pauseReason']
   failureDetails?: CompactRunFailure | null
   id: string
@@ -84,6 +85,7 @@ export function withRunChain(thread: IssueThread, chain: RunChain | null | undef
   const latest = attempts.find(attempt => attempt.runId === chain.latestRunId)
   return {
     ...thread, rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts, failureDetails: readCompactRunFailure(latest?.failureDetails),
+    ...(thread.ownedByCurrentUser && chain.threadId ? { threadId: chain.threadId } : {}),
     continuation: latest && latest.runId !== thread.id ? { ...(latest.pauseReason ? { pauseReason: latest.pauseReason } : {}), id: latest.runId, status: latest.status, outcome: latest.outcome ?? null, stopping: latest.stopping } : null,
   }
 }

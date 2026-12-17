@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { runPaths } from "./agents/run-context"
-import { RUN_CREDENTIAL_PATHS } from "./credential-globs"
+import { RUN_CREDENTIAL_PATHS } from "@mikka/protocol/credential-globs"
 
 /**
  * Run end, or any session close: drop the run's credentials (decision

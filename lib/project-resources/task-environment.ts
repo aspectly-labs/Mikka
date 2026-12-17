@@ -23,10 +23,11 @@ export type TaskEnvironmentView = {
 }
 
 /**
- * Set or clear a task's 「环境」 (decision 2026-11-26-0110 rule 4). Steering the task is the right to change it, and
- * the reader must be able to use the environment: a shared one, or their own personal one. Like the task's
- * other properties it is a new task revision; threads keep the environment their runs were admitted with only
- * when their request chose it, so the next run of an existing thread is admitted with the new one.
+ * Set or clear a task's recommended 「环境」 (ADR 2026-12-06-1325). Steering the
+ * task is the right to change it, and the reader must be able to use the
+ * environment: a shared one, or their own personal one. Changing a task's
+ * recommended Environment only applies to newly created Threads; existing
+ * Threads keep their immutable Environment binding.
  */
 export async function setTaskEnvironment(reader: Reader, raw: z.input<typeof taskEnvironmentInput>) {
   const parsed = taskEnvironmentInput.safeParse(raw)

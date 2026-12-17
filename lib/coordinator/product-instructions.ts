@@ -7,7 +7,7 @@ import { snapshotMailboxTools } from '@/lib/personal-mailbox-capability'
 import type { MailboxToolName } from '@mikka/protocol/mailbox'
 import { definitionInstructions, type DefinitionSnapshot } from '@/lib/agent-kit/definition'
 import { executionInstructions } from '@/lib/agent-kit/execution-instructions'
-import { cachedContextLines, instructionsWithBot, instructionsWithEnvironment, instructionsWithWorkspace, promptWithCachedContext } from '@/lib/coordinator/context'
+import { cachedContextLines, instructionsWithWorkspace, promptWithCachedContext } from '@/lib/coordinator/context'
 import { COORDINATOR_INSTRUCTIONS } from '@/lib/coordinator/instructions'
 import { withPersonalInstructionText } from '@/lib/coordinator/personal-instructions'
 import { botInstructions } from '@/lib/coordinator/bot-instructions'
@@ -15,6 +15,8 @@ import { readScopedPromptInstructionsForBot } from '@/lib/coordinator/environmen
 import { withCoordinatorPresentation } from '@/lib/coordinator/native-prompt'
 import { loadProductPromptContext } from '@/lib/coordinator/prompt-context'
 import { readWorkspaceInstructionsForBot } from '@/lib/coordinator/workspace-instructions'
+import { composeLayeredStandingInstructions } from '@/lib/instructions/merge'
+import { assertContextScopeBoundary } from '@/lib/instructions/context-scope'
 import { ActionFailureError } from '@/lib/action-error'
 
 /** Product context only: eve supplies history and owns pruning and compaction. */
@@ -50,13 +52,26 @@ export async function composeEveInstructions(userId: string, botId: string, snap
   const { githubPromptContext } = await import('@/lib/coordinator/github-context')
   const { executionContextParts } = await import('@/lib/coordinator/execution-context')
   const { memoryForBotPrompt } = await import('@/lib/profile/memory')
-  const layeredInstructions = instructionsWithBot(
-    instructionsWithEnvironment(instructions, scopedInstructions.environmentInstructions),
-    scopedInstructions.botInstructions,
+  const layeredInstructions = composeLayeredStandingInstructions(
+    instructions,
+    [
+      { layer: 'workspace', content: workspaceInstructions },
+      { layer: 'environment', sourceId: scopedInstructions.environmentId, content: scopedInstructions.environmentInstructions },
+      { layer: 'bot', sourceId: botId, content: scopedInstructions.botInstructions },
+    ],
+    instructionsWithWorkspace,
   )
+  if (conversation.memoryEnabled) {
+    assertContextScopeBoundary({
+      store: 'memory',
+      category: 'user_fact',
+      actorId: userId,
+      ownerId: userId,
+    })
+  }
   const [execution, rules, github, approvedFacts] = await Promise.all([
     executionContextParts(userId, botId),
-    withPersonalInstructionText(userId, instructionsWithWorkspace(layeredInstructions, workspaceInstructions), conversation.personalInstructions, policy ? { ...policy.personalPlugins ?? { servers: [] }, skills: [] } : undefined),
+    withPersonalInstructionText(userId, layeredInstructions, conversation.personalInstructions, policy ? { ...policy.personalPlugins ?? { servers: [] }, skills: [] } : undefined),
     githubPromptContext(userId, githubScope, undefined, undefined, botId),
     conversation.memoryEnabled ? memoryForBotPrompt(userId, botId, conversation.memoryEnabled, nativeTurn) : Promise.resolve(''),
   ])

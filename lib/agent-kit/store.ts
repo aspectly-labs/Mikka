@@ -16,7 +16,7 @@ interface FinishedExecution { failureCases: boolean; revision: number; revisionI
 export interface ImprovementProposal { id: string; baseline_id: string; candidate_id: string; evidence: FailureEvidence[]; rationale: string; status: 'proposed' | 'approved' | 'rejected' }
 export interface EvaluationRecord { id: string; proposal_id: string; mode: 'fixture' | 'live'; model: string | null; status: 'running' | 'completed' | 'failed'; reports: { baseline: EvalReport; candidate: EvalReport } | null }
 export class AgentKitError extends Error {
-  constructor(readonly code: string, readonly status = 409) { super(code); this.name = 'AgentKitError' }
+  constructor(readonly code: string, readonly status = 409, options?: ErrorOptions) { super(code, options); this.name = 'AgentKitError' }
 }
 const key = (scope: AgentScope) => scope.botId ?? 'coordinator'
 const params = (scope: AgentScope) => [scope.ownerId, key(scope)]
@@ -261,7 +261,7 @@ export class AgentKitStore {
       const { rows } = await client.query<{ payload: { evidence: FailureEvidence } }>('select e.payload from agent_kit_events e join agent_kit_executions x on x.id=e.execution_id where e.owner_id=$1 and e.bot_key=$2 and e.kind=$3 and x.version_id=$4 order by e.created_at desc limit 50',[...params(scope),'failure_case',baseline.id])
       const evidence = rows.map(row => row.payload.evidence)
       let generated: ReturnType<typeof proposeImprovement>
-      try { generated = proposeImprovement(baseline.definition,evidence) } catch (error) { throw new AgentKitError(error instanceof Error ? error.message : 'agentImprovementFailed') }
+      try { generated = proposeImprovement(baseline.definition,evidence) } catch (error) { throw new AgentKitError(error instanceof Error ? error.message : 'agentImprovementFailed', 409, { cause: error }) }
       const id = randomUUID()
       const candidate = await this.insertVersion(client,scope,generated.definition,'improvement',`proposal:${requestId}`,baseline.id)
       await client.query('insert into agent_kit_proposals(id,owner_id,bot_key,baseline_id,candidate_id,request_key,evidence,rationale) values($1,$2,$3,$4,$5,$6,$7,$8)',[id,...params(scope),baseline.id,candidate.id,requestId,JSON.stringify(evidence),generated.rationale])

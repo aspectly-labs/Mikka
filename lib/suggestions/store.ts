@@ -1,7 +1,7 @@
 import 'server-only'
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
-import { CodedError } from '@mikka/protocol/coded-error'
+import { causeFields, CodedError } from '@mikka/protocol/coded-error'
 import { scoreNotification } from '@/lib/attention/score'
 import { judgmentContext, recordNotice } from '@/lib/attention/store'
 import { briefingEvent } from '@/lib/coordinator-events'
@@ -259,7 +259,7 @@ export async function writeDueBriefings({ now = new Date(), limit = 500, deadlin
         else result.empty++
       } catch (error) {
         result.failed++
-        console.error('Daily briefing failed', error instanceof Error ? error.message : error)
+        console.error('Daily briefing failed', { causes: causeFields(error) })
       }
     }))
   }

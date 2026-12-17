@@ -58,7 +58,7 @@ test('the test override is unreachable in production: it throws in a deployment 
   }
   assert.equal(deploymentSwitch('issueTools', {}), true, 'a refused override sets nothing')
   const files = execFileSync('git', ['grep', '-l', 'overrideDeploymentSwitch', '--', '.', ':!docs'], { encoding: 'utf8' }).trim().split('\n')
-  const productionFiles = files.filter(file => file !== 'lib/deployment-switches.ts' && !/(\.test|\.db)\.(ts|mts|mjs)$/.test(file) && !file.startsWith('tests/'))
+  const productionFiles = files.filter(file => file !== 'lib/deployment-switches.ts' && file !== 'scripts/knip-production-baseline.json' && !/(\.test|\.db)\.(ts|mts|mjs)$/.test(file) && !file.startsWith('tests/'))
   assert.deepEqual(productionFiles, [])
 })
 

@@ -9,6 +9,7 @@ import { pool } from '@/lib/db'
 import { workspaceDb } from '@/lib/workspace-db'
 import type { WorkspaceTransaction } from '@/lib/workspace-access'
 import { enqueueOrganizationAudit } from './audit'
+import { enqueueOrganizationSeatSync } from './member-outbox'
 import { GovernanceError } from './errors'
 import { assertOrganizationAccountWritable } from './organization-ownership'
 import { assertActiveHumanAdmission } from './entitlements'
@@ -307,6 +308,7 @@ export async function acceptOrganizationInvitation(input: unknown, user: { id: s
       targetId: invitation.id, metadata: { role: invitation.role, status: 'accepted', count: scopes.length },
     })
     const scopedWorkspaceIds = [...new Set(scopes.map(scope => scope.workspaceId))]
+    await enqueueOrganizationSeatSync(tx, candidate.organizationId, user.id, scopedWorkspaceIds)
     return { organizationId: candidate.organizationId, joined: true, role: invitation.role, scopedWorkspaceIds,
       ...(scopes.length ? { teamIds: scopes.map(scope => scope.teamId) } : {}) }
   }).then(async ({ scopedWorkspaceIds, ...accepted }) => {

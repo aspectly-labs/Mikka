@@ -1,5 +1,6 @@
 import type {ApiSession} from '../api-auth'
 import {createRequestScope,runRequestScope} from '../../apps/api/src/context'
+import {isRevokedEveScopeError} from './auth'
 
 /** Resolve default Coordinator exactly as the app does, using this request's
  * active Workspace. A supplied invalid selector never becomes a default. */
@@ -23,7 +24,7 @@ export async function resolveEveRequestBot(request:Request,session:ApiSession,ex
       await assertEveScope({ ownerId: session.user.id, botId, workspaceId: workspace, surface: 'web' })
       return {botId,workspaceId:workspace}
     } catch (error) {
-      if (error instanceof WorkspaceError || (error instanceof Error && error.message === 'botNotFound')) return null
+      if (error instanceof WorkspaceError || isRevokedEveScopeError(error)) return null
       throw error
     }
   })

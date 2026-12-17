@@ -15,7 +15,7 @@
 
 ## 已保存的登录
 
-数据来自 `credentials`（未撤销的行），使用记录来自 `credential_access_events`（由 `lib/credentials/broker.ts` 写入）。
+数据来自 `credentials`（未撤销的行），使用记录来自 `credential_access_events`（由 `@mikka/credential-security/fill` 写入）。
 
 ### `listSavedLogins(): ActionResult<{ logins: SavedLogin[] }>`
 

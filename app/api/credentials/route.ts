@@ -1,5 +1,5 @@
 import { freshSessionRoute } from '@/lib/fresh-session'
-import { privateHeaders } from '@/lib/credentials/http'
+import { privateHeaders } from '@mikka/protocol/credential-http'
 import { savedCredentialsRoute } from '@/lib/credentials/route'
 import { defineRoute } from '@/lib/primitives/define-route'
 

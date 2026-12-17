@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { before } from 'node:test'
-import { basePath } from './base-path-config.mjs'
+import { basePath } from '@mikka/protocol/app-paths'
 
 // Runs with the app's real basePath, as the browser bundle does. Every fetch
 // below is a mock standing in for #310's route: these tests cover the client's
