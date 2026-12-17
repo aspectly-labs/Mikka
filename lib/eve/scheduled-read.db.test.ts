@@ -24,7 +24,7 @@ test('eve scheduled turns retain the persisted read-only authority and original 
     // A chat runs only on a model the person chose (no 「Mikka 默认」, decision 2026-11-15-1900).
     await pool.query(`INSERT INTO bot_model_choices("ownerId","workspaceId","botKey","creditsModel") VALUES($1,$2,$3,'deepseek/deepseek-v4.1-flash')`, [ownerId, workspaceId, botId])
     await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,request_id,definition,request_definition,status)
-      VALUES($1,$2,$3,$4,$1::text,$5,$5,'active')`, [scheduleId,ownerId,workspaceId,botId,definition])
+      VALUES($1,$2,$3,$4,($1::uuid)::text,$5,$5,'active')`, [scheduleId,ownerId,workspaceId,botId,definition])
     const {rows:[occurrence]} = await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,
       execution_decision,operation_id,attempts,next_retry_at,lease_token,lease_until)
       VALUES($1,$2,1,now(),$3,'running','execute',$4,1,now(),$5,now()+interval '5 minutes') RETURNING *`,
