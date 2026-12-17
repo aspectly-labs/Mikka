@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import pg from 'pg'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import type { CreateOnlyCommand } from '../lib/task-create-command'
@@ -148,21 +149,45 @@ test('workspace task label HTTP management and real task writers preserve tenant
     assert.deepEqual(await refs(privateTask), [review.id, bug.id])
   })
 
-  await t.test('duplicating a subtree canonicalizes resolvable legacy names and drops obsolete snapshots', async () => {
+  await t.test('duplicating a subtree resolves registered labels in bulk and leaves obsolete snapshots on the source', async () => {
     const { createLinkedIssue } = await import('../app/actions/issue-operations')
-    const parent = await createTask(owner, [])
-    const child = await createTask(owner, [])
-    const childRow = await taskRow(child)
-    const childMikka = { ...childRow.content.attrs.mikka, parentId: parent }
-    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [child, { ...childRow.content, attrs: { mikka: childMikka, orvilo: { labels: [{ name: 'Obsolete child label', color: 'gray' }] } } }])
+    const parent = await createTask(owner, [review.id])
+    const sourceChildren = [
+      { title: 'Named legacy child', names: ['Obsolete', 'BUG', 'Foreign'], expected: [bug.id] },
+      { title: 'Unregistered legacy child', names: ['Obsolete child label'], expected: [] },
+      { title: 'Another legacy child', names: ['Review', 'BUG'], expected: [review.id, bug.id] },
+    ]
+    for (const { title, names } of sourceChildren) {
+      const child = await createTask(owner, [], { title })
+      const childRow = await taskRow(child)
+      const childMikka = { number: childRow.content.attrs.mikka.number, parentId: parent }
+      const labels = names.map(name => ({ name, color: 'gray' }))
+      await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [child, { ...childRow.content, attrs: { mikka: childMikka, orvilo: { labels } } }])
+    }
     const parentRow = await taskRow(parent)
-    const copy = await as(owner, () => createLinkedIssue({ id: parent, revision: parentRow.revision, kind: 'duplicate', includeSubissues: true }))
+    const query = pg.Client.prototype.query
+    const lookups: string[] = []
+    const counted = t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+      const input = args[0] as string | { text?: string }
+      const text = typeof input === 'string' ? input : input.text ?? ''
+      if (/\b(?:from|join)\s+"?workspace_issue_labels\b/i.test(text) && /\bfor share\b/i.test(text)) lookups.push(text)
+      return Reflect.apply(query, this, args)
+    })
+    const copy = await as(owner, () => createLinkedIssue({ id: parent, revision: parentRow.revision, kind: 'duplicate', includeSubissues: true })).finally(() => counted.mock.restore())
     assert.ok('issue' in copy && copy.issue, JSON.stringify(copy))
-    const copiedChildren = await pool.query(`SELECT id,content#>'{attrs,mikka}' AS metadata FROM issues WHERE content#>>'{attrs,mikka,parentId}'=$1`, [copy.issue.id])
-    assert.equal(copiedChildren.rowCount, 1)
-    assert.deepEqual(copiedChildren.rows[0].metadata.labels, [])
-    assert.deepEqual(copiedChildren.rows[0].metadata.labelIds, [])
-    assert.deepEqual(await refs(copiedChildren.rows[0].id), [])
+    assert.equal(lookups.length, 2, 'one registry lookup for IDs and one for names, not extra lookups per child')
+    assert.deepEqual(await refs(copy.issue.id), [review.id])
+    const copiedChildren = await pool.query(`SELECT id,title,content#>'{attrs,mikka}' AS metadata FROM issues WHERE content#>>'{attrs,mikka,parentId}'=$1`, [copy.issue.id])
+    assert.equal(copiedChildren.rowCount, sourceChildren.length)
+    for (const { title, expected } of sourceChildren) {
+      const copyOfChild = copiedChildren.rows.find(row => row.title === title)
+      assert.ok(copyOfChild)
+      assert.deepEqual(copyOfChild.metadata.labelIds, expected)
+      assert.deepEqual(await refs(copyOfChild.id), expected)
+      assert.deepEqual(copyOfChild.metadata.labels, expected.map(id => id === bug.id
+        ? { name: 'Bug', color: 'red' }
+        : { name: 'Review', color: 'blue' }))
+    }
   })
 
   await t.test('rename, merge and deletion atomically update task references, display snapshots and new history without rewriting old versions', async () => {

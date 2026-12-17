@@ -135,7 +135,11 @@ stub('../lib/device-repositories.ts', {
   readRepositoryDaemonSettings: unused, readRepositorySettings: unused, saveRepositoryVerifyCommand: unused,
 })
 stub('../lib/subscription-runtime.ts', { authorizeSubscriptionWorkspace: async () => { if (!workspaceAllowed) throw new Error('Workspace access revoked') }, subscriptionRuntime: {} })
-stub('../lib/run-chain.ts', { RUN_CHAIN_MAX_DEPTH, selectedChainSql: unused, readRunChain: async () => ({ rootRunId: priorRunId }) })
+stub('../lib/run-chain.ts', {
+  RUN_CHAIN_MAX_DEPTH, readRunChain: async () => ({ rootRunId: priorRunId }),
+  selectedChainSql: unused, runChainSql: unused, isRunChainRootSql: unused,
+  listIssueRunChains: unused, listBotRunRoots: unused, readRunChainCheckpoint: unused, resolveStopTargets: unused,
+})
 stub('../lib/run-control.ts', { sendOwnedRunMessage: async () => { calls.push('message') } })
 stub('../lib/model-dispatch.ts', {
   modelNotAllowed: async () => null,
