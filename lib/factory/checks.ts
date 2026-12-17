@@ -1,3 +1,4 @@
+import { lockFactoryCheckRun, readThreadCandidatePrompt } from '../tenant-data/factory-thread-runs'
 import { factoryReviewCriteriaComplete, factoryReviewVerdict } from './validation';
 import { codeReviewConfiguration } from '../code-review/settings-storage';
 import { factoryRunBotMatches } from './run-scope'
@@ -152,10 +153,7 @@ async function consumedFactoryAnswer(tx: Pick<PoolClient, 'query'>, task: Factor
  * Automatic repairs reuse the same source; an accepted task keeps its history. */
 export async function currentFactoryRequest(tx: Pick<PoolClient, 'query'>, task: FactoryCheckWork): Promise<string> {
   if (task.issueId === null) {
-    const { rows: [producer] } = await tx.query(`SELECT r.prompt,r."promptTaskStart",r."promptTaskLength"
-      FROM factory_candidates c JOIN agent_runs r ON r.id=c."runId" AND r."userId"=$3 AND r."workspaceId"=$4
-        AND r.thread_id=$5 AND r."botId" IS NOT DISTINCT FROM $6::uuid AND r."issueId" IS NULL
-      WHERE c.id=$1 AND c."taskId"=$2`, [task.candidateId, task.id, task.userId, task.workspaceId, task.threadId, task.botId])
+    const { rows: [producer] } = await readThreadCandidatePrompt(tx, task.candidateId, task.id, task.userId, task.workspaceId, task.threadId, task.botId)
     if (!producer) throw new FactoryError('factorySourceMismatch')
     const { threadPromptView } = await import('../thread-prompt')
     return 'Authenticated Factory work request:\n' + redactFactoryCheckText(threadPromptView(producer.prompt, producer.promptTaskStart, producer.promptTaskLength).task)
@@ -571,11 +569,7 @@ export async function validatedFactoryCheck(tx: PoolClient, task: FactoryCheckWo
   );
   const {
     rows: [run],
-  } = await tx.query(
-    `SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId" IS NOT DISTINCT FROM $3::uuid
-      AND ($3::uuid IS NOT NULL OR (thread_id=$4 AND "workspaceId"=$5)) FOR UPDATE`,
-    [runId, task.userId, task.issueId, task.issueId === null ? task.threadId : null, task.workspaceId ?? null],
-  );
+  } = await lockFactoryCheckRun(tx, runId, task.userId, task.issueId, task.issueId === null ? task.threadId : null, task.workspaceId ?? null);
   const report = run?.report;
   const reportOnly = assignment.factoryCheck.reportOnly;
   const command = assignment.verifyCommand ?? report?.verify?.command;

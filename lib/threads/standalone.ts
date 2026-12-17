@@ -7,6 +7,7 @@ import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { ActionFailureError } from '@/lib/action-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { messageReferences } from '@/lib/composer-references'
+import { ownedBotDefaultEnvironment } from '@/lib/bot-create'
 import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
 import { pool } from '@/lib/db'
 import { agentRuns, devices, runMessages, threads } from '@/lib/db/schema'
@@ -17,7 +18,7 @@ import { unavailableReferences } from '@/lib/message-references'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { withProjectResourceLease } from '@/lib/project-resources/store'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
-import { StandaloneMachineBusy, startThreadInput, type StandaloneAdmission, type StartThreadInput } from './standalone-input'
+import { StandaloneCloudEnvironmentRequired, StandaloneMachineBusy, startThreadInput, type StandaloneAdmission, type StartThreadInput } from './standalone-input'
 import { createThread } from './store'
 import { admitFactoryThreadWork, type ThreadFactoryRoute } from '@/lib/factory/thread-work'
 
@@ -31,7 +32,7 @@ export async function enqueueThreadRun(client: PoolClient, input: StandaloneAdmi
     const queue = input.machine.kind === 'cloud'
       ? (await import('./queue-cloud')).queueStandaloneCloud
       : (await import('./queue-device')).queueStandaloneDevice
-    const { runId } = await queue(client, input)
+    const { runId } = await queue(client, goal.outcome === 'answer' ? { ...input, readOnly: true } : input)
     const [saved] = await drizzle(client).update(agentRuns).set({
       dispatchKey, dispatchFingerprint: fingerprint, continuesRunId: input.sourceRun?.id ?? null,
     }).where(and(
@@ -66,7 +67,7 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
   const key = 'standalone:' + requestId.toLowerCase()
   const params = { userId, workspaceId, message, machine, environmentId: environmentId?.toLowerCase() ?? null, model, repositoryKey }
   const fingerprint = createHash('sha256').update(JSON.stringify({ ...params, ...(outcome ? { outcome } : {}) })).digest('hex')
-  const result = await withProjectResourceLease(reader, workspaceId, () => writeTransaction(pool, async client => {
+  const start = () => withProjectResourceLease(reader, workspaceId, () => writeTransaction(pool, async client => {
     const tx = drizzle(client)
     // Serialize before creating the Thread. The existing owner/dispatch key
     // unique index also fences retries from another workspace.
@@ -88,6 +89,14 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
       { sourceEventId: requestId, origin: 'manual', outcome: outcome ?? 'detect' })
     return { threadId: thread.id, runId, duplicate: false as const }
   }))
+  const result = await start().catch(async (error: unknown) => {
+    if (!(error instanceof StandaloneCloudEnvironmentRequired)) throw error
+    // The failed Factory admission has rolled back. Only canonical workspace
+    // onboarding takes the exclusive resource lock; successful runs, replays
+    // and bound Schedule Bots do not pass through this setup path.
+    await ownedBotDefaultEnvironment(userId, workspaceId)
+    return start()
+  })
   if (!result.duplicate) await wakeThreadRun(userId, workspaceId, result.runId, machine.kind === 'device' ? machine.deviceId : null)
   return { threadId: result.threadId, duplicate: result.duplicate }
 }

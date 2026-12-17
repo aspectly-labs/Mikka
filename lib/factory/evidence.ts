@@ -1,3 +1,4 @@
+import { readFactoryVisualProducer } from '../tenant-data/factory-thread-runs'
 import { factoryFlowVersion } from './contract'
 import { repositoryExecutionMatches } from './execution-receipt'
 import { createHash } from "node:crypto";
@@ -27,17 +28,8 @@ export async function hasFactoryVisualEvidence(tx: PoolClient, task: VisualEvide
    * before its immutable owner receipt is written in the same transaction. */
   completedProducer?: { runId: string; sessionId: string }): Promise<boolean> {
   if (!task.candidateId) return false;
-  const { rows: [producer] } = await tx.query(`SELECT c.*,r.report,r."sessionId",p."pullRequest"->>'headSha' AS "verifiedPullHead",
-      EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=c."taskId" AND a."runId"=r.id
-        AND a.stage='execute' AND a."sessionId"=r."sessionId") AS "sessionMatches"
-    FROM factory_candidates c JOIN agent_runs r ON r.id=c."runId" AND r."userId"=$3 AND r."issueId" IS NOT DISTINCT FROM $4::uuid
-    LEFT JOIN run_publications p ON p."runId"=r.id AND $4::uuid IS NULL AND p.thread_id=r.thread_id AND p."userId"=r."userId" AND p.status='published'
-    WHERE ($4::uuid IS NOT NULL OR (r.thread_id=$5 AND r."workspaceId"=$6)) AND c.id=$1 AND c."taskId"=$2 AND r.status='succeeded' AND r."stopReason"='submitted'
-      AND r."stopRequestedAt" IS NULL AND r."sessionId" IS NOT NULL AND r."sessionId"<>''
-      AND r."startedAt" IS NOT NULL AND r."finishedAt" IS NOT NULL
-      AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=c."taskId" AND a."runId"=r.id AND a.stage='execute') FOR SHARE OF c,r`,
-  [task.candidateId, task.id, task.userId, task.issueId, task.issueId === null ? task.threadId : null,
-    task.issueId === null ? task.workspaceId : null]);
+  const { rows: [producer] } = await readFactoryVisualProducer(tx, task.candidateId, task.id, task.userId, task.issueId, task.issueId === null ? task.threadId : null,
+    task.issueId === null ? task.workspaceId : null);
   if (!producer || (task.issueId === null ? !producer.sha || producer.verifiedPullHead !== producer.sha : producer.kind === 'report'
     ? !/^[a-f0-9]{40}$/.test(producer.sha ?? '') || producer.report?.sourceCommit !== producer.sha
     : producer.kind === 'deliverable'

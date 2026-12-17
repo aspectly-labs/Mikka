@@ -1,3 +1,4 @@
+import { readFactoryClaimBinding } from '../tenant-data/factory-thread-runs'
 import { factoryRunBotMatches } from './run-scope'
 import { factoryExecutionKind } from './execution-kind'
 import type { PoolClient } from 'pg';
@@ -6,15 +7,10 @@ import type { createFactoryStore, FactoryTask } from './store';
 import type { createFactoryQuestions } from './questions/store';
 
 /** Run lineage lookup is read-only; task lock precedes issue/access and run locks. */
-export async function factoryClaimTask(tx: PoolClient, runId: string) {
-  const {rows}=await tx.query(`WITH RECURSIVE lineage AS (
-    SELECT id,"retryOf",0 AS depth,ARRAY[id] AS seen FROM agent_runs WHERE id=$1
-    UNION ALL SELECT r.id,r."retryOf",l.depth+1,l.seen||r.id FROM agent_runs r
-      JOIN lineage l ON r.id=l."retryOf" WHERE l.depth<32 AND NOT r.id=ANY(l.seen)
-    ) SELECT DISTINCT t.id,t."userId",t."botId",t.thread_id AS "threadId" FROM lineage l
-      JOIN factory_attempts a ON a."runId"=l.id JOIN factory_tasks t ON t.id=a."taskId"`,[runId]);
-  if(rows.length>1) throw new FactoryError('factoryRunMismatch');
-  return rows[0] as {id:string;userId:string;botId:string|null;threadId:string|null}|undefined;
+export async function factoryClaimTask(tx: PoolClient, userId: string, runId: string) {
+  const { rows } = await readFactoryClaimBinding(tx,userId,runId)
+  if (rows.length > 1) throw new FactoryError('factoryRunMismatch')
+  return rows[0]
 }
 export function createFactoryClaim(store: ReturnType<typeof createFactoryStore>, questions: Pick<ReturnType<typeof createFactoryQuestions>,'claimContinuation'>,
   validateCheck?: (tx: PoolClient, task: FactoryTask, runId: string)=>Promise<Record<string,unknown>>) {
@@ -22,7 +18,7 @@ export function createFactoryClaim(store: ReturnType<typeof createFactoryStore>,
     tx: PoolClient, userId: string, deviceId: string, runId: string, leaseExpiresAt: string,
     routedTaskId?: string,
   ): Promise<Record<string, unknown>> => {
-    const taskId = routedTaskId ?? (await factoryClaimTask(tx, runId))?.id;
+    const taskId = routedTaskId ?? (await factoryClaimTask(tx, userId, runId))?.id;
     if (!taskId) return {};
     const task = await store.lockTask(tx, userId, taskId);
     const {rows:[attempt]}=await tx.query('SELECT * FROM factory_attempts WHERE id=$1 AND "taskId"=$2',[task.attemptId,task.id]);

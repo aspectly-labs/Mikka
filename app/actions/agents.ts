@@ -1659,11 +1659,8 @@ export async function listThreadPulls(issueId: string | null, runId: string) {
       const workspaceId = reader[tokenWorkspace]
       // A task-free receipt belongs to its persistent Thread even when two runs
       // have no ancestry edge. Reading siblings must never drain their merge intents.
-      const { rows: [thread] } = await pool.query<{ id: string }>(`SELECT t.id FROM threads t
-        WHERE t.owner_id=$2 AND t.workspace_id=$3 AND t.issue_id IS NULL AND t.kind='work'
-          AND t.id=coalesce((SELECT r.thread_id FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2
-            AND r."workspaceId"=$3 AND r."issueId" IS NULL AND r."deletedAt" IS NULL), $1::uuid)`,
-        [runId, reader.id, workspaceId])
+      const { readOwnedPullThread } = await import('@/lib/tenant-data/factory-thread-runs')
+      const { rows: [thread] } = await readOwnedPullThread(pool,reader.id,workspaceId,runId)
       if (thread) return pulls.listThreadPulls(pool, reader.id, { threadId: thread.id, workspaceId })
     }
     const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)

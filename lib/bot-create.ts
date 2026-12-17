@@ -25,6 +25,12 @@ export interface CreateBotInput extends BotSettingsInput {
   subscribers?: string[]
 }
 
+/** Resolve the same workspace binding before or during ordinary Bot onboarding. */
+export async function ownedBotDefaultEnvironment(ownerId: string, workspaceId: string, repository?: string | null) {
+  return defaultBotEnvironment(ownerId, workspaceId, repository === undefined
+    ? (await workspaceBotDefaults(workspaceId)).defaultRepository : repository)
+}
+
 /**
  * 新建 Bot, for the web's action and the iOS app's route: a name, a colour and
  * a shape, and Captain's settings (decision 2026-11-19-2105): the Environment
@@ -52,7 +58,7 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
   const defaults = model === undefined || (!settings.environmentId && repository === undefined) ? await workspaceBotDefaults(owner.workspaceId) : null
   // Every new Bot has an Environment: the one picked, else the default (made now in a workspace with none).
   const environmentId = settings.environmentId
-    ?? await defaultBotEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
+    ?? await ownedBotDefaultEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
   const bot = { id: crypto.randomUUID(), ...look }
   // The Bot, its access and its followers commit together or not at all.
   await withTaskWorkspace(owner.ownerId, owner.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
