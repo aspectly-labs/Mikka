@@ -101,18 +101,19 @@ export async function main(env = process.env, fetchActions = fetch) {
     const root = 'https://api.github.com/repos/aspectly-labs/Mikka'
     const headers = { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json' }
     const signal = AbortSignal.timeout(10000)
-    const request = async (route) => {
-      const response = await fetchActions(root + route, { headers, signal, redirect: 'error' })
+    const restOptions = { headers, signal, redirect: 'error' }
+    const json = async (pending) => {
+      const response = await pending
       if (!response.ok) throw new Error('Actions data unavailable')
       return await response.json()
     }
     const runId = Number(env.GITHUB_RUN_ID)
     if (!Number.isSafeInteger(runId) || runId <= 0) return
-    const current = await request(`/actions/runs/${encodeURIComponent(runId)}`)
+    const current = await json(fetchActions(`${root}/actions/runs/${encodeURIComponent(runId)}`, restOptions))
     if (!Number.isSafeInteger(current.workflow_id) || current.workflow_id <= 0 || current.path !== workflow || current.repository?.full_name !== target.repo || current.head_sha !== event.after) return
-    const { workflow_runs: runs } = await request(`/actions/workflows/${encodeURIComponent(current.workflow_id)}/runs?event=pull_request&status=success&actor=mergify%5Bbot%5D&per_page=20`)
+    const { workflow_runs: runs } = await json(fetchActions(`${root}/actions/workflows/${encodeURIComponent(current.workflow_id)}/runs?event=pull_request&status=success&actor=mergify%5Bbot%5D&per_page=20`, restOptions))
     for (const run of runs.filter(run => matchingRun(run, target.repo, current.workflow_id))) {
-      const { artifacts } = await request(`/actions/runs/${encodeURIComponent(run.id)}/artifacts?name=postmerge-ci-proof-${encodeURIComponent(run.run_attempt)}`)
+      const { artifacts } = await json(fetchActions(`${root}/actions/runs/${encodeURIComponent(run.id)}/artifacts?name=postmerge-ci-proof-${encodeURIComponent(run.run_attempt)}`, restOptions))
       const found = artifacts.filter(a => !a.expired && a.name === `postmerge-ci-proof-${run.run_attempt}`
         && Number.isSafeInteger(a.id) && a.size_in_bytes > 0 && a.size_in_bytes < 32768
         && a.workflow_run?.id === run.id && a.workflow_run.head_sha === run.head_sha)
@@ -132,9 +133,9 @@ export async function main(env = process.env, fetchActions = fetch) {
       } catch { continue } finally { rmSync(dir, { recursive: true, force: true }) }
       if (proof.base !== target.base || proof.tree !== target.tree) continue
       // An artifact is not independent authority for the Git tree or its base.
-      const commit = await request(`/git/commits/${encodeURIComponent(run.head_sha)}`)
+      const commit = await json(fetchActions(`${root}/git/commits/${encodeURIComponent(run.head_sha)}`, restOptions))
       if (!matchingCommit(commit, target, run)) continue
-      const { jobs } = await request(`/actions/runs/${encodeURIComponent(run.id)}/attempts/${encodeURIComponent(run.run_attempt)}/jobs?per_page=100`)
+      const { jobs } = await json(fetchActions(`${root}/actions/runs/${encodeURIComponent(run.id)}/attempts/${encodeURIComponent(run.run_attempt)}/jobs?per_page=100`, restOptions))
       if (!qualifies(proof, target, run, jobs)) continue
       const url = `${env.GITHUB_SERVER_URL}/${target.repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`
       appendFileSync(env.GITHUB_OUTPUT, `reused_run=${run.id}\n`)
