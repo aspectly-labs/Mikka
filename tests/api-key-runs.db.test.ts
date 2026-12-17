@@ -1022,9 +1022,11 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(next.agentDefinition?.projectExecution, claimed.agentDefinition?.projectExecution)
     machines.beforeNextConnect(async () => { throw new Error('synthetic original machine connection failure') })
     await assert.rejects(machines.start(actor, next.id), /Retained task machine unavailable/)
-    const backoff = await pool.query(`SELECT "lifecycleAt">now()+interval '3 seconds' AS deferred,lifecycle->>'startFailures' AS failures
+    const backoff = await pool.query(`SELECT "lifecycleAt">now()+interval '3 seconds' AS deferred,lifecycle->>'startFailures' AS failures,
+        lifecycle->>'observedStatus' AS observed,lifecycle->>'observedStop' AS stop,lifecycle->>'observedClosed' AS closed,
+        jsonb_typeof(lifecycle->'observedStop') AS "stopType",jsonb_typeof(lifecycle->'observedClosed') AS "closedType"
       FROM thread_machines WHERE "runId"=$1`, [next.id])
-    assert.deepEqual(backoff.rows, [{ deferred: true, failures: '1' }])
+    assert.deepEqual(backoff.rows, [{ deferred: true, failures: '1', observed: 'queued', stop: 'false', closed: 'false', stopType: 'boolean', closedType: 'boolean' }])
     const resumed = await machines.start(actor, next.id)
     assert.equal((await pool.query(`SELECT lifecycle->>'startFailures' AS failures FROM thread_machines WHERE "runId"=$1`, [next.id])).rows[0].failures, null)
     assert.equal(resumed.deviceId, worker.deviceId)
@@ -1086,6 +1088,31 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         await pool.query('UPDATE e2b_compute_leases SET "creationAttempts"=1 WHERE "operationId"=$1', [operationId])
         assert.equal(await e2bCreateOperationUnstarted(userId, workspaceId, operationId), false)
       } finally {
+        if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
+      }
+    })
+
+    await t.test('a late create cannot overwrite a rotated operation and is retired', async () => {
+      const savedEdition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      try {
+        const initial = await enqueue({ model: 'key-model-a' })
+        const priorKills = machines.kills.length
+        let originalOperationId = ''
+        const replacementOperationId = randomUUID()
+        machines.beforeNextCreate(async () => {
+          const { rows: [current] } = await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+          originalOperationId = current.operationId
+          await pool.query('UPDATE thread_machines SET "operationId"=$2 WHERE "runId"=$1', [initial.id, replacementOperationId])
+        })
+        await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+        assert.ok(originalOperationId)
+        const { rows: [machineRow] } = await pool.query('SELECT "operationId","sandboxId" FROM thread_machines WHERE "runId"=$1', [initial.id])
+        assert.deepEqual(machineRow, { operationId: replacementOperationId, sandboxId: null })
+        assert.deepEqual(machines.kills.slice(priorKills), [`sandbox-${originalOperationId}`])
+        assert.equal((await pool.query('SELECT 1 FROM sandbox_kill_retries WHERE "sandboxId"=$1', [`sandbox-${originalOperationId}`])).rowCount, 0)
+      } finally {
+        await pool.query('DELETE FROM sandbox_kill_retries WHERE "ownerId"=$1', [userId])
         if (savedEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = savedEdition
       }
     })
