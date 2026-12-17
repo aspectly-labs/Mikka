@@ -10,11 +10,10 @@ test('eve scheduled turns retain the persisted read-only authority and original 
   const { pool } = await import('../db')
   const { loadScheduledRead, completeScheduledRead, failScheduledRead } = await import('./scheduled-read')
   const ownerId = `eve-schedule-${randomUUID()}`, botId = randomUUID(), workspaceId = randomUUID()
-  let eventId: string
-  const scheduleId = randomUUID(), occurrenceId = randomUUID(), leaseToken = randomUUID()
+  let scheduleId: string | undefined
   const scope = { ownerId, botId, workspaceId }
   const task = { kind: 'agent_read', prompt: 'List the current tasks.', allowedActions: ['list_issues'] }
-  const definition = { title: 'Read tasks', timezone: 'UTC', timing: { kind: 'once', at: new Date().toISOString() }, task, misfire: 'catch_up_once', maxLatenessMinutes: 5 }
+  const definition = { title: 'Read tasks', timezone: 'UTC', timing: { kind: 'manual' }, task, misfire: 'catch_up_once', maxLatenessMinutes: 5 }
   try {
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Eve schedule test',$2,true,now(),now())`, [ownerId, `${ownerId}@example.invalid`])
     await pool.query(`INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$2,'Eve schedule test')`, [workspaceId, ownerId])
@@ -23,18 +22,21 @@ test('eve scheduled turns retain the persisted read-only authority and original 
     await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name,"environmentId") VALUES($1,$2,$3,'Eve schedule test',$4)`, [botId,ownerId,workspaceId,env])
     // A chat runs only on a model the person chose (no 「Mikka 默认」, decision 2026-11-15-1900).
     await pool.query(`INSERT INTO bot_model_choices("ownerId","workspaceId","botKey","creditsModel") VALUES($1,$2,$3,'deepseek/deepseek-v4.1-flash')`, [ownerId, workspaceId, botId])
-    await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,request_id,definition,request_definition,status)
-      VALUES($1,$2,$3,$4,($1::uuid)::text,$5,$5,'active')`, [scheduleId,ownerId,workspaceId,botId,definition])
-    const {rows:[occurrence]} = await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,
-      execution_decision,operation_id,attempts,next_retry_at,lease_token,lease_until)
-      VALUES($1,$2,1,now(),$3,'running','execute',$4,1,now(),$5,now()+interval '5 minutes') RETURNING *`,
-      [occurrenceId,scheduleId,definition,randomUUID(),leaseToken])
     const { ScheduleStore } = await import('../schedules/store')
     const { withTaskWorkspace } = await import('../task-workspace')
     const store = new ScheduleStore(pool,(owner,workspace,work) => withTaskWorkspace(owner,workspace!,
       () => work({role:'owner'})),async()=>null,async()=>undefined,()=>true)
+    const actor = { ...scope,direct:true as const }
+    const created = await store.command(actor,{action:'create',requestId:randomUUID(),definition}) as {schedule:{id:string}}
+    scheduleId = created.schedule.id
+    const requestId=randomUUID()
+    const queued = await store.command(actor,{action:'run_now',scheduleId,requestId}) as {occurrence:{id:string}}
+    const occurrence = await store.claim()
+    assert.ok(occurrence?.lease_token)
+    assert.equal(occurrence.id,queued.occurrence.id)
+    const {id:occurrenceId,lease_token:leaseToken}=occurrence
     assert.equal(await store.execute(occurrence),ownerId)
-    eventId = (await pool.query('SELECT event_id FROM schedule_occurrences WHERE id=$1',[occurrenceId])).rows[0]?.event_id
+    const eventId = (await pool.query('SELECT event_id FROM schedule_occurrences WHERE id=$1',[occurrenceId])).rows[0]?.event_id
     assert.ok(eventId)
     // A payload is not authority. The factory owner and tools came from the locked occurrence.
     await pool.query(`UPDATE coordinator_events SET payload=payload || $2::jsonb WHERE id=$1`,
@@ -120,7 +122,7 @@ test('eve scheduled turns retain the persisted read-only authority and original 
       assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
     })
   } finally {
-    await pool.query('DELETE FROM user_schedules WHERE id=$1', [scheduleId])
+    if (scheduleId) await pool.query('DELETE FROM user_schedules WHERE id=$1', [scheduleId])
     await pool.query('DELETE FROM bots WHERE id=$1 AND "ownerId"=$2', [botId, ownerId])
     await pool.query('DELETE FROM mikka_workspaces WHERE id=$1 AND "userId"=$2', [workspaceId, ownerId])
     await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
