@@ -29,7 +29,7 @@ Mikka centers on **three core product objects** plus **four auxiliary features**
   - Reparent a work `Thread` between two Bots of the **same `Environment`**: **Allowed** (preserves Thread ID, message/execution history, Environment, machine, model, and PR; never leaks personal credentials or personal MCP servers).
   - Reparent a work `Thread` across **different `Environment`s**: **Forbidden**.
   - Add a standalone `Thread` to a Bot of the **same `Environment`**, or remove a `Thread` from a Bot (making it standalone): **Allowed**.
-  - `kind = 'bot_home'` primary chat threads are **never** reparentable.
+  - `kind = 'bot_home'` primary chat threads are **never** reparentable. A transferred Bot starts work in the current owner's own home; the former owner's private home and history are not transferred.
 - **Coordinator (Default Workspace Bot):**
   - `Coordinator` is the workspace-level general assistant (`environment_id = null`).
   - It handles general Q&A in its own `bot_home` Thread without creating unnecessary Threads or Tasks, and coordinates across Environments by dispatching to Environment-bound Bots or creating standalone Environment-bound Threads (which can later be moved into any Bot of that same Environment).

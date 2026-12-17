@@ -10,11 +10,14 @@ import {
 } from './invariants'
 
 export type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'insert' | 'update'>
+export type ThreadHomeDb = ThreadDb & { transaction<T>(work: (tx: ThreadDb) => Promise<T>): Promise<T> }
 
 export type ThreadRecord = typeof threads.$inferSelect
 
-async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBindingTarget | null> {
-  const [row] = await db
+async function readBotBindingTarget(
+  db: ThreadDb, botId: string, home?: { ownerId: string; workspaceId: string },
+): Promise<BotBindingTarget | null> {
+  const query = db
     .select({
       id: bots.id,
       workspaceId: bots.workspaceId,
@@ -23,8 +26,10 @@ async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBin
     })
     .from(bots)
     .leftJoin(coordinatorBots, eq(coordinatorBots.botId, bots.id))
-    .where(eq(bots.id, botId))
+    .where(and(eq(bots.id, botId), home ? and(eq(bots.ownerId, home.ownerId),
+      eq(bots.workspaceId, home.workspaceId), isNull(bots.archivedAt)) : undefined))
     .limit(1)
+  const [row] = await (home ? query.for('share', { of: bots }) : query)
 
   if (!row) return null
   return {
@@ -112,38 +117,42 @@ async function insertThread(db: ThreadDb, input: Parameters<typeof createThread>
 }
 
 export async function ensureBotHomeThread(
-  db: ThreadDb,
-  input: { workspaceId: string; ownerId?: string | null; botId: string; title?: string | null },
+  db: ThreadHomeDb,
+  input: { workspaceId: string; ownerId: string; botId: string; title?: string | null },
 ): Promise<ThreadRecord> {
-  const targetBot = await readBotBindingTarget(db, input.botId)
-  if (!targetBot) {
-    throw Object.assign(new Error('thread_bot_not_found'), { code: 'thread_bot_not_found' })
-  }
-  const environmentId = targetBot.isCoordinator ? null : targetBot.environmentId
-  assertThreadCreation({
-    workspaceId: input.workspaceId,
-    kind: 'bot_home',
-    environmentId,
-    bot: targetBot,
-  })
-  const [row] = await db
-    .insert(threads)
-    .values({
-      id: randomUUID(),
+  return db.transaction(async tx => {
+    // Serialize against the ownership transfer, without reassigning any former
+    // owner's private home. Both the Bot and its current owner are the key.
+    const targetBot = await readBotBindingTarget(tx, input.botId, input)
+    if (!targetBot) {
+      throw Object.assign(new Error('thread_bot_not_found'), { code: 'thread_bot_not_found' })
+    }
+    const environmentId = targetBot.isCoordinator ? null : targetBot.environmentId
+    assertThreadCreation({
       workspaceId: input.workspaceId,
-      ownerId: input.ownerId ?? null,
       kind: 'bot_home',
-      botId: input.botId,
       environmentId,
-      title: input.title ?? null,
+      bot: targetBot,
     })
-    .onConflictDoUpdate({
-      target: threads.botId,
-      targetWhere: sql`${threads.kind} = 'bot_home'`,
-      set: { updatedAt: sql`${threads.updatedAt}` },
-    })
-    .returning()
-  return row!
+    const [row] = await tx
+      .insert(threads)
+      .values({
+        id: randomUUID(),
+        workspaceId: input.workspaceId,
+        ownerId: input.ownerId,
+        kind: 'bot_home',
+        botId: input.botId,
+        environmentId,
+        title: input.title ?? null,
+      })
+      .onConflictDoUpdate({
+        target: [threads.botId, threads.ownerId],
+        targetWhere: sql`${threads.kind} = 'bot_home'`,
+        set: { updatedAt: sql`${threads.updatedAt}` },
+      })
+      .returning()
+    return row!
+  })
 }
 
 export async function reparentWorkThread(

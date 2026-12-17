@@ -2,7 +2,7 @@ import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
-import type { ThreadDb } from '../threads/store'
+import type { ThreadHomeDb } from '../threads/store'
 import { captureDatabaseQuery } from '../db/commit-effects'
 import { deploymentSwitch } from '../deployment-switches'
 import { eveStreamId } from '../eve/stream-id'
@@ -22,7 +22,7 @@ type NativeScope = Pick<EveScope,'ownerId'|'workspaceId'|'botId'>
 
 /** Existing native work uses one Bot Thread and one Factory task receipt.
  * The native operation, not the Factory ledger, owns the provider and run. */
-async function acceptNativeEveWork(executor: ThreadDb, query: Pick<PoolClient,'query'>, scope: NativeScope,
+async function acceptNativeEveWork(executor: ThreadHomeDb, query: Pick<PoolClient,'query'>, scope: NativeScope,
   sourceEventId: string, outcome: 'answer' | 'detect') {
   if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle'))
     throw new FactoryError('factoryLifecycleUnavailable')

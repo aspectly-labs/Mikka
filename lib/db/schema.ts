@@ -524,7 +524,7 @@ export type ThreadKind = (typeof THREAD_KINDS)[number]
  * First-class Thread entity (ADR 2026-12-06-1325-product-architecture-subtraction.md).
  * Owns internal execution runs (`agent_runs.thread_id`). A standard Bot's threads share its
  * immutable `environment_id`; standalone work threads have `bot_id = null` and an immutable
- * `environment_id` (or `null` for non-repo work). `bot_home` is unique per Bot and non-reparentable.
+ * `environment_id` (or `null` for non-repo work). `bot_home` is unique per Bot and owner, and non-reparentable.
  */
 export const threads = pgTable('threads', {
   id: uuid('id').primaryKey(),
@@ -543,7 +543,7 @@ export const threads = pgTable('threads', {
 }, table => [
   check('threads_kind_check', sql`${table.kind} IN ('work', 'bot_home')`),
   check('threads_bot_home_requires_bot_check', sql`${table.kind} <> 'bot_home' OR ${table.botId} IS NOT NULL`),
-  uniqueIndex('threads_bot_home_unique_idx').on(table.botId).where(sql`${table.kind} = 'bot_home'`),
+  uniqueIndex('threads_bot_home_owner_unique_idx').on(table.botId, table.ownerId).where(sql`${table.kind} = 'bot_home'`),
   index('threads_workspace_updated_idx').on(table.workspaceId, table.archivedAt, table.updatedAt.desc(), table.id),
   index('threads_workspace_bot_idx').on(table.workspaceId, table.botId).where(sql`${table.botId} IS NOT NULL`),
   index('threads_workspace_issue_idx').on(table.workspaceId, table.issueId).where(sql`${table.issueId} IS NOT NULL`),

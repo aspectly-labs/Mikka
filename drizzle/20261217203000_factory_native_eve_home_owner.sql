@@ -1,5 +1,11 @@
 -- migrate: reviewed-data #4379 Recognize only the authorized native Eve Bot Home in the same Factory ledger.
 -- target: MIKKA_DATABASE_URL
+
+-- A Bot may change owner without reassigning private historical homes.
+CREATE UNIQUE INDEX threads_bot_home_owner_unique_idx
+  ON threads (bot_id, owner_id) WHERE kind = 'bot_home';
+DROP INDEX threads_bot_home_unique_idx;
+
 CREATE OR REPLACE FUNCTION require_factory_task_workspace() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE tenant uuid; bot_tenant uuid;
 BEGIN

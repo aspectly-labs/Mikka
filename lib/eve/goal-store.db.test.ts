@@ -15,6 +15,7 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
   const { pendingEveDeliveryEvents } = await import('../coordinator/store')
   const { acceptEveMessage, commitEveIngress, deliverEveEvent, markEventAccepted } = await import('./submission')
   const ownerId = 'eve-goal-' + randomUUID()
+  const heirId = 'eve-heir-' + randomUUID()
   const workspaceId = randomUUID()
   const scope = { ownerId, workspaceId, botId: randomUUID(), surface: 'web' as const }
   const secondScope = { ...scope, botId: randomUUID() }
@@ -235,7 +236,55 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       assert.match((await factory(secondScope.botId))[0]?.reason,/Confirm the expected deliverable/)
       assert.equal((await readEveBotGoal(db,secondScope,secondSessionId))?.status,'paused')
     })
+    await t.test('a transferred Bot admits its new owner separately and keeps the former owner’s work private', async () => {
+      const priorGoal = await readEveBotGoal(db,secondScope,secondSessionId)
+      assert.ok(priorGoal)
+      const [priorWork] = await factory(secondScope.botId)
+      assert.ok(priorWork)
+      await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt")
+        VALUES($1,'Goal recipient',$2,true,now(),now())`,[heirId,heirId+'@example.invalid'])
+      await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)
+        VALUES($1,$2,'Goal recipient',$3,'admin')`,[workspaceId,heirId,heirId+'@example.invalid'])
+      const { removeMember } = await import('../workspace-admin/members')
+      assert.deepEqual((await removeMember(heirId,workspaceId,ownerId,heirId)).transferred,{bots:2})
+
+      const recipient = { ...secondScope,ownerId:heirId }
+      const recipientSession = 'session_' + randomUUID()
+      await registerSession(recipient,recipientSession)
+      assert.equal(await readEveBotGoal(db,recipient,secondSessionId),null)
+      const { ensureDirectThreadHome } = await import('../threads/runtime-wiring')
+      await assert.rejects(ensureDirectThreadHome(db,secondScope),{code:'interop_not_found'})
+      const requestId = randomUUID()
+      const start = () => acceptEveMessage(recipient,'/goal Inspect my work',{outcome:'answer'},
+        submission(requestId),undefined,recipientSession,async()=>true)
+      const accepted = await start()
+      assert.equal((await start()).eventId,accepted.eventId)
+      const authority = accepted.goalStart
+      assert.ok(authority)
+      const turnId = 'turn_after_transfer', resultCallId = 'transferred-goal-complete'
+      assert.equal((await admitEveGoalTurn(recipient,{sessionId:recipientSession,turnId,deliveryId:'heir-delivery',authority}))?.status,'active')
+      assert.equal(await recordEveGoalResult(recipient,{sessionId:recipientSession,turnId,goalId:authority.goalId,
+        generation:authority.generation,callId:resultCallId,result:'complete'}),true)
+      const { finishEveTurn } = await import('./settlement')
+      const { eveStreamId } = await import('./stream-id')
+      await finishEveTurn(recipient,{sessionId:recipientSession,turnId,outcome:'completed',messages:[{
+        role:'assistant',mikkaStreamId:eveStreamId(recipientSession,turnId),content:[{type:'text',text:'The new owner’s work is complete.'}],
+      }]})
+      assert.equal(await settleEveGoalTurn(recipient,{sessionId:recipientSession,turnId,outcome:'completed',resultCallId}),null)
+
+      const { rows: homes } = await pool.query(`SELECT id,owner_id FROM threads WHERE bot_id=$1 AND kind='bot_home'`,[secondScope.botId])
+      assert.equal(homes.length,2)
+      assert.equal(homes.find(row=>row.owner_id===ownerId)?.id,priorWork.thread_id)
+      const newHome = homes.find(row=>row.owner_id===heirId)!
+      assert.notEqual(newHome.id,priorWork.thread_id)
+      const both = await factory(secondScope.botId)
+      assert.equal(both.length,2)
+      assert.deepEqual(both.find(work=>work.id===priorWork.id),priorWork)
+      assert.equal(both.find(work=>work.thread_id===newHome.id)?.issueId,null)
+      assert.equal(both.find(work=>work.thread_id===newHome.id)?.status,'passed')
+      assert.equal((await readEveBotGoal(db,recipient,recipientSession))?.status,'complete')
+    })
   } finally {
-    await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
+    await pool.query('DELETE FROM "user" WHERE id=ANY($1)', [[ownerId,heirId]])
   }
 })
