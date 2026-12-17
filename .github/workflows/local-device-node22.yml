@@ -59,13 +59,5 @@ jobs:
         run: |
           node --version
           pnpm build:app
-      - name: Start compiled app and packaged Eve and check their real HTTP routes
-        run: node scripts/runtime-compatibility-smoke.mjs
-      - name: Startup contracts and Eve unit tests
-        run: |
-          node --test scripts/start-app.test.mjs scripts/node22-test-compat.test.mjs scripts/node-runtime-compat.test.mjs
-          pnpm test:eve
-      - name: Daemon and installer on the selected Node runtime
-        run: |
-          pnpm --filter @mikka/daemon test
-          node --import tsx --test apps/desktop/src/main/ssh-install.test.ts apps/desktop/src/main/local-install.test.ts
+      - name: Verify compiled App, Eve, Daemon and installers on the selected Node runtime
+        run: bash scripts/ci/run-node-compatibility.sh

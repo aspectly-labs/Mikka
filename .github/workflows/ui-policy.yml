@@ -391,11 +391,10 @@ jobs:
     uses: ./.github/workflows/ci-merge-candidate.yml
 
   runtime-compatibility-checks:
-    # Native merge groups retain the standalone trigger. Mergify batch PRs run
-    # the same app/Eve build, HTTP smoke and daemon workload through this gate.
-    # Skip only when the trusted selector certifies a documentation-only diff.
+    # Native merge groups retain the standalone trigger. An overlapping
+    # Mergify candidate runs these same checks in Desktop against one build.
     needs: changes
-    if: needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.desktop != 'true'
     uses: ./.github/workflows/local-device-node22.yml
 
   desktop-checks:
@@ -410,6 +409,7 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       selected: true
+      node_compatibility: ${{ needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' }}
 
   nightly-journey:
     # The daily full run also runs the offline browser journeys (#2890 keeps
@@ -451,7 +451,7 @@ jobs:
           EXPECT_CANDIDATE: ${{ (github.event_name == 'merge_group' || needs.changes.outputs.mergify_batch == 'true') }}
           EXPECT_SCREENSHOTS: ${{ github.event_name == 'pull_request' && needs.changes.outputs.mergify_batch != 'true' }}
           EXPECT_DESKTOP: ${{ github.event_name != 'push' && needs.changes.outputs.desktop == 'true' }}
-          EXPECT_RUNTIME: ${{ needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' }}
+          EXPECT_RUNTIME: ${{ needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.desktop != 'true' }}
           RUNTIME: ${{ needs.runtime-compatibility-checks.result }}
           DESKTOP: ${{ needs.desktop-checks.result }}
           CANDIDATE: ${{ needs.candidate-checks.result }}
@@ -720,7 +720,7 @@ jobs:
           CI_OK_EXPECT_FRONTEND_SCREENSHOTS: ${{ github.event_name == 'pull_request' && needs.changes.outputs.mergify_batch != 'true' && needs.changes.result == 'success' }}
           CI_OK_EXPECT_CANDIDATE_CHECKS: ${{ (github.event_name == 'merge_group' || needs.changes.outputs.mergify_batch == 'true') }}
           CI_OK_EXPECT_DESKTOP_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && github.event_name != 'push' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
-          CI_OK_EXPECT_RUNTIME_COMPATIBILITY_CHECKS: ${{ needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' }}
+          CI_OK_EXPECT_RUNTIME_COMPATIBILITY_CHECKS: ${{ needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.desktop != 'true' }}
           CI_OK_EXPECT_UI_POLICY: 'true'
           CI_OK_EXPECT_BROWSER_TESTS_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.db == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}
           CI_OK_EXPECT_BROWSER_TESTS: 'true'

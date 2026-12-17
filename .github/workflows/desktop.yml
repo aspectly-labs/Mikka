@@ -14,6 +14,10 @@ on:
         description: The parent CI already selected Desktop using the trusted policy
         type: boolean
         default: false
+      node_compatibility:
+        description: Run the existing Node runtime checks against this same candidate build
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -217,6 +221,17 @@ jobs:
               MIKKA_TEST_X11_DIRECTORY_DIALOG=1 LANG=C.UTF-8 node apps/desktop/test/run-acceptance.mjs bundled-smoke
             "
           '
+      - name: Verify compiled App, Eve, Daemon and installers on the selected Node runtime
+        if: inputs.node_compatibility
+        env:
+          FFMPEG_GITHUB_TOKEN: ${{ github.token }}
+          MIKKA_LOCAL_TEST_ACCOUNTS: '1'
+          MIKKA_DATA_DIR: ${{ runner.temp }}/mikka-node-compat-data
+          MIKKA_EVE_DATA_DIR: ${{ runner.temp }}/mikka-node-compat-eve
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          node scripts/ci/install-ffmpeg-tools.mjs
+          bash scripts/ci/run-node-compatibility.sh
       - name: Audit runtime evidence before upload
         if: always()
         id: evidence

@@ -95,10 +95,18 @@ test('batch candidates reuse runtime compatibility once and preserve native merg
   const lane = parsed.jobs['runtime-compatibility-checks']
   assert.ok(lane, 'batch CI must include the app/Eve/device runtime workload')
   assert.equal(lane.uses, './.github/workflows/local-device-node22.yml')
-  for (const [event, mergify_batch, expected] of [
-    ['pull_request', 'true', true], ['pull_request', 'false', false], ['merge_group', 'false', false], ['push', 'false', false],
+  for (const [event, mergify_batch, docs_only, desktop, standalone, combined] of [
+    ['pull_request', 'true', 'false', 'false', true, true],
+    ['pull_request', 'true', 'false', 'true', false, true],
+    ['pull_request', 'true', 'true', 'false', false, false],
+    ['pull_request', 'true', '', 'true', false, true],
+    ['pull_request', 'false', 'false', 'true', false, false],
+    ['merge_group', 'false', 'false', 'true', false, false],
+    ['push', 'false', 'false', 'false', false, false],
   ]) {
-    assert.equal(evaluate(lane.if, { github: { event_name: event }, needs: { changes: { outputs: { mergify_batch } } } }), expected)
+    const context = { github: { event_name: event }, needs: { changes: { outputs: { mergify_batch, docs_only, desktop } } } }
+    assert.equal(evaluate(lane.if, context), standalone)
+    assert.equal(evaluate(parsed.jobs['desktop-checks'].with.node_compatibility, context), combined)
   }
   assert(parsed.jobs['ui-policy'].needs.includes('runtime-compatibility-checks'))
 })
