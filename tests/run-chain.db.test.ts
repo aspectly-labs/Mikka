@@ -70,6 +70,28 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
   const stopRequested = async (id: string) => (await row(id)).stopRequestedAt !== null
   const ids = (chain: { attempts: { runId: string }[] } | null | undefined) => chain?.attempts.map(x => x.runId)
 
+  await t.test('persisted membership does not infer ancestry; only a touching unbound execution needs the legacy bridge', async () => {
+    const { readBoundTranscript } = await import('../lib/tenant-data/thread-bindings')
+    const me = await owner(), issueId = await me.issue(), foreign = await owner(), threadId = randomUUID()
+    const root = await run(me, issueId, 'succeeded'), next = await run(me, issueId, 'running')
+    const workspaceId = (await pool.query('select "workspaceId" from agent_runs where id=$1', [root])).rows[0].workspaceId as string
+    const actor = { ownerId: me.userId, workspaceId }
+    try {
+      await pool.query('insert into threads(id,workspace_id,owner_id,issue_id) values($1,$2,$3,$4)', [threadId, workspaceId, me.userId, issueId])
+      await pool.query('update agent_runs set thread_id=$1 where id=any($2::uuid[])', [threadId, [root, next]])
+      await run(me, issueId, 'succeeded')
+      const scope = await readBoundTranscript(pool, actor, threadId)
+      assert.ok(scope && scope !== 'partial')
+      assert.deepEqual(ids(scope), [root, next])
+      assert.equal(await readBoundTranscript(pool, { ...actor, ownerId: foreign.userId }, threadId), null)
+      assert.equal(await readBoundTranscript(pool, { ...actor, workspaceId: randomUUID() }, threadId), null)
+      await run(me, issueId, 'running', { continues: next })
+      assert.equal(await readBoundTranscript(pool, actor, threadId), 'partial')
+    } finally {
+      await pool.query('delete from threads where id=$1', [threadId])
+    }
+  })
+
   await t.test('three-level chain resolves root, latest and ordered attempts from any member', async () => {
     const me = await owner(), issueId = await me.issue()
     const a = await run(me, issueId, 'succeeded'), b = await run(me, issueId, 'succeeded', cont(a)), c = await run(me, issueId, 'running', cont(b))
