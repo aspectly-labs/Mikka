@@ -458,7 +458,7 @@ async function queueNextSideRun(
           body: '',
           forkPrompt: promptText,
           readOnly: previous.readOnly,
-          withoutBot: targetBotId === null,
+          withoutBot: run.botId === null,
           threadRunId: run.id,
           origin: 'web',
           originRef: null,
