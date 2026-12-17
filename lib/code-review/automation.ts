@@ -1,4 +1,5 @@
 import 'server-only'
+import type { PoolClient } from 'pg'
 import { eq, sql } from 'drizzle-orm'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
@@ -13,7 +14,7 @@ import { codeReviewInstructions } from './configuration'
 
 /** The normal schedule worker reads the live administrator configuration at
  * dispatch, then freezes it on its ordinary authenticated request event. */
-export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch: (configured: DispatchInput) => Promise<T>): Promise<T> {
+export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch: (configured: DispatchInput, existing?: PoolClient) => Promise<T>): Promise<T> {
   const [repository] = await db.select().from(workspaceCodeReviewRepositories).where(eq(workspaceCodeReviewRepositories.scheduleId, input.scheduleId))
   // A restored schedule whose configuration was deleted is still a review automation; without the
   // administrator's configuration it would run as an ordinary task, without the review restrictions.
@@ -48,7 +49,7 @@ export async function configuredReviewDispatch<T>(input: DispatchInput, dispatch
         ? 'The workspace administrator authorized posting the concrete review findings to this pull request through the normal GitHub capability. Keep its existing permission gates. Never post credentials, private configuration or unrelated workspace content.'
         : 'Keep the review in this task report. No GitHub write is authorized by summary mode.',
     ].join('\n\n')
-    return dispatch({ ...input, codeReview: true, task: { ...input.task, prompt }, run: { ...input.run, ...(config.model ? { model: { id: config.model } } : {}) } })
+    return dispatch({ ...input, codeReview: true, task: { ...input.task, prompt }, run: { ...input.run, ...(config.model ? { model: { id: config.model } } : {}) } }, client)
     }))) } finally { client.release() }
   })
 }

@@ -63,7 +63,16 @@ export const automationSeams:AutomationSeams={
   async dispatch(input){
     const { withWorkspaceFactorJob } = await import('@/lib/enterprise/workspace-factor-job')
     const { configuredReviewDispatch } = await import('@/lib/code-review/automation')
-    return withWorkspaceFactorJob(input.ownerId, input.workspaceId, () => configuredReviewDispatch(input, async ({ownerId,workspaceId,scheduleId,occurrenceId,task,event,source,single,thread,run,codeReview}) => {
+    return withWorkspaceFactorJob(input.ownerId, input.workspaceId, () => configuredReviewDispatch(input, async (configured, existing) => {
+    const {ownerId,workspaceId,scheduleId,occurrenceId,task,event,source,single,thread,run,codeReview}=configured
+    // Only an explicit Task attachment uses the Task factory route. Ordinary work has no reason to create an Issue.
+    if (!codeReview) {
+      const attached=thread?(await pool.query<{issueId:string|null}>(`SELECT issue_id AS "issueId" FROM threads
+        WHERE id=$1 AND workspace_id=$2 AND owner_id=$3 AND kind='work' AND archived_at IS NULL`,[thread,workspaceId,ownerId])).rows[0]:null
+      if(!attached?.issueId) return (await import('./factory-dispatch')).dispatchScheduledThread(configured,existing)
+      const {continueStandingTask}=await import('./standing-task')
+      return continueStandingTask(ownerId,workspaceId,attached.issueId,event?task.prompt+'\n\n'+event:task.prompt,occurrenceId)
+    }
     const botId=await dispatchBot(ownerId,workspaceId,task)
     const [{db},{recordPersonalSubmission},{createIssueFromRequest}]=await Promise.all([import('@/lib/db'),import('@/lib/coordinator-submission'),import('@/lib/coordinator/issue-create')])
     // An event-started run carries the event after the creator's request, marked as GitHub's data or the webhook's.
@@ -109,8 +118,9 @@ export const automationSeams:AutomationSeams={
   },
   /** The thread is the creator's own root run in this workspace, on a task they can still see. */
   async thread(ownerId,workspaceId,threadId){
-    const {rows:[run]}=await pool.query<{issueId:string|null}>(`SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`,[threadId,ownerId,workspaceId])
-    return Boolean(run?.issueId&&await issueForUser(ownerId,run.issueId,false,undefined,{withoutBody:true}))
+    const {rows:[thread]}=await pool.query<{issueId:string|null}>(`SELECT issue_id AS "issueId" FROM threads WHERE id=$1
+      AND owner_id=$2 AND workspace_id=$3 AND kind='work' AND archived_at IS NULL`,[threadId,ownerId,workspaceId])
+    return Boolean(thread&&(!thread.issueId||await issueForUser(ownerId,thread.issueId,false,undefined,{withoutBody:true})))
   },
   async chat(ownerId,workspaceId){
     const {chatBotId}=await import('@/lib/coordinator/coordinator-bot')

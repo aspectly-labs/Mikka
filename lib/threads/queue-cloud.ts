@@ -52,8 +52,8 @@ async function initialRepository(input: StandaloneAdmission) {
 async function initialModel(client: PoolClient, input: StandaloneAdmission, repositoryKey: string | null) {
   const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId ?? null }
   const model = input.model?.id
-  let asked = null
-  if (model) {
+  let asked: { harness: 'codex'|'claude_code'; model?: string } | null = input.harness ? {harness:input.harness, model} : null
+  if (model && !asked) {
     const candidates = await orderCandidates(client, scope)
     const order = await readOrder(client, scope, candidates)
     const harness = threadModelHarness(order, model, candidates)
@@ -85,7 +85,7 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
       eq(deviceRepos.userId, agentRuns.userId)))
     .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.workspaceId, input.workspaceId),
       eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId), input.botId ? eq(agentRuns.botId,input.botId) : isNull(agentRuns.botId), isNull(agentRuns.deletedAt),
-      isNull(agentRuns.parentRunId), isNull(agentRuns.threadReplacedBy), eq(agentRuns.kind, 'implement'), eq(agentRuns.origin, 'web'),
+      isNull(agentRuns.parentRunId), isNull(agentRuns.threadReplacedBy), eq(agentRuns.kind, 'implement'), inArray(agentRuns.origin, ['web','schedule']),
       inArray(agentRuns.status, ['succeeded', 'failed', 'stopped', 'cancelled']))).for('share')
   if (!record) throw new ActionFailureError('threadCannotContinue')
   const { run, repo } = record
@@ -200,7 +200,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     await db.insert(agentRuns).values({ id: runId, userId, workspaceId, threadId, issueId: null, botId: input.botId ?? null,
       agentId, deviceId: repo.deviceId, deviceRepoId: repo.id, baseBranch: execution.baseBranch,
       prompt: message, promptTaskStart: 0, promptTaskLength: Array.from(message).length, agentDefinition: frozen,
-      status: 'queued', origin: 'web', kind: 'implement' })
+      status: 'queued', origin: input.schedule ? 'schedule' : 'web', originRef: input.schedule ? {kind:'schedule', ...input.schedule} : null, kind: 'implement' })
     if (!previous) await initializeWorkVisibility(client, input, { kind: 'thread', id: runId })
     await bindCloudMachine(client, input, runId, botId, null)
     return { runId }
