@@ -69,12 +69,17 @@ export async function triageInbox(userId: string, botId: string, signal = new Ab
  */
 export async function wakeCoordinator(userId: string, signal?: AbortSignal): Promise<void> {
   try {
-    // Resolving the Coordinator first moves any of its chat still stored the old way onto its personal Coordinator.
-    // A person with no workspace to resolve has no Coordinator turn to start; their bots still wake.
-    await coordinatorBot(userId, null).catch(() => undefined)
     await releaseAttention(userId)
-    for (const botId of await wakingChats(userId)) {
+    let chats = await wakingChats(userId)
+    if (chats.includes(null)) {
+      // Only unassigned legacy work needs the original personal Bot. A wake for
+      // an already-addressed team Bot must not create a personal Bot or Environment.
+      await coordinatorBot(userId, null).catch(() => undefined)
+      chats = await wakingChats(userId)
+    }
+    for (const botId of chats) {
       if (signal?.aborted) break
+      if (!botId) continue
       if (await coordinatorEnabled(userId, botId)) await wakeChat({ userId, botId }, signal)
     }
   } catch (error) {

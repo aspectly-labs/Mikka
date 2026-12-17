@@ -12,7 +12,7 @@ export async function managedByokSearch(input: { query: string; limit?: number }
 }): Promise<SearchResponse> {
   const { ownerId, botId, selection, execution, callId, signal } = request
   if (!execution || !callId || callId.length > 200 || selection.ownerId !== ownerId || signal?.aborted) return unavailable
-  if (!selection.coordinator && selection.consumerId !== botId) return unavailable
+  if (selection.consumerId !== botId) return unavailable
   if (!input.query.trim() || input.query.length > 300) return unavailable
   const [{ pool }, { executionWorkspace }, { apiKeyPreferences, usableApiKeys }, { apiKeyNativeSearchBackend }, { hostedUsage }] = await Promise.all([
     import('../db'), import('../execution-settings'), import('../model-api-keys'), import('../model-api-key-chat'), import('../abuse/runtime'),

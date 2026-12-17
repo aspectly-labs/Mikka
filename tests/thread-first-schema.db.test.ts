@@ -19,8 +19,8 @@ async function seedBotWithEnv(pool: Pool, workspaceId: string, ownerId: string, 
   return id
 }
 
-async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string) {
-  const botId = await seedBot(pool, workspaceId, ownerId, `Coordinator-${randomUUID().slice(0, 6)}`)
+async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string, environmentId: string) {
+  const botId = await seedBotWithEnv(pool, workspaceId, ownerId, environmentId, `Coordinator-${randomUUID().slice(0, 6)}`)
   await pool.query('INSERT INTO coordinator_bots ("ownerId", "workspaceId", "botId") VALUES ($1, $2, $3)', [ownerId, workspaceId, botId])
   return botId
 }
@@ -37,7 +37,7 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   const botB = await seedBotWithEnv(pool, wsA.id, ownerId, env1, 'Bot-B-Env1')
   const botC = await seedBotWithEnv(pool, wsA.id, ownerId, env2, 'Bot-C-Env2')
   const botOtherWs = await seedBotWithEnv(pool, wsB.id, ownerId, env1, 'Bot-Other-WS')
-  const coordinatorA = await seedCoordinator(pool, wsA.id, ownerId)
+  const coordinatorA = await seedCoordinator(pool, wsA.id, ownerId, env2)
 
   t.after(async () => {
     await pool.query('DELETE FROM threads WHERE workspace_id = ANY($1)', [[wsA.id, wsB.id]])
@@ -72,9 +72,9 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     'bot_home with NULL bot_id must fail CHECK constraint',
   )
 
-  // Coordinator bot_home has environment_id = null
+  // The default Bot home uses its assigned Environment
   const coordHome = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: coordinatorA })
-  assert.equal(coordHome.environmentId, null)
+  assert.equal(coordHome.environmentId, env2)
 
   // 2. Thread.environment_id is strictly immutable once created (DB trigger)
   const workA = await createThread(db, { workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: env1, title: 'Work A' })
@@ -110,14 +110,14 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     /thread_environment_mismatch/,
   )
 
-  // Forbidden: work Thread (env1) -> Coordinator (null)
+  // Forbidden: work Thread (env1) -> Coordinator (env2)
   await assert.rejects(
     reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: coordinatorA }),
-    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'coordinator_environment_must_be_null',
+    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_environment_mismatch',
   )
   await assert.rejects(
     pool.query('UPDATE threads SET bot_id = $1 WHERE id = $2', [coordinatorA, workA.id]),
-    /coordinator_thread_environment_must_be_null/,
+    /thread_environment_mismatch/,
   )
 
   // Forbidden: cross-workspace reparenting
@@ -145,9 +145,8 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_environment_mismatch',
   )
 
-  // Allowed: attach standalone (null) -> Coordinator (null)
-  const movedToCoord = await reparentWorkThread(db, { threadId: standaloneNull.id, workspaceId: wsA.id, targetBotId: coordinatorA })
-  assert.equal(movedToCoord.botId, coordinatorA)
+  // Forbidden: attach standalone (null) -> Coordinator (env2)
+  await assert.rejects(reparentWorkThread(db, { threadId: standaloneNull.id, workspaceId: wsA.id, targetBotId: coordinatorA }), /thread_environment_mismatch/)
 
   // Forbidden: bot_home reparenting (helper and raw SQL trigger)
   await assert.rejects(
@@ -164,15 +163,15 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   )
 
   // 4. Rigid Bot environment invariants
-  // Coordinator cannot be given a non-null environmentId
+  // No Bot may change a bound Environment
   await assert.rejects(
     pool.query('UPDATE bots SET "environmentId" = $1 WHERE id = $2', [env1, coordinatorA]),
-    /coordinator_environment_must_be_null/,
+    /bot_environment_immutable/,
   )
   // Standard Bot owning threads in env1 cannot change environmentId to env2
   await assert.rejects(
     pool.query('UPDATE bots SET "environmentId" = $1 WHERE id = $2', [env2, botA]),
-    /bot_environment_bound_by_threads/,
+    /bot_environment_immutable/,
   )
 
   // 5. Deleting a Bot cascades its bot_home thread while setting its work threads to standalone (preserving environment_id)

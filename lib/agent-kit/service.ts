@@ -1,6 +1,6 @@
 import 'server-only'
 import { cloudComputerRunsEnabled } from '@/lib/cloud-computer-flag'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db, pool } from '@/lib/db'
 import { bots } from '@/lib/db/schema'
 import { workspaceDb } from '@/lib/workspace-db'
@@ -28,12 +28,11 @@ export async function agentScope(ownerId: string, chatBot: string | null, appCli
 
 /** The same fresh owner-scoped read supplies hosted startup identity and display metadata. */
 export async function agentScopeWithBotMetadata(ownerId: string, botId: string) {
-  const [bot] = await db.select({ workspaceId: bots.workspaceId, name: bots.name,
-    coordinator: sql<boolean>`exists (select 1 from coordinator_bots cb where cb."botId" = ${bots.id})` })
+  const [bot] = await db.select({ workspaceId: bots.workspaceId, name: bots.name })
     .from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId))).limit(1)
   if (!bot) throw new AgentKitError('agentScopeNotFound',404)
   const scope = await activeScope(ownerId, botId, bot.workspaceId)
-  return { scope, bot: { name: bot.name, coordinator: bot.coordinator } }
+  return { scope, bot: { name: bot.name } }
 }
 
 async function activeScope(ownerId: string, botId: string, workspaceId: string, workspaceClient?: Pick<PoolClient, 'query'>): Promise<AgentScope> {
