@@ -1,4 +1,4 @@
--- migrate: reviewed-data #4066 Existing Factory ledger can own accepted work directly by Thread; no dummy Issue.
+-- migrate: reviewed-data #4389 Existing Factory ledger can own accepted work directly by Thread; no dummy Issue.
 -- target: MIKKA_DATABASE_URL
 ALTER TABLE factory_tasks ADD COLUMN thread_id uuid REFERENCES threads(id) ON DELETE CASCADE;
 ALTER TABLE factory_tasks ADD CONSTRAINT factory_tasks_single_owner
