@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
+import yaml from 'js-yaml'
 
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'mikka-ci-trust-'))
@@ -48,8 +49,9 @@ test('first-introduction workflow runs trusted legacy inventory and forces full 
   f.git('add','.');f.git('commit','-qm','candidate adds selector')
   const event=join(f.root,'event.json'),output=join(f.root,'output'),summary=join(f.root,'summary')
   writeFileSync(event,JSON.stringify({pull_request:{base:{sha:base},head:{sha:f.git('rev-parse','HEAD')}}}))
-  const workflow=readFileSync('.github/workflows/ci-selection.yml','utf8')
-  const body=workflow.split('      - id: select\n')[1].split('        run: |\n')[1].split('\n').map(l=>l.slice(10)).join('\n')
+  const workflow=yaml.load(readFileSync('.github/workflows/ci-selection.yml','utf8'))
+  const body=workflow.jobs.select.steps.find(step=>step.id==='select')?.run
+  assert.equal(typeof body,'string')
   execFileSync('bash',['-e','-c',body],{cwd:f.root,env:{...f.env,GITHUB_EVENT_PATH:event,GITHUB_OUTPUT:output,GITHUB_STEP_SUMMARY:summary},stdio:'pipe'})
   const result=readFileSync(output,'utf8')
   for(const key of ['core','integration','source','daemon','desktop','analytics','db']) assert(result.includes(`${key}=true`))
