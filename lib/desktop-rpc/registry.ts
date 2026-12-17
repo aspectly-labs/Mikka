@@ -377,7 +377,6 @@ const functions = {
   'projects.updateProjectProperties': actions24.updateProjectProperties,
   'projects.moveIssueToProject': actions24.moveIssueToProject,
   'projects.listProjectEvents': actions24.listProjectEvents,
-  'projects.setProjectIssues': actions24.setProjectIssues,
   'projects.getProjectLifecycleImpact': actions24.getProjectLifecycleImpact,
   'projects.archiveProject': actions24.archiveProject,
   'projects.restoreProject': actions24.restoreProject,
