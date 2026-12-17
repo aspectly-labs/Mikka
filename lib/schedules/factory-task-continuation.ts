@@ -9,7 +9,6 @@ import { factoryEventId } from '../factory/event-id'
 import { insertFactoryRoute } from '../factory/initial-route'
 import { createFactoryDispatch, type FactoryQueue } from '../factory/dispatch'
 import { factoryRuntimeForBot } from '../factory/runtime'
-import { lockFactoryHostDispatch } from '../factory/task-dispatch'
 import { routeSchema } from '../factory/contract'
 import { withRequestedEffort } from '../task-run-settings'
 import { ScheduleError } from './contract'
@@ -24,7 +23,6 @@ export async function dispatchScheduledTask(tx: PoolClient, source: Awaited<Retu
   const task=definition.task
   if(task.kind!=='dispatch_task') throw new ScheduleError('scheduleReadAuthorityLost',403)
   const issueId=thread.issueId, title=task.title??definition.title
-  await lockFactoryHostDispatch(tx,userId,issueId)
   const prior=(await tx.query<{runId:string}>(`SELECT r.id AS "runId" FROM factory_tasks f JOIN factory_events e
     ON e."taskId"=f.id AND e."eventId"=$5 JOIN agent_runs r ON r.id::text=e.result->>'runId' AND r."userId"=f."userId"
     AND r."workspaceId"=f."workspaceId" AND r."issueId"=f."issueId" AND r."botId"=f."botId"
@@ -43,7 +41,7 @@ export async function dispatchScheduledTask(tx: PoolClient, source: Awaited<Retu
   if(!last || !last.definition?.projectExecution || last.definition.projectExecution.environment?.id!==environmentId)
     throw new ScheduleError('scheduleStandingTaskNotStarted',503)
   if(!['succeeded','completed','failed','stopped','cancelled'].includes(last.status) || (await tx.query(`SELECT 1 FROM factory_tasks
-    WHERE "userId"=$1 AND "issueId"=$2 AND "botId"=$3 AND status NOT IN ('passed','cancelled','revoked') LIMIT 1`,[userId,issueId,botId])).rowCount)
+    WHERE "userId"=$1 AND "issueId"=$2 AND "botId"=$3 AND status IN ('pending','running','waiting') LIMIT 1`,[userId,issueId,botId])).rowCount)
     throw new ScheduleError('scheduleThreadBusy',409)
   const model=threadRunModel(last.definition)
   if(!model || (definition.model && definition.model.id!==model.model) || (task.agent && task.agent!==last.definition.harness) ||

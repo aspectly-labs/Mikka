@@ -693,7 +693,25 @@ test('dispatch_task automations run as their creator through the shared Factory'
     assert.notEqual(one.threadId,other.threadId)
     const {schedule}=await create({...definition(builder),eachRun:'existing_thread',singleThreadId:one.threadId})
     const item=(await runNow(schedule)).occurrence
-    await tick()
+    // While a move holds its existing Task fence, dispatch must wait without
+    // holding the Thread row that the move must next acquire.
+    const mover=await fixture.connect()
+    let ticking: Promise<unknown>|undefined
+    try {
+      await mover.query('BEGIN')
+      await mover.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify(['dispatch-issue',owner,taskId])])
+      ticking=tick()
+      const until=Date.now()+8000
+      while(!(await mover.query(`SELECT 1 FROM pg_stat_activity s
+        WHERE s.datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(s.pid))`)).rowCount) {
+        assert.ok(Date.now()<until,'scheduler did not acquire the shared Task dispatch fence')
+        await new Promise(resolve=>setTimeout(resolve,15))
+      }
+      await mover.query('SELECT id FROM threads WHERE id=$1 FOR UPDATE NOWAIT',[one.threadId])
+    } finally {
+      await mover.query('ROLLBACK');mover.release()
+      if(ticking)await ticking
+    }
     const accepted=await occurrence(item.id)
     assert.equal(accepted.status,'succeeded',accepted.error??undefined)
     assert.equal(accepted.result?.threadId,one.threadId)
@@ -702,6 +720,14 @@ test('dispatch_task automations run as their creator through the shared Factory'
       WHERE f."sourceEventId"=$1 AND r."issueId"=$2`,[item.id,taskId])
     assert.deepEqual(turns,[{continuesRunId:one.id,threadId:one.threadId,origin:'schedule',sourceEventId:item.id}])
     assert.equal((await fixture.query(`SELECT id FROM coordinator_events WHERE id=$1 AND kind='user_message'`,[item.id])).rowCount,0)
+    // A completed failed occurrence is history, not a lock on all future work.
+    await fixture.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`,[accepted.result!.runId])
+    await fixture.query(`UPDATE factory_tasks SET status='failed' WHERE "sourceEventId"=$1`,[item.id])
+    const retry=(await runNow(schedule)).occurrence
+    await tick()
+    const second=await occurrence(retry.id)
+    assert.deepEqual([second.status,second.result?.threadId],['succeeded',one.threadId])
+    assert.equal((await fixture.query(`SELECT status FROM factory_tasks WHERE "sourceEventId"=$1`,[item.id])).rows[0].status,'failed')
     const next=(await runNow(schedule)).occurrence
     const {changeResourceAccess}=await import('../resource-access/store')
     await changeResourceAccess(member,{kind:'project',id:projectId,workspaceId:workspace.id},
