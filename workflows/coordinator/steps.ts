@@ -75,12 +75,6 @@ async function asToolResult<T>(fn: () => Promise<T>): Promise<ToolResult<T>> {
 
 // `botId` picks the chat: one of the person's bots, their Coordinator included.
 
-/** Whether this chat's bot is the person's Coordinator (lib/coordinator/coordinator-bot.ts). */
-export async function isCoordinatorChat(userId: string, botId: string) {
-  'use step'
-  return (await import('@/lib/coordinator/coordinator-bot')).isCoordinatorBot(pool, userId, botId)
-}
-
 export async function recordAttention(userId: string, input: { matterId: string; decision: 'notify' | 'quiet' | 'snooze' | 'handled'; reason?: string; runAt?: string; personAsked?: boolean }, scope?: NativeToolScope) {
   'use step'
   await assertNativeToolScope(userId,scope)

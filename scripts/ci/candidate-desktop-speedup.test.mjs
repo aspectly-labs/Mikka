@@ -6,7 +6,7 @@ import yaml from 'js-yaml'
 const readWorkflow = name => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8')
 const parseWorkflow = name => yaml.load(readWorkflow(name))
 
-test('desktop.yml caches pnpm store, native debs, Playwright headless shell and Electron without PR cache writes or orphaned backend archive', () => {
+test('desktop.yml caches pnpm store, Playwright headless shell and Electron without PR cache writes or orphaned backend archive', () => {
   const source = readWorkflow('desktop.yml')
   const workflow = parseWorkflow('desktop.yml')
 
@@ -29,7 +29,6 @@ test('desktop.yml caches pnpm store, native debs, Playwright headless shell and 
       `desktop.yml smoke must restore ${prefix}`,
     )
   }
-  assert.ok(smokeSteps.some(s => s.uses?.startsWith('actions/cache/restore@') && s.with?.path === '~/native-debs'))
 
   // Every cache save in desktop.yml must be gated to main or merge_group (no per-PR cache writes).
   for (const step of [...checksSteps, ...smokeSteps]) {
@@ -41,11 +40,12 @@ test('desktop.yml caches pnpm store, native debs, Playwright headless shell and 
   const sysDeps = smokeSteps.find(s => s.name === 'Install Chromium and desktop X11 system dependencies')
   assert.ok(sysDeps)
   assert.ok(sysDeps['timeout-minutes'] <= 8, 'system dependency apt step must have a bounded timeout')
+  assert.ok(!source.includes('native-debs'), 'do not replay system packages from the cache on the desktop smoke runner')
+  assert.match(sysDeps.run, /playwright install-deps chromium/)
+  assert.match(sysDeps.run, /apt-get .* install -y --no-install-recommends/)
   assert.match(sysDeps.run, /Acquire::Retries=3/)
   assert.match(sysDeps.run, /Acquire::http::Timeout=10/)
   assert.match(sysDeps.run, /Acquire::https::Timeout=10/)
-  assert.match(sysDeps.run, /--no-install-recommends/)
-  assert.match(sysDeps.run, /dpkg -i/)
 
   const shellStep = smokeSteps.find(s => s.name === 'Install Playwright Chromium headless shell')
   assert.ok(shellStep)
