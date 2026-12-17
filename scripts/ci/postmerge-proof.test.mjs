@@ -7,7 +7,7 @@ import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { matchingRun, qualifies, requiredJobs } from './postmerge-proof.mjs'
+import { matchingRun, matchingCommit, qualifies, requiredJobs } from './postmerge-proof.mjs'
 
 const repo = 'aspectly-labs/Mikka'
 const run = { id: 43, run_attempt: 2, workflow_id: 39, path: '.github/workflows/ui-policy.yml',
@@ -27,6 +27,13 @@ test('only successful authenticated same-repo Mergify CI runs qualify', () => {
     { status: 'in_progress' }, { conclusion: 'cancelled' }, { workflow_id: 1 },
     { path: '.github/workflows/copied.yml' }, { head_sha: 'bad' }, { run_attempt: null },
   ]) assert.equal(matchingRun({ ...run, ...changes }, repo, 39), false)
+})
+
+test('GitHub commit identity independently binds the tree and first parent', () => {
+  const commit = { sha: run.head_sha, tree: { sha: target.tree }, parents: [{ sha: target.base }] }
+  assert.equal(matchingCommit(commit, target, run), true)
+  assert.equal(matchingCommit({ ...commit, tree: { sha: '0'.repeat(40) } }, target, run), false)
+  assert.equal(matchingCommit({ ...commit, parents: [{ sha: '0'.repeat(40) }] }, target, run), false)
 })
 
 test('a different SHA may have the same tested tree and exact planned coverage; every selected job must succeed', () => {
@@ -96,7 +103,7 @@ test('CLI records the real checkout, accepts a verified Actions receipt, and fai
     assert.notEqual(head, after)
     assert.equal(git('rev-parse', 'HEAD^{tree}'), tree)
     writeFileSync(event, JSON.stringify({ before: base, after }))
-    let failShard = false
+    let failShard = false, wrongGitTree = false
     server = createServer((req, res) => {
       const path = new URL(req.url, 'http://localhost').pathname.split('/').slice(4).join('/')
       const body = path === 'actions/runs/45'
@@ -104,6 +111,8 @@ test('CLI records the real checkout, accepts a verified Actions receipt, and fai
         : path === 'actions/workflows/39/runs' ? { workflow_runs: [{ ...run, head_sha: head }] }
         : path === 'actions/runs/43/artifacts'
           ? { artifacts: [{ id: 7, name: 'postmerge-ci-proof-2', size_in_bytes: archive.length, workflow_run: { id: 43, head_sha: head } }] }
+          : path === `git/commits/${head}`
+            ? { sha: head, tree: { sha: wrongGitTree ? 'f'.repeat(40) : tree }, parents: [{ sha: base }] }
           : path === 'actions/runs/43/attempts/2/jobs'
             ? { jobs: jobs.map(j => ({ ...j, head_sha: head, conclusion: failShard && j.name === 'Database checks (2/2)' ? 'failure' : j.conclusion })) }
             : null
@@ -125,6 +134,9 @@ test('CLI records the real checkout, accepts a verified Actions receipt, and fai
     assert.equal(await check(), 'reused_run=43\n')
     assert.match(readFileSync(summary, 'utf8'), /actions\/runs\/43\/attempts\/2/)
     failShard = true
+    assert.equal(await check(), '')
+    failShard = false
+    wrongGitTree = true
     assert.equal(await check(), '')
   } finally {
     if (server) server.close()

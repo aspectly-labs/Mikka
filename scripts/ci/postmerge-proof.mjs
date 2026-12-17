@@ -18,6 +18,11 @@ export function matchingRun(run, repo, workflowId) {
     && Number.isSafeInteger(run.id) && Number.isSafeInteger(run.run_attempt)
 }
 
+export function matchingCommit(commit, target, run) {
+  return commit.sha === run.head_sha && commit.tree?.sha === target.tree
+    && commit.parents?.[0]?.sha === target.base
+}
+
 export function requiredJobs(plan) {
   const names = ['CI OK']
   if (plan.core === 'true') names.push(...[1, 2, 3].map(i => `Core unit checks (${i}/3)`))
@@ -114,6 +119,9 @@ export async function main(env = process.env) {
         }))
       } catch { continue } finally { rmSync(dir, { recursive: true, force: true }) }
       if (proof.base !== target.base || proof.tree !== target.tree) continue
+      // An artifact is not independent authority for the Git tree or its base.
+      const commit = await request(`/git/commits/${run.head_sha}`)
+      if (!matchingCommit(commit, target, run)) continue
       const { jobs } = await request(`/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`)
       if (!qualifies(proof, target, run, jobs)) continue
       const url = `${env.GITHUB_SERVER_URL}/${target.repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`
