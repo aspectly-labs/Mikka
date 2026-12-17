@@ -26,7 +26,7 @@ export async function dispatchScheduledThread(input: DispatchInput, existing?: P
     if (definition.task.kind!=='dispatch_task') throw new ScheduleError('scheduleReadAuthorityLost',403)
     const thread=await scheduledWorkThread(tx,source)
     if (thread.issueId) throw new ScheduleError('scheduleTaskTargetUnavailable',409)
-    const {title}=definition, key='standalone:'+factoryEventId('schedule-run',occurrenceId)
+    const title=definition.task.title??definition.title, key='standalone:'+factoryEventId('schedule-run',occurrenceId)
     // A retry acknowledges the committed receipt even if Bot defaults have since changed.
     const prior=(await tx.query<{id:string}>(`SELECT r.id FROM factory_tasks f JOIN factory_events e ON e."taskId"=f.id
       JOIN agent_runs r ON r.id::text=e.result->>'runId' AND r.thread_id=f.thread_id AND r."botId"=f."botId"
@@ -37,7 +37,6 @@ export async function dispatchScheduledThread(input: DispatchInput, existing?: P
 
     const settings=await botDispatchDefaults(tx,botId)
     const task=definition.task, harness=task.agent??settings?.defaultAgent??undefined
-    if (!harness) throw new ScheduleError('agentRequired',409)
     const profile=task.profileId??settings?.defaultProfileId
     if(profile&&profile!=='default')throw new ScheduleError('scheduleProfileUnavailable',409)
     const last=(await drizzle(tx).select({run:agentRuns,kind:devices.kind}).from(agentRuns)

@@ -34,7 +34,7 @@ export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: 
 /** What started a run: a GitHub event and the indexes of the triggers that took it, or the webhook requests it batched. */
 export type OccurrenceTrigger = { event: GitHubAutomationEvent | LinearAutomationEvent | SlackAutomationEvent; triggers: number[] } | { webhook: { requests: WebhookRequest[] } }
 /** One finished run to post: the automation, how it ended, and the task it made or added to. */
-export type RunNotice = { ownerId: string; workspaceId: string; scheduleId: string; title: string; channel: string; locale: 'zh-CN' | 'en'; status: 'succeeded' | 'failed'; task: { id: string; identifier: string | null; title: string } | null; error: string | null
+export type RunNotice = { ownerId: string; workspaceId: string; scheduleId: string; title: string; channel: string; locale: 'zh-CN' | 'en'; status: 'succeeded' | 'failed'; thread?: { runId:string; title:string }; task: { id: string; identifier: string | null; title: string } | null; error: string | null
   /** Post with the run-as person's name and picture; quiet is one plain line. `ownerId` is that person. */
   postAsRunner?: true; quiet?: true }
 export type RunWhenInput = { ownerId: string; workspaceId: string; condition: string; event: string }
@@ -366,8 +366,14 @@ export class ScheduleStore {
         const privileged=row.owner_id===actor.ownerId||access.role!=='member'
         // Each task the automation made counts once, whether a run made it or added to it ('single'), on the day it spent.
         const cost=privileged?(await tx.query<{day:string;cost:string}>(`SELECT to_char((u."createdAt" AT TIME ZONE $2)::date,'YYYY-MM-DD') AS day,COALESCE(sum(u."costMicroUsd"),0)::text cost
-          FROM (SELECT DISTINCT ${jsonbSafeUuidSql('result', 'id')} task FROM schedule_occurrences WHERE schedule_id=$1 AND definition#>>'{task,kind}'='dispatch_task' AND result ? 'id') t
-          JOIN agent_runs r ON r."issueId"=t.task JOIN hosted_usage u ON u."usageRunId"=r.id
+          FROM (SELECT r.id FROM schedule_occurrences o JOIN agent_runs r
+            ON r."issueId"=${jsonbSafeUuidSql('result','id')} WHERE o.schedule_id=$1 AND o.definition#>>'{task,kind}'='dispatch_task'
+              AND NOT(o.result ? 'threadId')
+            UNION
+            SELECT r.id FROM schedule_occurrences o JOIN agent_runs r ON r.id=${jsonbSafeUuidSql('result','runId')}
+              AND r.thread_id=${jsonbSafeUuidSql('result','threadId')} AND r.origin='schedule'
+              AND r."originRef"->>'occurrenceId'=o.id::text AND r."originRef"->>'scheduleId'=o.schedule_id::text
+            WHERE o.schedule_id=$1) r JOIN hosted_usage u ON u."usageRunId"=r.id
           WHERE COALESCE(u."billingSource",'credits')='credits'
           AND u."createdAt">=(date_trunc('day',now() AT TIME ZONE $2)-($3::int-1)*interval '1 day') AT TIME ZONE $2 GROUP BY 1`,[row.id,zone,days])).rows:[]
         const spent=new Map(cost.map(item=>[item.day,Number(item.cost)]))
@@ -890,6 +896,7 @@ export class ScheduleStore {
       if(!o||!slack||!o.workspace_id)return
       // Posted through the current run-as person's Slack membership, else the creator's.
       await this.automation.notify({ownerId:o.runner,workspaceId:o.workspace_id,scheduleId:o.schedule_id,title:o.definition.title,channel:slack.channel,locale:slack.locale,status,
+        ...(o.result?.threadId&&o.result.runId?{thread:{runId:o.result.runId,title:o.result.title}}:{}),
         task:o.result?.id&&!o.result.threadId?{id:o.result.id,identifier:o.result.identifier,title:o.result.title}:null,error:o.error,
         // Posting as a person follows the automation as it is now (who it runs as, whether they still want it), not the
         // definition the run was queued with.
