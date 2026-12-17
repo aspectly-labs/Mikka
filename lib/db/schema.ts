@@ -274,7 +274,7 @@ export const slackThreadBots = pgTable('slack_thread_bots', {
 export const coordinatorBots = pgTable('coordinator_bots', {
   ownerId: text('ownerId').notNull().references(() => users.id, { onDelete: 'cascade' }),
   workspaceId: uuid('workspaceId').notNull(),
-  botId: uuid('botId').notNull().unique().references(() => bots.id, { onDelete: 'cascade' }),
+  botId: uuid('botId').unique().references(() => bots.id, { onDelete: 'set null' }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [primaryKey({ columns: [table.ownerId, table.workspaceId] })])
 
