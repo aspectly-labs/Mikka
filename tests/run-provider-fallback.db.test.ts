@@ -186,7 +186,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     return { p, first, second, entries }
   }
 
-  await t.test('a requested PR from a repo-backed standalone Thread is read back once; chat is never a publication', async () => {
+  await t.test('a requested PR from a repo-backed standalone Thread is read back once; chat is never a publication', async t => {
     const { p, entries } = await twoModels('thread-pull')
     const { startStandaloneThread } = await import('../lib/threads/standalone')
     const { sendThreadMessage } = await import('../lib/thread-continue')
@@ -326,6 +326,44 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.ok(!JSON.stringify(visible).includes('Fixture activity not copied'))
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])).rowCount,2)
     assert.deepEqual(await outcome(runId),handoff)
+    await t.test('one signed delivery cannot reuse the same owner’s GitHub authority across Workspaces', async () => {
+      const other = await seedWorkspace(workspacePool,p.id,[{userId:p.id,role:'admin'}])
+      const { createOwnedBot }=await import('../lib/bot-create')
+      const { DEFAULT_BOT_SHAPE }=await import('../lib/bot-shapes')
+      const bot=await createOwnedBot({ownerId:p.id,workspaceId:other.id},{name:'Other Workspace fixture',shape:DEFAULT_BOT_SHAPE})
+      await preferences({...p,workspaceId:other.id,botId:bot.id},entries)
+      const {threadId:otherThread}=await startStandaloneThread({id:p.id},other.id,{...admission,
+        requestId:randomUUID(),expectedWorkspaceId:other.id,message:'Deliver the change from this Workspace.',outcome:'pull_request'})
+      try {
+        const {rows:[{id:otherRun}]}=await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[otherThread])
+        await start(otherRun,otherThread)
+        assert.equal((await persistRunCompletion(p.id,otherRun,{...submitted,
+          report:{...report,existingThreadPull:{number:78,head}}},p.deviceId))?.publicationPending,true)
+        const url78=`https://github.com/${repository}/pull/78`
+        assert.deepEqual(await publishRunResult(otherRun,async input=>{
+          assert.deepEqual(input.threadPull,{threadId:otherThread,number:78})
+          return {url:url78,state:'open',branch:threadPullIdentity(otherThread).branch,headSha:head}
+        }),{done:true})
+        const { actingContext }=await import('../lib/activity-actor')
+        const workspaceReads:string[]=[]
+        const authorizeWorkspace=async (...args:Parameters<typeof authorize>)=>{
+          const workspaceId=actingContext.getStore()?.tokenWorkspaceId
+          assert.ok(workspaceId)
+          workspaceReads.push(workspaceId)
+          return workspaceId===p.workspaceId && await authorize(...args)
+        }
+        const sharedDelivery={...signedSuite,check_suite:{...signedSuite.check_suite,id:110,
+          pull_requests:[{number:77,head:{sha:head}},{number:78,head:{sha:head}}]}}
+        assert.equal(await deliverPublishedThreadPullEvent('check_suite',sharedDelivery,{authorize:authorizeWorkspace}),1)
+        assert.deepEqual(workspaceReads.sort(),[p.workspaceId,other.id].sort())
+        const {rows:delivered}=await pool.query(`SELECT m."runId" FROM run_messages m JOIN coordinator_events e ON e.id=m.id AND e."userId"=m."userId"
+          WHERE e."userId"=$1 AND e.payload#>>'{threadSystemEvent,id}'=$2`,[p.id,`check_suite:110:${signedSuite.check_suite.head_sha}:failure`])
+        assert.deepEqual(delivered,[{runId}])
+      } finally {
+        // Leave no pending review from this case for later global watchdog tests.
+        await pool.query('DELETE FROM factory_tasks WHERE thread_id=$1',[otherThread])
+      }
+    })
     // Follow-ups reuse the durable Thread. A missing PR or lost checkout is never a delivery.
     let previous=runId
     for (const missing of ['pull','access'] as const) {
