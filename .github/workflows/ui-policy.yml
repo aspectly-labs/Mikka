@@ -90,7 +90,7 @@ jobs:
   ui-policy-full:
     name: Core unit checks (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
+    if: needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
     permissions:
       contents: read
       id-token: write
@@ -145,7 +145,7 @@ jobs:
   ui-policy-integrations:
     name: Integration unit checks
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
+    if: needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
     # Fixed standard Linux image; host namespace/security policy stays unchanged.
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -444,8 +444,8 @@ jobs:
       - name: Require every selected CI job
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          EXPECT_CORE: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') }}
-          EXPECT_INTEGRATION: ${{ needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') }}
+          EXPECT_CORE: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) }}
+          EXPECT_INTEGRATION: ${{ needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) }}
           EXPECT_SOURCE: ${{ needs.changes.outputs.source }}
           EXPECT_DAEMON: ${{ needs.changes.outputs.daemon }}
           EXPECT_ANALYTICS: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') && needs.changes.outputs.analytics == 'true' }}
@@ -499,7 +499,7 @@ jobs:
     # database suites that the required check names cover.
     name: Database checks (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.db == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))
+    if: needs.changes.result == 'success' && needs.changes.outputs.db == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))
     permissions:
       contents: read
       id-token: write
@@ -655,7 +655,7 @@ jobs:
       - name: Require every selected database shard
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          EXPECT_DB: ${{ (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') && needs.changes.outputs.db == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') }}
+          EXPECT_DB: ${{ (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') && needs.changes.outputs.db == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) }}
           REUSED_RUN: ${{ github.event_name == 'push' && needs.changes.outputs.reused_run || '' }}
           DB_RESULT: ${{ needs.browser-tests-full.result }}
           DB_SELECTED: ${{ needs.changes.outputs.db }}
@@ -716,8 +716,8 @@ jobs:
           CI_OK_NEEDS: ${{ toJSON(needs) }}
           CI_OK_EXPECT_CHANGES: 'true'
           CI_OK_EXPECT_CLOUD_SECRET_ACCESS: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && github.event_name == 'push' && (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && github.ref != 'refs/heads/wabi/issue-116-migration-prerequisite' }}
-          CI_OK_EXPECT_UI_POLICY_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
-          CI_OK_EXPECT_UI_POLICY_INTEGRATIONS: ${{ needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
+          CI_OK_EXPECT_UI_POLICY_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
+          CI_OK_EXPECT_UI_POLICY_INTEGRATIONS: ${{ needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
           CI_OK_EXPECT_SOURCE_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.source == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
           CI_OK_EXPECT_DAEMON_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.daemon == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
           CI_OK_EXPECT_ANALYTICS_CHECKS: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) && needs.changes.outputs.analytics == 'true' }}
@@ -727,7 +727,7 @@ jobs:
           CI_OK_EXPECT_DESKTOP_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && github.event_name != 'push' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
           CI_OK_EXPECT_RUNTIME_COMPATIBILITY_CHECKS: ${{ needs.changes.outputs.mergify_batch == 'true' }}
           CI_OK_EXPECT_UI_POLICY: 'true'
-          CI_OK_EXPECT_BROWSER_TESTS_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.db == 'true' && (github.event_name != 'push' || needs.changes.outputs.reused_run == '') && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}
+          CI_OK_EXPECT_BROWSER_TESTS_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.db == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}
           CI_OK_EXPECT_BROWSER_TESTS: 'true'
         # Main's verdict script, as the selector loads main's bootstrap, so a pull request
         # cannot edit the script that judges it. It still controls this workflow, the
