@@ -178,7 +178,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: input.botId ?? null, workspaceId } })
     if (frozen.model !== selection.model) throw new ActionFailureError('threadModelUnavailable')
     delete frozen.traceContext
-    if (input.review) frozen.readOnly = true
+    if (input.review || input.readOnly) frozen.readOnly = true
     frozen.projectExecution = execution
 
     const planLimit = await taskMachinePlanLimit(workspaceId)

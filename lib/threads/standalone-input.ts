@@ -35,6 +35,8 @@ export type StandaloneAdmission = {
   model?: StartThreadInput['model']
   repositoryKey?: string
   sourceRun?: typeof agentRuns.$inferSelect
+  /** Host-only; a Factory answer can read a selected repository without taking write authority. */
+  readOnly?: true
   /** Host-only; the existing Factory dispatcher pins the verified candidate. */
   review?: true
 }
