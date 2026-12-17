@@ -44,8 +44,8 @@ export async function postRunNotice(notice: RunNotice, env: EnvMap = runtimeEnv(
   const title = escape(notice.title)
   let text: string
   if (notice.status === 'succeeded') {
-    const link = notice.task ? taskLink(notice.task.id, env) : null
-    const name = notice.task ? escape(notice.task.identifier ?? notice.task.title) : null
+    const link = notice.thread ? appLink(workspaceLink({thread:notice.thread.runId}),env) : notice.task ? taskLink(notice.task.id, env) : null
+    const name = notice.thread ? escape(notice.thread.title) : notice.task ? escape(notice.task.identifier ?? notice.task.title) : null
     text = name ? t('succeeded', { title, task: link ? `<${link}|${name}>` : name }) : t('succeededNoTask', { title })
   } else {
     const reason = notice.error && errors.has(notice.error as never) ? errors(notice.error as never) : t('failedUnknown')

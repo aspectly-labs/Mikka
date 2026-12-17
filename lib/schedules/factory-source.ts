@@ -41,7 +41,7 @@ export async function scheduledWorkThread(tx: PoolClient, source: LockedSource) 
     ? factoryEventId('standing-schedule-thread', JSON.stringify([scheduleId, userId])) : sourceEventId
   if (!id) throw new ScheduleError('scheduleThreadUnavailable',403)
   if (!target) await tx.query(`INSERT INTO threads (id,workspace_id,owner_id,kind,bot_id,environment_id,title)
-    VALUES ($1,$2,$3,'work',$4,$5,$6) ON CONFLICT (id) DO NOTHING`,[id,workspaceId,userId,botId,environmentId,definition.title])
+    VALUES ($1,$2,$3,'work',$4,$5,$6) ON CONFLICT (id) DO NOTHING`,[id,workspaceId,userId,botId,environmentId,definition.task.kind==='dispatch_task' ? definition.task.title??definition.title : definition.title])
   const thread = (await tx.query<{ id: string; issueId: string | null }>(`SELECT id,issue_id AS "issueId" FROM threads WHERE id=$1 AND workspace_id=$2
     AND owner_id=$3 AND bot_id=$4 AND environment_id=$5 AND kind='work' AND archived_at IS NULL FOR UPDATE`,
     [id,workspaceId,userId,botId,environmentId])).rows[0]

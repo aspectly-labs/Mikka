@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { dbUrl, seedUser, seedWorkspace, seedBot } from '../../tests/support/workspace-admin-db'
+import { scheduleDevice } from '../../tests/support/schedule-device'
 import type { Definition } from './contract'
 import type { ScheduleSource } from './factory-source'
 
@@ -53,18 +54,14 @@ test('a scheduled work goal freezes the actual occurrence and owned Thread witho
     const previousByos=process.env.MIKKA_BYOS_ENABLED
     process.env.MIKKA_BYOS_ENABLED='1'
     t.after(()=>{if(previousByos===undefined)delete process.env.MIKKA_BYOS_ENABLED;else process.env.MIKKA_BYOS_ENABLED=previousByos})
-    const deviceId=randomUUID(),agentId=randomUUID(),connection=randomUUID()
-    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt")
-      VALUES ($1,$2,'Fixture','local','laptop',true,now(),$3,now())`,[deviceId,owner,JSON.stringify([{harness:'codex',installed:true,subscriptionBroker:true,modelSlots:[{slot:'gpt-5',model:'gpt-5',name:'gpt-5'}]}])])
-    await pool.query(`INSERT INTO agents(id,"userId","deviceId",harness,name) VALUES($1,$2,$3,'codex',$4)`,[agentId,owner,deviceId,'fixture-'+agentId.slice(0,8)])
-    await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
-       VALUES ($1,$2,$3,'codex','connected',1,$4,$5,'test-only',$6,$7)`,[connection,owner,ws,'fixture-'+connection,'a'.repeat(64),
-       JSON.stringify({revision:'1',models:['gpt-5']}),JSON.stringify({vendor:'codex',source:'official',status:'ok',plan:'Pro',observedAt:new Date().toISOString(),windows:[{kind:'five_hour',used:.2,resetsAt:null}]})])
-    await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
-      VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5')`,[randomUUID(),owner,ws,connection])
-    const task={kind:'dispatch_task' as const,botId:bot,prompt:'What changed?',outcome:'answer' as const,agent:'codex' as const,destination:{kind:'device' as const,deviceId,agentId}}
+    const {deviceId,agentId}=await scheduleDevice(pool,owner,ws)
+    const task={kind:'dispatch_task' as const,botId:bot,prompt:'What changed?',outcome:'answer' as const,destination:{kind:'device' as const,deviceId,agentId}}
     const occ=await occurrence(await schedule({...definition,task}))
-    const {automationSeams}=await import('./runtime')
+    const {automationSeams,schedules}=await import('./runtime')
+    const {coordinatorWakeTransport}=await import('../coordinator/wake-after-commit')
+    const wake=coordinatorWakeTransport.wake
+    coordinatorWakeTransport.wake=async()=>undefined
+    t.after(()=>{coordinatorWakeTransport.wake=wake})
     const dispatch=()=>automationSeams.dispatch!({...occ,task})
     const [a,b]=await Promise.all([dispatch(),dispatch()])
     assert.equal(a.runId,b.runId); assert.equal(a.threadId,occ.occurrenceId)
@@ -76,6 +73,18 @@ test('a scheduled work goal freezes the actual occurrence and owned Thread witho
     assert.equal((await pool.query('SELECT id FROM issues WHERE "userId"=$1',[owner])).rowCount,0)
     const {standaloneRunBound}=await import('../tenant-data/thread-bindings')
     assert.equal(await standaloneRunBound(pool,owner,ws,a.runId!),a.threadId)
+    // The actual scheduler recovers this native receipt, reports to its creator, and does not queue again.
+    const claim=(await pool.query<import('./store').Occurrence>('SELECT * FROM schedule_occurrences WHERE id=$1',[occ.occurrenceId])).rows[0]
+    const store=schedules()
+    assert.equal(await store.execute(claim),owner)
+    assert.equal((await pool.query('SELECT result FROM schedule_occurrences WHERE id=$1 AND status=$2 AND reported_at IS NOT NULL',[occ.occurrenceId,'succeeded'])).rows[0].result.runId,a.runId)
+    assert.equal(await store.execute(claim),undefined)
+    assert.equal((await pool.query('SELECT id FROM coordinator_messages WHERE id=$1 AND "userId"=$2 AND "botId"=$3',[claim.operation_id,owner,bot])).rowCount,1)
+    await pool.query(`INSERT INTO hosted_usage(id,"workspaceId",model,state,"costMicroUsd","billingSource","usageRunId")
+      VALUES($1,$2,'fixture','settled',73,'credits',$3)`,[randomUUID(),ws,a.runId])
+    const {executeScheduleCommand}=await import('./runtime')
+    const usage=await executeScheduleCommand(owner,bot,undefined,{action:'usage',scheduleId:occ.scheduleId},{direct:true}) as {days:{tasks:number;costMicroUsd:number}[]}
+    assert.deepEqual(usage.days.map(d=>[d.tasks,d.costMicroUsd]),[[0,73]])
     // Feed the native executor's terminal result to the same reducer used in production.
     await pool.query('UPDATE agent_runs SET status=$3,"lastReply"=$2 WHERE id=$1',[a.runId,'Changes are listed in the digest.','succeeded'])
     const {settleFactoryThreadWork}=await import('../factory/thread-work')
