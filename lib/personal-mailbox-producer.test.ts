@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, mock, test } from 'node:test'
 import { captureFixtureLiveEffects } from '../tests/support/live-runtime'
-import { cloudCheckout, cloudRunInsert, legacyThreadBot, queueSql, type QueueQuery } from '../tests/support/cloud-queue-sql'
+import { cloudCheckout, cloudRunInsert, cloudWorkThread, queueSql, type QueueQuery } from '../tests/support/cloud-queue-sql'
 import type { PoolClient } from 'pg'
 import { observeCommitEffects } from './db/commit-effects'
 import { agentRuns, agents, bots, devices } from './db/schema'
@@ -126,12 +126,13 @@ test('actual cloud producer pins the existing host-authorized Bot/workspace with
   overrideDeploymentSwitch('personalMailbox', true)
   let snapshot: unknown
   const queries: string[] = []
+  const thread = cloudWorkThread({ botId, workspaceId, ownerId: owner, issueId, environmentId: '28700000-0000-4000-8000-000000000020' })
   const client = { release() {}, async query(raw: QueueQuery, params: unknown[] = []) {
     const sql = queueSql(raw)
     queries.push(sql)
     requireFixtureProjectLease(owner, workspaceId)
-    const bot = legacyThreadBot(raw, params, botId, workspaceId)
-    if (bot) return bot
+    const work = thread.query(raw, params)
+    if (work) return work
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { command: sql, rows: [] }
     if (sql.startsWith('SELECT pg_advisory_xact_lock')) {
       assert.deepEqual(params, [`computer-policy:${workspaceId}`])
@@ -171,7 +172,7 @@ test('actual cloud producer pins the existing host-authorized Bot/workspace with
       assert.ok(sql.includes('"repoPath" LIKE \'v2/github.com/%\''))
       return { rows: [], rowCount: 0 }
     }
-    const run = cloudRunInsert(sql, params)
+    const run = cloudRunInsert(sql, params, thread.id)
     if (run) {
       assert.deepEqual([run.userId, run.issueId, run.agentId, run.deviceRepoId, run.botId, run.workspaceId], [owner, issueId, agentId, repoId, botId, workspaceId])
       snapshot = JSON.parse(run.agentDefinition as string)
