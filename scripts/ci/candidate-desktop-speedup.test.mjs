@@ -53,6 +53,20 @@ test('desktop.yml caches pnpm store, Playwright headless shell and Electron with
   assert.ok(!shellStep.run.includes('--with-deps'), 'headless shell step must not re-run apt')
 })
 
+test('desktop E2E setup owns the one tracked migration application before real Electron acceptance', () => {
+  const workflow = parseWorkflow('desktop.yml')
+  const steps = workflow.jobs.smoke.steps
+  assert.equal(steps.some(step => step.run?.trim() === 'pnpm migrate'), false)
+  const setupSteps = steps.filter(step => step.run === 'pnpm test:e2e:setup')
+  assert.equal(setupSteps.length, 1)
+  const setup = steps.indexOf(setupSteps[0])
+  const build = steps.findIndex(step => step.run === 'pnpm build:app')
+  assert.ok(setup >= 0 && setup < build)
+  const source = readFileSync(new URL('../setup-e2e-db.mjs', import.meta.url), 'utf8')
+  assert.match(source, /execFileSync\(process.execPath, \['scripts\/migrate.mjs'\]/)
+  assert.match(source, /assert.deepEqual\(applied, expected,/)
+})
+
 test('candidate-checks apt-get jobs cache native debs with bounded timeouts and retry/timeout options', () => {
   for (const [file, jobName, stepName] of [
     ['cloud-computer.yml', 'local-driver-linux', 'Install isolated X11 system dependencies'],
