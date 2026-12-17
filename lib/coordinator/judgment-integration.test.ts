@@ -32,15 +32,15 @@ stub('./store.ts',{
  claimTriageAttempt:async(event:typeof events[number],scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});event.lastTriageAttemptAt=new Date();return event.lastTriageAttemptAt},
  completeTriageAttempt:async(event:typeof events[number],scope:unknown,attemptedAt:Date,judgment:import('./triage-batch').TriageCompletion)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});assert.equal(event.lastTriageAttemptAt,attemptedAt);event.triageDecision=triageDecisionReceipt(event,attemptedAt,judgment);event.tier=judgment.tier;return true},
  recordTriageFailure:async(event:typeof events[number],scope:unknown,attemptedAt:Date,reason:string)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});assert.equal(event.lastTriageAttemptAt,attemptedAt);failures.push({id:event.id,reason})},
- setEventTier:async(id:string,tier:string,scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:null});events.find(e=>e.id===id)!.tier=tier;return true},
- wakingChats:async()=>[null],hasWakingEvents:async()=>events.some(e=>e.tier!==null&&e.tier!=='background'),
+ setEventTier:async(id:string,tier:string,scope:unknown)=>{const event=events.find(e=>e.id===id)!;assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});event.tier=tier;return true},
+ wakingChats:async()=>[...new Set(events.map(event=>event.botId??null))],hasWakingEvents:async()=>events.some(e=>e.tier!==null&&e.tier!=='background'),
  pendingEveDeliveryEvents:async(_userId:string,botId:string|null,eventId?:string)=>events.filter(e=>e.tier!==null&&e.tier!=='background'&&(e.botId??null)===botId&&(!eventId||e.id===eventId)).map(e=>({id:e.id,workspaceId:'fixture-workspace'})),
 })
 stub('../attention/store.ts',{releaseAttention:async()=>{}})
 // The model boundary is real; only product outbox persistence and Eve delivery
 // are synthetic. No old Workflow loop or lease engine participates.
 stub('../default-model.ts',{defaultModelAvailable:async()=>true})
-stub('./coordinator-bot.ts',{coordinatorBot:async()=>{backfill?.();return {botId:'fixture-bot',workspaceId:'fixture-workspace'}}})
+stub('./coordinator-bot.ts',{coordinatorBot:async()=>{if(backfill)backfill();else for(const event of events)event.botId??='fixture-bot';return {botId:'fixture-bot',workspaceId:'fixture-workspace'}}})
 stub('../db/index.ts',{pool:{query:async(sql:string,parameters?:unknown[])=>{
  if(sql.includes('SELECT DISTINCT "userId","botId" FROM coordinator_events'))return {rows:dueScopes}
  if(sql.includes('FROM coordinator_events WHERE id=$1'))return {rows:events.filter(e=>e.id===parameters?.[0]&&!sentEvents.includes(e.id)).map(e=>({userId:'synthetic',botId:e.botId??null}))}

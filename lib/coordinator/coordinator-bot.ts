@@ -92,7 +92,12 @@ async function ensureFor(ownerId: string, workspaceId: string): Promise<Coordina
 export async function coordinatorBot(ownerId: string, workspaceId: string | null, options: { backfill?: boolean } = {}): Promise<CoordinatorBot> {
   const where = workspaceId ?? await personalWorkspaceId(ownerId)
   const bot = await ensureFor(ownerId, where)
-  if (options.backfill !== false && !backfillFresh(ownerId)) {
+  if (options.backfill !== false) await backfillPersonalChatIfDue(ownerId)
+  return bot
+}
+
+export async function backfillPersonalChatIfDue(ownerId: string) {
+  if (!backfillFresh(ownerId)) {
     // Older data has no workspace of its own, so it goes to the personal Coordinator. A move that cannot take its
     // locks now (lock_timeout) is retried on the next read; the chat stays usable meanwhile.
     try {
@@ -102,7 +107,6 @@ export async function coordinatorBot(ownerId: string, workspaceId: string | null
       backfilled.set(ownerId, Date.now())
     } catch (error) { console.error('Coordinator chat move deferred', { code: (error as { code?: string }).code }) }
   }
-  return bot
 }
 
 /** The chat a bot id names: the bot's own, or the person's Coordinator in `workspaceId` when the work has no bot of its own. */
