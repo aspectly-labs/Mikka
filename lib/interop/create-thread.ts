@@ -208,7 +208,7 @@ export async function createDirectThread(
   if (!recorded.duplicate) {
     const ensureBotHome = deps.ensureBotHomeThread ?? (async (input: { workspaceId: string; ownerId: string; botId: string }) => {
       const { ensureDirectThreadHome } = await import('@/lib/threads/runtime-wiring')
-      return ensureDirectThreadHome(db, input)
+      return db.transaction(tx => ensureDirectThreadHome(tx, input))
     })
     await ensureBotHome({ workspaceId, ownerId: userId, botId })
 

@@ -51,21 +51,22 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   })
 
   // 1. bot_home unique per Bot (ensureBotHomeThread is idempotent; raw duplicate INSERT fails)
-  const homeA = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Bot A Home' })
+  const homeA = await db.transaction(tx=>ensureBotHomeThread(tx, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Bot A Home' }))
   assert.ok(homeA)
   assert.equal(homeA.kind, 'bot_home')
   assert.equal(homeA.botId, botA)
   assert.equal(homeA.environmentId, env1)
-  const homeA2 = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Ignored' })
+  const homeA2 = await db.transaction(tx=>ensureBotHomeThread(tx, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Ignored' }))
   assert.equal(homeA2?.id, homeA.id)
 
   await t.test('the existing Home index does not cause a former owner’s Home to be returned', async () => {
     const botId = await seedBotWithEnv(pool, wsA.id, ownerId, env1, 'Handoff')
-    const former = await ensureBotHomeThread(db,{workspaceId:wsA.id,ownerId,botId,title:'Former owner'})
+    const former = await db.transaction(tx=>ensureBotHomeThread(tx,{workspaceId:wsA.id,ownerId,botId,title:'Former owner'}))
     assert.ok(former)
     const { transferBotOwnership } = await import('../lib/bot-access')
     await transferBotOwnership({userId:ownerId,workspaceId:wsA.id},botId,heirId)
-    assert.equal(await ensureBotHomeThread(db,{workspaceId:wsA.id,ownerId:heirId,botId}),null)
+    assert.equal(await db.transaction(tx=>ensureBotHomeThread(tx,{workspaceId:wsA.id,ownerId:heirId,botId})),null)
+    assert.equal(await db.transaction(tx=>ensureBotHomeThread(tx,{workspaceId:wsA.id,ownerId,botId})),null)
     assert.deepEqual((await pool.query('SELECT id,owner_id FROM threads WHERE bot_id=$1',[botId])).rows,
       [{id:former.id,owner_id:ownerId}])
   })
@@ -86,7 +87,7 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   )
 
   // Coordinator bot_home has environment_id = null
-  const coordHome = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: coordinatorA })
+  const coordHome = await db.transaction(tx=>ensureBotHomeThread(tx, { workspaceId: wsA.id, ownerId, botId: coordinatorA }))
   assert.ok(coordHome)
   assert.equal(coordHome.environmentId, null)
 
