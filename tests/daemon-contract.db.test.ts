@@ -12,7 +12,7 @@ import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MIN_DAEMON_VERSION } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { DAEMON_FIXTURE } from './support/daemon-fixture'
 
@@ -55,7 +55,7 @@ test(`daemon ${MIN_DAEMON_VERSION} as released, without a device session, is tol
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
   const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
-  const botId = await seedBot(pool, ws.id, owner)
+  const botId = await seedBoundBot(pool, ws.id, owner)
   const issueId = await seedIssue(pool, owner, ws.id)
   const remote = `https://github.com/mikka-ci/daemon-contract-${randomUUID()}.git`
   await recordPushGrant(pool, owner, normalizeRepository(remote).key)

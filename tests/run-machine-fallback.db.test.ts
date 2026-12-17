@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { templateModelsFixture } from './support/template-models'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { threadPromptView } from '../lib/thread-prompt'
@@ -269,7 +269,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
   // person's own E2B key. The key is not a real one, so E2B refuses to start a thread machine,
   // which is what its concurrency cap or quota does too.
   const cloudReady = async (c: { id: string; workspaceId: string }) => {
-    const botId = await seedBot(pool, c.workspaceId, c.id)
+    const botId = await seedBoundBot(pool, c.workspaceId, c.id)
     const cloudDevice = randomUUID(), cloudAgent = randomUUID(), repoId = randomUUID(), connection = randomUUID()
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt") VALUES ($1,$2,'Cloud computer','cloud',true,now(),now())`, [cloudDevice, c.id])
     await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","operationId","sandboxId","deviceId",state,"runtimeReady") VALUES ($1,$2,$3,$4,$5,'running',true)`, [c.workspaceId, c.id, randomUUID(), `sbx-${randomUUID()}`, cloudDevice])
@@ -383,11 +383,26 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const server = await onlineMac(c.id, true, 'server')
     await pool.query(`UPDATE devices SET "lastSeenAt"=now()-interval '10 minutes',"sessionClosedAt"=clock_timestamp() WHERE id=$1`, [server])
     const agentId = (await pool.query('SELECT id FROM agents WHERE "deviceId"=$1', [server])).rows[0].id
-    const repoId = (await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5) RETURNING id`, [randomUUID(), server, c.id, normalizeRepository('octo/repo').key, normalizeRepository('octo/repo').remoteUrl])).rows[0].id
+    const remote = normalizeRepository('octo/repo')
+    const repoId = (await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+      [randomUUID(), server, c.id, remote.key, remote.remoteUrl])).rows[0].id
     const lost = randomUUID()
-    // The bot's run: it moves to that bot's own cloud runtime.
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId") VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8)`,
-      [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex' }), botId])
+    // A legacy run without a repository grant can move to the owner's cloud;
+    // new repository-bound runs deliberately cannot switch this way.
+    const { rows: [bot] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [botId])
+    const { createThread } = await import('../lib/threads/store')
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const thread = await createThread(drizzle(pool), {
+      workspaceId: c.workspaceId, ownerId: c.id, issueId: c.issueId, kind: 'work', botId, environmentId: bot.environmentId,
+    })
+    const { withProjectExecution } = await import('../lib/project-resources/store')
+    const projectExecution = await withProjectExecution({ userId: c.id, workspaceId: c.workspaceId, issueId: c.issueId, botId,
+      repositoryKey: remote.key, baseBranch: 'main', runtime: 'local', harness: 'codex' }, async snapshot => snapshot)
+    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId","workspaceId",thread_id,"baseBranch","startedAt","sessionId")
+      VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8,$9,$10,$11,now()-interval '2 minutes','offline-native-session')`,
+      [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex', projectExecution }), botId, c.workspaceId, thread.id, projectExecution.baseBranch])
+    await pool.query(`INSERT INTO run_checkpoints("runId","baseCommit",patch,files,"updatedAt","userId","takenAt")
+      VALUES($1,$2,$3,1,now(),$4,now())`, [lost, 'a'.repeat(40), gzipSync('diff --git a/offline.txt b/offline.txt\n'), c.id])
     await reclaimLostRuns(c.id, new Date())
     assert.equal((await runOf(lost)).status, 'failed')
     const moved = (await pool.query(`SELECT r.id,r.attempt,r.status,r."deviceId",r.prompt,r."promptTaskStart",r."promptTaskLength",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows

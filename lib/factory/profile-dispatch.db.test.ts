@@ -13,7 +13,7 @@ import { gzipSync } from 'node:zlib'
 import { Pool } from 'pg'
 import { observePoolCommits } from '../db/commit-effects'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
-import { dbUrl, seedUser, seedPersonalWorkspace, seedBot, seedIssue } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedUser, seedPersonalWorkspace, seedBoundBot, seedIssue } from '../../tests/support/workspace-admin-db'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { templateModelsFixture } from '../../tests/support/template-models'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence'
@@ -112,7 +112,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
   const fixture = async (withProfiles = true, missingCodex = false, inherit = false, profileId?: 'default', needsSpec = false) => {
     const ownerId = await seedUser(pool, 'profile-stage')
     const workspaceId = await seedPersonalWorkspace(pool, ownerId)
-    const botId = await seedBot(pool, workspaceId, ownerId), issueId = await seedIssue(pool, ownerId, workspaceId)
+    const botId = await seedBoundBot(pool, workspaceId, ownerId), issueId = await seedIssue(pool, ownerId, workspaceId)
     const scope = { ownerId, workspaceId, botId }, actor = { userId: ownerId, workspaceId }
     const submissionId = randomUUID()
     const submitted = profileId ? await (await import('../coordinator-submission')).recordPersonalSubmission(modules[0].db, ownerId, 'Create a checked deliverable', { botId, submissionId, profileId }) : null
@@ -1120,7 +1120,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
   }[quotaResult], async t => {
     const slowPreparation = quotaResult !== 'fresh'
     const f = await fixture(false, false), beforeDecisions = decisionCounts()
-    const chatBotId = await seedBot(pool, f.workspaceId, f.ownerId), issueId = await seedIssue(pool, f.ownerId, f.workspaceId), sourceEventId = randomUUID()
+    const chatBotId = await seedBoundBot(pool, f.workspaceId, f.ownerId), issueId = await seedIssue(pool, f.ownerId, f.workspaceId), sourceEventId = randomUUID()
     await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload) VALUES ($1::uuid,$2,$3,$4,'user_message',$1::text,'{"text":"Run the explicit Codex task"}')`, [sourceEventId, f.ownerId, chatBotId, issueId])
     await pool.query('UPDATE model_order_settings SET "preferredHarness"=\'claude_code\' WHERE "ownerId"=$1 AND "workspaceId"=$2', [f.ownerId, f.workspaceId])
     await pool.query('UPDATE model_order_entries SET position=position+100 WHERE "ownerId"=$1 AND "workspaceId"=$2', [f.ownerId, f.workspaceId])
