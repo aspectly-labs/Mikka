@@ -122,6 +122,22 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const verified = await bots.coordinatorBot(p.id, p.workspaceId, { backfill: false })
     assert.ok((await appPool.query('SELECT 1 FROM coordinator_bots WHERE "ownerId"=$1 AND "botId"=$2', [p.id, verified.botId])).rowCount)
   })
+  await t.test('first Bot belongs to its caller transaction, not a second committed onboarding', async () => {
+    const { id: userId, workspaceId } = await person('atomic-first-bot')
+    const environmentId = randomUUID()
+    await workspacePool.query('INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES($1,$2,$3,$4,$5,$5)',
+      [environmentId,workspaceId,'Default',{},userId])
+    const [{ withProjectResourceLease }, { writeTransaction }, { ensureCoordinatorBot }] = await Promise.all([
+      import('../lib/project-resources/store'), import('../lib/operations/write-transaction'), import('../lib/computer/auto-runtime'),
+    ])
+    await assert.rejects(withProjectResourceLease(userId,workspaceId,()=>writeTransaction(appPool,async client=>{
+      const id = await ensureCoordinatorBot(appPool,{userId,workspaceId},client)
+      assert.equal((await client.query('SELECT "environmentId" FROM bots WHERE id=$1',[id])).rows[0].environmentId,environmentId)
+      throw Error('declined after registration')
+    })),/declined after registration/)
+    assert.equal((await appPool.query('SELECT id FROM bots WHERE "ownerId"=$1',[userId])).rowCount,0)
+    assert.equal((await appPool.query('SELECT 1 FROM coordinator_bots WHERE "ownerId"=$1',[userId])).rowCount,0)
+  })
   const messageRows = (userId: string) => pool.query<{ botId: string | null; position: number; text: string }>(
     `SELECT "botId",position,message->>'content' AS text FROM coordinator_messages WHERE "userId"=$1 ORDER BY "botId" NULLS FIRST,position`, [userId])
   const sourceEvent = async (userId: string, payload: Record<string, unknown> = { text: 'Synthetic owner request' }) => {
