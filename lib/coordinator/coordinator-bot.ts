@@ -21,10 +21,8 @@ import { projectOwnerBotRow } from '@/lib/bot-projection'
  */
 export interface CoordinatorBot { botId: string; workspaceId: string }
 
-const RESOLVED_MS = 60_000
 /** A row written the old way by an older instance during a deploy is moved by the next pass. */
 const BACKFILL_MS = 10 * 60_000
-const resolved = new Map<string, { bot: CoordinatorBot; at: number }>()
 const backfilled = new Map<string, number>()
 const backfillFresh = (ownerId: string) => Date.now() - (backfilled.get(ownerId) ?? -Infinity) < BACKFILL_MS
 
@@ -68,8 +66,10 @@ async function personalCoordinatorForBackfill(ownerId: string): Promise<Coordina
           AND NOT EXISTS (SELECT 1 FROM agent_kit_heads current_head
             WHERE current_head.owner_id=$1 AND current_head.bot_key=c."botId"::text))) AS "legacyWork"
     FROM coordinator_bots c WHERE c."ownerId"=$1 AND c."workspaceId"=$2`, [ownerId, workspaceId])).rows[0]
-  if (found?.botId && found.legacyWork === false) return null
-  return ensureFor(ownerId, workspaceId)
+  // A retired marker is a tombstone, not permission to move a private chat to the next Bot.
+  if (found) return found.botId && found.legacyWork !== false ? { botId: found.botId, workspaceId } : null
+  const candidate = await ensureFor(ownerId, workspaceId)
+  return await isCoordinatorBot(pool, ownerId, candidate.botId) ? candidate : null
 }
 
 async function ensureFor(ownerId: string, workspaceId: string): Promise<CoordinatorBot> {
@@ -91,16 +91,13 @@ async function ensureFor(ownerId: string, workspaceId: string): Promise<Coordina
  */
 export async function coordinatorBot(ownerId: string, workspaceId: string | null, options: { backfill?: boolean } = {}): Promise<CoordinatorBot> {
   const where = workspaceId ?? await personalWorkspaceId(ownerId)
-  const key = `${ownerId}:${where}`
-  const cached = resolved.get(key)
-  const bot = cached && Date.now() - cached.at < RESOLVED_MS ? cached.bot : await ensureFor(ownerId, where)
-  resolved.set(key, { bot, at: cached?.bot === bot ? cached.at : Date.now() })
+  const bot = await ensureFor(ownerId, where)
   if (options.backfill !== false && !backfillFresh(ownerId)) {
     // Older data has no workspace of its own, so it goes to the personal Coordinator. A move that cannot take its
     // locks now (lock_timeout) is retried on the next read; the chat stays usable meanwhile.
     try {
       const { pool } = await import('@/lib/db')
-      const personal = workspaceId ? await personalCoordinatorForBackfill(ownerId) : bot
+      const personal = await personalCoordinatorForBackfill(ownerId)
       if (personal) await backfillCoordinatorChat(pool, ownerId, personal)
       backfilled.set(ownerId, Date.now())
     } catch (error) { console.error('Coordinator chat move deferred', { code: (error as { code?: string }).code }) }
@@ -125,18 +122,24 @@ export async function openChatBotId(user: { id: string; email: string; name: str
 
 /**
  * The bot list (web left column, mobile home): the person's bots in this
- * workspace with this workspace's Coordinator first, marked `coordinator`.
+ * workspace. The route default is metadata, not a pin, privilege or special role.
  */
 export async function listOwnerBots(ownerId: string, workspaceId: string) {
-  const [{ db }, { bots }, { and, asc, desc, eq, isNull, sql }] = await Promise.all([import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm')])
-  const { botId } = await coordinatorBot(ownerId, workspaceId)
+  const [{ db }, { bots }, { and, asc, eq, isNull, sql }] = await Promise.all([import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm')])
+  const { ActionFailureError } = await import('@/lib/action-error')
+  const selected = await coordinatorBot(ownerId, workspaceId).catch(error => {
+    if (error instanceof ActionFailureError && error.code === 'botNotFound') return null
+    throw error
+  })
+  if (!selected) return []
+  const { botId } = selected
   const isCoordinator = sql<boolean>`${bots.id} = ${botId}`
-  // The row menu's Share shows the current access; Coordinator always projects environmentId = null and private visibility.
+  // Show each Bot’s real resource policy and Environment.
   const visibility = sql<'shared' | 'private'>`coalesce((select p.visibility from resource_access_policies p where p.kind='bot' and p.id="bots"."id"),'private')`
   const rows = await db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, coordinator: isCoordinator, environmentId: bots.environmentId, visibility }).from(bots)
     // An archived bot leaves the person's lists (lib/bot-lifecycle.ts); its chat stays reachable by address.
     .where(and(eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
-    .orderBy(desc(isCoordinator), asc(bots.createdAt))
+    .orderBy(asc(bots.createdAt), asc(bots.id))
   return rows.map(projectOwnerBotRow)
 }
 
@@ -147,7 +150,6 @@ export async function isCoordinatorBot(query: Pick<Pool, 'query'>, ownerId: stri
 
 /** Tests reset what this process remembers between cases. */
 export function forgetCoordinatorBots() {
-  resolved.clear()
   backfilled.clear()
 }
 

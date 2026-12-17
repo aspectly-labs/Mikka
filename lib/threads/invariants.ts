@@ -16,7 +16,6 @@ type ThreadInvariantCode =
   | 'thread_kind_immutable'
   | 'thread_workspace_mismatch'
   | 'thread_environment_mismatch'
-  | 'coordinator_environment_must_be_null'
   | 'standard_bot_requires_environment'
 
 export class ThreadInvariantError extends Error {
@@ -32,7 +31,6 @@ export interface BotBindingTarget {
   id: string
   workspaceId: string
   environmentId: string | null
-  isCoordinator: boolean
 }
 
 export interface ThreadInvariantSubject {
@@ -42,17 +40,9 @@ export interface ThreadInvariantSubject {
   environmentId: string | null
 }
 
-/**
- * Standard Bots bind rigidly to one non-null Environment at creation;
- * the default workspace Coordinator MUST have `environmentId = null`.
- */
-export function assertBotEnvironmentBinding(bot: Pick<BotBindingTarget, 'isCoordinator' | 'environmentId'>): void {
-  if (bot.isCoordinator && bot.environmentId !== null) {
-    throw new ThreadInvariantError('coordinator_environment_must_be_null')
-  }
-  if (!bot.isCoordinator && bot.environmentId === null) {
-    throw new ThreadInvariantError('standard_bot_requires_environment')
-  }
+/* First and later Bots use the same Environment contract. */
+export function assertBotEnvironmentBinding(bot: Pick<BotBindingTarget, 'environmentId'>): void {
+  if (bot.environmentId === null) throw new ThreadInvariantError('standard_bot_requires_environment')
 }
 
 /**
@@ -73,12 +63,6 @@ export function assertThreadCreation(input: {
 
   if (input.bot.workspaceId !== input.workspaceId) {
     throw new ThreadInvariantError('thread_workspace_mismatch')
-  }
-  if (input.bot.isCoordinator) {
-    if (input.environmentId !== null) {
-      throw new ThreadInvariantError('coordinator_environment_must_be_null')
-    }
-    return
   }
   if (input.environmentId !== input.bot.environmentId) {
     throw new ThreadInvariantError('thread_environment_mismatch')
@@ -104,7 +88,7 @@ export function assertThreadEnvironmentUpdate(
  * - `bot_home`: NEVER reparentable (neither to another Bot nor to standalone).
  * - `work` → `null` (detach to standalone): ALWAYS allowed (preserves `environmentId`).
  * - `work` → `targetBot`: allowed ONLY when `targetBot` is in the same workspace AND
- *   has the exact same `environmentId` (including `null` for Coordinator + non-repo thread).
+ *   has the exact same `environmentId`.
  */
 export function assertThreadReparenting(input: {
   thread: ThreadInvariantSubject
@@ -120,12 +104,6 @@ export function assertThreadReparenting(input: {
 
   if (targetBot.workspaceId !== thread.workspaceId) {
     throw new ThreadInvariantError('thread_workspace_mismatch')
-  }
-  if (targetBot.isCoordinator) {
-    if (thread.environmentId !== null) {
-      throw new ThreadInvariantError('coordinator_environment_must_be_null')
-    }
-    return
   }
   if (thread.environmentId !== targetBot.environmentId) {
     throw new ThreadInvariantError('thread_environment_mismatch')

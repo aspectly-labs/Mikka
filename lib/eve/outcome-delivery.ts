@@ -19,7 +19,7 @@ interface StoredOutcome {
   sourceId:string; kind:InboxEvent['kind']; tier:InboxEvent['tier']; runId:string|null; issueId:string|null
   payload:Record<string,unknown>; message:Record<string,unknown>; issueOwner:string|null
   issueWorkspace:string|null; ownershipState:string|null; issueContent:Parameters<typeof readIssueMetadata>[0]
-  personalCoordinator:boolean
+  personalWorkspace:boolean
 }
 interface DeliveryServices {
   telegram(threadId:string,text:string):Promise<void>
@@ -69,8 +69,7 @@ export function createEveOutcomeDelivery(app:Query,workspace:Query,overrides:Par
     const {rows:[row]}=await app.query<StoredOutcome>(`SELECT e.id AS "sourceId",e.kind,e.tier,e."runId",e."issueId",
       jsonb_build_object('telegram', e.payload->'telegram', 'verificationCode', e.payload#>'{assessment,verificationCode}') AS payload,m.message,
       i."userId" AS "issueOwner",i."workspaceId" AS "issueWorkspace",i."ownershipState",
-      jsonb_build_object('type', 'doc', 'attrs', i.content->'attrs') AS "issueContent",
-      EXISTS(SELECT 1 FROM coordinator_bots cb WHERE cb."ownerId"=$2 AND cb."botId"=$3 AND cb."workspaceId"=$4) AS "personalCoordinator"
+      jsonb_build_object('type', 'doc', 'attrs', i.content->'attrs') AS "issueContent"
       FROM eve_sessions s JOIN bots b ON b.id=s.bot_id AND b."ownerId"=s.owner_id AND b."workspaceId"=s.workspace_id
       JOIN eve_turn_sources t ON t.session_id=s.session_id AND t.turn_id=$5
       JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=s.owner_id AND e."botId"=s.bot_id AND e."deliveredAt" IS NOT NULL
@@ -87,11 +86,11 @@ export function createEveOutcomeDelivery(app:Query,workspace:Query,overrides:Par
       JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m."userId"=$1 AND m.status='active'
       WHERE w.id=$2 AND (w.kind='team' OR (w.kind='personal' AND w."userId"=$1))`,[scope.ownerId,scope.workspaceId])
     if(!member)return null
-    row.personalCoordinator=row.personalCoordinator&&member.kind==='personal'&&member.userId===scope.ownerId
+    row.personalWorkspace=member.kind==='personal'&&member.userId===scope.ownerId
     return row
   }
   async function telegramAllowed(scope:EveScope,source:StoredOutcome,target:TelegramReplyTarget) {
-    if(!source.personalCoordinator)return false
+    if(!source.personalWorkspace)return false
     if(source.issueId&&(!source.issueOwner||source.ownershipState!=='bound'||source.issueWorkspace!==scope.workspaceId||readIssueMetadata(source.issueContent).deletedAt))return false
     const {rowCount}=await app.query(`SELECT 1 FROM telegram_links l JOIN telegram_conversations c ON c."userId"=l."userId"
       WHERE l."userId"=$1 AND l."telegramUserId"=$2 AND c."threadId"=$3`,[scope.ownerId,target.telegramUserId,target.threadId])

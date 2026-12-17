@@ -1,7 +1,7 @@
 import 'server-only'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { botListChanged } from '../live/lists'
+import { DEFAULT_BOT_SHAPE } from '../bot-shapes'
 
 type Actor = { userId: string; workspaceId: string }
 export type BotCloudRuntime = { botId: string; harness: 'codex' | 'claude_code'; agentId: string }
@@ -14,33 +14,21 @@ export const botRuntimeProvisioner = {
   },
 }
 
-/** The owner's Coordinator in this workspace: an ordinary bot row (glossary:
- * the Coordinator is a bot), named in coordinator_bots and created on first
- * use. Its cloud runtime is its own, so a Coordinator run never borrows
- * another bot's (#727). A bot the person already named "Coordinator" keeps
- * its name; this one takes the next free one. */
+/** Routing only, not a permission. Callers with an APP transaction see their own rows. */
+export async function activeDefaultBot(executor: Pick<PoolClient, 'query'>, actor: Actor) {
+  return (await executor.query<{ botId: string }>(`SELECT b.id AS "botId" FROM bots b
+    LEFT JOIN coordinator_bots c ON c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId"
+    WHERE b."ownerId"=$1 AND b."workspaceId"=$2 AND b."archivedAt" IS NULL
+    ORDER BY (c."botId" IS NOT NULL) DESC, b."createdAt", b.id LIMIT 1`, [actor.userId, actor.workspaceId])).rows[0]?.botId ?? null
+}
+
+/** Seed an ordinary Bot only for the first use of this workspace. */
 export async function ensureCoordinatorBot(pool: Pool, actor: Actor, existing?: PoolClient) {
-  const find = async (query: Pick<Pool, 'query'>) => (await query.query<{ botId: string }>(
-    'SELECT "botId" FROM coordinator_bots WHERE "ownerId"=$1 AND "workspaceId"=$2', [actor.userId, actor.workspaceId])).rows[0]?.botId
-  const found = await find(existing ?? pool)
+  const found = await activeDefaultBot(existing ?? pool, actor)
   if (found) return found
-  const client = existing ?? await pool.connect()
-  try {
-    if (!existing) await client.query('BEGIN')
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`coordinator-bot:${actor.userId}:${actor.workspaceId}`])
-    let botId = await find(client)
-    if (!botId) {
-      const taken = new Set((await client.query<{ name: string }>(`SELECT lower(name) AS name FROM bots WHERE "ownerId"=$1 AND "workspaceId"=$2 AND lower(name) LIKE 'coordinator%'`, [actor.userId, actor.workspaceId])).rows.map(row => row.name))
-      let name = 'Coordinator'
-      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Coordinator ${n}`
-      botId = randomUUID()
-      await client.query('INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,$4)', [botId, actor.workspaceId, actor.userId, name])
-      await client.query('INSERT INTO coordinator_bots ("ownerId","workspaceId","botId") VALUES ($1,$2,$3)', [actor.userId, actor.workspaceId, botId])
-      await botListChanged(client, botId)
-    }
-    if (!existing) await client.query('COMMIT')
-    return botId
-  } catch (error) { if (!existing) await client.query('ROLLBACK'); throw error } finally { if (!existing) client.release() }
+  const { createOwnedBot } = await import('../bot-create')
+  const bot = await createOwnedBot({ ownerId: actor.userId, workspaceId: actor.workspaceId }, { name: 'Coordinator', shape: DEFAULT_BOT_SHAPE }, { seed: true, existing })
+  return bot.id
 }
 
 async function findRuntime(pool: Pool, actor: Actor, botId: string, harness: string) {

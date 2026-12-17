@@ -206,8 +206,8 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     await scope.run(async () => {
       // The kept bot and its threads have no owner left to cascade from.
       await pool.query('delete from artifacts where id = $1', [artifact])
-      await pool.query('delete from agent_runs where "botId" = $1', [bot])
-      await pool.query('delete from bots where id = $1', [bot])
+      await pool.query('delete from agent_runs where "botId" = any($1::uuid[])', [[bot, coordinator]])
+      await pool.query('delete from bots where id = any($1::uuid[])', [[bot, coordinator]])
       await pool.query('delete from agents where id = $1', [agent])
       for (const table of ['mikka_team_issues', 'mikka_teams']) await pool.query(`delete from ${table} where "workspaceId" = any($1::uuid[])`, [[solo, shared, carolsTeam]])
       await pool.query('delete from mikka_workspace_members where "workspaceId" = any($1::uuid[])', [[solo, shared, carolsTeam]])
@@ -351,9 +351,12 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     assert.equal((await pool.query('select 1 from agents where id = $1', [agent])).rowCount, 1)
     assert.equal((await pool.query('select 1 from run_tokens where "runId" = $1', [liveRun])).rowCount, 0, 'credentials of a kept thread still go')
     assert.equal((await pool.query('select 1 from bot_desktops where "botId" = $1 union all select 1 from bot_subagents where "botId" = $1', [bot])).rowCount, 0, 'rows bound to the old owner go')
-    // Her bot in her own workspace and her Coordinator go with their threads.
-    assert.equal((await pool.query('select 1 from bots where id = any($1::uuid[])', [[soloBot, coordinator]])).rowCount, 0)
-    assert.equal((await pool.query('select 1 from agent_runs where id = any($1::uuid[])', [[soloRun, coordinatorRun]])).rowCount, 0)
+    // Personal workspace data goes. The first shared-workspace Bot follows the peer's retention and ACL.
+    assert.equal((await pool.query('select 1 from bots where id=$1', [soloBot])).rowCount, 0)
+    assert.equal((await pool.query('select 1 from agent_runs where id=$1', [soloRun])).rowCount, 0)
+    assert.equal((await pool.query('select 1 from bots where id=$1 and "ownerId" is null and "archivedAt" is not null', [coordinator])).rowCount, 1)
+    assert.equal((await pool.query('select 1 from agent_runs where id=$1 and "botId"=$2', [coordinatorRun, coordinator])).rowCount, 1)
+    assert.equal((await pool.query(`select mikka_resource_acl_allowed('account',$1,$2,'thread',$3,'canReadContent') as allowed`, [bob, shared, coordinatorRun])).rows[0].allowed, false)
     assert.equal((await pool.query('select 1 from run_messages where "runId" = $1', [soloRun])).rowCount, 0)
 
     // The bot list shows it with no owner, and 用量 groups it under 「待接管」.
@@ -379,7 +382,7 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     await assert.rejects(takeOverBot(dave, shared, bot), (error: unknown) => error instanceof WorkspaceError)
     await pool.query('delete from mikka_workspace_members where "workspaceId" = $1 and "userId" = $2', [shared, dave])
     // Bob, an admin there, takes it over as from any member who left: it runs again, as his, with its threads.
-    assert.deepEqual((await archivedBots(bob, shared)).map(row => [row.id, row.ownerId]), [[bot, null]])
+    assert.deepEqual((await archivedBots(bob, shared)).map(row => [row.id, row.ownerId]).sort(), [[bot, null], [coordinator, null]].sort())
     assert.deepEqual(await takeOverBot(bob, shared, bot), { bots: 1 })
     assert.deepEqual((await pool.query('select "ownerId", "archivedAt" from bots where id = $1', [bot])).rows, [{ ownerId: bob, archivedAt: null }])
     assert.equal((await pool.query('select 1 from agent_runs where "botId" = $1', [bot])).rowCount, 2)
@@ -783,8 +786,9 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
     for (const id of operationIds) await assert.rejects(writes.view(actor, id), /operationSessionUnavailable/)
     assert.equal(providerCalls, 0)
     assert.deepEqual(await rows('operation_ledger', 'operationId', operationIds), retainedOperations, 'failed claim and replay attempts leave every retained ledger row unchanged')
-    assert.deepEqual((await pool.query('SELECT "botId","wakeLeaseUntil" FROM coordinator_events WHERE id=$1', [completedFactory.eventId])).rows, [{ botId: null, wakeLeaseUntil: null }])
-    assert.equal((await pool.query('SELECT count(*)::int n FROM bots WHERE id=ANY($1::uuid[])', [[personalBot, coordinator]])).rows[0].n, 0)
+    assert.deepEqual((await pool.query('SELECT "botId","wakeLeaseUntil" FROM coordinator_events WHERE id=$1', [completedFactory.eventId])).rows, [{ botId: coordinator, wakeLeaseUntil: null }])
+    assert.equal((await pool.query('SELECT 1 FROM bots WHERE id=$1', [personalBot])).rowCount, 0)
+    assert.equal((await pool.query('SELECT 1 FROM bots WHERE id=$1 AND "ownerId" IS NULL AND "archivedAt" IS NOT NULL', [coordinator])).rowCount, 1)
     assert.deepEqual(removedObjects.sort(), [...fixtures.filter(run => !run.keep).flatMap(run => run.keys), direct[1].key].sort())
     const journal = (await pool.query('SELECT id,stage,plan FROM account_deletion_jobs WHERE "subjectUserId"=$1', [subject])).rows[0]
     assert.equal(journal.stage, 'completed')
