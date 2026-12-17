@@ -13,7 +13,7 @@ export function matchingRun(run, repo, workflowId) {
   return run.repository?.full_name === repo && run.head_repository?.full_name === repo
     && run.workflow_id === workflowId && run.path === workflow
     && run.event === 'pull_request' && run.actor?.login === bot
-    && /^mergify\/merge-queue\//.test(run.head_branch ?? '') && sha.test(run.head_sha)
+    && typeof run.head_branch === 'string' && run.head_branch.startsWith('mergify/merge-queue/') && sha.test(run.head_sha)
     && run.status === 'completed' && run.conclusion === 'success'
     && Number.isSafeInteger(run.id) && Number.isSafeInteger(run.run_attempt)
 }
