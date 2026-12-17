@@ -78,16 +78,28 @@ async function linkedThread(ownerId: string, workspaceId: string, runId: string)
   return chain?.threadId === runId.toLowerCase() ? chain : null
 }
 
-// Both recent and older transcript pages use this path; lifecycle commands keep
-// their existing semantics. A failed canonical lookup never widens to another Thread.
-async function boundHistory(ownerId: string, workspaceId: string, threadId: string) {
-  const scope = await readBoundTranscript(pool, { ownerId, workspaceId }, threadId)
-  return scope === 'partial' ? linkedThread(ownerId, workspaceId, threadId) : scope
+// Resolution of a Thread URL and its transcript share one request-local lookup.
+// The route still rechecks access to the selected row; nothing is cached across requests.
+function transcriptReader(): typeof linkedThread {
+  let last: { ownerId: string; workspaceId: string; ref: string; result: ReturnType<typeof linkedThread> } | undefined
+  return (ownerId, workspaceId, threadId) => {
+    const ref = threadId.toLowerCase()
+    if (last && ownerId === last.ownerId && workspaceId === last.workspaceId && ref === last.ref) return last.result
+    const result = readBoundTranscript(pool, { ownerId, workspaceId }, ref).then(async scope => {
+      if (!scope?.hasUnboundNeighbor) return scope
+      // If old links cannot identify one complete chain, keep the known FK
+      // members. Ambiguous unbound rows must not hide a persisted conversation.
+      return await linkedThread(ownerId, workspaceId, ref) ?? scope
+    })
+    last = { ownerId, workspaceId, ref, result }
+    return result
+  }
 }
 
-async function transcriptAttempts(row: { id: string; userId: string; workspaceId: string | null; historyThreadId: string | null }) {
-  if (!row.historyThreadId) return readRunChain(pool, row.userId, row.id)
-  const scope = row.workspaceId && await boundHistory(row.userId, row.workspaceId, row.historyThreadId)
+async function transcriptAttempts(row: { id: string; userId: string; workspaceId: string | null; historyThreadId: string | null },
+  read: typeof linkedThread, threadId = row.historyThreadId) {
+  if (!threadId) return readRunChain(pool, row.userId, row.id)
+  const scope = row.workspaceId && await read(row.userId, row.workspaceId, threadId)
   if (!scope || !scope.attempts.some(attempt => attempt.runId === row.id)) throw new ActionFailureError('runNotFound')
   return scope
 }
@@ -654,8 +666,9 @@ async function readPagedThreadMessages(runIds: string[], viewerId: string, owner
 export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) {
   return withDatabaseOperation('/actions/threads/history', async () => {
     const position = threadHistoryPosition.parse(before)
-    const { row, user } = await readableThread(issueId, runId, threadIdentityColumns, boundHistory)
-    const chain = await transcriptAttempts(row)
+    const read = transcriptReader()
+    const { row, user } = await readableThread(issueId, runId, threadIdentityColumns, read)
+    const chain = await transcriptAttempts(row, read, row.id === runId.toLowerCase() ? row.historyThreadId : runId)
     const from = chain ? Math.max(0, chain.attempts.findIndex(attempt => attempt.runId === row.id)) : 0
     const runIds = chain ? chain.attempts.slice(from).map(attempt => attempt.runId) : [row.id]
     if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
@@ -670,7 +683,7 @@ export async function getIssueThread(issueId: string | null, runId: string, afte
   return withDatabaseOperation('/actions/threads/detail', () => readIssueThread(issueId, runId, after))
 }
 
-async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null, threadId?: string): Promise<IssueThreadDetail> {
+async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null, threadId?: string, read = transcriptReader()): Promise<IssueThreadDetail> {
   const history = after && 'kind' in after ? threadHistoryInput.parse(after) : null
   const cursor = after && !history ? threadChunkCursor.parse(after) : null
   const resuming = Boolean(cursor || history?.after)
@@ -678,12 +691,12 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const { readRevisions } = await import('@/lib/live/revision-read')
   const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId },
     ...(threadId ? [{ kind: 'thread' as const, id: threadId }] : [])])
-  const { row, user } = resuming ? await readableThread(issueId, runId, threadCursorColumns, boundHistory) : await readableThread(issueId, runId, threadColumns, boundHistory)
+  const { row, user } = resuming ? await readableThread(issueId, runId, threadCursorColumns, read) : await readableThread(issueId, runId, threadColumns, read)
   // Capture both the Thread and execution revisions before the transcript.
-  if (row.id !== runId.toLowerCase()) return readIssueThread(issueId, row.id, after, runId)
+  if (row.id !== runId.toLowerCase()) return readIssueThread(issueId, row.id, after, runId, read)
   // Named by its task, not by system text prepended to the prompt (lib/thread-prompt.ts); a cursor read's prompt is already its name lines.
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }
-  const chain = await transcriptAttempts(row)
+  const chain = await transcriptAttempts(row, read, threadId ?? row.historyThreadId)
   // Thread tags & folder live on chain.rootRunId (lib/thread-lifecycle.ts); inherit them when reading a continuation run.
   let namedWithRootOrg = named
   if (chain && chain.rootRunId !== row.id) {

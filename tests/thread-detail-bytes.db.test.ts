@@ -137,7 +137,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
           await as(() => getOlderIssueThread(issue, run, initial.historyPage!.before!)))
         // A later execution need not contain a legacy parent link. Membership
         // comes from thread_id on both the latest page and older history.
-        const second = randomUUID()
+        const second = randomUUID(), unbound = randomUUID()
         try {
           await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,thread_id)
             VALUES($1,$2,$3,$4,'running','Second turn',$5)`, [second, owner, issue, agent, threadId])
@@ -147,17 +147,24 @@ test('an open thread\'s later reads leave its prompt and report in the database 
           const joined = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
           assert.deepEqual(joined.thread.attempts.map(a => a.runId), [run, second])
           assert.ok(joined.chunks.some(c => c.chunk.delta === 'latest second turn'))
-          let before = joined.historyPage?.before
+          // A partial backfill cannot make the two bound runs disappear even
+          // when the older identity reader cannot link their legacy components.
+          await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,"continuesRunId")
+            VALUES($1,$2,$3,$4,'running','Unbound historical continuation',$5)`, [unbound, owner, issue, agent, second])
+          const mixed = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
+          assert.deepEqual(mixed.thread.attempts.map(a => a.runId), [run, second])
+          assert.ok(mixed.chunks.some(c => c.chunk.delta === 'latest second turn'))
+          let before = mixed.historyPage?.before
           let foundOldest = false
           while (before) {
             const page = await as(() => getOlderIssueThread(issue, threadId, before!))
-            assert.equal(page.chain, joined.historyPage!.chain)
+            assert.equal(page.chain, mixed.historyPage!.chain)
             foundOldest ||= page.chunks.some(c => c.chunk.delta === 'older second turn')
             before = page.before
           }
           assert.ok(foundOldest)
         } finally {
-          await pool.query('delete from agent_runs where id=$1', [second])
+          await pool.query('delete from agent_runs where id=any($1::uuid[])', [[unbound, second]])
         }
       } finally {
         await pool.query('delete from threads where id=$1', [threadId])

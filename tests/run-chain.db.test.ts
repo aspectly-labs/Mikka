@@ -81,12 +81,14 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
       await pool.query('update agent_runs set thread_id=$1 where id=any($2::uuid[])', [threadId, [root, next]])
       await run(me, issueId, 'succeeded')
       const scope = await readBoundTranscript(pool, actor, threadId)
-      assert.ok(scope && scope !== 'partial')
+      assert.ok(scope && !scope.hasUnboundNeighbor)
       assert.deepEqual(ids(scope), [root, next])
       assert.equal(await readBoundTranscript(pool, { ...actor, ownerId: foreign.userId }, threadId), null)
       assert.equal(await readBoundTranscript(pool, { ...actor, workspaceId: randomUUID() }, threadId), null)
       await run(me, issueId, 'running', { continues: next })
-      assert.equal(await readBoundTranscript(pool, actor, threadId), 'partial')
+      const partial = await readBoundTranscript(pool, actor, threadId)
+      assert.ok(partial?.hasUnboundNeighbor)
+      assert.deepEqual(ids(partial), [root, next])
     } finally {
       await pool.query('delete from threads where id=$1', [threadId])
     }

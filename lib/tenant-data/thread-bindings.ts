@@ -70,7 +70,6 @@ export async function readBoundTranscript(q: Query, owner: Owner, threadId: stri
     FROM members m JOIN ${agentRuns} x ON x.id=m.id
     CROSS JOIN a JOIN ${agentRuns} r ON r.id=a.root CROSS JOIN partial`)
   const { rows } = await q.query(statement.sql, statement.params)
-  if (rows[0]?.incomplete === true) return 'partial' as const
   const [chain] = foldChains(rows)
-  return chain ? { ...chain, threadId, ...(rows[0]?.codexPlanEnabled === true ? { codexPlanEnabled: true as const } : {}) } : null
+  return chain ? { ...chain, threadId, hasUnboundNeighbor: rows[0]?.incomplete === true, ...(rows[0]?.codexPlanEnabled === true ? { codexPlanEnabled: true as const } : {}) } : null
 }
