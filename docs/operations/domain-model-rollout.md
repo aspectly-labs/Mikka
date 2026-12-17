@@ -5,7 +5,7 @@
 本文保留公共迁移、归属和生命周期合同。公司生产观测、发布账号与操作记录见
 [私有运维入口](README.md)；文档说明不表示生产验收已完成。
 
-> 以下 Project v2 迁移说明是历史记录。按 #4066，`Production smoke` 的手动领域验收从现有共享 Environment 选择仓库，使用 `preflight` 检查，或 `active` 生成并保留 Task 报告，不再创建 Project 或修改已有 Environment。常规 Smoke 不运行此手动入口。
+> 按 #4066，`Production smoke` 的手动领域验收从现有共享 Environment 选择仓库，使用 `preflight` 检查，或 `active` 生成并保留 Task 报告，不再创建 Project 或修改已有 Environment。常规 Smoke 不运行此手动入口。下方迁移和数据完整性说明不受此变更影响。
 
 ## 1. 入口与双数据库顺序
 
