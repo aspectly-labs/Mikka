@@ -117,7 +117,7 @@ test('CLI records the real checkout, accepts a verified Actions receipt, and fai
       const path = new URL(req.url, 'http://localhost').pathname.split('/').slice(4).join('/')
       const body = path === 'actions/runs/45'
         ? { ...run, head_sha: after, workflow_id: wrongWorkflowId ? 'not-a-workflow-id' : run.workflow_id }
-        : path === 'actions/workflows/39/runs' ? { workflow_runs: [{ ...run, head_sha: head }] }
+        : path === 'actions/workflows/ui-policy.yml/runs' ? { workflow_runs: [{ ...run, head_sha: head }] }
         : path === 'actions/runs/43/artifacts'
           ? { artifacts: [{ id: 7, name: 'postmerge-ci-proof-2', size_in_bytes: archive.length, workflow_run: { id: 43, head_sha: head } }] }
           : path === `git/commits/${head}`

@@ -111,7 +111,7 @@ export async function main(env = process.env, fetchActions = fetch) {
     if (!Number.isSafeInteger(runId) || runId <= 0) return
     const current = await json(fetchActions(`${root}/actions/runs/${encodeURIComponent(runId)}`, restOptions))
     if (!Number.isSafeInteger(current.workflow_id) || current.workflow_id <= 0 || current.path !== workflow || current.repository?.full_name !== target.repo || current.head_sha !== event.after) return
-    const { workflow_runs: runs } = await json(fetchActions(`${root}/actions/workflows/${encodeURIComponent(current.workflow_id)}/runs?event=pull_request&status=success&actor=mergify%5Bbot%5D&per_page=20`, restOptions))
+    const { workflow_runs: runs } = await json(fetchActions(`${root}/actions/workflows/ui-policy.yml/runs?event=pull_request&status=success&actor=mergify%5Bbot%5D&per_page=20`, restOptions))
     for (const run of runs.filter(run => matchingRun(run, target.repo, current.workflow_id))) {
       const { artifacts } = await json(fetchActions(`${root}/actions/runs/${encodeURIComponent(run.id)}/artifacts?name=postmerge-ci-proof-${encodeURIComponent(run.run_attempt)}`, restOptions))
       const found = artifacts.filter(a => !a.expired && a.name === `postmerge-ci-proof-${run.run_attempt}`
