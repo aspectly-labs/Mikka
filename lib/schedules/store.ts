@@ -27,10 +27,10 @@ export type WorkspaceGuard = <T>(ownerId: string, workspaceId: string | null, wo
 export type MessageGuard = (tx: PoolClient, ownerId: string, value: unknown) => Promise<void>
 export type IssueReader = (tx: PoolClient, ownerId: string, issueId: string) => Promise<{ id: string; title: string; status: string } | null>
 /** What one dispatch_task run made: the task (as the chat's task line shows it) and the request event behind it. */
-export type DispatchResult = { id: string; title: string; status: string; identifier: string | null; eventId?: string; requestedBy?: string; runId?: string; continued?: true }
+export type DispatchResult = { threadId?: string; id: string; title: string; status: string; identifier: string | null; eventId?: string; requestedBy?: string; runId?: string; continued?: true }
 /** How each run is set up beyond the request: the Environment, model and effort, machine size and the thread's organize. */
 export type DispatchRun = Pick<Definition, 'environmentId' | 'model' | 'machineSize' | 'runs'>
-export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'webhook'; single?: true; thread?: string; run?: DispatchRun; /** Host-derived, never a schedule form field. */ codeReview?: true }
+export type DispatchInput = { ownerId: string; workspaceId: string; scheduleId: string; occurrenceId: string; leaseToken?: string; task: DispatchTask; event?: string; source?: 'github' | 'linear' | 'slack' | 'webhook'; single?: true; thread?: string; run?: DispatchRun; /** Host-derived, never a schedule form field. */ codeReview?: true }
 /** What started a run: a GitHub event and the indexes of the triggers that took it, or the webhook requests it batched. */
 export type OccurrenceTrigger = { event: GitHubAutomationEvent | LinearAutomationEvent | SlackAutomationEvent; triggers: number[] } | { webhook: { requests: WebhookRequest[] } }
 /** One finished run to post: the automation, how it ended, and the task it made or added to. */
@@ -300,6 +300,9 @@ export class ScheduleStore {
         const taskVisible = issueVisibilityPredicate(actor.ownerId, { allowedIds: [], workspaceIds: row.workspace_id ? [row.workspace_id] : [] })
         const result = privileged ? sql`CASE
           WHEN o.definition#>>'{task,kind}' NOT IN ('dispatch_task','issue_snapshot') THEN o.result
+          WHEN o.result ? 'threadId' THEN (SELECT o.result FROM threads t WHERE t.id=CASE
+            WHEN pg_input_is_valid(o.result->>'threadId','uuid') THEN (o.result->>'threadId')::uuid END
+            AND t.workspace_id=${row.workspace_id}::uuid AND t.owner_id=${actor.ownerId} AND t.archived_at IS NULL)
           WHEN EXISTS (SELECT 1 FROM ${issues} WHERE ${issues.id}=CASE
             WHEN pg_input_is_valid(o.result->>'id','uuid') THEN (o.result->>'id')::uuid END
             AND ${taskVisible}) THEN o.result
@@ -719,7 +722,7 @@ export class ScheduleStore {
     const event=!o.trigger?undefined:'event' in o.trigger?(o.trigger.event.source==='linear'?describeLinearEvent(o.trigger.event):o.trigger.event.source==='slack'?describeSlackEvent(o.trigger.event):describeGitHubEvent(o.trigger.event)):describeWebhook(o.trigger.webhook.requests)
     if(o.trigger&&'event' in o.trigger&&event&&!await this.runWhenHolds(row,o,event))return this.skipQuietly(row,o,'runWhenNotMet')
     const run:DispatchRun={...(d.environmentId?{environmentId:d.environmentId}:{}),...(d.model?{model:d.model}:{}),...(d.machineSize?{machineSize:d.machineSize}:{}),...(d.runs?{runs:d.runs}:{})}
-    const result=await this.automation.dispatch({ownerId:runner,workspaceId:row.workspace_id,scheduleId:row.id,occurrenceId:o.id,task,...(event&&source?{event,source}:{}),
+    const result=await this.automation.dispatch({ownerId:runner,workspaceId:row.workspace_id,scheduleId:row.id,occurrenceId:o.id,leaseToken:o.lease_token!,task,...(event&&source?{event,source}:{}),
       ...(d.eachRun==='same_task'?{single:true as const}:{}),...(d.eachRun==='existing_thread'&&d.singleThreadId?{thread:d.singleThreadId}:{}),...(Object.keys(run).length?{run}:{})})
     const recorded=await this.workspace(row.owner_id,row.workspace_id,()=>this.transaction(async tx=>{
       await tx.query('SELECT id FROM user_schedules WHERE id=$1 FOR UPDATE',[row.id])
@@ -728,7 +731,7 @@ export class ScheduleStore {
       if(!done)return false
       // 查看运行: only a task this run made (requestedBy, as the migration's backfill) remembers the automation; a run
       // that continued an existing task or thread (continued) leaves that task as it was.
-      if(result.requestedBy&&!result.continued&&UUID.test(result.id))await tx.query('UPDATE issues SET source_schedule_id=$2 WHERE id=$1::uuid AND source_schedule_id IS NULL',[result.id,row.id])
+      if(!result.threadId&&result.requestedBy&&!result.continued&&UUID.test(result.id))await tx.query('UPDATE issues SET source_schedule_id=$2 WHERE id=$1::uuid AND source_schedule_id IS NULL',[result.id,row.id])
       await this.lockChat(tx,row)
       await this.report(tx,row,done,'succeeded',result,null)
       return true
@@ -897,7 +900,7 @@ export class ScheduleStore {
       if(!o||!slack||!o.workspace_id)return
       // Posted through the current run-as person's Slack membership, else the creator's.
       await this.automation.notify({ownerId:o.runner,workspaceId:o.workspace_id,scheduleId:o.schedule_id,title:o.definition.title,channel:slack.channel,locale:slack.locale,status,
-        task:o.result?.id?{id:o.result.id,identifier:o.result.identifier,title:o.result.title}:null,error:o.error,
+        task:o.result?.id&&!o.result.threadId?{id:o.result.id,identifier:o.result.identifier,title:o.result.title}:null,error:o.error,
         // Posting as a person follows the automation as it is now (who it runs as, whether they still want it), not the
         // definition the run was queued with.
         ...(slack.postAsRunner&&o.post_as_runner?{postAsRunner:true as const}:{}),...(slack.quiet?{quiet:true as const}:{})})

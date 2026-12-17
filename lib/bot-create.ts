@@ -58,7 +58,7 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
     ?? await defaultBotEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
   const bot = { id: options.requestId ?? crypto.randomUUID(), ...look }
   // The Bot, its access and its followers commit together or not at all.
-  const write = async (tx: Pick<typeof db, 'execute' | 'select' | 'insert'>) => {
+  const write = async (tx: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
     if (options.seed) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'coordinator-bot:' + owner.ownerId + ':' + owner.workspaceId},0))`)
       const [existing] = await tx.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape }).from(bots)

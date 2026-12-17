@@ -25,15 +25,17 @@ export class StandaloneMachineBusy extends ActionFailureError {
 }
 
 export type StandaloneAdmission = {
+  botId?: string | null
   userId: string
   workspaceId: string
-  botId?: string | null
   threadId: string
   message: string
   environmentId: string | null
   machine: TaskDestination
   model?: StartThreadInput['model']
   repositoryKey?: string
+  harness?: 'codex' | 'claude_code'
+  schedule?: { scheduleId: string; occurrenceId: string }
   sourceRun?: typeof agentRuns.$inferSelect
   /** Host-only; the existing Factory dispatcher pins the verified candidate. */
   review?: true

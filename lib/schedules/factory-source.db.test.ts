@@ -49,6 +49,40 @@ test('a scheduled work goal freezes the actual occurrence and owned Thread witho
       await assert.rejects(lockExecutionThread({...input,...wrong}),/threadCannotContinue/)
     }
   }))
+  await t.test('production dispatch creates one Factory attempt and one runnable native-device Turn, no Issue',async t=>{
+    const previousByos=process.env.MIKKA_BYOS_ENABLED
+    process.env.MIKKA_BYOS_ENABLED='1'
+    t.after(()=>{if(previousByos===undefined)delete process.env.MIKKA_BYOS_ENABLED;else process.env.MIKKA_BYOS_ENABLED=previousByos})
+    const deviceId=randomUUID(),agentId=randomUUID(),connection=randomUUID()
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt")
+      VALUES ($1,$2,'Fixture','local','laptop',true,now(),$3,now())`,[deviceId,owner,JSON.stringify([{harness:'codex',installed:true,subscriptionBroker:true,modelSlots:[{slot:'gpt-5',model:'gpt-5',name:'gpt-5'}]}])])
+    await pool.query(`INSERT INTO agents(id,"userId","deviceId",harness,name) VALUES($1,$2,$3,'codex',$4)`,[agentId,owner,deviceId,'fixture-'+agentId.slice(0,8)])
+    await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
+       VALUES ($1,$2,$3,'codex','connected',1,$4,$5,'test-only',$6,$7)`,[connection,owner,ws,'fixture-'+connection,'a'.repeat(64),
+       JSON.stringify({revision:'1',models:['gpt-5']}),JSON.stringify({vendor:'codex',source:'official',status:'ok',plan:'Pro',observedAt:new Date().toISOString(),windows:[{kind:'five_hour',used:.2,resetsAt:null}]})])
+    await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+      VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5')`,[randomUUID(),owner,ws,connection])
+    const task={kind:'dispatch_task' as const,botId:bot,prompt:'What changed?',agent:'codex' as const,destination:{kind:'device' as const,deviceId,agentId}}
+    const occ=await occurrence(await schedule({...definition,task}))
+    const {automationSeams}=await import('./runtime')
+    const dispatch=()=>automationSeams.dispatch!({...occ,task})
+    const [a,b]=await Promise.all([dispatch(),dispatch()])
+    assert.equal(a.runId,b.runId); assert.equal(a.threadId,occ.occurrenceId)
+    const rows=(await pool.query(`SELECT f.id, f.route->>'origin' AS origin, r.id AS "runId",r."issueId",r."botId",r.origin,r."originRef",r.thread_id AS "threadId"
+       FROM factory_tasks f JOIN factory_attempts a ON a.id=f."attemptId" JOIN agent_runs r ON r.id=a."runId"
+       WHERE f."sourceEventId"=$1 AND f."userId"=$2 AND f."workspaceId"=$3 AND f."botId"=$4`,[occ.occurrenceId,owner,ws,bot])).rows
+    assert.equal(rows.length,1);assert.equal(rows[0].origin,'schedule');assert.equal(rows[0].runId,a.runId);assert.equal(rows[0].threadId,a.threadId)
+    assert.equal(rows[0].issueId,null);assert.equal(rows[0].botId,bot);assert.equal(rows[0].originRef.occurrenceId,occ.occurrenceId)
+    assert.equal((await pool.query('SELECT id FROM issues WHERE "userId"=$1',[owner])).rowCount,0)
+    const {standaloneRunBound}=await import('../tenant-data/thread-bindings')
+    assert.equal(await standaloneRunBound(pool,owner,ws,a.runId!),a.threadId)
+    const denied=await occurrence(await schedule({...definition,task:{...task,destination:{kind:'device',deviceId:randomUUID()}}}))
+    await assert.rejects(automationSeams.dispatch!({...denied,task}))
+    for(const table of ['threads','factory_tasks','agent_runs']) {
+      const column={threads:'id',factory_tasks:'"sourceEventId"',agent_runs:'thread_id'}[table]!
+      assert.equal((await pool.query(`SELECT 1 FROM ${table} WHERE ${column}=$1`,[denied.occurrenceId])).rowCount,0)
+    }
+  })
   const standing=await schedule({...definition,eachRun:'same_task'})
   assert.equal((await run(await occurrence(standing),scheduledWorkThread)).id,(await run(await occurrence(standing),scheduledWorkThread)).id)
   const existing=await occurrence(await schedule({...definition,eachRun:'existing_thread',singleThreadId:one.id}))

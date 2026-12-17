@@ -32,7 +32,7 @@ async function deviceAgent(client: PoolClient, input: StandaloneAdmission, devic
   const rows = await db.select({ id: agents.id, harness: agents.harness, instructions: agents.instructions })
     .from(agents).where(and(eq(agents.userId, input.userId), eq(agents.deviceId, deviceId),
       agentId ? eq(agents.id, agentId) : undefined)).orderBy(asc(agents.createdAt), asc(agents.id)).for('share')
-  const available = rows.filter(row => installed.includes(row.harness) && (row.harness === 'codex' || row.harness === 'claude_code'))
+  const available = rows.filter(row => installed.includes(row.harness) && (!input.harness || row.harness === input.harness) && (row.harness === 'codex' || row.harness === 'claude_code'))
   let agent = available.at(0)
   if (!agentId && new Set(available.map(row => row.harness)).size > 1) {
     const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId ?? null }
@@ -51,7 +51,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const { userId, workspaceId, model } = input
   const { harness, deviceId } = agent
   const scope = { ownerId: userId, workspaceId, botId: input.botId ?? null }
-  const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
+  const target = await resolveModelDispatch(pool, scope, model || input.harness ? { harness, model: model?.id } : null,
     'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true })
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
@@ -128,7 +128,7 @@ export async function queueStandaloneDevice(client: PoolClient, input: Standalon
       if (trace) definition.traceContext = trace
       await db.insert(agentRuns).values({
         id: runId, userId, workspaceId, threadId, issueId: null, botId: input.botId ?? null, agentId: agent.id,
-        deviceId, deviceRepoId: repo.id, status: 'queued', kind: input.review ? 'acceptance' : 'implement', origin: 'web',
+        deviceId, deviceRepoId: repo.id, status: 'queued', kind: input.review ? 'acceptance' : 'implement', origin: input.schedule ? 'schedule' : 'web', originRef: input.schedule ? {kind:'schedule', ...input.schedule} : null,
         baseBranch: admitted.baseBranch, agentDefinition: definition, prompt: message,
         promptTaskStart: 0, promptTaskLength: Array.from(message).length,
       })
