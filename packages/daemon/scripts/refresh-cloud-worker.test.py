@@ -156,6 +156,17 @@ class StageTest(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.temp.name);self.runtime=self.root/'runtime'
         self.bin=self.root/'bin';self.bin.mkdir();self.repo=self.root/'repository';self.repo.mkdir()
         (self.repo/'scripts/e2b').mkdir(parents=True);(self.repo/'scripts/e2b/build-template.py').write_text("print('c'*40)\n")
+        # The bootstrap runs the real worker-install projection from the fetched
+        # source. Give the fixture Git repository the minimal workspace closure it
+        # copies, while keeping dependency installation itself faked below.
+        daemon_scripts=self.repo/'packages/daemon/scripts';daemon_scripts.mkdir(parents=True)
+        for name in ['prepare-worker-install.py','install-capture-tools.mjs','build-cloud-worker.mjs']:
+            (daemon_scripts/name).write_text(pathlib.Path(__file__).with_name(name).read_text())
+        (self.repo/'package.json').write_text('{"private":true,"packageManager":"pnpm@10.34.3"}\n')
+        (self.repo/'pnpm-workspace.yaml').write_text("packages:\n  - 'packages/*'\n")
+        (self.repo/'pnpm-lock.yaml').write_text("lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  packages/config: {}\n\n  packages/protocol: {}\n\n  packages/daemon: {}\n\npackages: {}\n")
+        for project in ['config','protocol','daemon']:
+            package=self.repo/'packages'/project/'package.json';package.parent.mkdir(parents=True,exist_ok=True);package.write_text('{"name":"@mikka/'+project+'","private":true}\n')
         # Stage runs the real CLI conservation check as well as the build. Give
         # it disposable original CLIs and the actual checker, without reading
         # host installations or replacing the check with a successful stub.
@@ -173,7 +184,7 @@ class StageTest(unittest.TestCase):
         # staging must never try to download preview dependencies in this test.
         preview=self.runtime/'runtime/preview-python-3.14.0/aiohttp';preview.mkdir(parents=True)
         (preview/'__init__.py').write_text("__version__='3.14.0'\n")
-        self.executable(self.bin/'corepack','#!/bin/sh\ntest ! -e "$STAGE_FAIL_INSTALL"\n')
+        self.executable(self.bin/'corepack','#!/bin/sh\ntest ! -e "$STAGE_FAIL_INSTALL" || exit 1\nmkdir -p packages/config/node_modules packages/protocol/node_modules packages/daemon/node_modules\n')
         self.executable(self.bin/'git',"""#!/usr/bin/env python3
 import os,sys,time
 args=sys.argv[1:]
