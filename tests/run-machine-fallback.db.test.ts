@@ -398,9 +398,11 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const { withProjectExecution } = await import('../lib/project-resources/store')
     const projectExecution = await withProjectExecution({ userId: c.id, workspaceId: c.workspaceId, issueId: c.issueId, botId,
       repositoryKey: remote.key, baseBranch: 'main', runtime: 'local', harness: 'codex' }, async snapshot => snapshot)
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId","workspaceId",thread_id,"baseBranch")
-      VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8,$9,$10,$11)`,
+    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId","workspaceId",thread_id,"baseBranch","startedAt","sessionId")
+      VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8,$9,$10,$11,now()-interval '2 minutes','offline-native-session')`,
       [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex', projectExecution }), botId, c.workspaceId, thread.id, projectExecution.baseBranch])
+    await pool.query(`INSERT INTO run_checkpoints("runId","baseCommit",patch,files,"updatedAt","userId","takenAt")
+      VALUES($1,$2,$3,1,now(),$4,now())`, [lost, 'a'.repeat(40), gzipSync('diff --git a/offline.txt b/offline.txt\n'), c.id])
     await reclaimLostRuns(c.id, new Date())
     assert.equal((await runOf(lost)).status, 'failed')
     const moved = (await pool.query(`SELECT r.id,r.attempt,r.status,r."deviceId",r.prompt,r."promptTaskStart",r."promptTaskLength",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows
