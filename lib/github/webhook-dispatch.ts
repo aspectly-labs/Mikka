@@ -47,15 +47,25 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
       return new Response('Automations temporarily unavailable.', { status: 503, headers: noStore })
     }
   }
-  const suite = options.eveSubscribed ? null : completedCiSuite(event, payload)
+  const nativeSuite = completedCiSuite(event, payload)
+  const suite = options.eveSubscribed ? null : nativeSuite
   const hasNotifications = githubCandidateIds(event, payload).length > 0
   const refresh = (event === 'pull_request' && typeof payload.action === 'string' && PULL_REQUEST_REFRESH_ACTIONS.has(payload.action)) || Boolean(reviewCheckEvent(event, payload))
   const review = reviewRefreshEvent(event, payload.action)
+  // The same signed GitHub App subscription reaches Task-free Thread
+  // publications without opening a Bot chat subscription or a second watcher.
+  const threadEvents = nativeSuite || review
+    ? await (await import('./thread-publication-events')).deliverPublishedThreadPullEvent(event,payload) : 0
+
   const pr = payload.pull_request as { html_url?: unknown; merged?: unknown; merge_commit_sha?: unknown; head?: { sha?: unknown } } | undefined
   const merged = event === 'pull_request' && payload.action === 'closed' && pr?.merged === true && typeof pr.html_url === 'string'
     ? { url: pr.html_url, headSha: typeof pr.head?.sha === 'string' ? pr.head.sha : null, mergeCommitSha: typeof pr.merge_commit_sha === 'string' ? pr.merge_commit_sha : null } : null
   const wake = options.eveSubscribed ? null : pullWakeEvent(event, payload)
-  if (!wake && !suite && !refresh && !review && !merged && !hasNotifications) { noteLogOutcome(automationEvents ? 'work' : 'ignored'); return new Response(null, { status: automationEvents ? 202 : 204, headers: noStore }) }
+  if (!wake && !suite && !refresh && !review && !merged && !hasNotifications) {
+    const handled = automationEvents || threadEvents > 0
+    noteLogOutcome(handled ? 'work' : 'ignored')
+    return new Response(null, { status: handled ? 202 : 204, headers: noStore })
+  }
   // A suite is a durable resume hint. Persist it before acknowledging GitHub:
   // afterJob work is best-effort and cannot be the only owner of this event.
   // Redelivery is safe through the Coordinator event outbox dedupe key.

@@ -2,7 +2,8 @@ import 'server-only'
 import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
-import { agentRuns } from '../db/schema'
+import { agentRuns, coordinatorEvents, runMessages } from '../db/schema'
+import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import type { RunReport } from '@mikka/protocol/run'
 import type { FactoryCandidate } from '../factory/approval-dependencies'
 import type { ThreadFactoryTask, ThreadFactoryWorkView } from '../factory/thread-work'
@@ -190,4 +191,51 @@ export function readPublicationWorkspace(tx: Query, runId:string) {
     FROM run_publications p JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId"
       AND (r."issueId"=p."issueId" OR (p."issueId" IS NULL AND r."issueId" IS NULL AND p.thread_id=r.thread_id))
     WHERE p."runId"=${runId} AND r."workspaceId" IS NOT NULL`)
+}
+
+type ThreadPullEventTarget = { runId:string; threadId:string; userId:string; workspaceId:string; remoteKey:string; url:string; head:string }
+const nativePullEventSource = sql`FROM run_publications p
+  JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r.thread_id=p.thread_id AND r."issueId" IS NULL
+  JOIN threads t ON t.id=r.thread_id AND t.owner_id=r."userId" AND t.workspace_id=r."workspaceId" AND t.issue_id IS NULL AND t.kind='work'
+  JOIN factory_candidates c ON c."runId"=r.id AND c.kind='repository'
+  JOIN factory_tasks f ON f.id=c."taskId" AND f."candidateId"=c.id AND f.thread_id=t.id AND f."userId"=t.owner_id AND f."workspaceId"=t.workspace_id AND f."issueId" IS NULL
+  WHERE p.status='published' AND p."issueId" IS NULL AND t.archived_at IS NULL AND r."deletedAt" IS NULL AND r."stopRequestedAt" IS NULL
+    AND p."pullRequest"->>'state' IN ('open','draft')`
+const nativePullEventKey = (eventId:string) => sql`'published-thread-pull:' || t.id::text || ':' || lower(p."pullRequest"->>'url') || ':' || ${eventId}`
+export function threadPullEventDedupe(target:ThreadPullEventTarget,eventId:string) {
+  return `published-thread-pull:${target.threadId}:${target.url.toLowerCase()}:${eventId}`
+}
+
+export function readThreadPullEventTargets(tx:Query, remoteKey:string, prefix:string, urls:string[], head:string, eventId:string) {
+  return rows<ThreadPullEventTarget>(tx,sql`SELECT DISTINCT ON (t.id,lower(p."pullRequest"->>'url'))
+    r.id AS "runId",t.id AS "threadId",t.owner_id AS "userId",t.workspace_id AS "workspaceId",p."remoteKey",
+    p."pullRequest"->>'url' AS url,p."pullRequest"->>'headSha' AS head
+    ${nativePullEventSource}
+    AND p."remoteKey"=${remoteKey} AND starts_with(lower(p."pullRequest"->>'url'),${prefix})
+    AND (CASE WHEN ${urls.length}=0 THEN p."pullRequest"->>'headSha'=${head} ELSE lower(p."pullRequest"->>'url')=IN (SELECT jsonb_array_elements_text(${JSON.stringify(urls)}::jsonb)) END)
+    AND NOT EXISTS(SELECT 1 FROM ${coordinatorEvents} e WHERE e."userId"=t.owner_id AND e."dedupeKey"=${nativePullEventKey(eventId)})
+    ORDER BY t.id,lower(p."pullRequest"->>'url'),p."createdAt" DESC,r.id`)
+}
+
+/** Atomically display the signed observation in the same Thread. A stale
+ * publication, owner or stopped Thread can no longer receive it after the
+ * original GitHub access check; an event can never add a run or approver. */
+export function saveThreadPullEvent(tx:Query,target:ThreadPullEventTarget,id:string,event:GitHubThreadEvent) {
+  const text = `GitHub ${event.event === 'review' ? 'review activity' : event.event === 'ci_failed' ? 'reported a CI failure' : 'completed a CI suite'} for ${target.url}.`
+  const payload = JSON.stringify({ source:'published_thread_pull',threadSystemEvent:event,text })
+  return rows<{id:string}>(tx,sql`WITH current AS (
+    SELECT p."runId",t.owner_id AS "userId"
+    ${nativePullEventSource}
+    AND t.id=${target.threadId} AND t.owner_id=${target.userId} AND t.workspace_id=${target.workspaceId}
+    AND r.id=${target.runId} AND p."remoteKey"=${target.remoteKey}
+    AND p."pullRequest"->>'url'=${target.url} AND p."pullRequest"->>'headSha'=${target.head}
+    LIMIT 1 FOR SHARE OF p
+  ), recorded AS (
+    INSERT INTO ${coordinatorEvents}(id,"userId",kind,"dedupeKey",payload,tier,"deliveredAt")
+    SELECT ${id},"userId",'thread_system_event',${threadPullEventDedupe(target,event.id)},${payload}::jsonb,'background',now()
+    FROM current ON CONFLICT DO NOTHING RETURNING id
+  )
+  INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
+  SELECT recorded.id,current."runId",current."userId",${text},'peer',-1,now()
+  FROM recorded CROSS JOIN current RETURNING id`)
 }
