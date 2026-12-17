@@ -1,10 +1,8 @@
-// PR vertical-slice sizing classifier and concurrent Ready PR WIP policy.
+// PR vertical-slice sizing classifier.
 // Sweet spot: 200-600 effective lines (`size/M`) with production caller wiring + tests.
 // Zero-reference orphan files are mechanically blocked by `knip`.
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
-
-export const DEFAULT_MAX_READY_WIP = 10
 
 export const PR_SIZE_THRESHOLDS = Object.freeze({
   XS_MAX: 49,
@@ -95,28 +93,6 @@ export function classifyPrSize({ files, wiredToProductionCaller = true }) {
   }
 }
 
-/**
- * Enforce the per-repository concurrent Ready PR WIP ceiling.
- * Overflow PRs must open as `--draft` until queue capacity frees up.
- */
-export function evaluateReadyWipLimit({ openReadyPrCount, maxReadyWip = DEFAULT_MAX_READY_WIP }) {
-  if (!Number.isInteger(openReadyPrCount) || openReadyPrCount < 0) {
-    throw new RangeError('PR_WIP_OPEN_COUNT_INVALID')
-  }
-  if (!Number.isInteger(maxReadyWip) || maxReadyWip <= 0) {
-    throw new RangeError('PR_WIP_MAX_INVALID')
-  }
-  const withinLimit = openReadyPrCount <= maxReadyWip
-  const excess = withinLimit ? 0 : openReadyPrCount - maxReadyWip
-  return {
-    openReadyPrCount,
-    maxReadyWip,
-    withinLimit,
-    requireDraft: !withinLimit,
-    excess,
-  }
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const raw = process.argv[2]
   if (!raw) {
@@ -125,7 +101,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } else {
     const payload = JSON.parse(raw)
     const size = payload.files ? classifyPrSize(payload) : null
-    const wip = payload.openReadyPrCount !== undefined ? evaluateReadyWipLimit(payload) : null
-    console.log(JSON.stringify({ size, wip }, null, 2))
+    console.log(JSON.stringify({ size }, null, 2))
   }
 }
