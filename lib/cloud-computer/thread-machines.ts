@@ -542,7 +542,7 @@ function cancelledBeforeLaunch(alias: 'p' | 'r') {
   return sql`${run}.status='cancelled' AND ${run}."stopReason"='cancelled'
     AND ${run}."stopRequestedAt" IS NOT NULL AND ${run}."leaseExpiresAt" IS NULL
     AND ${run}."startedAt" IS NOT NULL AND ${run}."deviceTokenId" IS NOT NULL
-    AND ${run}."sessionId" IS NULL AND ${run}."issueId" IS NULL AND ${run}."botId" IS NULL
+    AND ${run}."sessionId" IS NULL AND ${run}."issueId" IS NULL
     AND ${point}->>'session'='not_started' AND ${point}->>'checkpoint'='unavailable'
     AND ${point}->>'observedAt' IS NOT NULL AND NOT (${point} ? 'checkpointTakenAt')
     AND (${point}->>'workspace'='ready' OR (${point}->>'workspace'='absent' AND ${run}."worktreePath" IS NULL))`
@@ -572,7 +572,7 @@ async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string
             AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
             AND EXISTS (SELECT 1 FROM ${agentRuns} p JOIN thread_machines old ON old."runId"=p.id
               WHERE p.id=COALESCE(r."retryOf",r."continuesRunId") AND p.thread_id=r.thread_id
-                AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
+                AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId" AND p."botId" IS NOT DISTINCT FROM r."botId"
                 AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
                 AND old.state='ended' AND old."sandboxId" IS NULL AND old.lifecycle->>'transferredAt' IS NOT NULL
                 AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'
@@ -689,7 +689,7 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
     const sameModel = sql`n."agentDefinition"->>'model'=r."agentDefinition"->>'model'
       AND n."agentDefinition"->'modelDispatch' IS NOT DISTINCT FROM r."agentDefinition"->'modelDispatch'
       AND n."agentDefinition"->'executionIdentity'=r."agentDefinition"->'executionIdentity'`
-    eligible = sql`c."botId"=${request.botId} AND ${terminal} AND EXISTS (
+    eligible = sql`b."botId"=${request.botId} AND ${terminal} AND EXISTS (
       SELECT 1 FROM ${agentRuns} n WHERE n.id=${request.runId} AND n.thread_id=t.id
         AND n."userId"=r."userId" AND n."workspaceId"=r."workspaceId" AND n."agentId"=r."agentId"
         AND n."deviceId"=r."deviceId" AND n."deviceRepoId"=r."deviceRepoId"
@@ -698,7 +698,8 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
         AND n."agentDefinition"->'projectExecution'=r."agentDefinition"->'projectExecution'
         AND n."agentDefinition"->'taskCompute' IS NOT DISTINCT FROM r."agentDefinition"->'taskCompute'
         AND n.status='queued' AND (n."stopRequestedAt" IS NOT NULL)=${request.stopping === true}
-        AND n."issueId" IS NULL AND n."botId" IS NULL AND n."deletedAt" IS NULL
+        AND n."issueId" IS NULL AND n."botId" IS NOT DISTINCT FROM r."botId" AND n."deletedAt" IS NULL
+        AND (n."botId" IS NULL OR EXISTS (${standaloneRunBinding(actor.userId,actor.workspaceId,request.runId)}))
         AND ((n."continuesRunId"=r.id AND n."retryOf" IS NULL AND ${sameModel})
           OR (n."retryOf"=r.id AND n."continuesRunId" IS NULL AND r."stopRequestedAt" IS NULL
             AND ((${lost} AND n.attempt=r.attempt+1 AND ${sameModel})
@@ -734,14 +735,16 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
     JOIN ${threads} t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
     JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."deviceId"=r."deviceId" AND repo."userId"=r."userId"
     JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.kind='cloud' AND d.enabled
-    JOIN ${coordinatorBots} c ON c."ownerId"=r."userId" AND c."workspaceId"=r."workspaceId"
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-      AND b."workspaceId"=r."workspaceId" AND b."botId"=c."botId"
+      AND b."workspaceId"=r."workspaceId"
+      AND (b."botId"=r."botId" OR (r."botId" IS NULL AND EXISTS (
+        SELECT 1 FROM ${coordinatorBots} c WHERE c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."botId"=b."botId" FOR SHARE)))
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
     WHERE r.id=${sourceId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
       AND ${eligible} AND r.kind='implement' AND r."parentRunId" IS NULL AND r."threadRelation" IS NULL
-      AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id IS NULL AND t.archived_at IS NULL
-      AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+      AND t.kind='work' AND t.issue_id IS NULL AND t.bot_id IS NOT DISTINCT FROM r."botId" AND t.archived_at IS NULL
+      AND (r."botId" IS NULL OR EXISTS (${standaloneRunBinding(actor.userId,actor.workspaceId,sourceId)}))
+      AND r."issueId" IS NULL AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
       AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
       AND m."issueId" IS NULL AND m."snapshotId"<>${hostedSnapshot}
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())
@@ -756,7 +759,7 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
           OR (${exited} OR (m.state='paused' AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL))
           AND NOT ${sql.raw(unconfirmedNativeExitSql)})))
       AND NOT EXISTS (SELECT 1 FROM coding_review_sessions s WHERE s."runId"=r.id)
-    ${typeof request === 'object' ? sql`FOR UPDATE OF r,m` : sql`FOR SHARE OF r,m`} FOR SHARE OF t,c,b,d,repo`)
+    ${typeof request === 'object' ? sql`FOR UPDATE OF r,m` : sql`FOR SHARE OF r,m`} FOR SHARE OF t,b,d,repo`)
   const { rows: [previous] } = await client.query<TransferMachine & { remoteUrl: string | null; harness: string }>(
     statement.sql, statement.params)
   if (!previous || (previous.harness !== 'claude_code' && previous.harness !== 'codex')) return null
@@ -1406,7 +1409,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       }
     }
     if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
-      machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== null ||
+      machine.botId !== run.runtimeBotId || machine.issueId !== null ||
+      (run.botId !== null && (run.botId !== run.runtimeBotId ||
+        !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId))) ||
       (machine.deviceId && (machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)) ||
       (!repositoryTask && run.repoPath !== `thread:${run.thread_id}`))) throw new ComputerError(409, 'Thread placement unavailable')
     if (machine?.snapshotId === hostedSnapshot || run.agentDefinition?.taskMachine) throw new ComputerError(409,'Task machine provider changed')

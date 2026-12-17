@@ -71,11 +71,16 @@ export async function dispatchScheduledThread(input: DispatchInput, existing?: P
     finally{forgetFactoryTransaction(tx);tx.release();await member.close()}
   })
   const wake=async()=>{
-    const {rows}=await pool.query<{deviceId:string|null}>(`SELECT CASE WHEN d.kind='local' THEN d.id END AS "deviceId"
+    const {rows}=await pool.query<{deviceId:string|null;issueId:string|null}>(`SELECT r."issueId",CASE WHEN d.kind='local' THEN d.id END AS "deviceId"
       FROM agent_runs r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
       WHERE r.id=$1 AND r.thread_id=$2 AND r."userId"=$3 AND r."workspaceId"=$4 AND r.status='queued'`,
       [result.runId,result.threadId,userId,workspaceId])
-    if(rows[0]) await wakeThreadRun(userId,workspaceId,result.runId,rows[0].deviceId)
+    const row=rows[0]
+    if(!row)return
+    if(row.issueId && !row.deviceId) {
+      // The native Task queue has already published runChanged/runListChanged.
+      await (await import('../run-leases')).startThreadMachine({userId,workspaceId},result.runId)
+    } else await wakeThreadRun(userId,workspaceId,result.runId,row.deviceId)
   }
   if(existing) (await import('../db/commit-effects')).afterCommit(existing,'wake-thread:'+result.runId,wake)
   else await wake()
