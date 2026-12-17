@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 1241,
+  "count": 1238,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -580,13 +580,10 @@
     "export::lib/profile/facts.ts::STALE_AFTER_MS",
     "export::lib/profile/kinds.ts::USER_FACT_STATES",
     "export::lib/project-map/decisions.ts::canonical",
-    "export::lib/project-resources/contracts.ts::addProjectRepositoriesBody",
     "export::lib/project-resources/contracts.ts::ENVIRONMENT_NETWORK_ACCESS",
     "export::lib/project-resources/contracts.ts::environmentInstructionsSchema",
     "export::lib/project-resources/contracts.ts::environmentRepository",
     "export::lib/project-resources/contracts.ts::environmentScope",
-    "export::lib/project-resources/contracts.ts::maxProjectRepositories",
-    "export::lib/project-resources/contracts.ts::projectResourceMutation",
     "export::lib/pull-directory.ts::githubNodeIdSchema",
     "export::lib/pull-directory.ts::initialPullFilters",
     "export::lib/pull-directory.ts::pullAddressRow",

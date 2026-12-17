@@ -163,7 +163,12 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.equal(initialResources.policy.mode, 'inherit')
   // The Project -> repository -> environment bindings are retired (decision 2026-11-26-0110 rule 5).
   const emptyResources = { workspaceId, projectId: first.id, revision: first.revision, repositories: [], environmentIds: [], defaultEnvironmentId: null }
-  await denied(accounts.owner, 'project-resources.saveProjectResources', [emptyResources], ['projectBindingsRetired'])
+  await denied(accounts.owner, 'project-resources.saveProjectResources', [emptyResources], ['desktop_rpc_action_unknown'])
+  await denied(accounts.owner, 'project-resources.setProjectDefaultEnvironment', [{ workspaceId, projectId: first.id, revision: first.revision, environmentId: null }], ['desktop_rpc_action_unknown'])
+  const retiredRepoWrite = await accounts.owner.request(`/api/workspaces/${workspaceId}/projects/${first.id}/repos`, {
+    method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repos: [] }),
+  })
+  assert.equal(retiredRepoWrite.status, 404, 'the old Project repository writer is not routed')
   const repoA = `v2/github.com/mikka-acceptance/${marker}-a`, repoB = `v2/github.com/mikka-acceptance/${marker}-b`
   const config = { runtime: 'any', harness: 'any', variables: { DOMAIN_ACCEPTANCE: 'configured' }, secretIds: [], repositoryKeys: [repoA] }
   const repositories = [{ key: repoA, clone: 'start', baseBranch: 'main', primary: true }, { key: repoB, clone: 'demand', baseBranch: 'develop', primary: false }]
@@ -247,7 +252,6 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.deepEqual(first.properties, beforeArchive.properties)
   const archivedState = await projectState(first.id)
   await denied(accounts.owner, 'projects.updateProjectProperties', [{ id: first.id, workspaceId, revision: first.revision, changes: { name: `${marker} forbidden archive edit` } }], ['projectArchived'])
-  await denied(accounts.owner, 'project-resources.saveProjectResources', [{ ...emptyResources, revision: first.revision }], ['projectBindingsRetired'])
   await denied(accounts.owner, 'projects.deleteProject', [{ id: first.id, workspaceId, revision: first.revision, confirmation: first.name }], ['projectDeleteNotEmpty'])
   assert.deepEqual(await projectState(first.id), archivedState)
   assert.deepEqual(await resourceRead(), resourcesBeforeArchive)
