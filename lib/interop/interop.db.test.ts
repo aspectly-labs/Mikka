@@ -226,7 +226,6 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       [randomUUID(), live, owner])
     const { rows: [initial] } = await pool.query("SELECT visibility FROM resource_access_policies WHERE kind='thread' AND id=$1", [live])
     assert.equal(initial.visibility, 'private')
-    await grant('thread', live, 'account', teammate, ['canReadContent', 'canComment', 'canSteer'])
     await grant('thread', thread, 'account', teammate, ['canReadContent', 'canComment', 'canSteer'])
 
     const { auth } = await import('../auth')
@@ -247,7 +246,12 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       return runRequestScope(createRequestScope(request), () => route[method](request, { params: Promise.resolve({ runId: id }) }))
     }
     const note = { text: 'Display-only collaborator note', key: 'collaboration-note-1' }
-    assert.equal((await call(teammateCookie, 'GET', sharedId)).status, 404, 'legacy grants do not count')
+    assert.equal((await call(teammateCookie, 'GET', sharedId)).status, 404, 'a new Thread starts private')
+    assert.equal((await call(teammateCookie, 'GET', thread)).status, 404, 'legacy grants do not count')
+    assert.equal((await call(ownerCookie, 'PUT', thread, { subjectId: teammate })).status, 409)
+    const { rows: [independent] } = await pool.query(`SELECT capabilities FROM resource_access_grants
+      WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='account' AND "subjectId"=$2`, [thread, teammate])
+    assert.deepEqual(independent.capabilities, ['canReadContent', 'canComment', 'canSteer'], 'sharing never overwrites independent grants')
     assert.equal((await call(teammateCookie, 'PUT', sharedId, { subjectId: teammate })).status, 404, 'a member cannot share another owner’s Thread')
     assert.equal((await call(ownerCookie, 'PUT', sharedId, { subjectId: outsider })).status, 404, 'cannot name an account outside the Workspace')
     const shared = await call(ownerCookie, 'PUT', sharedId, { subjectId: teammate })

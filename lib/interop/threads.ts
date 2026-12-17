@@ -16,7 +16,7 @@ import { runChanged } from '@/lib/live/panels'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { personalMessagePacket } from '@/lib/personal-agent-message'
 import { withResourceAccess } from '@/lib/resource-access/store'
-import { namedThreadAccess, namedThreadAccessSql } from '@/lib/resource-access/thread-collaboration'
+import { namedThreadAccess } from '@/lib/resource-access/thread-collaboration'
 import { executableThreadMessageSql } from '@/lib/threads/collaboration-note'
 import { InteropError, type InteropErrorDetail } from './errors'
 import { admitPrincipal, principalOwner, principalReader, principalSender, requireInterop, type InteropPrincipal } from './principal'
@@ -68,7 +68,7 @@ export interface ThreadSummary {
   environmentId?: string | null
 }
 
-/** Own and explicitly shared Threads in this Workspace, newest first. */
+/** Own Threads in this Workspace, newest first. A named share is resolved by its exact Thread reference. */
 export async function listThreads(principal: InteropPrincipal, input: { issueId?: string; limit?: number } = {}): Promise<ThreadSummary[]> {
   await admitPrincipal(principal)
   if (input.issueId !== undefined && !uuid.safeParse(input.issueId).success) throw new InteropError('interop_invalid_request')
@@ -89,10 +89,8 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
      ) latest
      WHERE root."workspaceId"=${principal.workspaceId}::uuid AND ${sql.raw(isRunChainRootSql('root'))} AND root.kind<>'group_review'
        AND (${input.issueId ?? null}::uuid IS NULL OR root."issueId"=${input.issueId ?? null}::uuid)
-       AND ((root."userId"=${owner} AND mikka_resource_acl_allowed('account',${owner},root."workspaceId",'thread',root.id,'canReadContent'))
-         OR (${principal.kind === 'account'} AND ${namedThreadAccessSql({
-           root: sql`root.id`, workspace: sql`root."workspaceId"`, owner: sql`root."userId"`, actor: sql`${owner}`,
-         }, 'canReadContent')}))
+       AND root."userId"=${owner}
+       AND mikka_resource_acl_allowed('account',${owner},root."workspaceId",'thread',root.id,'canReadContent')
      ORDER BY latest."createdAt" DESC, root.id DESC LIMIT ${limit}`)
   const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.flatMap(row => row.boundRunId ? [row.boundRunId] : []))
   return rows.map(row => {

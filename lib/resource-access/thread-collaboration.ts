@@ -67,17 +67,18 @@ export async function changeThreadCollaborator(reader: IssueReader, workspaceId:
         AND "userId"=${userId} AND "workspaceId"=${workspaceId}::uuid AND "deletedAt" IS NULL`)
       if (!live) throw new ActionFailureError('runNotFound')
       await tx.execute(sql`SELECT set_config('mikka.acl_actor',${userId},true),set_config('mikka.acl_source',${source},true)`)
+      const share = namedThreadAccessSql({ root: sql`${reference.id}`, workspace: sql`${workspaceId}`, owner: sql`${userId}`, actor: sql`${subjectId}` })
       if (access) {
         const capabilities = access.canComment ? ['canReadContent', 'canComment'] : ['canReadContent']
-        await tx.execute(sql`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+        const changed = await tx.execute(sql`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
           VALUES ('thread',${reference.id}::uuid,'account',${subjectId},${sql.param(capabilities)}::text[])
           ON CONFLICT ("resourceKind","resourceId","subjectKind","subjectId") DO UPDATE
-          SET capabilities=excluded.capabilities,"expiresAt"=NULL`)
-        return { threadId: thread.threadId, subjectId, capabilities }
+          SET capabilities=excluded.capabilities WHERE ${share}`)
+        return changed.rowCount ? { threadId: thread.threadId, subjectId, capabilities } : null
       }
       const revoked = await tx.execute(sql`DELETE FROM resource_access_grants g
         WHERE g."resourceKind"='thread' AND g."resourceId"=${reference.id}::uuid AND g."subjectKind"='account' AND g."subjectId"=${subjectId}
-          AND ${namedThreadAccessSql({ root: sql`${reference.id}`, workspace: sql`${workspaceId}`, owner: sql`${userId}`, actor: sql`${subjectId}` })}`)
+          AND ${share}`)
       return { threadId: thread.threadId, subjectId, revoked: Boolean(revoked.rowCount) }
     }))
   })

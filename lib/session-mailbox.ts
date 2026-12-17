@@ -9,6 +9,7 @@ import type { MailboxFence } from './personal-mailbox-fence'
 import { waitForMailboxGuard, type MailboxTransactionGuard, type MailboxTransactionLease } from './mailbox-transaction-guard'
 import { cancelMailboxBackend } from './mailbox-pg-cancel'
 import { mailboxDiagnostic } from './mailbox-diagnostics'
+import { executableThreadMessageSql } from './threads/collaboration-note'
 import { applyExecutionDeadline } from './db/execution-deadline'
 import { outgoingMailboxDepth, workerMailboxTriggerDepth, MAILBOX_NOTIFICATION_LIMIT } from './mailbox-notification-budget'
 
@@ -170,7 +171,7 @@ export class SessionMailbox {
       // evade it by sending before the notification hand-off is acknowledged.
       // Only a new authenticated user input writes the explicit -1 root.
       const { rows: [incoming] } = await client.query(`select "mailboxWakeDepth" from run_messages
-        where "userId"=$1 and ("mailboxId"=$2 or "runId"=$3)
+        where "userId"=$1 and ("mailboxId"=$2 or "runId"=$3) AND ${executableThreadMessageSql()}
         order by "createdAt" desc,sequence desc limit 1`, [userId, mailboxId, runId])
       return { userId, workspaceId: this.workspaceId, mailboxId, runId, notificationDepth: workerMailboxTriggerDepth(parentNotificationDepth, incoming?.mailboxWakeDepth), ...(runTokenHash ? { runTokenHash } : {}) }
     })

@@ -3650,7 +3650,7 @@
         "PUT"
       ],
       "maxDuration": 60,
-      "sourceHash": "625749abcbb50b7eccdd18001298049326b959adf8672489757dd7f923e72de9"
+      "sourceHash": "7da82227b31f8aa75131080917020bea72dd1ac1c8970fed68c28e418179d5a3"
     },
     {
       "path": "/mikka/api/threads/[runId]/side-threads",
@@ -4434,7 +4434,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "99b35065862e8b56edac2a0f10b73204fee08258de1dd1f2e7ed39a3912d41db"
+      "sourceHash": "669e1227c77d491a6c5ef3ca2f62d2713ccaf9364219d31cc887e9a20103d647"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/claim",

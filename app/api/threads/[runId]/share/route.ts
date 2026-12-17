@@ -37,13 +37,14 @@ async function namedShare(request: Request, user: RequestWorkspaceUser, runId: s
   try {
     const workspaceId = await effectiveRequestWorkspace(user)
     if (!workspaceId) return respond({ error: 'threadNotFound' }, 404)
-    const body: unknown = await request.json()
+    const body = await interopBody(request)
     const subject = revoke ? revokeThreadCollaboratorSchema.parse(body) : threadCollaboratorSchema.parse(body)
     const result = await changeThreadCollaborator(user, workspaceId, z.uuid().parse(runId), subject.subjectId,
       'canComment' in subject ? { canComment: subject.canComment === true } : null)
-    return respond(result, 200)
+    return result ? respond(result, 200) : respond({ error: 'An independent grant already exists' }, 409)
   } catch (error) {
-    if (error instanceof z.ZodError || error instanceof SyntaxError) return respond({ error: 'Invalid request' }, 400)
+    if (error instanceof InteropError) return respond({ error: error.code }, error.status)
+    if (error instanceof z.ZodError) return respond({ error: 'Invalid request' }, 400)
     if (error instanceof ActionFailureError) {
       if (error.code === 'validationGeneric') return respond({ error: 'Invalid request' }, 400)
       if (['runNotFound', 'issueNotFound', 'workspaceAccessDenied'].includes(error.code)) return respond({ error: 'threadNotFound' }, 404)

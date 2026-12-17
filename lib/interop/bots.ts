@@ -6,7 +6,7 @@ import { botChatResourceId } from '@/lib/resource-access/store'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError } from './errors'
-import { aclParams, aclPredicate, admitPrincipal, principalSender, requireInterop, type InteropPrincipal } from './principal'
+import { aclParams, aclPredicate, admitPrincipal, principalOwner, principalSender, requireInterop, type InteropPrincipal } from './principal'
 
 const uuid = z.uuid()
 const CHAT_LIMIT = 40
@@ -48,10 +48,11 @@ export function modelMessageText(message: Record<string, unknown>): string {
 
 /**
  * The newest messages of the Bot owner's chat with this Bot, oldest first.
- * Needs `canReadContent` on that chat, which only its owner has by default.
+ * Bot chats are private to their owner; Thread sharing does not include them.
  */
 export async function readBotChat(principal: InteropPrincipal, botId: string, limit = CHAT_LIMIT): Promise<{ botId: string; name: string; messages: { role: string; text: string; createdAt: string }[] }> {
   const bot = await botTarget(principal, botId)
+  if (bot.ownerId !== principalOwner(principal)) throw new InteropError('interop_not_found')
   await requireInterop(principal, { kind: 'chat', id: botChatResourceId(bot.ownerId, bot.id) }, 'canReadContent')
   const { rows } = await pool.query<{ message: Record<string, unknown>; createdAt: Date }>(
     `SELECT message,"createdAt" FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 ORDER BY position DESC LIMIT $3`,

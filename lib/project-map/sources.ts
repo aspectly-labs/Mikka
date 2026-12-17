@@ -8,6 +8,7 @@ import { isPersonalWorkspace, runOutsideToken } from '@/lib/tokens/scope'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WORKSPACE_ID } from '@/lib/device-link'
 import { maskFor, maskForRun } from '@/lib/secrets/runtime'
+import { executableThreadMessageSql } from '@/lib/threads/collaboration-note'
 import { getArtifactObject } from '@/lib/artifacts/storage'
 import { ARTIFACT_MAX_BYTES } from '@/lib/artifacts/limits'
 import { decisionSourceLocatorSchema, ProjectMapError, type DecisionSourceInput, type DecisionSourceLocator } from './contracts'
@@ -161,7 +162,8 @@ async function loadSource(ctx: Context, raw: DecisionSourceLocator): Promise<Loa
       return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run), seq: row.seq }), relation: 'host_verified', occurredAt: row.createdAt, authorKind: 'agent', authorId: run.id, maskRunId: run.id, content: row.chunk }
     }
     case 'run_message': {
-      const { rows: [row] } = await pool.query<{ id: string; runId: string | null; mailboxId: string | null; userId: string; text: string; origin: string; createdAt: Date }>('SELECT id,"runId","mailboxId","userId",text,origin,"createdAt" FROM run_messages WHERE id=$1 AND "userId"=$2', [input.id, scope.userId])
+      const { rows: [row] } = await pool.query<{ id: string; runId: string | null; mailboxId: string | null; userId: string; text: string; origin: string; createdAt: Date }>(`SELECT id,"runId","mailboxId","userId",text,origin,"createdAt" FROM run_messages
+        WHERE id=$1 AND "userId"=$2 AND ${executableThreadMessageSql()}`, [input.id, scope.userId])
       if (!row) unavailable()
       const run = row.runId ? await requireRun(ctx, row.runId) : await requireMailboxRun(ctx, row.mailboxId)
       return { locator: constrain(input, { type: input.type, id: row.id, ...runCoordinates(run) }), relation: 'host_verified', occurredAt: row.createdAt, ...(row.origin === 'owner' && !isCoordinationMessage(row.text) ? { authorKind: 'human' as const, authorId: row.userId } : {}), maskRunId: run.id, content: row.text }
