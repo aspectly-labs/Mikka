@@ -143,6 +143,9 @@ test('an open thread\'s later reads leave its prompt and report in the database 
           assert.deepEqual(pulls?.map(p => [p.runId,p.issueId,p.url,p.autoMerge]),[[b,null,url,true]])
         }
         assert.deepEqual(await mergeIntent(),before)
+        await pool.query('UPDATE thread_pull_merge_intents SET "workspaceId"=$2 WHERE id=$1',[intentId,randomUUID()])
+        const pullsWithUnrelatedIntent=await as(() => listThreadPulls(null,threadId))
+        assert.deepEqual(pullsWithUnrelatedIntent?.map(p => [p.url,p.autoMerge]),[[url,false]])
         await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1',[threadId])
         assert.deepEqual(await as(() => listThreadPulls(null,a)),[])
       } finally {
