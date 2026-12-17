@@ -126,6 +126,33 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     // A top-up funds it at once.
     await pool.query(`INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId") VALUES ($1,$2,'purchased',100,'pack',$3)`, [randomUUID(), theirs, `points-${randomUUID()}`])
     assert.equal((await canUseMikkaPaid(theirs)).purchased, 1_000_000)
+
+    // An already-verified legacy workspace short-circuits on hosted_verifications
+    // without re-entering hostedUsage.verify() or querying hosted_legacy_workspaces.
+    const { ensureLegacyVerification } = await import('../lib/abuse/runtime')
+    await pool.query('INSERT INTO hosted_legacy_workspaces ("workspaceId") VALUES ($1) ON CONFLICT DO NOTHING', [team.id])
+    const queries: string[] = []
+    const origAppQuery = appPool.query.bind(appPool)
+    const origWsQuery = workspacePool.query.bind(workspacePool)
+    const record = (sql: unknown) => {
+      queries.push(String(typeof sql === 'string' ? sql : (sql as { text?: string })?.text ?? ''))
+    }
+    appPool.query = ((...args: Parameters<typeof appPool.query>) => {
+      record(args[0])
+      return origAppQuery(...args)
+    }) as typeof appPool.query
+    workspacePool.query = ((...args: Parameters<typeof workspacePool.query>) => {
+      record(args[0])
+      return origWsQuery(...args)
+    }) as typeof workspacePool.query
+    try {
+      await ensureLegacyVerification(team.id)
+    } finally {
+      appPool.query = origAppQuery
+      workspacePool.query = origWsQuery
+    }
+    assert.equal(queries.length, 1, `expected single hosted_verifications check, got:\n${queries.join('\n')}`)
+    assert.match(queries[0], /FROM hosted_verifications/)
   })
 
   await t.test('the admin has one switch over shared API keys, audited, and none in a personal workspace', async () => {
