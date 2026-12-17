@@ -115,7 +115,7 @@ export async function queueStandaloneDevice(client: PoolClient, input: Standalon
       assertProjectExecutionTarget(admitted, target)
       if (source) assertFrozenProjectExecution(source.execution, admitted)
       const definition = source ? await continueWorker(client, input, agent, source.definition) : await newWorker(client, input, agent)
-      if (input.review) definition.readOnly = true
+      if (input.review || input.readOnly) definition.readOnly = true
       definition.projectExecution = source?.execution ?? admitted
       definition.definitionDigest = workerDefinitionDigest(definition)
       if (!source) {

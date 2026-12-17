@@ -204,19 +204,19 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     }
     const startWork = (input = admission) => startStandaloneThread({ id:p.id }, p.workspaceId, input)
     const [left, right] = await Promise.all([startWork(),startWork()])
-    const { threadId } = left
-    assert.equal(right.threadId, threadId)
+    const { threadId: answerThreadId } = left
+    assert.equal(right.threadId, answerThreadId)
     assert.deepEqual([left.duplicate,right.duplicate].sort(),[false,true])
     await assert.rejects(startWork({...admission,message:'A different request'}), /submissionConflict/)
     const {rows:[factoryAdmission]}=await pool.query(`SELECT t.id,t.stage,t.status,t."issueId",a.position
-      FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t.thread_id=$1`,[threadId])
+      FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE t.thread_id=$1`,[answerThreadId])
     assert.equal(factoryAdmission.issueId,null)
     assert.equal(factoryAdmission.stage,'execute')
     assert.equal(factoryAdmission.status,'running')
     assert.equal(factoryAdmission.position,1)
-    const { rows: [root] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2', [threadId, p.id])
-    async function start(id: string) {
-      const a = await claim(p, id, { standalone:true }); assert.equal(a.issueId, null); assert.equal(a.threadId, threadId)
+    const { rows: [root] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2', [answerThreadId, p.id])
+    async function start(id: string, expectedThread: string) {
+      const a = await claim(p, id, { standalone:true }); assert.equal(a.issueId, null); assert.equal(a.threadId, expectedThread)
       assert.ok(a.remoteUrl); assert.equal(normalizeRepository(a.remoteUrl!).key, key)
       const started = await (await import('../app/v1/runs/[runId]/route')).PATCH(new Request('https://mikka.test/v1/runs/'+id, {
         method:'PATCH', headers:{ 'x-mikka-device-session':'1', 'x-mikka-client-version':MIN_DAEMON_VERSION, authorization:'Bearer '+p.token, 'content-type':'application/json' },
@@ -225,7 +225,10 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       return a
     }
     const report = { ...emptyRunReport('Done'), safePoint:{session:'exited' as const,checkpoint:'unavailable' as const,observedAt:new Date().toISOString()} }
-    await start(root.id)
+    const answer = await start(root.id, answerThreadId)
+    assert.equal(answer.policy?.readOnly,true)
+    assert.equal(answer.policy?.permissions.git_push,'deny')
+    assert.equal(answer.pushBranch,undefined)
     // A real visible answer remains a deliverable without a redundant model summary.
     await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,0,$3)', [randomUUID(),root.id,JSON.stringify({type:'text-delta',delta:'The repository uses a native factory pipeline.'})])
     assert.equal((await persistRunCompletion(p.id,root.id,{stopReason:'turn_ended',report:{...report,summary:''}},p.deviceId))?.publicationPending,false)
@@ -233,8 +236,13 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const outcome = (id:string, workspaceId = p.workspaceId) => readThreadFactoryWork(pool,{userId:p.id,workspaceId,runId:id})
     assert.equal((await outcome(root.id))?.status,'passed')
     assert.equal(await outcome(root.id,randomUUID()),null)
-    const {runId} = await sendThreadMessage(p.id,root.id,'Implement the change and open a pull request.','user',randomUUID())
-    await start(runId)
+    // A different accepted objective selects the existing typed code route; an
+    // untyped follow-up cannot silently upgrade the answer's frozen policy.
+    const {threadId}=await startStandaloneThread({id:p.id},p.workspaceId,{...admission,requestId:randomUUID(),
+      message:'Implement the change and open a pull request.',outcome:'pull_request'})
+    const {rows:[{id:runId}]}=await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2',[threadId,p.id])
+    const producer = await start(runId,threadId)
+    assert.notEqual(producer.policy?.readOnly,true)
     const head='a'.repeat(40), url='https://github.com/'+key.slice('v2/github.com/'.length)+'/pull/77', branch=threadPullIdentity(threadId).branch
     const submitted = {stopReason:'submitted' as const,report:{...report, existingThreadPull:{number:77,head}}}
     assert.equal((await persistRunCompletion(p.id,runId,submitted,p.deviceId))?.publicationPending,true)
@@ -271,7 +279,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id WHERE c."runId"=$1 AND t.stage='review' AND t.status='running'`, [runId])
     assert.ok(review?.runId && review.runId !== runId,'The existing Factory watchdog dispatches a separate reviewer')
     assert.equal((await outcome(review.runId))?.pullRequestUrl,url)
-    const check = await start(review.runId)
+    const check = await start(review.runId,threadId)
     assert.equal(check.kind,'acceptance')
     assert.equal(check.baseBranch,head)
     assert.equal(check.factoryCheck?.stage,'review')
@@ -293,7 +301,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     for (const missing of ['pull','access'] as const) {
       const next=await sendThreadMessage(p.id,previous,'Follow up the pull request.','user',randomUUID())
       previous=next.runId
-      await start(previous)
+      await start(previous,threadId)
       assert.equal((await persistRunCompletion(p.id,previous,submitted,p.deviceId))?.publicationPending,true)
       if (missing==='access') await pool.query('UPDATE devices SET enabled=false WHERE id=$1',[p.deviceId])
       let reads=0

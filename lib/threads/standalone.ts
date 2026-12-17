@@ -31,7 +31,7 @@ export async function enqueueThreadRun(client: PoolClient, input: StandaloneAdmi
     const queue = input.machine.kind === 'cloud'
       ? (await import('./queue-cloud')).queueStandaloneCloud
       : (await import('./queue-device')).queueStandaloneDevice
-    const { runId } = await queue(client, input)
+    const { runId } = await queue(client, goal.outcome === 'answer' ? { ...input, readOnly: true } : input)
     const [saved] = await drizzle(client).update(agentRuns).set({
       dispatchKey, dispatchFingerprint: fingerprint, continuesRunId: input.sourceRun?.id ?? null,
     }).where(and(
