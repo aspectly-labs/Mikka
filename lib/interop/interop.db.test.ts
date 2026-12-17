@@ -135,6 +135,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     t.after(async () => {
       await pool.query('DELETE FROM agent_runs WHERE id=$1', [live])
       await pool.query('DELETE FROM devices WHERE id=$1', [device])
+      await pool.query('DELETE FROM run_messages WHERE "mailboxId"=$1', [mailboxId])
       await pool.query('DELETE FROM session_mailboxes WHERE id=$1', [mailboxId])
       await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
       await pool.query('DELETE FROM bots WHERE id=ANY($1::uuid[])', [[senderBot, targetBot]])
