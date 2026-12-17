@@ -203,7 +203,7 @@ const handler = createMcpHandler(instance => {
 
   server.registerTool('update_issue', {
     title: 'Update an issue',
-    description: 'Change an issue\'s title, status, priority, labels or assignee. Only the fields given change. The text is edited in the app, not here.',
+    description: 'Change an issue\'s title, status, priority, labels or Agent Delegate. Only the fields given change. The text is edited in the app, not here.',
     inputSchema: z.object({ issueId: id, title: z.string().trim().min(1).max(200).optional(), ...issueChanges }).strict(),
     annotations: { idempotentHint: true },
   }, async (input, ctx) => outcome(await withMcpWorkspace(ctx.http?.authInfo, input.workspaceId, userId => actions.updateIssue(userId, input, mcpActor(ctx.http?.authInfo)))))

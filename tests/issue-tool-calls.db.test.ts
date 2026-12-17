@@ -367,6 +367,12 @@ test('OAuth MCP retires Project tools and rejects obsolete write arguments witho
     for (const view of [updated, fetched]) assert.ok(!Object.hasOwn(view, 'projectId') && !Object.hasOwn(view, 'project'))
     assert.deepEqual((await pool.query('select "projectId" from workspace_project_tasks where "issueId"=$1', [issue.id])).rows, [{ projectId }])
   } finally {
+    await pool.query('delete from issue_versions where "userId"=$1', [owner])
+    await pool.query('delete from issues where "userId"=$1', [owner])
+    await pool.query('delete from resource_access_policies where "workspaceId"=$1 and "ownerId"=$2', [workspaceId, owner])
+    await pool.query('delete from workspace_projects where id=$1', [projectId])
+    await pool.query('delete from mikka_workspace_members where "workspaceId"=$1 and "userId"=$2', [workspaceId, owner])
+    await pool.query('delete from mikka_workspaces where id=$1', [workspaceId])
     await pool.query('delete from "user" where id=$1', [owner])
   }
 })
