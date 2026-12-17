@@ -218,9 +218,10 @@ export async function e2bCreationTimeout(ownerId: string, providerScope: string,
   return MACHINE_CHUNK_MS
 }
 
-export async function recordE2BComputeSandbox(ownerId: string, operationId: string, sandboxId: string, startedAt?: Date, endAt?: Date) {
+export async function recordE2BComputeSandbox(ownerId: string, operationId: string, sandboxId: string, startedAt?: Date, endAt?: Date,
+  query: Pick<Pool, 'query'> = pool) {
   if (!isCloudEdition()) return
-  const result = await pool.query(`UPDATE e2b_compute_leases SET "sandboxId"=$3,"creationMissingAt"=NULL,
+  const result = await query.query(`UPDATE e2b_compute_leases SET "sandboxId"=$3,"creationMissingAt"=NULL,
     "activeChunkStartedAt"=CASE WHEN "sandboxId" IS NULL AND "chunkIndex"=0
       THEN COALESCE($4::timestamptz,least("activeChunkStartedAt",now()),now()) ELSE "activeChunkStartedAt" END,
     "providerTimeoutAt"=CASE WHEN "sandboxId" IS NULL AND "chunkIndex"=0

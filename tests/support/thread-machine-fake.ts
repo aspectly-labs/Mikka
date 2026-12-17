@@ -42,6 +42,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   let beforeCreate: (() => Promise<void>) | undefined
   const credentials = new Map<string, string>()
   const missingWorkers = new Set<string>()
+  const kills: string[] = []
   let workerBootstraps = 0
   const sandbox = (sandboxId: string) => {
     let handoff: { deviceId: string; credential: string } | undefined
@@ -113,7 +114,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
       return sandbox(`sandbox-${operationId}`)
     },
     prepareKill: undefined,
-    kill: async () => {},
+    kill: async (sandboxId: string) => { kills.push(sandboxId) },
   })
   return {
     beforeNextRegistration(callback: () => Promise<void>) { beforeRegistration = callback },
@@ -125,6 +126,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     beforeNextCreate(callback: () => Promise<void>) { beforeCreate = callback },
     uninstallWorker(sandboxId: string) { missingWorkers.add(sandboxId) },
     get workerBootstraps() { return workerBootstraps },
+    get kills() { return [...kills] },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
     park: (actor: { userId: string; workspaceId: string }, runId: string) => park(pool, actor, runId),

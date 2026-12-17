@@ -461,6 +461,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       const runId = await queuedRun();
       const oldOperation = randomUUID();
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","sandboxId","snapshotId","operationId",state,"issueId") VALUES ($1,$2,$3,$4,'sandbox-gone','snapshot-fixture',$5,'paused',(SELECT "issueId" FROM agent_runs WHERE id=$1))`, [runId, workspaceId, owner, botId, oldOperation]);
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"creationMissingAt":1}'::jsonb WHERE "runId"=$1`, [runId])
       const { calls, provider } = fake();
       const { SandboxNotFoundError } = await import("e2b");
       provider.connect = async (id) => { calls.push(`connect:${id}`); throw new SandboxNotFoundError("gone"); };
@@ -477,6 +478,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       assert.equal(machine.sandboxId, `sandbox-${machine.operationId}`);
       assert.equal(machine.snapshotId, "desktop");
       assert.equal(machine.lifecycle?.creationProof, 'lease_v1', 'the replacement operation starts with the same lease-gated creation proof');
+      assert.equal(machine.lifecycle?.creationMissingAt, undefined, 'missing evidence from the old operation is not inherited');
       assert.equal((await state(runId)).run.status, "queued");
     });
 

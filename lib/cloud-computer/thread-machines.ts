@@ -5,6 +5,8 @@ import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
 import { jsonbSafeDoubleSql, jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 import { recordCancelledThreadSessionEnd } from './thread-machine-sessions'
+import { killSandboxWithRetry, sandboxGone } from './sandbox-kill-custody'
+export { sandboxGone } from './sandbox-kill-custody'
 import { cloudStartupSpan, cloudStartupPhases, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
 import { captureTraceContext, withRunSpan } from '@/lib/tracing/context'
 import { daemonTraceSettings } from '@/lib/tracing/config'
@@ -20,7 +22,7 @@ import { botWorkspacePath, initializeBotWorkspace } from '@/lib/computer/bot-wor
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
-import { NotFoundError, Sandbox, SandboxNotFoundError } from 'e2b'
+import { Sandbox } from 'e2b'
 import { z } from 'zod'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { matchesRepositoryAdmission } from '@/lib/repository-admission'
@@ -45,6 +47,7 @@ import { readWorkerTail, saveWorkerTail, workerCommand, logRuntimeRefreshFailure
 import { fencedPublication, registrationCommand, quoteShell, REGISTRATION_WAITING, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker, type WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
+import { THREAD_MACHINE_CLOSED_SQL } from './thread-lifecycle-due'
 import { hostedSnapshot } from './sponsored-task'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
 import { captureE2BTaskWorkspace, portableTaskArchiveEnabled, stageE2BTaskWorkspace } from './e2b-task-workspace-archive'
@@ -69,15 +72,16 @@ async function options(ownerId: string, sandboxId: string) {
   return { apiKey: (await e2bResourceAccount(ownerId, 'sandbox', sandboxId)).apiKey, proxy: readEnv('HTTPS_PROXY') ?? readEnv('https_proxy') }
 }
 /** Register only while this provisioning lease still owns a non-ended row. */
-export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, stagePortableWorkspace = false) {
+export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, operationId: string, stagePortableWorkspace = false) {
   // The history INSERT checks its run FK. Acquire that parent lock before the
   // machine, matching park/ensure even when this is one autocommitted query.
-  const recorded = Boolean((await pool.query(`WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 FOR KEY SHARE)
-    UPDATE thread_machines m SET "sandboxId"=$2,"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
-      lifecycle=CASE WHEN $4::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
-        WHEN m."sandboxId" IS DISTINCT FROM $2 THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
+  const statement = new PgDialect().sqlToQuery(sql`WITH parent AS MATERIALIZED (SELECT id FROM ${agentRuns} WHERE id=${runId} FOR KEY SHARE)
+    UPDATE thread_machines m SET "sandboxId"=${sandboxId},"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
+      lifecycle=CASE WHEN ${stagePortableWorkspace}::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
+        WHEN m."sandboxId" IS DISTINCT FROM ${sandboxId} THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
         ELSE m.lifecycle END
-    FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=$3 AND m.state<>'ended' RETURNING m."runId"`, [runId, sandboxId, leaseId, stagePortableWorkspace])).rowCount)
+    FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=${leaseId} AND m."operationId"=${operationId} AND m.state<>'ended' RETURNING m."runId"`)
+  const recorded = Boolean((await pool.query(statement.sql, statement.params)).rowCount)
   if (recorded) taskActivityChanged(pool, runId)
   return recorded
 }
@@ -96,11 +100,23 @@ export async function recordCancelledSandbox(pool: Pick<Pool, 'query'>, runId: s
   if (recorded) taskActivityChanged(pool, runId)
   return recorded
 }
-/** The provider no longer has this sandbox (deleted, expired or killed outside Mikka). */
-export function sandboxGone(error: unknown) {
-  if (error instanceof SandboxNotFoundError) return true
-  const status = error && typeof error === 'object' ? (error as { status?: unknown; statusCode?: unknown }).status ?? (error as { statusCode?: unknown }).statusCode : undefined
-  return error instanceof NotFoundError || status === 404
+/** A create that returns after its operation was superseded can never become
+ * this thread's machine: a later operation uses a different idempotency key.
+ * The row cannot own that sandbox, so custody moves to the existing durable
+ * kill-retry queue before the best-effort provider kill. */
+async function retireSupersededThreadSandbox(pool: Pool, actor: Actor, runId: string, operationId: string, sandboxId: string,
+  provider: { kill: (sandboxId: string, ownerId: string, use?: { teardown?: boolean }) => Promise<unknown> }) {
+  const current = (await pool.query<{ operationId: string }>(`SELECT "operationId" FROM thread_machines
+    WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
+  if (current?.operationId === operationId) return false
+  await killSandboxWithRetry(pool, actor.userId, sandboxId, async (ownerId, id) => {
+    const keyId = await provider.kill(id, ownerId, { teardown: true })
+    return typeof keyId === 'string' ? keyId : undefined
+  })
+  // Deletion was requested as soon as ownership was rejected; later cleanup
+  // latency is not task compute the requester should keep paying for.
+  await settleE2BAwakeInterval(actor.userId, sandboxId).catch(() => undefined)
+  return true
 }
 
 export class TaskComputeUnavailable extends ComputerError {
@@ -133,7 +149,7 @@ export function threadMachineStartFailure(error: unknown): FailedThreadStart | n
 async function replaceGoneSandbox(query: Pick<Pool, 'query'>, runId: string, template: string, leaseId?: string) {
   const replaced = (await query.query(`UPDATE thread_machines SET "sandboxId"=NULL,"operationId"=$2,"snapshotId"=$4,"templateKind"=$5,state='starting',"restoreStartedAt"=NULL,
       "environmentSnapshotId"=NULL,
-      lifecycle=(lifecycle-'creationProof')||CASE WHEN $6::boolean THEN '{"creationProof":"lease_v1"}'::jsonb ELSE '{}'::jsonb END,
+      lifecycle=(lifecycle-'creationProof'-'creationMissingAt')||CASE WHEN $6::boolean THEN '{"creationProof":"lease_v1"}'::jsonb ELSE '{}'::jsonb END,
       "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL
     WHERE "runId"=$1 AND state<>'ended' AND ($3::uuid IS NULL OR "workerLeaseId"=$3) RETURNING *`, [runId, randomUUID(), leaseId ?? null, template, cloudTemplateOrigin(template)?.kind ?? null, isCloudEdition()])).rows[0]
   if (replaced) taskActivityChanged(query, runId)
@@ -315,7 +331,7 @@ export async function restoreThreadMachineFromSnapshot(pool: Pool, actor: Actor,
     transition = (await client.query(`UPDATE thread_machines SET state='restore',epoch=epoch+1,"sandboxId"=NULL,"operationId"=$4,
         "workerLeaseId"=$5,"workerLeaseUntil"=now()+interval '15 minutes',"restoreStartedAt"=now(),"lifecycleAt"=now()+interval '2 minutes',
         "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
-        lifecycle=(lifecycle-'pausedAt'-'creationProof')||jsonb_build_object('phase','restore_requested','owner','run-recovery','failures',0)
+        lifecycle=(lifecycle-'pausedAt'-'creationProof'-'creationMissingAt')||jsonb_build_object('phase','restore_requested','owner','run-recovery','failures',0)
           ||CASE WHEN $8::boolean THEN '{"creationProof":"lease_v1"}'::jsonb ELSE '{}'::jsonb END
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "workerLeaseId"=$5 AND state<>'ended'
         AND "sandboxId" IS NOT DISTINCT FROM $6::text AND "snapshotState"='ready' AND "filesystemSnapshotId"=$7
@@ -1559,7 +1575,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (isCloudEdition() && !machine.sandboxId) await e2bCreateAccount(actor.userId, machine.operationId, undefined, client)
     // Persist the official template and operation ID before provider requests.
     const reservation = await client.query<{ epoch: number }>(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
-      lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0,'startFailures',CASE WHEN lifecycle->>'phase'='start_failed' THEN COALESCE(${jsonbSafeIntSql('lifecycle','startFailures')},0) ELSE 0 END)
+      lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil'-'creationMissingAt')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0,'startFailures',CASE WHEN lifecycle->>'phase'='start_failed' THEN COALESCE(${jsonbSafeIntSql('lifecycle','startFailures')},0) ELSE 0 END)
         ||CASE WHEN "sandboxId" IS NULL AND $4::boolean THEN '{"creationProof":"lease_v1"}'::jsonb ELSE '{}'::jsonb END,
       state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1 RETURNING epoch`, [runId, leaseId, Boolean(retainedSandboxId), isCloudEdition()])
     armDueTimerAfterCommit(client, 'run-recovery')
@@ -1696,7 +1712,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const sandbox = started
     connected = null
     refreshPhase = timings.next('record_sandbox')
-    const recorded = await recordThreadSandbox(pool, runId, sandbox.sandboxId, leaseId, Boolean(portableWorkspace))
+    const recorded = await recordThreadSandbox(pool, runId, sandbox.sandboxId, leaseId, machine.operationId, Boolean(portableWorkspace))
     if (!recorded) {
       // An end can win while Sandbox.create is in flight. The just-created
       // sandbox is not in the row end observed, so this worker must clean it up.
@@ -1714,6 +1730,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
             WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "operationId"=$4 AND "sandboxId"=$5
               AND state='ended' AND "workerLeaseId" IS NULL AND lifecycle->>'phase'='retired'`,
           [runId, actor.userId, actor.workspaceId, machine.operationId, sandbox.sandboxId])
+        } else {
+          await retireSupersededThreadSandbox(pool, actor, runId, machine.operationId, sandbox.sandboxId, provider)
         }
       }
       throw new ComputerError(409, 'Thread provisioning cancelled')
@@ -2100,12 +2118,14 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     else if (retainedSandboxId || (typeof startMode === 'object' && reservedStartLease)) {
       const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
       const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
-      await pool.query(`UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs r WHERE r.id=m."runId" AND r.status='queued'
-        AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
+      await pool.query(`UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs qr WHERE qr.id=m."runId" AND qr.status='queued'
+        AND (qr."leaseExpiresAt" IS NULL OR qr."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
         "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
-        lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','startFailures',${startFailures}),
+        lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','startFailures',${startFailures},
+          'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(${THREAD_MACHINE_CLOSED_SQL})),
         "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
-        WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND state<>'ended'`,
+        FROM agent_runs observer LEFT JOIN issues i ON i.id=m."issueId"
+        WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
         [runId,actor.userId,actor.workspaceId,retainedSandboxId ?? (typeof startMode === 'object' && startMode.sandboxId),leaseId]).catch(()=>undefined)
       throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
     }
