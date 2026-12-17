@@ -18,7 +18,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 
-import { RUN_CREDENTIAL_PATHS } from "../credential-globs"
+import { RUN_CREDENTIAL_PATHS } from "@mikka/protocol/credential-globs"
 import type { Logger } from "../log"
 
 export interface CodexHome {
@@ -47,7 +47,7 @@ export function prepareCodexHome(dir: string, log: Logger): CodexHome {
   return { home: dir }
 }
 
-/** Removes every credential path (credential-globs.ts) from one run dir; keeps its history. */
+/** Removes every credential path (@mikka/protocol/credential-globs) from one run dir; keeps its history. */
 export function wipeRunCredentials(runDir: string) {
   for (const path of RUN_CREDENTIAL_PATHS) rmSync(join(runDir, path), { force: true, recursive: true })
 }

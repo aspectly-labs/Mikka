@@ -10,6 +10,7 @@ import { agentDriveOwner, DRIVE_MAX_FILE_BYTES, isDrivePath, isVolumeId, type Dr
 import { driveBytes, readDriveBlobObject, uploadDriveBlob } from '@/lib/drive/blobs'
 import { applyDriveWrite, DriveError, readDriveVersion } from '@/lib/drive/store'
 import { createDriveVolume, DriveVolumeError, listDriveVolumes, readDriveVolume, type DriveVolumeSummary } from '@/lib/drive/volumes'
+import { checkContextScopeBoundary } from '@/lib/instructions/context-scope'
 import { InteropError } from './errors'
 import { admitPrincipal, interopAllowed, principalReader, type InteropPrincipal } from './principal'
 import { authorizedThread } from './threads'
@@ -191,6 +192,15 @@ export async function writeInteropDriveFile(principal: InteropPrincipal, raw: un
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
   const input = parsed.data
   const target = await resolveDriveTarget(principal, input, 'write')
+  const driveBoundary = checkContextScopeBoundary({
+    store: 'drive',
+    category: 'persistent_artifact',
+    actorId: target.storageOwner,
+    ownerId: target.storageOwner,
+    sourceThreadId: target.driveScope === 'thread' ? target.scopeId : null,
+    targetThreadId: target.driveScope === 'thread' ? target.scopeId : null,
+  })
+  if (!driveBoundary.ok) throw new InteropError('interop_invalid_request')
   let volume = await selectVolume(target, input.volumeId)
   if (!volume) {
     const actor = { ownerId: target.storageOwner, authorName }

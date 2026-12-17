@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto'
-import { publishedActions, readRendererActions } from '../../lib/renderer-actions.mjs'
-import { isValidDeploymentId } from '../../lib/deployment-id.mjs'
+import { publishedActions, readRendererActions } from '@mikka/protocol/renderer-actions'
+import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../../lib/desktop-rpc/wire.ts'
 
 // The Vite web build names its entry as /mikka/assets/<name>.js, pinned to one
 // release with ?dpl=<deployment id>. The browser calls a server action by its
 // registered name through POST /mikka/api/rpc (lib/browser-rpc/handler.ts), and
 // the release publishes the names its UI uses in renderer-actions.json
-// (apps/frontend/scripts/build.mjs, lib/renderer-actions.mjs).
+// (apps/frontend/scripts/build.mjs, packages/protocol/src/renderer-actions.mjs).
 
 /** The release pin of a same-origin Vite entry: '' when unpinned, null when not an entry. */
 export function webEntryPin(value, origin, basePath = '/mikka') {

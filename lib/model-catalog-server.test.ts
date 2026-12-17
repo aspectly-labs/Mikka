@@ -47,3 +47,20 @@ test('an unreachable Gateway answers with the shipped snapshot and is tried agai
   assert.equal(reads, 2)
   assert.equal(recovered.length, 2)
 })
+
+test('catalog read failures log only cause name and code, never raw error messages', async () => {
+  const warnings: unknown[][] = []
+  const originalWarn = console.warn
+  console.warn = (...args: unknown[]) => { warnings.push(args) }
+  try {
+    const secret = 'Bearer sk-synthetic-do-not-log'
+    const failingFetch = (async () => { throw new TypeError(`upstream rejected ${secret}`) }) as typeof fetch
+    assert.deepEqual(await modelCatalog(failingFetch, 0), [...CATALOG_SNAPSHOT])
+    assert.equal(warnings.length, 1)
+    const serialized = JSON.stringify(warnings[0])
+    assert.equal(serialized.includes(secret), false)
+    assert.deepEqual(warnings[0][1], { causes: [{ name: 'TypeError' }] })
+  } finally {
+    console.warn = originalWarn
+  }
+})

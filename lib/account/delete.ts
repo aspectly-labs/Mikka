@@ -10,6 +10,7 @@ import { organizationMembers } from '@/lib/db/governance-schema'
 import { GovernanceError } from '@/lib/governance/errors'
 import { lockAccountOrganizationOwnership } from '@/lib/governance/organization-ownership'
 import { enqueueOrganizationAudit } from '@/lib/governance/audit'
+import { enqueueOrganizationSeatSync, enqueueSeatSync } from '@/lib/governance/member-outbox'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { workspaceListScopesBeforeChange, workspaceListScopeChanged, workspaceListChanged } from '@/lib/live/lists'
 
@@ -335,12 +336,16 @@ export async function deleteWorkspaceData(
   // Canonical Workspace membership is cleaned here, including split-store
   // retries after the APP user has gone. Historical Org audit rows stay.
   await lockAccountOrganizationOwnership(wtx, userId)
+  for (const workspaceId of plan.shared) {
+    await enqueueSeatSync(wtx, workspaceId, 'account-deleted')
+  }
   const removed = await wtx.delete(organizationMembers).where(eq(organizationMembers.userId, userId)).returning({ organizationId: organizationMembers.organizationId })
   for (const { organizationId } of removed) {
     removedOrganizationIds?.push(organizationId)
     await enqueueOrganizationAudit(wtx, {
       organizationId, actorId: userId, action: 'organization.member_removed', targetId: userId, metadata: { reason: 'account_deletion' },
     })
+    await enqueueOrganizationSeatSync(wtx, organizationId, 'account-deleted')
   }
 }
 

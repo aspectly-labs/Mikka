@@ -3,6 +3,7 @@ import { waitForMailboxGuard, type MailboxTransactionLease } from './mailbox-tra
 import { MailboxError } from './mailbox-error'
 import { cancelMailboxBackend } from './mailbox-pg-cancel'
 import { mailboxDiagnostic } from './mailbox-diagnostics'
+import { buildExecutionDeadlineQuery, resolveExecutionDeadline } from './db/execution-deadline'
 
 /** A read transaction pins membership against ordinary UPDATE and DELETE.
  * FOR SHARE is deliberate: KEY SHARE would not block a status UPDATE.
@@ -67,7 +68,7 @@ export async function acquireWorkspaceMembership(pool: Pick<Pool, 'connect'>, id
   }
   try {
     await query({ text: 'begin', query_timeout: 2000 }); began = true
-    await query({ text: "select set_config('lock_timeout','5s',true),set_config('statement_timeout','5s',true),set_config('idle_in_transaction_session_timeout','30s',true)", query_timeout: 6000 })
+    await query({ ...buildExecutionDeadlineQuery(resolveExecutionDeadline('mailboxGuard')), query_timeout: 6000 })
     // Governance reads also pin plan/linkage. Match writers' workspace -> member
     // order before taking a membership row; never upgrade a later workspace lock.
     if (identity.pinWorkspace) {

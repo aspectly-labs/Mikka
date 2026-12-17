@@ -1,4 +1,4 @@
-import { boundedJson } from '../bounded-json.mjs'
+import { boundedJson } from '@mikka/protocol/bounded-json'
 
 const deny = status => new Response(null, { status, headers: { 'cache-control': 'no-store' } })
 

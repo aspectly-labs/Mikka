@@ -945,9 +945,10 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     await assert.rejects(profiles.assertProfileSelection(pool, scope, { ...frozen, effort: 'max' }), { code: 'agentProfileSelectionInvalid' })
     await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [source.connectionId])
     await assert.rejects(profiles.assertProfileSelection(pool, scope, frozen), { code: 'agentProfileModelUnavailable' })
-    // A new dispatch of the same Profile takes the task's next runnable source.
-    const next = await profiles.resolveAgentProfileDispatch(pool, scope, { issueId, profileId: ui.id, location: 'local' })
-    if (next.target.kind === 'none') assert.fail('another source can run')
+    // Single-Agent dispatch never silently falls back to another Agent (#4074); an explicit Codex dispatch still runs the same Profile.
+    await assert.rejects(profiles.resolveAgentProfileDispatch(pool, scope, { issueId, profileId: ui.id, location: 'local' }), { code: 'agentProfileModelUnavailable' })
+    const next = await profiles.resolveAgentProfileDispatch(pool, scope, { issueId, profileId: ui.id, location: 'local', asked: { harness: 'codex' } })
+    if (next.target.kind === 'none') assert.fail('another Agent explicitly selected can run')
     assert.notDeepEqual(next.target.entry.source, source)
     await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [source.connectionId])
     await pool.query('UPDATE devices SET enabled=false WHERE id=$1', [deviceId])
@@ -1124,10 +1125,9 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     const inherited = await profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local' })
     assert.equal(inherited.agentProfile!.targetEntry.harness, 'codex')
     assert.equal(inherited.agentProfile!.targetEntry.model, 'gpt-6-luna')
-    // Its Agent's list empty of runnable models (Codex quota used): the other Agent's list is the fallback.
+    // Its Agent's list empty of runnable models (Codex quota used): never silently falls back to another Agent (decision 2026-11-17-1800, #4074).
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [ownCodex, JSON.stringify(quota('codex', 1))])
-    const fallback = await profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local' })
-    assert.equal(fallback.agentProfile!.targetEntry.harness, 'claude_code')
+    await assert.rejects(profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local' }), { code: 'agentProfileModelUnavailable' })
     // A task that names Codex never takes Claude Code's list, even with Codex out of quota.
     await assert.rejects(profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local', asked: { harness: 'codex' } }), { code: 'agentProfileModelUnavailable' })
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [ownCodex, JSON.stringify(quota('codex'))])

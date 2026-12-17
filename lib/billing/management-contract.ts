@@ -1,5 +1,6 @@
 import type { WorkspaceCapabilities } from '@/lib/governance/capabilities'
 import type { BillingView, CreditBillingView, ResourceBudgetView, BudgetPeriod, BudgetScope } from './contract'
+import type { CategorizedUsageSummary } from './usage-categories'
 
 export type BillingScope = { kind: 'workspace' | 'organization'; id: string }
 export type BillingBudgetInput = { scope: BudgetScope; scopeId: string; period: BudgetPeriod; limitPoints: number | null; warningPercent: number }
@@ -30,6 +31,8 @@ export type BillingManagementView = {
   resourceTargetsAvailable: boolean
   budgets: ResourceBudgetView[]
   usage: { month: string; costMicroUsd: number; reservedMicroUsd: number; unknownCalls: number; externalUnknownRuns: number;
+    /** Separated model, machine, and review usage totals (#4074). Older servers omit this field. */
+    categories?: CategorizedUsageSummary
     /** Returned when the existing hosted usage report entitlement is active. Older servers omit this field. */
     daily?: { date: string; costMicroUsd: number; reservedMicroUsd: number; unknownCalls: number }[]
     /** Details are read only for the selected actor and an entitled account. */

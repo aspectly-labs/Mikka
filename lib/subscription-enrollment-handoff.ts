@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { EnrollmentClient } from './subscription-enrollment'
-import { CLAUDE_DESKTOP_CALLBACK_URL } from './env/hosts-constants.mjs'
+import { CLAUDE_DESKTOP_CALLBACK_URL } from '@mikka/protocol/host-constants'
 
 const bodySchema = z.object({ id: z.uuid(), provider: z.literal('claude'), handoffKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/), callbackUrl: z.string().min(1).max(8192) }).strict()
 const privateHeaders = { 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }

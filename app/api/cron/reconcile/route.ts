@@ -9,7 +9,7 @@ import { armDueTimer, replaceStaleDueTimers } from '@/lib/due-timer'
 export const maxDuration = 300
 const headers = { 'cache-control': 'no-store' }
 
-const domains = ['wakes', 'schedules', 'deletions', 'audit', 'recovery', 'pushReceipts', 'workspaceEphemera', 'writeReceipts', 'artifactRetirements'] as const
+const domains = ['wakes', 'schedules', 'deletions', 'audit', 'recovery', 'pushReceipts', 'workspaceEphemera', 'writeReceipts', 'artifactRetirements', 'billingEntitlements'] as const
 type Domain = typeof domains[number]
 type DomainOutcome = 'completed' | 'failed' | 'skipped' | 'deferred'
 
@@ -137,6 +137,10 @@ const handleGET = defineRoute(
       if (due.artifactRetirements) {
         const artifactCleanup = await runDomain('artifactRetirements', null, async () => (await import('@/lib/artifacts/retirement')).sweepArtifactRetirements(request.signal))
         if (artifactCleanup !== undefined) counts.artifactCleanup = artifactCleanup
+      }
+      if (due.billingEntitlements) {
+        const billingEntitlements = await runDomain('billingEntitlements', 'billing-entitlements', async () => (await import('@/lib/billing/entitlement-outbox')).drainBillingEntitlements())
+        if (billingEntitlements !== undefined) counts.billingEntitlements = billingEntitlements
       }
 
       const body = { ...counts, domainOutcomes }

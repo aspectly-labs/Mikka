@@ -45,3 +45,17 @@ test('no paid component library is a dependency or an import here', () => {
     assert.deepEqual(Object.keys({ ...dependencies, ...devDependencies }).filter(name => /^@(?:affectui|beui|boardui)\b/.test(name)), [], manifest)
   }
 })
+
+test('retired UI component libraries (@heroui/*, @shadcn/react) are not dependencies or imports here', () => {
+  const retired = /['"`](?:@heroui(?:\/|['"`])|@shadcn\/react(?:\/|['"`]))/
+  const allowSelf = new Set(['scripts/no-public-ui.test.mjs', 'scripts/ui-policy.test.mjs'])
+  assert.deepEqual(sources.filter(file => !allowSelf.has(file) && retired.test(readFileSync(file, 'utf8'))), [])
+  for (const manifest of tracked.filter(file => /(?:^|\/)package\.json$/.test(file))) {
+    const { dependencies = {}, devDependencies = {}, optionalDependencies = {}, peerDependencies = {} } = JSON.parse(readFileSync(manifest, 'utf8'))
+    assert.deepEqual(
+      Object.keys({ ...dependencies, ...devDependencies, ...optionalDependencies, ...peerDependencies }).filter(name => /^@heroui(?:\/|$)|^@shadcn\/react(?:\/|$)/.test(name)),
+      [],
+      manifest,
+    )
+  }
+})

@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import { canonicalOrigin, CredentialError, secretText, submitSchema, otpSchema, type Actor } from './contracts'
-import { checkCredentialRequest, credentialBody, credentialFailure, privateHeaders } from './http'
+import { canonicalOrigin, CredentialError, secretText, submitSchema, otpSchema } from '@mikka/protocol/credential-contracts'
+import type { Actor } from './actors'
+import { checkCredentialRequest, credentialBody, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { credentialActor, credentialStore, login, executeCredentialLease, resolveCredentialBrowser } from './runtime'
 import { pool } from '@/lib/db'
 

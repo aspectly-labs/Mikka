@@ -8,7 +8,7 @@ const path = name => fileURLToPath(new URL(name, import.meta.url))
 await build({
   entryPoints: [path('src/fill.ts'), path('src/oidc.ts')],
   outdir: path('dist'), bundle: true, platform: 'node', target: 'node22', format: 'esm',
-  nodePaths: [path('node_modules')],
+  nodePaths: [path('node_modules')], tsconfig: path('../../tsconfig.json'),
   external: ['pg-native'],
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
 })

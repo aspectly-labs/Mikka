@@ -36,3 +36,9 @@ test('rejects self dependencies', () => assert.equal(hasDependencyCycle(a, [a], 
 test('rejects indirect dependency cycles', () => assert.equal(hasDependencyCycle(a, [b], [node(b, [c]), node(c, [a])]), true))
 test('allows shared dependencies without cycles', () => assert.equal(hasDependencyCycle(a, [b, c], [node(b, [c]), node(c, [])]), false))
 test('replaces old dependency edges when validating an update', () => assert.equal(hasDependencyCycle(a, [], [node(a, [b]), node(b, [a])]), false))
+test('retired dead legacy Project schemas stay removed from lib/project-input exports', async () => {
+  const mod = await import('../lib/project-input') as Record<string, unknown>
+  for (const retired of ['personalProjectSelection', 'projectProperties', 'projectFields']) {
+    assert.equal(retired in mod, false, `${retired} must not be exported`)
+  }
+})

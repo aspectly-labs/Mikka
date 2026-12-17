@@ -1,6 +1,6 @@
 import { OFFICIAL_WEB_URL, officialWebOriginAllowed, webConnectionURL, type WebConnectionEnvironment } from './policy'
 import { RouteRequest } from '../../lib/server-runtime/server'
-import { parseRequestCookies } from '../../apps/api/src/request-cookies.mjs'
+import { parseRequestCookies } from '@mikka/protocol/http-cookies'
 import { selectedWorkspaceId, WORKSPACE_SELECTION_HEADER, workspaceSelection } from '../workspace-selection'
 
 const allowedHeaders = [

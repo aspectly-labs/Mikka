@@ -89,6 +89,7 @@ export type CreateDirectThreadDeps = {
     },
   ) => Promise<{ eventId: string; duplicate: boolean }>
   wake?: (userId: string) => Promise<void>
+  ensureBotHomeThread?: (input: { workspaceId: string; ownerId: string; botId: string }) => Promise<{ id: string }>
   generateRequestId?: () => string
 }
 
@@ -205,6 +206,12 @@ export async function createDirectThread(
   }
 
   if (!recorded.duplicate) {
+    const ensureBotHome = deps.ensureBotHomeThread ?? (async (input: { workspaceId: string; ownerId: string; botId: string }) => {
+      const { ensureDirectThreadHome } = await import('@/lib/threads/runtime-wiring')
+      return ensureDirectThreadHome(db, input)
+    })
+    await ensureBotHome({ workspaceId, ownerId: userId, botId })
+
     const wake = deps.wake ?? (async (uid: string) => {
       const { wakeCoordinator } = await import('@/lib/coordinator/wake')
       await wakeCoordinator(uid)

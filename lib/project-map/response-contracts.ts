@@ -18,7 +18,7 @@ const page = z.object({ hasMore: z.boolean(), nextCursor: z.string().max(8192).n
 const common = { schemaVersion: z.literal(1), live }
 const versioned = { ...common, snapshotId: z.string().max(8192) }
 
-export const mapNodeSchema = z.object({
+const mapNodeSchema = z.object({
   id, type: z.enum(['project', 'task', 'run', 'candidate', 'decision', 'branch_end']),
   title: z.string(), result: z.string().nullable(),
   status: z.enum(['planned', 'active', 'waiting', 'completed', 'failed', 'abandoned', 'unknown']),
@@ -27,11 +27,11 @@ export const mapNodeSchema = z.object({
   decision: z.object({ id: z.uuid(), provenance, captureMode, selectedOptionId: id.nullable(),
     options, reason: z.string(), sourceRefs: refs }).strict().nullable(),
 }).strict()
-export const mapEdgeSchema = z.object({ id: z.string().max(1024), from: id, to: id, kind: edgeKind, evidence: sourceEvidence }).strict()
-export const mapBranchSchema = z.object({ id, parentBranchId: id.nullable(), forkNodeId: id.nullable(),
+const mapEdgeSchema = z.object({ id: z.string().max(1024), from: id, to: id, kind: edgeKind, evidence: sourceEvidence }).strict()
+const mapBranchSchema = z.object({ id, parentBranchId: id.nullable(), forkNodeId: id.nullable(),
   optionRef: optionRefSchema.nullable(), status: z.enum(['active', 'completed', 'abandoned', 'not_taken', 'unknown']),
   stoppedAtNodeId: id.nullable(), reason: z.string().nullable(), sourceRefs: refs }).strict()
-export const mapFoldSchema = z.object({ id, parentBranchId: id,
+const mapFoldSchema = z.object({ id, parentBranchId: id,
   anchor: z.object({ nodeId: id, order, lane: z.number().int().min(0).max(2) }).strict(),
   branchIds: z.array(id).max(MAP_BRANCH_LIMIT), orderStart: order, orderEnd: order, nodeCount: order,
   expand: z.object({ branchId: id }).strict() }).strict()
@@ -51,7 +51,7 @@ export const mapPageResponseSchema = z.object({
 }).strict()
 
 const task = z.object({ id: z.uuid(), title: z.string(), status: z.string(), href: appHref }).strict()
-export const mapDecisionDetailSchema = z.object({
+const mapDecisionDetailSchema = z.object({
   id: z.uuid(), kind: z.enum(['choose', 'redirect', 'abandon', 'merge', 'confirm']),
   title: z.string(), summary: z.string(), reason: z.string(), options, selectedOptionId: id.nullable(),
   contextOptionRef: optionRefSchema.nullable(), predecessorDecisionIds: z.array(z.uuid()).max(20),
@@ -103,8 +103,3 @@ export const mapSourceResponseSchema = z.discriminatedUnion('sourceKind', [
     locator: z.null(), items: z.array(z.never()).length(0),
     page: z.object({ nextCursor: z.null(), hasMore: z.literal(false) }).strict() }).strict(),
 ])
-export type MapPageResponse = z.infer<typeof mapPageResponseSchema>
-export type MapNodeResponse = z.infer<typeof mapNodeResponseSchema>
-export type MapPathResponse = z.infer<typeof mapPathResponseSchema>
-export type MapOverviewResponse = z.infer<typeof mapOverviewResponseSchema>
-export type MapSourceResponse = z.infer<typeof mapSourceResponseSchema>

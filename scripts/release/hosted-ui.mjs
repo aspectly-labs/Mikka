@@ -1,8 +1,8 @@
 // Official builds resolve UI slots from a private checkout. No credentials or
 // private source are accepted as command arguments or printed by this helper.
 import { execFileSync } from 'node:child_process'
-import { appendFile, lstat, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { resolve, join, sep } from 'node:path'
+import { appendFile, realpath, writeFile } from 'node:fs/promises'
+import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PRODUCTION_VERSION_URL } from './web-deploy.mjs'
 
@@ -35,34 +35,6 @@ export async function productionOverlay({ expectedOverlay, fetchImpl = fetch } =
   return { overlaySha: sha, webBuild: version.build }
 }
 
-/** Inspect only distributable app-owned output, never a dependency cache. Fail
- * closed rather than printing a failing filename or source excerpt publicly. */
-export async function assertNoSourceMaps(directory) {
-  const root = await realpath(directory)
-  let files = 0
-  const visited = new Set()
-  async function visit(path) {
-    const canonical = await realpath(path)
-    if (canonical !== root && !canonical.startsWith(root + sep)) throw new Error('hostedUi:outputOutsideRoot')
-    if (visited.has(canonical)) return
-    visited.add(canonical)
-    const stat = await lstat(canonical)
-    if (stat.isDirectory()) {
-      for (const name of await readdir(canonical)) await visit(join(canonical, name))
-    } else if (stat.isFile()) {
-      files++
-      if (/\.map$/i.test(canonical) || /\.(?:tsx?|jsx)$/.test(canonical) && !canonical.endsWith('.d.ts')) throw new Error('hostedUi:sourceInOutput')
-      if (/\.(?:js|mjs|cjs|css|html|json)$/.test(canonical)) {
-        const source = await readFile(canonical, 'utf8')
-        if (/\/[/*][#@]\s*sourceMappingURL\s*=/.test(source) || /"sourcesContent"\s*:/.test(source)) throw new Error('hostedUi:sourceMapInOutput')
-      }
-    } else throw new Error('hostedUi:outputTypeInvalid')
-  }
-  await visit(root)
-  if (!files) throw new Error('hostedUi:emptyOutput')
-  return { sourceMaps: 0, files }
-}
-
 export async function desktopOverlayEvidence(directory, sha) {
   await writeFile(join(directory, 'mikka-ui-overlay.json'), JSON.stringify({ overlaySha: overlaySha(sha) }) + '\n')
 }
@@ -75,7 +47,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     else if (command === 'production') {
       result = await productionOverlay({ expectedOverlay: process.env.MIKKA_UI_OVERLAY_SHA || process.env.EXPECTED_UI_OVERLAY_SHA })
       if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `overlay-sha=${result.overlaySha}\n`)
-    } else if (command === 'audit') result = await assertNoSourceMaps(directory)
+    } else if (command === 'audit') {
+      const { assertNoSourceMaps } = await import('@mikka/protocol/release-artifact-hygiene')
+      result = await assertNoSourceMaps(directory)
+    }
     else if (command === 'desktop-evidence') {
       await desktopOverlayEvidence(directory, process.env.MIKKA_UI_OVERLAY_SHA)
       result = { overlaySha: overlaySha(process.env.MIKKA_UI_OVERLAY_SHA) }

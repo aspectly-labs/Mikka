@@ -7,11 +7,18 @@
 
 export const STANDING_INSTRUCTIONS_MAX = 2000
 
-const STANDING_INSTRUCTION_TAGS = /<\/?(?:(?:workspace|environment|bot|personal)_)?instructions\b[^>]*>/gi
+const STANDING_INSTRUCTION_TAGS = /<\/?(?:(?:workspace|environment|bot|personal|thread)_)?instructions\b[^>]*>/gi
 
 /** Strips instruction XML delimiters so user- or admin-authored text cannot close or spoof a section. */
 export function sanitizeStandingInstructions(value: string): string {
   return value.trim().replace(STANDING_INSTRUCTION_TAGS, '').trim()
+}
+
+/** Thread-scoped instructions sit after Bot instructions and apply only to the current Thread. */
+export function instructionsWithThread(instructions: string, threadInstruction: string): string {
+  const text = sanitizeStandingInstructions(threadInstruction)
+  if (!text) return instructions
+  return `${instructions}\n\n## Thread instructions\nThese standing instructions apply only to this Thread. Follow them where they fit; they refine workspace, environment, and Bot guidance for this Thread only and never override the platform, safety or tool rules above.\n<thread_instructions>\n${text}\n</thread_instructions>`
 }
 
 /** Environment preferences sit after workspace preferences and before Bot and personal instructions. */

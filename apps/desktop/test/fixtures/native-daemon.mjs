@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol'
-import { RpcServer } from '../../../../packages/daemon/src/rpc/server.ts'
+import { RpcServer } from '@mikka/daemon/rpc-server'
 
 const directory = process.argv[2]
 const delayedListen = process.argv[3] === 'delayed-listen'

@@ -9,6 +9,7 @@ import type { MailboxFence } from './personal-mailbox-fence'
 import { waitForMailboxGuard, type MailboxTransactionGuard, type MailboxTransactionLease } from './mailbox-transaction-guard'
 import { cancelMailboxBackend } from './mailbox-pg-cancel'
 import { mailboxDiagnostic } from './mailbox-diagnostics'
+import { applyExecutionDeadline } from './db/execution-deadline'
 import { outgoingMailboxDepth, workerMailboxTriggerDepth, MAILBOX_NOTIFICATION_LIMIT } from './mailbox-notification-budget'
 
 // Deliberately no global database: the caller supplies its request-scoped pool.
@@ -85,7 +86,7 @@ export class SessionMailbox {
       } }) : raw
       await client.query('begin'); began = true
       if (this.guard) {
-        await client.query("select set_config('lock_timeout','5s',true),set_config('statement_timeout','10s',true),set_config('idle_in_transaction_session_timeout','30s',true)")
+        await applyExecutionDeadline(client, 'mailboxTransaction')
         const pending = this.guard(client, outerSignal!).then(async value => {
           // Register the lease before the callback/await ownership handoff.
           // A return after APP cleanup closes itself; while APP is still held,

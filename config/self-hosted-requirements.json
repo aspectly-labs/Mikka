@@ -1464,7 +1464,7 @@
       "MIKKA_CLOUD_WORKER_URL"
     ],
     "behavior": "Only a sponsored task with an authorized grant starts its Cloudflare machine. The handoff requires a configured HTTPS worker artifact origin and ordinary self-hosted tasks do not provision this service.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/task-machine.test.mjs"
   },
   "lib/cloud-computer/sponsored-task.ts": {
     "mode": "optional-cloud",
@@ -1821,15 +1821,6 @@
     "test": "lib/reconcile-due.db.test.ts",
     "suite": "test:run-recovery-db"
   },
-  "lib/credentials/runtime-identity.ts": {
-    "mode": "optional-cloud",
-    "environment": [
-      "CREDENTIAL_RUNTIME",
-      "CREDENTIAL_ENVIRONMENT"
-    ],
-    "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
-    "test": "lib/credentials/runtime-identity.test.mjs"
-  },
   "lib/db/commit-effects.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2045,13 +2036,13 @@
       "MIKKA_TASK_MACHINE_BRIDGE_TOKEN"
     ],
     "behavior": "The trusted host authenticates each fixed internal task operation, including human review. Community installations without the optional bridge cannot allocate a sponsored task.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/task-machine.test.mjs"
   },
   "lib/eve/cloudflare-task-connection.ts": {
     "mode": "optional-cloud",
     "environment": [],
     "behavior": "The Cloudflare sandbox adapter requires an injected workspace binding and a scoped grant. Ordinary Compose installations do not supply the private binding.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/process-socket.test.mjs"
   },
   "lib/eve/host-authorization.mjs": {
     "mode": "built-in",
@@ -2484,11 +2475,11 @@
     "test": "lib/live/chat-preferences.db.test.ts",
     "suite": "test:live-db"
   },
-  "lib/renderer-actions.mjs": {
+  "packages/protocol/src/renderer-actions.mjs": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Read the published web action manifest for the selected deployment. When the legacy manifest returns HTTP 404, use the release action contract with the same deployment pin and validate its compiler inventory.",
-    "test": "apps/api/scripts/cloudflare-web.test.mjs"
+    "behavior": "Own the published web action manifest contract, compiler inventory validation, six measured read-action publication rule and deployment-pinned legacy fallback.",
+    "test": "packages/protocol/src/renderer-actions.test.mjs"
   },
   "lib/replay-readiness.ts": {
     "mode": "built-in",
@@ -2893,6 +2884,20 @@
     "behavior": "Places a child conversation's task card in the conversation it checks, at the time it started.",
     "test": "lib/thread-child-entries.test.ts",
     "suite": "test:lib-units"
+  },
+  "lib/threads/invariants.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Enforces rigid Bot Environment binding, immutable Thread Environment, and same-Environment work-thread reparenting rules (blocking bot_home and cross-Environment reparenting).",
+    "test": "lib/threads/invariants.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/threads/store.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Persists first-class threads, unique bot_home threads, reparenting mutations, and direct agent_runs.thread_id links in the installation PostgreSQL database.",
+    "test": "tests/thread-first-schema.db.test.ts",
+    "suite": "test:bot-threads-db"
   },
   "lib/task-work-read.ts": {
     "mode": "built-in",
@@ -3852,7 +3857,7 @@
     "test": "lib/model-admission/revocation-postpay.db.test.ts",
     "suite": "test:model-admission-db"
   },
-  "lib/model-gateway/protocol-fields.mjs": {
+  "packages/protocol/src/model-gateway-protocol-fields.mjs": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Projects only supported public protocol fields before server-owned LiteLLM routing and credentials are attached, excluding task-supplied proxy control fields and mock responses.",
@@ -4288,14 +4293,54 @@
     "test": "lib/tracing/tracing.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/credentials/kms.ts": {
+  "packages/credential-security/src/access.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Generate and hash one-use credential nonces, authorize browser callers only through owner/workspace/bot rows, and map encrypted database rows to the shared envelope shape for the application and broker.",
+    "test": "lib/credentials/store.db.test.ts",
+    "suite": "test:credentials-db"
+  },
+  "packages/credential-security/src/browser.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the lease-supplied trusted browser gateway capability for guarded CDP operations; plaintext is inserted only into the observed bound input and is never returned to callers.",
+    "test": "lib/credentials/credentials.test.ts",
+    "suite": "test:credentials"
+  },
+  "packages/credential-security/src/page-binding.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Fail closed unless the one-use credential lease still binds the same trusted owner, workspace, bot, subagent, target, document epoch, loader, permission version and canonical origin.",
+    "test": "lib/credentials/credentials.test.ts",
+    "suite": "test:credentials"
+  },
+  "packages/credential-security/src/fill.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Consume a durable credential lease once, recheck its trusted binding in the installation PostgreSQL transaction, apply session or password material only under the browser guard, and commit credential audit/subagent resume facts before reporting success.",
+    "test": "lib/computer/event-broker.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "packages/subagent-events/src/locking.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Serialize subagent event sequence allocation per owner/workspace stream in PostgreSQL after the writer's business-row lock and until commit.",
+    "test": "lib/computer/event-log.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "packages/credential-security/src/kms.ts": {
     "mode": "operator-configured",
     "environment": [
-      "CREDENTIAL_MASTER_KEY"
+      "CREDENTIAL_MASTER_KEY",
+      "CREDENTIAL_APP_ROLE_ARN",
+      "CREDENTIAL_BROKER_ROLE_ARN",
+      "AWS_REGION",
+      "CREDENTIAL_KMS_KEY_ARN",
+      "CREDENTIAL_RUNTIME",
+      "CREDENTIAL_ENVIRONMENT"
     ],
     "behavior": "Community credential storage wraps per-secret encryption keys with the installation master key; hosted AWS KMS role access uses the runtime-specific platform identity (Cloudflare workload identity or Vercel OIDC).",
-    "test": "lib/credentials/local-kms.test.ts",
-    "suite": "test:service-config"
+    "test": "packages/credential-security/src/kms.test.mts"
   },
   "lib/due-timer-owner.ts": {
     "mode": "built-in",
@@ -4736,5 +4781,38 @@
     "behavior": "A signed-in person syncs a changed file's Viewed/Unviewed state on GitHub for an admitted repository pull request using their own GitHub token.",
     "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
     "suite": "test:github-pulls"
+  },
+  "drizzle/20261207000058_agent_runs_issue_on_delete_set_null.sql": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Replaces ON DELETE CASCADE with ON DELETE SET NULL on agent_runs.\"issueId\" so deleting a Task preserves Thread runs and history.",
+    "test": "lib/interop/interop.test.ts",
+    "suite": "test:interop"
+  },
+  "lib/threads/runtime-wiring.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Wires first-class threads persistence, run attachment, reparenting, and metadata reads into production interop and run-dispatch paths.",
+    "test": "lib/interop/interop.test.ts",
+    "suite": "test:interop"
+  },
+  "packages/protocol/src/credential-identity.ts": {
+    "mode": "optional-cloud",
+    "environment": [
+      "CREDENTIAL_RUNTIME",
+      "CREDENTIAL_ENVIRONMENT"
+    ],
+    "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
+    "test": "packages/protocol/src/credential-identity.test.mjs"
+  },
+  "lib/builtin-gateway/scheduler.ts": {
+    "mode": "built-in",
+    "environment": [
+      "BETTER_AUTH_URL",
+      "CRON_SECRET"
+    ],
+    "behavior": "Run the existing quarter-hour cron delivery in-process only for a community self-hosted leader when no external scheduler, cloud edition or Vercel deployment owns it; idle minutes perform no leader read and endpoint failures are isolated until the minute completes.",
+    "test": "lib/builtin-gateway/scheduler.test.ts",
+    "suite": "test:device-gateway"
   }
 }

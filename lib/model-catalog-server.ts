@@ -1,4 +1,5 @@
 import 'server-only'
+import { causeFields, CodedError } from '@mikka/protocol/coded-error'
 import { gatewayLiteLlm } from './model-gateway/config'
 import { CATALOG_SNAPSHOT, FEATURED_MODELS, parseGatewayModel, type CatalogModel } from './model-catalog'
 
@@ -23,19 +24,19 @@ export async function modelCatalog(fetcher: typeof fetch = fetch, now = Date.now
 async function read(fetcher: typeof fetch, now: number): Promise<CatalogModel[]> {
   try {
     const config = gatewayLiteLlm()
-    if (!config) throw new Error('litellm_not_configured')
+    if (!config) throw new CodedError('litellm_not_configured')
     const response = await fetcher(config.url + CATALOG_PATH, {
       signal: AbortSignal.timeout(5000),
       headers: { accept: 'application/json', authorization: 'Bearer ' + config.masterKey },
       redirect: 'error',
     })
-    if (!response.ok) throw new Error(`gateway_models_${response.status}`)
+    if (!response.ok) throw new CodedError(`gateway_models_${response.status}`)
     const body = await response.json() as { data?: unknown[] }
     const models = (Array.isArray(body.data) ? body.data : []).map(parseGatewayModel).filter((model): model is CatalogModel => model !== null)
-    if (!models.length) throw new Error('gateway_models_empty')
+    if (!models.length) throw new CodedError('gateway_models_empty')
     cached = { at: now, models: featuredFirst(models), live: true }
   } catch (error) {
-    console.warn('model catalog read failed', { name: error instanceof Error ? error.name : typeof error, code: error instanceof Error ? error.message : undefined })
+    console.warn('model catalog read failed', { causes: causeFields(error) })
     cached = { at: now, models: [...(cached?.live ? cached.models : CATALOG_SNAPSHOT)], live: false }
   }
   return cached.models

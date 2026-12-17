@@ -50,18 +50,29 @@ export function internalEveRequestScope(request: Request): EveScope | null {
   return internalEveScope(request.headers.get('authorization'))
 }
 
+export function isRevokedEveScopeError(error: unknown): boolean {
+  if ((error instanceof ActionFailureError || error instanceof WorkspaceError) && error.code === 'workspaceAccessDenied') {
+    return true
+  }
+  return error instanceof Error && error.message === 'botNotFound'
+}
+
+export async function verifyActiveEveScope(scope: EveScope): Promise<EveScope | null> {
+  try {
+    return await assertEveScope(scope)
+  } catch (error) {
+    if (isRevokedEveScopeError(error)) return null
+    throw error
+  }
+}
+
 type EveScopeExpectation = { expectedOwnerId?: string; expectedWorkspaceId?: string }
 
 export async function authenticateEveRequest(request: Request, readExpectation?: () => Promise<EveScopeExpectation | null>): Promise<EveAuthResult | null> {
   const internal = internalEveRequestScope(request)
   if (internal) {
-    let scope: EveScope
-    try { scope = await assertEveScope(internal) }
-    catch (error) {
-      if ((error instanceof ActionFailureError || error instanceof WorkspaceError) && error.code === 'workspaceAccessDenied') return null
-      if (error instanceof Error && error.message === 'botNotFound') return null
-      throw error
-    }
+    const scope = await verifyActiveEveScope(internal)
+    if (!scope) return null
     const expected = await readExpectation?.()
     if (expected === null || (expected?.expectedOwnerId && expected.expectedOwnerId !== scope.ownerId) ||
         (expected?.expectedWorkspaceId && expected.expectedWorkspaceId !== scope.workspaceId)) return null

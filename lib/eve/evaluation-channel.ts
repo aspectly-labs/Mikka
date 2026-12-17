@@ -1,16 +1,17 @@
 import {eveChannel} from 'eve/channels/eve'
 import type {RouteHandlerArgs} from 'eve/channels'
 import {z} from 'zod'
-import {internalEveRequestScope} from './auth'
-import {assertEveScope,scopeAuth} from './scope'
+import {internalEveRequestScope,verifyActiveEveScope} from './auth'
+import {scopeAuth} from './scope'
 import {bindEvaluationSession,loadEvaluationBinding} from './evaluation-store'
 
 const prefix='/mikka/evaluations'
 async function resolveEvaluation(request: Request) {
-  const scope=internalEveRequestScope(request)
+  const internal=internalEveRequestScope(request)
   const id=z.uuid().safeParse(request.headers.get('x-mikka-evaluation-id'))
-  if(!scope||!id.success)return null
-  await assertEveScope(scope)
+  if(!internal||!id.success)return null
+  const scope=await verifyActiveEveScope(internal)
+  if(!scope)return null
   const {pool}=await import('../db')
   const binding=await loadEvaluationBinding(pool,scope,id.data,'route')
   if(!binding)return null

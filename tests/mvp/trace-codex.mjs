@@ -9,7 +9,8 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { callMcpTool } from '../../packages/daemon/test/fakes/mcp-call.mjs'
+import { callMcpTool } from '@mikka/daemon/test-mcp-client'
+import harnessPins from '@mikka/daemon/harness-pins' with { type: 'json' }
 import { REPOSITORY } from './isolated-env.mjs'
 import { recordPeerFailure } from './diagnostics.mjs'
 import { MVP_NATIVE_ACCOUNT, MVP_NATIVE_TOKEN, MVP_SUBSCRIPTION_MODEL } from './subscription.mjs'
@@ -151,7 +152,7 @@ async function deliverTraceChange(config, delivery, stage) {
 /** Only the guarded fixture launcher selects this binary via the existing
  * DaemonOptions.harnessBinaries test seam. No production entry imports it. */
 export function createTraceCodexBinary(directory, fixture, barePath) {
-  const version = JSON.parse(readFileSync(new URL('../../packages/daemon/harness/pins.json', import.meta.url), 'utf8')).harnesses.codex.version
+  const version = harnessPins.harnesses.codex.version
   const binary = join(directory, 'synthetic-codex.mjs')
   writeFileSync(binary, `#!/usr/bin/env node\nimport { runTraceCodex } from ${JSON.stringify(import.meta.url)}\nawait runTraceCodex(${JSON.stringify({ version, fixture: resolve(fixture), directory: resolve(directory), barePath: traceGitOrigin(barePath), temporaryRoot: realpathSync(tmpdir()) })})\n`, { mode: 0o700 })
   return binary

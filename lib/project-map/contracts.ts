@@ -33,7 +33,7 @@ export const decisionSourceLocatorSchema = z.object({
   commitSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
   prNumber: z.number().int().positive().optional(),
 }).strict()
-export const decisionSourceSchema = z.object({
+const decisionSourceSchema = z.object({
   role: z.enum(['evidence', 'branch_work', 'stopped_at', 'merges_from']).default('evidence'),
   optionId: z.string().min(1).max(80).optional(),
   source: decisionSourceLocatorSchema,
@@ -78,7 +78,6 @@ export const recordDecisionSchema = z.object({
     ctx.addIssue({ code: 'custom', path: ['sources'], message: 'An inference requires original Mikka evidence' })
 })
 export type RecordDecisionInput = z.input<typeof recordDecisionSchema>
-export type ParsedDecisionInput = z.output<typeof recordDecisionSchema>
 export type DecisionOption = z.output<typeof decisionOptionSchema>
 export type DecisionSourceLocator = z.output<typeof decisionSourceLocatorSchema>
 export type DecisionSourceInput = z.output<typeof decisionSourceSchema>

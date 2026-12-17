@@ -1,8 +1,9 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
+import { applyExecutionDeadline } from '@/lib/db/execution-deadline'
 import { cancelMailboxBackend } from '@/lib/mailbox-pg-cancel'
 import { waitForMailboxGuard } from '@/lib/mailbox-transaction-guard'
-import { remainingRequestBudget, requestBudgetSignal, type RequestBudget } from '@/lib/request-budget'
+import { requestBudgetSignal, type RequestBudget } from '@/lib/request-budget'
 import { workspacePool } from '@/lib/workspace-db'
 
 /** A short read using one owned Workspace checkout, released before returning any result. */
@@ -62,12 +63,7 @@ export async function readBoundedPostgres<T>(
           : 'BEGIN READ ONLY',
       )
     })
-    const remaining = remainingRequestBudget(budget)
-    await query(() => client.query(`SELECT set_config(settings.name,
-      least(coalesce(nullif(settings.setting::int, 0), budget.ms), budget.ms)::text, true)
-      FROM pg_catalog.pg_settings settings
-      JOIN (VALUES ('lock_timeout', $1::int), ('statement_timeout', $2::int)) budget(name, ms)
-      ON settings.name = budget.name`, [Math.min(5000, remaining), Math.min(10000, remaining)]))
+    await query(() => applyExecutionDeadline(client, 'read', budget))
     const result = await query(() => read(client))
     await query(() => client.query('COMMIT'))
     finished = true

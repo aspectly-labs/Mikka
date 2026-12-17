@@ -6,6 +6,7 @@
   "cloud-computer": [
     "packages/daemon/**",
     "packages/protocol/**",
+    "packages/subagent-events/**",
     "lib/computer/**",
     "lib/cua/**",
     "lib/cloud-computer/**",
@@ -38,6 +39,8 @@
     ".github/workflows/coding-workspace-review.yml"
   ],
   "credential-vault": [
+    "packages/credential-security/**",
+    "packages/subagent-events/**",
     "lib/credentials/**",
     "services/credential-broker/**",
     "cloudflare/credential-identity/**",
@@ -140,6 +143,9 @@
   ],
   "cloudflare-task-sandbox": [
     "cloudflare/task-sandbox/**",
+    "cloudflare/api/ingress/process-socket.mjs",
+    "cloudflare/api/ingress/task-machine*",
+    "packages/protocol/src/task-machine-grant*",
     "packages/daemon/harness/**",
     "packages/daemon/bin/cloud-worker.ts",
     "packages/daemon/src/cloudflare-task-handoff.ts",

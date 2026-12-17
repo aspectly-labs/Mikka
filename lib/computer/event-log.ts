@@ -3,8 +3,6 @@ import { notifyLive } from '@/lib/live/notify'
 import type { LiveScope } from '@/lib/live/scope'
 import { COMPUTER_EVENT_PAGE_SIZE, computerEventCursor, type ComputerEventPage } from './event-page'
 
-export { lockSubagentEvents } from './event-lock'
-
 /** Called only after a transaction which actually appended an event committed. */
 export function notifySubagentEvents(scope: LiveScope) {
   notifyLive(scope, [{ kind: 'subagent_events', id: scope.workspaceId }])

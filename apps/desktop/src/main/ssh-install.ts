@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile, mkdir, appendFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import daemonPackage from '../../../../packages/daemon/package.json' with { type: 'json' }
+import daemonPackage from '@mikka/daemon/package.json' with { type: 'json' }
 import { daemonCommands } from '../../../../lib/daemon-commands'
 import { InstallProcessError, installFailure, INSTALL_FAILURE_REASON, nodeDiscoveryScript, redactInstallLog } from './local-install'
 

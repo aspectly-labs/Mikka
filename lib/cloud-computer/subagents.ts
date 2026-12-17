@@ -1,5 +1,6 @@
 import 'server-only'
-import { lockSubagentEvents, notifySubagentEvents } from '@/lib/computer/event-log'
+import { lockSubagentEvents } from '@mikka/subagent-events/locking'
+import { notifySubagentEvents } from '@/lib/computer/event-log'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { ensureCloudMachine } from '@/lib/computer/provision'

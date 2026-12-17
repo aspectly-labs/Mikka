@@ -8,7 +8,7 @@ import { requestedRunSettings } from './task-run-settings'
 import { runChanged } from './live/panels'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { PoolClient } from 'pg'
-import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import { db, pool, withDatabaseClient } from './db'
 import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, devices, issues, runPublications } from './db/schema'
 import { ActionFailureError } from './action-error'
@@ -42,10 +42,14 @@ export async function acceptLocalRun(input: {
   dispatch?: DispatchInput & DispatchCredential; continuation?: boolean; sourceRunId?: string; profileSourceRunId?: string
   /** #2939: this run is a sub-agent of `parentRunId`; the card shows name, mark and the parent's brief. */
   subagent?: { parentRunId: string; name?: string | null; profile?: { icon: string; color: string } | null; brief?: string | null }
+  /** Non-destructive user Fork (#4073): independent sibling thread exempt from primary Task single-flight conflict. */
+  fork?: { parentRunId: string }
   /** A live parent's own worker delegation (#3089): the task's only live run must be this exact parent. */
   delegation?: { parentRunId: string }
   /** A host-authorized device recovery retains config without the same-Agent replay exception. */
   refreshTaskEnvironment?: true
+  /** Explicit Environment pin inherited by a non-destructive Fork (`null` pins no Environment). */
+  pinnedEnvironmentId?: string | null
   frozenSourceRunId?: string
   factoryContext?: { sourceEventId: string; attemptId: string }
 }, existing?: PoolClient, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string; status?: typeof agentRuns.$inferSelect.status; replayed?: boolean }> {
@@ -61,10 +65,27 @@ export async function acceptLocalRun(input: {
       WHERE i.id=$1 AND i."ownershipState"='bound' AND i."workspaceId" IS NOT NULL`, [input.issueId, input.deviceRepoId, input.userId, sourceId ?? null, input.refreshTaskEnvironment === true])
     if (!target) throw new ActionFailureError('runInvalid', { reason: 'issueUnavailable' })
     const { withProjectExecution } = await import('./project-resources/store')
-    // An Environment the request chose for a new thread; a continuation keeps the one its thread was admitted with.
-    const environmentId = sourceId ? target.chosenEnvironmentId ?? undefined
-      : input.continuation ? undefined : (await requestedRunSettings(existing ?? pool, input.userId, input.requestEventId)).environmentId
-    return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'local', harness: input.definition.harness, ...(environmentId ? { environmentId } : {}) },
+    let environmentId: string | null | undefined
+    let preserveChosen: boolean | undefined
+    if (sourceId) {
+      const { resolveContinuationEnvironment } = await import('./project-resources/continuation-environment')
+      const [sourceRow] = await (existing ? withDatabaseClient(existing, () => db.select({ definition: agentRuns.agentDefinition }).from(agentRuns).where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, input.issueId), eq(agentRuns.workspaceId, target.workspaceId))).limit(1)) : db.select({ definition: agentRuns.agentDefinition }).from(agentRuns).where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, input.issueId), eq(agentRuns.workspaceId, target.workspaceId))).limit(1))
+      const sourceExec = sourceRow?.definition?.projectExecution
+      const resolved = resolveContinuationEnvironment({
+        sourceEnvironmentId: sourceExec?.environment?.id ?? null,
+        sourceHasExecution: Boolean(sourceExec),
+        sourceEnvironmentChosen: Boolean(sourceExec?.environment?.chosen),
+        refreshTaskEnvironment: input.refreshTaskEnvironment === true,
+      })
+      environmentId = resolved.pinnedEnvironmentId
+      preserveChosen = Boolean(sourceExec?.environment?.chosen)
+    } else if (input.pinnedEnvironmentId !== undefined) {
+      environmentId = input.pinnedEnvironmentId
+      preserveChosen = false
+    } else if (!input.continuation) {
+      environmentId = (await requestedRunSettings(existing ?? pool, input.userId, input.requestEventId)).environmentId
+    }
+    return withProjectExecution({ userId: input.userId, botId: input.botId, workspaceId: target.workspaceId, issueId: input.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'local', harness: input.definition.harness, ...(environmentId !== undefined ? { environmentId, ...(preserveChosen !== undefined ? { preserveChosen } : {}) } : {}) },
       snapshot => acceptLocalRun(input, existing, snapshot), Boolean(existing))
   }
   requireProjectResourceLease(input.userId, projectExecution.workspaceId)
@@ -129,7 +150,13 @@ export async function acceptLocalRun(input: {
     const [source] = sourceId ? await tx.select({ definition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch }).from(agentRuns)
       .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), eq(agentRuns.workspaceId, task.workspaceId!), isNull(agentRuns.deletedAt))).for('share') : []
     if (sourceId && !source) throw invalid('sourceRunMismatch')
-    const retainSource = source && (!input.refreshTaskEnvironment || source.definition?.projectExecution?.environment?.chosen)
+    const { resolveContinuationEnvironment } = await import('./project-resources/continuation-environment')
+    const retainSource = source ? resolveContinuationEnvironment({
+      sourceEnvironmentId: source.definition?.projectExecution?.environment?.id ?? null,
+      sourceHasExecution: Boolean(source.definition?.projectExecution),
+      sourceEnvironmentChosen: Boolean(source.definition?.projectExecution?.environment?.chosen),
+      refreshTaskEnvironment: input.refreshTaskEnvironment === true,
+    }).retainSourceSnapshot : false
     if (retainSource) {
       const { assertRunProjectExecution } = await import('./project-resources/run-lease')
       assertRunProjectExecution(source, source.definition?.projectExecution, projectExecution)
@@ -179,7 +206,7 @@ export async function acceptLocalRun(input: {
     // 2026-11-02-1600): every run works with its owner's own GitHub
     // credential. A read-only run gets no task branch; it is still the
     // owner's run with the owner's credential.
-    const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued'))))
+    const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued')), or(isNull(agentRuns.threadRelation), notInArray(agentRuns.threadRelation, ['fork', 'side']))))
     // Delegation admits only while the declared parent is this task's one live
     // run (docs/factory/3089-run-delegation.md). Validate the caller's declared
     // parent first: a parent on another task, an ended run or a delegated child
@@ -200,7 +227,8 @@ export async function acceptLocalRun(input: {
       if (children.count >= 8) throw invalid('delegationLimit')
     }
     // Once the declared parent is proven valid, a live sibling is the ordinary conflict.
-    const conflict = input.delegation ? actives.find(run => run.id !== input.delegation!.parentRunId) : actives[0]
+    // Non-destructive user Fork (#4073) is an independent sibling thread and never conflicts with an active primary run.
+    const conflict = input.fork ? undefined : input.delegation ? actives.find(run => run.id !== input.delegation!.parentRunId) : actives[0]
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
     const isNewRootAdmission = !sourceId
     const initializeRootVisibility = async () => {
@@ -211,7 +239,7 @@ export async function acceptLocalRun(input: {
     if (readOnly) {
       // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
       scheduleThreadTitle(tx, input.id, input.userId, 'created')
-      await tx.insert(agentRuns).values({ id: input.id, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.subagent?.parentRunId ?? null, threadRelation: input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
+      await tx.insert(agentRuns).values({ id: input.id, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
       if (isNewRootAdmission) await initializeRootVisibility()
       await runListChanged(tx, input.id)
       await runChanged(tx, input.id)
@@ -232,7 +260,7 @@ export async function acceptLocalRun(input: {
     if (collision) throw invalid('branchInUse')
     // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
     scheduleThreadTitle(tx, input.id, input.userId, 'created')
-    await tx.insert(agentRuns).values({ id: input.id, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, repositoryAdmission: admission, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.subagent?.parentRunId ?? null, threadRelation: input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
+    await tx.insert(agentRuns).values({ id: input.id, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, repositoryAdmission: admission, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
     if (isNewRootAdmission) await initializeRootVisibility()
     await tx.insert(runPublications).values({ runId: input.id, userId: input.userId, issueId: task.id, scopeVersion: task.scopeVersion, issueTitle: task.title, remoteUrl: repo.remoteUrl, remoteKey: repo.repoPath, identifier, branch, baseBranch: effectiveBaseBranch, pushApproved: true,
       titlePrefix: defaults.titlePrefix, autoMerge: defaults.autoMerge, defaultDraft: defaults.draft })

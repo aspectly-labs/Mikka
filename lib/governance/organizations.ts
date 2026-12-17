@@ -13,7 +13,7 @@ import { parseWorkspaceIcon } from '@/lib/workspace-admin/icon'
 import { assertOrganizationAccountWritable, assertOtherActiveOrganizationOwner } from './organization-ownership'
 import { pool } from '@/lib/db'
 import { workspaceMembers, workspaces } from '@/lib/db/workspace-schema'
-import { enqueueMemberLifecycle, drainMemberLifecycleOutbox } from './member-outbox'
+import { enqueueMemberLifecycle, drainMemberLifecycleOutbox, enqueueOrganizationSeatSync } from './member-outbox'
 import { fenceWorkspaceLive, markWorkspaceLiveBinding, retireWorkspaceLiveBinding } from '../enterprise/live-authority'
 
 const { icon: organizationIcon, ...organizationIdentity } = getTableColumns(organizations)
@@ -124,6 +124,7 @@ export async function attachOrganizationWorkspace(organizationId: string, worksp
     const seats = await activeHumanSeats(tx, workspaceId, organizationId)
     if (scope.entitlements.activeHumanLimit !== null && seats.length > scope.entitlements.activeHumanLimit) throw new GovernanceError('seat_limit')
     await enqueueOrganizationAudit(tx, { organizationId, actorId: userId, action: 'organization.workspace_attached', targetId: workspaceId })
+    await enqueueOrganizationSeatSync(tx, organizationId, userId, [workspaceId])
     await markWorkspaceLiveBinding(workspaceId, organizationId, tx)
   })
   await fenceWorkspaceLive(workspaceId)
@@ -142,6 +143,7 @@ export async function detachOrganizationWorkspace(organizationId: string, worksp
     invalidateTaskWorkspaceOrganization(workspaceId)
     // Detaching or downgrading never destroys members. Further admissions enforce the resulting cap.
     await enqueueOrganizationAudit(tx, { organizationId, actorId: userId, action: 'organization.workspace_detached', targetId: workspaceId })
+    await enqueueOrganizationSeatSync(tx, organizationId, userId, [workspaceId])
   })
   await retireWorkspaceLiveBinding(workspaceId, organizationId)
   const { syncPerSeatSubscriptionForOrganization } = await import('@/lib/billing/seat-sync')
@@ -245,6 +247,7 @@ async function admitOrganizationMember(organizationId: string, actorId: string, 
       return { member: existing, image: user.image, added: false }
     }
     await enqueueOrganizationAudit(tx, { organizationId, actorId, action: 'organization.member_changed', targetId: userId, metadata: { role, status: 'active' } })
+    await enqueueOrganizationSeatSync(tx, organizationId, userId)
     return { member, image: user.image, added: true }
   })
   if (result.added) {

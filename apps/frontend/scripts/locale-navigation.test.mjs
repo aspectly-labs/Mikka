@@ -57,7 +57,7 @@ async function navigation(url, callback) {
   }
 }
 
-/** Phase 1 of the cookie rename (i18n/locale-cookie.mjs): one switch writes both names alike. */
+/** Phase 1 of the cookie rename (packages/protocol/src/locale-cookie.mjs): one switch writes both names alike. */
 const both = locale => [`mikka-locale=${locale}; Max-Age=31536000; Path=/mikka; SameSite=Lax`, `NEXT_LOCALE=${locale}; Max-Age=31536000; Path=/mikka; SameSite=Lax`]
 
 const request = (window, url = window.location.href) => new Request(url, {

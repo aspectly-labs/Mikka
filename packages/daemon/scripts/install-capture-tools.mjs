@@ -18,9 +18,11 @@ async function safeDirectory(path, ownerId) {
   if (!info.isDirectory() || info.uid !== ownerId || (info.mode & 0o022) || await realpath(path) !== resolve(path)) fail('capture_tools_directory_unsafe')
 }
 
-async function download(asset) {
+export async function downloadCaptureAsset(asset, { token } = {}) {
+  const headers = { accept: 'application/octet-stream', 'user-agent': 'Mikka-pinned-capture-tools' }
+  if (token) headers.authorization = `Bearer ${token}`
   const response = await fetch(`https://api.github.com/repos/eugeneware/ffmpeg-static/releases/assets/${asset.assetId}`, {
-    headers: { accept: 'application/octet-stream', 'user-agent': 'Mikka-pinned-capture-tools' }, signal: AbortSignal.timeout(120_000),
+    headers, signal: AbortSignal.timeout(120_000),
   })
   if (!response.ok || !response.body) fail('capture_tools_download_failed')
   const chunks = []; let size = 0
@@ -31,6 +33,8 @@ async function download(asset) {
   }
   return Buffer.concat(chunks)
 }
+
+const download = asset => downloadCaptureAsset(asset)
 
 /** Root/manifest/transport arguments isolate filesystem and network in tests;
  * the executable entry below accepts no paths, URLs, versions or digests. */

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "rule": "mikka/no-direct-low-level-client",
+  "description": "Shrink-only L5 ratchet baseline for pre-existing direct Postgres Pool/Client instantiations outside lib/db/**. Zero new direct low-level DB, Redis, queue, or storage clients permitted.",
+  "files": {
+    "app/api/test-environment/route.ts": 1,
+    "lib/account/deletion-lock.ts": 1,
+    "lib/builtin-gateway/postgres-cancel.ts": 1,
+    "lib/builtin-gateway/postgres.ts": 1,
+    "lib/coordinator/group-turn-session.ts": 1,
+    "lib/mailbox-pg-cancel.ts": 1,
+    "lib/schedules/claim-child.mts": 1,
+    "lib/task-dispatch-lock.ts": 1,
+    "lib/workspace-db.ts": 2,
+    "services/credential-broker/src/fill.ts": 1
+  }
+}

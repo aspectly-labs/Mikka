@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { readEnv } from '@/lib/env/server'
 import { MapReadError, mapQueryFieldsSchema, type MapQuery } from './read-contracts'
-export const MAP_SNAPSHOT_TTL = 10 * 60 * 1000
+const MAP_SNAPSHOT_TTL = 10 * 60 * 1000
 const claimSchema = z.object({
   version: z.literal(1), kind: z.enum(['snapshot', 'page', 'source']), viewerId: z.string().min(1).max(200),
   workspaceId: z.uuid(), projectId: z.uuid(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -12,7 +12,7 @@ const claimSchema = z.object({
 }).strict()
 export type MapClaims = z.infer<typeof claimSchema>
 type Scope = { userId: string; workspaceId: string; projectId: string }
-export function queryIdentity(query: MapQuery) {
+function queryIdentity(query: MapQuery) {
   const { laneLimit, branchId, q, filter, from, to } = query
   return { laneLimit, ...(branchId ? { branchId } : {}), q, filter, ...(from ? { from } : {}), ...(to ? { to } : {}) }
 }

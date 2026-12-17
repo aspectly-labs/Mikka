@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { converterRequest } from './request.mjs'
+import { converterCompatibilityRequest, converterRequest } from './request.mjs'
 
 const origin = 'https://litellm.internal'
 const id = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAV'
@@ -26,4 +26,29 @@ test('the private Gateway inference routes accept fixed POST paths without queri
     assert.equal(converterRequest(new Request(origin + path)), null)
     assert.equal(converterRequest(new Request(origin + path + '?override=1', { method: 'POST' })), null)
   }
+})
+
+test('the LiteLLM service exposes only model routes', () => {
+  const forwarded = converterRequest(new Request('https://anything.example/v1/responses', { method: 'POST', body: '{}' }))
+  assert.equal(forwarded.url, 'http://litellm/v1/responses')
+  for (const [path, method] of [['/v1/mikka/catalog', 'POST'], ['/v1/responses', 'GET'], ['/v1/responses?debug=1', 'POST'], ['/health', 'GET']]) {
+    assert.equal(converterRequest(new Request('https://anything.example' + path, { method, body: method === 'POST' ? '{}' : undefined })), null)
+  }
+})
+
+test('the shared converter reshapes only the currently serving API’s legacy BYOK request', async () => {
+  const url = 'http://litellm/v1/responses'
+  const payload = { model: 'openai/provider/nested', api_key: 'person-fixture', api_base: 'https://provider.example/v1', input: 'hi' }
+  const request = (headers, body = payload) => new Request(url, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  })
+  const legacy = await converterCompatibilityRequest(request({ authorization: 'Bearer master', 'content-length': '50' },
+    { ...payload, custom_llm_provider: 'malicious', fallbacks: ['mikka-title'], mock_response: 'untrusted' }))
+  assert.deepEqual(await legacy.json(), { ...payload, model: 'openai/chat_completions/openai/provider/nested',
+    custom_llm_provider: 'openai', disable_fallbacks: true, num_retries: 0 })
+  assert.equal(legacy.headers.get('content-length'), null)
+  const modern = request({ 'x-litellm-api-key': 'Bearer master' }, { ...payload, model: 'openai/provider/nested' })
+  assert.equal(await converterCompatibilityRequest(modern), modern)
+  const noCredential = request({ authorization: 'Bearer master' }, { model: 'mikka-decision' })
+  assert.equal(await converterCompatibilityRequest(noCredential), noCredential)
 })

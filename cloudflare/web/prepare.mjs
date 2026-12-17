@@ -1,9 +1,9 @@
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { rendererActionContract } from '../../lib/renderer-actions.mjs'
-import { isValidDeploymentId } from '../../lib/deployment-id.mjs'
-import { assertNoSourceMaps } from '../../scripts/release/hosted-ui.mjs'
+import { rendererActionContract } from '@mikka/protocol/renderer-actions'
+import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
+import { assertNoSourceMaps } from '@mikka/protocol/release-artifact-hygiene'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const serviceName = /^[a-z][a-z0-9-]{0,62}$/
