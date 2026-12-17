@@ -26,6 +26,7 @@ const owner = 'synthetic-owner', botId = '10000000-0000-4000-8000-000000000001'
 const issueId = '10000000-0000-4000-8000-000000000002', runId = '10000000-0000-4000-8000-000000000003'
 const bindingId = '10000000-0000-4000-8000-000000000004', keyId = '10000000-0000-4000-8000-000000000005'
 const priorRunId = '10000000-0000-4000-8000-000000000006'
+const durableThreadId = '10000000-0000-4000-8000-000000000009'
 const sourceEventId = '10000000-0000-4000-8000-000000000007', profileId = '10000000-0000-4000-8000-000000000008'
 const workspaceId = 'workspace', agentId = 'agent', model = 'synthetic-model'
 const calls: string[] = []
@@ -77,6 +78,10 @@ async function query(sql: string, values: unknown[] = []) {
     return { rows: projected ? [projected] : [], rowCount: Number(Boolean(projected)) }
   }
   if (sql.includes('EXISTS (SELECT 1 FROM computer_run_bindings')) return { rows: [{ cloud: true }], rowCount: 1 }
+  if (sql.startsWith('SELECT "agent_runs"."thread_id" AS "threadId" FROM "agent_runs"')) {
+    assert.deepEqual(values, [runId, owner, issueId])
+    return { rows: [{ threadId: durableThreadId }], rowCount: 1 }
+  }
   if (sql.includes('FROM agent_runs')) return { rows: previous ? [{ ...previous, remoteUrl: null, harness: 'codex', cloudWorkspaceId: workspaceId, cloudBotId: botId }] : [], rowCount: Number(Boolean(previous)) }
   if (sql.includes('FROM factory_tasks')) { factoryReadCalls++; return { rows: pendingSpec ? [{ stage: 'spec', status: 'pending' }] : [], rowCount: Number(pendingSpec) } }
   // The dispatching chat saved no model, so the task keeps its own placement (decision 2026-11-15-1630).
@@ -129,7 +134,7 @@ stub('../lib/device-repositories.ts', {
   readRepositoryDaemonSettings: unused, readRepositorySettings: unused, saveRepositoryVerifyCommand: unused,
 })
 stub('../lib/subscription-runtime.ts', { authorizeSubscriptionWorkspace: async () => { if (!workspaceAllowed) throw new Error('Workspace access revoked') }, subscriptionRuntime: {} })
-stub('../lib/run-chain.ts', { readRunChain: async () => ({ rootRunId: priorRunId }) })
+stub('../lib/run-chain.ts', { ...await import('../lib/run-chain'), readRunChain: async () => ({ rootRunId: priorRunId }) })
 stub('../lib/run-control.ts', { sendOwnedRunMessage: async () => { calls.push('message') } })
 stub('../lib/model-dispatch.ts', {
   modelNotAllowed: async () => null,
@@ -230,6 +235,7 @@ for (const target of ['cloud', undefined] as const) test(`a bound task-form sour
   requestSource = cloudTaskSource()
   const result = await dispatchRepository(target)
   assert.ok('runId' in result, JSON.stringify(result))
+  assert.equal(result.threadId, durableThreadId)
   assert.deepEqual(calls, ['repository', 'queue', 'machine', 'lifecycle'])
   assert.deepEqual(selectedProfiles, [profileId], 'the task form retains the host-checked Profile')
   const input = queued.get('coordinator:rule:cloud-form-call')
