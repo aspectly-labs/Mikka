@@ -203,8 +203,24 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       VALUES ($1,$3,$4,$5,$6,$7,$8,$12,$11,'paused',NULL,'{"portableWorkspaceCapture":"ready"}'),
         ($2,$3,$4,$5,$6,$7,$9,$12,NULL,'starting',$10,'{}')`,
     [prior, next, f.actor.userId, f.actor.workspaceId, f.botId, f.issueId, repository.id, priorOperationId, operationId, leaseId, instanceId, cloudflareTaskMachineSource])
-    assert.equal((await previousTaskComputeSource(pool, { ownerId: f.actor.userId, workspaceId: f.actor.workspaceId,
-      issueId: f.issueId, runId: next, repositoryKey: repository.repoPath }))?.runId, prior)
+    const scope = { ownerId: f.actor.userId, workspaceId: f.actor.workspaceId,
+      issueId: f.issueId, runId: next, repositoryKey: repository.repoPath }
+    assert.equal((await previousTaskComputeSource(pool, scope))?.runId, prior)
+    const originalThread = (await row(f.runId)).thread_id
+    const siblingThread = randomUUID()
+    assert.ok(originalThread)
+    await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,kind,bot_id,environment_id,issue_id)
+      SELECT $2,workspace_id,owner_id,kind,bot_id,environment_id,issue_id FROM threads WHERE id=$1`, [originalThread, siblingThread])
+    const sibling = await seedRun(pool, { ...sameTask, status: 'succeeded' })
+    await pool.query(`UPDATE agent_runs SET thread_id=$2,"createdAt"=now()-interval '30 minutes' WHERE id=$1`, [sibling, siblingThread])
+    await pool.query(`INSERT INTO thread_machines ("runId","ownerId","workspaceId","botId","issueId","repoId","operationId",
+      "snapshotId","sandboxId",state,lifecycle) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'paused','{"portableWorkspaceCapture":"ready"}')`,
+    [sibling, f.actor.userId, f.actor.workspaceId, f.botId, f.issueId, repository.id, randomUUID(), cloudflareTaskMachineSource, 'd'.repeat(64)])
+    assert.equal((await previousTaskComputeSource(pool, scope))?.runId, sibling, 'the Task-wide lookup has a newer eligible source')
+    await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [next, prior])
+    assert.equal((await previousTaskComputeSource(pool, scope))?.runId, prior, 'legacy continuation keeps its exact predecessor')
+    await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=ANY($1::uuid[])', [[prior, next], originalThread])
+    assert.equal((await previousTaskComputeSource(pool, scope))?.runId, prior, 'newer sibling cannot supply a durable continuation archive')
     await assert.rejects(recordSponsoredTaskAllocation(pool, f.actor, next, { operationId, leaseId: randomUUID() }, instanceId), { status: 409 })
     const machine = async (runId: string) => (await pool.query('SELECT "sandboxId","operationId",lifecycle FROM thread_machines WHERE "runId"=$1', [runId])).rows[0]
     await pool.query("UPDATE agent_runs SET status='waiting_input' WHERE id=$1", [prior])
@@ -433,8 +449,10 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       assert.equal(next.thread_id, (await row(original)).thread_id)
       assert.equal(next.continuesRunId, original)
       assert.equal((await factory(next.id)).id, (await factory(original)).id)
-      assert.equal((await machine(next.id)).sandboxId, originalMachine.sandboxId)
-      assert.equal((await machine(next.id)).deviceId, originalMachine.deviceId)
+      const continuedMachine = await machine(next.id)
+      assert.notEqual(continuedMachine.sandboxId, siblingMachine.sandboxId, 'no newer sibling sandbox can be adopted')
+      assert.equal(continuedMachine.sandboxId, originalMachine.sandboxId)
+      assert.equal(continuedMachine.deviceId, originalMachine.deviceId)
       assert.deepEqual(await machine(branched.runId), siblingMachine)
       assert.deepEqual(await factory(branched.runId), siblingFactory)
     } finally {

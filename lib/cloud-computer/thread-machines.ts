@@ -10,7 +10,7 @@ import { captureTraceContext, withRunSpan } from '@/lib/tracing/context'
 import { daemonTraceSettings } from '@/lib/tracing/config'
 import 'server-only'
 import { E2BKeyError } from '@/lib/secrets/flag'
-import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource } from './task-compute-provider'
+import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource, taskMachineContinuationSource } from './task-compute-provider'
 import { createPrepaidE2B, e2bCanReplaceOperation, e2bCreationTimeout, settleE2BAwakeInterval, verifyE2BAllocation, e2bSnapshotFallbackSafe } from './e2b-compute-billing'
 import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/secrets/e2b-resource'
 import { runListChanged } from '../live/lists'
@@ -56,7 +56,7 @@ import { factoryEventId } from '../factory/event-id'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
 import type { FactoryTask } from '../factory/store'
-import { agentRuns } from '../db/schema'
+import { agentRuns, issues } from '../db/schema'
 import { alias } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
@@ -529,7 +529,11 @@ export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, i
  * the worker survive. No other task's machine can match. Caller holds BEGIN
  * and the new run's lock.
  */
-async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null }, templateKind: CloudTemplateKind) {
+async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }, templateKind: CloudTemplateKind) {
+  // The Task still owns occupancy, but a durable continuation owns only its
+  // own Thread's worktree. Legacy Task-scoped admissions keep their old lookup.
+  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
+  const db = drizzle(client)
   // New-run admission revokes the previous run's review capability. Its VM
   // cannot change hands until the root gateways close PTY/HTTP/WS and ACK.
   const pendingReview = await client.query(`SELECT 1 FROM coding_review_sessions s
@@ -542,25 +546,32 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
   // A person can continue immediately after the terminal receipt, before the
   // lifecycle parks the VM. Use the same locked handoff as adjacent stages;
   // a terminal status without native exit never authorizes this transfer.
-  const { rows: [running] } = await client.query(`SELECT m."runId" FROM thread_machines m
-    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=$1 AND m."workspaceId"=$2 AND m."issueId"=$3 AND m."runId"<>$4
+  const { rows: [running] } = await db.execute<{ runId: string }>(sql`SELECT m."runId" FROM thread_machines m
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
       AND m.state='running' AND m."sandboxId" IS NOT NULL
-    ORDER BY m."lastActiveAt" DESC LIMIT 1`, [actor.userId, actor.workspaceId, run.issueId, runId])
+    ORDER BY m."lastActiveAt" DESC LIMIT 1`)
   if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
-  const previous = (await client.query(`SELECT m.* FROM thread_machines m
-      JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
+  const { rows: [previous] } = await db.execute<{
+    runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
+    sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
+    snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
+  }>(sql`SELECT m.* FROM thread_machines m
+      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
-    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=$1 AND m."workspaceId"=$2 AND m."issueId"=$3 AND m."runId"<>$4
-      AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=$4::text
+    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
+      AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=${runId}::text
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
-        AND COALESCE(${jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil')},0)<=extract(epoch FROM clock_timestamp())*1000))
+        AND COALESCE(${sql.raw(jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil'))},0)<=extract(epoch FROM clock_timestamp())*1000))
       AND NOT (m.lifecycle ? 'portableWorkspaceRestorePending')
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()) AND m."sandboxId" IS NOT NULL AND m."deviceId" IS NOT NULL
       AND r.status IN ('succeeded','failed','stopped','cancelled')
-      AND NOT ${unconfirmedNativeExitSql}
-      AND repo."repoPath"=$5 AND repo."remoteUrl" IS NOT DISTINCT FROM $6
-      AND ($7::text IS NULL OR m."templateKind"=$7 OR (m."templateKind" IS NULL AND m."snapshotId"=$7))
-    ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`, [actor.userId, actor.workspaceId, run.issueId, runId, run.repoPath, run.remoteUrl, templateKind])).rows[0]
+      AND NOT ${sql.raw(unconfirmedNativeExitSql)}
+      AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
+      AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
+    ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`)
   if (!previous) {
     const busy = await client.query(`SELECT 1 FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
@@ -593,16 +604,18 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
  * The daemon must have closed the native session first; a status string alone
  * never authorizes moving a still executing VM. */
 async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Actor, runId: string, nextRunId: string): Promise<boolean> {
-    const { rows: [run] } = await client.query(`SELECT r.id,r."agentDefinition" FROM agent_runs r JOIN issues i ON i.id=r."issueId"
-      WHERE r.id=$1 AND r."userId"=$2 AND r.status IN ('succeeded','failed','stopped','cancelled')
+    const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
+    SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
+      WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
         AND r."stopRequestedAt" IS NULL AND r.report->'safePoint'->>'session'='exited'
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
         AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
-        AND EXISTS (SELECT 1 FROM agent_runs n JOIN computer_run_bindings b ON b."runId"=n.id
-          WHERE n.id=$4 AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued'
+        AND EXISTS (SELECT 1 FROM ${agentRuns} n JOIN computer_run_bindings b ON b."runId"=n.id
+          WHERE n.id=${nextRunId} AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued'
+            AND ${taskMachineContinuationSource(sql`n."continuesRunId"`, sql`n.thread_id`)}
             AND n."stopRequestedAt" IS NULL AND (n."leaseExpiresAt" IS NULL OR n."leaseExpiresAt"<=now())
-            AND b."ownerId"=r."userId" AND b."workspaceId"=$3)
-      FOR UPDATE OF r`, [runId, actor.userId, actor.workspaceId, nextRunId])
+            AND b."ownerId"=r."userId" AND b."workspaceId"=${actor.workspaceId})
+      FOR UPDATE OF r`)
     if (!run) return false
     const { rows: [machine] } = await client.query(`SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
       AND "snapshotId"<>'cloudflare-task-v1' AND state='running' AND "sandboxId" IS NOT NULL AND ("workerLeaseUntil" IS NULL OR "workerLeaseUntil"<=now())

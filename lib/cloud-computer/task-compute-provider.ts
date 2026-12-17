@@ -1,3 +1,7 @@
+import { sql, type SQL } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import type { Pool, PoolClient } from 'pg'
+import { agentRuns } from '../db/schema'
 import { parseMachineSku, type MachineProvider, type MachineSku } from './machine-pricing'
 
 export const cloudflareTaskMachineSource = 'cloudflare-task-v1'
@@ -34,30 +38,37 @@ type PreviousTaskSource = {
   hardwareVerified: boolean
 }
 
+/** Queries bind r to the source Run. An explicit continuation with no
+ * durable Thread may still inherit its exact historical predecessor. */
+export function taskMachineContinuationSource(continuesRunId: SQL, threadId: SQL) {
+  return sql`(${continuesRunId}::uuid IS NULL OR CASE WHEN ${threadId}::uuid IS NULL
+    THEN r.id=${continuesRunId}::uuid ELSE r.thread_id=${threadId}::uuid END)`
+}
+
 /** Read the last incarnation that may contain task files. A never-started
  * admission has no workspace authority and must not obscure an older VM. */
-export async function previousTaskComputeSource(query: Pick<import('pg').Pool, 'query'>, scope: {
+export async function previousTaskComputeSource(query: Pool | PoolClient, scope: {
   ownerId: string
   workspaceId: string
   issueId: string
   runId: string
   repositoryKey: string
 }): Promise<PreviousTaskSource | null> {
-  const { rows: [source] } = await query.query<PreviousTaskSource>(`
+  const { rows: [source] } = await drizzle(query).execute<PreviousTaskSource>(sql`
     SELECT m."runId",m.state,m."snapshotId",m.lifecycle->>'portableWorkspaceCapture' AS capture,
       COALESCE(m.lifecycle->>'sponsoredSize', l.size, r."agentDefinition"#>>'{taskCompute,size}') AS size,
       (l."operationId" IS NOT NULL OR COALESCE(r."agentDefinition"#>'{taskCompute,requireVerifiedHardware}'='true'::jsonb,false)) AS "hardwareVerified"
     FROM thread_machines m
-    JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
-    JOIN agent_runs target ON target.id=$4 AND target."userId"=m."ownerId"
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+    JOIN ${agentRuns} target ON target.id=${scope.runId} AND target."userId"=m."ownerId"
     JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
     LEFT JOIN e2b_compute_leases l ON l."sandboxId"=m."sandboxId" AND l."ownerId"=m."ownerId"
-    WHERE m."ownerId"=$1 AND m."workspaceId"=$2 AND m."issueId"=$3
-      AND r."workspaceId"=$2 AND repo."repoPath"=$5
+    WHERE m."ownerId"=${scope.ownerId} AND m."workspaceId"=${scope.workspaceId} AND m."issueId"=${scope.issueId}
+      AND r."workspaceId"=${scope.workspaceId} AND repo."repoPath"=${scope.repositoryKey}
+      AND ${taskMachineContinuationSource(sql`target."continuesRunId"`, sql`target.thread_id`)}
       AND r."agentDefinition"->'readOnly' IS DISTINCT FROM 'true'::jsonb
       AND (r."createdAt",r.id)<(target."createdAt",target.id)
       AND (m."sandboxId" IS NOT NULL OR m."runningSince" IS NOT NULL OR m.lifecycle ? 'portableWorkspaceCapture')
-    ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`,
-  [scope.ownerId, scope.workspaceId, scope.issueId, scope.runId, scope.repositoryKey])
+    ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`)
   return source ?? null
 }
