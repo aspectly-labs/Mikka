@@ -31,6 +31,21 @@ test('eve scheduled turns retain the persisted read-only authority and original 
     scheduleId = created.schedule.id
     const requestId=randomUUID()
     const queued = await store.command(actor,{action:'run_now',scheduleId,requestId,version:created.schedule.version}) as {occurrence:{id:string}}
+    await t.test('an event write failure rolls back the Home and this occurrence’s Factory admission', async () => {
+      const failing = await store.claim()
+      assert.ok(failing?.lease_token)
+      assert.equal(failing.id,queued.occurrence.id)
+      const key = `schedule_due:${failing.id}:${failing.attempts}`
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+        VALUES($1,$2,$3,'run_report',$4,'{}'::jsonb)`,[randomUUID(),ownerId,botId,key])
+      assert.equal(await store.execute(failing),undefined)
+      assert.deepEqual((await pool.query(`SELECT status,error,event_id FROM schedule_occurrences WHERE id=$1`,[failing.id])).rows,
+        [{status:'pending',error:'scheduleExecutionUnavailable',event_id:null}])
+      assert.equal((await pool.query('SELECT id FROM factory_tasks WHERE "sourceEventId"=$1 AND "userId"=$2',[failing.id,ownerId])).rowCount,0)
+      assert.equal((await pool.query("SELECT id FROM threads WHERE bot_id=$1 AND owner_id=$2 AND kind='bot_home'",[botId,ownerId])).rowCount,0)
+      await pool.query('DELETE FROM coordinator_events WHERE "dedupeKey"=$1',[key])
+      await pool.query('UPDATE schedule_occurrences SET next_retry_at=now() WHERE id=$1',[failing.id])
+    })
     const occurrence = await store.claim()
     assert.ok(occurrence?.lease_token)
     assert.equal(occurrence.id,queued.occurrence.id)

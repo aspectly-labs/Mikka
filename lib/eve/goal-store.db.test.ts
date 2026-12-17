@@ -245,15 +245,17 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
         VALUES($1,'Goal recipient',$2,true,now(),now())`,[heirId,heirId+'@example.invalid'])
       await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)
         VALUES($1,$2,'Goal recipient',$3,'admin')`,[workspaceId,heirId,heirId+'@example.invalid'])
-      const { removeMember } = await import('../workspace-admin/members')
-      assert.deepEqual((await removeMember(heirId,workspaceId,ownerId,heirId)).transferred,{bots:2})
+      const { transferBotOwnership } = await import('../bot-access')
+      assert.deepEqual(await transferBotOwnership({userId:ownerId,workspaceId},secondScope.botId,heirId),
+        {id:secondScope.botId,ownerId:heirId})
 
       const recipient = { ...secondScope,ownerId:heirId }
       const recipientSession = 'session_' + randomUUID()
       await registerSession(recipient,recipientSession)
       assert.equal(await readEveBotGoal(db,recipient,secondSessionId),null)
+      assert.equal((await readEveBotGoal(db,secondScope,secondSessionId))?.id,priorGoal.id)
       const { ensureDirectThreadHome } = await import('../threads/runtime-wiring')
-      await assert.rejects(ensureDirectThreadHome(db,secondScope),{code:'interop_not_found'})
+      await assert.rejects(db.transaction(tx=>ensureDirectThreadHome(tx,secondScope)),{code:'interop_not_found'})
       const requestId = randomUUID()
       const start = () => acceptEveMessage(recipient,'/goal Inspect my work',{outcome:'answer'},
         submission(requestId),undefined,recipientSession,async()=>true)

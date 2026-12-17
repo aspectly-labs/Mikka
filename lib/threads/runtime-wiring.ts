@@ -7,7 +7,6 @@ import {
   createThread,
   ensureBotHomeThread,
   type ThreadDb,
-  type ThreadHomeDb,
   type ThreadRecord,
 } from './store'
 
@@ -63,7 +62,7 @@ function mapThreadStoreError(error: unknown): never {
  * canonical `bot_home` first-class Thread exists before waking Eve.
  */
 export async function ensureDirectThreadHome(
-  db: ThreadHomeDb,
+  db: ThreadDb,
   input: { workspaceId: string; ownerId: string; botId: string; title?: string | null },
   ops: Pick<ThreadStoreOps, 'ensureBotHomeThread'> = defaultStoreOps,
 ): Promise<ThreadRecord> {
