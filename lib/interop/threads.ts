@@ -12,15 +12,7 @@ import { readThreadMetadataByRunIds } from '@/lib/threads/runtime-wiring'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
 import { InteropError, type InteropErrorDetail } from './errors'
-import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
-import { ContinuationGrantRequired, hasExplicitContinuationGrant, type ContinuationSubject } from './continuation-grant'
-import { admitPrincipal, principalOwner, principalReader, principalSender, principalSubject, requireInterop, type InteropPrincipal } from './principal'
-
-/** The sender's own subject and, for a run or Bot, the member account behind it. */
-function continuationSubjects(principal: InteropPrincipal): ContinuationSubject[] {
-  const owner = principalOwner(principal), subject = principalSubject(principal)
-  return [...(owner ? [{ kind: 'account' as const, id: owner }] : []), ...(subject ? [subject] : [])]
-}
+import { admitPrincipal, principalOwner, principalSender, requireInterop, type InteropPrincipal } from './principal'
 
 /** Enough of a transcript to act on; the full stream stays a human surface. */
 const AGENT_TEXT_TAIL = 8_000
@@ -35,7 +27,7 @@ export type ThreadTarget = { ownerId: string; workspaceId: string; chain: RunCha
  * run. A thread of another tenant, a missing one and a forbidden one are all
  * `interop_not_found`.
  */
-export async function authorizedThread(principal: InteropPrincipal, runId: string, action: 'canReadContent' | 'canSteer'): Promise<ThreadTarget> {
+export async function authorizedThread(principal: InteropPrincipal, runId: string, action: 'canReadContent' | 'canSteer', ownerOnly = false): Promise<ThreadTarget> {
   if (!uuid.safeParse(runId).success) throw new InteropError('interop_not_found')
   await admitPrincipal(principal)
   const rows = await db.selectDistinct({ userId: agentRuns.userId }).from(agentRuns)
@@ -43,7 +35,7 @@ export async function authorizedThread(principal: InteropPrincipal, runId: strin
       or(eq(agentRuns.id, runId), eq(agentRuns.threadId, runId))))
     .limit(2)
   const [run] = rows
-  if (!run || rows.length !== 1) throw new InteropError('interop_not_found')
+  if (!run || rows.length !== 1 || (ownerOnly && run.userId !== principalOwner(principal))) throw new InteropError('interop_not_found')
   const chain = await readOwnedThread(pool, { ownerId: run.userId, workspaceId: principal.workspaceId, runId })
   if (!chain) throw new InteropError('interop_not_found')
   await requireInterop(principal, { kind: 'thread', id: chain.rootRunId }, action)
@@ -63,13 +55,13 @@ export interface ThreadSummary {
   environmentId?: string | null
 }
 
-/** Threads in the principal's tenant it may read: newest first, one row per thread (its latest run). */
+/** Threads owned by the principal in this Workspace: newest first, one row per thread. */
 export async function listThreads(principal: InteropPrincipal, input: { issueId?: string; limit?: number } = {}): Promise<ThreadSummary[]> {
   await admitPrincipal(principal)
   if (input.issueId !== undefined && !uuid.safeParse(input.issueId).success) throw new InteropError('interop_invalid_request')
   const limit = Math.max(1, Math.min(input.limit ?? 20, 50))
-  const owner = principal.kind === 'service' ? null : principal.kind === 'account' ? principal.userId : principal.ownerId
-  const subject = principal.kind === 'account' ? null : { kind: principal.kind, id: principal.kind === 'bot' ? principal.botId : principal.kind === 'run' ? principal.runId : principal.serviceId }
+  const owner = principalOwner(principal)
+  if (!owner) return []
   // A root run is one that continues nothing; its thread ACL decides the whole chain.
   const { rows } = await pool.query<{ rootRunId: string; runId: string; boundRunId: string | null; issueId: string | null; status: string; title: string | null; ownerId: string; updatedAt: Date }>(
     `SELECT root.id AS "rootRunId", latest.id AS "runId", latest."boundRunId", root."issueId", latest.status, i.title, root."userId" AS "ownerId", latest."createdAt" AS "updatedAt"
@@ -82,12 +74,11 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
        FROM history WHERE (SELECT count(DISTINCT thread_id) FROM history)<=1
        ORDER BY "createdAt" DESC, id DESC LIMIT 1
      ) latest
-     WHERE root."workspaceId"=$1 AND ${isRunChainRootSql('root')} AND root.kind<>'group_review'
+     WHERE root."workspaceId"=$1 AND root."userId"=$3 AND ${isRunChainRootSql('root')} AND root.kind<>'group_review'
        AND ($2::uuid IS NULL OR root."issueId"=$2)
-       AND (($3::text IS NOT NULL AND mikka_resource_acl_allowed('account',$3,$1,'thread',root.id,'canReadContent'))
-         OR ($4::text IS NOT NULL AND mikka_resource_acl_allowed($5,$4,$1,'thread',root.id,'canReadContent')))
-     ORDER BY latest."createdAt" DESC, root.id DESC LIMIT $6`,
-    [principal.workspaceId, input.issueId ?? null, owner, subject?.id ?? null, subject?.kind ?? 'account', limit])
+       AND mikka_resource_acl_allowed('account',$3,$1,'thread',root.id,'canReadContent')
+     ORDER BY latest."createdAt" DESC, root.id DESC LIMIT $4`,
+    [principal.workspaceId, input.issueId ?? null, owner, limit])
   const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.flatMap(row => row.boundRunId ? [row.boundRunId] : []))
   return rows.map(row => {
     const meta = row.boundRunId ? metadataByRun.get(row.boundRunId) : null
@@ -115,7 +106,7 @@ export function agentTextFromChunks(chunks: readonly Record<string, unknown>[], 
 
 /** The thread's attempts with what was sent to it and what its agent said, masked with the owner's Secrets. */
 export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
-  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent', true)
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [{ rows: reports }, { rows: messages }, { rows: chunks }] = await Promise.all([
     pool.query<{ id: string; summary: string | null }>(`SELECT id, report->>'summary' AS summary FROM agent_runs WHERE id=ANY($1::uuid[])`, [runIds]),
@@ -146,7 +137,7 @@ function threadReference(chain: ThreadTarget['chain']) {
  * would change any byte (the same rule as the live diff route).
  */
 export async function readRunDiff(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; patch: string; truncated: boolean }> {
-  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent')
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, runId, 'canReadContent', true)
   const { checkpoint } = await readRunChainCheckpoint(pool, ownerId, chain.latestRunId)
   if (!checkpoint || checkpoint.unavailableReason) throw new InteropError('interop_diff_unavailable', { detail: 'no_checkpoint' })
   const full = checkpoint.patch.toString('utf8')
@@ -169,24 +160,17 @@ function sendDigest(text: string, delivery: 'queue' | 'steer' | undefined): stri
 const sendResult = z.object({ runId: z.uuid(), continued: z.boolean() }).strict()
 
 /**
- * Send to a thread as its owner's peer. A working thread gets the text as a
- * peer message or a native steer; an ended thread continues in the same thread
- * on its own machine, through the owner's ordinary admission and quota. The
- * key makes it idempotent per sender and thread: a retry returns the first
- * result and never starts a second continuation.
+ * Queue peer text to an active Thread owned by the sender. Native steer is an
+ * explicit control; an informational send never resumes a finished Thread.
+ * The receipt makes delivery idempotent per sender and Thread.
  */
 export async function sendToThread(principal: InteropPrincipal, input: { runId: string; text: string; key: string; delivery?: 'queue' | 'steer' }): Promise<{ threadId?: string; runId: string; continued: boolean }> {
   const parsed = z.object({ runId: z.uuid(), text: z.string().trim().min(1).max(10_000), key: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
     delivery: z.enum(['queue', 'steer']).optional() }).safeParse(input)
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
-  const { ownerId, workspaceId, chain } = await authorizedThread(principal, parsed.data.runId, 'canSteer')
+  const { ownerId, workspaceId, chain } = await authorizedThread(principal, parsed.data.runId, parsed.data.delivery === 'steer' ? 'canSteer' : 'canReadContent', true)
   const sender = principalSender(principal)
   const text = sender.kind === 'account' && sender.id === ownerId ? parsed.data.text : `[From ${sender.kind} ${sender.id}]\n${parsed.data.text}`
-  // Waking an ended thread spends its owner's subscription, quota and machine: a peer needs the owner's explicit grant.
-  const latest = chain.attempts.find(attempt => attempt.runId === chain.latestRunId)
-  const ended = !UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
-  if (ended && principalOwner(principal) !== ownerId && !await hasExplicitContinuationGrant(pool, chain.rootRunId, continuationSubjects(principal)))
-    throw new InteropError('interop_send_unavailable', { detail: 'continuation_requires_grant', cause: new ContinuationGrantRequired() })
   const digest = sendDigest(parsed.data.text, parsed.data.delivery)
   const receipt = [chain.rootRunId, sender.kind, sender.id, parsed.data.key]
   const { rowCount } = await pool.query(`INSERT INTO interop_thread_sends ("rootRunId","senderKind","senderId",key,"requestDigest")
@@ -200,20 +184,17 @@ export async function sendToThread(principal: InteropPrincipal, input: { runId: 
     // An intent without an outcome is never delivered a second time.
     throw new InteropError('interop_send_unavailable', { detail: 'delivery_uncertain' })
   }
-  const peerReader = !ended && principal.kind === 'account' && principal.userId !== ownerId && principal.enterprise?.kind === 'pat'
-    ? principalReader(principal) : null
-  const peerAdmission = peerReader ? { reader: peerReader, workspaceId } : undefined
   const { sendPeerThreadMessage } = await import('@/lib/thread-continue')
   let result: { runId: string; continued: boolean }
   try {
-    result = await sendPeerThreadMessage(ownerId, chain.latestRunId, text, parsed.data.delivery === 'steer' ? 'steer' : undefined, peerAdmission)
+    result = await sendPeerThreadMessage(ownerId, chain.latestRunId, text, parsed.data.delivery === 'steer' ? 'steer' : undefined)
   } catch (error) {
     if (error instanceof ActionFailureError) {
       // A refusal delivered nothing: release the key so a later retry may try again.
       await pool.query(`DELETE FROM interop_thread_sends WHERE "rootRunId"=$1 AND "senderKind"=$2 AND "senderId"=$3 AND key=$4 AND result IS NULL`, receipt)
       const detail = SEND_FAILURES[error.code]
       if (detail) throw new InteropError('interop_send_unavailable', { detail, cause: error })
-      if (error.code === 'runNotFound' || (peerAdmission && error.code === 'workspaceAccessDenied'))
+      if (error.code === 'runNotFound' || error.code === 'workspaceAccessDenied')
         throw new InteropError('interop_not_found', { cause: error })
       if (error.code === 'messageRequired' || error.code === 'validationGeneric') throw new InteropError('interop_invalid_request', { cause: error })
     }

@@ -202,13 +202,15 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
       assert.deepEqual(retryWorkerDefinition(definition, 'Retry current target')?.customMcp, definition.customMcp)
     })
 
-    await t.test('a teammate\'s message in the owner\'s thread still runs on the thread starter\'s servers, never the sender\'s', async () => {
+    await t.test('the owner\'s messages retain their thread servers and a teammate cannot send through a legacy share', async () => {
       await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=$1`, [runId])
       // The peer's own server: it must never reach the owner's thread.
       const peerConnection = await personal.createMcp(peer, createMcpSchema.parse({ name: 'Peer notes', url: 'https://mcp.acme.dev/peer', auth: { name: 'Authorization', value: 'Bearer peer-only' } }))
       const { sendToThread } = await import('@/lib/interop/threads')
-      const sent = await sendToThread({ kind: 'account', userId: peer, workspaceId: workspace }, { runId, text: 'Please check the finance numbers', key: 'peer-message-1' })
-      assert.deepEqual(sent, { runId, continued: false }, 'a working thread takes the message on its own run')
+      await assert.rejects(sendToThread({ kind: 'account', userId: peer, workspaceId: workspace },
+        { runId, text: 'Please check the finance numbers', key: 'peer-message-1' }), { code: 'interop_not_found' })
+      assert.deepEqual(await sendToThread({ kind: 'account', userId: owner, workspaceId: workspace },
+        { runId, text: 'Please check the finance numbers', key: 'owner-message-1' }), { runId, continued: false })
       const authority = await runMcpAuthority(owner, runId)
       assert.deepEqual(authority?.servers.map(grant => [grant.id, grant.ownerId]), [[connection.id, owner]])
       assert.equal(await runMcpAuthority(peer, runId), null, 'the sender does not become the run\'s requester')
