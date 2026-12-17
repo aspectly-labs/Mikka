@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { ActionFailureError } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
@@ -107,7 +107,7 @@ export async function pushReply(userId: string, botId: string, text: string | nu
                 const runtime = await readNotificationRuntimeSettings(userId)
                 if (!pushAllowed(preferences, reasons, { overrides: runtime.mobile, dnd: runtime.dnd, timeZone: runtime.timeZone })) return
                 if (await chatMuted(userId, botId)) return
-                const [bot] = await db.select({ name: bots.name, coordinator: sql<boolean>`exists (select 1 from coordinator_bots cb where cb."botId" = ${bots.id})` }).from(bots)
+                const [bot] = await db.select({ name: bots.name }).from(bots)
                   .where(and(eq(bots.id, botId), eq(bots.ownerId, userId), eq(bots.workspaceId, origin.workspaceId), isNull(bots.archivedAt))).limit(1).for('share')
                 if (!bot) return
                 // UPDATE also serializes provider-driven invalid-token deletion.
@@ -133,7 +133,7 @@ export async function pushReply(userId: string, botId: string, text: string | nu
                   `SELECT id FROM "session" WHERE id=$1 AND "userId"=$2 AND ${PHONE_SESSION_SIGNED_IN}`, [sessionId, userId])
                 if (!fresh.rowCount) return
                 try {
-                  await deliverPhonePush(userId, { to: destinations.rows.map(row => row.token), title: bot.coordinator ? 'Coordinator' : bot.name, body,
+                  await deliverPhonePush(userId, { to: destinations.rows.map(row => row.token), title: bot.name, body,
                     data: { botId, serverUrl: appOrigin + BASE_PATH, userId,
                       ...(task ? { workspaceId: origin.workspaceId, issueId: task.issueId, ...(task.runId ? { runId: task.runId } : {}) } : {}) }, collapseId: botId,
                     ...(runtime.sound === 'none' ? { silent: true } : {}) }, locale)

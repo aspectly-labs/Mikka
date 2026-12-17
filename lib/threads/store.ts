@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, isNull } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
-import { agentRuns, bots, coordinatorBots, issues, threads } from '@/lib/db/schema'
+import { agentRuns, bots, issues, threads } from '@/lib/db/schema'
 import {
   assertThreadCreation,
   assertThreadReparenting,
@@ -21,10 +21,8 @@ async function readBotBindingTarget(
       id: bots.id,
       workspaceId: bots.workspaceId,
       environmentId: bots.environmentId,
-      coordinatorBotId: coordinatorBots.botId,
     })
     .from(bots)
-    .leftJoin(coordinatorBots, eq(coordinatorBots.botId, bots.id))
     .where(and(eq(bots.id, botId), home ? and(eq(bots.ownerId, home.ownerId),
       eq(bots.workspaceId, home.workspaceId), isNull(bots.archivedAt)) : undefined))
     .limit(1)
@@ -35,7 +33,6 @@ async function readBotBindingTarget(
     id: row.id,
     workspaceId: row.workspaceId,
     environmentId: row.environmentId ?? null,
-    isCoordinator: row.coordinatorBotId !== null,
   }
 }
 
@@ -100,7 +97,7 @@ export async function ensureBotHomeThread(
   // a chat event admitted before a transfer never creates a former-owner Home.
   const targetBot = await readBotBindingTarget(tx, input.botId, input)
   if (!targetBot) return null
-  const environmentId = targetBot.isCoordinator ? null : targetBot.environmentId
+  const environmentId = targetBot.environmentId
   assertThreadCreation({
     workspaceId: input.workspaceId,
     kind: 'bot_home',

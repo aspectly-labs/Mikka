@@ -1937,7 +1937,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "c3af799615bd03f3a2a23b794996ee6983102d56b0f9a9ca94c383a32dfce37c"
+      "sourceHash": "5d5db6dd9242fab9d8c9bbfdd480936183773407a3030be122196bd961cabc4f"
     },
     {
       "path": "/mikka/api/me/invitations",
@@ -2113,7 +2113,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "d61dfa488594723462b962a4c4637eff75c3b8d06aefed2e2567110cc88baa7d"
+      "sourceHash": "996169222498f1f28ca25d76a8744a0276ff4e15c1f59cf96c4a8e486fd620a8"
     },
     {
       "path": "/mikka/api/mobile/model",

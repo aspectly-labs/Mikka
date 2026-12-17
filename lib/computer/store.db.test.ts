@@ -125,9 +125,20 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
       CREATE TABLE coordinator_bots ("botId" uuid);
       ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS "continuesRunId" uuid, ADD COLUMN IF NOT EXISTS "retryOf" uuid,
         ADD COLUMN IF NOT EXISTS "questionContinuation" jsonb`)
-    for (const name of ['20261110150005_resource_acl.sql', '20261120185516_typed_setting_values.sql']) {
+    for (const name of ['20261110150005_resource_acl.sql', '20261120185516_typed_setting_values.sql',
+      '20261120044753_environment_default_machine_size.sql', '20261122005825_environment_instructions.sql']) {
       await pool.query(await readFile(new URL('../../drizzle/' + name, import.meta.url), 'utf8'))
     }
+    // The Computer API now uses the same full Bot creation service as web/mobile.
+    await pool.query(`CREATE TABLE workspace_settings ("workspaceId" uuid PRIMARY KEY, "defaultModel" text, "defaultRepository" text);
+      ALTER TABLE bots ADD COLUMN IF NOT EXISTS "publicRole" text DEFAULT '', ADD COLUMN IF NOT EXISTS instructions text DEFAULT '',
+        ADD COLUMN IF NOT EXISTS color text, ADD COLUMN IF NOT EXISTS shape text, ADD COLUMN IF NOT EXISTS model text,
+        ADD COLUMN IF NOT EXISTS repository text, ADD COLUMN IF NOT EXISTS alias text, ADD COLUMN IF NOT EXISTS "crewTarget" jsonb,
+        ADD COLUMN IF NOT EXISTS "defaultAgent" text, ADD COLUMN IF NOT EXISTS "defaultProfileId" uuid,
+        ADD COLUMN IF NOT EXISTS "runsOn" jsonb, ADD COLUMN IF NOT EXISTS "monthlyCreditLimit" integer,
+        ADD COLUMN IF NOT EXISTS "updatedAt" timestamptz DEFAULT now()`)
+    await pool.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy")
+      VALUES ($1,$2,'Shared environment','{}',$3,$3)`, [randomUUID(), actor.workspaceId, actor.userId])
     const store = new ComputerStore(pool, runtime)
     const bot = await store.createBot(actor, 'Desktop')
     const computer = createComputerHandler(store, async () => actor)

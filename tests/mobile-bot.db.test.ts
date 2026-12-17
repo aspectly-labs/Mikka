@@ -14,6 +14,8 @@ test('mobile bot page', { skip: !dbUrl }, async t => {
   const owner = await seedUser(pool, 'owner'), other = await seedUser(pool, 'other')
   // The owner's own workspace: the Personal one, where their older bot-less threads move.
   const ws = { id: await seedPersonalWorkspace(pool, owner) }
+  // Establish the original owner of pre-Bot private history before adding named peers.
+  await (await import('../lib/coordinator/coordinator-bot')).coordinatorBot(owner, ws.id, { backfill: false })
   const bot = await seedBot(pool, ws.id, owner, 'Reviewer'), sibling = await seedBot(pool, ws.id, owner, 'Writer')
   const agent = await seedAgent(pool, owner)
   const issue = await seedIssue(pool, owner)
@@ -102,7 +104,7 @@ test('mobile bot page', { skip: !dbUrl }, async t => {
     const coordinator = (await coordinatorBot(owner, ws.id)).botId
     assert.equal(await setChatPreference(owner, coordinator, { muted: true }), 'ok', 'the Coordinator, by its bot row')
     assert.equal(await setChatPreference(other, bot, { pinned: true }), 'notFound', "someone else's bot")
-    assert.deepEqual(await chatPreferences(owner), { [bot]: { ...plain, pinned: true, muted: true }, [coordinator]: { ...plain, pinned: true, muted: true } }, 'muting the Coordinator keeps its pin')
+    assert.deepEqual(await chatPreferences(owner), { [bot]: { ...plain, pinned: true, muted: true }, [coordinator]: { ...plain, pinned: false, muted: true } }, 'muting a chat never implicitly pins it')
     assert.deepEqual(await chatPreferences(other), {})
     assert.equal(await chatMuted(owner, bot), true)
     assert.equal(await chatMuted(owner, sibling), false)
@@ -118,17 +120,17 @@ test('mobile bot page', { skip: !dbUrl }, async t => {
     assert.deepEqual((await mobileBot(other, ws.id, bot)).library, [])
   })
 
-  await t.test('the Coordinator is pinned until the person unpins it, like any pinned bot', async () => {
-    const { chatPreferences, pinnedByDefault, setChatPreference } = await import('../lib/chat-preferences')
+  await t.test('the first Bot is pinned only when the person asks, like its peers', async () => {
+    const { chatPreferences, setChatPreference } = await import('../lib/chat-preferences')
     const plain = { hidden: false, markedUnread: false, pinOrder: null, listOrder: null }
     const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
     const coordinator = (await coordinatorBot(owner, ws.id)).botId
     await pool.query(`delete from chat_preferences where "userId"=$1 and "chatKey"=$2`, [owner, coordinator])
-    assert.equal(await pinnedByDefault(owner, coordinator), true)
-    assert.equal(await pinnedByDefault(owner, sibling), false)
-    assert.equal((await mobileBot(owner, ws.id, coordinator)).pinned, true, 'pinned before any change')
+    assert.equal((await mobileBot(owner, ws.id, coordinator)).pinned, false, 'no implicit pin')
     assert.equal(await setChatPreference(owner, coordinator, { muted: true }), 'ok')
-    assert.deepEqual((await chatPreferences(owner))[coordinator], { ...plain, pinned: true, muted: true }, 'muting it keeps the pin')
+    assert.deepEqual((await chatPreferences(owner))[coordinator], { ...plain, pinned: false, muted: true }, 'muting it is independent of pinning')
+    assert.equal(await setChatPreference(owner, coordinator, { pinned: true }), 'ok')
+    assert.equal((await mobileBot(owner, ws.id, coordinator)).pinned, true)
     assert.equal(await setChatPreference(owner, coordinator, { pinned: false }), 'ok')
     assert.equal((await mobileBot(owner, ws.id, coordinator)).pinned, false, 'unpinned')
     assert.equal(await setChatPreference(other, coordinator, { pinned: true }), 'notFound', "someone else's Coordinator")
