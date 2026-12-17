@@ -13,7 +13,7 @@ import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol
 import type { ProviderFailure } from '@mikka/protocol/provider-failure'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport, threadPullIdentity } from '@mikka/protocol/run'
-import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { ALLOWED_MODEL, codexWithModel, seedAllowedModel } from './support/allowed-model'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
@@ -99,7 +99,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const id = await seedUser(pool, label)
     users.push(id)
     const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
-    const botId = await seedBot(pool, ws.id, id)
+    const {createOwnedBot}=await import('../lib/bot-create')
+    const bot=await createOwnedBot({ownerId:id,workspaceId:ws.id},{name:'Fixture',shape:'clover'})
+    const botId=bot.id
+    const {rows:[bound]}=await pool.query<{environmentId:string}>('SELECT "environmentId" FROM bots WHERE id=$1',[botId])
+    assert.ok(bound.environmentId)
     const remote = `https://github.com/mikka-ci/provider-fallback-${randomUUID()}.git`
     await recordPushGrant(pool, id, normalizeRepository(remote).key)
     const deviceId = randomUUID()
@@ -110,7 +114,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,$4,$5)', [agentId, id, deviceId, harness, `${harness}-${agentId.slice(0, 8)}`])
     const token = `synthetic-${randomUUID()}`
     await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), id, hashDeviceToken(token)])
-    return { id, workspaceId: ws.id, botId, remote, deviceId, agents, token }
+    return { id, workspaceId: ws.id, botId, environmentId:bound.environmentId, remote, deviceId, agents, token }
   }
   type Person = Awaited<ReturnType<typeof person>>
   const scope = (p: Person) => ({ ownerId: p.id, workspaceId: p.workspaceId, botId: p.botId })
@@ -425,7 +429,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       import('../lib/project-resources/store'), import('../lib/run-provider-fallback'),
     ])
     const issueId = await task(p), projectId = randomUUID(), epoch = randomUUID(), sha = 'c'.repeat(40)
-    const environment = await resources.saveEnvironment(p.id, { workspaceId: p.workspaceId, name: 'Frozen candidate environment',
+    const environment = await resources.saveEnvironment(p.id, { workspaceId: p.workspaceId, id:p.environmentId, revision:1, name: 'Frozen candidate environment',
       configuration: { runtime: 'local', variables: { REVIEW_MODE: 'frozen' } },
       repositories: [{ key: normalizeRepository(p.remote).key, clone: 'start', baseBranch: 'environment-base', primary: true }] })
     try {
@@ -785,7 +789,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const { p, entries } = await twoModels('provider-workspace')
     // This owner has a healthy B, but chose it only in a different workspace.
     const ws = await seedWorkspace(pool, p.id, [{ userId: p.id, role: 'admin' }])
-    const otherWorkspace = { ...p, workspaceId: ws.id, botId: await seedBot(pool, ws.id, p.id) }
+    const {createOwnedBot}=await import('../lib/bot-create')
+    const otherWorkspace = { ...p, workspaceId: ws.id, botId: (await createOwnedBot({ownerId:p.id,workspaceId:ws.id},{name:'Other bot',shape:'clover'})).id }
     await preferences(otherWorkspace, [entries[1]])
     await preferences(p, [entries[0]])
     const foreign = await person('provider-other-owner')

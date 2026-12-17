@@ -56,7 +56,7 @@ export async function dispatchScheduledThread(input: DispatchInput, existing?: P
     const params:StandaloneAdmission={userId,workspaceId,threadId:thread.id,botId,environmentId,
       message,machine,harness,model:definition.model,schedule:{scheduleId,occurrenceId},sourceRun:previous}
     const fingerprint=createHash('sha256').update(JSON.stringify([userId,workspaceId,thread.id,botId,environmentId,occurrenceId,definition,input.event??null])).digest('hex')
-    const runId=await enqueueThreadRun(tx,params,key,fingerprint,{sourceEventId:occurrenceId,origin:'schedule',outcome:'detect'})
+    const runId=await enqueueThreadRun(tx,params,key,fingerprint,{sourceEventId:occurrenceId,origin:'schedule',outcome:task.outcome??'detect'})
     if(definition.runs?.pin) await tx.query('UPDATE agent_runs SET "conversationPinnedAt"=now() WHERE id=$1 AND "userId"=$2 AND thread_id=$3',[runId,userId,thread.id])
     return {id:thread.id,threadId:thread.id,title,status:'queued',identifier:null,requestedBy:userId,runId}
   }

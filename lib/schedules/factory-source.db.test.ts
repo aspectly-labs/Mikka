@@ -62,20 +62,29 @@ test('a scheduled work goal freezes the actual occurrence and owned Thread witho
        JSON.stringify({revision:'1',models:['gpt-5']}),JSON.stringify({vendor:'codex',source:'official',status:'ok',plan:'Pro',observedAt:new Date().toISOString(),windows:[{kind:'five_hour',used:.2,resetsAt:null}]})])
     await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
       VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5')`,[randomUUID(),owner,ws,connection])
-    const task={kind:'dispatch_task' as const,botId:bot,prompt:'What changed?',agent:'codex' as const,destination:{kind:'device' as const,deviceId,agentId}}
+    const task={kind:'dispatch_task' as const,botId:bot,prompt:'What changed?',outcome:'answer' as const,agent:'codex' as const,destination:{kind:'device' as const,deviceId,agentId}}
     const occ=await occurrence(await schedule({...definition,task}))
     const {automationSeams}=await import('./runtime')
     const dispatch=()=>automationSeams.dispatch!({...occ,task})
     const [a,b]=await Promise.all([dispatch(),dispatch()])
     assert.equal(a.runId,b.runId); assert.equal(a.threadId,occ.occurrenceId)
-    const rows=(await pool.query(`SELECT f.id, f.route->>'origin' AS origin, r.id AS "runId",r."issueId",r."botId",r.origin,r."originRef",r.thread_id AS "threadId"
+    const rows=(await pool.query(`SELECT f.id, f.route->>'origin' AS "factoryOrigin",f.route->>'outcome' AS outcome, r.id AS "runId",r."issueId",r."botId",r.origin,r."originRef",r.thread_id AS "threadId"
        FROM factory_tasks f JOIN factory_attempts a ON a.id=f."attemptId" JOIN agent_runs r ON r.id=a."runId"
        WHERE f."sourceEventId"=$1 AND f."userId"=$2 AND f."workspaceId"=$3 AND f."botId"=$4`,[occ.occurrenceId,owner,ws,bot])).rows
-    assert.equal(rows.length,1);assert.equal(rows[0].origin,'schedule');assert.equal(rows[0].runId,a.runId);assert.equal(rows[0].threadId,a.threadId)
+    assert.equal(rows.length,1);assert.equal(rows[0].factoryOrigin,'schedule');assert.equal(rows[0].outcome,'answer');assert.equal(rows[0].origin,'schedule');assert.equal(rows[0].runId,a.runId);assert.equal(rows[0].threadId,a.threadId)
     assert.equal(rows[0].issueId,null);assert.equal(rows[0].botId,bot);assert.equal(rows[0].originRef.occurrenceId,occ.occurrenceId)
     assert.equal((await pool.query('SELECT id FROM issues WHERE "userId"=$1',[owner])).rowCount,0)
     const {standaloneRunBound}=await import('../tenant-data/thread-bindings')
     assert.equal(await standaloneRunBound(pool,owner,ws,a.runId!),a.threadId)
+    // Feed the native executor's terminal result to the same reducer used in production.
+    await pool.query('UPDATE agent_runs SET status=$3,"lastReply"=$2 WHERE id=$1',[a.runId,'Changes are listed in the digest.','succeeded'])
+    const {settleFactoryThreadWork}=await import('../factory/thread-work')
+    const {writeTransaction}=await import('../operations/write-transaction')
+    assert.equal(await writeTransaction(pool,tx=>settleFactoryThreadWork(tx,owner,a.runId!)),true)
+    assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1',[rows[0].id])).rows[0].status,'passed')
+    const requiresPr=await occurrence(await schedule({...definition,task:{...task,outcome:'pull_request'}}))
+    await assert.rejects(automationSeams.dispatch!({...requiresPr,task}),/factoryRunMismatch/)
+    assert.equal((await pool.query('SELECT 1 FROM threads WHERE id=$1',[requiresPr.occurrenceId])).rowCount,0)
     const denied=await occurrence(await schedule({...definition,task:{...task,destination:{kind:'device',deviceId:randomUUID()}}}))
     await assert.rejects(automationSeams.dispatch!({...denied,task}))
     for(const table of ['threads','factory_tasks','agent_runs']) {

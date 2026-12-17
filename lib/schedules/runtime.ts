@@ -41,8 +41,8 @@ async function dispatchBot(ownerId:string,workspaceId:string,task:DispatchTask){
  */
 export const automationSeams:AutomationSeams={
   async check(tx,ownerId,workspaceId,task){
-    const {issueMutationsEnabled}=await import('@/lib/coordinator/issue-tools-enabled')
-    if(!issueMutationsEnabled())throw new ScheduleError('issueToolsDisabled',503)
+    const {factoryLifecycleEnabled}=await import('@/lib/factory/runtime')
+    if(!factoryLifecycleEnabled())throw new ScheduleError('factoryLifecycleUnavailable',503)
     const botId=await dispatchBot(ownerId,workspaceId,task)
     const bot=(await tx.query<{repository:string|null;environmentId:string|null}>('SELECT repository,"environmentId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL FOR SHARE',[botId,ownerId,workspaceId])).rows[0]
     if(!bot)throw new ScheduleError('scheduleBotUnavailable',403)
@@ -65,14 +65,9 @@ export const automationSeams:AutomationSeams={
     const { configuredReviewDispatch } = await import('@/lib/code-review/automation')
     return withWorkspaceFactorJob(input.ownerId, input.workspaceId, () => configuredReviewDispatch(input, async (configured, existing) => {
     const {ownerId,workspaceId,scheduleId,occurrenceId,task,event,source,single,thread,run,codeReview}=configured
-    // Only an explicit Task attachment uses the Task factory route. Ordinary work has no reason to create an Issue.
-    if (!codeReview) {
-      const attached=thread?(await pool.query<{issueId:string|null}>(`SELECT issue_id AS "issueId" FROM threads
-        WHERE id=$1 AND workspace_id=$2 AND owner_id=$3 AND kind='work' AND archived_at IS NULL`,[thread,workspaceId,ownerId])).rows[0]:null
-      if(!attached?.issueId) return (await import('./factory-dispatch')).dispatchScheduledThread(configured,existing)
-      const {continueStandingTask}=await import('./standing-task')
-      return continueStandingTask(ownerId,workspaceId,attached.issueId,event?task.prompt+'\n\n'+event:task.prompt,occurrenceId)
-    }
+    if (!codeReview) return (await import('./factory-dispatch')).dispatchScheduledThread(configured,existing)
+    const {issueMutationsEnabled}=await import('@/lib/coordinator/issue-tools-enabled')
+    if(!issueMutationsEnabled())throw new ScheduleError('issueToolsDisabled',503)
     const botId=await dispatchBot(ownerId,workspaceId,task)
     const [{db},{recordPersonalSubmission},{createIssueFromRequest}]=await Promise.all([import('@/lib/db'),import('@/lib/coordinator-submission'),import('@/lib/coordinator/issue-create')])
     // An event-started run carries the event after the creator's request, marked as GitHub's data or the webhook's.
