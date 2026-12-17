@@ -212,7 +212,7 @@ export function readThreadPullEventTargets(tx:Query, remoteKey:string, prefix:st
     p."pullRequest"->>'url' AS url,p."pullRequest"->>'headSha' AS head
     ${nativePullEventSource}
     AND p."remoteKey"=${remoteKey} AND starts_with(lower(p."pullRequest"->>'url'),${prefix})
-    AND (CASE WHEN ${urls.length}=0 THEN p."pullRequest"->>'headSha'=${head} ELSE lower(p."pullRequest"->>'url')=IN (SELECT jsonb_array_elements_text(${JSON.stringify(urls)}::jsonb)) END)
+    AND (CASE WHEN ${urls.length}=0 THEN p."pullRequest"->>'headSha'=${head} ELSE lower(p."pullRequest"->>'url') IN (SELECT jsonb_array_elements_text(${JSON.stringify(urls)}::jsonb)) END)
     AND NOT EXISTS(SELECT 1 FROM ${coordinatorEvents} e WHERE e."userId"=t.owner_id AND e."dedupeKey"=${nativePullEventKey(eventId)})
     ORDER BY t.id,lower(p."pullRequest"->>'url'),p."createdAt" DESC,r.id`)
 }
