@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 376,
+  "unfrozenCount": 374,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -325,10 +325,8 @@
     "project-resources.rollbackProjectSetup",
     "project-resources.saveEnvironment",
     "project-resources.saveEnvironmentInstructions",
-    "project-resources.saveProjectResources",
     "project-resources.saveWorkspaceRepositoryPolicy",
     "project-resources.searchProjectPullAuthors",
-    "project-resources.setProjectDefaultEnvironment",
     "project-resources.shareEnvironment",
     "project-resources.unshareEnvironment",
     "projects.archiveProject",
