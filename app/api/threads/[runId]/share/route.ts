@@ -8,7 +8,7 @@ import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { InteropError } from '@/lib/interop/errors'
 import { interopBody, sendKey } from '@/lib/interop/http'
 import { readThreadMessages, sendToThread } from '@/lib/interop/threads'
-import { changeThreadCollaborator, revokeThreadCollaboratorSchema, threadCollaboratorSchema } from '@/lib/resource-access/thread-collaboration'
+import { changeThreadCollaborator, listThreadCollaborators, revokeThreadCollaboratorSchema, threadCollaboratorSchema } from '@/lib/resource-access/thread-collaboration'
 import { createThreadShare, revokeThreadShares } from '@/lib/thread-lifecycle'
 
 export const maxDuration = 60
@@ -58,14 +58,18 @@ export const PUT = defineRoute<'session', 'pat-scoped', { runId: string }>(spec,
   namedShare(request, user, params.runId, false))
 
 /** Session-authenticated read of a named share; never opens a public snapshot. */
-export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>({ ...spec, write: false }, async ({ params, user }) => {
+export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>({ ...spec, write: false }, async ({ request, params, user }) => {
   const workspaceId = await effectiveRequestWorkspace(user)
   const respond = (body: unknown, status: number) => RouteResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
   if (!workspaceId) return respond({ error: 'threadNotFound' }, 404)
   try {
+    if (new URL(request.url).searchParams.get('view') === 'collaborators')
+      return respond(await listThreadCollaborators(user, workspaceId, z.uuid().parse(params.runId)), 200)
     return respond(await readThreadMessages({ kind: 'account', userId: user.id, workspaceId, enterprise: user[enterprisePrincipal] }, params.runId), 200)
   } catch (error) {
     if (error instanceof InteropError) return respond({ error: error.code }, error.status)
+    if (error instanceof z.ZodError || (error instanceof ActionFailureError &&
+      ['runNotFound', 'issueNotFound', 'workspaceAccessDenied'].includes(error.code))) return respond({ error: 'threadNotFound' }, 404)
     throw error
   }
 })

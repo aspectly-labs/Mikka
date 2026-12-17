@@ -16,7 +16,7 @@ import { runChanged } from '@/lib/live/panels'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { personalMessagePacket } from '@/lib/personal-agent-message'
 import { withResourceAccess } from '@/lib/resource-access/store'
-import { namedThreadAccess } from '@/lib/resource-access/thread-collaboration'
+import { namedThreadAccess, namedThreadPermissions } from '@/lib/resource-access/thread-collaboration'
 import { executableThreadMessageSql } from '@/lib/threads/collaboration-note'
 import { InteropError, type InteropErrorDetail } from './errors'
 import { admitPrincipal, principalOwner, principalReader, principalSender, requireInterop, type InteropPrincipal } from './principal'
@@ -109,7 +109,7 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
   })
 }
 
-export interface ThreadAttemptView { runId: string; attempt: number; status: string; summary: string | null; agentText: string; messages: { text: string; createdAt: string }[] }
+export interface ThreadAttemptView { runId: string; attempt: number; status: string; summary: string | null; agentText: string; messages: { id: string; origin: string; text: string; createdAt: string }[] }
 
 /** Text an agent streamed, assembled from its AI SDK text deltas. */
 export function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit = AGENT_TEXT_TAIL): string {
@@ -119,16 +119,22 @@ export function agentTextFromChunks(chunks: readonly Record<string, unknown>[], 
 }
 
 /** The thread's attempts with what was sent to it and what its agent said, masked with the owner's Secrets. */
-export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[] }> {
+export async function readThreadMessages(principal: InteropPrincipal, runId: string): Promise<{ threadId?: string; rootRunId: string; latestRunId: string; attempts: ThreadAttemptView[]; canComment?: boolean }> {
   const target = await threadTarget(principal, runId)
   const { ownerId, workspaceId, chain } = target
+  let canComment: boolean | undefined
   if (principalOwner(principal) === ownerId) await requireInterop(principal, { kind: 'thread', id: chain.rootRunId }, 'canReadContent')
-  else if (principal.kind !== 'account' || !await activeWorkspaceShareIssuer(ownerId, workspaceId) ||
-    !await namedThreadAccess(db, namedScope(target, principal.userId), 'canReadContent')) throw new InteropError('interop_not_found')
+  else {
+    if (principal.kind !== 'account' || !await activeWorkspaceShareIssuer(ownerId, workspaceId)) throw new InteropError('interop_not_found')
+    const access = await namedThreadPermissions(db, namedScope(target, principal.userId))
+    if (!access.canRead) throw new InteropError('interop_not_found')
+    canComment = access.canComment
+  }
   const runIds = chain.attempts.map(attempt => attempt.runId)
   const [{ rows: reports }, { rows: messages }, { rows: chunks }] = await Promise.all([
     pool.query<{ id: string; summary: string | null }>(`SELECT id, report->>'summary' AS summary FROM agent_runs WHERE id=ANY($1::uuid[])`, [runIds]),
-    pool.query<{ runId: string; text: string; createdAt: Date }>(`SELECT "runId",text,"createdAt" FROM run_messages
+    pool.query<{ id: string; runId: string; origin: string; collaborationNote: boolean; text: string; createdAt: Date }>(
+      `SELECT id,"runId",origin,"collaborationNote",text,"createdAt" FROM run_messages
       WHERE "runId"=ANY($1::uuid[]) AND ($3::boolean OR ${executableThreadMessageSql()}) ORDER BY "createdAt" DESC LIMIT $2`, [runIds, MESSAGE_LIMIT, principal.kind === 'account']),
     // The newest chunks of each attempt, bounded per run.
     pool.query<{ runId: string; chunk: Record<string, unknown> }>(`SELECT c."runId",c.chunk FROM unnest($1::uuid[]) AS r(id)
@@ -139,10 +145,19 @@ export async function readThreadMessages(principal: InteropPrincipal, runId: str
   const attempts = chain.attempts.map(attempt => ({
     runId: attempt.runId, attempt: attempt.attempt, status: attempt.status, summary: summaries.get(attempt.runId) ?? null,
     agentText: agentTextFromChunks(chunks.filter(row => row.runId === attempt.runId).map(row => row.chunk)),
-    messages: messages.filter(row => row.runId === attempt.runId).reverse().map(row => ({ text: row.text, createdAt: row.createdAt.toISOString() })),
+    messages: messages.filter(row => row.runId === attempt.runId).reverse().map(row => ({
+      id: row.id, origin: row.collaborationNote ? 'collaborator' : row.origin,
+      text: row.collaborationNote ? collaborationText(row.text) : row.text, createdAt: row.createdAt.toISOString(),
+    })),
   }))
   const mask = await secretMaskerFor({ workspaceId, ownerId })
-  return maskDeep({ ...threadReference(chain), rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts }, mask)
+  return maskDeep({ ...threadReference(chain), rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts, ...(canComment === undefined ? {} : { canComment }) }, mask)
+}
+
+/** The note flag is host-written, so normal messages that resemble envelopes remain literal. */
+function collaborationText(raw: string): string {
+  const packet = JSON.parse(raw) as { untrustedData?: { body?: unknown } }
+  return typeof packet.untrustedData?.body === 'string' ? packet.untrustedData.body : ''
 }
 
 function threadReference(chain: ThreadTarget['chain']) {

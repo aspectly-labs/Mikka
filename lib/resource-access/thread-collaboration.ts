@@ -7,7 +7,7 @@ import type { IssueReader } from '@/lib/issue-visibility'
 import { ActionFailureError } from '@/lib/action-error'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
-import { lockResourceAccess, type ResourceExecutor } from './store'
+import { lockResourceAccess, requireResourceAccess, type ResourceExecutor } from './store'
 
 const source = 'owner_thread_collaboration'
 export const threadCollaboratorSchema = z.object({
@@ -18,9 +18,12 @@ export const revokeThreadCollaboratorSchema = threadCollaboratorSchema.pick({ su
 
 /** Reference the current account grant and its last immutable change. An old
  * membership, delegate or grant is not proof that the owner named this person. */
-export function namedThreadAccessSql(scope: { root: SQL; workspace: SQL; owner: SQL; actor: SQL }, action?: 'canReadContent' | 'canComment') {
-  return sql`EXISTS (
-    SELECT 1 FROM resource_access_grants g
+type ShareScope = { root: SQL; workspace: SQL; owner: SQL; actor: SQL }
+type NamedThreadMember = { rootRunId: string; workspaceId: string; ownerId: string; actorId: string }
+
+/** Resolve an immutable named grant, without treating general ACLs as opt-in. */
+function namedThreadGrant(scope: ShareScope) {
+  return sql`FROM resource_access_grants g
     JOIN LATERAL (
       SELECT e.action,e.source,e."actorId",e."ownerId" FROM resource_access_events e
       WHERE e."resourceKind"='thread' AND e."resourceId"=g."resourceId" AND e."workspaceId"=${scope.workspace}::uuid
@@ -31,18 +34,45 @@ export function namedThreadAccessSql(scope: { root: SQL; workspace: SQL; owner: 
       AND proof."actorId"=${scope.owner} AND proof."ownerId"=${scope.owner}
     WHERE g."resourceKind"='thread' AND g."resourceId"=${scope.root}::uuid
       AND g."subjectKind"='account' AND g."subjectId"=${scope.actor}
-${action ? sql`
-      AND ${action}=ANY(g.capabilities) AND (g."expiresAt" IS NULL OR g."expiresAt">clock_timestamp())
-      AND mikka_resource_acl_allowed('account',${scope.actor},${scope.workspace}::uuid,'thread',g."resourceId",${action})` : sql``}
-  )`
+`
 }
 
-export async function namedThreadAccess(executor: ResourceExecutor, scope: { rootRunId: string; workspaceId: string; ownerId: string; actorId: string },
-  action: 'canReadContent' | 'canComment'): Promise<boolean> {
-  const { rows: [check] } = await executor.execute<{ allowed: boolean }>(sql`SELECT ${namedThreadAccessSql({
-    root: sql`${scope.rootRunId}`, workspace: sql`${scope.workspaceId}`, owner: sql`${scope.ownerId}`, actor: sql`${scope.actorId}`,
-  }, action)} AS allowed`)
+function allowedNamedAction(scope: ShareScope, action: 'canReadContent' | 'canComment') {
+  return sql`${action}=ANY(g.capabilities) AND (g."expiresAt" IS NULL OR g."expiresAt">clock_timestamp())
+    AND mikka_resource_acl_allowed('account',${scope.actor},${scope.workspace}::uuid,'thread',g."resourceId",${action})`
+}
+
+function shareScope(member: NamedThreadMember): ShareScope {
+  return { root: sql`${member.rootRunId}`, workspace: sql`${member.workspaceId}`, owner: sql`${member.ownerId}`, actor: sql`${member.actorId}` }
+}
+
+export async function namedThreadPermissions(executor: ResourceExecutor, member: NamedThreadMember) {
+  const scope = shareScope(member)
+  const { rows: [access] } = await executor.execute<{ canRead: boolean; canComment: boolean }>(
+    sql`SELECT ${allowedNamedAction(scope, 'canReadContent')} AS "canRead",
+      ${allowedNamedAction(scope, 'canComment')} AS "canComment" ${namedThreadGrant(scope)}`)
+  return access ?? { canRead: false, canComment: false }
+}
+
+export async function namedThreadAccess(executor: ResourceExecutor, member: NamedThreadMember, action: 'canReadContent' | 'canComment') {
+  const scope = shareScope(member)
+  const { rows: [check] } = await executor.execute<{ allowed: boolean }>(
+    sql`SELECT ${allowedNamedAction(scope, action)} AS allowed ${namedThreadGrant(scope)}`)
   return check?.allowed === true
+}
+
+/** Owner-only access control list. No profile data or independent grants. */
+export async function listThreadCollaborators(reader: IssueReader, workspaceId: string, threadId: string) {
+  const { userId } = taskReaderScope(reader)
+  const thread = await readOwnedThread(pool, { ownerId: userId, workspaceId, runId: threadId })
+  if (!thread) throw new ActionFailureError('runNotFound')
+  await requireResourceAccess(reader, { kind: 'thread', id: thread.rootRunId, workspaceId }, 'canManageAccess')
+  const share = namedThreadGrant({ root: sql`${thread.rootRunId}`, workspace: sql`${workspaceId}`, owner: sql`${userId}`, actor: sql`member."subjectId"` })
+  const { rows: collaborators } = await db.execute<{ subjectId: string; canComment: boolean }>(sql`
+    SELECT "subjectId", 'canComment'=ANY(capabilities) AS "canComment" FROM resource_access_grants member
+    WHERE member."resourceKind"='thread' AND member."resourceId"=${thread.rootRunId}::uuid AND member."subjectKind"='account'
+      AND EXISTS(SELECT 1 ${share}) ORDER BY "subjectId"`)
+  return { threadId: thread.threadId, workspaceId, ownerId: userId, collaborators }
 }
 
 /** Same Thread ACL writer protocol and audit hook; do not replace other grants
@@ -67,7 +97,7 @@ export async function changeThreadCollaborator(reader: IssueReader, workspaceId:
         AND "userId"=${userId} AND "workspaceId"=${workspaceId}::uuid AND "deletedAt" IS NULL`)
       if (!live) throw new ActionFailureError('runNotFound')
       await tx.execute(sql`SELECT set_config('mikka.acl_actor',${userId},true),set_config('mikka.acl_source',${source},true)`)
-      const share = namedThreadAccessSql({ root: sql`${reference.id}`, workspace: sql`${workspaceId}`, owner: sql`${userId}`, actor: sql`${subjectId}` })
+      const share = sql`EXISTS(SELECT 1 ${namedThreadGrant(shareScope({ rootRunId: reference.id, workspaceId, ownerId: userId, actorId: subjectId }))})`
       if (access) {
         const capabilities = access.canComment ? ['canReadContent', 'canComment'] : ['canReadContent']
         const changed = await tx.execute(sql`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)

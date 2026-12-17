@@ -244,8 +244,8 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       return context.authCookies.sessionToken.name + '=' + encodeURIComponent(session.token + '.' + signature)
     }
     const [ownerCookie, teammateCookie, outsiderCookie] = await Promise.all([cookie(owner), cookie(teammate), cookie(outsider)])
-    const call = (who: string, method: 'PUT' | 'PATCH' | 'DELETE' | 'GET', id: string, body?: object, workspaceId = team.id) => {
-      const request = new Request(`http://localhost/mikka/api/threads/${id}/share`, { method,
+    const call = (who: string, method: 'PUT' | 'PATCH' | 'DELETE' | 'GET', id: string, body?: object, workspaceId = team.id, view?: 'collaborators') => {
+      const request = new Request(`http://localhost/mikka/api/threads/${id}/share${view ? '?view=' + view : ''}`, { method,
         headers: { cookie: who, origin: 'http://localhost', 'x-mikka-workspace-id': workspaceId, 'content-type': 'application/json' },
         ...(body ? { body: JSON.stringify(body) } : {}) })
       return runRequestScope(createRequestScope(request), () => route[method](request, { params: Promise.resolve({ runId: id }) }))
@@ -259,9 +259,16 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.deepEqual(independent.capabilities, ['canReadContent', 'canComment', 'canSteer'], 'sharing never overwrites independent grants')
     assert.equal((await call(teammateCookie, 'PUT', sharedId, { subjectId: teammate })).status, 404, 'a member cannot share another owner’s Thread')
     assert.equal((await call(ownerCookie, 'PUT', sharedId, { subjectId: outsider })).status, 404, 'cannot name an account outside the Workspace')
+    const list = (who: string) => call(who, 'GET', sharedId, undefined, team.id, 'collaborators')
+    assert.deepEqual(await (await list(ownerCookie)).json(), { threadId: sharedId, workspaceId: team.id, ownerId: owner, collaborators: [] })
+    assert.equal((await list(teammateCookie)).status, 404)
     const shared = await call(ownerCookie, 'PUT', sharedId, { subjectId: teammate })
     assert.equal(shared.status, 200, await shared.clone().text())
-    assert.equal((await call(teammateCookie, 'GET', sharedId)).status, 200)
+    const readOnly = await call(teammateCookie, 'GET', sharedId)
+    assert.equal(readOnly.status, 200)
+    assert.equal((await readOnly.json()).canComment, false)
+    assert.deepEqual((await (await list(ownerCookie)).json()).collaborators, [{ subjectId: teammate, canComment: false }])
+    assert.equal((await list(teammateCookie)).status, 404)
     assert.equal((await call(teammateCookie, 'PATCH', sharedId, note)).status, 404, 'a read grant is not a comment grant')
     assert.equal((await call(teammateCookie, 'GET', thread)).status, 404, 'sharing A never authorizes private Thread B')
     assert.equal((await call(outsiderCookie, 'GET', sharedId, undefined, other.id)).status, 404)
@@ -280,8 +287,9 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.equal(stored.origin, 'peer')
     assert.ok(stored.deliveredAt, 'not pending device input')
     assert.equal(JSON.parse(stored.text).source.senderId, teammate, 'real collaborator is not rewritten as the owner')
-    const history = await call(teammateCookie, 'GET', sharedId)
-    assert.ok((await history.text()).includes(note.text))
+    const history = await (await call(teammateCookie, 'GET', sharedId)).json()
+    assert.equal(history.canComment, true)
+    assert.ok(JSON.stringify(history).includes(note.text))
     assert.ok(!JSON.stringify(await runInteropTool(asOwnerBot, 'read_thread_messages', { runId: sharedId })).includes(note.text),
       'Bot execution lookup cannot use an owner’s identity to read display-only collaboration')
     const { readOwnedThread } = await import('../thread-lifecycle-owner')
@@ -295,6 +303,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
 
     const revoked = await call(ownerCookie, 'DELETE', sharedId, { subjectId: teammate })
     assert.deepEqual(await revoked.json(), { threadId: sharedId, subjectId: teammate, revoked: true })
+    assert.deepEqual((await (await list(ownerCookie)).json()).collaborators, [])
     assert.equal((await call(teammateCookie, 'GET', sharedId)).status, 404)
     assert.equal((await call(teammateCookie, 'PATCH', sharedId, note)).status, 404, 'even a receipt does not bypass revocation')
     assert.equal((await pool.query('SELECT id FROM run_messages WHERE id=$1', [stored.id])).rowCount, 1)
