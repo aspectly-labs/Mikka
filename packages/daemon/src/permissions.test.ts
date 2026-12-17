@@ -216,7 +216,7 @@ describe("applying a run's policy (ADR 0028, ADR 2026-11-27-1615)", () => {
   it('does not require a task hand-in to finish a standalone conversation', () => {
     const prompt = runInstructions('/wt', policy({}), undefined, 'implement', undefined, '00000000-0000-4000-8000-000000000001')
     const threadId='00000000-0000-4000-8000-000000000001'
-    const github={ endpoint:'https://mikka.test/api/runs/github-token', repository:'o/r' }
+    const github={ endpoint:'https://mikka.test/api/runs/github-token', repository:'o/r', issueId:null }
     const writable = runInstructions('/wt', policy({}), github, 'implement', undefined, threadId)
     expect(writable).toContain('Only if the person requests a pull request')
     expect(writable).toContain('<!-- mikka-thread:' + threadId + ' -->')
