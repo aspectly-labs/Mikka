@@ -35,4 +35,6 @@ export type StandaloneAdmission = {
   model?: StartThreadInput['model']
   repositoryKey?: string
   sourceRun?: typeof agentRuns.$inferSelect
+  /** Host-only; the existing Factory dispatcher pins the verified candidate. */
+  review?: true
 }

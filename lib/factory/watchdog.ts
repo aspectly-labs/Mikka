@@ -66,9 +66,11 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
   const host = dependencies
   const counts = { scanned: 0, recovered: 0, blocked: 0, deferred: 0, failed: 0 }
   const { rows: candidates } = await drizzle(pool).execute<{
-    id: string; userId: string; botId: string | null; runId: string; threadId: string | null
+    id: string; userId: string; botId: string | null; runId: string; threadId: string | null; candidateRunId: string | null; pendingReview: boolean
     questionPending: boolean; providerPending: boolean; providerRunId: string
   }>(sql`SELECT t.id,t."userId",t."botId",a."runId",t.thread_id AS "threadId",
+    (t.thread_id IS NOT NULL AND t.stage='review' AND t.status='pending') AS "pendingReview",
+    (SELECT c."runId" FROM factory_candidates c WHERE c.id=t."candidateId" AND c."taskId"=t.id) AS "candidateRunId",
     (t.status='running' AND t.stage='execute' AND live.status='queued' AND live."stopRequestedAt" IS NULL
       AND live."questionContinuation"->>'requireSessionResume'='true'
       AND EXISTS(SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."continuationRunId"=live.id
@@ -101,6 +103,13 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
     counts.scanned++
     if (candidate.threadId) {
       try {
+        if (candidate.pendingReview && candidate.candidateRunId) {
+          const { dispatchThreadReview } = await import('./thread-review')
+          const outcome = await dispatchThreadReview(pool,candidate.userId,candidate.id,candidate.candidateRunId)
+          if (outcome === 'started') counts.recovered++
+          else if (outcome === 'blocked') counts.blocked++
+          continue
+        }
         const { writeTransaction } = await import('../operations/write-transaction')
         const { settleFactoryThreadWork } = await import('./thread-work')
         if (await writeTransaction(pool, tx => settleFactoryThreadWork(tx, candidate.userId, candidate.runId))) counts.recovered++

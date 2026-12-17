@@ -171,7 +171,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         ...(options.snapshot ? { [POLICY_SNAPSHOT_HEADER]: POLICY_SNAPSHOT_VERSION } : {}) },
     }), { params: Promise.resolve({ deviceId: p.deviceId, runId }) })
     const body = await response.text()
-    assert.equal(response.status, 200, body)
+    assert.equal(response.status, 200, `Claim HTTP ${response.status}: ${response.ok ? "" : body}`)
     return options.standalone ? runAssignmentSchema.parse(JSON.parse(body)) : JSON.parse(body)
   }
   const balance: ProviderFailure = { kind: 'balance', retryable: false, status: 402, code: 'payment_required' }
@@ -218,6 +218,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         method:'PATCH', headers:{ 'x-mikka-device-session':'1', 'x-mikka-client-version':MIN_DAEMON_VERSION, authorization:'Bearer '+p.token, 'content-type':'application/json' },
         body:JSON.stringify({state:'running', sessionId:randomUUID()}) }), {params:Promise.resolve({runId:id})})
       assert.equal(started.ok,true)
+      return a
     }
     const report = { ...emptyRunReport('Done'), safePoint:{session:'exited' as const,checkpoint:'unavailable' as const,observedAt:new Date().toISOString()} }
     await start(root.id)
@@ -258,6 +259,29 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       JOIN factory_tasks t ON t.id=a."taskId" JOIN factory_candidates c ON c.id=t."candidateId"
       WHERE c."runId"=$1 ORDER BY a.position`, [runId])
     assert.deepEqual(reviewAttempts,[{stage:'execute',status:'passed'},{stage:'review',status:'pending'}])
+    await addFactoryVisualEvidence(pool,runId)
+    const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
+    const swept = await sweepFactoryWatchdog(appPool,undefined,new Date(Date.now()+61_000))
+    assert.equal(swept.recovered,1,JSON.stringify(swept))
+    const {rows:[review]}=await pool.query(`SELECT a."runId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
+      JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id WHERE c."runId"=$1 AND t.stage='review' AND t.status='running'`, [runId])
+    assert.ok(review?.runId && review.runId !== runId,'The existing Factory watchdog dispatches a separate reviewer')
+    assert.equal((await outcome(review.runId))?.pullRequestUrl,url)
+    const check = await start(review.runId)
+    assert.equal(check.kind,'acceptance')
+    assert.equal(check.baseBranch,head)
+    assert.equal(check.factoryCheck?.stage,'review')
+    assert.equal(check.policy?.readOnly,true)
+    assert.equal(check.pushBranch,undefined)
+    assert.equal(runAssignmentSchema.safeParse({...check,pushBranch:branch}).success,false)
+    assert.equal(runAssignmentSchema.safeParse({...check,policy:{...check.policy,readOnly:false}}).success,false)
+    await persistRunCompletion(p.id,review.runId,{stopReason:'submitted',report:{ ...report,
+      check:{sha:head,readOnly:true}, reviewVerdict:'passed',criteria:[{text:'The fixed candidate matches the change',passed:true,evidence:'Reviewed the fixture at its admitted head.'}],
+    }},p.deviceId)
+    const handoff=await outcome(runId)
+    assert.equal(handoff?.stage,'approval')
+    assert.equal(handoff?.status,'pending')
+    assert.equal(handoff?.pullRequestUrl,url)
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[p.workspaceId])).rowCount,0)
     assert.equal((await (await import('../lib/thread-pulls')).listThreadPulls(pool,p.id,{threadId, workspaceId:p.workspaceId}))[0]?.url,url)
     // Follow-ups reuse the durable Thread. A missing PR or lost checkout is never a delivery.

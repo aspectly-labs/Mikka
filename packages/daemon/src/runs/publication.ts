@@ -292,6 +292,13 @@ async function collectReport(
     const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.baseBranch, signal).catch(() => null)
     if (fixed) report = { ...report, check: { sha: fixed.sha, readOnly: true } }
   }
+  // A report-only Factory review must attest the actual fixed head even when
+  // its work belongs directly to a Thread rather than to an Issue.
+  if (stopReason === 'submitted' && fixedCandidateCheck(assignment) && assignment.factoryCheck?.reportOnly) {
+    const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.baseBranch, signal)
+    context.assertLive()
+    return { report: { ...report, filesChanged, check: { sha: fixed.sha, readOnly: true }, verify: { status: 'not_run' } } }
+  }
   // A `plan` run writes no code: there is nothing for the issue's verify
   // command to check (ADR ORV-205).
   if (assignment.issueId === null || stopReason !== "submitted" || assignment.kind === "plan" || isReadOnlyTask(assignment) || assignment.factoryExecuteKind === 'deliverable')

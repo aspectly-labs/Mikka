@@ -741,10 +741,15 @@ export const runAssignmentSchema = z.object({
     (value.harness === 'claude_code' && isSubscriptionGatewayCredential(value.modelCredential, 'anthropic')),
   { message: 'A standalone CLI requires its matching gateway credential', path: ['modelCredential'] })
   .refine(value => value.issueId !== null || (
-    (!value.kind || value.kind === 'implement') && !value.pushBranch && !value.github?.branch &&
+    (((!value.kind || value.kind === 'implement') && !value.factoryCheck) ||
+      (value.kind === 'acceptance' && value.factoryCheck?.stage === 'review' &&
+       value.factoryCheck.reportOnly === true && !value.factoryCheck.inferCommand &&
+       value.policy?.readOnly === true && !!value.remoteUrl && /^[a-f0-9]{40}$/.test(value.baseBranch ?? '') &&
+       !value.verifyCommand && !value.continuesRunId && !value.resumeSessionId && !value.resumeFrom &&
+       !value.requireWorktreeContinuation)) && !value.pushBranch && !value.github?.branch &&
     value.github?.subscribePr === undefined && value.github?.draft === undefined &&
     !value.computer && !value.localComputer && !value.portableTaskWorkspace &&
-    !value.factoryCheck && !value.factoryExecuteKind && !value.questionId &&
+    !value.factoryExecuteKind && !value.questionId &&
     !value.requireSessionResume && !value.preserveQuestionWorktree && !value.benchmark && !value.skillReceipt
   ), { message: 'A standalone thread cannot receive task delivery authority', path: ['issueId'] })
   .refine(value => value.issueId !== null || Boolean(value.remoteUrl) ||

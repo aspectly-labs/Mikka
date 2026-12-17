@@ -1,7 +1,8 @@
 import type { Pool } from 'pg'
 
 // The existing watchdog and its due timer use the same bounded Thread repair predicate.
-export const factoryRecoveryOwnerSql = `(t.thread_id IS NULL OR (t.stage='execute' AND live.status IN ('succeeded','failed','stopped','cancelled')
+export const factoryRecoveryOwnerSql = `(t.thread_id IS NULL OR (t.stage='review' AND t.status='pending' AND t."candidateId" IS NOT NULL) OR
+  (t.stage IN ('execute','review') AND live.status IN ('succeeded','failed','stopped','cancelled')
   AND NOT EXISTS(SELECT 1 FROM run_publications p WHERE p."runId"=live.id AND p.status IN ('pending','processing'))))`
 
 export const factoryReconcilePendingSql = `t.stage IN ('spec','execute','review','verify','monitor') AND (t.status='running' OR

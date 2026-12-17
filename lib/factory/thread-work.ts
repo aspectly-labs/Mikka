@@ -7,12 +7,18 @@ import { FactoryError, routeSchema, type FactoryStatus } from './contract'
 import { factoryEventId } from './event-id'
 import { executionRouteForRun, recordExecutionRoute } from './execution-route'
 import { addFactoryAttempt, insertFactoryRoute } from './initial-route'
+import { armDueTimerAfterCommit } from '../due-timer'
 
 const route = routeSchema.omit({ issueId: true }).extend({
   outcome: z.enum(['answer', 'pull_request', 'detect']),
   origin: z.enum(['manual', 'schedule']),
 })
 export type ThreadFactoryRoute = z.infer<typeof route>
+export type ThreadFactoryTask = Omit<import('./store').FactoryTask, 'issueId' | 'workspaceId' | 'route'> & {
+  issueId: null; workspaceId: string; threadId: string; route: ThreadFactoryRoute & { flowVersion: 2 };
+}
+export type FactoryCheckWork = import('./store').FactoryTask | ThreadFactoryTask
+
 export type ThreadWork = {
   userId: string; workspaceId: string; threadId: string; botId: string | null;
   sourceEventId: string; fingerprint: string; outcome: ThreadFactoryRoute['outcome']; origin: ThreadFactoryRoute['origin'];
@@ -90,16 +96,16 @@ async function adoptThreadExecutionRetry(tx: PoolClient, userId: string, previou
  * existing device/cloud admission boundary. This never grants a write. */
 export async function guardFactoryThreadClaim(tx: PoolClient, scope: { userId: string; deviceId: string; runId: string; taskId: string }) {
   await adoptThreadExecutionRetry(tx, scope.userId, null, scope.runId)
-  const { rowCount } = await tx.query(`SELECT t.id FROM factory_tasks t
+  const { rows:[binding] } = await tx.query<{stage:string}>(`SELECT t.stage FROM factory_tasks t
     JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a.status='running'
     JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId" AND r.thread_id=t.thread_id
       AND r."workspaceId"=t."workspaceId" AND r."botId" IS NOT DISTINCT FROM t."botId"
-    WHERE t.id=$1 AND t."userId"=$2 AND t.status='running' AND t.stage='execute'
+    WHERE t.id=$1 AND t."userId"=$2 AND t.status='running' AND t.stage IN ('execute','review')
       AND r.id=$3 AND r."deviceId"=$4 AND r."issueId" IS NULL AND r."deletedAt" IS NULL
       AND r."stopRequestedAt" IS NULL AND r.status='queued' FOR UPDATE OF t`,
     [scope.taskId, scope.userId, scope.runId, scope.deviceId])
-  if (!rowCount) throw new FactoryError('factoryClaimStale')
-  return {}
+  if (!binding) throw new FactoryError('factoryClaimStale')
+  return binding.stage === 'review' ? (await import('./checks')).factoryCheckAssignment(tx,scope.userId,scope.runId) : {}
 }
 
 export async function factoryThreadPullAllowed(tx: Pick<PoolClient, 'query'>, userId: string, threadId: string, runId: string) {
@@ -134,7 +140,8 @@ export async function settleFactoryThreadWork(tx: PoolClient, userId: string, ru
     LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=r."userId" AND p.thread_id=t.thread_id
     WHERE r.id=$1 AND t."userId"=$2 AND t.status='running' AND t.stage='execute' AND a.status='running'
       AND r.status IN ('succeeded','failed','stopped','cancelled') FOR UPDATE OF t,a`, [runId, userId])
-  if (!run || run.publicationStatus === 'pending' || run.publicationStatus === 'processing') return false
+  if (!run) return (await import('./thread-review')).settleThreadReview(tx,userId,runId)
+  if (run.publicationStatus === 'pending' || run.publicationStatus === 'processing') return false
   let status: FactoryStatus
   let reason: string
   if (run.status === 'cancelled') [status, reason] = ['cancelled', 'The run was stopped.']
@@ -158,6 +165,7 @@ export async function settleFactoryThreadWork(tx: PoolClient, userId: string, ru
     const attemptId = await addFactoryAttempt(tx, { id: run.taskId, candidateId, sourceEventId: run.sourceEventId }, 'review', reason)
     await tx.query(`UPDATE factory_tasks SET stage='review',status='pending',"attemptId"=$2,"candidateId"=$3,reason=$4,
       revision=revision+1,"updatedAt"=now() WHERE id=$1`, [run.taskId, attemptId, candidateId, reason])
+    armDueTimerAfterCommit(tx,'run-recovery')
   } else await tx.query(`UPDATE factory_tasks SET status=$2,reason=$3,revision=revision+1,"updatedAt"=now() WHERE id=$1`, [run.taskId, status, reason])
   await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)', [
     run.taskId, factoryEventId('run-completion', runId), JSON.stringify({ kind: 'run_completion', runId }), JSON.stringify({ status: hasCandidate ? 'pending' : status, stage: hasCandidate ? 'review' : 'execute', ...output }),
@@ -166,7 +174,7 @@ export async function settleFactoryThreadWork(tx: PoolClient, userId: string, ru
 }
 
 export type ThreadFactoryWorkView = {
-  stage: 'execute' | 'review'; status: FactoryStatus; reason: string; pullRequestUrl: string | null;
+  stage: 'execute' | 'review' | 'approval'; status: FactoryStatus; reason: string; pullRequestUrl: string | null;
 }
 
 /** Used by the existing Thread detail after its own ACL. Never read another
@@ -177,7 +185,8 @@ export async function readThreadFactoryWork(tx: Pick<PoolClient, 'query'>, owner
     FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
     JOIN agent_runs r ON r.id=a."runId" AND r.thread_id=t.thread_id AND r."userId"=t."userId" AND r."workspaceId"=t."workspaceId"
     JOIN threads th ON th.id=t.thread_id AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId" AND th.archived_at IS NULL
-    LEFT JOIN run_publications p ON p."runId"=r.id AND p.thread_id=th.id AND p."userId"=r."userId"
+    LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
+    LEFT JOIN run_publications p ON p."runId"=COALESCE(c."runId",r.id) AND p.thread_id=th.id AND p."userId"=r."userId"
     WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND r."deletedAt" IS NULL LIMIT 1`,
     [owner.runId, owner.userId, owner.workspaceId])
   return work ?? null

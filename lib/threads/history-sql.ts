@@ -9,6 +9,13 @@ function sameScope(child: string, parent: string) {
     AND ${parent}."workspaceId" = ${child}."workspaceId"`
 }
 
+/** An independent Factory reviewer is bound to a candidate, not the
+ * conversational session. It is displayed through the Factory work record. */
+export const interactiveHistory = (alias: string) => `(${alias}."issueId" IS NOT NULL OR ${alias}.kind<>'acceptance' OR NOT EXISTS (
+  SELECT 1 FROM factory_attempts fa JOIN factory_tasks f ON f.id=fa."taskId"
+  WHERE fa."runId"=${alias}.id AND fa.stage='review' AND f.thread_id=${alias}.thread_id
+    AND f."userId"=${alias}."userId" AND f."workspaceId"=${alias}."workspaceId"))`
+
 export const PARENT = (child: string, parent: string, origin = `${child}.origin`) => `${parent}.id IN (${origin}, ${child}."retryOf", ${child}."continuesRunId")
   AND ${sameScope(child, parent)}`
 
@@ -47,6 +54,7 @@ export function runChainSql(scope: string, depth: string, threadId?: string) {
       SELECT r.id, r.thread_id, r."userId", r."issueId", r."workspaceId", r."createdAt",
         ${ORIGIN('r')} AS origin, r."retryOf", r."continuesRunId"
       FROM agent_runs r WHERE ${scope}
+        AND ${interactiveHistory('r')}
     ), ${historyMembersSql(threadId)}, edges AS (
       SELECT DISTINCT c.id AS child, p.id AS parent, c.thread_id AS child_thread, p.thread_id AS parent_thread,
         (p."createdAt",p.id) >= (c."createdAt",c.id) AS reversed

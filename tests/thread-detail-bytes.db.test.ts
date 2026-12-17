@@ -135,11 +135,14 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         const intentId=randomUUID()
         await pool.query(`INSERT INTO thread_pull_merge_intents(id,"ownerId","workspaceId","runId",repo,number,"headSha",state,"updatedAt")
           VALUES($1,$2,$3,$4,'example/one',77,$5,'armed','2026-01-01')`,[intentId,owner,workspaceId,b,'a'.repeat(40)])
+        const mergeIntent = async () => (await pool.query('SELECT state,"updatedAt" FROM thread_pull_merge_intents WHERE id=$1',[intentId])).rows[0]
+        const before = await mergeIntent()
+        assert.equal(before.state,'armed')
         for (const ref of [threadId,a,b]) {
           const pulls=await as(() => listThreadPulls(null,ref))
           assert.deepEqual(pulls?.map(p => [p.runId,p.issueId,p.url,p.autoMerge]),[[b,null,url,true]])
         }
-        assert.equal((await pool.query('SELECT "updatedAt" FROM thread_pull_merge_intents WHERE id=$1',[intentId])).rows[0].updatedAt.toISOString(),'2026-01-01T00:00:00.000Z')
+        assert.deepEqual(await mergeIntent(),before)
         await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1',[threadId])
         assert.deepEqual(await as(() => listThreadPulls(null,a)),[])
       } finally {

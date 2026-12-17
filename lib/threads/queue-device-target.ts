@@ -6,7 +6,7 @@ import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { ActionFailureError } from '../action-error'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { db } from '../db'
-import { agentRuns, deviceRepos, threads } from '../db/schema'
+import { agentRuns, bots, deviceRepos, threads } from '../db/schema'
 import { ensureDeviceRepository } from '../device-repositories'
 import { projectRepositoryKey } from '../project-resources/contracts'
 import { defaultThreadRepository } from './default-repository'
@@ -14,17 +14,33 @@ import type { StandaloneAdmission } from './standalone-input'
 
 /** Read the server's binding again on the caller's transaction. The supplied
  * source identifies a row, never an authority to copy a worker definition. */
-export async function lockDeviceThread(input: StandaloneAdmission, deviceId: string) {
-  const { userId, workspaceId, threadId, environmentId, sourceRun } = input
+async function requireExecutionBot(input: StandaloneAdmission) {
+  if (!input.botId) return
+  if (!input.environmentId) throw new ActionFailureError('threadCannotContinue')
+  const [bot] = await db.select({id:bots.id}).from(bots).where(and(
+    eq(bots.id,input.botId), eq(bots.ownerId,input.userId), eq(bots.workspaceId,input.workspaceId),
+    eq(bots.environmentId,input.environmentId), isNull(bots.archivedAt),
+  )).for('share')
+  if (!bot) throw new ActionFailureError('threadCannotContinue')
+}
+
+export async function lockExecutionThread(input: StandaloneAdmission) {
+  const { userId, workspaceId, threadId, environmentId } = input
+  await requireExecutionBot(input)
   const [thread] = await db.select({ id: threads.id }).from(threads).where(and(
     eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId),
-    eq(threads.kind, 'work'), isNull(threads.botId), isNull(threads.issueId), isNull(threads.archivedAt),
+    eq(threads.kind, 'work'), input.botId ? eq(threads.botId,input.botId) : isNull(threads.botId), isNull(threads.issueId), isNull(threads.archivedAt),
     environmentId === null ? isNull(threads.environmentId) : eq(threads.environmentId, environmentId),
   )).for('update')
   if (!thread) throw new ActionFailureError('threadCannotContinue')
+}
+
+export async function lockDeviceThread(input: StandaloneAdmission, deviceId: string) {
+  const { userId, workspaceId, threadId, environmentId, sourceRun } = input
+  await lockExecutionThread(input)
   const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
     eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
-    sourceRun ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined,
+    sourceRun || input.review ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined,
   )).limit(1)
   if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
   if (!sourceRun) return
@@ -34,7 +50,7 @@ export async function lockDeviceThread(input: StandaloneAdmission, deviceId: str
   }).from(agentRuns).where(and(
     eq(agentRuns.id, sourceRun.id), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
     eq(agentRuns.threadId, threadId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.kind, 'implement'),
-    isNull(agentRuns.issueId), isNull(agentRuns.botId), isNull(agentRuns.deletedAt), isNull(agentRuns.parentRunId),
+    isNull(agentRuns.issueId), input.botId ? eq(agentRuns.botId,input.botId) : isNull(agentRuns.botId), isNull(agentRuns.deletedAt), isNull(agentRuns.parentRunId),
   )).for('share')
   const definition = source?.agentDefinition
   if (!source?.deviceRepoId || definition?.projectExecution?.workspaceId !== workspaceId || definition.pinnedDeviceId !== deviceId ||

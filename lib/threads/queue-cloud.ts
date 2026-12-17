@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { db, pool, withDatabaseClient } from '@/lib/db'
-import { agentRuns, coordinatorBots, deviceRepos, devices, threads } from '@/lib/db/schema'
+import { agentRuns, deviceRepos, devices } from '@/lib/db/schema'
 import { freezeWorkerDefinition, retryWorkerDefinition, workerModelDispatchFromTarget } from '@/lib/agent-kit/worker'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { initializeWorkVisibility } from '@/lib/settings/work-creation'
@@ -32,6 +32,7 @@ import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { repositorySeed } from '@/lib/project-resources/environment-snapshot-contract'
 import { assertFrozenProjectExecution, assertProjectExecutionTarget,
   requireProjectResourceLease, withProjectExecution } from '@/lib/project-resources/store'
+import { lockExecutionThread } from './queue-device-target'
 import { defaultThreadRepository } from './default-repository'
 import type { StandaloneAdmission } from './standalone-input'
 
@@ -49,7 +50,7 @@ async function initialRepository(input: StandaloneAdmission) {
 }
 
 async function initialModel(client: PoolClient, input: StandaloneAdmission, repositoryKey: string | null) {
-  const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: null }
+  const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId ?? null }
   const model = input.model?.id
   let asked = null
   if (model) {
@@ -83,7 +84,7 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
     .innerJoin(deviceRepos, and(eq(deviceRepos.id, agentRuns.deviceRepoId), eq(deviceRepos.deviceId, devices.id),
       eq(deviceRepos.userId, agentRuns.userId)))
     .where(and(eq(agentRuns.id, sourceId), eq(agentRuns.userId, input.userId), eq(agentRuns.workspaceId, input.workspaceId),
-      eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId), isNull(agentRuns.botId), isNull(agentRuns.deletedAt),
+      eq(agentRuns.threadId, input.threadId), isNull(agentRuns.issueId), input.botId ? eq(agentRuns.botId,input.botId) : isNull(agentRuns.botId), isNull(agentRuns.deletedAt),
       isNull(agentRuns.parentRunId), isNull(agentRuns.threadReplacedBy), eq(agentRuns.kind, 'implement'), eq(agentRuns.origin, 'web'),
       inArray(agentRuns.status, ['succeeded', 'failed', 'stopped', 'cancelled']))).for('share')
   if (!record) throw new ActionFailureError('threadCannotContinue')
@@ -127,19 +128,12 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
   if (input.machine.kind !== 'cloud' || input.machine.provider === 'cloudflare') throw unavailable()
   return withDatabaseClient(client, async () => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
-    const [thread] = await db.select({ environmentId: threads.environmentId }).from(threads).where(and(
-      eq(threads.id, threadId), eq(threads.ownerId, userId), eq(threads.workspaceId, workspaceId), eq(threads.kind, 'work'),
-      isNull(threads.botId), isNull(threads.issueId), isNull(threads.archivedAt))).for('update')
-    if (!thread || thread.environmentId !== input.environmentId) throw new ActionFailureError('threadCannotContinue')
-
-    const botId = await ensureCoordinatorBot(pool, input, client)
-    const [coordinator] = await db.select().from(coordinatorBots).where(and(eq(coordinatorBots.ownerId, userId),
-      eq(coordinatorBots.workspaceId, workspaceId), eq(coordinatorBots.botId, botId))).for('share')
-    if (!coordinator) throw unavailable()
+    await lockExecutionThread(input)
+    const botId = input.botId ?? await ensureCoordinatorBot(pool, input, client)
     const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
     const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
-      previous ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined,
+      previous || input.review ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined,
     )).limit(1)
     if (conflict) throw new ActionFailureError('runAlreadyActive', { runId: conflict.id })
     const repositoryKey = previous ? previous.snapshot.repositoryKey : await initialRepository(input)
@@ -153,7 +147,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     if (!runtime || (previous && previous.run.agentId !== runtime.agentId)) throw unavailable()
     const { agentId } = runtime
     const repo = previous?.repo ?? await firstCheckout(client, input, runtime.deviceId, repositoryKey)
-    // The Coordinator authorizes the runtime only. Its private checkout never becomes this thread's workspace.
+    // A runtime lookup does not change the Thread’s admitted checkout or Bot identity.
     const target = previous && repositoryKey ? previous.definition : await cloudTaskTarget(client, input, {
       botId, agentId, deviceRepoId: repositoryKey ? repo.id : runtime.repoId,
     })
@@ -161,14 +155,14 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
 
     const selection = initial ? await initial.select(agentId) : threadRunModel(previous?.definition)
     if (!selection?.model || selection.model === 'auto') throw new ActionFailureError('threadModelUnavailable')
-    const admitted = await withProjectExecution({ userId, workspaceId, issueId: null, repositoryKey,
+    const admitted = await withProjectExecution({ userId, workspaceId, issueId: null, botId: input.botId ?? null, repositoryKey,
       baseBranch: previous ? previous.run.baseBranch : repo.baseBranch, runtime: 'cloud', harness,
       environmentId: input.environmentId, frozenCheckout: Boolean(previous) }, async snapshot => snapshot, true)
     assertProjectExecutionTarget(admitted, { userId, workspaceId, repositoryKey: repo.remoteUrl ? repo.repoPath : null, runtime: 'cloud', harness })
     if (previous) assertFrozenProjectExecution(previous.snapshot, admitted)
     const execution = previous?.snapshot ?? admitted
     const credits = selection.modelDispatch?.entry?.source.kind === 'credits' ? { model: selection.model } : undefined
-    const credentials = await cloudRunCredentials(client, input, { agentId, ...selection, credits }, null, harness, selection.model)
+    const credentials = await cloudRunCredentials(client, input, { agentId, ...selection, credits }, input.botId ?? null, harness, selection.model)
       .catch(error => {
         if (error instanceof ComputerError) throw new ActionFailureError('threadModelUnavailable', undefined, undefined, { cause: error })
         throw error
@@ -181,9 +175,10 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
     const frozen = previous ? retryWorkerDefinition(previous.definition, message)! : freezeWorkerDefinition({
       harness, instructions: target.instructions,
       prompt: message, parent: null, executionId: null, ...credentials, model: selection.model, modelDispatch: selection.modelDispatch,
-      mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: null, workspaceId } })
+      mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: input.botId ?? null, workspaceId } })
     if (frozen.model !== selection.model) throw new ActionFailureError('threadModelUnavailable')
     delete frozen.traceContext
+    if (input.review) frozen.readOnly = true
     frozen.projectExecution = execution
 
     const planLimit = await taskMachinePlanLimit(workspaceId)
@@ -199,15 +194,15 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       await admitE2BCompute(client, userId, frozen, compute, planLimit)
     }
     frozen.definitionDigest = workerDefinitionDigest(frozen)
-    frozen.executionIdentity = await freezeExecutionIdentity(client, { userId, botId: null, deviceId: repo.deviceId, agentDefinition: frozen }, undefined, workspaceId)
+    frozen.executionIdentity = await freezeExecutionIdentity(client, { userId, botId: input.botId ?? null, deviceId: repo.deviceId, agentDefinition: frozen }, undefined, workspaceId)
     const runId = randomUUID()
     const trace = captureTraceContext({ runId, threadId, posthogDistinctId: userId })
     if (trace) frozen.traceContext = trace
-    await db.insert(agentRuns).values({ id: runId, userId, workspaceId, threadId, issueId: null, botId: null,
+    await db.insert(agentRuns).values({ id: runId, userId, workspaceId, threadId, issueId: null, botId: input.botId ?? null,
       agentId, deviceId: repo.deviceId, deviceRepoId: repo.id, baseBranch: execution.baseBranch,
       prompt: message, promptTaskStart: 0, promptTaskLength: Array.from(message).length, agentDefinition: frozen,
-      status: 'queued', origin: 'web', kind: 'implement' })
-    if (!previous) await initializeWorkVisibility(client, input, { kind: 'thread', id: runId })
+      status: 'queued', origin: 'web', kind: input.review ? 'acceptance' : 'implement' })
+    if (!previous && !input.review) await initializeWorkVisibility(client, input, { kind: 'thread', id: runId })
     await bindCloudMachine(client, input, runId, botId, null)
     return { runId }
   }).catch(error => {
