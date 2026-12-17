@@ -58,7 +58,7 @@ test('a draft PR fails the aggregate before it reads any result', () => {
   assert.match(draft.run, /exit 1/)
 })
 
-const outputs = { docs_only: 'false', core: 'true', integration: 'true', source: 'true', daemon: 'true', desktop: 'true', analytics: 'true', db: 'true' }
+const outputs = { docs_only: 'false', core: 'true', integration: 'true', source: 'true', daemon: 'true', desktop: 'true', analytics: 'true', db: 'true', reused_run: '' }
 const context = (event, extra = {}) => ({
   github: { event_name: event, base_ref: event === 'pull_request' ? 'main' : '', ref: event === 'pull_request' ? 'refs/pull/1/merge' : 'refs/heads/main',
     repository_id: '1427517699', repository: 'aspectly-labs/Mikka', repository_owner_id: '359279274', event: { pull_request: { draft: false } } },
@@ -93,6 +93,22 @@ test('a Mergify batch draft requires combined-candidate proof and rejects each m
     for (const result of ['failure', 'cancelled', 'skipped']) {
       assert.match(problems({ ...needs, [job]: { result } }, env).join('\n'), new RegExp(`^${job}: ${result}`, 'm'))
     }
+  }
+})
+
+test('a valid reuse receipt only replaces duplicate lanes on main push', () => {
+  const lanes = ['ui-policy-full', 'ui-policy-integrations', 'browser-tests-full']
+  const push = simulate(context('push', { reused_run: '43' }))
+  for (const lane of lanes) assert.equal(push.needs[lane].result, 'skipped')
+  assert.equal(push.needs['cloud-secret-access'].result, 'success')
+  assert.equal(push.needs['source-checks'].result, 'success')
+  assert.equal(push.needs['daemon-checks'].result, 'success')
+  assert.equal(push.needs['browser-tests'].result, 'success')
+  assert.deepEqual(problems(push.needs, push.env), [])
+  for (const evt of ['pull_request', 'merge_group', 'schedule']) {
+    const fallback = simulate(context(evt, { reused_run: '43', mergify_batch: evt === 'pull_request' ? 'true' : '' }))
+    for (const lane of lanes) assert.equal(fallback.needs[lane].result, 'success')
+    assert.deepEqual(problems(fallback.needs, fallback.env), [])
   }
 })
 
