@@ -1,7 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm'
-import { alias, PgDialect } from 'drizzle-orm/pg-core'
+import { alias, PgDialect, type PgColumn } from 'drizzle-orm/pg-core'
+import { foldChains, selectAttempts } from '../threads/attempt-projection'
 import { agentRuns, threads } from '../db/schema'
-import { interactiveHistory } from '../threads/history-sql'
+import { interactiveHistory, ORIGIN } from '../threads/history-sql'
 
 /** A retired task can leave a run with a null issue. Only a thread with
  * its own standalone admission receipt can authorize task-free execution. */
@@ -58,11 +59,9 @@ type Query = { query(text: string, values?: unknown[]): Promise<{ rows: Record<s
 
 // Execution receipts and historical links are read on the caller's connection,
 // including uncommitted bindings in a dispatch or billing transaction.
-function ownedRuns(owner: Owner, run: typeof agentRuns | typeof historyRun = agentRuns) {
-  return and(eq(run.userId,owner.ownerId),eq(run.workspaceId,owner.workspaceId))
+function ownedRuns(owner: Owner, runs: { userId: PgColumn; workspaceId: PgColumn } = agentRuns) {
+  return and(eq(runs.userId, owner.ownerId), eq(runs.workspaceId, owner.workspaceId))
 }
-
-const historyRun = alias(agentRuns,'r')
 
 export async function executionBinding(q: Query, owner: Owner, runId: string) {
   const statement = dialect.sqlToQuery(sql`SELECT thread_id FROM ${agentRuns}
@@ -76,9 +75,11 @@ export async function billableExecution(q: Query, owner: Owner, runId: string) {
   return (await q.query(statement.sql, statement.params)).rows[0]
 }
 
+const interactiveRun = alias(agentRuns, 'r')
+
 export async function threadAnchor(q: Query, owner: Owner, reference: string) {
   const statement = dialect.sqlToQuery(sql`SELECT r.id FROM ${agentRuns} r
-    WHERE ${ownedRuns(owner,historyRun)} AND ${sql.raw(interactiveHistory('r'))} AND (r.id=${reference} OR r.thread_id=${reference})
+    WHERE ${ownedRuns(owner, interactiveRun)} AND ${sql.raw(interactiveHistory('r'))} AND (r.id=${reference} OR r.thread_id=${reference})
     ORDER BY (r.id=${reference}) DESC, r.id LIMIT 1`)
   return (await q.query(statement.sql, statement.params)).rows[0]?.id
 }
@@ -92,9 +93,36 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
       HAVING count(*)=${ids.length} AND count(DISTINCT thread_id)<=1
     )
     SELECT binding.id FROM binding WHERE NOT EXISTS (
-      SELECT 1 FROM ${agentRuns} r WHERE ${ownedRuns(owner,historyRun)} AND ${sql.raw(interactiveHistory('r'))}
+      SELECT 1 FROM ${agentRuns} r WHERE ${ownedRuns(owner, interactiveRun)} AND ${sql.raw(interactiveHistory('r'))}
         AND (r.thread_id=binding.id OR r.thread_id=${reference} OR r.id=${reference})
         AND r.id<>ALL(${sql.param(ids)}::uuid[])
     )`)
   return (await q.query(statement.sql, statement.params)).rows[0]
+}
+
+/** A migrated transcript is the ordered executions bound to its Thread, not a
+ * traversal of their ancestry. Only a real, adjacent unbound execution needs
+ * the existing partial-backfill bridge (#4072). */
+export async function readBoundTranscript(q: Query, owner: Owner, threadId: string) {
+  const statement = dialect.sqlToQuery(sql`WITH members AS MATERIALIZED (
+      SELECT x.id, x."createdAt", x."issueId", x."retryOf", x."continuesRunId", x."questionContinuation"
+      FROM ${threads} t JOIN ${agentRuns} x ON x.thread_id=t.id
+      WHERE t.id=${threadId} AND t.owner_id=${owner.ownerId} AND t.workspace_id=${owner.workspaceId}
+        AND x."userId"=t.owner_id AND x."workspaceId"=t.workspace_id AND x."issueId" IS NOT DISTINCT FROM t.issue_id
+        AND ${sql.raw(interactiveHistory('x'))}
+    ), a AS (
+      SELECT id AS root, false AS "depthExceeded" FROM members ORDER BY "createdAt",id LIMIT 1
+    ), partial AS (
+      SELECT EXISTS (SELECT 1 FROM members m JOIN ${agentRuns} u ON u.thread_id IS NULL
+        AND u."userId"=${owner.ownerId} AND u."workspaceId"=${owner.workspaceId} AND u."issueId" IS NOT DISTINCT FROM m."issueId"
+        AND (u.id IN (m."retryOf",m."continuesRunId",${sql.raw(ORIGIN('m'))})
+          OR m.id IN (u."retryOf",u."continuesRunId",${sql.raw(ORIGIN('u'))}))) AS incomplete
+    )
+    SELECT ${sql.raw(selectAttempts(true))}, r."createdAt" AS "rootCreatedAt", r."codexPlanEnabled", partial.incomplete
+    FROM members m JOIN ${agentRuns} x ON x.id=m.id
+    CROSS JOIN a JOIN ${agentRuns} r ON r.id=a.root CROSS JOIN partial
+    ORDER BY (x.id=a.root) DESC,x."createdAt",x.id`)
+  const { rows } = await q.query(statement.sql, statement.params)
+  const [chain] = foldChains(rows)
+  return chain ? { ...chain, threadId, hasUnboundNeighbor: rows[0]?.incomplete === true, ...(rows[0]?.codexPlanEnabled === true ? { codexPlanEnabled: true as const } : {}) } : null
 }

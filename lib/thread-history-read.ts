@@ -1,3 +1,4 @@
+import { threadHistoryScopeKey } from './thread-history-scope-key'
 import 'server-only'
 import { pool } from '@/lib/db'
 import { chainChunks } from './issue-run-conversation'
@@ -45,7 +46,7 @@ async function historyCount(runIds: string[]): Promise<number> {
 }
 
 export async function readLatestThreadHistory(runIds: string[], after: ThreadHistoryInput['after']) {
-  const chain = runIds.join(',')
+  const chain = threadHistoryScopeKey(runIds)
   if (after?.chain === chain && runIds.includes(after.position.runId)) {
     const [next, count] = await Promise.all([readThreadHistory(runIds, 'after', after.position), historyCount(runIds)])
     // An event inserted before the cursor or a replaced batch invalidates the held window.
