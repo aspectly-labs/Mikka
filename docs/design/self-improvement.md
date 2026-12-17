@@ -43,9 +43,8 @@ schemas live in `lib/self-improvement/schema.ts`.
 | `select_active` | Select the approved active version for an eligible run |
 
 GET accepts `runId` for scores/proposals or `proposalId` for linked Factory
-state. Responses use `Cache-Control: private, no-store`. Coordinator tools and
-durable steps in `workflows/coordinator/factory-tools.ts` and `factory-steps.ts`
-call the same services. `components/workspace/self-improvement.tsx` provides
+state. Responses use `Cache-Control: private, no-store`. Owner-authorized API commands call the improvement services directly;
+the first Bot has no privileged tool registry. `components/workspace/self-improvement.tsx` provides
 run feedback in the thread UI.
 
 ## Immutable source and execution evidence
