@@ -23,7 +23,7 @@ export type InteropToolId = typeof INTEROP_TOOL_IDS[number]
 
 export const INTEROP_TOOLS = {
   list_threads: {
-    description: 'List the owner\'s threads in this Workspace, newest first. Authenticated people also see any threads expressly shared with them.',
+    description: 'List the owner\'s threads in this Workspace, newest first.',
     inputSchema: z.object({ issueId: id.optional(), limit: z.number().int().min(1).max(50).optional() }).strict(),
   },
   read_thread_messages: {
