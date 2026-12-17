@@ -245,7 +245,7 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.equal((await pool.query(`select count(*)::int as n from workspace_environments where "workspaceId"=$1`, [fresh.id])).rows[0].n, 1)
   })
 
-  await t.test('rigid 1:1 Bot Environment binding and Coordinator environmentId = null guard (ADR 2026-12-06-1325)', async () => {
+  await t.test('standard Bots keep one Environment and the Coordinator remains workspace-wide', async () => {
     // Creating a standard Bot with explicit environmentId: null fails closed.
     await rejects(createOwnedBot(me, { name: 'NullEnvBot', color: 'encre', shape: 'cercle', environmentId: null }), 'botEnvironmentUnavailable')
 
@@ -262,6 +262,15 @@ test('bot settings', { skip: !dbUrl }, async t => {
     const coordBot = (await coordinatorBot(owner, ws.id)).botId
     await rejects(updateOwnedBot(me, { botId: coordBot, environmentId: defaultEnv }), 'botEnvironmentUnavailable')
     await updateOwnedBot(me, { botId: coordBot, environmentId: null })
-    assert.equal((await row(coordBot)).environmentId, null)
+    await pool.query('update bots set repository=$2 where id=$1', [coordBot, 'acme/api'])
+    await backfillBotEnvironments(pool, pool)
+    assert.equal((await row(coordBot)).environmentId, null, 'a legacy repository cannot bind a Coordinator')
+
+    const legacy = await seedBot(pool, ws.id, owner, 'First binding')
+    const attempts = await Promise.allSettled([defaultEnv, apiEnv].map(environmentId => updateOwnedBot(me, { botId: legacy, environmentId })))
+    assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1)
+    const rejected = attempts.find(result => result.status === 'rejected')
+    assert.ok(rejected?.reason instanceof ActionFailureError && rejected.reason.code === 'botEnvironmentUnavailable')
+    assert.equal((await row(legacy)).environmentId, attempts[0].status === 'fulfilled' ? defaultEnv : apiEnv)
   })
 })

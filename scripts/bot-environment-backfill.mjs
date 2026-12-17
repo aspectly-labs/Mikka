@@ -45,7 +45,8 @@ export async function backfillBotEnvironments(application, workspace, { batch = 
   if (!ready.ready) return { bound: 0, created: 0, skipped: 0 }
   let after = '00000000-0000-0000-0000-000000000000', bound = 0, created = 0, skipped = 0
   for (;;) {
-    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository FROM bots WHERE "environmentId" IS NULL AND repository IS NOT NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
+    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository FROM bots WHERE "environmentId" IS NULL AND repository IS NOT NULL AND id>$1
+      AND NOT EXISTS (SELECT 1 FROM coordinator_bots c WHERE c."botId"=bots.id) ORDER BY id LIMIT $2`, [after, batch])
     if (!rows.length) break
     after = rows.at(-1).id
     for (const bot of rows) {
