@@ -85,6 +85,45 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       }
     })
 
+    await t.test('110 persisted turns resume via the wire cursor without the legacy depth limit', async () => {
+      const threadId = randomUUID(), ids = [run]
+      await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id)
+        SELECT $1,"workspaceId","userId","issueId" FROM agent_runs WHERE id=$2`, [threadId, run])
+      try {
+        await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
+        for (let turn = 1; turn < 110; turn++) {
+          const id = randomUUID()
+          await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,thread_id,"workspaceId","continuesRunId")
+            SELECT $1,owner_id,issue_id,$2,'succeeded','Next turn',id,workspace_id,$4 FROM threads WHERE id=$3`,
+            [id, agent, threadId, ids.at(-1)])
+          ids.push(id)
+        }
+        const initial = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
+        assert.equal(initial.thread.attempts.length, 110)
+        const page = initial.historyPage!
+        assert.ok(page.latest)
+        assert.match(page.chain, /^v1:/)
+        await pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk)
+          VALUES(gen_random_uuid(),$1,1,'{"type":"text-delta","delta":"long thread resume"}')`, [ids.at(-1)])
+        const resumed = await as(() => getIssueThread(null, threadId, { kind: 'history',
+          after: { chain: page.chain, count: page.count, position: page.latest! } }))
+        assert.equal(resumed.historyPage?.append, true)
+        assert.deepEqual(resumed.chunks.map(c => c.chunk.delta), ['long thread resume'])
+
+        // One unbound tail now exceeds the legacy bridge's depth. Its failure
+        // must not discard the 109 known members or reuse their stale cursor.
+        await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [ids.at(-1)])
+        const partial = await as(() => getIssueThread(null, threadId, { kind: 'history',
+          after: { chain: page.chain, count: page.count, position: page.latest! } }))
+        assert.equal(partial.thread.attempts.length, 109)
+        assert.equal(partial.historyPage?.append, false)
+        assert.ok(!partial.chunks.some(c => c.chunk.delta === 'long thread resume'))
+      } finally {
+        await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [ids.slice(1)])
+        await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
+      }
+    })
+
     await chunk(4)
     const later = await measured(() => as(() => getIssueThread(issue, run, first.value.chunkCursor)))
     assert.equal(later.value.chunksAppend, true)

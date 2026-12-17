@@ -42,8 +42,12 @@ export const selectAttempts = (ownerDetail = false) => `a."depthExceeded", a.roo
   jsonb_build_object('harness', x."agentDefinition"->'harness', 'followUpControl', x."agentDefinition"->'followUpControl',
     'codexGoal', x."agentDefinition"->>'codexGoal' IS NOT NULL) AS "goalDefinition"` : ''}`
 
+export class LegacyChainDepthError extends Error {
+  constructor() { super('runChainDepthExceeded') }
+}
+
 export function foldChains(rows: Record<string, unknown>[]): RunChain[] {
-  if (rows.some(row => row.depthExceeded)) throw new Error('runChainDepthExceeded')
+  if (rows.some(row => row.depthExceeded)) throw new LegacyChainDepthError()
   const byRoot = new Map<string, { rootCreatedAt: Date; runs: Omit<RunAttempt, 'attempt'>[]; bindings: Set<string> }>()
   for (const row of rows) {
     const root = String(row.rootRunId)
