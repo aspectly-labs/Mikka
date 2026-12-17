@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
-import { agentRuns, bots, coordinatorBots, issues, threads } from '@/lib/db/schema'
+import { agentRuns, bots, issues, threads } from '@/lib/db/schema'
 import {
   assertThreadCreation,
   assertThreadReparenting,
@@ -19,10 +19,8 @@ async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBin
       id: bots.id,
       workspaceId: bots.workspaceId,
       environmentId: bots.environmentId,
-      coordinatorBotId: coordinatorBots.botId,
     })
     .from(bots)
-    .leftJoin(coordinatorBots, eq(coordinatorBots.botId, bots.id))
     .where(eq(bots.id, botId))
     .limit(1)
 
@@ -31,7 +29,6 @@ async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBin
     id: row.id,
     workspaceId: row.workspaceId,
     environmentId: row.environmentId ?? null,
-    isCoordinator: row.coordinatorBotId !== null,
   }
 }
 
@@ -96,7 +93,7 @@ export async function ensureBotHomeThread(
   if (!targetBot) {
     throw Object.assign(new Error('thread_bot_not_found'), { code: 'thread_bot_not_found' })
   }
-  const environmentId = targetBot.isCoordinator ? null : targetBot.environmentId
+  const environmentId = targetBot.environmentId
   assertThreadCreation({
     workspaceId: input.workspaceId,
     kind: 'bot_home',
