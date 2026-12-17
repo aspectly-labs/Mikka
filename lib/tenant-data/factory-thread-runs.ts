@@ -4,6 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import { agentRuns, coordinatorEvents, runMessages } from '../db/schema'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
+import { MAILBOX_NOTIFICATION_LIMIT } from '../mailbox-notification-budget'
 import type { RunReport } from '@mikka/protocol/run'
 import type { FactoryCandidate } from '../factory/approval-dependencies'
 import type { ThreadFactoryTask, ThreadFactoryWorkView } from '../factory/thread-work'
@@ -236,6 +237,6 @@ export function saveThreadPullEvent(tx:Query,target:ThreadPullEventTarget,id:str
     FROM current ON CONFLICT DO NOTHING RETURNING id
   )
   INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-  SELECT recorded.id,current."runId",current."userId",${text},'peer',-1,now()
+  SELECT recorded.id,current."runId",current."userId",${text},'peer',${MAILBOX_NOTIFICATION_LIMIT},now()
   FROM recorded CROSS JOIN current RETURNING id`)
 }

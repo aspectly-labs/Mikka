@@ -317,10 +317,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     await pool.query(`UPDATE run_publications SET "pullRequest"="pullRequest" || jsonb_build_object('headSha',$2::text) WHERE "runId"=$1`,[runId,'b'.repeat(40)])
     assert.equal(await deliverPublishedThreadPullEvent('pull_request_review',{...signedReview,review:{id:105}},authorize),0)
     await pool.query(`UPDATE run_publications SET "pullRequest"="pullRequest" || jsonb_build_object('headSha',$2::text) WHERE "runId"=$1`,[runId,head])
-    const {rows:visible}=await pool.query(`SELECT m.origin,m."deliveredAt",e.payload FROM run_messages m JOIN coordinator_events e ON e.id=m.id AND e."userId"=m."userId"
+    const {rows:visible}=await pool.query(`SELECT m.origin,m."deliveredAt",m."mailboxWakeDepth",e.payload FROM run_messages m JOIN coordinator_events e ON e.id=m.id AND e."userId"=m."userId"
       WHERE m."runId"=$1 AND e.kind='thread_system_event' ORDER BY e.payload#>>'{threadSystemEvent,event}'`,[runId])
     assert.deepEqual(visible.map(item=>item.payload.threadSystemEvent.event),['ci_failed','review'])
-    assert.ok(visible.every(item=>item.origin==='peer'&&item.deliveredAt&&item.payload.threadSystemEvent.pullUrl===url))
+    const { MAILBOX_NOTIFICATION_LIMIT }=await import('../lib/mailbox-notification-budget')
+    assert.ok(visible.every(item=>item.origin==='peer'&&item.deliveredAt&&item.mailboxWakeDepth===MAILBOX_NOTIFICATION_LIMIT&&item.payload.threadSystemEvent.pullUrl===url))
     assert.ok(!JSON.stringify(visible).includes('Fixture activity not copied'))
     assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])).rowCount,2)
     assert.deepEqual(await outcome(runId),handoff)
