@@ -96,22 +96,6 @@ test('a Mergify batch draft requires combined-candidate proof and rejects each m
   }
 })
 
-test('a valid reuse receipt only replaces duplicate lanes on main push', () => {
-  const lanes = ['ui-policy-full', 'ui-policy-integrations', 'browser-tests-full']
-  const push = simulate(context('push', { reused_run: '43' }))
-  for (const lane of lanes) assert.equal(push.needs[lane].result, 'skipped')
-  assert.equal(push.needs['cloud-secret-access'].result, 'success')
-  assert.equal(push.needs['source-checks'].result, 'success')
-  assert.equal(push.needs['daemon-checks'].result, 'success')
-  assert.equal(push.needs['browser-tests'].result, 'success')
-  assert.deepEqual(problems(push.needs, push.env), [])
-  for (const evt of ['pull_request', 'merge_group', 'schedule']) {
-    const fallback = simulate(context(evt, { reused_run: '43', mergify_batch: evt === 'pull_request' ? 'true' : '' }))
-    for (const lane of lanes) assert.equal(fallback.needs[lane].result, 'success')
-    assert.deepEqual(problems(fallback.needs, fallback.env), [])
-  }
-})
-
 test('a job the selector left out passes only as a skip', () => {
   const ctx = context('pull_request', { desktop: 'false', daemon: 'false' })
   const { needs, env } = simulate(ctx)
@@ -155,4 +139,20 @@ test('the command line exits non-zero on a problem and writes the summary', () =
   const unreadable = spawnSync(process.execPath, [script], { env: { PATH: process.env.PATH, CI_OK_NEEDS: 'not json' }, encoding: 'utf8' })
   assert.equal(unreadable.status, 1)
   assert.match(report({ changes: { result: 'success' } }, { CI_OK_EXPECT_CHANGES: 'true' }).summary, /\| changes \| yes \| success \|/)
+})
+
+test('a valid reuse receipt only replaces duplicate lanes on main push', () => {
+  const lanes = ['ui-policy-full', 'ui-policy-integrations', 'browser-tests-full']
+  const push = simulate(context('push', { reused_run: '43' }))
+  for (const lane of lanes) assert.equal(push.needs[lane].result, 'skipped')
+  assert.equal(push.needs['cloud-secret-access'].result, 'success')
+  assert.equal(push.needs['source-checks'].result, 'success')
+  assert.equal(push.needs['daemon-checks'].result, 'success')
+  assert.equal(push.needs['browser-tests'].result, 'success')
+  assert.deepEqual(problems(push.needs, push.env), [])
+  for (const evt of ['pull_request', 'merge_group', 'schedule']) {
+    const fallback = simulate(context(evt, { reused_run: '43', mergify_batch: evt === 'pull_request' ? 'true' : '' }))
+    for (const lane of lanes) assert.equal(fallback.needs[lane].result, 'success')
+    assert.deepEqual(problems(fallback.needs, fallback.env), [])
+  }
 })
