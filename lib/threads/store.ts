@@ -13,8 +13,10 @@ export type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'i
 
 export type ThreadRecord = typeof threads.$inferSelect
 
-async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBindingTarget | null> {
-  const [row] = await db
+async function readBotBindingTarget(
+  db: ThreadDb, botId: string, home?: { ownerId: string; workspaceId: string },
+): Promise<BotBindingTarget | null> {
+  const query = db
     .select({
       id: bots.id,
       workspaceId: bots.workspaceId,
@@ -23,8 +25,10 @@ async function readBotBindingTarget(db: ThreadDb, botId: string): Promise<BotBin
     })
     .from(bots)
     .leftJoin(coordinatorBots, eq(coordinatorBots.botId, bots.id))
-    .where(eq(bots.id, botId))
+    .where(and(eq(bots.id, botId), home ? and(eq(bots.ownerId, home.ownerId),
+      eq(bots.workspaceId, home.workspaceId), isNull(bots.archivedAt)) : undefined))
     .limit(1)
+  const [row] = await (home ? query.for('share', { of: bots }) : query)
 
   if (!row) return null
   return {
@@ -112,10 +116,12 @@ async function insertThread(db: ThreadDb, input: Parameters<typeof createThread>
 }
 
 export async function ensureBotHomeThread(
-  db: ThreadDb,
-  input: { workspaceId: string; ownerId?: string | null; botId: string; title?: string | null },
+  tx: ThreadDb,
+  input: { workspaceId: string; ownerId: string; botId: string; title?: string | null },
 ): Promise<ThreadRecord> {
-  const targetBot = await readBotBindingTarget(db, input.botId)
+  // The caller owns this APP transaction. Its Bot row lock serializes
+  // Home admission with ownership transfer without moving prior history.
+  const targetBot = await readBotBindingTarget(tx, input.botId, input)
   if (!targetBot) {
     throw Object.assign(new Error('thread_bot_not_found'), { code: 'thread_bot_not_found' })
   }
@@ -126,19 +132,19 @@ export async function ensureBotHomeThread(
     environmentId,
     bot: targetBot,
   })
-  const [row] = await db
+  const [row] = await tx
     .insert(threads)
     .values({
       id: randomUUID(),
       workspaceId: input.workspaceId,
-      ownerId: input.ownerId ?? null,
+      ownerId: input.ownerId,
       kind: 'bot_home',
       botId: input.botId,
       environmentId,
       title: input.title ?? null,
     })
     .onConflictDoUpdate({
-      target: threads.botId,
+      target: [threads.botId, threads.ownerId],
       targetWhere: sql`${threads.kind} = 'bot_home'`,
       set: { updatedAt: sql`${threads.updatedAt}` },
     })

@@ -15,6 +15,7 @@ export const startThreadInput = z.strictObject({
   machine: taskDestinationSchema.optional(),
   model: taskRunSettingsSchema.shape.model,
   repositoryKey: projectRepositoryKey.optional(),
+  outcome: z.enum(['answer', 'pull_request']).optional(),
 })
 
 export type StartThreadInput = z.infer<typeof startThreadInput>
@@ -23,9 +24,15 @@ export class StandaloneMachineBusy extends ActionFailureError {
   constructor() { super('threadCannotContinue') }
 }
 
+/** Only ordinary first-use cloud setup may be moved outside the resource lease. */
+export class StandaloneCloudEnvironmentRequired extends ActionFailureError {
+  constructor(cause: ActionFailureError) { super('projectResourceConflict', undefined, undefined, { cause }) }
+}
+
 export type StandaloneAdmission = {
   userId: string
   workspaceId: string
+  botId?: string | null
   threadId: string
   message: string
   environmentId: string | null
@@ -33,4 +40,8 @@ export type StandaloneAdmission = {
   model?: StartThreadInput['model']
   repositoryKey?: string
   sourceRun?: typeof agentRuns.$inferSelect
+  /** Host-only; a Factory answer can read a selected repository without taking write authority. */
+  readOnly?: true
+  /** Host-only; the existing Factory dispatcher pins the verified candidate. */
+  review?: true
 }

@@ -14,6 +14,7 @@ import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
 import { personalSubmissionInput, recordPersonalSubmission,personalSubmissionEventId,SubmissionConflictError } from '../coordinator/record-submission'
 import { validateEveChatAttachments } from './product-rpc'
 import { goalObjectiveSchema } from '@mikka/protocol/run'
+import { startThreadInput } from '../threads/standalone-input'
 import { eveGoalBlocksPlan, recordEveGoalStart, recoverEveGoalStart } from './goal-store'
 import { eveGoalAuth, type EveGoalAuthority } from './goal-auth'
 import { deliverAuthorizedSessionControl } from '@mikka/protocol/node-session-control-delivery'
@@ -29,6 +30,7 @@ export const eveProductContext = z.object({
   expectedOwnerId:z.string().min(1).max(256).optional(),expectedWorkspaceId:z.uuid().transform(value=>value.toLowerCase()).optional(),retryOf:z.number().int().positive().optional(),botId:z.uuid().nullish(),
   retryLatest: z.literal(true).optional(),
   mentions:structuredMentionsSchema.optional(),
+  outcome:startThreadInput.shape.outcome,
 }).strict()
 
 const planDeliveryReceipt = z.object({ sessionId: z.string().min(1), deliveryId: z.string().min(1) })
@@ -64,6 +66,10 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
   if (plan && !plan.args) throw new ActionFailureError('messageRequired')
   if (planMode && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
   const objective = goal ? goalObjectiveSchema.safeParse(goal.args) : null
+  // The existing repository-backed Work Thread owns explicit PR delivery.
+  // A native Goal does not infer that authority from text or a Bot's repository.
+  if (product.outcome && (!goal || product.outcome === 'pull_request'))
+    throw new ActionFailureError('threadDeliveryUnavailable')
   if (goal && !goal.args) throw new ActionFailureError('messageRequired')
   if (goal && (!objective?.success || !input.submissionId || !sessionId || turnPolicy === 'steer' || isTask || retry ||
     input.images?.length || product.quote || product.notes?.length || product.mentions?.length ||
@@ -140,7 +146,7 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
       if (await eveGoalBlocksPlan(tx, scope, sessionId)) throw new ActionFailureError('threadDeliveryUnavailable')
     }
     const goalStart = objective?.success && sessionId && input.submissionId ? await recordEveGoalStart(tx, scope, {
-      sessionId, operationId: input.submissionId, sourceEventId: eventId, objective: objective.data,
+      sessionId, operationId: input.submissionId, sourceEventId: eventId, objective: objective.data, outcome:product.outcome === 'answer' ? 'answer' : undefined,
     }) : null
     if (!product.taskCommand) return { eventId, createdTaskId: undefined, goalStart }
     const { createIssueFromRequest } = await import('../coordinator/issue-create')
@@ -150,10 +156,13 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     })
     return { eventId, createdTaskId: created.issueId, goalStart }
   }
-  const { eventId, createdTaskId, goalStart, planReceipt } = await db.transaction(async tx => {
+  const persist = () => db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
     return withDatabaseTransaction(tx, () => accept(tx))
   })
+  const { eventId, createdTaskId, goalStart, planReceipt } = objective?.success
+    ? await (await import('../task-workspace')).withTaskWorkspace(scope.ownerId,scope.workspaceId,persist)
+    : await persist()
   if (planReceipt) return { eventId, context: [], planMode, planReceipt, goalStart: undefined }
   ingress.set(request,{scope,eventId,goalStart,planMode})
   const contextual = text === input.text ? [] : [withQuote(withBrowserNotes('',product.notes) ?? '',product.quote)]

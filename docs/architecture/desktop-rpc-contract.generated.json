@@ -9,7 +9,7 @@
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
   "frozenActionCount": 68,
-  "schemaDigest": "0aa0e871ae1a24130d5caa5475ef306151267c4aa896beda9e1af32f2bd5a19a",
+  "schemaDigest": "ca7cd4ad7752bfbe3ed52f7d8d6c5b4c03280d73d2f766a7cb5eb75a13947bcf",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -6359,7 +6359,7 @@
       }
     },
     "agents.listThreadPulls": {
-      "schemaDigest": "ce19507526ef6175a898aeb1aef7cdb6be8023a3d4d54a20df6af6b91191e725",
+      "schemaDigest": "63690d88dcb710c1e02f4ad8e90a26761ff4443133a54ac130f0867523804a78",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -6377,9 +6377,16 @@
                   ]
                 },
                 "issueId": {
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "mergeIntentState": {
                   "anyOf": [

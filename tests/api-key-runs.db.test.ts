@@ -820,6 +820,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { writeTransaction } = await import('../lib/operations/write-transaction')
     const { withProjectResourceLease, saveEnvironment } = await import('../lib/project-resources/store')
     const { createThread } = await import('../lib/threads/store')
+    const { startStandaloneThread } = await import('../lib/threads/standalone')
     const { queueStandaloneCloud } = await import('../lib/threads/queue-cloud')
     const { claimCloudRun } = await import('../lib/computer/claim')
     const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
@@ -898,19 +899,33 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       return saved
     }
 
-    await assert.rejects(enqueue({ model: 'missing-model' }), { code: 'threadModelUnavailable' })
-    assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [userId])).rowCount, 0)
+    const input = { expectedOwnerId: userId, expectedWorkspaceId: workspaceId, machine: { kind:'cloud' as const },
+      requestId: randomUUID(), message: 'Inspect', model: { id: 'key-model-a' } }
+    assert.equal((await pool.query('SELECT 1 FROM bots WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
+    assert.equal((await workspacePool.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
     await pool.query(`INSERT INTO model_order_settings ("ownerId","workspaceId",customized,"preferredHarness")
       VALUES ($1,$2,true,'codex') ON CONFLICT ("ownerId","workspaceId") DO UPDATE SET customized=true,"preferredHarness"='codex'`,
       [userId, workspaceId])
-    const first = await enqueue({ model: 'key-model-a' })
+    const [created,replayed] = await Promise.all([1,2].map(() => startStandaloneThread({id:userId},workspaceId,input)))
+    assert.equal(created.threadId,replayed.threadId)
+    assert.deepEqual([created.duplicate,replayed.duplicate].sort(),[false,true])
+    const {rows:[{id:firstId}]}=await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[created.threadId])
+    const first=await read(firstId)
     assert.equal(first.agentDefinition?.harness, 'claude_code')
+    assert.equal(first.botId,null)
+    assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE thread_id=$1 AND "issueId" IS NULL AND "botId" IS NULL',[created.threadId])).rowCount,1)
+    assert.equal((await pool.query('SELECT 1 FROM bots WHERE "workspaceId"=$1 AND "archivedAt" IS NULL',[workspaceId])).rowCount,1)
+    await assert.rejects(startStandaloneThread({id:userId},workspaceId,{...input,requestId:randomUUID(),model:{id:'missing-model'}}), { code: 'threadModelUnavailable' })
+    assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [userId])).rowCount,1)
     await pool.query('DELETE FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2', [userId, workspaceId])
     assert.equal(first.origin, 'web')
     assert.equal(first.kind, 'implement')
     assert.equal(first.agentDefinition?.projectExecution?.repositoryKey, null)
     const worker = await machines.start(actor, first.id)
-    assert.notEqual(first.deviceId, worker.deviceId)
+    assert.equal(first.deviceId, worker.deviceId, 'the public start waits for its dedicated thread worker')
+    const desktop=await pool.query('SELECT a."deviceId" FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."ownerId" WHERE r."workspaceId"=$1 AND r."ownerId"=$2',[workspaceId,userId])
+    assert.ok(desktop.rows.length>0)
+    assert.ok(desktop.rows.every(row=>row.deviceId!==worker.deviceId),'the shared Bot desktop must never claim a private Thread')
     const repo = (await pool.query('SELECT "repoPath" FROM device_repos WHERE "deviceId"=$1', [worker.deviceId])).rows[0]
     assert.equal(repo.repoPath, `thread:${first.threadId}`)
     for (const foreign of [{ ...actor, workspaceId: randomUUID() }, { ...actor, userId: randomUUID() }]) {

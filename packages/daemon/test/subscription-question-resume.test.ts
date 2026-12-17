@@ -73,7 +73,7 @@ for (const harness of ['codex', 'claude_code'] as const) {
     const f = await fixture(harness, 'high', randomUUID())
     const next = runAssignmentSchema.parse({ ...f.next, requireSessionResume: undefined,
       subscriptionContext: { ...f.context, expiresAt: new Date(Date.now() + 7_200_000).toISOString() } })
-    const options = { ...f.resumedOptions, requireSessionResume: undefined, standaloneThread: true }
+    const options = { ...f.resumedOptions, requireSessionResume: undefined, standaloneThread: f.next.threadId }
     await expect(f.runner.start({ ...next, threadId: randomUUID() }, options)).rejects.toThrow()
     const session = await f.runner.start(next, options)
     try {
@@ -87,7 +87,7 @@ for (const harness of ['codex', 'claude_code'] as const) {
     const f = await fixture(harness, 'high', randomUUID())
     rmSync(f.history(f.assignment.runId))
     await expect(f.runner.start({ ...f.next, requireSessionResume: undefined },
-      { ...f.resumedOptions, requireSessionResume: undefined, standaloneThread: true })).rejects.toThrow()
+      { ...f.resumedOptions, requireSessionResume: undefined, standaloneThread: f.next.threadId })).rejects.toThrow()
     expect(existsSync(join(f.stateDir, 'native-ledgers', f.next.runId + '.json'))).toBe(false)
   }, 45000)
 

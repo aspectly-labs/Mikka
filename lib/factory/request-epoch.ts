@@ -115,7 +115,7 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
  * continuations. Peer/model messages never call this entry point. */
 export async function continueActiveFactoryRequest(pool: Pool, userId: string, runId: string, text: string, sourceEventId?: string, submission?: { recordOwnerMessage: true; interrupt?: boolean }) {
   const { rows: [identity] } = await pool.query(`SELECT t.id,t."botId",t."issueId" FROM factory_attempts a
-    JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2`, [runId, userId])
+    JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 AND t."issueId" IS NOT NULL`, [runId, userId])
   if (!identity) return false
   const { factoryRuntimeForBot } = await import('./runtime')
   const store = factoryRuntimeForBot(identity.botId).store

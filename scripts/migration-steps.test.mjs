@@ -111,6 +111,16 @@ test('all tracked SQL preflights without altering historical migration bytes', a
   }
 })
 
+test('only one explicitly retry-safe standalone concurrent index drop is accepted', () => {
+  const drop = plan(`${NOTX}drop index concurrently if exists public.home_unique;`)
+  assert.equal(drop.noTransaction,true)
+  assert.equal(drop.concurrentIndex,null,'a retirement never enters CREATE index recovery')
+  rejects('drop index concurrently if exists home_unique;', /no-transaction/)
+  rejects(`${NOTX}drop index concurrently home_unique;`, /IF EXISTS/)
+  rejects(`${NOTX}drop index concurrently if exists home_unique, extra;`, /one index/)
+  rejects(`${NOTX}drop index concurrently if exists home_unique cascade;`, /one index/)
+})
+
 test('concurrent index plans carry their table and schema', () => {
   const on = (sql) => plan(`${NOTX}${sql}`).concurrentIndexTable
   assert.deepEqual(on('create index concurrently i on pending_actions (a)'), { schema: null, table: 'pending_actions' })

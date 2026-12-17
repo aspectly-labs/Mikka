@@ -10,6 +10,7 @@ import type { BotGoalRead } from '@mikka/protocol/run'
 import type { EveGoalAuthority } from './goal-auth'
 import type { EveScope } from './scope'
 
+type AppTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Executor = Pick<typeof db, 'execute'>
 type GoalRow = {
   id: string
@@ -31,7 +32,7 @@ type Operation = {
 type GoalResult = 'complete' | 'blocked'
 type TurnBinding = { sessionId: string; turnId: string }
 
-async function withGoalLock<T>(scope: EveScope, action: (tx: Executor) => Promise<T>) {
+async function withGoalLock<T>(scope: EveScope, action: (tx: AppTransaction) => Promise<T>) {
   const { botChatLockSql } = await import('./submission')
   return db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
@@ -112,15 +113,17 @@ export async function recoverEveGoalStart(scope: EveScope, sourceEventId: string
 }
 
 /** Called within the existing personal submission transaction and Bot lock. */
-export async function recordEveGoalStart(tx: Executor, scope: EveScope, input: {
-  sessionId: string; operationId: string; sourceEventId: string; objective: string
+export async function recordEveGoalStart(tx: AppTransaction, scope: EveScope, input: {
+  sessionId: string; operationId: string; sourceEventId: string; objective: string; outcome?: 'answer'
 }): Promise<Start> {
-  const { sessionId, operationId, sourceEventId, objective } = input
-  const requestDigest = snapshotDigest({ kind: 'start', sourceEventId, objective })
+  const { sessionId, operationId, sourceEventId, objective, outcome } = input
+  const { acceptEveFactoryGoal } = await import('../factory/eve-goal')
+  const requestDigest = snapshotDigest({ kind: 'start', sourceEventId, objective, ...(outcome ? {outcome} : {}) })
   const receipt = await readOperation(tx, scope, sessionId, operationId)
   if (receipt) {
     if (receipt.kind !== 'start' || receipt.source_event_id !== sourceEventId || receipt.request_digest !== requestDigest)
       throw new ActionFailureError('submissionConflict')
+    await acceptEveFactoryGoal(tx,scope,sourceEventId,outcome)
     return { kind: 'start', goalId: receipt.goal_id, generation: receipt.generation, operationId, sourceEventId }
   }
   const goalId = randomUUID()
@@ -136,6 +139,7 @@ export async function recordEveGoalStart(tx: Executor, scope: EveScope, input: {
   await tx.execute(sql`
     INSERT INTO eve_bot_goal_operations (session_id,operation_id,goal_id,generation,kind,source_event_id,request_digest)
     VALUES (${sessionId},${operationId}::uuid,${goalId}::uuid,${goal.generation},'start',${sourceEventId}::uuid,${requestDigest})`)
+  await acceptEveFactoryGoal(tx,scope,sourceEventId,outcome)
   await botChatChanged(tx, scope.ownerId, scope.botId)
   return { kind: 'start', goalId, generation: goal.generation, operationId, sourceEventId }
 }
@@ -177,6 +181,7 @@ export async function recordEveGoalControl(scope: EveScope, input: {
     await tx.execute(sql`
       INSERT INTO eve_bot_goal_operations (session_id,operation_id,goal_id,generation,kind,target_turn_id,request_digest)
       VALUES (${sessionId},${operationId}::uuid,${goalId}::uuid,${generation},${kind},${cancelTurnId},${requestDigest})`)
+    if (status !== 'pausing') await (await import('../factory/eve-goal')).advanceEveFactoryGoal(tx,scope,{sessionId,goalId,generation},status)
     await botChatChanged(tx, scope.ownerId, scope.botId)
     return { goal: status === 'cleared' ? null : updated, cancelTurnId, resume: kind === 'resume'
       ? { kind: 'resume' as const, goalId, generation, operationId } : null }
@@ -187,14 +192,17 @@ export async function recordEveGoalControl(scope: EveScope, input: {
 export async function stopEveGoalsForBot(tx: Executor, scope: Pick<EveScope, 'ownerId' | 'botId'>, target?: {
   sessionId: string; goal?: Pick<EveGoalAuthority, 'goalId' | 'generation'>; turnId?: string
 }) {
-  const { rows } = await tx.execute<{ active_turn_id: string | null }>(sql`
+  const { rows } = await tx.execute<{ active_turn_id: string | null; session_id:string; goal_id:string; generation:number }>(sql`
     UPDATE eve_bot_goals g SET status=CASE WHEN g.active_turn_id IS NULL THEN 'paused' ELSE 'pausing' END,updated_at=now()
     FROM eve_sessions s WHERE s.session_id=g.session_id AND s.owner_id=${scope.ownerId} AND s.bot_id=${scope.botId}::uuid
       AND s.surface='web' AND g.status IN ('starting','active','pausing')
       ${target ? sql`AND g.session_id=${target.sessionId}` : sql``}
       ${target?.goal ? sql`AND g.id=${target.goal.goalId}::uuid AND g.generation=${target.goal.generation}` : sql``}
       ${target?.turnId ? sql`AND g.active_turn_id=${target.turnId}` : sql``}
-    RETURNING g.active_turn_id`)
+    RETURNING g.active_turn_id,g.session_id,g.id AS goal_id,g.generation`)
+  for (const row of rows) if (!row.active_turn_id) await (await import('../factory/eve-goal')).advanceEveFactoryGoal(tx,scope,{
+    sessionId:row.session_id,goalId:row.goal_id,generation:row.generation,
+  },'paused')
   if (rows.length) await botChatChanged(tx, scope.ownerId, scope.botId)
   return rows[0]?.active_turn_id ?? null
 }
@@ -214,7 +222,10 @@ export async function blockUnstartedEveGoal(scope: EveScope, sessionId: string, 
       UPDATE eve_bot_goals SET status='blocked',updated_at=now()
       WHERE session_id=${sessionId} AND id=${binding.goalId}::uuid AND generation=${binding.generation}
         AND status='starting' RETURNING id`)
-    if (blocked) await botChatChanged(tx, scope.ownerId, scope.botId)
+    if (blocked) {
+      await (await import('../factory/eve-goal')).advanceEveFactoryGoal(tx,scope,{sessionId,goalId:binding.goalId,generation:binding.generation},'blocked')
+      await botChatChanged(tx, scope.ownerId, scope.botId)
+    }
   })
 }
 
@@ -256,6 +267,10 @@ export async function admitEveGoalTurn(scope: EveScope, input: {
     const { rows: [active] } = await tx.execute<GoalRow>(sql`
       UPDATE eve_bot_goals SET status='active',active_turn_id=${turnId},updated_at=now()
       WHERE session_id=${sessionId} AND id=${goal.id}::uuid AND generation=${goal.generation} RETURNING *`)
+    if (active && !await (await import('../factory/eve-goal')).advanceEveFactoryGoal(tx,scope,
+      {sessionId,goalId:goal.id,generation:goal.generation,turnId},'active')) {
+      throw new ActionFailureError('threadDeliveryUnavailable')
+    }
     await botChatChanged(tx, scope.ownerId, scope.botId)
     return active ?? null
   })
@@ -309,6 +324,13 @@ export async function settleEveGoalTurn(scope: EveScope, input: {
     await tx.execute(sql`
       UPDATE eve_bot_goals SET status=${status},active_turn_id=NULL,last_settled_turn_id=${turnId},updated_at=now()
       WHERE session_id=${sessionId} AND id=${goal.id}::uuid AND generation=${goal.generation}`)
+    if (status !== 'active') {
+      const delivery = await (await import('../factory/eve-goal')).advanceEveFactoryGoal(tx,scope,
+        {sessionId,goalId:goal.id,generation:goal.generation,turnId},status)
+      if (status === 'complete' && delivery !== 'passed') await tx.execute(sql`
+        UPDATE eve_bot_goals SET status=${delivery === 'waiting' ? 'paused' : 'blocked'},updated_at=now()
+        WHERE session_id=${sessionId} AND id=${goal.id}::uuid AND generation=${goal.generation}`)
+    }
     await botChatChanged(tx, scope.ownerId, scope.botId)
     return status === 'active' ? continuation : null
   })
@@ -325,6 +347,9 @@ export async function pauseUnclaimedEveGoal(scope: EveScope, sessionId: string, 
         AND g.id=${binding.id}::uuid AND g.generation=${binding.generation}
         AND g.status='active' AND g.active_turn_id IS NULL
       RETURNING g.id`)
-    if (paused) await botChatChanged(tx, scope.ownerId, scope.botId)
+    if (paused) {
+      await (await import('../factory/eve-goal')).advanceEveFactoryGoal(tx,scope,{sessionId,goalId:binding.id,generation:binding.generation},'paused')
+      await botChatChanged(tx, scope.ownerId, scope.botId)
+    }
   })
 }

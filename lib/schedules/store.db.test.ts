@@ -39,7 +39,9 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
   await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Schedule owner',$2,true,now(),now()),($3,'Other owner',$4,true,now(),now()),($5,'Workspace member',$6,true,now(),now())`,[owner,`${owner}@example.invalid`,other,`${other}@example.invalid`,member,`${member}@example.invalid`])
   await members.query(`INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$2,'Schedule test')`,[workspace,owner])
   await members.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role) VALUES($1,$2,'owner',$3,'admin'),($1,$4,'member',$5,'member')`,[workspace,owner,`${owner}@example.invalid`,member,`${member}@example.invalid`])
-  await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,$4),($5,$6,$3,$7)',[botId,owner,workspace,`Schedule ${botId}`,memberBot,member,`Schedule ${memberBot}`])
+  const environmentId = await (await import('../bot-environment')).defaultBotEnvironment(owner,workspace)
+  await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name,"environmentId") VALUES($1,$2,$3,$4,$8),($5,$6,$3,$7,$8)',
+    [botId,owner,workspace,`Schedule ${botId}`,memberBot,member,`Schedule ${memberBot}`,environmentId])
   await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'user_message',$4,'{"text":"Please schedule the controlled task"}','attention'),($5,$6,$7,'user_message',$8,'{"text":"Member schedule request"}','attention')`,[sourceEventId,owner,botId,sourceEventId,memberEvent,member,memberBot,memberEvent])
   await t.test('schedule_list pages the complete visible collection without mixing creators, bots or workspaces', async t => {
     // No scheduler is armed: all data in this isolated database is paused.
