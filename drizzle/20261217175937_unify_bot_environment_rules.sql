@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #4204 No existing rows are rewritten; deleting the first Bot in the future will clear its onboarding pointer without reassigning its history.
 -- target: MIKKA_DATABASE_URL
 -- #4066: the seed marker is for default chat routing only.
 DROP TRIGGER IF EXISTS coordinator_bots_enforce_environment_null ON coordinator_bots;
