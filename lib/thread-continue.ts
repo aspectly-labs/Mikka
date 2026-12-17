@@ -265,7 +265,6 @@ async function continueThread(userId: string, text: string, source: Source,
     await addRunMessage(userId, { runId: latest.runId, text }, source, messageId)
     return { runId: latest.runId, continued: false }
   }
-  if (source === 'peer') throw new ActionFailureError('runNotActive')
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
   if ((systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
@@ -273,6 +272,7 @@ async function continueThread(userId: string, text: string, source: Source,
     throw new ActionFailureError('threadDeliveryUnavailable')
   // An ended run that asked a Factory question is answered there, as before.
   const { rows: [question] } = await pool.query('SELECT 1 FROM factory_questions WHERE "originRunId"=$1 AND "userId"=$2 LIMIT 1', [latest.runId, userId])
+  if (source === 'peer') throw new ActionFailureError(question ? 'runNotFound' : 'runNotActive')
   if (question) {
     if (codexGoal) throw new ActionFailureError('threadCannotContinue')
     // A pre-existing queued instruction cannot answer a question the user

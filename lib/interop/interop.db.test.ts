@@ -72,6 +72,8 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.equal(read.attempts[0]!.summary, 'Shipped the parser')
     assert.equal(read.attempts[0]!.agentText, 'Parser done.')
     assert.deepEqual(await runInteropTool(asTeammateBot, 'send_to_thread', { runId: thread, text: 'hello', key: 'k1' }), notFound)
+    await pool.query(`UPDATE resource_access_grants SET capabilities='{canReadContent}'
+      WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='bot' AND "subjectId"=$2`, [thread, teammateBot])
   })
 
   await t.test('a grant naming another tenant\'s resource never applies', async () => {

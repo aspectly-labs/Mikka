@@ -50,10 +50,10 @@ export async function namedThreadAccess(executor: ResourceExecutor, scope: { roo
 export async function changeThreadCollaborator(reader: IssueReader, workspaceId: string, threadId: string,
   subjectId: string, access: { canComment: boolean } | null) {
   const { userId } = taskReaderScope(reader)
-  if (subjectId === userId) throw new ActionFailureError('validationGeneric')
   return withTaskWorkspace(reader, workspaceId, async (_workspace, membership) => {
     const thread = await readOwnedThread(pool, { ownerId: userId, workspaceId, runId: threadId })
     if (!thread) throw new ActionFailureError('runNotFound')
+    if (subjectId === userId) throw new ActionFailureError('validationGeneric')
     if (access) {
       const [recipient] = await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
         .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, subjectId), eq(workspaceMembers.status, 'active'))).limit(1)

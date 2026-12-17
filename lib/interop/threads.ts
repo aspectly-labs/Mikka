@@ -76,22 +76,23 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
   const owner = principalOwner(principal)
   if (!owner) return []
   // A root run is one that continues nothing; its thread ACL decides the whole chain.
-  const { rows } = await db.execute<{ rootRunId: string; runId: string; boundRunId: string | null; issueId: string | null; status: string; title: string | null; ownerId: string; updatedAt: Date }>(
-    sql`SELECT root.id AS "rootRunId", latest.id AS "runId", latest."boundRunId", root."issueId", latest.status, i.title, root."userId" AS "ownerId", latest."createdAt" AS "updatedAt"
+  const { rows } = await pool.query<{ rootRunId: string; runId: string; boundRunId: string | null; issueId: string | null; status: string; title: string | null; ownerId: string; updatedAt: Date }>(
+    `SELECT root.id AS "rootRunId", latest.id AS "runId", latest."boundRunId", root."issueId", latest.status, i.title, root."userId" AS "ownerId", latest."createdAt" AS "updatedAt"
      FROM agent_runs root
      LEFT JOIN issues i ON i.id=root."issueId"
      CROSS JOIN LATERAL (
-       ${sql.raw(threadHistorySql)}
+       ${threadHistorySql}
        SELECT id,status,"createdAt",
          (SELECT min(id::text)::uuid FROM history WHERE thread_id IS NOT NULL) AS "boundRunId"
        FROM history WHERE (SELECT count(DISTINCT thread_id) FROM history)<=1
        ORDER BY "createdAt" DESC, id DESC LIMIT 1
      ) latest
-     WHERE root."workspaceId"=${principal.workspaceId}::uuid AND ${sql.raw(isRunChainRootSql('root'))} AND root.kind<>'group_review'
-       AND (${input.issueId ?? null}::uuid IS NULL OR root."issueId"=${input.issueId ?? null}::uuid)
-       AND root."userId"=${owner}
-       AND mikka_resource_acl_allowed('account',${owner},root."workspaceId",'thread',root.id,'canReadContent')
-     ORDER BY latest."createdAt" DESC, root.id DESC LIMIT ${limit}`)
+     WHERE root."workspaceId"=$1 AND ${isRunChainRootSql('root')} AND root.kind<>'group_review'
+       AND ($2::uuid IS NULL OR root."issueId"=$2)
+       AND root."userId"=$3
+       AND mikka_resource_acl_allowed('account',$3,$1,'thread',root.id,'canReadContent')
+     ORDER BY latest."createdAt" DESC, root.id DESC LIMIT $4`,
+    [principal.workspaceId, input.issueId ?? null, owner, limit])
   const metadataByRun = await readThreadMetadataByRunIds(db, principal.workspaceId, rows.flatMap(row => row.boundRunId ? [row.boundRunId] : []))
   return rows.map(row => {
     const meta = row.boundRunId ? metadataByRun.get(row.boundRunId) : null
