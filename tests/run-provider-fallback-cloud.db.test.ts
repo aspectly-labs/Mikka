@@ -344,13 +344,18 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
 
       await nested.test('a genuine provider startup failure retires only the still-unclaimed Fork', async () => {
         const create = threadMachineProvider.create
+        const { listBotThreadsFor } = await import('../lib/workspace-admin/bots')
+        const page = () => listBotThreadsFor(f.actor.userId, f.actor.workspaceId, { botId: f.botId })
+        const existing = await page()
+        assert.ok(existing.threads.some(thread => thread.href?.includes(f.issueId)))
+        const rejected = { ...request, requestId: randomUUID() }
         let childRunId: string | undefined
         threadMachineProvider.create = async (_template, _operationId, metadata) => {
           childRunId = metadata.runId
           throw new Error('Fixture cloud startup refused')
         }
         try {
-          await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, { ...request, requestId: randomUUID() }))
+          await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, rejected))
         } finally {
           threadMachineProvider.create = create
         }
@@ -360,6 +365,11 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
         assert.equal(child.status, 'failed')
         assert.ok(child.deletedAt)
         assert.equal((await machine(childRunId)).state, 'ended')
+        assert.notEqual((await factory(childRunId)).status, 'running')
+        assert.deepEqual(await page(), existing, 'the visible Bot task still opens its prior execution')
+        const counts = await snapshot()
+        await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, rejected))
+        assert.deepEqual(await snapshot(), counts, 'retry cannot publish or queue a second rejected Fork')
         assert.deepEqual(await row(source.runId), sourceBefore)
         assert.deepEqual(await factory(source.runId), idle)
       })
