@@ -55,19 +55,7 @@ test('CI installs, builds and starts the real runtime on Node 24 only, without a
   const setup = job.steps.find(step => step.uses === './.github/actions/pnpm-install')
   assert.equal(setup.with['node-version'], 24)
   const commands = job.steps.map(step => step.run ?? '').join('\n')
-  assert.match(commands, /pnpm build:app/)
-  assert.match(commands, /bash scripts\/ci\/run-node-compatibility.sh/)
-  const desktop = load('.github/workflows/desktop.yml')
-  const steps = desktop.jobs.smoke.steps
-  const node = steps.find(step => step.run?.includes('bash scripts/ci/run-node-compatibility.sh'))
-  const build = steps.find(step => step.run === 'pnpm build:app')
-  assert.equal(node.if, 'inputs.node_compatibility')
-  assert.equal(node['continue-on-error'], undefined)
-  assert.ok(steps.indexOf(build) < steps.indexOf(node))
-  assert.equal(steps.filter(step => step.run === 'pnpm build:app').length, 1)
-  const shared = readFileSync(new URL('scripts/ci/run-node-compatibility.sh', root), 'utf8')
-  for (const command of ['node scripts/runtime-compatibility-smoke.mjs', 'pnpm test:eve', 'pnpm --filter @mikka/daemon test', 'apps/desktop/src/main/ssh-install.test.ts apps/desktop/src/main/local-install.test.ts']) assert(shared.includes(command), command)
-
+  for (const command of ['pnpm build:app', 'node scripts/runtime-compatibility-smoke.mjs', 'pnpm test:eve', 'pnpm --filter @mikka/daemon test']) assert(commands.includes(command), command)
   const ci = load('.github/workflows/ui-policy.yml')
   for (const key of ['ui-policy-full', 'ui-policy-integrations', 'browser-tests-full']) {
     const job = ci.jobs[key]

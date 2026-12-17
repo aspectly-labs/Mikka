@@ -83,7 +83,7 @@ for (const event of ['pull_request', 'merge_group', 'push', 'schedule']) test(`$
 })
 
 test('a Mergify batch draft requires combined-candidate proof and rejects each missing lane', () => {
-  const ctx = context('pull_request', { mergify_batch: 'true', desktop: 'false' })
+  const ctx = context('pull_request', { mergify_batch: 'true' })
   ctx.github.event.pull_request.draft = true
   const { needs, env } = simulate(ctx)
   assert.deepEqual(problems(needs, env), [])
@@ -98,7 +98,7 @@ test('a Mergify batch draft requires combined-candidate proof and rejects each m
 
 test('only a positive trusted docs-only decision skips Node runtime in a Mergify batch', () => {
   for (const [docsOnly, expected] of [['true', 'skipped'], ['false', 'success'], ['', 'success']]) {
-    const ctx = context('pull_request', { mergify_batch: 'true', docs_only: docsOnly, desktop: 'false' })
+    const ctx = context('pull_request', { mergify_batch: 'true', docs_only: docsOnly })
     ctx.github.event.pull_request.draft = true
     const { needs, env } = simulate(ctx)
     assert.equal(needs['runtime-compatibility-checks'].result, expected)
@@ -106,16 +106,6 @@ test('only a positive trusted docs-only decision skips Node runtime in a Mergify
     assert.equal(needs['candidate-checks'].result, 'success')
     assert.equal(needs['browser-tests-full'].result, 'success')
   }
-})
-
-test('queued Desktop may run the Node checks in its own required job but cannot omit them both', () => {
-  const ctx = context('pull_request', { mergify_batch: 'true', desktop: 'true' })
-  ctx.github.event.pull_request.draft = true
-  const { needs, env } = simulate(ctx)
-  assert.equal(needs['runtime-compatibility-checks'].result, 'skipped')
-  assert.equal(needs['desktop-checks'].result, 'success')
-  assert.deepEqual(problems(needs, env), [])
-  assert.match(problems({ ...needs, 'desktop-checks': { result: 'failure' } }, env).join('\n'), /^desktop-checks: failure/m)
 })
 
 test('a job the selector left out passes only as a skip', () => {
