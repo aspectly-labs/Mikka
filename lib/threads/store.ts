@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { agentRuns, bots, coordinatorBots, issues, threads } from '@/lib/db/schema'
 import {
@@ -91,7 +91,7 @@ export async function createThread(
 export async function ensureBotHomeThread(
   db: ThreadDb,
   input: { workspaceId: string; ownerId?: string | null; botId: string; title?: string | null },
-): Promise<ThreadRecord> {
+): Promise<ThreadRecord | null> {
   const targetBot = await readBotBindingTarget(db, input.botId)
   if (!targetBot) {
     throw Object.assign(new Error('thread_bot_not_found'), { code: 'thread_bot_not_found' })
@@ -103,24 +103,31 @@ export async function ensureBotHomeThread(
     environmentId,
     bot: targetBot,
   })
-  const [row] = await db
+  const ownerId = input.ownerId ?? null
+  const [created] = await db
     .insert(threads)
     .values({
       id: randomUUID(),
       workspaceId: input.workspaceId,
-      ownerId: input.ownerId ?? null,
+      ownerId,
       kind: 'bot_home',
       botId: input.botId,
       environmentId,
       title: input.title ?? null,
     })
-    .onConflictDoUpdate({
-      target: threads.botId,
-      targetWhere: sql`${threads.kind} = 'bot_home'`,
-      set: { updatedAt: sql`${threads.updatedAt}` },
-    })
+    .onConflictDoNothing()
     .returning()
-  return row!
+  if (created) return created
+
+  // The Bot Home uniqueness key is a database concern. This writer works
+  // with both key shapes during rollout, and never returns another owner's Home.
+  const [existing] = await db.select().from(threads).where(and(
+    eq(threads.botId, input.botId),
+    eq(threads.workspaceId, input.workspaceId),
+    eq(threads.kind, 'bot_home'),
+    ownerId === null ? isNull(threads.ownerId) : eq(threads.ownerId, ownerId),
+  )).limit(1)
+  return existing ?? null
 }
 
 export async function reparentWorkThread(

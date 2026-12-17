@@ -89,7 +89,7 @@ export type CreateDirectThreadDeps = {
     },
   ) => Promise<{ eventId: string; duplicate: boolean }>
   wake?: (userId: string) => Promise<void>
-  ensureBotHomeThread?: (input: { workspaceId: string; ownerId: string; botId: string }) => Promise<{ id: string }>
+  ensureBotHomeThread?: (input: { workspaceId: string; ownerId: string; botId: string }) => Promise<{ id: string } | null>
   generateRequestId?: () => string
 }
 

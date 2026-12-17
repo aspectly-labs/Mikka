@@ -29,7 +29,8 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   const db = drizzle(pool)
   const ownerId = await seedUser(pool, 'thread-schema-owner')
-  const wsA = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }], 'WS-A')
+  const heirId = await seedUser(pool, 'thread-schema-heir')
+  const wsA = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: heirId, role: 'member' }], 'WS-A')
   const wsB = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }], 'WS-B')
   const env1 = randomUUID()
   const env2 = randomUUID()
@@ -45,17 +46,29 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     await pool.query('DELETE FROM bots WHERE "workspaceId" = ANY($1)', [[wsA.id, wsB.id]])
     await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId" = ANY($1)', [[wsA.id, wsB.id]])
     await pool.query('DELETE FROM mikka_workspaces WHERE id = ANY($1)', [[wsA.id, wsB.id]])
-    await pool.query('DELETE FROM "user" WHERE id = $1', [ownerId])
+    await pool.query('DELETE FROM "user" WHERE id = ANY($1)', [[ownerId,heirId]])
     await pool.end()
   })
 
   // 1. bot_home unique per Bot (ensureBotHomeThread is idempotent; raw duplicate INSERT fails)
   const homeA = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Bot A Home' })
+  assert.ok(homeA)
   assert.equal(homeA.kind, 'bot_home')
   assert.equal(homeA.botId, botA)
   assert.equal(homeA.environmentId, env1)
   const homeA2 = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Ignored' })
-  assert.equal(homeA2.id, homeA.id)
+  assert.equal(homeA2?.id, homeA.id)
+
+  await t.test('the existing Home index does not cause a former owner’s Home to be returned', async () => {
+    const botId = await seedBotWithEnv(pool, wsA.id, ownerId, env1, 'Handoff')
+    const former = await ensureBotHomeThread(db,{workspaceId:wsA.id,ownerId,botId,title:'Former owner'})
+    assert.ok(former)
+    const { transferBotOwnership } = await import('../lib/bot-access')
+    await transferBotOwnership({userId:ownerId,workspaceId:wsA.id},botId,heirId)
+    assert.equal(await ensureBotHomeThread(db,{workspaceId:wsA.id,ownerId:heirId,botId}),null)
+    assert.deepEqual((await pool.query('SELECT id,owner_id FROM threads WHERE bot_id=$1',[botId])).rows,
+      [{id:former.id,owner_id:ownerId}])
+  })
 
   await assert.rejects(
     pool.query(`INSERT INTO threads (id, workspace_id, owner_id, kind, bot_id, environment_id) VALUES ($1, $2, $3, 'bot_home', $4, $5)`,
@@ -74,6 +87,7 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
 
   // Coordinator bot_home has environment_id = null
   const coordHome = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: coordinatorA })
+  assert.ok(coordHome)
   assert.equal(coordHome.environmentId, null)
 
   // 2. Thread.environment_id is strictly immutable once created (DB trigger)
