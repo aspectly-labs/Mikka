@@ -40,10 +40,12 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   const patch = Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined))
   const settings = botSettingsColumns(parseBotSettings(rest))
   if (!Object.keys(patch).length && !Object.keys(settings).length) throw new ActionFailureError('validationGeneric')
+  const owned = and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))
+  const findMine = () => db.select({ id: bots.id }).from(bots).where(owned).limit(1)
   let binding: SQL | undefined
   if (Object.keys(settings).length) {
     // Not found before the settings' own refusals: another person's Bot reveals nothing.
-    const [mine] = await db.select({ id: bots.id }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId))).limit(1)
+    const [mine] = await findMine()
     if (!mine) throw new ActionFailureError('botNotFound')
     if (settings.environmentId !== undefined) {
       if (settings.environmentId === null) throw new ActionFailureError('botEnvironmentUnavailable')
@@ -55,7 +57,7 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
   let row: { id: string; name: string; color: string; shape: string; publicRole: string } | undefined
   try {
     [row] = await db.update(bots).set({ ...patch, ...settings, updatedAt: new Date() })
-      .where(and(eq(bots.id, botId), eq(bots.ownerId, owner.ownerId), eq(bots.workspaceId, owner.workspaceId), binding))
+      .where(and(owned, binding))
       .returning(returned)
   } catch (error) {
     if (aliasConflict(error)) throw new ActionFailureError('botAliasTaken', undefined, undefined, { cause: error })
@@ -63,7 +65,7 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
     if ((error as { code?: string }).code === '23505' || (error as { cause?: { code?: string } }).cause?.code === '23505') throw new ActionFailureError('botDuplicateName', undefined, undefined, { cause: error })
     throw error
   }
-  if (!row) throw new ActionFailureError(binding ? 'botEnvironmentUnavailable' : 'botNotFound')
+  if (!row) throw new ActionFailureError(binding && (await findMine()).length ? 'botEnvironmentUnavailable' : 'botNotFound')
   await botListChanged(db, botId)
   // Its name and look also stand in the groups it is in: their list rows (the group's avatar) and member lists.
   if (Object.keys(patch).some(key => key === 'name' || key === 'color' || key === 'shape')) {

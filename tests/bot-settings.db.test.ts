@@ -286,4 +286,22 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.ok(rejected?.reason instanceof ActionFailureError && rejected.reason.code === 'botEnvironmentUnavailable')
     assert.equal((await row(legacy)).environmentId, attempts[0].status === 'fulfilled' ? defaultEnv : apiEnv)
   })
+  await t.test('a Bot deleted during its first bind is not an Environment conflict', async () => {
+    const id = await seedBot(pool, ws.id, owner, 'Deleted during binding')
+    const writer = await pool.connect()
+    try {
+      await writer.query('BEGIN')
+      const {rows: [{pid}]} = await writer.query('SELECT pg_backend_pid() AS pid')
+      await writer.query('DELETE FROM bots WHERE id=$1', [id])
+      const change = rejects(updateOwnedBot(me, {botId: id, environmentId: apiEnv}), 'botNotFound')
+      const until = Date.now() + 5_000
+      while (!(await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))', [pid])).rowCount) {
+        assert.ok(Date.now() < until, 'the conditional update must be waiting for the row')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      await writer.query('COMMIT')
+      await change
+    } finally { await writer.query('ROLLBACK'); writer.release() }
+  })
+
 })
