@@ -35,6 +35,23 @@ export async function seedBot(pool: Pool, workspaceId: string, ownerId: string, 
   return id
 }
 
+/** A Bot admitted to a new Work Thread needs a real Environment in the same Workspace.
+ * Keep seedBot for deliberate legacy/unbound fixtures. */
+export async function seedBoundBot(pool: Pool, workspaceId: string, ownerId: string, options: {
+  id?: string; name?: string; environmentId?: string; workspacePool?: Pool
+} = {}) {
+  const id = options.id ?? randomUUID()
+  const environmentId = options.environmentId ?? randomUUID()
+  if (!options.environmentId) {
+    await (options.workspacePool ?? pool).query(`INSERT INTO workspace_environments
+      (id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES($1,$2,$3,'{}',$4,$4)`,
+      [environmentId, workspaceId, `Bot fixture Environment ${environmentId.slice(0, 8)}`, ownerId])
+  }
+  await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name,"environmentId") VALUES($1,$2,$3,$4,$5)',
+    [id, ownerId, workspaceId, options.name ?? `Bot ${id.slice(0, 8)}`, environmentId])
+  return id
+}
+
 export async function seedAgent(pool: Pool, userId: string, harness = 'codex') {
   const id = randomUUID()
   await pool.query('insert into agents (id,"userId",harness,name) values ($1,$2,$3,$4)', [id, userId, harness, `agent-${id.slice(0, 8)}`])
