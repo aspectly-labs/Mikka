@@ -339,7 +339,6 @@
     "projects.moveIssueToProject",
     "projects.restoreProject",
     "projects.saveProject",
-    "projects.setProjectIssues",
     "projects.updateProjectProperties",
     "review-settings.deleteCodeReviewRepository",
     "review-settings.saveCodeReviewRepository",
