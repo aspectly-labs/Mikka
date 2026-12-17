@@ -1,6 +1,6 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { DEFAULT_BOT_SHAPE } from '../bot-shapes'
 
 type Actor = { userId: string; workspaceId: string }
@@ -14,14 +14,18 @@ export const botRuntimeProvisioner = {
   },
 }
 
-/** Route to an active Bot in this workspace. Seed a normal Bot on first use only;
- * a display name, including "Coordinator", never grants access or overrides history. */
-export async function ensureCoordinatorBot(pool: Pool, actor: Actor) {
-  const found = (await pool.query<{ botId: string }>(`SELECT b.id AS "botId" FROM bots b
+/** Routing only, not a permission. Callers with an APP transaction see their own rows. */
+export async function activeDefaultBot(executor: Pick<PoolClient, 'query'>, actor: Actor) {
+  return (await executor.query<{ botId: string }>(`SELECT b.id AS "botId" FROM bots b
     LEFT JOIN coordinator_bots c ON c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId"
     WHERE b."ownerId"=$1 AND b."workspaceId"=$2 AND b."archivedAt" IS NULL
-    ORDER BY (c."botId" IS NOT NULL) DESC, b."createdAt", b.id LIMIT 1`, [actor.userId, actor.workspaceId])).rows[0]
-  if (found) return found.botId
+    ORDER BY (c."botId" IS NOT NULL) DESC, b."createdAt", b.id LIMIT 1`, [actor.userId, actor.workspaceId])).rows[0]?.botId ?? null
+}
+
+/** Seed an ordinary Bot only for the first use of this workspace. */
+export async function ensureCoordinatorBot(pool: Pool, actor: Actor) {
+  const found = await activeDefaultBot(pool, actor)
+  if (found) return found
   const { createOwnedBot } = await import('../bot-create')
   const bot = await createOwnedBot({ ownerId: actor.userId, workspaceId: actor.workspaceId }, { name: 'Coordinator', shape: DEFAULT_BOT_SHAPE }, { seed: true })
   return bot.id
