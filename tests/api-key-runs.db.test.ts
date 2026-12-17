@@ -14,7 +14,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { apiKeyHarnesses } from '../lib/model-api-key-providers'
-import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
@@ -93,7 +93,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
     workspaces.push(ws.id)
     await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\')', [ws.id])
-    const botId = await seedBot(pool, ws.id, id)
+    const botId = await seedBoundBot(pool, ws.id, id)
     const issueId = await task(id, ws.id)
     const remote = `https://github.com/mikka-ci/api-key-runs-${randomUUID()}.git`
     // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
@@ -347,7 +347,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await (await import('../lib/resource-access/projects')).registerProjectAccess(p.id, projectId, p.workspaceId)
       await seedProjectTasks(pool, projectId, [p.issueId, changedIssue, revokedIssue])
       await assignTaskEnvironment(pool, p.id, p.workspaceId, [p.issueId, changedIssue, revokedIssue], environment.id)
-      const queue = (issueId: string) => queueRun(p.id, { issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, p.botId)
+      const environmentBot = await seedBoundBot(pool, p.workspaceId, p.id, { environmentId: environment.id })
+      const queue = (issueId: string) => queueRun(p.id, { issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, environmentBot)
       const persisted = async (runId: string) => ({
         run: (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [runId])).rows[0],
         tokens: (await pool.query('SELECT * FROM run_tokens WHERE "runId"=$1 ORDER BY id', [runId])).rows,
@@ -458,7 +459,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.ok(rows.every(row => row.botId === null), 'backfill never rewrites a frozen execution identity, even in its own tenant')
     assert.deepEqual(new Set(rows.map(row => row.workspaceId)), new Set([p.workspaceId, personal]))
     await assert.rejects(pool.query(`update agent_runs set "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,workspaceId}',to_jsonb($2::text)) where id=$1`, [runId, personal]), /taskWorkspaceMismatch/)
-    const foreignBot = await seedBot(pool, personal, p.id)
+    const foreignBot = await seedBoundBot(pool, personal, p.id)
     await assert.rejects(queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, foreignBot), { code: 'runInvalid' })
     assert.equal((await pool.query('select count(*)::int as n from agent_runs where "userId"=$1', [p.id])).rows[0].n, 2)
     const accepted = await claim(p.deviceId, runId, p.token)

@@ -11,7 +11,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MODEL_CREDENTIAL_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport } from '@mikka/protocol/run'
-import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 import { seedRunProjectResources } from './helpers/run-project-resources'
@@ -102,7 +102,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     const id = await seedUser(pool, label)
     users.push(id)
     const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
-    const botId = await seedBot(pool, ws.id, id)
+    const botId = await seedBoundBot(pool, ws.id, id)
     const remote = `https://github.com/mikka-ci/run-quota-${randomUUID()}.git`
     // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
     await recordPushGrant(pool, id, normalizeRepository(remote).key)
@@ -148,7 +148,8 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       const issueId = await task(p.id, p.workspaceId)
       const resources = await seedRunProjectResources(pool, { ownerId: p.id, workspaceId: p.workspaceId, issueId,
         repositoryKey: normalizeRepository(p.remote).key, runtime: 'local', harness: 'claude_code' })
-      const runId = await running(p, 'claude_code', undefined, issueId)
+      const botId = await seedBoundBot(pool, p.workspaceId, p.id, { environmentId: resources.environment!.id })
+      const runId = await running({ ...p, botId }, 'claude_code', undefined, issueId)
       const frozen = (await row(runId)).agentDefinition
       assert.equal(frozen.projectExecution.environment.id, resources.environment!.id)
       if (!automatic) await quotaEnd(p, runId, resetsAt)
@@ -455,7 +456,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     const p = await person('quota-unresolved')
     const original = await legacyPausedBotless(p)
     const other = await seedWorkspace(pool,p.id,[{userId:p.id,role:'admin'}])
-    const otherBot = await seedBot(pool,other.id,p.id)
+    const otherBot = await seedBoundBot(pool,other.id,p.id)
     await pool.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES($1,$2,$3,$4)',
       [original.id,otherBot,other.id,p.id])
     const beforeForeign = await quotaState(p.id)
@@ -659,7 +660,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     const original = await pausedCloud(p)
     const reader = await readerFor(p), cloud = {workspaceId:p.workspaceId,botId:p.botId}
     const other = await seedWorkspace(pool,p.id,[{userId:p.id,role:'admin'}])
-    const otherBot = await seedBot(pool,other.id,p.id)
+    const otherBot = await seedBoundBot(pool,other.id,p.id)
     const before = await quotaState(p.id)
     await failsWith(behindWorkspaceWriter(p,()=>actAs(reader,()=>quota.queueCloudQuotaContinuation(original,cloud,null)),
       ()=>pool.query('UPDATE computer_run_bindings SET "workspaceId"=$2,"botId"=$3 WHERE "runId"=$1',[original.id,other.id,otherBot]).then(()=>undefined)),
