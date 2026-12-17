@@ -139,8 +139,8 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         // comes from thread_id on both the latest page and older history.
         const second = randomUUID(), unbound = randomUUID()
         try {
-          await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,thread_id)
-            VALUES($1,$2,$3,$4,'running','Second turn',$5)`, [second, owner, issue, agent, threadId])
+          await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,thread_id,"workspaceId")
+            SELECT $1,$2,$3,$4,'running','Second turn',id,workspace_id FROM threads WHERE id=$5`, [second, owner, issue, agent, threadId])
           await pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt")
             VALUES(gen_random_uuid(),$1,1,'{"type":"text-delta","delta":"older second turn"}',now()-interval '1 day'),
                   (gen_random_uuid(),$1,2,'{"type":"text-delta","delta":"latest second turn"}',now())`, [second])
