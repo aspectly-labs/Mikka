@@ -26,7 +26,7 @@ export async function ensureCoordinatorBot(pool: Pool, actor: Actor) {
     ORDER BY (c."botId" IS NOT NULL) DESC, b."createdAt", b.id LIMIT 1`, [actor.userId, actor.workspaceId])).rows[0]
   if (found) return found.botId
   const { createOwnedBot } = await import('../bot-create')
-  const bot = await createOwnedBot({ ownerId: actor.userId, workspaceId: actor.workspaceId }, { name: 'Coordinator', shape: DEFAULT_BOT_SHAPE }, true)
+  const bot = await createOwnedBot({ ownerId: actor.userId, workspaceId: actor.workspaceId }, { name: 'Coordinator', shape: DEFAULT_BOT_SHAPE }, { seed: true })
   return bot.id
 }
 

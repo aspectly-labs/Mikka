@@ -3,6 +3,12 @@
 DROP TRIGGER IF EXISTS coordinator_bots_enforce_environment_null ON coordinator_bots;
 DROP FUNCTION IF EXISTS mikka_enforce_coordinator_bot_environment();
 
+-- Remember that onboarding happened even when its first Bot is removed. Never
+-- transfer pre-Bot private history to a replacement default.
+ALTER TABLE coordinator_bots DROP CONSTRAINT "coordinator_bots_botId_fkey",
+  ALTER COLUMN "botId" DROP NOT NULL,
+  ADD CONSTRAINT "coordinator_bots_botId_fkey" FOREIGN KEY ("botId") REFERENCES bots(id) ON DELETE SET NULL;
+
 CREATE OR REPLACE FUNCTION mikka_enforce_threads_invariants()
 RETURNS trigger
 LANGUAGE plpgsql

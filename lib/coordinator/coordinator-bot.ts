@@ -123,7 +123,13 @@ export async function openChatBotId(user: { id: string; email: string; name: str
  */
 export async function listOwnerBots(ownerId: string, workspaceId: string) {
   const [{ db }, { bots }, { and, asc, desc, eq, isNull, sql }] = await Promise.all([import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm')])
-  const { botId } = await coordinatorBot(ownerId, workspaceId)
+  const { ActionFailureError } = await import('@/lib/action-error')
+  const selected = await coordinatorBot(ownerId, workspaceId).catch(error => {
+    if (error instanceof ActionFailureError && error.code === 'botNotFound') return null
+    throw error
+  })
+  if (!selected) return []
+  const { botId } = selected
   const isCoordinator = sql<boolean>`${bots.id} = ${botId}`
   // Show each Bot’s real resource policy and Environment.
   const visibility = sql<'shared' | 'private'>`coalesce((select p.visibility from resource_access_policies p where p.kind='bot' and p.id="bots"."id"),'private')`

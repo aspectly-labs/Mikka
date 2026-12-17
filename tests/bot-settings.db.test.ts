@@ -58,6 +58,17 @@ test('bot settings', { skip: !dbUrl }, async t => {
     }
   })
 
+  await t.test('the computer tool creates an ordinary bound Bot and replays only its own request', async () => {
+    const { ComputerStore } = await import('../lib/computer/store')
+    const store = new ComputerStore(pool), id = randomUUID()
+    const result = await store.createBot(actor, 'Computer work', { id })
+    assert.equal(result.id, id)
+    assert.equal((await row(id)).environmentId, defaultEnv)
+    assert.deepEqual(await store.createBot(actor, 'Computer work', { id }), result)
+    await assert.rejects(store.createBot(actor, 'Changed name', { id }), { status: 409 })
+    await assert.rejects(store.createBot({ userId: outsider, workspaceId: other.id }, 'Computer work', { id }))
+  })
+
   await t.test('a new Bot binds an Environment and never writes the retired repository', async () => {
     const plain = await createOwnedBot(me, { name: 'Plain', color: 'encre', shape: 'cercle' })
     assert.equal((await row(plain.id)).environmentId, defaultEnv, 'no choice: the workspace default')

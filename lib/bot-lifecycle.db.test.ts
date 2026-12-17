@@ -14,7 +14,7 @@ try {
 if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=1 requires the matching loopback mikka_e2e database')
 const dbTest = databaseUrl ? test : test.skip
 
-dbTest('a person archives, restores and deletes their own bot; never other people\'s bots stay', async t => {
+dbTest('a person archives, restores and deletes their own bot; cannot alter other people\'s bots', async t => {
   const [{ createRequestDatabaseScope, pool }, lifecycle, { listOwnerBots }, { ActionFailureError }] = await Promise.all([
     import('./db'), import('./bot-lifecycle'), import('./coordinator/coordinator-bot'), import('./action-error')])
   const scope = createRequestDatabaseScope(databaseUrl!)
@@ -24,6 +24,10 @@ dbTest('a person archives, restores and deletes their own bot; never other peopl
     for (const id of [owner, stranger]) await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,'Lifecycle fixture',$2,true,now(),now())`, [id, `${id}@example.invalid`])
     const workspaceId = await seedFixtureWorkspace(pool, owner)
     const [{ id: coordinatorId }] = await listOwnerBots(owner, workspaceId)
+    // Opening the list after archiving the only Bot never provisions another.
+    await lifecycle.setOwnedBotArchived({ ownerId: owner, workspaceId }, coordinatorId, true)
+    assert.deepEqual(await listOwnerBots(owner, workspaceId), [])
+    await lifecycle.setOwnedBotArchived({ ownerId: owner, workspaceId }, coordinatorId, false)
     const botId = randomUUID()
     await pool.query(`INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,'Writer')`, [botId, workspaceId, owner])
     const notFound = (error: unknown) => error instanceof ActionFailureError && error.code === 'botNotFound'
@@ -57,6 +61,8 @@ dbTest('a person archives, restores and deletes their own bot; never other peopl
     assert.deepEqual((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [runId])).rows, [{ botId: null }], 'its runs stay')
     assert.deepEqual((await pool.query('SELECT "leadBotId" FROM conversations WHERE id=$1', [groupId])).rows, [{ leadBotId: null }])
     assert.ok((await pool.query(`SELECT "leftAt" FROM conversation_members WHERE "conversationId"=$1 AND "memberType"='bot'`, [groupId])).rows[0].leftAt, 'it left the group')
+    assert.deepEqual(await listOwnerBots(owner, workspaceId), [])
+    assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_bots WHERE "ownerId"=$1 AND "workspaceId"=$2', [owner, workspaceId])).rows, [{ botId: null }])
     await assert.rejects(lifecycle.deleteOwnedBot({ ownerId: owner, workspaceId }, botId), notFound)
   })
 })
