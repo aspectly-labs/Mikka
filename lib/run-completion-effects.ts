@@ -7,6 +7,8 @@ import { FactoryError } from './factory/contract'
 import { lockSkillScope } from './self-improvement/registry'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { taskActivityChanged } from './factory/activity-live'
+import { writeTransaction } from './operations/write-transaction'
+import { settleFactoryThreadWork } from './factory/thread-work'
 
 type RunIdentity = { id: string; userId: string; botId: string | null }
 type RunScope = { issueId: string | null; deviceRepoId: string | null }
@@ -109,12 +111,15 @@ export async function reconcileFactoryAfterCompletion(db: Queryable, userId: str
   if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle')) return 0
   let reconciled = 0
   try {
-    const { rows } = await db.query(`SELECT DISTINCT t."botId" FROM factory_tasks t WHERE t."userId"=$2 AND (
+    const { rows } = await db.query(`SELECT DISTINCT t."botId",t.thread_id AS "threadId" FROM factory_tasks t WHERE t."userId"=$2 AND (
       EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$1)
       OR EXISTS (SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=$2
         AND (q."originRunId"=$1 OR q."continuationRunId"=$1)))`, [runId, userId])
     for (const row of rows) {
-      await reconcileFor((row.botId as string | null) ?? null)(userId, runId)
+      if (row.threadId) {
+        const { pool } = await import('./db')
+        await writeTransaction(pool, tx => settleFactoryThreadWork(tx, userId, runId))
+      } else await reconcileFor((row.botId as string | null) ?? null)(userId, runId)
       reconciled++
     }
   } catch (error) {

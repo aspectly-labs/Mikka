@@ -1,4 +1,5 @@
 import { withFactoryBackgroundWorkspace, type FactoryWorkspaceBoundary } from './background-workspace'
+import { factoryRecoveryOwnerSql } from './reconcile-pending'
 import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -65,9 +66,9 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
   const host = dependencies
   const counts = { scanned: 0, recovered: 0, blocked: 0, deferred: 0, failed: 0 }
   const { rows: candidates } = await drizzle(pool).execute<{
-    id: string; userId: string; botId: string | null; runId: string
+    id: string; userId: string; botId: string | null; runId: string; threadId: string | null
     questionPending: boolean; providerPending: boolean; providerRunId: string
-  }>(sql`SELECT t.id,t."userId",t."botId",a."runId",
+  }>(sql`SELECT t.id,t."userId",t."botId",a."runId",t.thread_id AS "threadId",
     (t.status='running' AND t.stage='execute' AND live.status='queued' AND live."stopRequestedAt" IS NULL
       AND live."questionContinuation"->>'requireSessionResume'='true'
       AND EXISTS(SELECT 1 FROM factory_questions q WHERE q."taskId"=t.id AND q."continuationRunId"=live.id
@@ -87,6 +88,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
     WHERE (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
       AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
       AND t.stage IN ('spec','execute','review','verify','monitor')
+      AND ${sql.raw(factoryRecoveryOwnerSql)}
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
       AND live.report->>'awaitingCi' IS NULL
       AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'
@@ -97,6 +99,14 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
   for (const candidate of candidates) {
     if (Date.now() >= deadline) { counts.deferred++; continue }
     counts.scanned++
+    if (candidate.threadId) {
+      try {
+        const { writeTransaction } = await import('../operations/write-transaction')
+        const { settleFactoryThreadWork } = await import('./thread-work')
+        if (await writeTransaction(pool, tx => settleFactoryThreadWork(tx, candidate.userId, candidate.runId))) counts.recovered++
+      } catch { counts.failed++ }
+      continue
+    }
     const runtime = host.runtime(candidate.botId)
     if (candidate.questionPending) {
       // The answer has already committed. Retry only its exact queued child;

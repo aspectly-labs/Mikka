@@ -14,16 +14,23 @@ export function standaloneRunBinding(userId: string, workspaceId: string, id: st
     SELECT t.id FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id
     WHERE r.id=${id} AND r."userId"=${userId} AND r."workspaceId"=${workspaceId}
       AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.kind='work'
-      AND t.bot_id IS NULL AND t.issue_id IS NULL AND t.archived_at IS NULL
-      AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL
+      AND t.bot_id IS NOT DISTINCT FROM r."botId" AND t.issue_id IS NULL AND t.archived_at IS NULL
+      AND r."issueId" IS NULL AND r."deletedAt" IS NULL
+      AND (t.bot_id IS NULL OR EXISTS (
+        SELECT 1 FROM factory_tasks w JOIN factory_attempts f ON f."taskId"=w.id
+          JOIN agent_runs root ON root.id=f."runId" AND root.thread_id=t.id AND root."userId"=r."userId"
+            AND root."workspaceId"=r."workspaceId" AND root."botId"=t.bot_id
+        WHERE w.thread_id=t.id AND w."workspaceId"=r."workspaceId" AND w."userId"=r."userId" AND w."botId"=t.bot_id
+          AND w.route->>'origin'='schedule' AND (root.id=r.id OR root.id=r."retryOf")))
       AND r.kind='implement' AND r."threadRelation" IS NULL AND r."deviceRepoId" IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id)
+      AND NOT EXISTS (SELECT 1 FROM factory_attempts f JOIN factory_tasks w ON w.id=f."taskId"
+        WHERE f."runId"=r.id AND w.thread_id IS DISTINCT FROM t.id)
       AND r."agentDefinition"#>>'{executionIdentity,workspaceId}'=t.workspace_id::text
       AND r."agentDefinition"#>>'{projectExecution,workspaceId}'=t.workspace_id::text
       AND r."agentDefinition"#>>'{projectExecution,environment,id}' IS NOT DISTINCT FROM t.environment_id::text
       AND EXISTS (SELECT 1 FROM ${agentRuns} root WHERE root.thread_id=t.id
         AND root."userId"=r."userId" AND root."workspaceId"=t.workspace_id
-        AND root."issueId" IS NULL AND root."botId" IS NULL AND root."deletedAt" IS NULL
+        AND root."issueId" IS NULL AND root."botId" IS NOT DISTINCT FROM t.bot_id AND root."deletedAt" IS NULL
         AND root."dispatchKey" LIKE 'standalone:%' AND root."dispatchFingerprint" IS NOT NULL)
     ${lock ? sql`FOR SHARE OF t` : sql``}`
 }
