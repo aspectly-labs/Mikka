@@ -115,10 +115,6 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     assert.deepEqual(await resources.readOrganizationProjectEnvironmentVariable(member, input), { name: 'FEATURE_MODE', value: 'test' })
     await governance.detachOrganizationWorkspace(org.id, workspace.id, owner)
     await assert.rejects(resources.readOrganizationProjectEnvironmentVariable(owner, input), missing)
-    const { saveProjectResources, setProjectDefaultEnvironment } = await import('../app/actions/project-resources')
-    const { actAs } = await import('../lib/acting-user')
-    assert.equal((await actAs(owner, () => saveProjectResources({ workspaceId: workspace.id, projectId, revision: 1, repositories: [], environmentIds: [], defaultEnvironmentId: null }))).error, 'projectBindingsRetired')
-    assert.equal((await actAs(owner, () => setProjectDefaultEnvironment({ workspaceId: workspace.id, projectId, revision: 1, environmentId: null }))).error, 'projectBindingsRetired')
   })
   await t.test('an older editor\'s repositoryKeys keep each saved row and its on-demand rows', async () => {
     const saved = await resources.saveEnvironment(owner, { workspaceId: workspace.id, name: 'Rows', configuration: {},

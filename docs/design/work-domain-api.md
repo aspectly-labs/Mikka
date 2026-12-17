@@ -18,7 +18,7 @@ pinned to one Workspace cannot select another through an input ID or cookie.
 | --- | --- |
 | Read Project, its Task links and resource configuration | Current active same-Workspace member; personal Workspace owner only |
 | Create/update Project and its people/Task/Team links | Same active Workspace authority, plus optimistic revision |
-| Change Workspace repository policy, Environment or Project resource bindings | Active Workspace admin |
+| Change Workspace repository policy | Active Workspace admin |
 | Team lifecycle | Current Team management authority in its Shared Workspace |
 | Execute a Run | Current actor/device/GitHub/credential authority, Workspace policy and Project constraints together |
 
@@ -122,13 +122,9 @@ credential references when the current Task delegation changes.
 | `project-resources.listProjectResources` | Workspace ID and optional Project ID; returns policy, environments, repository bindings and environment bindings |
 | `project-resources.saveWorkspaceRepositoryPolicy` | `{workspaceId, revision, mode:'inherit'|'restricted', repositoryKeys}` → new revision |
 | `project-resources.saveEnvironment` | `{workspaceId, id?, revision?, name, configuration, archived?}` → saved Environment identity and revision |
-| `project-resources.saveProjectResources` | `{workspaceId, projectId, revision, repositories, environmentIds, defaultEnvironmentId}` → new Project revision |
+| `environments.setTaskEnvironment` | `{workspaceId, issueId, revision, environmentId: UUID or null}` → Task revision and selected Environment |
 
-Repository keys use the existing `v2/host/owner/repo` identity. A repository
-binding contains `repositoryKey`, optional `baseBranch`, optional
-`environmentId`, and `isPrimary`. At most one primary repository/default
-environment is allowed. A selected per-repository environment must also be
-bound to that Project. Composite database keys reject cross-Workspace links.
+Repository keys use the existing `v2/host/owner/repo` identity. Repository choices are saved on an Environment; a Task chooses its Environment directly. There is no Project repository or default-environment binding writer.
 
 Project overview → Dependency repositories lists and replaces read-only references by stable GitHub repository ID. The original caller's current GitHub App repository intersection and Workspace repository policy determine which names they can see. Changing a list requires project steering, an active workspace administrator, a current project revision and access to the complete prior selection. These references use the installation database and do not add execution targets or GitHub grants.
 
