@@ -39,10 +39,10 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     const agent = await seedAgent(database, ownerId)
     const computerDevice = await device(ownerId, workspaceId), computer = `fixture-computer-${randomUUID()}`
     await database.query('INSERT INTO cloud_machines("workspaceId","ownerId","deviceId","sandboxId","operationId",state,"runtimeReady") VALUES($1,$2,$3,$4,$5,\'running\',true)', [workspaceId, ownerId, computerDevice, computer, randomUUID()])
-    const botRun = await seedRun(database, { userId: ownerId, agentId: agent, status: 'running' })
+    const botRun = await seedRun(database, { userId: ownerId, agentId: agent, workspaceId, status: 'running' })
     await database.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [botRun, computerDevice])
     const threadDevice = await device(ownerId, workspaceId), thread = `fixture-thread-${randomUUID()}`
-    const threadRun = await seedRun(database, { userId: ownerId, agentId: agent, status: 'running' })
+    const threadRun = await seedRun(database, { userId: ownerId, agentId: agent, workspaceId, status: 'running' })
     await database.query('INSERT INTO thread_machines("runId","workspaceId","ownerId","sandboxId","snapshotId","operationId",state,"deviceId") VALUES($1,$2,$3,$4,\'snapshot-fixture\',$5,\'running\',$6)', [threadRun, workspaceId, ownerId, thread, randomUUID(), threadDevice])
     return { computer, thread, devices: [computerDevice, threadDevice], runs: [botRun, threadRun] }
   }
@@ -191,7 +191,6 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     const ws = await seedWorkspace(database, owner, [{ userId: owner, role: 'admin' }])
     const live = await seedMachines(owner, ws.id)
     const runId = live.runs[1]
-    await database.query('UPDATE agent_runs SET "workspaceId"=$2 WHERE id=$1', [runId, ws.id])
     const currentOperation = (await database.query<{ operationId: string }>('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0].operationId
     const supersededOperation = randomUUID(), orphan = `fixture-rotated-${randomUUID()}`, adopting = `fixture-adopting-${randomUUID()}`
     assert.notEqual(supersededOperation, currentOperation)
