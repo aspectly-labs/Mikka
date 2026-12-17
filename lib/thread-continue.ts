@@ -675,7 +675,7 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
       // A person's continuation in an open thread is an app entry.
       origin: 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
-      ...runModel, ...(fork ? forkEnvironment : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
+      ...runModel, ...(fork ? { ...forkEnvironment, forkParentRunId: forkParentRunId ?? run.id } : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
   // Non-destructive local Fork (#4073): admit directly via queueRun with fork metadata

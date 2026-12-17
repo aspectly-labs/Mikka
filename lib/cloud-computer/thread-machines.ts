@@ -56,7 +56,10 @@ import { factoryEventId } from '../factory/event-id'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
 import type { FactoryTask } from '../factory/store'
-import type { agentRuns } from '../db/schema'
+import { agentRuns } from '../db/schema'
+import { alias } from 'drizzle-orm/pg-core'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { sql } from 'drizzle-orm'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 /** Resolve the account that allocated this owner's sandbox. */
@@ -100,6 +103,11 @@ export class TaskComputeUnavailable extends ComputerError {
 /** A failed wake must not destroy a task's retained filesystem and sessions. */
 export class RetainedTaskMachineUnavailable extends ComputerError {
   constructor() { super(503, 'Retained task machine unavailable') }
+}
+
+/** A different Run of this Task holds the machine, not another worker for this Run. */
+export class TaskMachineOccupied extends ComputerError {
+  constructor() { super(409, 'Thread provisioning in progress') }
 }
 
 type FailedThreadStart = Readonly<{ userId: string; workspaceId: string; runId: string; leaseId: string }>
@@ -493,6 +501,23 @@ const unconfirmedNativeExitSql = `((m.lifecycle->>'requiresNativeExit' IS NOT DI
   OR r."stopRequestedAt" IS NOT NULL OR (r."stopReason"='device_lost'
     AND (r."startedAt" IS NOT NULL OR r."sessionId" IS NOT NULL OR r."deviceTokenId" IS NOT NULL)))
   IS TRUE AND r.report->'safePoint'->>'session' IS DISTINCT FROM 'exited')`
+
+export async function lockTaskMachine(tx: PoolClient, actor: Actor, issueId: string) {
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-task-machine:${actor.userId}:${actor.workspaceId}:${issueId}`])
+}
+
+/** Shared by the Fork queue transaction and the actual machine reservation. */
+export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, issueId: string, exceptRunId?: string) {
+  const run = alias(agentRuns, 'r')
+  const busy = await drizzle(tx).select({ found: sql`1` }).from(sql`thread_machines m`)
+    .innerJoin(run, sql`${run.id}=m."runId" AND ${run.userId}=m."ownerId"`)
+    .where(sql`m."issueId"=${issueId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."runId" IS DISTINCT FROM ${exceptRunId ?? null}::uuid
+      AND (m.state IN ('starting','running','error') OR (m.state='paused' AND (${run.status} NOT IN ('succeeded','failed','stopped','cancelled')
+        OR ${sql.raw(unconfirmedNativeExitSql)})))
+      AND (m."sandboxId" IS NOT NULL OR m."workerLeaseUntil">now())`).limit(1)
+  if (busy.length) throw new TaskMachineOccupied()
+}
 
 /**
  * One task, one sandbox (Alex, 2026-11-01: 「任务跟沙箱机器应该是强绑定。不能一个任务用完之后，
@@ -1064,7 +1089,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     // Different runs of one task must serialize the choice to adopt/create,
     // even if both admitted requests arrive before either records a sandbox.
     const taskOwner = (await client.query('SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, actor.userId])).rows[0]
-    if (taskOwner?.issueId) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-task-machine:${actor.userId}:${actor.workspaceId}:${taskOwner.issueId}`])
+    if (taskOwner?.issueId) await lockTaskMachine(client, actor, taskOwner.issueId)
     // Recovery takes policy before question/run locks. Acquire its order while
     // reserving maintenance so a blocked continuation cannot transfer custody.
     if (refreshRuntime) {
@@ -1212,14 +1237,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       const adopted = !newThread && !requiresPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind) : null
       if (adopted) { machine = adopted; retainedSandboxId = adopted.sandboxId }
       else {
-        if (run.issueId) {
-          const busy = await client.query(`SELECT 1 FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
-            WHERE m."issueId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."runId"<>$4
-              AND (m.state IN ('starting','running','error') OR (m.state='paused' AND (r.status NOT IN ('succeeded','failed','stopped','cancelled')
-                OR ${unconfirmedNativeExitSql})))
-              AND (m."sandboxId" IS NOT NULL OR m."workerLeaseUntil">now()) LIMIT 1`, [run.issueId, actor.userId, actor.workspaceId, runId])
-          if (busy.rowCount) throw new ComputerError(409, 'Thread provisioning in progress')
-        }
+        if (run.issueId) await assertTaskMachineAvailable(client, actor, run.issueId, runId)
         const template = freshTemplate()
         selectEnvironmentSnapshot = repositoryTask
         machine = (await client.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","snapshotId","operationId",state,"templateKind")
