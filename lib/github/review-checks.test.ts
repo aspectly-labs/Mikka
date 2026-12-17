@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { invalidateReviewCheckMiss, isKnownUntrackedReviewCheck, noteUntrackedReviewCheck, readReviewChecks, reviewCheckCounts, reviewCheckEvent } from './review-checks'
+import { invalidateReviewCheckMiss, isKnownUntrackedReviewCheck, noteUntrackedReviewCheck, readReviewChecks, reviewCheckCounts, reviewCheckEvent, reviewCheckMissEpoch } from './review-checks'
 
 const sha = 'a'.repeat(40), at = '2026-11-09T13:00:00Z'
 const run = (id: number, name: string, state = 'completed', conclusion: string | null = 'success') => ({ id, name, head_sha: sha,
@@ -73,5 +73,9 @@ test('untracked review-check miss cache expires after TTL and invalidates by rep
   assert.equal(isKnownUntrackedReviewCheck('o/r', missSha, t0 + 5 * 60 * 1000 + 1), false)
   noteUntrackedReviewCheck('o/r', missSha, t0)
   invalidateReviewCheckMiss('https://github.com/O/R/pull/42', missSha)
+  assert.equal(isKnownUntrackedReviewCheck('o/r', missSha, t0 + 1000), false)
+  const staleEpoch = reviewCheckMissEpoch()
+  invalidateReviewCheckMiss('o/r', missSha)
+  noteUntrackedReviewCheck('o/r', missSha, t0, staleEpoch)
   assert.equal(isKnownUntrackedReviewCheck('o/r', missSha, t0 + 1000), false)
 })

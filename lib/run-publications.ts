@@ -342,6 +342,7 @@ async function claimPublication(runId: string) {
 async function settlePublication(claim: Publication, result: { pullRequest?: PublishedPullRequest; errorCode?: PublicationErrorCode }) {
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId), eq(agentRuns.issueId, claim.issueId))).limit(1)
+  let publishedPullRequest = result.pullRequest ?? null
   const settle = (membershipHeld: boolean) => db.transaction(async tx => {
     const [task] = await tx.select({ workspaceId: issues.workspaceId, ownershipState: issues.ownershipState }).from(issues).where(eq(issues.id, claim.issueId)).for('update')
     const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).for('update')
@@ -349,6 +350,7 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
     const [current] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, claim.runId), eq(runPublications.leaseToken, claim.leaseToken!))).for('update')
     if (!current) return false
     if (!result.pullRequest && current.pullRequest) result = { ...result, pullRequest: current.pullRequest }
+    publishedPullRequest = result.pullRequest ?? null
     if (membershipHeld && run.workspaceId === stored?.workspaceId && task?.ownershipState === 'bound' && task.workspaceId === run.workspaceId) {
       try {
         await finishResult(tx, run, { ...result, branch: claim.branch }, true, claim.scopeVersion)
@@ -366,12 +368,13 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
     }
     await tx.update(runPublications).set({ status: result.pullRequest ? 'published' : 'blocked', pullRequest: result.pullRequest ?? null, errorCode: result.errorCode ?? null, leaseToken: null, leaseExpiresAt: null, updatedAt: new Date(),
       ...(result.pullRequest?.autoMergeEnabled || result.pullRequest?.autoMergeError ? { autoMergeRequestedAt: new Date() } : {}) }).where(eq(runPublications.runId, claim.runId))
-    if (result.pullRequest) invalidateReviewCheckMiss(result.pullRequest.url, result.pullRequest.headSha)
     wakeWorkflowAfterCommit(tx, wakeTokens.runPublication(claim.runId))
     return true
   })
   const settled = await withRunWorkspace(claim.userId, stored?.workspaceId ?? null, () => settle(true))
-  return settled ?? settle(false)
+  const committed = settled ?? await settle(false)
+  if (committed && publishedPullRequest) invalidateReviewCheckMiss(publishedPullRequest.url, publishedPullRequest.headSha)
+  return committed
 }
 
 /** Freeze authorized inputs and revalidate them immediately around each

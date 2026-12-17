@@ -6,7 +6,7 @@ import { pool } from '@/lib/db'
 import { factoryCommitted } from '@/lib/live/factory'
 import { pullRequestStatusChanged } from '@/lib/live/pull-requests'
 import { runListChanged } from '@/lib/live/lists'
-import { invalidateReviewCheckMiss, isKnownUntrackedReviewCheck, noteUntrackedReviewCheck, reviewCheckEvent } from './review-checks'
+import { invalidateReviewCheckMiss, isKnownUntrackedReviewCheck, noteUntrackedReviewCheck, reviewCheckEvent, reviewCheckMissEpoch } from './review-checks'
 import { jsonbFlagIsTrueSql, jsonbSafeNumericExprSql, jsonbSafeNumericSql } from '../primitives/jsonb-predicates'
 
 const pullRequestEvent = z.object({
@@ -87,6 +87,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     const delta = reviewCheckEvent(event, payload)
     if (!delta) return
     if (database === pool && isKnownUntrackedReviewCheck(delta.repository, delta.headSha)) return
+    const missEpoch = reviewCheckMissEpoch()
     // One atomic update prevents concurrent runs/statuses from losing each
     // other's entries. IDs order reruns, and terminal states never regress on
     // redelivery. Only the exact repository and current PR head can change.
@@ -112,14 +113,13 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
       ARRAY(SELECT DISTINCT t.id FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
         JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId") AS "taskIds"`,
     [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check)])
-    if (database === pool && !result?.tracked) noteUntrackedReviewCheck(delta.repository, delta.headSha)
+    if (database === pool && !result?.tracked) noteUntrackedReviewCheck(delta.repository, delta.headSha, Date.now(), missEpoch)
     await Promise.all((result?.taskIds ?? []).map(id => factoryCommitted(id)))
     return
   }
   const parsed = pullRequestEvent.safeParse(payload)
   if (!parsed.success) return
   const { repository, pull_request: pr } = parsed.data
-  if (pr.head?.sha) invalidateReviewCheckMiss(repository.full_name, pr.head.sha)
   const transition = parsed.data.action === 'synchronize' && parsed.data.before && parsed.data.after ? parsed.data : null
   if (transition && pr.head?.sha.toLowerCase() !== transition.after!.toLowerCase()) return
   const before = transition?.before?.toLowerCase() ?? null
@@ -157,6 +157,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
       LEFT JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
     [key, patch, before])
   if (!rows.length) return
+  if (pr.head?.sha) invalidateReviewCheckMiss(repository.full_name, pr.head.sha)
   const tasks = [...new Set(rows.flatMap(row => row.id && row.changed ? [row.id] : []))].map(id => ({ id }))
   // Directory pages subscribe to their existing owner-scoped thread list. No PR payload is broadcast.
   await Promise.all([...new Set(rows.filter(row => row.changed).map(row => row.runId))].map(id => runListChanged(database, id, true)))

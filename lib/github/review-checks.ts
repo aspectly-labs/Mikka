@@ -130,6 +130,7 @@ export function reviewCheckEvent(event: string, payload: unknown) {
 const REVIEW_CHECK_MISS_TTL_MS = 5 * 60 * 1000
 const REVIEW_CHECK_MISS_MAX_ENTRIES = 4_096
 const reviewCheckMisses = new Map<string, number>()
+let reviewCheckMissGeneration = 0
 
 function reviewCheckRepository(repositoryOrUrl: string): string | null {
   const trimmed = repositoryOrUrl.trim().toLowerCase()
@@ -142,6 +143,12 @@ function reviewCheckMissKey(repositoryOrUrl: string, headSha: string): string | 
   const repo = reviewCheckRepository(repositoryOrUrl)
   if (!repo || !headSha) return null
   return `${repo}:${headSha.toLowerCase()}`
+}
+
+/** Monotonic epoch bumped on every invalidation so an in-flight review-check
+ * miss observed before a concurrent PR head commit cannot repopulate the cache. */
+export function reviewCheckMissEpoch(): number {
+  return reviewCheckMissGeneration
 }
 
 /** Bounded negative cache for `(repository, headSha)` commits that have no
@@ -157,7 +164,8 @@ export function isKnownUntrackedReviewCheck(repository: string, headSha: string,
   return true
 }
 
-export function noteUntrackedReviewCheck(repository: string, headSha: string, now = Date.now()): void {
+export function noteUntrackedReviewCheck(repository: string, headSha: string, now = Date.now(), observedEpoch?: number): void {
+  if (observedEpoch !== undefined && observedEpoch !== reviewCheckMissGeneration) return
   const key = reviewCheckMissKey(repository, headSha)
   if (!key) return
   if (reviewCheckMisses.size >= REVIEW_CHECK_MISS_MAX_ENTRIES && !reviewCheckMisses.has(key)) {
@@ -175,5 +183,7 @@ export function noteUntrackedReviewCheck(repository: string, headSha: string, no
 export function invalidateReviewCheckMiss(repositoryOrUrl: string, headSha: string | null | undefined): void {
   if (!headSha) return
   const key = reviewCheckMissKey(repositoryOrUrl, headSha)
-  if (key) reviewCheckMisses.delete(key)
+  if (!key) return
+  reviewCheckMissGeneration++
+  reviewCheckMisses.delete(key)
 }
