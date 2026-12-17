@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 const workflow = '.github/workflows/ui-policy.yml'
 const bot = 'mergify[bot]'
 const sha = /^[a-f0-9]{40}$/
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8', timeout: 4000 }).trim()
+const git = (...args) => execFileSync('/usr/bin/git', args, { encoding: 'utf8', timeout: 4000 }).trim()
 
 export function matchingRun(run, repo, workflowId) {
   return run.repository?.full_name === repo && run.head_repository?.full_name === repo
@@ -71,7 +71,7 @@ function targetFor(env, base) {
   return { repo: env.GITHUB_REPOSITORY, base, tree: git('rev-parse', 'HEAD^{tree}'), plan: planFromEnv(env) }
 }
 
-export async function main(env = process.env) {
+export async function main(env = process.env, fetchActions = fetch) {
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'))
   if (process.argv[2] === 'record') {
     const pr = event.pull_request
@@ -97,16 +97,19 @@ export async function main(env = process.env) {
     if (git('diff', '--name-only', event.before, event.after, '--', '.github', 'scripts/ci')) return
     const target = targetFor(env, event.before)
     if (requiredJobs(target.plan).length === 1) return
-    const root = `${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}`
+    if (target.repo.toLowerCase() !== 'aspectly-labs/mikka') return
+    const root = 'https://api.github.com/repos/aspectly-labs/Mikka'
     const headers = { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: 'application/vnd.github+json' }
     const signal = AbortSignal.timeout(10000)
     const request = async (route) => {
-      const response = await fetch(root + route, { headers, signal })
+      const response = await fetchActions(root + route, { headers, signal, redirect: 'error' })
       if (!response.ok) throw new Error('Actions data unavailable')
       return await response.json()
     }
-    const current = await request(`/actions/runs/${Number(env.GITHUB_RUN_ID)}`)
-    if (current.path !== workflow || current.repository?.full_name !== target.repo || current.head_sha !== event.after) return
+    const runId = Number(env.GITHUB_RUN_ID)
+    if (!Number.isSafeInteger(runId) || runId <= 0) return
+    const current = await request(`/actions/runs/${runId}`)
+    if (!Number.isSafeInteger(current.workflow_id) || current.workflow_id <= 0 || current.path !== workflow || current.repository?.full_name !== target.repo || current.head_sha !== event.after) return
     const { workflow_runs: runs } = await request(`/actions/workflows/${current.workflow_id}/runs?event=pull_request&status=success&actor=mergify%5Bbot%5D&per_page=20`)
     for (const run of runs.filter(run => matchingRun(run, target.repo, current.workflow_id))) {
       const { artifacts } = await request(`/actions/runs/${run.id}/artifacts?name=postmerge-ci-proof-${run.run_attempt}`)
@@ -114,7 +117,7 @@ export async function main(env = process.env) {
         && Number.isSafeInteger(a.id) && a.size_in_bytes > 0 && a.size_in_bytes < 32768
         && a.workflow_run?.id === run.id && a.workflow_run.head_sha === run.head_sha)
       if (found.length !== 1) continue
-      const response = await fetch(`${root}/actions/artifacts/${found[0].id}/zip`, { headers, signal })
+      const response = await fetchActions(`${root}/actions/artifacts/${found[0].id}/zip`, { headers, signal })
       if (!response.ok) continue
       const bytes = Buffer.from(await response.arrayBuffer())
       if (bytes.length > 32768) continue
@@ -123,7 +126,7 @@ export async function main(env = process.env) {
       try {
         const archive = join(dir, 'proof.zip')
         writeFileSync(archive, bytes)
-        proof = JSON.parse(execFileSync('unzip', ['-p', archive, 'postmerge-ci-proof.json'], {
+        proof = JSON.parse(execFileSync('/usr/bin/unzip', ['-p', archive, 'postmerge-ci-proof.json'], {
           encoding: 'utf8', maxBuffer: 32768, timeout: 2000,
         }))
       } catch { continue } finally { rmSync(dir, { recursive: true, force: true }) }

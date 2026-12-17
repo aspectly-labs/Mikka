@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { matchingRun, matchingCommit, qualifies, requiredJobs } from './postmerge-proof.mjs'
 
 const repo = 'aspectly-labs/Mikka'
@@ -133,10 +133,19 @@ test('CLI records the real checkout, accepts a verified Actions receipt, and fai
     await once(server, 'listening')
     Object.assign(env, { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main',
       GITHUB_RUN_ID: '45', GITHUB_TOKEN: 'fixture-only', GITHUB_SERVER_URL: 'https://github.com',
-      GITHUB_API_URL: `http://127.0.0.1:${server.address().port}` })
+      GITHUB_API_URL: 'https://invalid.example' })
     const check = async () => {
       writeFileSync(output, '')
-      const proc = spawn(process.execPath, [argv, 'reuse'], { cwd: dir, env })
+      const origin = `http://127.0.0.1:${server.address().port}`
+      const caller = `
+        import assert from 'node:assert/strict'
+        import { main } from ${JSON.stringify(pathToFileURL(argv).href)}
+        await main(process.env, (url, options) => {
+          assert.ok(url.startsWith('https://api.github.com/repos/aspectly-labs/Mikka/'))
+          return fetch(url.replace('https://api.github.com', ${JSON.stringify(origin)}), options)
+        })
+      `
+      const proc = spawn(process.execPath, ['--input-type=module', '--eval', caller], { cwd: dir, env })
       assert.equal((await once(proc, 'exit'))[0], 0)
       return readFileSync(output, 'utf8')
     }

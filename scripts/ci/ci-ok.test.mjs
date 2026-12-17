@@ -150,6 +150,9 @@ test('a valid reuse receipt only replaces duplicate lanes on main push', () => {
   assert.equal(push.needs['daemon-checks'].result, 'success')
   assert.equal(push.needs['browser-tests'].result, 'success')
   assert.deepEqual(problems(push.needs, push.env), [])
+  const noProof = simulate(context('push', { reused_run: '' }))
+  for (const lane of lanes) assert.equal(noProof.needs[lane].result, 'success')
+  assert.deepEqual(problems(noProof.needs, noProof.env), [])
   for (const evt of ['pull_request', 'merge_group', 'schedule']) {
     const fallback = simulate(context(evt, { reused_run: '43', mergify_batch: evt === 'pull_request' ? 'true' : '' }))
     for (const lane of lanes) assert.equal(fallback.needs[lane].result, 'success')
