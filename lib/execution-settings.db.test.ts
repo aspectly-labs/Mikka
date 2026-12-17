@@ -523,7 +523,10 @@ test(
       await settings.setBotModel(alice,bot,catalogue.bindingId);
       const coordinator = await freezeBotModel({ownerId:alice.ownerId,workspaceId:alice.workspaceId,botId:null},dependencies);
       assert.equal(coordinator.modelSelection?.modelId,'dynamic-model','refreshed catalogue bindings support Coordinator execution');
-      assert.equal((await (await import('./bot-model-menu')).botModelMenu(pool,settings,alice,secondBot)).current.id,catalogue.bindingId,'the picker shows the visible option for a saved copied binding');
+      const menu = await (await import('./bot-model-menu')).botModelMenu(pool,settings,alice,secondBot);
+      const optionForSavedBinding = menu.groups.flatMap(group => group.options).find(option => option.modelId === 'dynamic-model' && option.route?.connectionId === connection);
+      assert.ok(optionForSavedBinding);
+      assert.equal(menu.current.id,optionForSavedBinding.id,'the picker shows the visible option for the saved copied binding');
       const unbound = {ownerId:'bob',workspaceId:randomUUID(),botId:randomUUID()};
       await pool.query('INSERT INTO mikka_workspaces(id) VALUES ($1)', [unbound.workspaceId]);
       await pool.query(`INSERT INTO mikka_workspace_members VALUES ($1,'bob','Bob','active')`, [unbound.workspaceId]);
