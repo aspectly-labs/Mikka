@@ -281,7 +281,7 @@ export function createFactoryStore(
       `SELECT e.id${withPayload ? ',e.payload' : ''} FROM coordinator_events e WHERE e.id=$1 AND e."userId"=$2 AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM $3::uuid AND (e."issueId" IS NULL OR e."issueId"=$4) AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=$3 AND b."ownerId"=$2))${lock && sourceBotId === null ? ' FOR SHARE OF e' : ''}`,
       [eventId, userId, sourceBotId, issueId],
     );
-    return rows.length === 1 ? rows[0] : undefined;
+    return rows[0] ?? (await import('./scheduled-task-source')).scheduledTaskSource(tx,userId,eventId,issueId,sourceBotId);
   }
   async function sourceAllowed(tx: PoolClient, userId: string, eventId: string, issueId: string, lock = true, sourceBotId = botId) {
     return Boolean(await allowedSource(tx, userId, eventId, issueId, lock, sourceBotId));

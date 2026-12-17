@@ -49,7 +49,20 @@ export async function scheduledWorkThread(tx: PoolClient, source: LockedSource) 
   // The legacy Task additionally has its own steer policy, including ancestors.
   if (thread.issueId) {
     const [{ withDatabaseClient, db }, { lockResourceAccess }] = await Promise.all([import('../db'),import('../resource-access/store')])
-    await withDatabaseClient(tx, () => lockResourceAccess(db,userId,{kind:'task',id:thread.issueId!,workspaceId},'canSteer'))
+    const {withTaskWorkspace} = await import('../task-workspace')
+    const {sql}=await import('drizzle-orm')
+    try {
+      await withTaskWorkspace(userId,workspaceId,async (_workspace,directory)=>{
+        const {rows:[project]}=await directory.execute<{id:string}>(sql`SELECT p.id FROM workspace_project_tasks pt
+          JOIN workspace_projects p ON p.id=pt."projectId" AND p."workspaceId"=pt."workspaceId"
+          WHERE pt."issueId"=${thread.issueId} AND pt."workspaceId"=${workspaceId} AND p."archivedAt" IS NULL FOR SHARE OF p,pt`)
+        const policy=await withDatabaseClient(tx, () => lockResourceAccess(db,userId,{kind:'task',id:thread.issueId!,workspaceId},'canSteer'))
+        if((policy.parentKind==='project'?policy.parentId:null)!==(project?.id??null))throw new ScheduleError('scheduleStandingTaskUnavailable',403)
+      })
+    } catch(error) {
+      if(error instanceof Error && error.message==='issueNotFound')throw new ScheduleError('scheduleStandingTaskUnavailable',403,{cause:error})
+      throw error
+    }
   }
   return thread
 }
