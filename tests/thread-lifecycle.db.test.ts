@@ -208,6 +208,48 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   assert.equal(await patchThread(outsider, rootId, { tags: [] }), null)
 })
 
+test('moving or unlinking a durable Thread updates every bound execution without using old parent edges', async () => {
+  const { rootId, issueId, workspace, agentId } = await fixture()
+  const next = await seedIssue(pool, owner.id, workspace.id)
+  const anotherWorkspace = await seedWorkspace(pool, owner.id, [{ userId: owner.id, role: 'admin' }])
+  const foreignIssue = await seedIssue(pool, owner.id, anotherWorkspace.id)
+  const threadId = randomUUID(), otherThread = randomUUID()
+  const second = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  const other = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  kept.push(second, other)
+  try {
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES($1,$3,$4,$5),($2,$3,$4,$5)',
+      [threadId, otherThread, workspace.id, owner.id, issueId])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=ANY($2::uuid[])', [threadId, [rootId, second]])
+    await pool.query('UPDATE agent_runs SET thread_id=$1,"continuesRunId"=$3 WHERE id=$2', [otherThread, other, rootId])
+
+    async function equalBinding(expected: string | null) {
+      assert.deepEqual((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=ANY($1::uuid[])', [[rootId, second]])).rows,
+        [{ issueId: expected }, { issueId: expected }])
+      assert.equal((await pool.query('SELECT issue_id FROM threads WHERE id=$1', [threadId])).rows[0].issue_id, expected)
+      assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=ANY($1::uuid[])`, [[rootId, second]])).rows,
+        Array.from({ length: 2 }, () => ({ parentKind: expected ? 'task' : null, parentId: expected })))
+      assert.equal((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [other])).rows[0].issueId, issueId)
+      assert.equal((await pool.query('SELECT issue_id FROM threads WHERE id=$1', [otherThread])).rows[0].issue_id, issueId)
+    }
+
+    assert.equal(await patchThread(outsider, threadId, { taskId: next }), null)
+    assert.equal(await patchThread(owner, threadId, { taskId: foreignIssue }), 'forbidden')
+    await equalBinding(issueId)
+    const relinked = await patchThread(owner, threadId, { taskId: next })
+    assert.ok(relinked && relinked !== 'forbidden')
+    await equalBinding(next)
+    const unlinked = await patchThread(owner, second, { taskId: null })
+    assert.ok(unlinked && unlinked !== 'forbidden')
+    await equalBinding(null)
+    const restored = await patchThread(owner, threadId, { taskId: issueId })
+    assert.ok(restored && restored !== 'forbidden')
+    await equalBinding(issueId)
+  } finally {
+    await pool.query('DELETE FROM threads WHERE id=ANY($1::uuid[])', [[threadId, otherThread]])
+  }
+})
+
 test('soft-delete hides the thread from operations and restores inside the window', async () => {
   const { rootId } = await fixture()
   assert.equal(await deleteThread(owner, rootId), true)

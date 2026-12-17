@@ -8,7 +8,8 @@ import { admitWorkThread, attachRunToThread } from './threads/store'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { readRunChain, RUN_CHAIN_MAX_DEPTH, selectedChainSql } from '@/lib/run-chain'
 import { readOwnedThread, THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
-import { threadHistorySql } from './threads/history-sql'
+import { ORIGIN, threadHistorySql } from './threads/history-sql'
+import { threadTaskAnchor } from './tenant-data/thread-bindings'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { runOutsideToken } from '@/lib/tokens/scope'
 import { runListChanged } from '@/lib/live/lists'
@@ -18,7 +19,7 @@ import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { rebindExecutionDevice, ExecutionIdentityError } from '@/lib/execution-identity'
 import { schedules } from '@/lib/schedules/runtime'
-import type { RequestWorkspaceUser } from '@/lib/request-workspace'
+import { effectiveRequestWorkspace, type RequestWorkspaceUser } from '@/lib/request-workspace'
 import type { Pool, PoolClient } from 'pg'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from './computer/store'
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
@@ -379,17 +380,21 @@ export async function sharedThread(token: string): Promise<Run | null> {
   return { ...run, messages }
 }
 
-const QUESTION_ORIGIN_SQL = `(CASE WHEN r."questionContinuation"->>'originRunId' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN (r."questionContinuation"->>'originRunId')::uuid END)`
 const LOCKED_FACTORY_PREDICATE = `(a.stage IN ('review','verify','monitor') OR (t."attemptId"=a.id AND (a.status IN ('pending','running','waiting') OR t.status IN ('pending','running','waiting'))))`
 
 /** PATCH: retarget the thread's task, tags, and/or folder (on the root the lists read). */
 export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const chain = await readRunChain(pool, user.id, source.id)
-  if (!chain) return null
-  const root = String(chain.rootRunId)
-  const chainIds = chain.attempts.map(attempt => String(attempt.runId))
+  if (!isRunId(runId)) return null
+  const workspaceId = input.taskId === undefined ? null : user[tokenWorkspace] ?? await effectiveRequestWorkspace(user)
+  const anchor = input.taskId !== undefined && workspaceId
+    ? await threadTaskAnchor(pool, { ownerId: user.id, workspaceId }, runId)
+    : null
+  const source = await ownedRun(user, anchor?.id ?? runId)
+  if (!source || (input.taskId !== undefined && source.thread_id && !anchor)) return null
+  const chain = anchor ? null : await readRunChain(pool, user.id, source.id)
+  if (!anchor && !chain) return null
+  const root = anchor?.id ?? chain!.rootRunId
+  const chainIds = chain?.attempts.map(attempt => attempt.runId) ?? [root]
   const { rows: [rootRow] } = await pool.query<{ id: string; issueId: string | null; workspaceId: string | null; threadRelation: string | null; kind: string; lockedFactoryRun: boolean }>(
     `SELECT r.id,r."issueId",r."workspaceId",r."threadRelation",r.kind,EXISTS (
        SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
@@ -425,43 +430,54 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
     } else return null
   }
   if (input.taskId === undefined && input.tags === undefined && input.folder === undefined) return source
-  // Task retarget discovers the scoped chain inside the mutation statement so
-  // concurrent retries/continuations/question-resumes move with the root
-  // instead of splitting. Re-check Factory lock atomically and keep the root
-  // thread's ACL ancestry synchronized in the same statement.
+  // Bound membership comes from the Thread foreign key. Only unbound
+  // legacy descendants can follow an old edge. Move the rows and their Task
+  // policy parents together; a different Thread never joins this mutation.
   if (input.taskId !== undefined) {
-    const moveQuery = new PgDialect().sqlToQuery(sql`WITH RECURSIVE chain AS (
+    const moveQuery = new PgDialect().sqlToQuery(sql`WITH RECURSIVE durable AS (
+         SELECT t.id FROM ${threads} t WHERE t.id=$7::uuid AND t.kind='work'
+           AND t.workspace_id=$4 AND t.owner_id=$3 AND t.issue_id IS NOT DISTINCT FROM $6::uuid
+           AND NOT EXISTS (
+             SELECT 1 FROM ${agentRuns} r WHERE r.thread_id=t.id
+               AND (r."userId"<>$3 OR r."workspaceId" IS DISTINCT FROM $4::uuid OR r."issueId" IS DISTINCT FROM $6::uuid)
+           )
+         FOR UPDATE
+       ), chain AS (
          SELECT id FROM ${agentRuns}
-         WHERE id=$1 AND "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
-           AND "issueId" IS NOT DISTINCT FROM $6::uuid AND "deletedAt" IS NULL
+         WHERE "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
+           AND "issueId" IS NOT DISTINCT FROM $6::uuid
+           AND (thread_id IN (SELECT id FROM durable)
+             OR ($7::uuid IS NULL AND thread_id IS NULL AND id=$1 AND "deletedAt" IS NULL))
          UNION
          SELECT r.id FROM ${agentRuns} r JOIN chain
-           ON r."continuesRunId"=chain.id OR r."retryOf"=chain.id OR ${sql.raw(QUESTION_ORIGIN_SQL)}=chain.id
-         WHERE r."userId"=$3 AND r."workspaceId" IS NOT DISTINCT FROM $4::uuid
+           ON r."continuesRunId"=chain.id OR r."retryOf"=chain.id OR ${sql.raw(ORIGIN('r'))}=chain.id
+         WHERE r."userId"=$3 AND r."workspaceId" IS NOT DISTINCT FROM $4::uuid AND r.thread_id IS NULL
            AND r."issueId" IS NOT DISTINCT FROM $6::uuid AND r."deletedAt" IS NULL
        ), eligible AS (
          SELECT id FROM chain
-         WHERE NOT EXISTS (
-           SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
-           WHERE a."runId" IN (SELECT id FROM chain) AND ${sql.raw(LOCKED_FACTORY_PREDICATE)}
-         )
+         WHERE EXISTS (SELECT 1 FROM chain c JOIN ${agentRuns} root ON root.id=c.id WHERE c.id=$1 AND root."deletedAt" IS NULL)
+           AND NOT EXISTS (
+             SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
+             WHERE a."runId" IN (SELECT id FROM chain) AND ${sql.raw(LOCKED_FACTORY_PREDICATE)}
+           )
        ), moved AS (
          UPDATE ${agentRuns} SET "issueId"=$2
          WHERE id IN (SELECT id FROM eligible) AND "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
-         RETURNING id, thread_id
+           AND "issueId" IS NOT DISTINCT FROM $6::uuid AND (thread_id IS NULL OR thread_id=$7::uuid)
+         RETURNING id
        ), synced_thread AS (
          UPDATE ${threads} SET issue_id=$2, updated_at=now()
-         WHERE workspace_id=$4 AND owner_id=$3 AND id IN (SELECT thread_id FROM moved)
+         WHERE id IN (SELECT id FROM durable) AND EXISTS (SELECT 1 FROM moved WHERE id=$1)
        ), synced_policy AS (
          UPDATE resource_access_policies SET "parentKind"=$5,"parentId"=$2::uuid
-         WHERE kind='thread' AND id=$1 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
+         WHERE kind='thread' AND "ownerId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
            AND ("parentKind" IS NULL OR "parentKind"='task')
-           AND EXISTS (SELECT 1 FROM moved WHERE id=$1)
+           AND id IN (SELECT id FROM moved)
          RETURNING id
        )
        SELECT EXISTS (SELECT 1 FROM moved WHERE id=$1) AS moved`)
     const { rows: [move] } = await pool.query<{ moved: boolean }>(moveQuery.sql,
-      [root, input.taskId, user.id, rootRow.workspaceId, input.taskId ? 'task' : null, previousIssueId])
+      [root, input.taskId, user.id, rootRow.workspaceId, input.taskId ? 'task' : null, previousIssueId, anchor?.threadId ?? null])
     if (!move?.moved) return null
   }
   if (input.tags !== undefined)

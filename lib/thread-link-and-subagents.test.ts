@@ -130,8 +130,10 @@ function fakeQuery(sql: string, params: unknown[] = []) {
     const key = `${params[1]}:${params[0]}`
     return { rows: state.allowedTasks.has(key) ? [{ id: params[0] }] : [] }
   }
+  // The legacy fixtures do not have persisted Thread bindings.
+  if (normalized.startsWith('WITH linked AS ( SELECT thread_id FROM "agent_runs"')) return { rows: [] }
   // patchThread atomic recursive chain + Factory lock + root ACL parent update
-  if (normalized.startsWith('WITH RECURSIVE chain AS ( SELECT id FROM "agent_runs" WHERE id=$1')) {
+  if (normalized.startsWith('WITH RECURSIVE durable AS ( SELECT t.id FROM "threads"')) {
     assert.match(normalized, /r\."continuesRunId"=chain\.id OR r\."retryOf"=chain\.id/)
     assert.match(normalized, /questionContinuation/)
     assert.match(normalized, /t\."attemptId"=a\.id AND \(a\.status IN \('pending','running','waiting'\)/)

@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns } from '../db/schema'
+import { agentRuns, threads } from '../db/schema'
 
 const dialect = new PgDialect()
 type Owner = { ownerId: string; workspaceId: string }
@@ -45,4 +45,24 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
         AND ${agentRuns.id}<>ALL(${sql.param(ids)}::uuid[])
     )`)
   return (await q.query(statement.sql, statement.params)).rows[0]
+}
+
+/** Resolve a Task-changing request to an active execution of an owned Work
+ * Thread. This selects identity, not the list of rows to be mutated. */
+export async function threadTaskAnchor(q: Query, owner: Owner, reference: string) {
+  const statement = dialect.sqlToQuery(sql`WITH linked AS (
+      SELECT thread_id FROM ${agentRuns}
+      WHERE ${agentRuns.id}=${reference} AND ${ownedRuns(owner)} AND "deletedAt" IS NULL
+    )
+    SELECT root.id, t.id AS "threadId" FROM ${threads} t
+    JOIN LATERAL (
+      SELECT r.id FROM ${agentRuns} r WHERE r.thread_id=t.id
+        AND r."workspaceId"=t.workspace_id AND r."userId"=t.owner_id
+        AND r."issueId" IS NOT DISTINCT FROM t.issue_id AND r."deletedAt" IS NULL
+      ORDER BY r."createdAt",r.id LIMIT 1
+    ) root ON true
+    WHERE t.id=(SELECT thread_id FROM linked UNION ALL SELECT ${reference}::uuid WHERE NOT EXISTS (SELECT 1 FROM linked))
+      AND t.workspace_id=${owner.workspaceId} AND t.owner_id=${owner.ownerId} AND t.kind='work'`)
+  const { rows: [row] } = await q.query(statement.sql, statement.params)
+  return row && typeof row.id === 'string' && typeof row.threadId === 'string' ? { id: row.id, threadId: row.threadId } : null
 }
