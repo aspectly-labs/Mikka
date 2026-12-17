@@ -21,7 +21,8 @@ BEGIN
     SELECT "workspaceId" INTO tenant FROM issues WHERE id=NEW."issueId" FOR SHARE;
   ELSE
     SELECT workspace_id INTO tenant FROM threads
-      WHERE id=NEW.thread_id AND owner_id=NEW."userId" AND kind='work'
+      WHERE id=NEW.thread_id AND owner_id=NEW."userId"
+        AND (kind='work' OR (kind='bot_home' AND NEW.route->>'origin'='eve' AND NEW."botId" IS NOT NULL))
         AND archived_at IS NULL AND issue_id IS NULL AND bot_id IS NOT DISTINCT FROM NEW."botId" FOR SHARE;
   END IF;
   IF tenant IS NULL THEN RAISE EXCEPTION 'taskWorkspaceUnresolved' USING ERRCODE = '23514'; END IF;

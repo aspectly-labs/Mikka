@@ -11,13 +11,18 @@ import { armDueTimerAfterCommit } from '../due-timer'
 
 const route = routeSchema.omit({ issueId: true }).extend({
   outcome: z.enum(['answer', 'pull_request', 'detect']),
-  origin: z.enum(['manual', 'schedule']),
+  origin: z.enum(['manual', 'schedule', 'eve']),
 })
 export type ThreadFactoryRoute = z.infer<typeof route>
 export type ThreadFactoryTask = Omit<import('./store').FactoryTask, 'issueId' | 'workspaceId' | 'route'> & {
   issueId: null; workspaceId: string; threadId: string; route: ThreadFactoryRoute & { flowVersion: 2 };
 }
 export type FactoryCheckWork = import('./store').FactoryTask | ThreadFactoryTask
+
+export function threadWorkRoute(sourceEventId: string, origin: ThreadFactoryRoute['origin'], outcome: ThreadFactoryRoute['outcome']) {
+  return route.parse({ sourceEventId, eventId: factoryEventId('thread-route',sourceEventId),
+    outcome, origin, rationale: 'Accepted Thread work; execute the requested outcome without an unnecessary plan.' })
+}
 
 export type ThreadWork = {
   userId: string; workspaceId: string; threadId: string; botId: string | null;
@@ -31,8 +36,7 @@ export async function admitFactoryThreadWork(tx: PoolClient, work: ThreadWork, q
   if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle')) throw new FactoryError('factoryLifecycleUnavailable')
   requireProjectResourceLease(work.userId, work.workspaceId)
   const { userId, workspaceId, threadId, botId, sourceEventId, fingerprint, outcome, origin } = work
-  const resolved = route.parse({ sourceEventId, eventId: factoryEventId('thread-route', sourceEventId),
-    outcome, origin, rationale: 'Accepted Thread work; execute the requested outcome without an unnecessary plan.' })
+  const resolved = threadWorkRoute(sourceEventId,origin,outcome)
   const { rowCount } = await tx.query(`SELECT 1 FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3
     AND bot_id IS NOT DISTINCT FROM $4::uuid AND issue_id IS NULL AND kind='work' AND archived_at IS NULL FOR UPDATE`,
     [threadId, userId, workspaceId, botId])

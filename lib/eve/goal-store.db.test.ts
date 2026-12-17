@@ -29,8 +29,9 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     await pool.query('INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$2,\'Goal fixture\')', [workspaceId, ownerId])
     await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)
       VALUES($1,$2,'Goal fixture',$3,'admin')`, [workspaceId, ownerId, ownerId + '@example.invalid'])
+    const environment = await (await import('../bot-environment')).defaultBotEnvironment(ownerId,workspaceId)
     for (const botId of [scope.botId, secondScope.botId]) {
-      await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,$4)`, [botId, ownerId, workspaceId, 'Goal fixture ' + botId])
+      await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name,"environmentId") VALUES($1,$2,$3,$4,$5)`, [botId, ownerId, workspaceId, 'Goal fixture ' + botId,environment])
     }
     await Promise.all([registerSession(scope, sessionId), registerSession(secondScope, secondSessionId)])
     const firstOperation = randomUUID()
@@ -61,6 +62,13 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     await markEventAccepted(scope, acceptedPlan.eventId, { sessionId, deliveryId: randomUUID() })
     const stalePlan = await plan(randomUUID())
     const initial = await first()
+    const factory = async (botId = scope.botId) => (await pool.query(
+      `SELECT t.id,t.thread_id,t."issueId",t.status,a.status AS "attemptStatus",t.reason,h.kind FROM factory_tasks t
+        JOIN factory_attempts a ON a.id=t."attemptId" JOIN threads h ON h.id=t.thread_id
+        WHERE t."botId"=$1 AND t.route->>'origin'='eve'`,[botId])).rows
+    const admittedFactory = (await factory())[0]
+    assert.deepEqual([admittedFactory.issueId,admittedFactory.status,admittedFactory.attemptStatus,admittedFactory.kind],
+      [null,'pending','pending','bot_home'])
     await t.test('only a native Plan receipt can be replayed while this Bot is starting a Goal', async () => {
       await assert.rejects(plan(randomUUID()), /threadDeliveryUnavailable/)
       await assert.rejects(plan(priorPlanOperation), /threadDeliveryUnavailable/)
@@ -72,6 +80,7 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       const pending = (await pool.query('SELECT "deliveredAt","nextWakeAt" > now() AS deferred FROM coordinator_events WHERE id=$1', [priorPlan.eventId])).rows[0]
       assert.deepEqual(pending, { deliveredAt: null, deferred: true })
       const ordinary = await acceptEveMessage(scope, 'Send the progress update', {}, submission(randomUUID()), undefined, sessionId)
+      assert.equal((await factory()).length,1,'Ordinary Eve text does not create a second Factory task.')
       const outbox = await pendingEveDeliveryEvents(scope.ownerId, scope.botId)
       assert.ok(outbox.some(event => event.id === ordinary.eventId))
       assert.ok(outbox.every(event => event.id !== priorPlan.eventId))
@@ -110,6 +119,9 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
         admitEveGoalTurn(secondScope, { ...bindings, sessionId: secondSessionId, authority: secondAuthority }),
       ])
       assert.equal(firstTurn?.status, 'active')
+      assert.equal((await factory())[0]?.status,'running')
+      assert.equal((await factory()).length,1)
+      assert.notEqual((await factory(secondScope.botId))[0]?.thread_id,admittedFactory.thread_id)
       assert.equal(secondTurn?.status, 'active')
       await assert.rejects(plan(randomUUID()), /threadDeliveryUnavailable/)
       assert.equal((await admitEveGoalTurn(scope, bindings))?.id, authority.goalId)
@@ -158,8 +170,17 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       await admitEveGoalTurn(scope, { ...bindings, turnId: 'turn_3', deliveryId: 'delivery-3', authority: next })
       const verified = { ...result, turnId: 'turn_3', callId: 'call-3' }
       assert.equal(await recordEveGoalResult(scope, verified), true)
+      const { finishEveTurn } = await import('./settlement')
+      const { eveStreamId } = await import('./stream-id')
+      await finishEveTurn(scope,{sessionId,turnId:'turn_3',outcome:'completed',messages:[{
+        role:'assistant',mikkaStreamId:eveStreamId(sessionId,'turn_3'),content:[{type:'text',text:'The two fixtures agree.'}],
+      }]})
       assert.equal(await settleEveGoalTurn(scope, { sessionId, turnId: 'turn_3', outcome: 'completed', resultCallId: verified.callId }), null)
       assert.equal((await readEveBotGoal(db, scope, sessionId))?.status, 'complete')
+      assert.equal((await factory())[0]?.status,'passed')
+      assert.equal((await factory())[0]?.id,admittedFactory.id)
+      assert.equal((await factory())[0]?.thread_id,admittedFactory.thread_id)
+      assert.match((await factory())[0]?.reason,/No pull request was verified/)
     })
     await t.test('clear and late Start replays cannot restore a completed Goal', async () => {
       const clear = { sessionId, goalId: authority.goalId, generation: 2, operationId: randomUUID(), kind: 'clear' as const }
@@ -176,6 +197,21 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       await admitEveGoalTurn(secondScope, turn)
       assert.equal(await settleEveGoalTurn(secondScope, { ...turn, outcome: 'completed', allowContinuation: false }), null)
       assert.equal((await readEveBotGoal(db, secondScope, secondSessionId))?.status, 'paused')
+      assert.equal((await factory(secondScope.botId))[0]?.status,'waiting')
+    })
+    await t.test('a native completion claim alone cannot pass Factory work', async () => {
+      const resumed = await recordEveGoalControl(secondScope,{sessionId:secondSessionId,goalId:secondAuthority.goalId,
+        generation:1,operationId:randomUUID(),kind:'resume'})
+      assert.ok(resumed.resume)
+      const turn = {sessionId:secondSessionId,turnId:'turn_no_receipt',deliveryId:'delivery-no-receipt',authority:resumed.resume}
+      await admitEveGoalTurn(secondScope,turn)
+      assert.equal(await recordEveGoalResult(secondScope,{sessionId:secondSessionId,turnId:turn.turnId,
+        goalId:secondAuthority.goalId,generation:2,callId:'claimed-only',result:'complete'}),true)
+      await settleEveGoalTurn(secondScope,{sessionId:secondSessionId,turnId:turn.turnId,outcome:'completed',resultCallId:'claimed-only'})
+      assert.equal((await factory(secondScope.botId))[0]?.status,'blocked')
+      assert.equal((await readEveBotGoal(db,secondScope,secondSessionId))?.status,'blocked')
+      assert.match((await factory(secondScope.botId))[0]?.reason,/without a confirmed Thread response/)
+      assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
     })
   } finally {
     await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])

@@ -7,7 +7,7 @@ type Owner = { issueId: string; scopeVersion: number | null } | { threadId: stri
 type Scope = Owner & { userId: string; workspaceId: string; botId: string | null }
 
 /** Start work in the same Factory ledger, regardless of its product owner. */
-export async function insertFactoryRoute<R extends Route>(tx: PoolClient, scope: Scope, route: R) {
+export async function insertFactoryRoute<R extends Route>(tx: Pick<PoolClient, "query">, scope: Scope, route: R) {
   const issueId = 'issueId' in scope ? scope.issueId : null
   const threadId = 'threadId' in scope ? scope.threadId : null
   const scopeVersion = 'scopeVersion' in scope ? scope.scopeVersion : null

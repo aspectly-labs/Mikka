@@ -150,10 +150,13 @@ export async function acceptEveMessage(scope:EveScope,message:MessageContent,con
     })
     return { eventId, createdTaskId: created.issueId, goalStart }
   }
-  const { eventId, createdTaskId, goalStart, planReceipt } = await db.transaction(async tx => {
+  const persist = () => db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
     return withDatabaseTransaction(tx, () => accept(tx))
   })
+  const { eventId, createdTaskId, goalStart, planReceipt } = objective?.success
+    ? await (await import('../task-workspace')).withTaskWorkspace(scope.ownerId,scope.workspaceId,persist)
+    : await persist()
   if (planReceipt) return { eventId, context: [], planMode, planReceipt, goalStart: undefined }
   ingress.set(request,{scope,eventId,goalStart,planMode})
   const contextual = text === input.text ? [] : [withQuote(withBrowserNotes('',product.notes) ?? '',product.quote)]
