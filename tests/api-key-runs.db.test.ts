@@ -902,7 +902,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const input = { expectedOwnerId: userId, expectedWorkspaceId: workspaceId, machine: { kind:'cloud' as const },
       requestId: randomUUID(), message: 'Inspect', model: { id: 'key-model-a' } }
     assert.equal((await pool.query('SELECT 1 FROM bots WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
-    assert.equal((await pool.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
+    assert.equal((await workspacePool.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
     await pool.query(`INSERT INTO model_order_settings ("ownerId","workspaceId",customized,"preferredHarness")
       VALUES ($1,$2,true,'codex') ON CONFLICT ("ownerId","workspaceId") DO UPDATE SET customized=true,"preferredHarness"='codex'`,
       [userId, workspaceId])
