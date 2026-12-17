@@ -24,6 +24,11 @@ export class StandaloneMachineBusy extends ActionFailureError {
   constructor() { super('threadCannotContinue') }
 }
 
+/** Only ordinary first-use cloud setup may be moved outside the resource lease. */
+export class StandaloneCloudEnvironmentRequired extends ActionFailureError {
+  constructor(cause: ActionFailureError) { super('projectResourceConflict', undefined, undefined, { cause }) }
+}
+
 export type StandaloneAdmission = {
   botId?: string | null
   userId: string

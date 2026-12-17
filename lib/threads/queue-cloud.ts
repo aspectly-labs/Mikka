@@ -16,6 +16,7 @@ import { personalMailboxEnabled } from '@/lib/personal-mailbox-config'
 import { captureTraceContext } from '@/lib/tracing/context'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
+import { StandaloneCloudEnvironmentRequired } from './standalone-input'
 import { ensureBotTaskRuntime } from '@/lib/computer/task-runtime'
 import { ensureRecordedBotHarnessRuntime } from '@/lib/computer/bot-runtime-records'
 import { cloudTaskTarget } from '@/lib/computer/cloud-task-target'
@@ -129,7 +130,11 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
   return withDatabaseClient(client, async () => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
     await lockExecutionThread(input)
-    const botId = input.botId ?? await ensureCoordinatorBot(pool, input, client)
+    const botId = input.botId ?? await ensureCoordinatorBot(pool, input, client).catch((cause: unknown) => {
+      if (!input.sourceRun && !input.review && cause instanceof ActionFailureError && cause.code === 'projectResourceConflict')
+        throw new StandaloneCloudEnvironmentRequired(cause)
+      throw cause
+    })
     const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
     const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
