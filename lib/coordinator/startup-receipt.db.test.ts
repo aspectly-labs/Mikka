@@ -60,7 +60,7 @@ function ownBackgroundWork() {
 const backgroundWork = databaseUrl ? ownBackgroundWork() : null
 const runtime = databaseUrl ? await Promise.all([
   import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-events'),
-  import('./coordinator-bot'), import('../db/listen'), import('../db/commit-effects'),
+  import('@/tests/support/legacy-coordinator-startup'), import('../db/listen'), import('../db/commit-effects'),
   import('../db/egress-sample'), import('../builtin-gateway/runtime'), import('../workspace-db'),
 ]) : null
 // Capture this test process's configured runtime during setup. It is lazy:
@@ -292,7 +292,7 @@ async function notificationBarrier(listener: PoolClient, channel: string) {
  * the actual old store operation as an unsafe composite step would.
  */
 async function unsafeComposite(f: Fixture, candidate: CoordinatorStartupSettingsCandidate): Promise<CoordinatorStartupTake> {
-  const coordinator = await runtime![4].isCoordinatorBot(f.pool, f.owner, f.botId)
+  const coordinator = await runtime![4].readLegacyStartupMarker(f.pool, f.owner, f.botId)
   const inbox = await runtime![2].takeInbox(f.owner, f.holder, f.botId)
   return inbox.held ? { kind: 'ready', settings: { ...candidate, coordinator }, inbox, replayed: false } : { kind: 'not-held', inbox }
 }
@@ -949,7 +949,7 @@ dbTest('startup normal paths use no more statements than old settings plus inbox
         await runtime![0].withDatabaseClient(client, async () => {
           let inbox: InboxTake
           if (mode === 'old') {
-            const coordinator = await runtime![4].isCoordinatorBot(client, f.owner, f.botId)
+            const coordinator = await runtime![4].readLegacyStartupMarker(client, f.owner, f.botId)
             entrySettings.old = { ...candidate, coordinator }
             inbox = await runtime![2].takeInbox(f.owner, f.holder, f.botId)
           } else {
