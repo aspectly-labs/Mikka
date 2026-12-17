@@ -35,7 +35,7 @@ type Handoff = {
   tokenHash: string
   bootstrap: string
   metered: boolean
-  portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string }
+  portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string; required: boolean }
 }
 
 async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): Promise<Handoff | null> {
@@ -158,7 +158,9 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): 
   const needsSource = source && (allocatedTaskProvider(source) !== 'cloudflare' || (source.size !== null && source.size !== size) || source.capture === 'ready')
   if (needsSource && (source.capture !== 'ready' || !portableTaskArchiveEnabled()))
     throw new TaskWorkspaceArchiveUnavailable()
-  const portableSource = needsSource ? { scope, runId: source.runId } : undefined
+  // A new conversation Fork may use its selected attempt's archive, but
+  // it does not require historical files once that archive was superseded.
+  const portableSource = needsSource ? { scope, runId: source.runId, required: run.threadRelation !== 'fork' } : undefined
   const issued = await prepareThreadRegistration(tx, {
     runId,
     deviceId,
@@ -293,7 +295,7 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
     const archiveSignal = AbortSignal.timeout(120_000)
     const archive = handoff.portableSource
       ? await loadTaskWorkspaceArchive(pool, handoff.portableSource.scope, handoff.portableSource.runId, archiveSignal) : null
-    if (handoff.portableSource && archive?.source.runId !== handoff.portableSource.runId)
+    if (handoff.portableSource?.required && !archive)
       throw new TaskWorkspaceArchiveUnavailable()
     try {
       const { connection, instanceId, portableWorkspace } = await openOwnedCloudflareTaskMachine(pool, actor, runId, archive ?? undefined, archiveSignal)

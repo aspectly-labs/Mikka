@@ -714,16 +714,16 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
   if (!run.issueId) throw new ActionFailureError('threadCannotContinue')
   const { forkNote } = await import('./thread-fork-context')
-  const note = await forkNote(pool, userId, chain, { runId: sourceRunId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
-  if (!note) throw new ActionFailureError('runNotFound')
+  const fork = await forkNote(pool, userId, chain, { runId: sourceRunId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
+  if (!fork) throw new ActionFailureError('runNotFound')
   const { readTaskThreadRun, admittedThreadId } = await import('@/lib/thread-dispatch')
   const sourceRun = await readTaskThreadRun(pool, userId, run.id)
   if (!sourceRun) throw new ActionFailureError('runNotFound')
-  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, sourceRunId)
+  const queued = await queueNextRun(userId, run, sourceRun, fork.note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, fork.sourceRunId)
   if ('error' in queued) throw new ActionFailureError(isActionErrorCode(queued.error) ? queued.error : 'runInvalid')
   // The fork's edge to its source (#2936, #4073): preserves the source thread untouched.
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
-    [queued.runId, userId, sourceRunId])
+    [queued.runId, userId, fork.sourceRunId])
   // The instruction is already in the run's brief; this row shows it in the new thread as the person's message, as a
   // continuation shows its words, and is never delivered again. Derive a deterministic ID from requestId so replays
   // are idempotent and never insert duplicate instruction messages.

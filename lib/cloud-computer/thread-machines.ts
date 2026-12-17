@@ -1325,12 +1325,14 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, repositoryKey: run.repoPath,
       }, last.runId, AbortSignal.timeout(120_000))
       const source = portableTransfer.archive?.source
-      if (last?.state === 'ready' && (!source || source.runId !== last.runId
-        || source.epoch !== Number(last.epoch) || source.operationId !== last.operationId))
+      if (last?.state === 'ready' && (source
+        ? source.epoch !== Number(last.epoch) || source.operationId !== last.operationId
+        : run.threadRelation !== 'fork'))
         throw new ComputerError(409, 'Latest task workspace archive is unavailable')
     }
     const portableWorkspace = portableTransfer.archive
-    if (requiresPortableSource && !connected && portableWorkspace?.source.runId !== priorSource.runId)
+    if (requiresPortableSource && !connected && (portableWorkspace
+      ? portableWorkspace.source.runId !== priorSource.runId : run.threadRelation !== 'fork'))
       throw new TaskWorkspaceArchiveUnavailable()
     if (pendingPortableRestore && !portableWorkspace)
       throw new ComputerError(409, 'Pending task workspace restore is unavailable')

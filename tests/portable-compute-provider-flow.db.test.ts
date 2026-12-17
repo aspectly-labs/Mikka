@@ -439,18 +439,21 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     const originalRunId = first.runId
     const originalThread = (await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [originalRunId])).rows[0]?.thread_id
     assert.ok(originalThread)
-    const saveArchive = async (runId: string, file: string) => {
-      const machine = await row(runId)
-      assert.equal(machine.agentDefinition.readOnly === true, false)
-      await daemon(machine, 'cloudflare', 'write', machine.lifecycle.portableWorkspaceRestore ?? null)
-      const guest = services.guest('cloudflare', machine.sandboxId)
-      await guest.write(`${guest.dataDirectory}/worktrees/${runId}/${file}`, Buffer.from(file + '\n'))
+    const parkArchive = async (runId: string) => {
       await pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',
         "startedAt"=now(),"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [runId])
       await parkThreadMachine(pool, actor, runId)
       const archive = (await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === runId)
       assert.ok(archive)
       return archive
+    }
+    const saveArchive = async (runId: string, file: string) => {
+      const machine = await row(runId)
+      assert.equal(machine.agentDefinition.readOnly === true, false)
+      await daemon(machine, 'cloudflare', 'write', machine.lifecycle.portableWorkspaceRestore ?? null)
+      const guest = services.guest('cloudflare', machine.sandboxId)
+      await guest.write(`${guest.dataDirectory}/worktrees/${runId}/${file}`, Buffer.from(file + '\n'))
+      return parkArchive(runId)
     }
     await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)',
       [randomUUID(), originalRunId, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Fixture source.' })])
@@ -459,6 +462,8 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       runId: originalRunId, itemId: 'text:source', mode: 'full', text: 'Explore a second edit', requestId: randomUUID(),
     })
     assert.notEqual(sibling.threadId, originalThread)
+    assert.deepEqual((await row(sibling.runId)).lifecycle.portableWorkspaceRestore,
+      { size: Number(originalArchive.size), sha256: originalArchive.sha256, headSha: originalArchive.headSha })
     const siblingArchive = await saveArchive(sibling.runId, 'only-sibling.txt')
     assert.notEqual(originalArchive.sha256, siblingArchive.sha256)
     assert.equal((await sourceAt(issueId)).rowCount, 2)
@@ -474,6 +479,27 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     const restoredPath = `${fresh.dataDirectory}/worktrees/${continued.runId}`
     assert.equal((await fresh.read(restoredPath + '/only-original.txt')).toString(), 'only-original.txt\n')
     await assert.rejects(fresh.read(restoredPath + '/only-sibling.txt'), { code: 'ENOENT' })
+    assert.deepEqual((await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === sibling.runId), siblingArchive)
+
+    // A later attempt now owns A's latest workspace. An older-message Fork
+    // takes the conversation cutoff, not the later or sibling working files.
+    await fresh.write(restoredPath + '/only-later.txt', Buffer.from('later A content\n'))
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)',
+      [randomUUID(), continued.runId, JSON.stringify({ type: 'text-delta', id: 'future', delta: 'A later reply must not enter the older fork.' })])
+    const laterArchive = await parkArchive(continued.runId)
+    assert.notEqual(laterArchive.sha256, originalArchive.sha256)
+    assert.equal((await sourceAt(issueId)).rows.some(candidate => candidate.sourceRunId === originalRunId), false)
+    const earlier = await forkThread(ownerId, workspaceId, {
+      runId: originalThread, itemId: `text:${originalRunId}:source`, mode: 'full',
+      text: 'Take another direction from the opening message', requestId: randomUUID(),
+    })
+    const earlierRun = (await pool.query('SELECT "parentRunId",prompt FROM agent_runs WHERE id=$1', [earlier.runId])).rows[0]
+    assert.equal(earlierRun.parentRunId, originalRunId)
+    assert.match(earlierRun.prompt, /Fixture source\./)
+    assert.doesNotMatch(earlierRun.prompt, /A later reply must not enter/)
+    assert.deepEqual(services.boots.at(-1), { provider: 'cloudflare', runId: earlier.runId })
+    assert.equal((await row(earlier.runId)).lifecycle.portableWorkspaceRestore, undefined)
+    assert.deepEqual((await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === continued.runId), laterArchive)
     assert.deepEqual((await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === sibling.runId), siblingArchive)
   })
 })
