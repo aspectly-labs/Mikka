@@ -297,7 +297,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
 
   await t.test('read-only sticks when a cloud thread continues: a read-only ask on a writable thread, and a read-only thread asked again', async () => {
     const r = await person('cloud-readonly-thread')
-    const definitionOf = async (runId: string) => (await pool.query(`SELECT r."agentDefinition",d.kind,(SELECT count(*)::int FROM run_publications p WHERE p."runId"=r.id) AS publications
+    const definitionOf = async (runId: string) => (await pool.query(`SELECT r."agentDefinition",r.thread_id,d.kind,(SELECT count(*)::int FROM run_publications p WHERE p."runId"=r.id) AS publications
       FROM agent_runs r JOIN devices d ON d.id=r."deviceId" WHERE r.id=$1`, [runId])).rows[0]
     type Continued = { runId: string; thread: string; threadId: string }
     // Its own task numbers: another person's task 7 on octo/repo already holds that publication branch.
@@ -307,13 +307,13 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [writable.runId])
     await recordNativeExit(writable.runId)
     const look = await steps.dispatchRun(r.id, { model: { harness: 'codex' as const }, issueId: work, repo: 'octo/repo', readOnly: true, requestKey: `dispatch:${randomUUID()}` }, undefined, r.botId) as unknown as Continued
-    assert.deepEqual([look.thread, look.threadId], ['continued', writable.runId])
+    assert.deepEqual([look.thread, look.threadId], ['continued', (await definitionOf(writable.runId)).thread_id])
     const looked = await definitionOf(look.runId)
     assert.deepEqual([looked.kind, looked.agentDefinition.readOnly, looked.agentDefinition.repositoryAdmission, looked.publications], ['cloud', true, undefined, 0])
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [look.runId])
     await recordNativeExit(look.runId)
     const again = await dispatch(r.id, work, r.botId) as unknown as Continued
-    assert.deepEqual([again.thread, again.threadId], ['continued', writable.runId])
+    assert.deepEqual([again.thread, again.threadId], ['continued', (await definitionOf(writable.runId)).thread_id])
     const kept = await definitionOf(again.runId)
     assert.deepEqual([kept.kind, kept.agentDefinition.readOnly, kept.agentDefinition.repositoryAdmission, kept.publications], ['cloud', true, undefined, 0], 'a read-only thread stays read-only')
 
@@ -325,7 +325,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [first.runId])
     await recordNativeExit(first.runId)
     const next = await steps.dispatchComputerThread(r.id, { botId: r.botId, issueId: task, harness: 'codex', note: 'Look further.' }, `call-${randomUUID()}`, undefined, undefined, r.botId) as unknown as Continued
-    assert.deepEqual([next.thread, next.threadId], ['continued', first.runId])
+    assert.deepEqual([next.thread, next.threadId], ['continued', (await definitionOf(first.runId)).thread_id])
     assert.deepEqual([(await definitionOf(next.runId)).agentDefinition.readOnly, (await definitionOf(next.runId)).agentDefinition.repositoryAdmission], [true, undefined])
   })
 
@@ -338,12 +338,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const work = await anotherTask(m.id, 41)
     const first = await dispatch(m.id, work, m.botId) as unknown as Result
     const firstDefinition = await frozen(first.runId!)
+    const originalThread = (await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [first.runId])).rows[0].thread_id
+    assert.ok(originalThread)
     assert.equal(firstDefinition.model, 'gpt-5')
     // The thread stops to ask the person; the Coordinator continues it.
     await pool.query('UPDATE agent_runs SET status=\'stopped\',"finishedAt"=now() WHERE id=$1', [first.runId])
     await recordNativeExit(first.runId!)
     const next = await steps.dispatchRun(m.id, { model: { harness: 'codex' as const }, issueId: work, note: 'The person answered: use the mobile layout.', requestKey: `dispatch:${randomUUID()}` }, undefined, m.botId) as unknown as Result
-    assert.deepEqual([next.thread, next.threadId], ['continued', first.runId], JSON.stringify(next))
+    assert.deepEqual([next.thread, next.threadId], ['continued', originalThread], JSON.stringify(next))
     const nextDefinition = await frozen(next.runId!)
     assert.equal(nextDefinition.model, 'gpt-5', 'the continuation keeps the thread\'s model')
     assert.equal(nextDefinition.cliModelSelection, 'explicit')
