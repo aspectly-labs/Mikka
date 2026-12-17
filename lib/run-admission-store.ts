@@ -237,6 +237,7 @@ export async function acceptLocalRun(input: {
     const threadId = await admitWorkThread(tx, {
       ownerId: input.userId, workspaceId: task.workspaceId, issueId: task.id, botId: input.botId,
       environmentId: effectiveExecution?.environment?.id ?? null, source: threadSource,
+      preserveForkEnvironment: Boolean(input.fork) && input.pinnedEnvironmentId !== undefined,
     })
     const traceContext = captureTraceContext({ runId: input.id, threadId: threadId ?? undefined, taskId: task.id, posthogDistinctId: input.userId })
     if (traceContext) definition.traceContext = traceContext

@@ -1474,11 +1474,12 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.notEqual(fork.runId, source.runId)
     assert.notEqual(fork.threadId, fork.runId)
     const { rows: branches } = await pool.query(
-      `SELECT r.id, t.id AS "threadId" FROM agent_runs r JOIN threads t ON t.id=r.thread_id
+      `SELECT r.id, t.id AS "threadId", t.bot_id AS "botId" FROM agent_runs r JOIN threads t ON t.id=r.thread_id
        WHERE r.id IN ($1,$2) AND t.owner_id=$3 AND t.workspace_id=$4 AND t.issue_id=$5`,
       [source.runId, fork.runId, owner.id, owner.ws.id, owner.issueId])
     assert.equal(branches.length, 2)
     assert.equal(branches.find(row => row.id === fork.runId)?.threadId, fork.threadId)
+    assert.equal(branches.find(row => row.id === fork.runId)?.botId, owner.botId, 'same-Environment Fork stays with its Bot')
     assert.notEqual(branches.find(row => row.id === source.runId)?.threadId, fork.threadId)
     assert.equal(fork.replacedThreadId, null, 'true fork never replaces the source thread')
     const { rows: [run] } = await pool.query('SELECT status,"issueId","continuesRunId","parentRunId","threadRelation",prompt FROM agent_runs WHERE id=$1', [fork.runId])
@@ -1510,14 +1511,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('owner Fork preserves its explicit historical placement, including no Environment', async t => {
     const { forkThread } = await import('../lib/thread-continue')
-    const { ensureBotEnvironment } = await import('../lib/project-resources/store')
+    const { saveEnvironment } = await import('../lib/project-resources/store')
     for (const historicalEnvironment of [false, true]) await t.test(historicalEnvironment ? 'historical Environment different from the current Bot' : 'historically no Environment', async () => {
       const owner = await person()
       const source = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
       assert.ok(source.runId, JSON.stringify(source))
       const { rows: [current] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [owner.botId])
       assert.ok(current.environmentId)
-      const environment = historicalEnvironment ? await ensureBotEnvironment(owner.id, owner.ws.id, 'Historical placement', []) : null
+      const environment = historicalEnvironment ? (await saveEnvironment(owner.id, { workspaceId: owner.ws.id, name: 'Historical placement', configuration: {} })).id : null
+      assert.notEqual(environment, current.environmentId)
       const { rows: [old] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [source.runId])
       assert.ok(old.agentDefinition.projectExecution?.environment)
       const oldExecution = { ...old.agentDefinition.projectExecution, environment: environment ? { ...old.agentDefinition.projectExecution.environment, id: environment } : null }
