@@ -277,21 +277,24 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
     process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
     try {
+      assert.ok(f.remote, 'the cloud fixture owns a repository')
       const source = await dispatchComputerTask(f.actor.userId, {
         botId: f.botId, issueId: f.issueId, harness: 'claude_code', model: f.admitted.agentDefinition.apiKey.model,
         apiKeyId: f.first.id, repo: f.remote, readOnly: true, note: 'Inspect the fixture.',
       }, 'owner-start:' + randomUUID())
-      assert.ok('runId' in source, JSON.stringify(source))
+      const sourceRunId = 'runId' in source ? source.runId : undefined
+      const sourceError = 'error' in source ? source.error : undefined
+      assert.ok(!sourceError && typeof sourceRunId === 'string', JSON.stringify(source))
       const factory = async (runId: string) => (await pool.query(
         'SELECT t.id,t.status,t.revision,t."attemptId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2',
         [runId, f.actor.userId],
       )).rows[0]
-      const original = await factory(source.runId)
+      const original = await factory(sourceRunId)
       assert.equal(original?.status, 'running')
       await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [
-        randomUUID(), source.runId, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Existing cloud task.' }),
+        randomUUID(), sourceRunId, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Existing cloud task.' }),
       ])
-      const request = { runId: source.runId, itemId: 'text:source', mode: 'full' as const, text: 'Explore a parallel idea.', requestId: randomUUID() }
+      const request = { runId: sourceRunId, itemId: 'text:source', mode: 'full' as const, text: 'Explore a parallel idea.', requestId: randomUUID() }
       const snapshot = async () => (await pool.query(
         `SELECT (SELECT count(*) FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2) AS runs,
           (SELECT count(*) FROM threads WHERE owner_id=$1 AND issue_id=$2) AS threads,
@@ -306,38 +309,38 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
 
       await nested.test('busy refusal is read-only for the original run, machine and Factory, without queueing a branch', async () => {
         const counts = await snapshot()
-        const before = await row(source.runId)
-        const sourceMachine = await machine(source.runId)
+        const before = await row(sourceRunId)
+        const sourceMachine = await machine(sourceRunId)
         assert.ok(sourceMachine.sandboxId)
         const lifecycleCount = lifecycleStarts.length
         await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, request), { code: 'threadWorking' })
         assert.deepEqual(await snapshot(), counts)
-        assert.deepEqual(await row(source.runId), before)
-        assert.deepEqual(await machine(source.runId), sourceMachine)
-        assert.deepEqual(await factory(source.runId), original)
+        assert.deepEqual(await row(sourceRunId), before)
+        assert.deepEqual(await machine(sourceRunId), sourceMachine)
+        assert.deepEqual(await factory(sourceRunId), original)
         assert.equal(lifecycleStarts.length, lifecycleCount)
       })
 
       // End the old compute explicitly in this fixture, then retry the same
       // request. The earlier busy response did not reserve or consume it.
-      await threadMachineAction(pool, f.actor, source.runId, 'end')
-      const idle = await factory(source.runId)
-      const sourceBefore = await row(source.runId)
+      await threadMachineAction(pool, f.actor, sourceRunId, 'end')
+      const idle = await factory(sourceRunId)
+      const sourceBefore = await row(sourceRunId)
       await nested.test('same requested Fork gets one independent durable Thread, Factory receipt and machine', async () => {
         const receipt = await forkThread(f.actor.userId, f.actor.workspaceId, request)
         const child = await row(receipt.runId)
         assert.equal(receipt.replacedThreadId, null)
         assert.equal(child.thread_id, receipt.threadId)
         assert.equal(child.botId, f.botId)
-        assert.equal(child.parentRunId, source.runId)
+        assert.equal(child.parentRunId, sourceRunId)
         assert.equal(child.threadRelation, 'fork')
         assert.notEqual(child.thread_id, sourceBefore.thread_id)
         const own = await factory(receipt.runId)
         assert.ok(own && own.id !== idle.id)
         assert.equal(own.status, 'running')
         assert.ok((await machine(receipt.runId)).sandboxId)
-        assert.deepEqual(await factory(source.runId), idle)
-        assert.deepEqual(await row(source.runId), sourceBefore)
+        assert.deepEqual(await factory(sourceRunId), idle)
+        assert.deepEqual(await row(sourceRunId), sourceBefore)
         // Release only the new machine before the next independent attempt.
         await threadMachineAction(pool, f.actor, receipt.runId, 'end')
       })
@@ -359,9 +362,9 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
         } finally {
           threadMachineProvider.create = create
         }
-        assert.ok(childRunId && childRunId !== source.runId)
+        assert.ok(childRunId && childRunId !== sourceRunId)
         const child = await row(childRunId)
-        assert.equal(child.parentRunId, source.runId)
+        assert.equal(child.parentRunId, sourceRunId)
         assert.equal(child.status, 'failed')
         assert.ok(child.deletedAt)
         assert.equal((await machine(childRunId)).state, 'ended')
@@ -370,8 +373,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
         const counts = await snapshot()
         await assert.rejects(forkThread(f.actor.userId, f.actor.workspaceId, rejected))
         assert.deepEqual(await snapshot(), counts, 'retry cannot publish or queue a second rejected Fork')
-        assert.deepEqual(await row(source.runId), sourceBefore)
-        assert.deepEqual(await factory(source.runId), idle)
+        assert.deepEqual(await row(sourceRunId), sourceBefore)
+        assert.deepEqual(await factory(sourceRunId), idle)
       })
     } finally {
       process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
