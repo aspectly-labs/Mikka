@@ -114,16 +114,16 @@ export async function recoverEveGoalStart(scope: EveScope, sourceEventId: string
 
 /** Called within the existing personal submission transaction and Bot lock. */
 export async function recordEveGoalStart(tx: AppTransaction, scope: EveScope, input: {
-  sessionId: string; operationId: string; sourceEventId: string; objective: string
+  sessionId: string; operationId: string; sourceEventId: string; objective: string; outcome?: 'answer'
 }): Promise<Start> {
-  const { sessionId, operationId, sourceEventId, objective } = input
+  const { sessionId, operationId, sourceEventId, objective, outcome } = input
   const { acceptEveFactoryGoal } = await import('../factory/eve-goal')
-  const requestDigest = snapshotDigest({ kind: 'start', sourceEventId, objective })
+  const requestDigest = snapshotDigest({ kind: 'start', sourceEventId, objective, ...(outcome ? {outcome} : {}) })
   const receipt = await readOperation(tx, scope, sessionId, operationId)
   if (receipt) {
     if (receipt.kind !== 'start' || receipt.source_event_id !== sourceEventId || receipt.request_digest !== requestDigest)
       throw new ActionFailureError('submissionConflict')
-    await acceptEveFactoryGoal(tx,scope,sourceEventId)
+    await acceptEveFactoryGoal(tx,scope,sourceEventId,outcome)
     return { kind: 'start', goalId: receipt.goal_id, generation: receipt.generation, operationId, sourceEventId }
   }
   const goalId = randomUUID()
@@ -139,7 +139,7 @@ export async function recordEveGoalStart(tx: AppTransaction, scope: EveScope, in
   await tx.execute(sql`
     INSERT INTO eve_bot_goal_operations (session_id,operation_id,goal_id,generation,kind,source_event_id,request_digest)
     VALUES (${sessionId},${operationId}::uuid,${goalId}::uuid,${goal.generation},'start',${sourceEventId}::uuid,${requestDigest})`)
-  await acceptEveFactoryGoal(tx,scope,sourceEventId)
+  await acceptEveFactoryGoal(tx,scope,sourceEventId,outcome)
   await botChatChanged(tx, scope.ownerId, scope.botId)
   return { kind: 'start', goalId, generation: goal.generation, operationId, sourceEventId }
 }
@@ -328,7 +328,7 @@ export async function settleEveGoalTurn(scope: EveScope, input: {
       const delivery = await (await import('../factory/eve-goal')).advanceEveFactoryGoal(tx,scope,
         {sessionId,goalId:goal.id,generation:goal.generation,turnId},status)
       if (status === 'complete' && delivery !== 'passed') await tx.execute(sql`
-        UPDATE eve_bot_goals SET status='blocked',updated_at=now()
+        UPDATE eve_bot_goals SET status=${delivery === 'waiting' ? 'paused' : 'blocked'},updated_at=now()
         WHERE session_id=${sessionId} AND id=${goal.id}::uuid AND generation=${goal.generation}`)
     }
     await botChatChanged(tx, scope.ownerId, scope.botId)

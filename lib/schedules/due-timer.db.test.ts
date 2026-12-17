@@ -19,7 +19,7 @@ test('schedules due timer: exact due times, no minute sweep', { skip: !valid }, 
   const schema = `schedule_due_${randomUUID().replaceAll('-', '')}`
   const admin = new Pool({ connectionString: target, max: 1 })
   await admin.query(`CREATE SCHEMA ${schema}`)
-  for (const table of ['"user"', 'bots', 'coordinator_events', 'coordinator_messages', 'user_schedules', 'schedule_occurrences', 'inbox_snoozes', 'inbox_conversation_snoozes']) {
+  for (const table of ['"user"', 'bots', 'coordinator_bots', 'threads', 'factory_tasks', 'factory_attempts', 'factory_events', 'coordinator_events', 'coordinator_messages', 'user_schedules', 'schedule_occurrences', 'inbox_snoozes', 'inbox_conversation_snoozes']) {
     await admin.query(`CREATE TABLE ${schema}.${table} (LIKE public.${table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)`)
   }
   const pool = new Pool({ connectionString: target, options: `-c search_path=${schema}`, max: 4 })
@@ -29,12 +29,15 @@ test('schedules due timer: exact due times, no minute sweep', { skip: !valid }, 
     await admin.end()
   })
   let now = new Date('2030-01-01T00:00:00Z')
-  const owner = `schedule-due-${randomUUID()}`, sourceEventId = randomUUID(), workspaceId = randomUUID()
-  const actor: Actor = { ownerId: owner, workspaceId, botId: null, sourceEventId }
+  const owner = `schedule-due-${randomUUID()}`, sourceEventId = randomUUID(), workspaceId = randomUUID(), botId=randomUUID()
+  const actor: Actor = { ownerId: owner, workspaceId, botId, sourceEventId }
   const guard: WorkspaceGuard = async (_owner, _workspace, work) => work({ role: 'admin' })
   const store = new ScheduleStore(pool, guard, async () => null, async () => {}, () => true, () => now)
   await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Owner',$2,true,now(),now())`, [owner, `${owner}@example.invalid`])
-  await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,tier) VALUES($1,$2,'user_message',$3,'{"text":"schedule it"}','attention')`, [sourceEventId, owner, `due-source-${sourceEventId}`])
+  await pool.query('INSERT INTO bots(id,"ownerId","workspaceId","environmentId",name) VALUES($1,$2,$3,$4,\'Due timer Bot\')',
+    [botId,owner,workspaceId,randomUUID()])
+  await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier)
+    VALUES($1,$2,$3,'user_message',$4,'{"text":"schedule it"}','attention')`, [sourceEventId,owner,botId,`due-source-${sourceEventId}`])
   const def = (timing: Definition['timing'], task: Definition['task'] = { kind: 'reminder', text: 'Due reminder' }): Definition =>
     ({ title: 'Due timer', timezone: 'UTC', timing, task, misfire: 'catch_up_once', maxLatenessMinutes: 60 })
   const create = async (d: Definition) => (await store.command(actor, { action: 'create', requestId: randomUUID(), definition: d }) as { schedule: { id: string; version: number } }).schedule

@@ -35,7 +35,7 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     }
     await Promise.all([registerSession(scope, sessionId), registerSession(secondScope, secondSessionId)])
     const firstOperation = randomUUID()
-    const first = () => acceptEveMessage(scope, '/goal Verify scoped fixtures', {}, submission(firstOperation),
+    const first = () => acceptEveMessage(scope, '/goal Verify scoped fixtures', {outcome:'answer'}, submission(firstOperation),
       undefined, sessionId, async () => true)
     const plan = (operationId: string, bot = scope, targetSession = sessionId) =>
       acceptEveMessage(bot, '/plan Inspect the fixtures', {}, submission(operationId), undefined, targetSession)
@@ -46,6 +46,8 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
         async () => false), /validationGeneric/)
       await assert.rejects(acceptEveMessage(scope, '/goal Verify', {}, submission(randomUUID()), 'steer', sessionId,
         async () => true), /validationGeneric/)
+      await assert.rejects(acceptEveMessage(scope, '/goal Deliver a code change', {outcome:'pull_request'},
+        submission(randomUUID()),undefined,sessionId,async () => true),/threadDeliveryUnavailable/)
       assert.equal(await readEveBotGoal(db, scope, sessionId), null)
     })
     const priorPlanOperation = randomUUID()
@@ -112,6 +114,8 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
     await t.test('independent Bots can start without aliasing either operation or session', async () => {
       assert.notEqual(authority.goalId, secondAuthority.goalId)
       assert.equal((await first()).goalStart?.goalId, authority.goalId)
+      await assert.rejects(acceptEveMessage(scope,'/goal Verify scoped fixtures',{},submission(firstOperation),
+        undefined,sessionId,async () => true),/submissionConflict/)
       assert.equal(await readEveBotGoal(db, secondScope, sessionId), null)
       assert.equal(await admitEveGoalTurn(secondScope, bindings), null)
       const [firstTurn, secondTurn] = await Promise.all([
@@ -212,6 +216,24 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
       assert.equal((await readEveBotGoal(db,secondScope,secondSessionId))?.status,'blocked')
       assert.match((await factory(secondScope.botId))[0]?.reason,/without a confirmed Thread response/)
       assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
+    })
+    await t.test('a real response to a Goal without a selected outcome waits for clarification', async () => {
+      const resumed = await recordEveGoalControl(secondScope,{sessionId:secondSessionId,goalId:secondAuthority.goalId,
+        generation:2,operationId:randomUUID(),kind:'resume'})
+      assert.ok(resumed.resume)
+      const turnId='turn_waiting_for_outcome'
+      await admitEveGoalTurn(secondScope,{sessionId:secondSessionId,turnId,deliveryId:'delivery-actual-response',authority:resumed.resume})
+      assert.equal(await recordEveGoalResult(secondScope,{sessionId:secondSessionId,turnId,goalId:secondAuthority.goalId,
+        generation:3,callId:'claimed-with-reply',result:'complete'}),true)
+      const { finishEveTurn } = await import('./settlement')
+      const { eveStreamId } = await import('./stream-id')
+      await finishEveTurn(secondScope,{sessionId:secondSessionId,turnId,outcome:'completed',messages:[{
+        role:'assistant',mikkaStreamId:eveStreamId(secondSessionId,turnId),content:[{type:'text',text:'Here are the observed results.'}],
+      }]})
+      await settleEveGoalTurn(secondScope,{sessionId:secondSessionId,turnId,outcome:'completed',resultCallId:'claimed-with-reply'})
+      assert.equal((await factory(secondScope.botId))[0]?.status,'waiting')
+      assert.match((await factory(secondScope.botId))[0]?.reason,/Confirm the expected deliverable/)
+      assert.equal((await readEveBotGoal(db,secondScope,secondSessionId))?.status,'paused')
     })
   } finally {
     await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])

@@ -641,6 +641,13 @@ export class ScheduleStore {
     const inserted = await tx.query(`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT $1,$2,$3,COALESCE(MAX(position),0)+1,$4 FROM coordinator_messages WHERE "userId"=$2 AND "botId" IS NOT DISTINCT FROM $3::uuid ON CONFLICT(id) DO NOTHING`,[o.operation_id,row.owner_id,row.bot_id,{...message,...(streamId?{mikkaStreamId:streamId}:{})}])
     if (inserted.rowCount) await botChatChanged(tx, row.owner_id, row.bot_id)
     if (inserted.rowCount) await coordinatorSessionChanged(tx, row.owner_id, row.bot_id)
+    if (o.definition.task.kind === 'agent_read' && row.bot_id && row.workspace_id &&
+        (status === 'succeeded' || status === 'failed' || status === 'cancelled' || status === 'skipped')) {
+      const hasResponse = Boolean(inserted.rowCount && result && typeof result === 'object' &&
+        'text' in result && typeof result.text === 'string' && result.text.trim())
+      await (await import('../factory/eve-goal')).settleScheduledEveFactoryWork(tx,
+        {ownerId:row.owner_id,workspaceId:row.workspace_id,botId:row.bot_id},o.id,status,hasResponse)
+    }
     // A result is already in the chat. Whether it also needs the person (a failure, a skipped or cancelled run, a result they would want flagged)
     // is triage's call on the Decisions API, not a fixed background tier: the event is left untriaged and undelivered.
     await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$3,'run_report',$4,$5) ON CONFLICT("dedupeKey") DO NOTHING`,[o.id,row.owner_id,row.bot_id,`schedule_result:${o.id}`,{source:'schedule_result',scheduleId:row.id,title:o.definition.title,occurrenceId:o.id,operationId:o.operation_id,status,error}])
@@ -687,6 +694,9 @@ export class ScheduleStore {
       // The task is created and handed over after this commit, outside the schedule's locks; the lease fences it.
       if(!skipReason&&task.kind==='dispatch_task')return {dispatch:o,runner}
       if(!skipReason&&task.kind==='agent_read'){
+        if (!row.workspace_id || !row.bot_id) throw new ScheduleError('scheduleReadAuthorityLost',403)
+        await (await import('../factory/eve-goal')).acceptScheduledEveFactoryWork(tx,
+          {ownerId:row.owner_id,workspaceId:row.workspace_id,botId:row.bot_id},o.id)
         const eventId=randomUUID()
         await tx.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$4,$5,'attention')`,[eventId,row.owner_id,row.bot_id,`schedule_due:${o.id}:${o.attempts}`,{source:'schedule_due',scheduleId:row.id,title:o.definition.title,occurrenceId:o.id,text:task.prompt}])
         await botChatChanged(tx, row.owner_id, row.bot_id)

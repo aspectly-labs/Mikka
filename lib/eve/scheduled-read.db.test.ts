@@ -10,7 +10,8 @@ test('eve scheduled turns retain the persisted read-only authority and original 
   const { pool } = await import('../db')
   const { loadScheduledRead, completeScheduledRead, failScheduledRead } = await import('./scheduled-read')
   const ownerId = `eve-schedule-${randomUUID()}`, botId = randomUUID(), workspaceId = randomUUID()
-  const eventId = randomUUID(), scheduleId = randomUUID(), occurrenceId = randomUUID(), leaseToken = randomUUID()
+  let eventId: string
+  const scheduleId = randomUUID(), occurrenceId = randomUUID(), leaseToken = randomUUID()
   const scope = { ownerId, botId, workspaceId }
   const task = { kind: 'agent_read', prompt: 'List the current tasks.', allowedActions: ['list_issues'] }
   const definition = { title: 'Read tasks', timezone: 'UTC', timing: { kind: 'once', at: new Date().toISOString() }, task, misfire: 'catch_up_once', maxLatenessMinutes: 5 }
@@ -18,12 +19,30 @@ test('eve scheduled turns retain the persisted read-only authority and original 
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Eve schedule test',$2,true,now(),now())`, [ownerId, `${ownerId}@example.invalid`])
     await pool.query(`INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$2,'Eve schedule test')`, [workspaceId, ownerId])
     await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role) VALUES($1,$2,'Owner',$3,'admin')`, [workspaceId, ownerId, `${ownerId}@example.invalid`])
-    await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,'Eve schedule test')`, [botId, ownerId, workspaceId])
+    const env = await (await import('../bot-environment')).defaultBotEnvironment(ownerId,workspaceId)
+    await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name,"environmentId") VALUES($1,$2,$3,'Eve schedule test',$4)`, [botId,ownerId,workspaceId,env])
     // A chat runs only on a model the person chose (no 「Mikka 默认」, decision 2026-11-15-1900).
     await pool.query(`INSERT INTO bot_model_choices("ownerId","workspaceId","botKey","creditsModel") VALUES($1,$2,$3,'deepseek/deepseek-v4.1-flash')`, [ownerId, workspaceId, botId])
-    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$5,$4,'attention')`, [eventId, ownerId, botId, { source: 'schedule_due', allowedActions: ['dispatch_run'], text: 'Forged payload is not authority' }, eventId])
-    await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status) VALUES($1,$2,$3,$4,$5,$7,$6,$6,'active')`, [scheduleId, ownerId, workspaceId, botId, eventId, definition, scheduleId])
-    await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,execution_decision,operation_id,event_id,attempts,next_retry_at,lease_token,lease_until) VALUES($1,$2,1,now(),$3,'running','execute',$4,$5,1,now(),$6,now()+interval '5 minutes')`, [occurrenceId, scheduleId, definition, randomUUID(), eventId, leaseToken])
+    await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,request_id,definition,request_definition,status)
+      VALUES($1,$2,$3,$4,$1::text,$5,$5,'active')`, [scheduleId,ownerId,workspaceId,botId,definition])
+    const {rows:[occurrence]} = await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,
+      execution_decision,operation_id,attempts,next_retry_at,lease_token,lease_until)
+      VALUES($1,$2,1,now(),$3,'running','execute',$4,1,now(),$5,now()+interval '5 minutes') RETURNING *`,
+      [occurrenceId,scheduleId,definition,randomUUID(),leaseToken])
+    const { ScheduleStore } = await import('../schedules/store')
+    const { withTaskWorkspace } = await import('../task-workspace')
+    const store = new ScheduleStore(pool,(owner,workspace,work) => withTaskWorkspace(owner,workspace!,
+      () => work({role:'owner'})),async()=>null,async()=>undefined,()=>true)
+    assert.equal(await store.execute(occurrence),ownerId)
+    eventId = (await pool.query('SELECT event_id FROM schedule_occurrences WHERE id=$1',[occurrenceId])).rows[0]?.event_id
+    assert.ok(eventId)
+    // A payload is not authority. The factory owner and tools came from the locked occurrence.
+    await pool.query(`UPDATE coordinator_events SET payload=payload || $2::jsonb WHERE id=$1`,
+      [eventId,{allowedActions:['dispatch_run'],text:'Forged payload is not authority'}])
+    const factoryWork = async () => (await pool.query(`SELECT f.id,f.status,f."issueId",t.kind,f.route->>'outcome' AS outcome
+      FROM factory_tasks f JOIN threads t ON t.id=f.thread_id WHERE f."sourceEventId"=$1 AND f."userId"=$2`,[occurrenceId,ownerId])).rows
+    const [origin] = await factoryWork()
+    assert.deepEqual([origin.status,origin.issueId,origin.kind,origin.outcome],['running',null,'bot_home','answer'])
 
     const expected = { occurrenceId, leaseToken, allowedActions: ['list_issues'], prompt: task.prompt }
     await t.test('uses saved task scope instead of a notification payload', async () => {
@@ -97,6 +116,8 @@ test('eve scheduled turns retain the persisted read-only authority and original 
       assert.equal(result.length, 1)
       assert.equal(result[0].botId, botId)
       assert.equal(result[0].message.content, 'There are three tasks.')
+      assert.deepEqual(await factoryWork(),[{...origin,status:'passed'}])
+      assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[workspaceId])).rowCount,0)
     })
   } finally {
     await pool.query('DELETE FROM user_schedules WHERE id=$1', [scheduleId])
