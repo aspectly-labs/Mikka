@@ -3,7 +3,7 @@
 // each reach another person's thread, artifact, Bot and Drive only through the
 // resource ACL of their own Workspace. Cross-tenant grants never apply.
 import assert from 'node:assert/strict'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
 import { dbUrl, seedBot, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
@@ -211,6 +211,85 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.deepEqual(stored, { origin: 'peer', failure: null }, 'the ended Thread keeps the note without any resume attempt')
     assert.deepEqual((await pool.query('SELECT environment_id FROM threads WHERE id=$1', [threadId])).rows[0], { environment_id: targetEnvironment })
     assert.deepEqual(await counts(), before, 'peer messages add neither a run, a thread, nor a Factory request')
+  })
+
+  await t.test('owner names one collaborator; their note is visible only in the shared Thread and never executable', async t => {
+    const sharedId = randomUUID(), live = randomUUID()
+    t.after(async () => {
+      await pool.query('DELETE FROM agent_runs WHERE id=$1', [live])
+      await pool.query('DELETE FROM threads WHERE id=$1', [sharedId])
+    })
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)', [sharedId, team.id, owner])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId",thread_id,status)
+      VALUES($1,$2,$3,$4,$5,'running')`, [live, owner, team.id, agent, sharedId])
+    await pool.query(`INSERT INTO run_messages(id,"runId","userId",text,"deliveredAt") VALUES($1,$2,$3,'Owner baseline prompt',now())`,
+      [randomUUID(), live, owner])
+    const { rows: [initial] } = await pool.query("SELECT visibility FROM resource_access_policies WHERE kind='thread' AND id=$1", [live])
+    assert.equal(initial.visibility, 'private')
+    await grant('thread', live, 'account', teammate, ['canReadContent', 'canComment', 'canSteer'])
+    await grant('thread', thread, 'account', teammate, ['canReadContent', 'canComment', 'canSteer'])
+
+    const { auth } = await import('../auth')
+    const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
+    const route = await import('../../app/api/threads/[runId]/share/route')
+    async function cookie(userId: string) {
+      const context = await auth.$context
+      const session = await context.internalAdapter.createSession(userId)
+      assert.ok(session)
+      const signature = createHmac('sha256', context.secret).update(session.token).digest('base64')
+      return context.authCookies.sessionToken.name + '=' + encodeURIComponent(session.token + '.' + signature)
+    }
+    const [ownerCookie, teammateCookie, outsiderCookie] = await Promise.all([cookie(owner), cookie(teammate), cookie(outsider)])
+    const call = (who: string, method: 'PUT' | 'PATCH' | 'DELETE' | 'GET', id: string, body?: object, workspaceId = team.id) => {
+      const request = new Request(`http://localhost/mikka/api/threads/${id}/share`, { method,
+        headers: { cookie: who, origin: 'http://localhost', 'x-mikka-workspace-id': workspaceId, 'content-type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}) })
+      return runRequestScope(createRequestScope(request), () => route[method](request, { params: Promise.resolve({ runId: id }) }))
+    }
+    const note = { text: 'Display-only collaborator note', key: 'collaboration-note-1' }
+    assert.equal((await call(teammateCookie, 'GET', sharedId)).status, 404, 'legacy grants do not count')
+    assert.equal((await call(teammateCookie, 'PUT', sharedId, { subjectId: teammate })).status, 404, 'a member cannot share another owner’s Thread')
+    assert.equal((await call(ownerCookie, 'PUT', sharedId, { subjectId: outsider })).status, 404, 'cannot name an account outside the Workspace')
+    const shared = await call(ownerCookie, 'PUT', sharedId, { subjectId: teammate })
+    assert.equal(shared.status, 200, await shared.clone().text())
+    assert.equal((await call(teammateCookie, 'GET', sharedId)).status, 200)
+    assert.equal((await call(teammateCookie, 'PATCH', sharedId, note)).status, 404, 'a read grant is not a comment grant')
+    assert.equal((await call(teammateCookie, 'GET', thread)).status, 404, 'sharing A never authorizes private Thread B')
+    assert.equal((await call(outsiderCookie, 'GET', sharedId, undefined, other.id)).status, 404)
+    assert.deepEqual(await runInteropTool(asTeammateBot, 'read_thread_messages', { runId: sharedId }), notFound)
+    assert.equal((await call(ownerCookie, 'PUT', sharedId, { subjectId: teammate, canComment: true })).status, 200)
+    const sent = await call(teammateCookie, 'PATCH', sharedId, note)
+    assert.equal(sent.status, 202, await sent.clone().text())
+    const result = { threadId: sharedId, runId: live, continued: false }
+    assert.deepEqual(await sent.json(), result)
+    assert.deepEqual(await (await call(teammateCookie, 'PATCH', sharedId, note)).json(), result)
+    assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { runId: sharedId, ...note, key: 'steer', delivery: 'steer' }), notFound)
+
+    const { rows: [stored], rowCount } = await pool.query(`SELECT id,text,origin,"deliveredAt" FROM run_messages
+      WHERE "runId"=$1 AND "collaborationNote"`, [live])
+    assert.equal(rowCount, 1)
+    assert.equal(stored.origin, 'peer')
+    assert.ok(stored.deliveredAt, 'not pending device input')
+    assert.equal(JSON.parse(stored.text).source.senderId, teammate, 'real collaborator is not rewritten as the owner')
+    const history = await call(teammateCookie, 'GET', sharedId)
+    assert.ok((await history.text()).includes(note.text))
+    assert.ok(!JSON.stringify(await runInteropTool(asOwnerBot, 'read_thread_messages', { runId: sharedId })).includes(note.text),
+      'Bot execution lookup cannot use an owner’s identity to read display-only collaboration')
+    const { readOwnedThread } = await import('../thread-lifecycle-owner')
+    const { forkNote } = await import('../thread-fork-context')
+    const chain = await readOwnedThread(pool, { ownerId: owner, workspaceId: team.id, runId: sharedId })
+    assert.ok(chain)
+    const nextPrompt = await forkNote(pool, owner, chain, { runId: live }, 'full', 'Continue independently')
+    assert.ok(nextPrompt?.includes('Owner baseline prompt'))
+    assert.ok(!nextPrompt?.includes(note.text))
+    assert.equal(await forkNote(pool, owner, chain, { runId: live, itemId: stored.id }, 'full', 'Continue independently'), null)
+
+    const revoked = await call(ownerCookie, 'DELETE', sharedId, { subjectId: teammate })
+    assert.deepEqual(await revoked.json(), { threadId: sharedId, subjectId: teammate, revoked: true })
+    assert.equal((await call(teammateCookie, 'GET', sharedId)).status, 404)
+    assert.equal((await call(teammateCookie, 'PATCH', sharedId, note)).status, 404, 'even a receipt does not bypass revocation')
+    assert.equal((await pool.query('SELECT id FROM run_messages WHERE id=$1', [stored.id])).rowCount, 1)
+    assert.equal((await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1', [sharedId])).rowCount, 1)
   })
 
   await t.test('Drive: a Bot shares its own folder by version; others need the ACL', async () => {

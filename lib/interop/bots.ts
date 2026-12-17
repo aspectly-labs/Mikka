@@ -33,7 +33,7 @@ async function botTarget(principal: InteropPrincipal, botId: string): Promise<Bo
   await admitPrincipal(principal)
   const { rows: [bot] } = await pool.query<{ ownerId: string | null; workspaceId: string; name: string }>(
     'SELECT "ownerId","workspaceId",name FROM bots WHERE id=$1 AND "archivedAt" IS NULL', [botId])
-  if (!bot?.ownerId || bot.ownerId !== principalOwner(principal) || bot.workspaceId !== principal.workspaceId) throw new InteropError('interop_not_found')
+  if (!bot?.ownerId || bot.workspaceId !== principal.workspaceId) throw new InteropError('interop_not_found')
   return { id: botId, ownerId: bot.ownerId, workspaceId: bot.workspaceId, name: bot.name }
 }
 
@@ -74,6 +74,7 @@ export async function sendToBot(principal: InteropPrincipal, input: { botId: str
   const parsed = z.object({ botId: z.uuid(), text: z.string().trim().min(1).max(10_000), key: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/) }).safeParse(input)
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
   const bot = await botTarget(principal, parsed.data.botId)
+  if (bot.ownerId !== principalOwner(principal)) throw new InteropError('interop_not_found')
   await requireInterop(principal, { kind: 'bot', id: bot.id }, 'canDiscover')
   const sender = principalSender(principal)
   if (sender.kind === 'bot' && sender.id === bot.id) throw new InteropError('interop_invalid_request')

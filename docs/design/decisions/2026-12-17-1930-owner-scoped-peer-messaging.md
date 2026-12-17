@@ -1,13 +1,25 @@
-# Owner-scoped peer messaging for the single-user phase
+# Private Threads and named collaboration
 
 - Date: 2026-12-17 19:30 UTC
 - **Status:** Accepted
-- Source: [#4066 clarification](https://github.com/aspectly-labs/Mikka/issues/4066#issuecomment-7817731172)
+- Source: [#4066](https://github.com/aspectly-labs/Mikka/issues/4066), Thread collaboration decision
 
 ## Decision
 
 A verified owner's Bots and agent Threads can exchange ordinary messages within their Workspace, including between Environments. Existing owner access is enough; no per-message approval or steering grant is introduced. Inbox routes keep authenticating the sender and resolving the recipient in the same Workspace.
 
-Private Thread and Bot history and execution control remain owner-scoped in this phase. A legacy share or steering grant does not make another person's history or execution available through the peer tools. This does not delete existing grants or decide how a later collaboration feature will work; Drive and artifact access are unchanged.
+Threads are private by default. A verified owner may name a current member of
+the same Workspace and grant that account read-only or read and comment access
+on one Thread. The current named grant is authoritative; legacy workspace
+visibility, Bot or steer grants, and public transcript snapshots do not
+authorize collaboration. Revoking it prevents further access and notes without
+deleting history. Bot chat, Drive, artifact and resource custody are unchanged.
 
-An ordinary message is peer data, not owner authority. It never admits Factory work, creates a Task, or resumes an ended Thread. An existing Bot can wake to read its inbox; an active Thread gets the message on its existing execution. An old Thread's mailbox may retain peer notes without waking it to execute. Explicit native steer or the owner's existing dispatch and resume controls are separate and leave the Thread's Environment unchanged.
+Ordinary messages are peer data. A same-owner active Thread can receive them
+without a special steering grant. Named collaborators' comments remain visible
+in the authenticated conversation, never in the owner's execution, fork replay,
+machine input or personal integration context. They cannot admit work, start or
+resume an execution or become owner instructions. Existing explicit controls
+remain separate; cross-owner steer/resume are disabled until an existing
+actor-scoped execution path can preserve Thread ownership without using the
+owner's personal machine or credentials.

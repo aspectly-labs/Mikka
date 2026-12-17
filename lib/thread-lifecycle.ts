@@ -9,6 +9,7 @@ import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { readRunChain, RUN_CHAIN_MAX_DEPTH, selectedChainSql } from '@/lib/run-chain'
 import { readOwnedThread, THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
 import { threadHistorySql } from './threads/history-sql'
+import { executableThreadMessageSql } from './threads/collaboration-note'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { runOutsideToken } from '@/lib/tokens/scope'
 import { runListChanged } from '@/lib/live/lists'
@@ -80,7 +81,7 @@ const CHAIN_SQL = `WITH chain AS (
 
 async function transcriptExcerpt(sourceRootId: string, limit = 20, cutoff?: string | null): Promise<string> {
   const { rows } = await pool.query(
-    `${CHAIN_SQL} SELECT text FROM run_messages WHERE "runId" IN (SELECT id FROM chain) AND length(trim(text)) > 0 AND ($3::timestamptz IS NULL OR "createdAt" <= $3) ORDER BY "createdAt" DESC LIMIT $2`,
+    `${CHAIN_SQL} SELECT text FROM run_messages WHERE "runId" IN (SELECT id FROM chain) AND ${executableThreadMessageSql()} AND length(trim(text)) > 0 AND ($3::timestamptz IS NULL OR "createdAt" <= $3) ORDER BY "createdAt" DESC LIMIT $2`,
     [sourceRootId, limit, cutoff ?? null])
   return rows.reverse().map(row => String(row.text)).join('\n')
 }
@@ -272,7 +273,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
           `${CHAIN_SQL}, picked AS (
              SELECT "userId",text,origin,"mailboxWakeDepth","deliveredAt","createdAt" FROM run_messages
              WHERE "runId" IN (SELECT id FROM chain)
-               AND length(trim(text)) > 0
+               AND ${executableThreadMessageSql()} AND length(trim(text)) > 0
                AND ($3::timestamptz IS NULL OR "createdAt" <= $3)
              ORDER BY "createdAt" DESC LIMIT $4
            )
@@ -375,7 +376,7 @@ export async function sharedThread(token: string): Promise<Run | null> {
      JOIN agent_runs r ON r.id=s."runId" WHERE s."tokenHash"=$1 AND s."revokedAt" IS NULL AND r."deletedAt" IS NULL`, [hashToken(token)])
   if (!run) return null
   const { rows: messages } = await pool.query(
-    `${CHAIN_SQL} SELECT id,text,origin,"createdAt" FROM run_messages WHERE "runId" IN (SELECT id FROM chain) AND length(trim(text)) > 0 ORDER BY "createdAt" LIMIT 200`, [run.id])
+    `${CHAIN_SQL} SELECT id,text,origin,"createdAt" FROM run_messages WHERE "runId" IN (SELECT id FROM chain) AND ${executableThreadMessageSql()} AND length(trim(text)) > 0 ORDER BY "createdAt" LIMIT 200`, [run.id])
   return { ...run, messages }
 }
 

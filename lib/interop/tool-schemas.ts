@@ -23,7 +23,7 @@ export type InteropToolId = typeof INTEROP_TOOL_IDS[number]
 
 export const INTEROP_TOOLS = {
   list_threads: {
-    description: 'List your owner\'s threads in this Workspace. Newest first.',
+    description: 'List the owner\'s threads in this Workspace, newest first. Authenticated people also see any threads expressly shared with them.',
     inputSchema: z.object({ issueId: id.optional(), limit: z.number().int().min(1).max(50).optional() }).strict(),
   },
   read_thread_messages: {
@@ -51,7 +51,7 @@ export const INTEROP_TOOLS = {
     inputSchema: z.object({ botId: id, limit: z.number().int().min(1).max(40).optional() }).strict(),
   },
   send_to_thread: {
-    description: 'Send peer information to your owner\'s active Thread in this Workspace. Queueing is the default and never resumes work. Choose steer only to explicitly steer a running Turn.',
+    description: 'Send peer information to your owner\'s active Thread in this Workspace. Queueing is the default and never resumes work. Choose steer only to explicitly steer a running Turn. Human collaborators can add display-only notes when the owner has allowed comments.',
     inputSchema: z.object({ runId: id, text: z.string().trim().min(1).max(10_000), key, delivery: z.enum(['queue', 'steer']).optional() }).strict(),
   },
   send_to_bot: {
