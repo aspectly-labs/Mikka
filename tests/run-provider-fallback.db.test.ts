@@ -296,7 +296,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const repository=key.slice('v2/github.com/'.length)
     const provider={installation:{id:1234},repository:{id:12,full_name:repository}}
     const signedReview={...provider,action:'submitted',pull_request:{number:77,head:{sha:head}},
-      review:{id:103,body:'Fixture activity not copied to the Thread'}}
+      review:{id:103,commit_id:head,body:'Fixture activity not copied to the Thread'}}
     const signedSuite={...provider,action:'completed',check_suite:{id:104,status:'completed',conclusion:'failure',
       head_sha:'c'.repeat(40),pull_requests:[{number:77,head:{sha:head}}]}}
     let grantReads=0
@@ -305,17 +305,18 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       return owner===p.id && repo===repository && repoId===12 && installId===1234
     }
     assert.equal(await deliverPublishedThreadPullEvent('pull_request_review',{
-      ...signedReview,installation:{id:4567},review:{id:102},
-    },authorize),0)
-    const [eventA,eventB]=await Promise.all([1,2].map(()=>deliverPublishedThreadPullEvent('pull_request_review',signedReview,authorize)))
+      ...signedReview,installation:{id:4567},review:{id:102,commit_id:head},
+    },{authorize}),0)
+    assert.equal(await deliverPublishedThreadPullEvent('pull_request_review',{...signedReview,review:{id:106,commit_id:'b'.repeat(40)}},{authorize}),0)
+    const [eventA,eventB]=await Promise.all([1,2].map(()=>deliverPublishedThreadPullEvent('pull_request_review',signedReview,{authorize})))
     assert.equal(eventA+eventB,1)
     const beforeDuplicate=grantReads
-    assert.equal(await deliverPublishedThreadPullEvent('pull_request_review',signedReview,authorize),0)
+    assert.equal(await deliverPublishedThreadPullEvent('pull_request_review',signedReview,{authorize}),0)
     assert.equal(grantReads,beforeDuplicate,'durable duplicates do not recheck GitHub')
-    assert.equal(await deliverPublishedThreadPullEvent('check_suite',signedSuite,authorize),1)
-    assert.equal(await deliverPublishedThreadPullEvent('check_suite',signedSuite,authorize),0)
+    assert.equal(await deliverPublishedThreadPullEvent('check_suite',signedSuite,{authorize}),1)
+    assert.equal(await deliverPublishedThreadPullEvent('check_suite',signedSuite,{authorize}),0)
     await pool.query(`UPDATE run_publications SET "pullRequest"="pullRequest" || jsonb_build_object('headSha',$2::text) WHERE "runId"=$1`,[runId,'b'.repeat(40)])
-    assert.equal(await deliverPublishedThreadPullEvent('pull_request_review',{...signedReview,review:{id:105}},authorize),0)
+    assert.equal(await deliverPublishedThreadPullEvent('pull_request_review',{...signedReview,review:{id:105,commit_id:head}},{authorize}),0)
     await pool.query(`UPDATE run_publications SET "pullRequest"="pullRequest" || jsonb_build_object('headSha',$2::text) WHERE "runId"=$1`,[runId,head])
     const {rows:visible}=await pool.query(`SELECT m.origin,m."deliveredAt",m."mailboxWakeDepth",e.payload FROM run_messages m JOIN coordinator_events e ON e.id=m.id AND e."userId"=m."userId"
       WHERE m."runId"=$1 AND e.kind='thread_system_event' ORDER BY e.payload#>>'{threadSystemEvent,event}'`,[runId])

@@ -7,7 +7,7 @@ import { withFactoryBackgroundWorkspace } from '@/lib/factory/background-workspa
 import { factoryEventId } from '@/lib/factory/event-id'
 import { runChanged } from '@/lib/live/panels'
 import { readThreadPullEventTargets, saveThreadPullEvent, threadPullEventDedupe } from '@/lib/tenant-data/factory-thread-runs'
-import { completedCiSuite } from './ci-suite-event'
+import { completedCiSuite, type CompletedCiSuite } from './ci-suite-event'
 import { authorizedPullWake } from './user-access'
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
@@ -17,8 +17,8 @@ const review = z.object({
   installation: z.object({ id }),
   repository: z.object({ id, full_name: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }),
   pull_request: z.object({ number: id, head: z.object({ sha: headSha }) }),
-  review: z.object({ id }).optional(),
-  comment: z.object({ id }).optional(),
+  review: z.object({ id,commit_id:headSha }).optional(),
+  comment: z.object({ id,commit_id:headSha }).optional(),
 })
 type Event = Pick<GitHubThreadEvent, 'id' | 'event'>
 type Hint = {
@@ -26,8 +26,7 @@ type Hint = {
   numbers: number[]; head: string; heads: Record<string,string>; detail: Event;
 }
 
-function hint(event:string, payload:unknown): Hint|null {
-  const suite = completedCiSuite(event,payload)
+function hint(event:string, payload:unknown, suite:CompletedCiSuite|null): Hint|null {
   if (suite) return { ...suite, head:suite.headSha,
     detail:{ id:`check_suite:${suite.suiteId}:${suite.headSha}:${suite.conclusion}`,
       event:['failure','timed_out','action_required'].includes(suite.conclusion) ? 'ci_failed' : 'ci_completed' } }
@@ -38,6 +37,8 @@ function hint(event:string, payload:unknown): Hint|null {
     : event === 'pull_request_review_comment' && parsed.data.action === 'created' ? parsed.data.comment : undefined
   if (!detail) return null
   const { repository,installation,pull_request:pull } = parsed.data
+  // A webhook can carry today's PR head beside a review of an older commit.
+  if (detail.commit_id !== pull.head.sha) return null
   return { repository:repository.full_name.toLowerCase(),repositoryId:repository.id,installationId:installation.id,
     numbers:[pull.number],head:pull.head.sha,heads:{},detail:{id:`${event}:${detail.id}`,event:'review'} }
 }
@@ -46,8 +47,8 @@ function hint(event:string, payload:unknown): Hint|null {
  * already subscribes to these signed events. The published Factory candidate
  * supplies the Thread; neither the payload nor an ambient Bot chooses it. */
 export async function deliverPublishedThreadPullEvent(event:string,payload:unknown,
-  authorize = authorizedPullWake) {
-  const received = hint(event,payload)
+  { authorize = authorizedPullWake, suite = completedCiSuite(event,payload) }: { authorize?:typeof authorizedPullWake; suite?:CompletedCiSuite|null } = {}) {
+  const received = hint(event,payload,suite)
   if (!received) return 0
   const remoteKey = `v2/github.com/${received.repository}`
   const prefix = `https://github.com/${received.repository}/pull/`

@@ -55,7 +55,7 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
   // The same signed GitHub App subscription reaches Task-free Thread
   // publications without opening a Bot chat subscription or a second watcher.
   const threadEvents = nativeSuite || review
-    ? await (await import('./thread-publication-events')).deliverPublishedThreadPullEvent(event,payload) : 0
+    ? await (await import('./thread-publication-events')).deliverPublishedThreadPullEvent(event,payload,{suite:nativeSuite}) : 0
 
   const pr = payload.pull_request as { html_url?: unknown; merged?: unknown; merge_commit_sha?: unknown; head?: { sha?: unknown } } | undefined
   const merged = event === 'pull_request' && payload.action === 'closed' && pr?.merged === true && typeof pr.html_url === 'string'
