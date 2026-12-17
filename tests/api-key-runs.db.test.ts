@@ -803,6 +803,72 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(await snapshot(), before, 'a refused credential creates no run, binding, task machine or publication')
   })
 
+  await t.test('a scheduled Bot starts and reuses only its own Factory-backed cloud machine',async t=>{
+    const workflow=await import('workflow/api')
+    const scheduler=mock.module('workflow/api',{namedExports:{...workflow,start:async()=>({runId:'synthetic-schedule-lifecycle'})}})
+    t.after(()=>scheduler.restore())
+    const {canReuseStandaloneMachine}=await import('../lib/cloud-computer/thread-machines')
+    const {persistRunCompletion}=await import('../lib/run-publications')
+    const {saveEnvironment}=await import('../lib/project-resources/store')
+    const {agentRuns}=await import('../lib/db/schema')
+    const {eq}=await import('drizzle-orm')
+    const userId=await seedUser(pool,'scheduled-cloud')
+    users.push(userId)
+    const {id:workspaceId}=await seedWorkspace(pool,userId,[{userId,role:'admin'}])
+    workspaces.push(workspaceId)
+    const actor={userId,workspaceId}
+    await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`,[workspaceId])
+    await addKey(userId,'anthropic',`sk-ant-${randomBytes(16).toString('hex')}`,['key-model-a'])
+    const machines=await fakeThreadMachines(pool,desktopMachine)
+    const catalogue=templateModelsFixture(['key-model-a'],{hostedSizes:true})
+    t.after(()=>{catalogue.restore(); machines.restore()})
+    const read=async(id:string)=>(await db.select().from(agentRuns).where(eq(agentRuns.id,id)))[0]
+    const {executeScheduleCommand,schedules}=await import('../lib/schedules/runtime')
+    const {coordinatorWakeTransport}=await import('../lib/coordinator/wake-after-commit')
+    const real=coordinatorWakeTransport.wake
+    coordinatorWakeTransport.wake=async()=>undefined
+    const bot=await seedBot(pool,workspaceId,userId,'Recurring digest')
+    const environment=await saveEnvironment(userId,{workspaceId,name:'Digest',configuration:{runtime:'cloud',harness:'claude_code',repositoryKeys:[]}})
+    await pool.query('UPDATE bots SET "environmentId"=$2,"crewTarget"=$3 WHERE id=$1',[bot,environment.id,{kind:'cloud'}])
+    let scheduleId:string|undefined
+    try {
+      const {schedule}=await executeScheduleCommand(userId,bot,undefined,{action:'create',requestId:randomUUID(),definition:{
+        title:'Cloud digest',timezone:'UTC',timing:{kind:'manual'},misfire:'skip',maxLatenessMinutes:30,eachRun:'same_task',
+        model:{id:'key-model-a'},task:{kind:'dispatch_task',botId:bot,agent:'claude_code',destination:{kind:'cloud'},prompt:'Report today’s results.'},
+      }},{direct:true}) as {schedule:{id:string;version:number}}
+      scheduleId=schedule.id
+      const run=async()=>{
+        const {occurrence}=await executeScheduleCommand(userId,bot,undefined,{action:'run_now',scheduleId:schedule.id,
+          version:schedule.version,requestId:randomUUID()},{direct:true}) as {occurrence:{id:string}}
+        const next=await schedules().claim()
+        assert.equal(next?.id,occurrence.id)
+        await schedules().execute(next!)
+        const {rows:[saved]}=await pool.query('SELECT status,error,result FROM schedule_occurrences WHERE id=$1',[occurrence.id])
+        assert.equal(saved.status,'succeeded',saved.error??undefined)
+        const task=await read(saved.result.runId)
+        const {rows:[machine]}=await pool.query('SELECT "sandboxId","deviceId","botId",state FROM thread_machines WHERE "runId"=$1',[task.id])
+        assert.ok(machine?.sandboxId && machine.deviceId,JSON.stringify(machine))
+        assert.deepEqual([task.botId,task.issueId,machine.botId,task.threadId],[bot,null,bot,saved.result.threadId])
+        return {task,machine}
+      }
+      const first=await run()
+      assert.equal(await canReuseStandaloneMachine(pool,{...actor,userId:randomUUID()},first.task.id,'followup'),false)
+      const worker=await machines.start(actor,first.task.id)
+      const claimed=await claim(worker.deviceId,first.task.id,worker.token,true,true,'https://mikka.test',true,
+        {[STANDALONE_THREAD_HEADER]:'1',[RECOVERY_WORKTREE_HEADER]:'1'})
+      assert.equal(claimed.status,200)
+      assert.equal(runAssignmentSchema.parse(await claimed.json()).threadId,first.task.threadId)
+      assert.ok(await persistRunCompletion(userId,first.task.id,{stopReason:'turn_ended',report:{...emptyRunReport('First digest'),
+        safePoint:{session:'exited',checkpoint:'unavailable',observedAt:new Date().toISOString()}}},worker.deviceId))
+      const next=await run()
+      assert.deepEqual([next.task.continuesRunId,next.task.threadId,next.machine.sandboxId],
+        [first.task.id,first.task.threadId,first.machine.sandboxId])
+    } finally {
+      coordinatorWakeTransport.wake=real
+      if(scheduleId)await pool.query('DELETE FROM user_schedules WHERE id=$1 AND owner_id=$2',[scheduleId,userId])
+    }
+  })
+
   await t.test('standalone cloud claim keeps the thread, gateway identity and private machine across turns', async t => {
     const workflow = await import('workflow/api')
     const scheduler = mock.module('workflow/api', { namedExports: {
@@ -1437,50 +1503,6 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       assert.equal(followup.continuesRunId, failed.id)
       await take(followup, await machines.start(actor, followup.id), undefined, null)
       assert.equal(await canReuseStandaloneMachine(pool, actor, failed.id, 'followup'), false)
-    })
-
-    await t.test('a scheduled Bot starts and reuses only its own Factory-backed cloud machine',async()=>{
-      const {executeScheduleCommand,schedules}=await import('../lib/schedules/runtime')
-      const {coordinatorWakeTransport}=await import('../lib/coordinator/wake-after-commit')
-      const real=coordinatorWakeTransport.wake
-      coordinatorWakeTransport.wake=async()=>undefined
-      const bot=await seedBot(pool,workspaceId,userId,'Recurring digest')
-      const environment=await saveEnvironment(userId,{workspaceId,name:'Digest',configuration:{runtime:'cloud',harness:'claude_code',repositoryKeys:[]}})
-      await pool.query('UPDATE bots SET "environmentId"=$2,"crewTarget"=$3 WHERE id=$1',[bot,environment.id,{kind:'cloud'}])
-      let scheduleId:string|undefined
-      try {
-        const {schedule}=await executeScheduleCommand(userId,bot,undefined,{action:'create',requestId:randomUUID(),definition:{
-          title:'Cloud digest',timezone:'UTC',timing:{kind:'manual'},misfire:'skip',maxLatenessMinutes:30,eachRun:'same_task',
-          model:{id:'key-model-a'},task:{kind:'dispatch_task',botId:bot,agent:'claude_code',destination:{kind:'cloud'},prompt:'Report today’s results.'},
-        }},{direct:true}) as {schedule:{id:string;version:number}}
-        scheduleId=schedule.id
-        const run=async()=>{
-          const {occurrence}=await executeScheduleCommand(userId,bot,undefined,{action:'run_now',scheduleId:schedule.id,
-            version:schedule.version,requestId:randomUUID()},{direct:true}) as {occurrence:{id:string}}
-          const next=await schedules().claim()
-          assert.equal(next?.id,occurrence.id)
-          await schedules().execute(next!)
-          const {rows:[saved]}=await pool.query('SELECT status,error,result FROM schedule_occurrences WHERE id=$1',[occurrence.id])
-          assert.equal(saved.status,'succeeded',saved.error??undefined)
-          const task=await read(saved.result.runId)
-          const {rows:[machine]}=await pool.query('SELECT "sandboxId","deviceId","botId",state FROM thread_machines WHERE "runId"=$1',[task.id])
-          assert.ok(machine?.sandboxId && machine.deviceId,JSON.stringify(machine))
-          assert.deepEqual([task.botId,task.issueId,machine.botId,task.threadId],[bot,null,bot,saved.result.threadId])
-          return {task,machine}
-        }
-        const first=await run()
-        assert.equal(await canReuseStandaloneMachine(pool,{...actor,userId:randomUUID()},first.task.id,'followup'),false)
-        const worker=await machines.start(actor,first.task.id)
-        await take(first.task,worker)
-        assert.ok(await persistRunCompletion(userId,first.task.id,{stopReason:'turn_ended',report:{...emptyRunReport('First digest'),
-          safePoint:{session:'exited',checkpoint:'unavailable',observedAt:new Date().toISOString()}}},worker.deviceId))
-        const next=await run()
-        assert.deepEqual([next.task.continuesRunId,next.task.threadId,next.machine.sandboxId],
-          [first.task.id,first.task.threadId,first.machine.sandboxId])
-      } finally {
-        coordinatorWakeTransport.wake=real
-        if(scheduleId)await pool.query('DELETE FROM user_schedules WHERE id=$1 AND owner_id=$2',[scheduleId,userId])
-      }
     })
 
     const repositoryKey = normalizeRepository(`https://github.com/mikka-ci/cloud-${randomUUID()}.git`).key
