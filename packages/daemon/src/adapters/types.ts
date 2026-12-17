@@ -52,7 +52,7 @@ export interface ExitEvent {
 export type AgentReport = Partial<
   Pick<
     HandoffReport,
-    "awaitingCi" | "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "verificationCommand" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
+    "existingThreadPull" | "awaitingCi" | "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "verificationCommand" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
   >
 >
 
@@ -105,7 +105,7 @@ export interface SessionOptions {
    * is told to write a spec instead of code (ADR ORV-205).
    */
   kind?: RunKind
-  standaloneThread?: boolean
+  standaloneThread?: string
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   verifyCommand?: string
   /** The run's worktree; the CLI child runs here. */

@@ -292,6 +292,13 @@ async function collectReport(
     const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.baseBranch, signal).catch(() => null)
     if (fixed) report = { ...report, check: { sha: fixed.sha, readOnly: true } }
   }
+  // A report-only Factory review must attest the actual fixed head even when
+  // its work belongs directly to a Thread rather than to an Issue.
+  if (stopReason === 'submitted' && fixedCandidateCheck(assignment) && assignment.factoryCheck?.reportOnly) {
+    const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.baseBranch, signal)
+    context.assertLive()
+    return { report: { ...report, filesChanged, check: { sha: fixed.sha, readOnly: true }, verify: { status: 'not_run' } } }
+  }
   // A `plan` run writes no code: there is nothing for the issue's verify
   // command to check (ADR ORV-205).
   if (assignment.issueId === null || stopReason !== "submitted" || assignment.kind === "plan" || isReadOnlyTask(assignment) || assignment.factoryExecuteKind === 'deliverable')
@@ -464,6 +471,7 @@ function profileSkillReport(runId: string, assignment: RunAssignment, adapterSta
 function pickAgentReport(agent: AgentReport | undefined): AgentReport {
   if (!agent) return {}
   const picked: AgentReport = {}
+  if (agent.existingThreadPull) picked.existingThreadPull = agent.existingThreadPull
   if (agent.awaitingCi) picked.awaitingCi = agent.awaitingCi
   if (agent.repositorySelection) picked.repositorySelection = agent.repositorySelection
   if (agent.verificationCommand && typeof agent.verificationCommand.command === 'string' && agent.verificationCommand.command.trim() && typeof agent.verificationCommand.basis === 'string' && agent.verificationCommand.basis.trim())

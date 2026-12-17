@@ -1418,7 +1418,7 @@ export class RunSupervisor {
       ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,
       kind: assignment.kind,
-      standaloneThread: assignment.issueId === null,
+      standaloneThread: assignment.issueId === null ? assignment.threadId : undefined,
       planTask,
       canAskPlanQuestion,
       factoryCheck: assignment.factoryCheck,

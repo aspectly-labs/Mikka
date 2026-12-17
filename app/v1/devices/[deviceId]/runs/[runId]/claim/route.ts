@@ -826,7 +826,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
       gitPush: assignmentPolicy.permissions.git_push,
       repository: githubConnected && githubRepository ? repo.repoPath.slice('v2/github.com/'.length) : undefined,
       branch: publication?.pushBranch, baseBranch: run.baseBranch ?? undefined,
-    }) : {}),
+    }) : factoryClaim.factoryCheck ? { factoryCheck: factoryClaim.factoryCheck } : {}),
     ...skillAssignment,
     ...benchmarkAssignment,
     policy: assignmentPolicy,

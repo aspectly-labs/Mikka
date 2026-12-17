@@ -4,6 +4,11 @@ import { factoryBinding, factoryDispatchSchema, type createFactoryDispatch } fro
 import { factoryEventId } from "./event-id";
 import type { createFactoryStore } from "./store";
 
+export function factoryCheckDispatchUnavailable(error: unknown): error is FactoryError {
+  return error instanceof FactoryError &&
+    ["factoryCheckHarnessUnavailable", "factoryCheckCommandRequired"].includes(error.code);
+}
+
 /** Record a missing check prerequisite after atomic dispatch has rolled back.
  * This observes host capability, not failure semantics or a recovery choice.
  * Caller-owned transactions (including question continuations) retain #192's
@@ -18,11 +23,7 @@ export function observeFactoryCheckDispatch(
     } catch (error) {
       if (
         existing ||
-        !(error instanceof FactoryError) ||
-        ![
-          "factoryCheckHarnessUnavailable",
-          "factoryCheckCommandRequired",
-        ].includes(error.code)
+        !factoryCheckDispatchUnavailable(error)
       )
         throw error;
 

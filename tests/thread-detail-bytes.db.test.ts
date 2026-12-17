@@ -120,6 +120,37 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       }
     })
 
+    await t.test('standalone PR receipt follows Thread identity, not run ancestry or a merge intent', async () => {
+      const { listThreadPulls } = await import('../app/actions/agents')
+      const threadId=randomUUID(), a=randomUUID(), b=randomUUID()
+      const workspaceId=await seedFixtureWorkspace(pool,owner)
+      const url='https://github.com/example/one/pull/77'
+      try {
+        await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)',[threadId,workspaceId,owner])
+        for (const id of [a,b]) await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId",status,prompt,thread_id)
+          VALUES($1,$2,$3,$4,'succeeded','Fixture',$5)`,[id,owner,workspaceId,agent,threadId])
+        await pool.query(`INSERT INTO run_publications("runId","userId",thread_id,"remoteUrl","remoteKey",status,"pullRequest")
+          VALUES($1,$2,$3,'https://github.com/example/one.git','v2/github.com/example/one','published',$4::jsonb)`,
+          [b,owner,threadId,JSON.stringify({url,state:'open'})])
+        const intentId=randomUUID()
+        await pool.query(`INSERT INTO thread_pull_merge_intents(id,"ownerId","workspaceId","runId",repo,number,"headSha",state,"updatedAt")
+          VALUES($1,$2,$3,$4,'example/one',77,$5,'armed','2026-01-01')`,[intentId,owner,workspaceId,b,'a'.repeat(40)])
+        const mergeIntent = async () => (await pool.query('SELECT state,"updatedAt" FROM thread_pull_merge_intents WHERE id=$1',[intentId])).rows[0]
+        const before = await mergeIntent()
+        assert.equal(before.state,'armed')
+        for (const ref of [threadId,a,b]) {
+          const pulls=await as(() => listThreadPulls(null,ref))
+          assert.deepEqual(pulls?.map(p => [p.runId,p.issueId,p.url,p.autoMerge]),[[b,null,url,true]])
+        }
+        assert.deepEqual(await mergeIntent(),before)
+        await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1',[threadId])
+        assert.deepEqual(await as(() => listThreadPulls(null,a)),[])
+      } finally {
+        await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])',[[a,b]])
+        await pool.query('DELETE FROM threads WHERE id=$1',[threadId])
+      }
+    })
+
     await chunk(4)
     const later = await measured(() => as(() => getIssueThread(issue, run, first.value.chunkCursor)))
     verify('agents.getIssueThread', later.value)

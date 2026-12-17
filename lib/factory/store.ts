@@ -7,6 +7,7 @@ import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
 import type { JSONContent } from "@tiptap/core";
 import { factoryNextStage, factoryReviewPerformed } from './flow'
+import { addFactoryAttempt, insertFactoryRoute } from './initial-route'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { assertQuestionExecutionRetry } from './questions/execution-continuation'
 import { repositoryExecutionMatches } from './execution-receipt'
@@ -292,8 +293,8 @@ export function createFactoryStore(
       rows: [task],
     } = await tx.query<FactoryTask>(
       lock
-        ? 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE'
-        : 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
+        ? 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 AND "issueId" IS NOT NULL FOR UPDATE'
+        : 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 AND "issueId" IS NOT NULL',
       [taskId, userId],
     );
     const issue = task ? await lockedIssue(tx, task.issueId) : undefined;
@@ -413,13 +414,7 @@ export function createFactoryStore(
     stage: FactoryStage,
     reason: string,
   ) {
-    const id = randomUUID();
-    await tx.query(
-      `INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"candidateId",reason,output)
-      SELECT $1,$2,$3,coalesce(max(ordinal) FILTER (WHERE stage=$3),0)+1,coalesce(max(position),0)+1,'pending',$4,$5,$6 FROM factory_attempts WHERE "taskId"=$2`,
-      [id, task.id, stage, task.candidateId, reason, JSON.stringify({ requestEpoch: task.sourceEventId })],
-    );
-    task.attemptId = id;
+    task.attemptId = await addFactoryAttempt(tx, task, stage, reason);
     task.stage = stage;
     task.status = "pending";
   }
@@ -583,44 +578,9 @@ export function createFactoryStore(
             fail("factoryRouteExists")
           );
         }
-        const task: FactoryTask = {
-          id: randomUUID(),
-          userId,
-          botId,
-          issueId: route.issueId,
-          workspaceId: issue.workspaceId,
-          scopeVersion: issue.scopeVersion,
-          sourceEventId: route.sourceEventId,
-          route: { ...route, flowVersion: 2 },
-          stage: routeStage(route),
-          status: routeStage(route) === "clarify" ? "waiting" : "pending",
-          revision: 1,
-          attemptId: randomUUID(),
-          candidateId: null,
-          reason: route.rationale,
-        };
-        await tx.query(
-          `INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason,"botId","scopeVersion","workspaceId") VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,$12)`,
-          [
-            task.id,
-            userId,
-            task.issueId,
-            task.sourceEventId,
-            JSON.stringify(task.route),
-            task.stage,
-            task.status,
-            task.attemptId,
-            task.reason,
-            botId,
-            task.scopeVersion,
-            task.workspaceId,
-          ],
-        );
-        await tx.query(
-          'INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason,output) VALUES ($1,$2,$3,1,1,$4,$5,$6)',
-          [task.attemptId, task.id, task.stage, task.status, task.reason, JSON.stringify({ requestEpoch: task.sourceEventId })],
-        );
-        return save(tx, task, route.eventId, route);
+        const task = await insertFactoryRoute(tx, { userId, botId, issueId: route.issueId,
+          workspaceId: issue.workspaceId, scopeVersion: issue.scopeVersion }, route);
+        return save(tx, { ...task, issueId: route.issueId }, route.eventId, route);
       }, existing);
     },
     /** Task-detail GET: read-only, no row locks (BE-16). B8/B9 checks and the B11 header are computed, never stored. */
