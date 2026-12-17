@@ -1508,6 +1508,37 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(secondFork.replacedThreadId, null)
   })
 
+  await t.test('owner Fork preserves its explicit historical placement, including no Environment', async t => {
+    const { forkThread } = await import('../lib/thread-continue')
+    const { ensureBotEnvironment } = await import('../lib/project-resources/store')
+    for (const historicalEnvironment of [false, true]) await t.test(historicalEnvironment ? 'historical Environment different from the current Bot' : 'historically no Environment', async () => {
+      const owner = await person()
+      const source = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
+      assert.ok(source.runId, JSON.stringify(source))
+      const { rows: [current] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [owner.botId])
+      assert.ok(current.environmentId)
+      const environment = historicalEnvironment ? await ensureBotEnvironment(owner.id, owner.ws.id, 'Historical placement', []) : null
+      const { rows: [old] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [source.runId])
+      assert.ok(old.agentDefinition.projectExecution?.environment)
+      const oldExecution = { ...old.agentDefinition.projectExecution, environment: environment ? { ...old.agentDefinition.projectExecution.environment, id: environment } : null }
+      await pool.query('UPDATE agent_runs SET thread_id=NULL,"agentDefinition"=$2 WHERE id=$1', [source.runId, { ...old.agentDefinition, projectExecution: oldExecution }])
+      await end(source.runId, 'succeeded')
+      await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)', [randomUUID(), source.runId, JSON.stringify({ type: 'text-delta', id: 'historical', delta: 'Historically scoped answer.' })])
+      await observeFixtureAllowance(owner)
+      const input = { runId: source.runId, itemId: 'text:historical', mode: 'full' as const, text: 'Fork this existing thread.', requestId: randomUUID() }
+      const fork = await forkThread(owner.id, owner.ws.id, input)
+      const { rows: [record] } = await pool.query(
+        `SELECT t.id,t.environment_id,t.bot_id,t.workspace_id,t.owner_id,t.issue_id,r."agentDefinition"#>>'{projectExecution,environment,id}' AS "executionEnvironment"
+         FROM agent_runs r JOIN threads t ON t.id=r.thread_id WHERE r.id=$1`, [fork.runId])
+      assert.deepEqual(record, { id: fork.threadId, environment_id: environment, bot_id: null, workspace_id: owner.ws.id, owner_id: owner.id, issue_id: owner.issueId, executionEnvironment: environment })
+      assert.deepEqual(await forkThread(owner.id, owner.ws.id, input), fork)
+      if (environment) {
+        await pool.query('UPDATE workspace_environments SET "archivedAt"=clock_timestamp() WHERE id=$1 AND "workspaceId"=$2', [environment, owner.ws.id])
+        await assert.rejects(forkThread(owner.id, owner.ws.id, { ...input, requestId: randomUUID() }), { code: 'projectEnvironmentUnavailable' })
+      }
+    })
+  })
+
   await t.test('a send whose continuation is frozen on another owner\'s binding is refused before a run queues', async () => {
     const member = await person()
     const initial = await steps.dispatchRun(member.id, { model: { harness: 'codex' as const }, issueId: member.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, member.botId) as unknown as { runId: string }
