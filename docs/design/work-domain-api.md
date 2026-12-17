@@ -56,8 +56,10 @@ does not attach a Team or determine ownership.
 | `moveIssueToProject` | `issueId`, Task `revision`, `projectId: UUID|null`, `workspaceId` | Moves one canonical relation; Task and affected Project revisions advance |
 | `team-relations.setProjectTeams` | Project ID, revision, same-Workspace Team IDs, optional primary Team | 0..N Teams; primary must be one of the selected Teams |
 
-The bulk Task membership writer is retired. Stored Project membership
-has no 100-Task JSON-array cap. Project Map retains
+The bulk `setProjectIssues` writer is retired with no bulk replacement. The
+remaining legacy `moveIssueToProject` action moves one Task at a time; new
+clients must not depend on Project membership. Stored membership has no
+100-Task JSON-array cap. Project Map retains
 its explicit node/rendering budget and returns the established too-large
 result instead of truncating the relation or silently hiding data.
 
