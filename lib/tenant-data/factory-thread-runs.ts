@@ -172,10 +172,13 @@ export type OwnedPullRow = {
 }
 
 export function readOwnedThreadPullReceipts(tx: Query, userId:string, workspaceId:string, threadId:string, pageSize:number) {
-  return rows<OwnedPullRow>(tx,sql`SELECT p."runId",p."issueId",p."pullRequest",NULL::text AS "intentState"
+  return rows<OwnedPullRow>(tx,sql`SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState"
     FROM run_publications p
     JOIN ${agentRuns} r ON r.id=p."runId" AND r.thread_id=p.thread_id AND r."userId"=p."userId"
     JOIN threads t ON t.id=r.thread_id AND t.owner_id=r."userId" AND t.workspace_id=r."workspaceId"
+    LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId"
+      AND i.repo=(regexp_match(p."pullRequest"->>'url','^https://github\\.com/([^/]+/[^/]+)/pull/[0-9]+'))[1]
+      AND i.number=(regexp_match(p."pullRequest"->>'url','/pull/([0-9]+)'))[1]::integer AND i."ownerId"=${userId}
     WHERE p.thread_id=${threadId} AND p."userId"=${userId} AND t.workspace_id=${workspaceId}
       AND t.archived_at IS NULL AND r."deletedAt" IS NULL AND t.issue_id IS NULL AND p."issueId" IS NULL AND r."issueId" IS NULL
       AND p."pullRequest"->>'url' IS NOT NULL ORDER BY p."updatedAt" DESC,p."runId" LIMIT ${pageSize}`)
