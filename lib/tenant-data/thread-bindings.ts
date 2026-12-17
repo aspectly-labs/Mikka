@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm'
-import { alias, PgDialect } from 'drizzle-orm/pg-core'
+import { alias, PgDialect, type PgColumn } from 'drizzle-orm/pg-core'
 import { foldChains, selectAttempts } from '../threads/attempt-projection'
 import { agentRuns, threads } from '../db/schema'
 import { interactiveHistory, ORIGIN } from '../threads/history-sql'
@@ -59,7 +59,7 @@ type Query = { query(text: string, values?: unknown[]): Promise<{ rows: Record<s
 
 // Execution receipts and historical links are read on the caller's connection,
 // including uncommitted bindings in a dispatch or billing transaction.
-function ownedRuns(owner: Owner, runs: Pick<typeof agentRuns, 'userId' | 'workspaceId'> = agentRuns) {
+function ownedRuns(owner: Owner, runs: { userId: PgColumn; workspaceId: PgColumn } = agentRuns) {
   return and(eq(runs.userId, owner.ownerId), eq(runs.workspaceId, owner.workspaceId))
 }
 
