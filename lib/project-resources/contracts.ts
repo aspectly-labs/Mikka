@@ -119,29 +119,6 @@ export const repositoryBindingInput = z.object({
   repositoryKey: projectRepositoryKey, baseBranch: projectBranch.nullable().default(null),
   environmentId: z.uuid().nullable().default(null), isPrimary: z.boolean().default(false),
 }).strict()
-export const maxProjectRepositories = 100
-const projectRepositoryAddition = z.object({
-  repoFullName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i)
-    .refine(name => {
-      const repository = name.slice(name.indexOf('/') + 1)
-      return repository !== '.' && repository !== '..' && !repository.startsWith('-') && !repository.toLowerCase().endsWith('.git')
-    }),
-  baseBranch: z.union([z.literal(''), projectBranch]).optional(),
-  mode: z.enum(['primary', 'lazy']).optional(),
-}).strict()
-export const addProjectRepositoriesBody = z.object({ repos: z.array(projectRepositoryAddition).max(maxProjectRepositories) }).strict()
-
-export const projectResourcesInput = z.object({
-  workspaceId: z.uuid(), projectId: z.uuid(), revision: z.number().int().positive(),
-  repositories: z.array(repositoryBindingInput).max(maxProjectRepositories),
-  environmentIds: z.array(z.uuid()).max(100), defaultEnvironmentId: z.uuid().nullable(),
-}).strict().refine(value => value.repositories.filter(item => item.isPrimary).length <= 1)
-  .refine(value => new Set(value.repositories.map(item => item.repositoryKey)).size === value.repositories.length)
-  .refine(value => !value.defaultEnvironmentId || value.environmentIds.includes(value.defaultEnvironmentId))
-  .refine(value => value.repositories.every(item => !item.environmentId || value.environmentIds.includes(item.environmentId)))
-export const projectResourceMutation = projectResourcesInput.or(
-  addProjectRepositoriesBody.extend({ workspaceId: z.uuid(), projectId: z.uuid() }),
-)
 export const listDependencyRepositoriesInput = z.object({ workspaceId: z.uuid(), projectId: z.uuid() }).strict()
 export const projectEnvironmentVariableInput = z.object({ workspaceId: z.uuid(), projectId: z.uuid(), name: envName }).strict()
 export const projectPullAuthorInput = listDependencyRepositoriesInput.extend({
@@ -150,10 +127,6 @@ export const projectPullAuthorInput = listDependencyRepositoriesInput.extend({
 export const replaceDependencyRepositoriesInput = listDependencyRepositoriesInput.extend({
   revision: z.number().int().positive(), repos: z.array(z.string().regex(/^[1-9][0-9]{0,29}$/)).max(100),
 }).refine(input => new Set(input.repos).size === input.repos.length)
-export const projectDefaultEnvironmentInput = z.object({
-  workspaceId: z.uuid(), projectId: z.uuid(), revision: z.number().int().positive(),
-  environmentId: z.uuid().nullable(),
-}).strict()
 /** `projectId` is accepted and ignored for one release: setup history belongs to the environment. */
 export const projectSetupScope = z.object({
   workspaceId: z.uuid(), projectId: z.uuid().optional(), environmentId: z.uuid(),

@@ -4200,15 +4200,6 @@
       "sourceHash": "9eb33addea454dd7ef0ad110baa2520699c124f26e125c559acf58cef96680fe"
     },
     {
-      "path": "/mikka/api/workspaces/[workspaceId]/projects/[projectId]/repos",
-      "template": "/api/workspaces/[workspaceId]/projects/[projectId]/repos",
-      "source": "app/api/workspaces/[workspaceId]/projects/[projectId]/repos/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "72c460bcd402c1bad0033f7d658b91086f2158024d3289ce3a950b3d86da0792"
-    },
-    {
       "path": "/mikka/api/workspaces/[workspaceId]/projects/[projectId]/setup",
       "template": "/api/workspaces/[workspaceId]/projects/[projectId]/setup",
       "source": "app/api/workspaces/[workspaceId]/projects/[projectId]/setup/route.ts",
