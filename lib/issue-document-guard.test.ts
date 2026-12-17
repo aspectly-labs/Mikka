@@ -92,6 +92,18 @@ test('valid issues.content with no issue_documents row still seeds and persists'
   assert.equal(state.wakeWrites, 1)
 })
 
+test('editing a description keeps legacy label snapshots out of the workspace registry', async () => {
+  const labels = [{ name: 'Historical', color: 'violet' }]
+  state.content = { ...paragraph('Original'), attrs: { mikka: { number: 1 }, orvilo: { labels } } }
+  state.stored = []
+  state.writes = []
+  await exchangeDocument({ id: ISSUE, seed: emptySeed() })
+  assert.deepEqual(state.writes, ['issue_documents', 'issues.content'])
+  const { attrs } = state.content as { attrs: { mikka: object; orvilo: { labels: unknown } } }
+  assert.deepEqual(attrs.orvilo.labels, labels)
+  assert.equal(Object.hasOwn(attrs.mikka, 'labels'), false)
+})
+
 test('issue creation rejects content the editor schema cannot render', async () => {
   state.writes = []
   const { createIssueForUserInTransaction } = await import('./issue-create')

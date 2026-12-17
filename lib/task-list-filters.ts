@@ -1,5 +1,6 @@
 import { and, not, or, sql, type SQL } from 'drizzle-orm'
 import { issues } from '@/lib/db/schema'
+import { TASK_LABEL_COLORS } from '@mikka/protocol/task-labels'
 import type { TaskListFilters } from './task-list-page'
 
 /** A task's Mikka metadata (lib/issue-metadata.ts), as the GIN index `issues_metadata_gin_idx` covers it. */
@@ -12,9 +13,19 @@ const has = (value: Record<string, unknown>) => sql`${issueMetadataSql} @> ${jso
 const anyOf = (parts: SQL[]) => parts.length === 1 ? parts[0] : or(...parts)!
 
 const assignedTo = (ids: readonly string[]) => anyOf(ids.map(id => has({ assignee: { id } })))
-/** The registry folds label names case-insensitively, so a filter saved under an older spelling still matches. */
-const labels = sql`${issueMetadataSql}->'labels'`
-const labelled = (name: string) => sql`exists (select 1 from jsonb_array_elements(case when jsonb_typeof(${labels})='array' then ${labels} else '[]'::jsonb end) label where lower(label->>'name') = lower(${name}))`
+/** readIssueMetadata discards the entire snapshot when one entry is invalid. */
+function labelled(names: readonly string[]) {
+  const labels = sql`coalesce(${issues.content} #> '{attrs,mikka,labels}', ${issues.content} #> '{attrs,orvilo,labels}')`
+  const matches = anyOf(names.map(name => sql`lower(btrim(label->>'name')) = lower(${name})`))
+  return sql`exists (
+    select 1 from jsonb_array_elements(case when jsonb_typeof(${labels})='array' then ${labels} else '[]'::jsonb end) label
+    having count(*) between 1 and 12
+      and bool_and((jsonb_typeof(label->'name') = 'string'
+        and length(btrim(label->>'name')) between 1 and 40
+        and label->>'color' = any(${sql.param(TASK_LABEL_COLORS)}::text[])) is true)
+      and bool_or(${matches})
+  )`
+}
 const mentions = (userId: string) => sql`jsonb_path_exists(${issues.content}, '$.** ? (@.type == "mention" && @.attrs.id == $u)', jsonb_build_object('u', ${userId}::text))`
 const follows = (userId: string) => has({ subscriberUserIds: [userId] })
 
@@ -27,7 +38,7 @@ export function taskListFilterPredicate(filters: TaskListFilters, userId: string
   const properties: SQL[] = []
   if (filters.assignee) properties.push(assignedTo(people(filters.assignee)))
   if (filters.creator) properties.push(sql`${issues.userId} = any(${sql.param(people(filters.creator))}::text[])`)
-  if (filters.labels) properties.push(anyOf(filters.labels.map(labelled)))
+  if (filters.labels) properties.push(labelled(filters.labels))
   if (filters.dueBefore || filters.dueAfter) properties.push(and(
     sql`(${issueMetadataSql}->>'dueDate') is not null`,
     filters.dueBefore ? sql`(${issueMetadataSql}->>'dueDate') <= ${filters.dueBefore}` : undefined,

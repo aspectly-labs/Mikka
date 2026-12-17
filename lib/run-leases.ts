@@ -295,7 +295,7 @@ async function reclaimAuthorizedLostRun(run: Run, outcome: Extract<ReturnType<ty
       agentDefinition: retryWorkerDefinition(target ? await rebindExecutionDevice(pool, run, target.deviceId) : run.agentDefinition, recovery.prompt),
       deviceId: target?.deviceId ?? run.deviceId, deviceRepoId: target?.deviceRepoId ?? run.deviceRepoId, status: 'queued', kind: run.kind, baseBranch: run.baseBranch,
       prompt: recovery.prompt, promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength, attempt: outcome.attempt, retryOf: run.id,
-      ...(bound && run.workspaceId ? { workspaceId: run.workspaceId } : {}),
+      workspaceId: run.workspaceId, threadId: run.threadId,
     })
     await runListChanged(tx, retryId)
     await runChanged(tx, retryId)
