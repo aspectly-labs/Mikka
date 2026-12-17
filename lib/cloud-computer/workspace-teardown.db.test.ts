@@ -191,13 +191,16 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     const ws = await seedWorkspace(database, owner, [{ userId: owner, role: 'admin' }])
     const live = await seedMachines(owner, ws.id)
     const runId = live.runs[1]
+    await database.query('UPDATE agent_runs SET "workspaceId"=$2 WHERE id=$1', [runId, ws.id])
     const currentOperation = (await database.query<{ operationId: string }>('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0].operationId
-    const supersededOperation = randomUUID(), orphan = `fixture-rotated-${randomUUID()}`
+    const supersededOperation = randomUUID(), orphan = `fixture-rotated-${randomUUID()}`, adopting = `fixture-adopting-${randomUUID()}`
     assert.notEqual(supersededOperation, currentOperation)
     await database.query('INSERT INTO e2b_resource_accounts(kind,id,"ownerId",scope) VALUES ($1,$2,$3,$4)', ['operation', supersededOperation, owner, 'team:fixture-team'])
+    await database.query('UPDATE thread_machines SET "sandboxId"=NULL WHERE "runId"=$1', [runId])
     const old = new Date(Date.now() - 2 * 3600_000).toISOString()
     const list = async () => ({ items: [
       { sandboxID: orphan, state: 'paused', startedAt: old, metadata: { application: 'mikka-thread', workspaceId: ws.id, runId, operationId: supersededOperation } },
+      { sandboxID: adopting, state: 'paused', startedAt: old, metadata: { application: 'mikka-thread', workspaceId: ws.id, runId, operationId: currentOperation } },
     ], next: null })
     const saved = { edition: process.env.MIKKA_EDITION, key: process.env.E2B_API_KEY, team: process.env.E2B_TEAM_ID }
     process.env.MIKKA_EDITION = 'cloud'; process.env.E2B_API_KEY = 'fixture-instance-key'; process.env.E2B_TEAM_ID = 'fixture-team'
@@ -209,7 +212,7 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
         if (value === undefined) delete process.env[name]; else process.env[name] = value
       }
     }
-    assert.deepEqual(report?.retired, [orphan])
+    assert.deepEqual(report?.retired, [orphan], 'the current empty operation is left for lifecycle adoption')
     assert.deepEqual(kills.map(row => [row.ownerId, row.sandboxId]), [[owner, orphan]])
     assert.equal((await database.query('SELECT 1 FROM sandbox_kill_retries WHERE "sandboxId"=$1', [orphan])).rowCount, 0, 'an acknowledged kill leaves no retry')
     assert.equal((await database.query('SELECT 1 FROM e2b_resource_accounts WHERE kind=$1 AND id=$2 AND "ownerId"=$3 AND scope=$4', ['sandbox', orphan, owner, 'team:fixture-team'])).rowCount, 1,
