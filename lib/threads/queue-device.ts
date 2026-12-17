@@ -35,7 +35,7 @@ async function deviceAgent(client: PoolClient, input: StandaloneAdmission, devic
   const available = rows.filter(row => installed.includes(row.harness) && (row.harness === 'codex' || row.harness === 'claude_code'))
   let agent = available.at(0)
   if (!agentId && new Set(available.map(row => row.harness)).size > 1) {
-    const scope = { ownerId: input.userId, workspaceId: input.workspaceId }
+    const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId ?? null }
     const candidates = input.model ? await orderCandidates(client, scope) : undefined
     const order = await readOrder(client, scope, candidates)
     const harness = threadModelHarness(order, input.model?.id, candidates)
@@ -50,7 +50,7 @@ type Agent = Awaited<ReturnType<typeof deviceAgent>>
 async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: Agent) {
   const { userId, workspaceId, model } = input
   const { harness, deviceId } = agent
-  const scope = { ownerId: userId, workspaceId, botId: null }
+  const scope = { ownerId: userId, workspaceId, botId: input.botId ?? null }
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
     'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true })
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
@@ -65,7 +65,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   }
   const keyId = source.kind === 'api_key' ? source.keyId : undefined
   const credential = await runCredentialSource(client, {
-    ...scope, harness, model: target.model, keyId, botWorkspaceId: null,
+    ...scope, harness, model: target.model, keyId, botWorkspaceId: input.botId ? workspaceId : null,
     choiceWorkspaceId: workspaceId, subscription: binding, localLogin: true,
   })
   if ((keyId && credential.apiKey?.keyId !== keyId) || (binding && credential.subscription?.id !== binding.id) ||
@@ -88,7 +88,7 @@ async function continueWorker(client: PoolClient, input: StandaloneAdmission, ag
   if (previous.subscription && (!byosEnabled() || !await nativeRunBinding(client, userId, agent.id,
     agent.harness, workspaceId, previous.subscription.bindingId))) throw new ActionFailureError('executionAccountUnavailable')
   const identity = await revalidateExecutionIdentity(client, {
-    userId, botId: null, deviceId: agent.deviceId, agentDefinition: previous,
+    userId, botId: input.botId ?? null, deviceId: agent.deviceId, agentDefinition: previous,
   })
   if (!identity || identity.workspaceId !== workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   const definition = retryWorkerDefinition(previous, input.message)!
@@ -110,7 +110,7 @@ export async function queueStandaloneDevice(client: PoolClient, input: Standalon
     const repo = await deviceThreadRepository(client, input, deviceId, source)
     const target = { userId, workspaceId, runtime: 'local' as const, harness: agent.harness, repositoryKey: repo.repositoryKey }
     return withProjectExecution({
-      ...target, issueId: null, botId: null, environmentId, baseBranch: repo.baseBranch, frozenCheckout: Boolean(source),
+      ...target, issueId: null, botId: input.botId ?? null, environmentId, baseBranch: repo.baseBranch, frozenCheckout: Boolean(source),
     }, async admitted => {
       assertProjectExecutionTarget(admitted, target)
       if (source) assertFrozenProjectExecution(source.execution, admitted)
@@ -119,14 +119,14 @@ export async function queueStandaloneDevice(client: PoolClient, input: Standalon
       definition.definitionDigest = workerDefinitionDigest(definition)
       if (!source) {
         definition.executionIdentity = await freezeExecutionIdentity(client,
-          { userId, botId: null, deviceId, agentDefinition: definition }, undefined, workspaceId)
+          { userId, botId: input.botId ?? null, deviceId, agentDefinition: definition }, undefined, workspaceId)
       }
       if (definition.executionIdentity?.workspaceId !== workspaceId) throw new ActionFailureError('executionAccountUnavailable')
       const runId = randomUUID()
       const trace = captureTraceContext({ runId, threadId, posthogDistinctId: userId })
       if (trace) definition.traceContext = trace
       await db.insert(agentRuns).values({
-        id: runId, userId, workspaceId, threadId, issueId: null, botId: null, agentId: agent.id,
+        id: runId, userId, workspaceId, threadId, issueId: null, botId: input.botId ?? null, agentId: agent.id,
         deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', origin: 'web',
         baseBranch: admitted.baseBranch, agentDefinition: definition, prompt: message,
         promptTaskStart: 0, promptTaskLength: Array.from(message).length,

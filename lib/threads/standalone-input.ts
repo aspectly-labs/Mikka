@@ -24,6 +24,8 @@ export class StandaloneMachineBusy extends ActionFailureError {
 }
 
 export type StandaloneAdmission = {
+  /** Server-frozen Bot from the authenticated admission, never a browser parameter. */
+  botId?: string | null
   userId: string
   workspaceId: string
   threadId: string

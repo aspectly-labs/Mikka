@@ -40,6 +40,15 @@ test('a scheduled work goal freezes the actual occurrence and owned Thread witho
   assert.equal((await pool.query('SELECT 1 FROM threads WHERE id=$1',[first.occurrenceId])).rowCount,0)
   const [one,two]=await Promise.all([run(first,scheduledWorkThread),run(first,scheduledWorkThread)])
   assert.deepEqual(one,two); assert.deepEqual(one,{id:first.occurrenceId,issueId:null})
+  const [{lockExecutionThread},{withDatabaseClient}] = await Promise.all([import('../threads/queue-device-target'),import('../db')])
+  await run(first,(tx,source)=>withDatabaseClient(tx,async()=>{
+    const input={userId:owner,workspaceId:ws,threadId:one.id,botId:source.botId,environmentId:source.environmentId,
+      message:'read',machine:{kind:'cloud' as const}}
+    await lockExecutionThread(input)
+    for (const wrong of [{botId:null},{botId:otherBot},{environmentId:randomUUID()},{userId:other}]) {
+      await assert.rejects(lockExecutionThread({...input,...wrong}),/threadCannotContinue/)
+    }
+  }))
   const standing=await schedule({...definition,eachRun:'same_task'})
   assert.equal((await run(await occurrence(standing),scheduledWorkThread)).id,(await run(await occurrence(standing),scheduledWorkThread)).id)
   const existing=await occurrence(await schedule({...definition,eachRun:'existing_thread',singleThreadId:one.id}))
