@@ -15,7 +15,10 @@ test('a scheduled work goal freezes the actual occurrence and owned Thread witho
   const env = randomUUID(), bot = await seedBot(pool,ws,owner), otherBot = await seedBot(pool,ws,other)
   await pool.query('INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES($1,$2,$3,$4,$5,$5)',[env,ws,'Build',{},owner])
   await pool.query('UPDATE bots SET "environmentId"=$1 WHERE id=ANY($2::uuid[])',[env,[bot,otherBot]])
-  t.after(async()=>{await pool.end()})
+  t.after(async()=>{
+    try { await pool.query('DELETE FROM user_schedules WHERE owner_id=$1 AND workspace_id=$2',[owner,ws]) }
+    finally { await pool.end() }
+  })
   const definition:Definition={title:'Weekly digest',timezone:'UTC',timing:{kind:'manual'},misfire:'skip',maxLatenessMinutes:30,task:{kind:'dispatch_task',botId:bot,prompt:'What changed?'}}
   async function schedule(def=definition){
     const id=randomUUID()
