@@ -3,13 +3,21 @@
 // invariants, reparenting matrix, and idempotent Run Chain -> thread_id backfill.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
 import { ThreadInvariantError } from '../lib/threads/invariants'
 import { backfillRunThreads } from '../scripts/thread-first-backfill.mjs'
+
+// Both top-level tests exercise production operations on the shared pools.
+after(async () => {
+  if (!dbUrl) return
+  const { pool: appPool } = await import('../lib/db')
+  const { workspacePool } = await import('../lib/workspace-db')
+  await Promise.all([appPool.end(), workspacePool.end()])
+})
 
 async function seedBotWithEnv(pool: Pool, workspaceId: string, ownerId: string, environmentId: string | null, name: string) {
   const id = await seedBot(pool, workspaceId, ownerId, name)
@@ -27,8 +35,6 @@ async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string,
 
 test('renamed first and ordinary Bots admit Work Threads under the same explicit Environment', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
-  const { pool: appPool } = await import('../lib/db')
-  const { workspacePool } = await import('../lib/workspace-db')
   const { createOwnedBot } = await import('../lib/bot-create')
   const { updateOwnedBot } = await import('../lib/bot-update')
   const db = drizzle(pool)
@@ -46,7 +52,7 @@ test('renamed first and ordinary Bots admit Work Threads under the same explicit
       await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=ANY($1::uuid[])', [[ws.id, foreign.id]])
       await pool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [[ws.id, foreign.id]])
       await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
-    } finally { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) }
+    } finally { await pool.end() }
   })
 
   const environmentId = randomUUID(), otherEnvironment = randomUUID()
