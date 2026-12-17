@@ -148,10 +148,27 @@ test('workspace task label HTTP management and real task writers preserve tenant
     assert.deepEqual(await refs(privateTask), [review.id, bug.id])
   })
 
+  await t.test('duplicating a subtree canonicalizes resolvable legacy names and drops obsolete snapshots', async () => {
+    const { createLinkedIssue } = await import('../app/actions/issue-operations')
+    const parent = await createTask(owner, [])
+    const child = await createTask(owner, [])
+    const childRow = await taskRow(child)
+    const childMikka = { ...childRow.content.attrs.mikka, parentId: parent }
+    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [child, { ...childRow.content, attrs: { mikka: childMikka, orvilo: { labels: [{ name: 'Obsolete child label', color: 'gray' }] } } }])
+    const parentRow = await taskRow(parent)
+    const copy = await as(owner, () => createLinkedIssue({ id: parent, revision: parentRow.revision, kind: 'duplicate', includeSubissues: true }))
+    assert.ok('issue' in copy && copy.issue, JSON.stringify(copy))
+    const copiedChildren = await pool.query(`SELECT id,content#>'{attrs,mikka}' AS metadata FROM issues WHERE content#>>'{attrs,mikka,parentId}'=$1`, [copy.issue.id])
+    assert.equal(copiedChildren.rowCount, 1)
+    assert.deepEqual(copiedChildren.rows[0].metadata.labels, [])
+    assert.deepEqual(copiedChildren.rows[0].metadata.labelIds, [])
+    assert.deepEqual(await refs(copiedChildren.rows[0].id), [])
+  })
+
   await t.test('rename, merge and deletion atomically update task references, display snapshots and new history without rewriting old versions', async () => {
     const { createLinkedIssue } = await import('../app/actions/issue-operations')
     const source = await createTask(owner, [])
-    const legacy = { labels: [{ name: 'BUG', color: 'gray' }] }
+    const legacy = { labels: [{ name: 'BUG', color: 'gray' }, { name: 'Obsolete', color: 'gray' }] }
     const { content, revision } = await taskRow(source)
     const mikka = { number: content.attrs.mikka.number }
     await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [source, { ...content, attrs: { mikka, orvilo: legacy } }])
