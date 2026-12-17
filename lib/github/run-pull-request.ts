@@ -143,7 +143,7 @@ export async function openRunPullRequest(options: Options & {
     ? threadPullIdentity(options.threadPull.threadId) : null
   const bound = options.threadPull ? thread && options.issueId === null && options.branch === thread.branch &&
     Number.isSafeInteger(options.threadPull.number) && options.threadPull.number > 0 && options.existingOnly === true &&
-    !options.visualEvidence && !options.autoMerge && !options.titlePrefix :
+    !options.visualEvidence && !options.autoMerge && !options.draft && !options.titlePrefix && options.allowCreate !== true :
     validPublicationBranch(options.branch, branchIdentifier) && z.uuid().safeParse(options.issueId).success
   if (!bound || !/^[a-f0-9]{40,64}$/i.test(options.commit)) throw new PublicationError('publication_mismatch')
   const prefix = pullRequestTitlePrefix.safeParse(options.titlePrefix ?? '')
@@ -163,7 +163,6 @@ export async function openRunPullRequest(options: Options & {
     const ref = parse(z.object({ object: z.object({ sha: z.string() }) }), await request(branchRef, writeToken, missing ? { missing } : undefined))
     if (ref.object.sha.toLowerCase() !== expected) throw new PublicationError('branch_changed')
   }
-  await assertHeadUnchanged(undefined, 'branch_not_pushed')
   const marker = thread?.marker ?? `<!-- mikka-issue:${options.issueId} -->`
   const write = <T>(operation: () => Promise<T>) => options.withWrite ? options.withWrite(operation) : operation()
   const verified = (raw: unknown) => {
@@ -316,6 +315,8 @@ export async function openRunPullRequest(options: Options & {
       throw new PublicationError('publication_mismatch')
     return result(pr)
   }
+  // Writes need a live branch. A PR read does not: GitHub can delete the branch after merge.
+  await assertHeadUnchanged(undefined, 'branch_not_pushed')
   const existing = await find()
   if (existing) return existing
   if (options.existingOnly) throw new PublicationError('pull_request_missing')

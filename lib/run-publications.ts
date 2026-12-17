@@ -407,6 +407,11 @@ async function existingThreadPullTarget(tx: Transaction, run: Run) {
   return { threadId: run.threadId, branch: threadPullIdentity(run.threadId).branch, key: selected, remote: repo.remote }
 }
 
+function liveThreadPullLease(claim: Publication) {
+  return and(eq(runPublications.runId, claim.runId), eq(runPublications.leaseToken, claim.leaseToken!),
+    eq(runPublications.status, 'processing'), sql`${runPublications.leaseExpiresAt} > clock_timestamp()`)
+}
+
 /** Retain an already-existing native PR. Provider I/O runs outside both
  * transactions; losing tenant or checkout ownership discards the response. */
 async function withThreadPullClaim<T>(claim: Publication, work: (tx: Transaction, run: Run, target: NonNullable<Awaited<ReturnType<typeof existingThreadPullTarget>>>, hint: NonNullable<RunReport['existingThreadPull']>) => Promise<T>) {
@@ -414,9 +419,7 @@ async function withThreadPullClaim<T>(claim: Publication, work: (tx: Transaction
     .where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).limit(1)
   return withPublicationWorkspace(claim.userId, stored?.workspaceId ?? null, () => db.transaction(async tx => {
     const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, claim.runId), eq(agentRuns.userId, claim.userId))).for('update')
-    const [held] = await tx.select({ id: runPublications.runId }).from(runPublications).where(and(eq(runPublications.runId, claim.runId),
-      eq(runPublications.leaseToken, claim.leaseToken!), eq(runPublications.status, 'processing'),
-      sql`${runPublications.leaseExpiresAt} > clock_timestamp()`)).for('update')
+    const [held] = await tx.select({ id: runPublications.runId }).from(runPublications).where(liveThreadPullLease(claim)).for('update')
     if (!run || !held || run.workspaceId !== stored?.workspaceId) throw new PublicationError('issue_unavailable')
     const target = await existingThreadPullTarget(tx, run)
     const hint = reportOf(run)?.existingThreadPull
@@ -439,7 +442,7 @@ async function settleThreadPull(claim: Publication, result: { pullRequest?: Publ
     if (!(e instanceof PublicationError)) throw e
     // A revoked binding can only settle its own lease as blocked, without writing a receipt.
     const ended = await db.update(runPublications).set({ status: 'blocked', errorCode: e.code, leaseToken: null, leaseExpiresAt: null, updatedAt: new Date() })
-      .where(and(eq(runPublications.runId, claim.runId), eq(runPublications.leaseToken, claim.leaseToken!))).returning({ id: runPublications.runId })
+      .where(liveThreadPullLease(claim)).returning({ id: runPublications.runId })
     return ended.length !== 0
   }
 }
@@ -657,7 +660,8 @@ export async function publishRunResult(runId: string, openPullRequest: OwnerPull
   } catch (error) {
     if (!(error instanceof PublicationError)) throw error
     if (error.retryable && claim.attempts < MAX_ATTEMPTS) {
-      await db.update(runPublications).set({ status: 'pending', errorCode: error.code, leaseToken: null, leaseExpiresAt: error.retryAt ? new Date(error.retryAt) : null, updatedAt: new Date() }).where(and(eq(runPublications.runId, runId), eq(runPublications.leaseToken, claim.leaseToken!)))
+      await db.update(runPublications).set({ status: 'pending', errorCode: error.code, leaseToken: null, leaseExpiresAt: error.retryAt ? new Date(error.retryAt) : null, updatedAt: new Date() })
+        .where(taskPublication(claim) ? and(eq(runPublications.runId, runId), eq(runPublications.leaseToken, claim.leaseToken!)) : liveThreadPullLease(claim))
       return { done: false, ...(error.retryAt ? { retryAt: error.retryAt } : {}) }
     }
     return { done: await settlePublication(claim, { errorCode: error.code }) }

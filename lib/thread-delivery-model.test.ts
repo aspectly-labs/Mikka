@@ -1,0 +1,46 @@
+// Independent bounded contract for one logical occurrence, two workers and one
+// existing PR. No SQL, clock, networking, implementation imports or new CI gate.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+type Fault = 'none' | 'duplicate dispatch' | 'lost work' | 'stale receipt'
+type State = { starts: number; generation: number; live: boolean; stopped: boolean; receipt: number }
+type Event = 'trigger' | 'claim' | 'crash/expire' | 'receipt/1' | 'receipt/2'
+const initial: State = { starts:0, generation:0, live:false, stopped:false, receipt:0 }
+const events: Event[] = ['trigger','claim','crash/expire','receipt/1','receipt/2']
+
+function step(s: State, e: Event, fault: Fault): State {
+  if (e==='trigger') return s.starts && fault!=='duplicate dispatch' ? s : {...s,starts:s.starts+1}
+  if (!s.starts || s.receipt || s.stopped) return s
+  if (e==='claim') return s.live || s.generation>=2 ? s : {...s,live:true,generation:s.generation+1}
+  if (e==='crash/expire') return !s.live ? s : {...s,live:false,stopped:fault==='lost work'}
+  const generation=e==='receipt/1'?1:2
+  return (generation===s.generation && s.live) || (fault==='stale receipt' && generation<=s.generation)
+    ? {...s,live:false,receipt:generation} : s
+}
+
+function violation(fault: Fault): string | null {
+  const q: {s:State;path:Event[]}[]=[{s:initial,path:[]}]
+  const seen=new Set<string>()
+  for (let i=0;i<q.length;i++) {
+    const {s,path}=q[i]!, key=JSON.stringify(s)
+    if (seen.has(key)) continue
+    seen.add(key)
+    // After a first-generation crash, a new worker must still be able to deliver.
+    if (s.starts && !s.live && !s.receipt && s.generation===1 &&
+      step(step(s,'claim',fault),'receipt/2',fault).receipt!==2) return 'lost work: '+path.join('>')
+    for (const e of events) {
+      const n=step(s,e,fault), trace=[...path,e]
+      if (n.starts>1) return 'duplicate dispatch: '+trace.join('>')
+      if (n.receipt!==s.receipt && (!s.live || s.generation!==n.receipt)) return 'stale receipt: '+trace.join('>')
+      q.push({s:n,path:trace})
+    }
+  }
+  return null
+}
+
+test('occurrence retry and late PR receipt: exhaustive two-generation model and rejecting mutants', () => {
+  assert.equal(violation('none'),null)
+  for (const fault of ['duplicate dispatch','lost work','stale receipt'] as const)
+    assert.ok(violation(fault)?.startsWith(fault+':'),fault)
+})

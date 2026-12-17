@@ -95,6 +95,15 @@ test('standalone receipt adopts only the matching already-opened PR and never mu
   const native = { ...pr, head:{...pr.head,ref:branch,sha:commit}, body:'A change the person asked for.\n'+marker }
   const good=stub({branch,existing:[native]}); const got=await openRunPullRequest({...options,fetcher:good.fetcher})
   assert.equal(got.url,pr.html_url); assert.equal(got.headSha,commit); assert.ok(good.calls.every(c=>c.method==='GET'))
+  assert.ok(!good.calls.some(c => c.path.includes('/git/ref/heads/')))
+  const merged=stub({branch, existing:[native], detailOverride:{state:'closed', merged_at:'2026-12-17T00:00:00Z'}})
+  assert.equal((await openRunPullRequest({...options,fetcher:merged.fetcher})).state,'merged')
+  assert.ok(!merged.calls.some(c => c.path.includes('/git/ref/heads/')))
+  for (const writes of [{draft:true}, {allowCreate:true}]) {
+    const unused=stub()
+    await assert.rejects(openRunPullRequest({...options,...writes,fetcher:unused.fetcher}), {code:'publication_mismatch'})
+    assert.deepEqual(unused.calls,[])
+  }
   for (const override of [{body:'Another Thread'}, {head:{...native.head,sha:'b'.repeat(40)}}, {number:78}]) {
     const wrong=stub({branch, existing:[native],detailOverride:override})
     await assert.rejects(openRunPullRequest({...options,fetcher:wrong.fetcher}),PublicationError)

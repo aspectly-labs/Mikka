@@ -221,15 +221,19 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       assert.equal(input.userId,p.id); assert.equal(input.commit,head); assert.equal(input.remoteKey,key); assert.equal(input.branch,branch)
       assert.equal(input.existingOnly,true); assert.equal(input.allowCreate,false); assert.ok(!input.autoMerge)
       if (calls===1) throw new (await import('../lib/github/run-pull-request')).PublicationError('github_unavailable',true)
+      if (calls===2) await pool.query('UPDATE run_publications SET "leaseExpiresAt"=now() WHERE "runId"=$1',[runId])
       return {url,state:'open',branch,headSha:head}
     }
     assert.deepEqual(await publishRunResult(runId,open),{done:false})
+    // A read arriving after a worker loses its lease cannot block the next worker.
+    assert.deepEqual(await publishRunResult(runId,open),{done:false})
+    assert.equal((await pool.query('SELECT status FROM run_publications WHERE "runId"=$1',[runId])).rows[0].status,'processing')
     assert.deepEqual(await publishRunResult(runId,open),{done:true})
-    assert.deepEqual(await publishRunResult(runId,open),{done:true}); assert.equal(calls,2)
+    assert.deepEqual(await publishRunResult(runId,open),{done:true}); assert.equal(calls,3)
     const { rows: [pub] } = await pool.query('SELECT * FROM run_publications WHERE "runId"=$1',[runId])
     assert.equal(pub.issueId,null); assert.equal(pub.thread_id,threadId); assert.equal(pub.pullRequest.url,url); assert.equal(pub.status,'published')
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[p.workspaceId])).rowCount,0)
-    assert.equal((await (await import('../lib/thread-pulls')).listThreadPulls(pool,p.id,[runId]))[0]?.url,url)
+    assert.equal((await (await import('../lib/thread-pulls')).listThreadPulls(pool,p.id,{threadId, workspaceId:p.workspaceId}))[0]?.url,url)
     // Follow-ups reuse the durable Thread. A missing PR or lost checkout is never a delivery.
     let previous=runId
     for (const missing of ['pull','access'] as const) {
