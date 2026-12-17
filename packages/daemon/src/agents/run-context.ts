@@ -767,7 +767,8 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
       "- Use the native goal tools to track progress and mark the goal complete after verifying the objective.",
     ] : [
       "- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends.",
-      "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",
+      standaloneThread ? "- Finish a conversation turn with a normal reply. Report a pull request as delivered only if you can link the actual pull request."
+        : "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",
     ]),
     standaloneThread
       ? "- Use the thread and existing facts. Include any missing information you need from the person in your reply."
