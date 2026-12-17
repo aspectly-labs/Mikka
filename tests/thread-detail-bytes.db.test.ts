@@ -120,15 +120,35 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       }
     })
 
-    await t.test('standalone PR receipt follows Thread identity, not run ancestry or a merge intent', async () => {
+    await t.test('independent reviewer stays out of conversation history while the same PR receipt stays readable', async () => {
       const { listThreadPulls } = await import('../app/actions/agents')
-      const threadId=randomUUID(), a=randomUUID(), b=randomUUID()
+      const { readThreadFactoryWork } = await import('../lib/factory/thread-work')
+      const threadId=randomUUID(), a=randomUUID(), b=randomUUID(), reviewer=randomUUID()
+      const taskId=randomUUID(), source=randomUUID(), candidate=randomUUID(), attempt=randomUUID()
       const workspaceId=await seedFixtureWorkspace(pool,owner)
       const url='https://github.com/example/one/pull/77'
       try {
         await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)',[threadId,workspaceId,owner])
-        for (const id of [a,b]) await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId",status,prompt,thread_id)
-          VALUES($1,$2,$3,$4,'succeeded','Fixture',$5)`,[id,owner,workspaceId,agent,threadId])
+        for (const [id, kind, seconds] of [[a,'implement',3],[b,'implement',2],[reviewer,'acceptance',1]] as const)
+          await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId",status,prompt,thread_id,kind,"createdAt")
+            VALUES($1,$2,$3,$4,'succeeded','Fixture',$5,$6,now()-$7::int*interval '1 second')`,[id,owner,workspaceId,agent,threadId,kind,seconds])
+        const tx=await pool.connect()
+        try {
+          await tx.query('BEGIN')
+          await tx.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES($1,$2,'user_message',$1::text,'{}')`,[source,owner])
+          await tx.query(`INSERT INTO factory_tasks(id,"userId","workspaceId",thread_id,"sourceEventId",route,stage,status,"attemptId",reason)
+            VALUES($1,$2,$3,$4,$5,'{}','review','running',$6,'Fixture candidate review')`,[taskId,owner,workspaceId,threadId,source,attempt])
+          await tx.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId")
+            VALUES($1,$2,$3,'example/one','fixture','personal',$4)`,[candidate,taskId,'a'.repeat(40),b])
+          await tx.query(`UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1`,[taskId,candidate])
+          await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId","runId",reason)
+            VALUES($1,$2,'review',1,1,'running',$3,$4,'Independent reviewer')`,[attempt,taskId,candidate,reviewer])
+          await tx.query('COMMIT')
+        } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
+        for (const [id, delta, seconds] of [[a,'original answer',3],[b,'producer answer',1],[reviewer,'internal review notes',2]] as const)
+          await pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt")
+            VALUES($1,$2,1,$3,now()-$4::int*interval '1 second')`,
+          [randomUUID(),id,JSON.stringify({type:'text-delta',delta}),seconds])
         await pool.query(`INSERT INTO run_publications("runId","userId",thread_id,"remoteUrl","remoteKey",status,"pullRequest")
           VALUES($1,$2,$3,'https://github.com/example/one.git','v2/github.com/example/one','published',$4::jsonb)`,
           [b,owner,threadId,JSON.stringify({url,state:'open'})])
@@ -138,7 +158,16 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         const mergeIntent = async () => (await pool.query('SELECT state,"updatedAt" FROM thread_pull_merge_intents WHERE id=$1',[intentId])).rows[0]
         const before = await mergeIntent()
         assert.equal(before.state,'armed')
-        for (const ref of [threadId,a,b]) {
+        const detail=await as(() => getIssueThread(null,threadId,{kind:'history'}))
+        assert.equal(detail.thread.latestRunId,b)
+        assert.deepEqual(detail.thread.attempts.map(row => row.runId),[a,b])
+        assert.deepEqual(detail.chunks.map(row => row.chunk.delta),['original answer','producer answer'])
+        assert.ok(detail.historyPage?.latest)
+        const older=await as(() => getOlderIssueThread(null,threadId,detail.historyPage!.latest!))
+        assert.deepEqual(older.chunks.map(row => row.chunk.delta),['original answer'])
+        await assert.rejects(as(() => getIssueThread(null,reviewer,{kind:'history'})),{code:'runNotFound'})
+        assert.equal((await readThreadFactoryWork(pool,{userId:owner,workspaceId,runId:reviewer}))?.pullRequestUrl,url)
+        for (const ref of [threadId,a,b,reviewer]) {
           const pulls=await as(() => listThreadPulls(null,ref))
           assert.deepEqual(pulls?.map(p => [p.runId,p.issueId,p.url,p.autoMerge]),[[b,null,url,true]])
         }
@@ -146,8 +175,49 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1',[threadId])
         assert.deepEqual(await as(() => listThreadPulls(null,a)),[])
       } finally {
-        await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])',[[a,b]])
+        await pool.query('DELETE FROM factory_tasks WHERE id=$1',[taskId])
+        await pool.query('DELETE FROM coordinator_events WHERE id=$1',[source])
+        await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])',[[a,b,reviewer]])
         await pool.query('DELETE FROM threads WHERE id=$1',[threadId])
+      }
+    })
+
+    await t.test('110 persisted turns resume via the wire cursor without the legacy depth limit', async () => {
+      const threadId = randomUUID(), ids = [run]
+      await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id)
+        SELECT $1,"workspaceId","userId","issueId" FROM agent_runs WHERE id=$2`, [threadId, run])
+      try {
+        await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
+        for (let turn = 1; turn < 110; turn++) {
+          const id = randomUUID()
+          await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,thread_id,"workspaceId","continuesRunId")
+            SELECT $1,owner_id,issue_id,$2,'succeeded','Next turn',id,workspace_id,$4 FROM threads WHERE id=$3`,
+            [id, agent, threadId, ids.at(-1)])
+          ids.push(id)
+        }
+        const initial = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
+        assert.equal(initial.thread.attempts.length, 110)
+        const page = initial.historyPage!
+        assert.ok(page.latest)
+        assert.match(page.chain, /^v1:/)
+        await pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk)
+          VALUES(gen_random_uuid(),$1,1,'{"type":"text-delta","delta":"long thread resume"}')`, [ids.at(-1)])
+        const resumed = await as(() => getIssueThread(null, threadId, { kind: 'history',
+          after: { chain: page.chain, count: page.count, position: page.latest! } }))
+        assert.equal(resumed.historyPage?.append, true)
+        assert.deepEqual(resumed.chunks.map(c => c.chunk.delta), ['long thread resume'])
+
+        // Tenant-scoped ancestry now proves this unbound tail still belongs.
+        // Mixed histories keep the same scope when the bridge can prove it.
+        await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [ids.at(-1)])
+        const partial = await as(() => getIssueThread(null, threadId, { kind: 'history',
+          after: { chain: page.chain, count: page.count, position: page.latest! } }))
+        assert.equal(partial.thread.attempts.length, 110)
+        assert.equal(partial.historyPage?.append, true)
+        assert.deepEqual(partial.chunks.map(c => c.chunk.delta), ['long thread resume'])
+      } finally {
+        await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [ids.slice(1)])
+        await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
       }
     })
 
@@ -203,6 +273,37 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         assert.deepEqual(linked.historyPage, initial.historyPage)
         assert.deepEqual(await as(() => getOlderIssueThread(null, threadId, linked.historyPage!.before!)),
           await as(() => getOlderIssueThread(issue, run, initial.historyPage!.before!)))
+        // A later execution need not contain a legacy parent link. Membership
+        // comes from thread_id on both the latest page and older history.
+        const second = randomUUID(), unbound = randomUUID()
+        try {
+          await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,thread_id,"workspaceId")
+            SELECT $1,$2,$3,$4,'running','Second turn',id,workspace_id FROM threads WHERE id=$5`, [second, owner, issue, agent, threadId])
+          await pool.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt")
+            VALUES(gen_random_uuid(),$1,1,'{"type":"text-delta","delta":"older second turn"}',now()-interval '1 day'),
+                  (gen_random_uuid(),$1,2,'{"type":"text-delta","delta":"latest second turn"}',now())`, [second])
+          const joined = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
+          assert.deepEqual(joined.thread.attempts.map(a => a.runId), [run, second])
+          assert.ok(joined.chunks.some(c => c.chunk.delta === 'latest second turn'))
+          // A partial backfill cannot make the two bound runs disappear even
+          // when the older identity reader cannot link their legacy components.
+          await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId",status,prompt,"continuesRunId")
+            VALUES($1,$2,$3,$4,'running','Unbound historical continuation',$5)`, [unbound, owner, issue, agent, second])
+          const mixed = await as(() => getIssueThread(null, threadId, { kind: 'history' }))
+          assert.deepEqual(mixed.thread.attempts.map(a => a.runId), [run, second])
+          assert.ok(mixed.chunks.some(c => c.chunk.delta === 'latest second turn'))
+          let before = mixed.historyPage?.before
+          let foundOldest = false
+          while (before) {
+            const page = await as(() => getOlderIssueThread(issue, threadId, before!))
+            assert.equal(page.chain, mixed.historyPage!.chain)
+            foundOldest ||= page.chunks.some(c => c.chunk.delta === 'older second turn')
+            before = page.before
+          }
+          assert.ok(foundOldest)
+        } finally {
+          await pool.query('delete from agent_runs where id=any($1::uuid[])', [[unbound, second]])
+        }
       } finally {
         await pool.query('delete from threads where id=$1', [threadId])
       }
