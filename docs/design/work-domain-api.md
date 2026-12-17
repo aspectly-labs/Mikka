@@ -19,6 +19,8 @@ pinned to one Workspace cannot select another through an input ID or cookie.
 | Read Project, its Task links and resource configuration | Current active same-Workspace member; personal Workspace owner only |
 | Create/update Project and its people/Task/Team links | Same active Workspace authority, plus optimistic revision |
 | Change Workspace repository policy | Active Workspace admin |
+| Save Environment configuration | Active members can create personal Environments; Workspace admins can create shared ones. Updates require the owner, or a Workspace admin for shared Environments, and a matching revision. |
+| Set or clear a Task Environment | Task steering (`canSteer`) and a matching Task revision. A selection must be an unarchived shared Environment or the caller's own unarchived personal Environment in the same Workspace. |
 | Team lifecycle | Current Team management authority in its Shared Workspace |
 | Execute a Run | Current actor/device/GitHub/credential authority, Workspace policy and Project constraints together |
 
