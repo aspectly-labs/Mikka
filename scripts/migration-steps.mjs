@@ -48,6 +48,9 @@ export function stripComments(sql) {
 const IDENT = String.raw`(?:"([^"]+)"|([A-Za-z_][\w]*))`
 const CONCURRENT_INDEX = new RegExp(String.raw`^create\s+(?:unique\s+)?index\s+concurrently\s+(?:if\s+not\s+exists\s+)?${IDENT}\s+on\s+(?:only\s+)?(?:${IDENT}\s*\.\s*)?${IDENT}`, 'i')
 
+// Retirement must name one index and be replayable after an unrecorded success.
+const CONCURRENT_INDEX_DROP = new RegExp(String.raw`^drop\s+index\s+concurrently\s+if\s+exists\s+(?:${IDENT}\s*\.\s*)?${IDENT}$`, 'i')
+
 /** The name Postgres stores: unquoted identifiers fold to lower case, quoted ones are kept. */
 export function indexName(match, at = 1) {
   return match[at] !== undefined ? match[at] : match[at + 1].toLowerCase()
@@ -86,7 +89,8 @@ export function planMigration(name, sql) {
   if (word) throw new Error(`migrate: ${name} is no-transaction and cannot contain ${word[1].toUpperCase()}`)
   const concurrent = /\bconcurrently\b/i.test(statement)
   const index = CONCURRENT_INDEX.exec(statement)
-  if (concurrent && !index) throw new Error(`migrate: ${name}: only CREATE [UNIQUE] INDEX CONCURRENTLY <name> ON ... is supported`)
+  if (concurrent && !index && !CONCURRENT_INDEX_DROP.test(statement)) throw new Error(
+    `migrate: ${name}: only CREATE [UNIQUE] INDEX CONCURRENTLY or DROP INDEX CONCURRENTLY IF EXISTS <one index> is supported`)
   return { target, noTransaction, sql, concurrentIndex: index ? indexName(index) : null, concurrentIndexTable: index ? indexTable(index) : null }
 }
 
