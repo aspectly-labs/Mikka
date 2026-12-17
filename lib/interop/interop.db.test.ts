@@ -205,7 +205,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const ownMailbox = await native.conversation(owner, 'bot', senderBot)
     const foreignMailbox = await native.conversation(teammate, 'bot', teammateBot)
     assert.equal((await native.recipients(foreignMailbox)).recipients.some(row => row.id === mailboxId), false)
-    const note = { to: mailboxId, key: 'native-ended-peer', text: 'Retain this for later' }
+    const note = { to: mailboxId, key: randomUUID(), text: 'Retain this for later' }
     await assert.rejects(native.send(foreignMailbox, note), /Recipient unavailable/)
     const queued = await native.send(ownMailbox, note)
     assert.equal(queued.failure, null)
