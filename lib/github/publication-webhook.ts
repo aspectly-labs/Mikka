@@ -78,6 +78,53 @@ WITH delivered AS (
 INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
 SELECT gen_random_uuid(), id, "userId", revision, title, content, status, priority, 'system', 'github-webhook' FROM saved`
 
+const REVIEW_CHECK_MISS_TTL_MS = 5 * 60 * 1000
+const REVIEW_CHECK_MISS_MAX_ENTRIES = 1000
+const reviewCheckMisses = new WeakMap<Pick<Pool, 'query'>, Map<string, number>>()
+const reviewCheckMissKey = (repository: string, headSha: string) => `${repository.toLowerCase()}\0${headSha.toLowerCase()}`
+
+function isReviewCheckMiss(database: Pick<Pool, 'query'>, repository: string, headSha: string, now = Date.now()) {
+  const misses = reviewCheckMisses.get(database)
+  if (!misses) return false
+  const key = reviewCheckMissKey(repository, headSha)
+  const expiresAt = misses.get(key)
+  if (expiresAt === undefined) return false
+  if (expiresAt > now) return true
+  misses.delete(key)
+  return false
+}
+
+function recordReviewCheckMiss(database: Pick<Pool, 'query'>, repository: string, headSha: string, now = Date.now()) {
+  let misses = reviewCheckMisses.get(database)
+  if (!misses) {
+    misses = new Map()
+    reviewCheckMisses.set(database, misses)
+  }
+  const key = reviewCheckMissKey(repository, headSha)
+  if (!misses.has(key) && misses.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) {
+    for (const [entryKey, expiresAt] of misses) if (expiresAt <= now) misses.delete(entryKey)
+    if (misses.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) {
+      const oldest = misses.keys().next().value
+      if (oldest !== undefined) misses.delete(oldest)
+    }
+  }
+  misses.delete(key)
+  misses.set(key, now + REVIEW_CHECK_MISS_TTL_MS)
+}
+
+function clearReviewCheckMiss(repository: string, headSha: string, database: Pick<Pool, 'query'> = pool) {
+  reviewCheckMisses.get(database)?.delete(reviewCheckMissKey(repository, headSha))
+}
+
+export function clearReviewCheckMissForPullRequest(
+  pullRequest: { url?: string | null; headSha?: string | null } | null | undefined,
+  database: Pick<Pool, 'query'> = pool,
+) {
+  if (!pullRequest?.url || !pullRequest.headSha) return
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+/i.exec(pullRequest.url)
+  if (match) clearReviewCheckMiss(match[1], pullRequest.headSha, database)
+}
+
 /** Called only after verification of the GitHub webhook signature. Updates only
  * deliveries already associated with this exact repository and PR URL, and the
  * tasks those deliveries belong to. A delivery that changes nothing stored
@@ -86,15 +133,20 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
   if (event !== 'pull_request') {
     const delta = reviewCheckEvent(event, payload)
     if (!delta) return
+    if (isReviewCheckMiss(database, delta.repository, delta.headSha)) return
     // One atomic update prevents concurrent runs/statuses from losing each
     // other's entries. IDs order reruns, and terminal states never regress on
     // redelivery. Only the exact repository and current PR head can change.
-    const { rows } = await database.query<{ id: string }>(`WITH saved AS (
+    const { rows } = await database.query<{ matched: boolean; id: string | null }>(`WITH matched AS (
+      SELECT "runId" FROM run_publications
+      WHERE starts_with(lower("pullRequest"->>'url'),$1) AND "pullRequest"->>'headSha'=$2
+    ), saved AS (
       UPDATE run_publications p SET "pullRequest"=jsonb_set(p."pullRequest",'{reviewChecks}',jsonb_build_object(
         'headSha',$2::text,'complete',CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN ${jsonbFlagIsTrueSql(`p."pullRequest"->'reviewChecks'`, 'complete')} ELSE false END,
         'updatedAt',greatest(coalesce(p."pullRequest"#>>'{reviewChecks,updatedAt}',''),$4::jsonb->>'at'),
         'entries',(CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN coalesce(p."pullRequest"#>'{reviewChecks,entries}','{}'::jsonb) ELSE '{}'::jsonb END)||jsonb_build_object($3::text,$4::jsonb))),"updatedAt"=now()
-      WHERE starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2
+      WHERE p."runId" IN (SELECT "runId" FROM matched)
+        AND starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2
         AND (p."pullRequest"#>>'{reviewChecks,headSha}' IS DISTINCT FROM $2 OR p."pullRequest"#>ARRAY['reviewChecks','entries',$3] IS NULL
           OR (${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})<(${jsonbSafeNumericSql('$4::jsonb', 'id')})
           OR ((${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})=(${jsonbSafeNumericSql('$4::jsonb', 'id')})
@@ -102,10 +154,16 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
             AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'state']='pending'
               OR ($4::jsonb->>'state'<>'pending' AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'at'])<($4::jsonb->>'at')))))
       RETURNING p."runId",p."userId"
-    ) SELECT DISTINCT t.id FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
-      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
+    ), tasks AS (
+      SELECT DISTINCT t.id FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
+      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"
+    ) SELECT EXISTS (SELECT 1 FROM matched) AS matched, t.id FROM (SELECT 1) _ LEFT JOIN tasks t ON true`,
     [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check)])
-    await Promise.all(rows.map(task => factoryCommitted(task.id)))
+    if (!rows[0]?.matched) {
+      recordReviewCheckMiss(database, delta.repository, delta.headSha)
+      return
+    }
+    await Promise.all(rows.flatMap(row => row.id ? [factoryCommitted(row.id)] : []))
     return
   }
   const parsed = pullRequestEvent.safeParse(payload)
@@ -148,6 +206,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
       LEFT JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
     [key, patch, before])
   if (!rows.length) return
+  if (pr.head?.sha) clearReviewCheckMiss(repository.full_name, pr.head.sha, database)
   const tasks = [...new Set(rows.flatMap(row => row.id && row.changed ? [row.id] : []))].map(id => ({ id }))
   // Directory pages subscribe to their existing owner-scoped thread list. No PR payload is broadcast.
   await Promise.all([...new Set(rows.filter(row => row.changed).map(row => row.runId))].map(id => runListChanged(database, id, true)))
