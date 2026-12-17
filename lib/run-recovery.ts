@@ -67,7 +67,7 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
   })(), failures)
   // Sandboxes of deleted workspaces whose kill did not go through are killed again.
   const sandboxKills = runs('sandboxKills') ? await swept('sandboxKills', retrySandboxKills(pool), failures) : null
-  // Report-only, in the slow sweep: sandboxes the instance account keeps that no machine knows, and kills that keep failing.
+  // In the slow sweep: verified superseded thread sandboxes enter kill custody; unknown leftovers and stuck kills are reported.
   if (!only) await swept('orphanSandboxes', (async () => {
     const { reportOrphanSandboxes } = await import('@/lib/cloud-computer/orphan-sandboxes')
     await reportOrphanSandboxes(pool)
